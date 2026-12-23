@@ -57,6 +57,7 @@ static NSUInteger attachedCount(KeylineBrowserHost *host) {
 
 static NSDictionary *lastMeta;
 static NSMutableArray<NSString *> *gestures;
+static NSMutableArray<NSString *> *passkeyEvents;
 static void onEvent(const char *raw) {
     NSData *data = [NSData dataWithBytes:raw length:strlen(raw)];
     NSDictionary *event = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -64,6 +65,118 @@ static void onEvent(const char *raw) {
     if ([event[@"type"] hasPrefix:@"user_"]) {
         [gestures addObject:[NSString stringWithFormat:@"%@/%@", event[@"tabId"], event[@"type"]]];
     }
+    if ([event[@"type"] isEqual:@"passkey_unsupported"]) {
+        [passkeyEvents addObject:[NSString stringWithFormat:@"%@/%@", event[@"tabId"], event[@"action"]]];
+    }
+}
+
+@interface MockScriptMessage : NSObject
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, strong) id body;
+@property (nonatomic, weak) WKWebView *webView;
+@end
+
+@implementation MockScriptMessage
+@end
+
+static void checkPasskeyNotices(KeylineBrowserHost *host) {
+    passkeyEvents = [NSMutableArray array];
+    KeylineTabDelegate *a = host.delegates[@"a"];
+    KeylineTabDelegate *b = host.delegates[@"b"];
+    assert(a.passkeyToken.length > 0 && b.passkeyToken.length > 0);
+    assert(![a.passkeyToken isEqualToString:b.passkeyToken]);
+
+    MockScriptMessage *msg = [[MockScriptMessage alloc] init];
+    msg.name = @"keylinePasskey";
+
+    // Wrong webView is ignored.
+    msg.webView = b.webView;
+    msg.body = @{@"token": a.passkeyToken, @"action": @"get"};
+    [a userContentController:a.webView.configuration.userContentController didReceiveScriptMessage:(WKScriptMessage *)msg];
+    assert(passkeyEvents.count == 0);
+
+    // Wrong token and invalid action are ignored.
+    msg.webView = a.webView;
+    msg.body = @{@"token": @"wrong", @"action": @"get"};
+    [a userContentController:a.webView.configuration.userContentController didReceiveScriptMessage:(WKScriptMessage *)msg];
+    msg.body = @{@"token": a.passkeyToken, @"action": @"evil"};
+    [a userContentController:a.webView.configuration.userContentController didReceiveScriptMessage:(WKScriptMessage *)msg];
+    assert(passkeyEvents.count == 0);
+
+    // Background tab (b) is ignored while tab (a) is active.
+    msg.webView = b.webView;
+    msg.body = @{@"token": b.passkeyToken, @"action": @"get"};
+    [b userContentController:b.webView.configuration.userContentController didReceiveScriptMessage:(WKScriptMessage *)msg];
+    assert(passkeyEvents.count == 0);
+
+    // Active visible tab (a) emits once and throttles immediate repeats.
+    msg.webView = a.webView;
+    msg.body = @{@"token": a.passkeyToken, @"action": @"get"};
+    [a userContentController:a.webView.configuration.userContentController didReceiveScriptMessage:(WKScriptMessage *)msg];
+    [a userContentController:a.webView.configuration.userContentController didReceiveScriptMessage:(WKScriptMessage *)msg];
+    assert([passkeyEvents isEqual:@[@"a/get"]]);
+
+    // After throttle window elapses, create notifications emit cleanly.
+    a.lastPasskeyNoticeTime = 0;
+    msg.body = @{@"token": a.passkeyToken, @"action": @"create"};
+    [a userContentController:a.webView.configuration.userContentController didReceiveScriptMessage:(WKScriptMessage *)msg];
+    NSArray *expectedPasskey = @[@"a/get", @"a/create"];
+    assert([passkeyEvents isEqual:expectedPasskey]);
+
+    // End-to-end live WKWebView pageWorld injection: conditional mediation and unfocused
+    // WebKit rejections stay silent, while an interactive WebAuthn failure posts through
+    // window.webkit.messageHandlers.keylinePasskey with the per-tab token.
+    [passkeyEvents removeAllObjects];
+    a.lastPasskeyNoticeTime = 0;
+    [a.webView loadHTMLString:@"<title>Passkey</title><body>login</body>"
+                      baseURL:[NSURL URLWithString:@"https://example.com/"]];
+    waitUntil(^BOOL{ return !a.webView.isLoading && [a.webView.title isEqual:@"Passkey"]; }, 10);
+    __block BOOL evalDone = NO;
+    NSString *liveProbe =
+        @"(async () => {"
+        @"  try { await navigator.credentials.get({ mediation: 'conditional', publicKey: { challenge: new Uint8Array(8) } }); } catch (_) {}"
+        @"  try { await navigator.credentials.get({ publicKey: { challenge: new Uint8Array(8) } }); } catch (_) {}"
+        @"  return 'checked-unfocused';"
+        @"})()";
+    [a.webView callAsyncJavaScript:[NSString stringWithFormat:@"return await %@", liveProbe]
+                         arguments:nil
+                           inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld
+                 completionHandler:^(id _Nullable res, NSError * _Nullable err) {
+        assert(!err && [res isEqual:@"checked-unfocused"]);
+        evalDone = YES;
+    }];
+    waitUntil(^BOOL{ return evalDone; }, 10);
+    assert(passkeyEvents.count == 0);
+
+    // Verify real WebKit pageWorld -> WKScriptMessageHandler IPC rejects forged tokens
+    // and delivers valid per-tab tokens to KeylineTabDelegate.
+    evalDone = NO;
+    [a.webView callAsyncJavaScript:@"window.webkit.messageHandlers.keylinePasskey.postMessage({ token: 'forged', action: 'get' }); return 'sent-forged';"
+                         arguments:nil
+                           inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld
+                 completionHandler:^(id _Nullable res, NSError * _Nullable err) {
+        assert(!err && [res isEqual:@"sent-forged"]);
+        evalDone = YES;
+    }];
+    waitUntil(^BOOL{ return evalDone; }, 10);
+    assert(passkeyEvents.count == 0);
+
+    evalDone = NO;
+    [a.webView callAsyncJavaScript:@"window.webkit.messageHandlers.keylinePasskey.postMessage({ token: tok, action: 'get' }); return 'sent-valid';"
+                         arguments:@{@"tok": a.passkeyToken}
+                           inFrame:nil
+                    inContentWorld:WKContentWorld.pageWorld
+                 completionHandler:^(id _Nullable res, NSError * _Nullable err) {
+        assert(!err && [res isEqual:@"sent-valid"]);
+        evalDone = YES;
+    }];
+    waitUntil(^BOOL{ return evalDone; }, 10);
+    waitUntil(^BOOL{ return passkeyEvents.count == 1; }, 5);
+    assert([passkeyEvents isEqual:@[@"a/get"]]);
+
+    printf("passkey token, visibility gating, live WKWebView IPC and throttle guards passed\n");
 }
 
 static void checkGestures(KeylineBrowserHost *host) {
@@ -154,6 +267,7 @@ int main(int argc, char **argv) {
         KeylineTabDelegate *c = host.delegates[@"c"];
         keyline_browser_set_event_callback(onEvent);
         checkGestures(host);
+        checkPasskeyNotices(host);
         assert(!host.delegates[@"a"].idleTimer && attachedCount(host) == 3);
         assert(NSEqualSizes(b.webView.frame.size, NSMakeSize(1280, 800)));
         keyline_browser_snapshot_tab("b", NULL, onImage);

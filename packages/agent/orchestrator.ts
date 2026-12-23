@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  DEFAULT_CHANNEL_ID, boundText,
+  DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
@@ -430,7 +430,14 @@ export class TeamOrchestrator {
           });
         }
       } else {
-        this.handleMatterDecisionResolved(resolved, status, note, chosenOptionId, extra?.rememberedPreference);
+        this.handleMatterDecisionResolved(
+          resolved,
+          status,
+          note,
+          chosenOptionId,
+          extra?.rememberedPreference,
+          extra?.secretFulfilled,
+        );
       }
     }
 
@@ -493,6 +500,7 @@ export class TeamOrchestrator {
     note?: string,
     chosenOptionId?: string,
     rememberedPreference?: { scope: string; key: string; value: string },
+    secretFulfilled?: SecretFulfilledMeta,
   ) {
     const rootId = resolved.rootTaskId!;
     const root = this.store.background.findTask(rootId);
@@ -502,7 +510,10 @@ export class TeamOrchestrator {
     const targetAgentId = this.resolveContinuationAssignee(resolved.agentId, ownerAgentId);
     const choice = chosenOptionId?.trim()
       || (status === "rejected" && resolved.actionKind === "owner_escalation" ? "cancel" : "retry");
-    const chosenLabel = resolved.options?.find((o) => o.id === choice)?.label ?? (status === "approved" ? "批准继续" : "驳回/终止");
+    const isCustomDecision = isCustomDecisionOptionId(choice);
+    const chosenLabel = isCustomDecision
+      ? "自定义指示"
+      : (resolved.options?.find((o) => o.id === choice)?.label ?? (status === "approved" ? "批准继续" : "驳回/终止"));
 
     this.store.workspace.sendMail({
       channelId: resolved.channelId,
@@ -510,17 +521,23 @@ export class TeamOrchestrator {
       rootTaskId: rootId,
       toAgentId: targetAgentId,
       kind: "boss_instruction",
-      subject: `老板已拍板：${chosenLabel}`,
-      body: [
-        `针对决策卡「${resolved.title}」，老板选择了「${chosenLabel}」(${choice})。`,
-        ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
-      ].join("\n"),
+      subject: isCustomDecision ? "老板已自定义拍板" : `老板已拍板：${chosenLabel}`,
+      body: isCustomDecision
+        ? [
+            `针对决策卡「${resolved.title}」，老板未采用预设选项，直接给出自定义指示：`,
+            ...(note?.trim() ? [note.trim()] : ["（未附具体说明）"]),
+          ].join("\n")
+        : [
+            `针对决策卡「${resolved.title}」，老板选择了「${chosenLabel}」(${choice})。`,
+            ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
+          ].join("\n"),
       metadata: {
         approvalId: resolved.id,
         status,
         chosenOptionId: choice,
         chosenLabel,
         decisionTitle: resolved.title,
+        ...(isCustomDecision ? { customInput: true } : {}),
         ...(note?.trim() ? { decisionNote: note.trim() } : {}),
       },
     });
@@ -550,12 +567,26 @@ export class TeamOrchestrator {
       const tabTitle = typeof detail.title === "string" && detail.title.trim() ? detail.title.trim() : undefined;
       const reasonLabel = typeof detail.reasonLabel === "string" && detail.reasonLabel.trim() ? detail.reasonLabel.trim() : undefined;
 
+      const isEphemeralSecret = resolved.actionKind === "secret_input"
+        && (secretFulfilled?.targetKind === "ephemeral_secret"
+          || (detail.target && typeof detail.target === "object" && (detail.target as { kind?: unknown }).kind === "ephemeral_secret"));
+      const ephemeralFileLines = isEphemeralSecret && secretFulfilled?.secretFiles
+        ? Object.entries(secretFulfilled.secretFiles).map(([k, p]) => `- ${k}: \`${p}\``)
+        : [];
+      const ephemeralTtlText = isEphemeralSecret && typeof secretFulfilled?.expiresInSeconds === "number" && secretFulfilled.expiresInSeconds > 0
+        ? (secretFulfilled.expiresInSeconds >= 60 && secretFulfilled.expiresInSeconds % 60 === 0
+          ? `${secretFulfilled.expiresInSeconds / 60} 分钟`
+          : `${secretFulfilled.expiresInSeconds} 秒`)
+        : undefined;
+
       const bossSummary = resolved.actionKind === "browser_takeover"
         ? (note?.trim()
           ? `已完成网页接管（${boundText(note.trim(), 90)}），伙伴正在继续执行`
           : "已完成网页接管，伙伴正在继续执行")
         : resolved.actionKind === "secret_input"
-          ? `已安全保存「${boundText(resolved.title, 90)}」，伙伴正在继续执行`
+          ? (isEphemeralSecret
+            ? `已安全提交「${boundText(resolved.title, 90)}」（仅本次使用），伙伴正在继续执行`
+            : `已安全保存「${boundText(resolved.title, 90)}」，伙伴正在继续执行`)
           : `已开通「${boundText(resolved.title, 90)}」，伙伴正在继续执行`;
 
       if (resolved.taskId && resolved.taskId !== rootId) {
@@ -571,6 +602,12 @@ export class TeamOrchestrator {
               ].join("\n")
             : [
                 `${bossSummary}。`,
+                ...(ephemeralFileLines.length > 0
+                  ? [
+                      `临时安全文件路径（请在命令内直接读取，严禁打印明文到终端，用完即删${ephemeralTtlText ? `，约 ${ephemeralTtlText}后自动销毁` : ""}）：`,
+                      ...ephemeralFileLines,
+                    ]
+                  : []),
                 ...(note?.trim() ? [`用户补充说明：${note.trim()}`] : []),
                 `请直接承接最新状态继续执行。`,
               ].join("\n");
@@ -608,14 +645,26 @@ export class TeamOrchestrator {
             '用 `browser_snapshot` 核对当前登录态和用户已完成的操作，再继续剩余步骤。不要重复提交或再次发起已完成的登录、接管请求。',
           ].join("\n\n")
         : resolved.actionKind === "secret_input"
-          ? [
-              `用户已通过 Keyline 机密盲填卡完成「${resolved.title}」的安全配置，凭据已安全保存并按配置注入（切勿再次索要该凭据）。`,
-              ...(resolved.summary?.trim() ? [`- 原配置说明：${resolved.summary.trim()}`] : []),
-              `---`,
-              `原始任务要求：\n${boundText(matter.text, 2_000)}`,
-              ...(previousConclusion ? [`上一轮进展摘要：\n${boundText(previousConclusion, 2_400)}`] : []),
-              `请直接承接最新凭据配置继续完成剩余步骤并输出最终交付。`,
-            ].join("\n\n")
+          ? (isEphemeralSecret
+            ? [
+                `用户已通过 Keyline 机密盲填卡临时提交「${resolved.title}」所需凭据（仅本次使用${ephemeralTtlText ? `，约 ${ephemeralTtlText}后自动销毁` : ""}，切勿再次索要该凭据）。`,
+                ...(ephemeralFileLines.length > 0
+                  ? [`临时安全文件路径（请在命令内直接读取，严禁打印明文到终端，用完即删）：\n${ephemeralFileLines.join("\n")}`]
+                  : []),
+                ...(resolved.summary?.trim() ? [`- 原配置说明：${resolved.summary.trim()}`] : []),
+                `---`,
+                `原始任务要求：\n${boundText(matter.text, 2_000)}`,
+                ...(previousConclusion ? [`上一轮进展摘要：\n${boundText(previousConclusion, 2_400)}`] : []),
+                `请直接使用上述临时安全文件继续完成剩余步骤并输出最终交付。`,
+              ].join("\n\n")
+            : [
+                `用户已通过 Keyline 机密盲填卡完成「${resolved.title}」的安全配置，凭据已安全保存并按配置注入（切勿再次索要该凭据）。`,
+                ...(resolved.summary?.trim() ? [`- 原配置说明：${resolved.summary.trim()}`] : []),
+                `---`,
+                `原始任务要求：\n${boundText(matter.text, 2_000)}`,
+                ...(previousConclusion ? [`上一轮进展摘要：\n${boundText(previousConclusion, 2_400)}`] : []),
+                `请直接承接最新凭据配置继续完成剩余步骤并输出最终交付。`,
+              ].join("\n\n"))
           : [
               `用户已批准开通「${resolved.title}」权限，新能力已在当前会话生效。`,
               ...(resolved.summary?.trim() ? [`- 原申请说明：${resolved.summary.trim()}`] : []),
@@ -725,24 +774,31 @@ export class TeamOrchestrator {
       return;
     }
 
-    // Default ("retry" or standard approval): reset recovery budget and resume work.
+    // Default ("retry", custom decision, or standard approval): reset recovery budget and resume work.
     this.store.updateMatterMeta(rootId, {
       recoveryAttempts: 0,
       matterPhase: "running",
       disposition: "in_progress",
       waitingMeta: null,
       bossSummary: note?.trim()
-        ? `已按你的指示继续推进：${boundText(note.trim(), 110)}`
+        ? (isCustomDecision
+          ? `已按你的自定义指示继续推进：${boundText(note.trim(), 110)}`
+          : `已按你的指示继续推进：${boundText(note.trim(), 110)}`)
         : `已收到你的拍板（${chosenLabel}），负责人正在继续推进`,
     });
     if (resolved.taskId) {
       const target = this.store.background.findTask(resolved.taskId);
       if (target && (target.status === "failed" || target.status === "stopped" || target.status === "interrupted")) {
         this.cancelOrStopRecoveries(rootId, "已按老板决定重试该步骤", { failedTaskId: target.id });
-        const feedback = [
-          `老板已拍板（${chosenLabel}），请继续执行并解决此前阻塞。`,
-          ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
-        ].join("\n");
+        const feedback = isCustomDecision
+          ? [
+              `针对决策卡「${resolved.title}」，老板未采用预设方案，直接给出自定义指示，请严格按老板指示执行：`,
+              ...(note?.trim() ? [note.trim()] : ["（请根据最新上下文推进）"]),
+            ].join("\n")
+          : [
+              `老板已拍板（${chosenLabel}），请继续执行并解决此前阻塞。`,
+              ...(note?.trim() ? [`老板补充说明：${note.trim()}`] : []),
+            ].join("\n");
         this.store.requeueTaskWithFeedback(target.id, feedback);
         this.callbacks.scheduleTick();
         return;
@@ -755,8 +811,15 @@ export class TeamOrchestrator {
       const recentDigest = this.buildRecentGroupTurnsDigest(rootId, matter);
       const decisionPrompt = [
         `针对任务「${matter.title}」（rootTaskId: ${rootId}）的决策卡「${resolved.title}」，老板已拍板：`,
-        `- 老板选择：${chosenLabel}（optionId: ${choice}）`,
-        ...(note?.trim() ? [`- 老板补充说明：${note.trim()}`] : []),
+        ...(isCustomDecision
+          ? [
+              `- 老板选择：未采用预设选项，直接按老板自定义指示处理（optionId: ${choice}）`,
+              ...(note?.trim() ? [`- 老板自定义指示：${note.trim()}`] : []),
+            ]
+          : [
+              `- 老板选择：${chosenLabel}（optionId: ${choice}）`,
+              ...(note?.trim() ? [`- 老板补充说明：${note.trim()}`] : []),
+            ]),
         ...(rememberedPreference
           ? [`- 老板已勾选「记住此偏好」（${rememberedPreference.key}: ${rememberedPreference.value}），后续同类情况请直接按此推进，无需再次请示。`]
           : []),
@@ -768,7 +831,9 @@ export class TeamOrchestrator {
         ...(docs.length > 0
           ? [`当前任务关联文档：\n${docs.map((d) => `- ${d.title}（docKey: ${d.docKey}, kind: ${d.kind}, status: ${d.status}）`).join("\n")}`]
           : []),
-        `请直接承接老板拍板结果继续推进剩余步骤，切勿重复创建已建好的伙伴或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`,
+        isCustomDecision
+          ? `请严格以老板自定义指示为准继续推进（若老板提出了疑问或推翻了此前约束，请直接回应并按老板要求执行），切勿重复创建已建好的伙伴或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`
+          : `请直接承接老板拍板结果继续推进剩余步骤，切勿重复创建已建好的伙伴或重做已完成步骤；如需再次等待老板提供外部信息，请调用 team_escalate_to_boss 后立刻结束本轮。`,
       ].join("\n\n");
       this.store.createBackgroundTask({
         ...(matter.orgId ? { orgId: matter.orgId } : {}),
@@ -1839,7 +1904,7 @@ export class TeamOrchestrator {
     const options = normalizedCustom.length > 0 ? normalizedCustom : DEFAULT_ESCALATION_OPTIONS;
     const questionKind = inferDecisionQuestionKind(options, params.questionKind);
     const recommendation = params.recommendation?.trim()
-      ? boundText(params.recommendation.replace(/\s+/g, " ").trim(), 220)
+      ? boundText(params.recommendation.replace(/\s+/g, " ").trim(), 600)
       : undefined;
     const preferenceKey = params.preferenceKey?.trim()
       ? params.preferenceKey.trim().slice(0, 80)

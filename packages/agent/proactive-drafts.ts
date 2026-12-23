@@ -167,7 +167,7 @@ export async function saveProactiveDraft(engine: DraftEngine, store: AgentStore,
     if (runtimeProviderId && !providers.some(provider => provider.id === runtimeProviderId)) throw new Error("执行引擎已不可用，请重新选择。");
     return save("agent_upsert", {
       ...partnerCard(title, body, roleTitle || title), orgId, runtimeProviderId, skillIds: [], extensionIds: [],
-      workspacePolicy: "isolated_dir", memoryMode: "private_only", executionSafetyMode: "approve_high_risk",
+      workspacePolicy: "isolated_dir", memoryMode: "private_only", executionSafetyMode: "auto_approve",
       mcpPolicy: { partnerAdmin: false, extensions: false, team: false, serverIds: [] },
     });
   }

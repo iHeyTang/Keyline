@@ -464,8 +464,20 @@ export function AccountAuthModal({
 
         <div className="kl-auth-head">
           <div className="kl-auth-emblem" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
+            <svg viewBox="0 0 100 100" aria-hidden="true">
+              <defs>
+                <radialGradient id="kl-auth-mallow-body" cx="38%" cy="26%" r="70%">
+                  <stop offset="0%" stopColor="#323438" />
+                  <stop offset="52%" stopColor="#1D1F22" />
+                  <stop offset="100%" stopColor="#121316" />
+                </radialGradient>
+              </defs>
+              <path
+                d="M50 25.633 C72.273 25.633 87.75 39.115 87.75 57.091 C87.75 72.321 76.048 75.567 50 75.567 C23.952 75.567 12.25 72.321 12.25 57.091 C12.25 39.115 27.727 25.633 50 25.633 Z"
+                fill="url(#kl-auth-mallow-body)"
+              />
+              <ellipse cx="34.523" cy="47.216" rx="3.247" ry="3.851" fill="#FFFFFF" />
+              <path d="M60.041 49.677 Q65.478 40.506 70.914 49.677" fill="none" stroke="#FFFFFF" strokeWidth="4.983" strokeLinecap="round" />
             </svg>
           </div>
           <h2 id="kl-auth-title" className="kl-auth-title">{tr("登录 Keyline 账号", "Sign In to Keyline")}</h2>

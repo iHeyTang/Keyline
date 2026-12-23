@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { parseShellStatements } from "./approval-command-inspector.ts";
+import { extractBalancedJsonObject } from "./approval-explainer.ts";
 import { scrubDiagnosticText } from "./diagnostics-updater.ts";
 import {
   boundText,
@@ -61,6 +63,7 @@ export interface AdaptiveApprovalPolicyPromptItem {
   scopeLabel: string;
   scenario: string;
   rationale?: string;
+  matchHints?: string[];
   source: AdaptiveApprovalPolicySource;
   evidenceCount: number;
 }
@@ -153,12 +156,20 @@ const ADAPTIVE_ALLOW_FORBIDDEN_RE =
 const MEDIUM_RISK_BOUNDARY_RE =
   /(?:\bgit\s+push\b|\bgit\s+rm\b|\bgit\s+checkout\s+\S+\s+--\b|\bnpm\s+publish\b|\bdocker\s+push\b|\bgh\s+release\b|\bssh\b|\bscp\b|\brsync\b.*:|lark-cli\b[^\n]*\+(?:messages-(?:send|reply|create)|chats-create)|\bwebhook\b|service[-_ ]?account|private[-_ ]?key|GOOGLE_APPLICATION_CREDENTIALS|\.env(?:\.[a-z0-9_-]+)?|发送(?:外部)?消息|发飞书|发微信|发邮件|推送(?:到)?远端|发布到生产|读取(?:外部)?(?:私钥|凭据|密钥))/i;
 
+/**
+ * Irreversible / sensitive medium-risk patterns that MUST stay `suggested` even inside a project
+ * unless explicitly adopted by the user.
+ */
+const IRREVERSIBLE_OR_SENSITIVE_MEDIUM_RE =
+  /(?:\bnpm\s+publish\b|\bdocker\s+push\b|\bgh\s+release\b|\bssh\b|\bscp\b|\brsync\b.*:|lark-cli\b[^\n]*\+(?:messages-(?:send|reply|create)|chats-create)|\bwebhook\b|service[-_ ]?account|private[-_ ]?key|GOOGLE_APPLICATION_CREDENTIALS|\.env(?:\.[a-z0-9_-]+)?|发送(?:外部)?消息|发飞书|发微信|发邮件|发布到生产|读取(?:外部)?(?:私钥|凭据|密钥))/i;
+
 const GENERIC_GLOBAL_TOOLS = new Set([
   "git",
   "xcodebuild",
   "xcrun",
   "xcrun devicectl",
   "xcrun xctrace",
+  "xcrun simctl",
   "adb",
   "hdc",
   "gradlew",
@@ -167,6 +178,10 @@ const GENERIC_GLOBAL_TOOLS = new Set([
   "pnpm",
   "yarn",
   "bun",
+  "deno",
+  "go",
+  "make",
+  "cmake",
   "cargo",
   "pytest",
   "uv",
@@ -186,6 +201,7 @@ const GENERIC_GLOBAL_TOOLS = new Set([
 ]);
 
 const STOP_HINTS = new Set([
+  "shell",
   "bash",
   "sh",
   "zsh",
@@ -222,6 +238,88 @@ const STOP_HINTS = new Set([
   "with",
   "from",
 ]);
+
+/**
+ * Overly broad runtime/interpreter/toolchain tokens that must NEVER pollute `require_ask`
+ * rules when more specific script/subcommand hints exist, and must never trigger a
+ * `require_ask` match on their own when the rule specifies a concrete script or subcommand.
+ */
+const BROAD_GENERIC_RUNTIME_HINTS = new Set([
+  "node",
+  "python",
+  "python3",
+  "ruby",
+  "perl",
+  "php",
+  "swift",
+  "bash",
+  "sh",
+  "zsh",
+  "fish",
+  "awk",
+  "sed",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "npx",
+  "deno",
+  "git",
+  "curl",
+  "wget",
+  "uv",
+  "pip",
+  "pip3",
+  "mcp",
+  "tool",
+  "execute",
+  "command",
+  "script",
+]);
+
+const SCRIPT_FILE_HINT_RE = /\.(?:sh|bash|zsh|py|mjs|cjs|js|ts|mts|cts|rb|pl)$/i;
+
+function isHighSpecificityActionHint(hint: string): boolean {
+  if (!hint || hint.startsWith("repo:")) return false;
+  return hint.includes("/") || hint.includes(" ") || hint.startsWith("host:") || SCRIPT_FILE_HINT_RE.test(hint);
+}
+
+function isSpecificActionHint(hint: string): boolean {
+  if (!hint || hint.startsWith("repo:")) return false;
+  return !BROAD_GENERIC_RUNTIME_HINTS.has(hint);
+}
+
+/**
+ * Prevents generic interpreter/runtime tokens (e.g. `node` from an nvm PATH or helper pipe)
+ * from poisoning a targeted `require_ask` rule that already has concrete script/command hints.
+ */
+export function sanitizeRequireAskMatchHints(hints: readonly string[]): string[] {
+  const deduped = [...new Set(hints.map(normalizeHint).filter((h): h is string => Boolean(h)))];
+  const hasSpecific = deduped.some((h) => isSpecificActionHint(h));
+  if (!hasSpecific) return deduped.slice(0, 12);
+  return deduped.filter((h) => h.startsWith("repo:") || !BROAD_GENERIC_RUNTIME_HINTS.has(h)).slice(0, 12);
+}
+
+/**
+ * Strips self-contradictory confirmation clauses that LLM curators sometimes mistakenly
+ * append to `prefer_allow` rule scenarios (e.g. "...，执行前须确认。" / "建议放行并提交用户确认").
+ */
+export function sanitizePreferAllowScenario(rawScenario: string): string {
+  let text = rawScenario.replace(/\s+/g, " ").trim();
+  if (!text) return text;
+  const trailingConfirmRe = /[，,、；;\s]*(?:并?提交(?:由?用户|人工)?确认|执行前(?:仍)?[须需](?:由?用户|人工)?确认|(?:仍|但)(?:须|需)(?:由?用户|人工)确认|必须弹窗确认)[。.]*$/;
+  if (trailingConfirmRe.test(text)) {
+    const stripped = text.replace(trailingConfirmRe, "").trim();
+    if (stripped.length >= 6) {
+      text = `${stripped.replace(/[，,、；;]+$/, "")}。`;
+      text = text.replace(/^仅建议放行/, "优先放行").replace(/^建议放行/, "优先放行");
+    }
+  }
+  return text;
+}
+
+const NON_REPO_DIR_SEGMENT_RE =
+  /^(?:node|python|ruby|java|go|swift|rust|temp|tmp|cache|build|dist|var|opt|usr|etc|lib|bin|arm64|x86_64|darwin|linux|macos|application-support|antigravity-cli|keylinetemporary|keyline-ai|v?\d+(?:-\d+)*)(?:-[\w.-]*)?$/i;
 
 export function checkAdaptivePolicyHardRedline(input: {
   scenario?: string;
@@ -351,8 +449,18 @@ export function extractApprovalActionHints(input: {
       const bin = /\bhdc\b/i.test(cmd) ? "hdc" : "adb";
       add(bin);
     }
-    for (const m of cmd.matchAll(/\b(uv\s+run\s+[a-z0-9_-]+|mvn|gradlew|xcodegen|npm\s+(?:run\s+[a-z0-9:_-]+|test|publish)|pnpm\s+(?:run\s+[a-z0-9:_-]+|test)|yarn\s+(?:[a-z0-9:_-]+)|cargo\s+[a-z0-9_-]+|docker\s+[a-z0-9_-]+|gh\s+[a-z0-9_-]+|glab\s+[a-z0-9_-]+|pytest|mypy|vitest|hvigorw?|ohpm|swift|python3|node)\b/gi)) {
+    for (const m of cmd.matchAll(/(?<![/\\.-])\b(uv\s+run\s+[a-z0-9_-]+|mvn|gradlew|xcodegen|npm\s+(?:run\s+[a-z0-9:_-]+|test|publish)|pnpm\s+(?:run\s+[a-z0-9:_-]+|test)|yarn\s+(?:[a-z0-9:_-]+)|bun\s+(?:run\s+[a-z0-9:_-]+|test|[a-z0-9_-]+)|deno\s+[a-z0-9_-]+|go\s+[a-z0-9_-]+|cargo\s+[a-z0-9_-]+|docker\s+[a-z0-9_-]+|kubectl\s+[a-z0-9_-]+|gh\s+[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?|glab\s+[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?|make|cmake|pytest|mypy|vitest|jest|eslint|tsc|curl|ssh|hvigorw?|ohpm|swift|python3|node|ffmpeg)\b(?![/\\.-])/gi)) {
       add(m[1]!);
+    }
+    // Also extract AST-parsed binary/subcommand hints so modern CLIs are never missed
+    for (const stmt of parseShellStatements(cmd).statements) {
+      const bin = stmt.binary?.toLowerCase() ?? "";
+      if (!bin || STOP_HINTS.has(bin)) continue;
+      if (stmt.subcommand) {
+        add(`${bin} ${stmt.subcommand.toLowerCase()}`);
+      } else {
+        add(bin);
+      }
     }
     // Extract Google Analytics / external API host markers if embedded in script
     for (const m of cmd.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?:\/|$|["'\s])/gi)) {
@@ -366,14 +474,21 @@ export function extractApprovalActionHints(input: {
     // alongside an actual tool/action hint rather than matching unrelated commands in the same repo)
     for (const m of cmd.matchAll(/\/([a-z0-9]+(?:-[a-z0-9]+)+)(?:\/|["'\s]|$)/gi)) {
       const seg = m[1]!.toLowerCase();
-      if (seg.length >= 5 && seg.length <= 40 && !/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(seg) && seg !== "antigravity-cli" && seg !== "application") {
+      if (
+        seg.length >= 5
+        && seg.length <= 40
+        && !/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(seg)
+        && !NON_REPO_DIR_SEGMENT_RE.test(seg)
+        && seg !== "application"
+      ) {
         add(`repo:${seg}`);
       }
     }
   }
 
-  // Fallback hints from title when command is empty (e.g., MCP/path requests or audit target summaries)
-  if (hints.size === 0 && input.title?.trim()) {
+  // Fallback hints from title when no non-repo hint was extracted (e.g., MCP/path requests or audit summaries)
+  const nonRepoHintCount = [...hints].filter((h) => !h.startsWith("repo:")).length;
+  if (nonRepoHintCount === 0 && input.title?.trim()) {
     const cleanTitle = input.title
       .replace(/^允许\s+[^：:]+[：:]\s*/, "")
       .replace(/（[^）]*）/g, " ");
@@ -382,7 +497,7 @@ export function extractApprovalActionHints(input: {
     }
   }
 
-  return [...hints].slice(0, 10);
+  return [...hints].slice(0, 12);
 }
 
 /**
@@ -408,6 +523,11 @@ export function resolveAdaptiveScope(input: {
 
   const hasProjectScript = /(?:^|[\s"'./])scripts\/[A-Za-z0-9_.-]+/i.test(cmd)
     || input.hints.some((h) => h.includes("/") && !h.startsWith("host:"));
+  const nonRepoHints = input.hints.filter((h) => !h.startsWith("repo:"));
+  const isPureGenericGlobalTool = nonRepoHints.length > 0 && nonRepoHints.every((h) => {
+    const first = h.split(" ")[0] ?? "";
+    return GENERIC_GLOBAL_TOOLS.has(h) || GENERIC_GLOBAL_TOOLS.has(first);
+  });
   const hasSpecificRepoHint = input.hints.some((h) => h.startsWith("repo:"));
 
   if (input.declaredScope === "project" && (hasProject || cleanCwd)) {
@@ -422,7 +542,7 @@ export function resolveAdaptiveScope(input: {
     return { scopeKind: "global" };
   }
 
-  if ((hasProjectScript || hasSpecificRepoHint) && (hasProject || cleanCwd)) {
+  if ((hasProjectScript || (hasSpecificRepoHint && !isPureGenericGlobalTool)) && (hasProject || cleanCwd)) {
     return {
       scopeKind: "project",
       ...(hasProject ? { projectId: input.projectId!.trim() } : {}),
@@ -445,12 +565,15 @@ export function defaultAdaptiveApprovalPolicyState(): AdaptiveApprovalPolicyStat
 export function normalizeAdaptiveApprovalPolicyRule(raw: unknown, now = Date.now()): AdaptiveApprovalPolicyRule | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
-  const scenario = typeof obj.scenario === "string"
+  const rawScenario = typeof obj.scenario === "string"
     ? boundText(scrubDiagnosticText(obj.scenario.replace(/\s+/g, " ").trim()), 260)
     : "";
-  if (!scenario || scenario.length < 4) return null;
+  if (!rawScenario || rawScenario.length < 4) return null;
 
   const effect: AdaptiveApprovalPolicyEffect = obj.effect === "require_ask" ? "require_ask" : "prefer_allow";
+  const scenario = effect === "prefer_allow"
+    ? boundText(sanitizePreferAllowScenario(rawScenario), 260)
+    : rawScenario;
   const riskTier: AdaptiveApprovalPolicyRiskTier = obj.riskTier === "medium" ? "medium" : "low";
   const scopeKind: AdaptiveApprovalPolicyScopeKind = obj.scopeKind === "project" ? "project" : "global";
   const status: AdaptiveApprovalPolicyStatus =
@@ -468,9 +591,12 @@ export function normalizeAdaptiveApprovalPolicyRule(raw: unknown, now = Date.now
   const actionKinds = Array.isArray(obj.actionKinds)
     ? [...new Set(obj.actionKinds.filter((k): k is ApprovalActionKind => typeof k === "string" && VALID_ACTION_KINDS.has(k as ApprovalActionKind)))]
     : [];
-  const matchHints = Array.isArray(obj.matchHints)
+  const rawMatchHints = Array.isArray(obj.matchHints)
     ? [...new Set(obj.matchHints.filter((h): h is string => typeof h === "string").map(normalizeHint).filter((h): h is string => Boolean(h)))].slice(0, 12)
     : [];
+  const matchHints = effect === "require_ask"
+    ? sanitizeRequireAskMatchHints(rawMatchHints)
+    : rawMatchHints;
 
   const rationale = typeof obj.rationale === "string" && obj.rationale.trim()
     ? boundText(scrubDiagnosticText(obj.rationale.replace(/\s+/g, " ").trim()), 220)
@@ -565,27 +691,73 @@ export function normalizeAdaptiveApprovalPolicyState(raw: unknown, now = Date.no
   };
 }
 
-function hintOverlapScore(a: readonly string[], b: readonly string[], actionTextLower: string): number {
-  if (a.length === 0) return 0;
-  const bSet = new Set(b);
-  let score = 0;
-  for (const hint of a) {
+function scoreHintOverlap(
+  ruleHints: readonly string[],
+  actionHints: readonly string[],
+  actionTextLower: string,
+  opts?: { effect?: AdaptiveApprovalPolicyEffect },
+): { actionScore: number; contextScore: number } {
+  if (ruleHints.length === 0) return { actionScore: 0, contextScore: 0 };
+  const bSet = new Set(actionHints);
+  const hasHighSpecHint = ruleHints.some((h) => isHighSpecificityActionHint(h));
+  const treatBroadAsWeak = opts?.effect === "require_ask" && hasHighSpecHint;
+  let actionScore = 0;
+  let contextScore = 0;
+
+  for (const hint of ruleHints) {
     if (hint.startsWith("repo:")) {
-      // Repo hints provide a weak bonus (+1) only; they cannot reach the match threshold (>= 2) alone.
       const repoName = hint.slice("repo:".length);
       if (bSet.has(hint) || (repoName.length >= 4 && actionTextLower.includes(repoName))) {
-        score += 1;
+        contextScore += 1;
       }
       continue;
     }
+    const isWeakGeneric = treatBroadAsWeak && BROAD_GENERIC_RUNTIME_HINTS.has(hint);
     if (bSet.has(hint)) {
-      // Multi-word / path / host hints are much stronger signals than single generic tokens
-      score += hint.includes(" ") || hint.includes("/") || hint.startsWith("host:") ? 4 : 2;
-    } else if (hint.length >= 4 && actionTextLower.includes(hint)) {
-      score += hint.includes(" ") || hint.includes("/") ? 3 : 1;
+      if (isWeakGeneric) {
+        contextScore += 1;
+      } else {
+        actionScore += hint.includes(" ") || hint.includes("/") || hint.startsWith("host:") ? 4 : 2;
+      }
+      continue;
+    }
+    if (hint.length >= 3 && actionTextLower.includes(hint)) {
+      if (isWeakGeneric) {
+        contextScore += 1;
+      } else if (hint.includes(" ") || hint.includes("/")) {
+        actionScore += 3;
+      } else {
+        const escaped = hint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const isScriptFile = SCRIPT_FILE_HINT_RE.test(hint);
+        // Require a non-path command/word boundary for bare single tokens so a worktree/repo
+        // directory name (e.g. `/uxarts-glow-pre`) or nvm PATH segment (`/node/`) is treated as
+        // weak path context (+1) rather than a standalone action match (+2).
+        const actionBoundaryRe = isScriptFile
+          ? new RegExp(`(?:^|[\\s;|&"'(\\[{/\\\\])${escaped}(?:$|[\\s;|&"')\\]}:])`)
+          : new RegExp(`(?:^|[\\s;|&"'(\\[{])${escaped}(?:$|[\\s;|&"')\\]}:])`);
+        if (actionBoundaryRe.test(actionTextLower)) {
+          actionScore += 2;
+        } else {
+          contextScore += 1;
+        }
+      }
     }
   }
-  return score;
+  return { actionScore, contextScore };
+}
+
+function hintOverlapScore(
+  a: readonly string[],
+  b: readonly string[],
+  actionTextLower: string,
+  opts?: { effect?: AdaptiveApprovalPolicyEffect },
+): number {
+  const { actionScore, contextScore } = scoreHintOverlap(a, b, actionTextLower, opts);
+  if (actionScore < 2) {
+    // Context-only matches (repo names / path segments / weak generic tokens) can NEVER reach >= 2 alone.
+    return Math.min(contextScore, 1);
+  }
+  return actionScore + Math.min(contextScore, 2);
 }
 
 function scopeMatches(
@@ -600,7 +772,8 @@ function scopeMatches(
   if (rule.cwdPrefix && cwd) {
     const normRule = rule.cwdPrefix.replace(/\/+$/, "");
     const normCwd = cwd.replace(/\/+$/, "");
-    if (normCwd === normRule || normCwd.startsWith(`${normRule}/`) || normRule.startsWith(`${normCwd}/`)) {
+    // Only match cwd equal to or strictly inside the rule's project directory (never parent over-match)
+    if (normCwd === normRule || normCwd.startsWith(`${normRule}/`)) {
       return { matched: true, bonus: 2 };
     }
   }
@@ -677,8 +850,8 @@ export function selectRelevantAdaptivePolicies(
     const actionKindMatches = rule.actionKinds.length === 0 || rule.actionKinds.includes(ctx.actionKind);
     if (!actionKindMatches) continue;
 
-    const overlap = hintOverlapScore(rule.matchHints, actionHints, actionTextLower);
-    // Require concrete hint overlap so unrelated rules don't pollute the prompt
+    const overlap = hintOverlapScore(rule.matchHints, actionHints, actionTextLower, { effect: rule.effect });
+    // Require concrete action hint overlap so unrelated rules or path-only directory names never pollute or false-trigger
     if (overlap < 2) continue;
 
     // Tighten rules always rank ahead of allow rules on equal relevance
@@ -692,15 +865,19 @@ export function selectRelevantAdaptivePolicies(
   scored.sort((a, b) => b.score - a.score || b.rule.updatedAt - a.rule.updatedAt);
   const matchedRules = scored.slice(0, maxRules).map((s) => s.rule);
   const hasTightenMatch = matchedRules.some((r) => r.effect === "require_ask");
-  const promptItems: AdaptiveApprovalPolicyPromptItem[] = matchedRules.map((rule) => ({
-    id: rule.id,
-    effect: rule.effect,
-    scopeLabel: formatRuleScopeLabel(rule),
-    scenario: rule.scenario,
-    ...(rule.rationale ? { rationale: rule.rationale } : {}),
-    source: rule.source,
-    evidenceCount: rule.evidenceCount,
-  }));
+  const promptItems: AdaptiveApprovalPolicyPromptItem[] = matchedRules.map((rule) => {
+    const concreteHints = rule.matchHints.filter((h) => !h.startsWith("repo:")).slice(0, 5);
+    return {
+      id: rule.id,
+      effect: rule.effect,
+      scopeLabel: formatRuleScopeLabel(rule),
+      scenario: rule.scenario,
+      ...(rule.rationale ? { rationale: rule.rationale } : {}),
+      ...(concreteHints.length > 0 ? { matchHints: concreteHints } : {}),
+      source: rule.source,
+      evidenceCount: rule.evidenceCount,
+    };
+  });
   return { matchedRules, promptItems, hasTightenMatch };
 }
 
@@ -808,13 +985,17 @@ export function applyImmediateTightenFromRejection(
   const cwd = typeof detail.cwd === "string" ? detail.cwd.trim() : undefined;
   const networkHost = typeof detail.networkHost === "string" ? detail.networkHost.trim() : undefined;
   const toolName = typeof detail.toolName === "string" ? detail.toolName.trim() : undefined;
-  const hints = extractApprovalActionHints({
+  if (toolName === "browser_click" || toolName === "browser_type") {
+    return { state, rule: null };
+  }
+  const rawHints = extractApprovalActionHints({
     command,
     title: input.approval.title,
     toolName,
     networkHost,
     cwd,
   });
+  const hints = sanitizeRequireAskMatchHints(rawHints);
   if (hints.length === 0) {
     return { state, rule: null };
   }
@@ -859,7 +1040,7 @@ export function applyImmediateTightenFromRejection(
       rationale,
       status: "active",
       source: "user_rejection",
-      matchHints: [...new Set([...prev.matchHints, ...hints])].slice(0, 12),
+      matchHints: sanitizeRequireAskMatchHints([...prev.matchHints, ...hints]),
       actionKinds: [...new Set([...prev.actionKinds, input.approval.actionKind])],
       evidenceCount: prev.evidenceCount + 1,
       updatedAt: now,
@@ -912,11 +1093,12 @@ export function applyImmediateTightenFromAuditEvent(
   const command = input.event.target?.trim() ?? "";
   const cwd = typeof detail.cwd === "string" ? detail.cwd.trim() : undefined;
   const projectId = input.event.projectId?.trim() || undefined;
-  const hints = extractApprovalActionHints({
+  const rawHints = extractApprovalActionHints({
     command,
     title: command,
     cwd,
   });
+  const hints = sanitizeRequireAskMatchHints(rawHints);
   if (hints.length === 0) {
     return { state, rule: null };
   }
@@ -955,7 +1137,7 @@ export function applyImmediateTightenFromAuditEvent(
       status: "active",
       source: "audit_feedback",
       rationale,
-      matchHints: [...new Set([...prev.matchHints, ...hints])].slice(0, 12),
+      matchHints: sanitizeRequireAskMatchHints([...prev.matchHints, ...hints]),
       evidenceCount: prev.evidenceCount + 1,
       updatedAt: now,
     };
@@ -1011,12 +1193,20 @@ export function buildAdaptiveApprovalEvidence(
     if (resolvedAt < since) continue;
     const detail = (ap.detail ?? {}) as Record<string, unknown>;
     if (detail.source !== "runtime_permission") continue;
+    // Do not double-count sibling approvals that were auto-resolved by a single grant click
+    if (
+      detail.autoResolved === true
+      || (ap.decisionNote && /^已随「(?:始终允许|本项目放行|本会话放行)」自动放行/.test(ap.decisionNote.trim()))
+    ) {
+      continue;
+    }
     if (!RUNTIME_POLICY_ACTION_KINDS.has(ap.actionKind)) continue;
 
     const command = typeof detail.command === "string" ? detail.command.trim() : "";
     const cwd = typeof detail.cwd === "string" ? detail.cwd.trim() : undefined;
     const networkHost = typeof detail.networkHost === "string" ? detail.networkHost.trim() : undefined;
     const toolName = typeof detail.toolName === "string" ? detail.toolName.trim() : undefined;
+    if (toolName === "browser_click" || toolName === "browser_type") continue;
     const aiReview = detail.aiAutoReview && typeof detail.aiAutoReview === "object"
       ? (detail.aiAutoReview as Record<string, unknown>)
       : undefined;
@@ -1071,7 +1261,9 @@ export const ADAPTIVE_APPROVAL_CURATOR_SYSTEM_PROMPT = [
   "5. 作用域自适应（scopeKind）：",
   "   - 涉及特定项目脚本（如 scripts/xxx.sh）或具体业务仓库目录时，设为 \"project\" 并填 projectId/cwdPrefix；",
   "   - 属于通用开发者工具/习惯（如 xcodebuild 真机调试、lark-cli 只读查群、gradlew 单测等）时，设为 \"global\"。",
-  "6. 克制收敛：如果近期历史没有值得新增/调整的清晰规律，返回空的 proposals 数组，不要硬凑规则。每条规则必须给出具体、非空的 matchHints（2-6 个小写命令/子命令/脚本/主机特征词）。",
+  "6. 克制收敛与精准匹配：如果近期历史没有值得新增/调整的清晰规律，返回空的 proposals 数组，不要硬凑规则。每条规则必须给出具体、非空的 matchHints（2-6 个小写命令/子命令/脚本/主机特征词）：",
+  "   - `prefer_allow` 的 `scenario` 描述规则生效后的自动放行边界，严禁写入“执行前须确认”“仍需用户确认”“提交用户确认”等与放行矛盾的措辞；",
+  "   - `require_ask` 的 `matchHints` 必须精准锁定具体脚本/子命令/目标，严禁混入宽泛运行环境词（如 `node`、`python3`、`git`、`yarn`、`npm`、`npx`）或裸工作树目录名（目录名限定请使用 `repo:<目录名>` 前缀）。",
   "",
   "严格只输出一个合法 JSON 对象（不要 Markdown 代码块，不要前后多余文字）：",
   '{"summary":"1句中文概括本次整理结论（15-80字）","proposals":[{"op":"upsert"|"tighten"|"retire","targetRuleId":"可选，更新/收敛/淘汰已有规则时填其id","scenario":"1句清晰简体中文描述什么场景下放行或必弹窗（15-100字）","rationale":"1句简短依据，如近期连续批准4次/用户拒批备注","effect":"prefer_allow"|"require_ask","riskTier":"low"|"medium","scopeKind":"global"|"project","projectId":"scopeKind为project时填","cwdPrefix":"可选","actionKinds":["destructive_command"],"matchHints":["xcodebuild","xcrun devicectl"],"evidenceCount":4}]}',
@@ -1130,15 +1322,8 @@ export function buildAdaptiveApprovalCurationMessages(input: {
 export function parseAdaptiveApprovalCurationOutput(raw: string): ParsedAdaptiveApprovalCuration | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  let candidate = trimmed
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-  const firstBrace = candidate.indexOf("{");
-  const lastBrace = candidate.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    candidate = candidate.slice(firstBrace, lastBrace + 1);
-  }
+  const candidate = extractBalancedJsonObject(trimmed);
+  if (!candidate) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(candidate);
@@ -1206,7 +1391,15 @@ export function synthesizeDeterministicProposalsFromEvidence(
     const nonRepoHints = item.hints.filter((h) => !h.startsWith("repo:"));
     const primary = nonRepoHints.find((h) => h.includes(" ") || h.includes("/") || h.startsWith("host:")) ?? nonRepoHints[0];
     if (!primary) continue;
-    const key = `${item.actionKind}\0${item.projectId ?? ""}\0${primary}`;
+    const itemScope = resolveAdaptiveScope({
+      projectId: item.projectId,
+      projectName: item.projectName,
+      cwd: item.cwd,
+      command: item.commandPreview,
+      hints: item.hints,
+    });
+    const scopeClusterKey = itemScope.scopeKind === "project" ? (itemScope.projectId ?? itemScope.cwdPrefix ?? "") : "global";
+    const key = `${item.actionKind}\0${scopeClusterKey}\0${primary}`;
     let entry = clusters.get(key);
     if (!entry) {
       entry = { approvals: [], rejections: [], primaryHint: primary };
@@ -1219,7 +1412,11 @@ export function synthesizeDeterministicProposalsFromEvidence(
   const proposals: AdaptiveApprovalCuratorProposal[] = [];
   for (const cluster of clusters.values()) {
     if (cluster.rejections.length > 0) continue;
-    if (cluster.approvals.length < MIN_AUTO_ALLOW_EVIDENCE) continue;
+    const hasExplicitProjectOrAlways = cluster.approvals.some(
+      (a) => a.chosenOptionId === "accept_project" || a.chosenOptionId === "accept_always",
+    );
+    const minRequired = hasExplicitProjectOrAlways ? 1 : MIN_AUTO_ALLOW_EVIDENCE;
+    if (cluster.approvals.length < minRequired) continue;
     const sample = cluster.approvals[0]!;
     const mergedHints = [...new Set(cluster.approvals.flatMap((a) => a.hints))].slice(0, 6);
     if (checkAdaptivePolicyHardRedline({
@@ -1322,9 +1519,13 @@ export function applyCuratedAdaptiveApprovalProposals(
     const effect: AdaptiveApprovalPolicyEffect = prop.op === "tighten"
       ? "require_ask"
       : (prop.effect === "require_ask" ? "require_ask" : "prefer_allow");
-    const scenario = prop.scenario ? boundText(scrubDiagnosticText(prop.scenario.replace(/\s+/g, " ").trim()), 260) : "";
+    const rawScenario = prop.scenario ? boundText(scrubDiagnosticText(prop.scenario.replace(/\s+/g, " ").trim()), 260) : "";
+    const scenario = effect === "prefer_allow"
+      ? boundText(sanitizePreferAllowScenario(rawScenario), 260)
+      : rawScenario;
     const rationale = prop.rationale ? boundText(scrubDiagnosticText(prop.rationale.replace(/\s+/g, " ").trim()), 220) : undefined;
-    const matchHints = (prop.matchHints ?? []).map(normalizeHint).filter((h): h is string => Boolean(h));
+    const rawMatchHints = (prop.matchHints ?? []).map(normalizeHint).filter((h): h is string => Boolean(h));
+    const matchHints = effect === "require_ask" ? sanitizeRequireAskMatchHints(rawMatchHints) : rawMatchHints;
     const actionKinds: ApprovalActionKind[] = prop.actionKinds && prop.actionKinds.length > 0
       ? [...new Set(prop.actionKinds)]
       : ["destructive_command"];
@@ -1333,6 +1534,11 @@ export function applyCuratedAdaptiveApprovalProposals(
       const idx = rules.findIndex((r) => r.id === prop.targetRuleId);
       if (idx >= 0) {
         const prev = rules[idx]!;
+        // When curator explicitly supplies refined matchHints for a targetRuleId, replace instead of
+        // unioning so previously polluted broad hints (e.g. `node`) can actually be pruned.
+        const nextHints = matchHints.length > 0
+          ? matchHints
+          : sanitizeRequireAskMatchHints(prev.matchHints);
         rules[idx] = {
           ...prev,
           effect: "require_ask",
@@ -1340,7 +1546,7 @@ export function applyCuratedAdaptiveApprovalProposals(
           riskTier: "medium",
           ...(scenario.length >= 6 ? { scenario } : {}),
           ...(rationale ? { rationale } : {}),
-          ...(matchHints.length > 0 ? { matchHints: [...new Set([...prev.matchHints, ...matchHints])].slice(0, 12) } : {}),
+          matchHints: nextHints,
           updatedAt: now,
           expiresAt: undefined,
         };
@@ -1400,19 +1606,35 @@ export function applyCuratedAdaptiveApprovalProposals(
         // Any rejection in recent evidence blocks auto-relaxation
         continue;
       }
-      if (supportedApprovals < MIN_AUTO_ALLOW_EVIDENCE) {
-        // Require at least 3 real approvals (unless user explicitly noted allow in a decisionNote)
-        const hasExplicitAllowNote = input.evidence.some(
-          (ev) => ev.status === "approved"
-            && Boolean(ev.decisionNote)
-            && /(?:以后|后续|下次|始终|一直|默认|不用问|直接放行|自动放行|always allow)/i.test(ev.decisionNote!)
-            && hintOverlapScore(matchHints, ev.hints, `${ev.title} ${ev.commandPreview ?? ""}`.toLowerCase()) >= 2,
-        );
-        if (!hasExplicitAllowNote) continue;
+      const hasExplicitAllowEvidence = input.evidence.some(
+        (ev) => ev.status === "approved"
+          && (
+            ev.chosenOptionId === "accept_project"
+            || ev.chosenOptionId === "accept_always"
+            || (
+              Boolean(ev.decisionNote)
+              && /(?:以后|后续|下次|始终|一直|默认|不用问|直接放行|自动放行|always allow)/i.test(ev.decisionNote!)
+            )
+          )
+          && hintOverlapScore(matchHints, ev.hints, `${ev.title} ${ev.commandPreview ?? ""}`.toLowerCase()) >= 2,
+      );
+      const isProjectScopedReversibleL1 =
+        scope.scopeKind === "project"
+        && Boolean(scope.projectId)
+        && effectiveRiskTier === "medium"
+        && !IRREVERSIBLE_OR_SENSITIVE_MEDIUM_RE.test([scenario, rationale ?? "", ...matchHints].join("\n"));
+      const minApprovalsNeeded = isProjectScopedReversibleL1 ? 2 : MIN_AUTO_ALLOW_EVIDENCE;
+      if (supportedApprovals < minApprovalsNeeded && !hasExplicitAllowEvidence) {
+        continue;
       }
       effectiveEvidence = Math.max(supportedApprovals, 1);
-      if (state.mode === "suggest_only" || effectiveRiskTier === "medium") {
+      if (state.mode === "suggest_only") {
         desiredStatus = "suggested";
+      } else if (effectiveRiskTier === "medium") {
+        // Global medium-risk rules ALWAYS land as `suggested` for explicit user confirmation;
+        // project-scoped reversible L1 rules (with >=2 same-project approvals or explicit `accept_project`)
+        // can auto-activate within that project while staying fully audit-logged and revocable.
+        desiredStatus = isProjectScopedReversibleL1 ? "active" : "suggested";
       } else {
         desiredStatus = "active";
       }
@@ -1433,6 +1655,11 @@ export function applyCuratedAdaptiveApprovalProposals(
       // Do not overwrite user-pinned/paused/manual status with an auto-learned upsert
       if (prev.source === "user_pinned" && effect === "prefer_allow") continue;
       if (prev.status === "paused" && effect === "prefer_allow") continue;
+      const nextHints = prop.targetRuleId && matchHints.length > 0
+        ? matchHints
+        : (effect === "require_ask"
+            ? sanitizeRequireAskMatchHints([...prev.matchHints, ...matchHints])
+            : [...new Set([...prev.matchHints, ...matchHints])].slice(0, 12));
       rules[existingIdx] = {
         ...prev,
         scenario,
@@ -1440,7 +1667,7 @@ export function applyCuratedAdaptiveApprovalProposals(
         effect,
         riskTier: effectiveRiskTier,
         actionKinds: [...new Set([...prev.actionKinds, ...actionKinds])],
-        matchHints: [...new Set([...prev.matchHints, ...matchHints])].slice(0, 12),
+        matchHints: nextHints,
         status: prev.status === "active" ? "active" : desiredStatus,
         evidenceCount: Math.max(prev.evidenceCount, effectiveEvidence),
         updatedAt: now,

@@ -126,11 +126,28 @@ function TaskUsage({ taskId, active, ...identities }: UsageIdentities & { taskId
   );
 }
 
-export function TaskRailPreview({ id, matter, project, subtitle, ...identities }: UsageIdentities & {
+export interface TaskRailPreviewAction {
+  label: string;
+  tone?: "default" | "warn";
+  busy?: boolean;
+  onClick: () => void;
+}
+
+export function TaskRailPreview({
+  id,
+  matter,
+  project,
+  subtitle,
+  quickAction,
+  secondaryAction,
+  ...identities
+}: UsageIdentities & {
   id: string;
   matter: MatterSummary;
   project?: TaskProject;
   subtitle: string;
+  quickAction?: TaskRailPreviewAction;
+  secondaryAction?: TaskRailPreviewAction;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
@@ -138,6 +155,12 @@ export function TaskRailPreview({ id, matter, project, subtitle, ...identities }
     const row = ref.current?.parentElement;
     if (row) return attachTooltip(row, { hoverable: true, onOpenChange: setOpen });
   }, []);
+
+  const closePopover = () => {
+    try {
+      ref.current?.hidePopover?.();
+    } catch { /* ignore */ }
+  };
 
   const { task } = matter;
   const owner = identities.agentsById.get(matter.ownerAgentId);
@@ -160,6 +183,38 @@ export function TaskRailPreview({ id, matter, project, subtitle, ...identities }
         </div>
       )}
       {open && <TaskUsage taskId={task.id} active={!!matter.hasActiveTaskWork} {...identities} />}
+      {(quickAction || secondaryAction) && (
+        <div className="pp-task-preview-actions">
+          {quickAction && (
+            <button
+              type="button"
+              className="pp-task-preview-action-btn"
+              data-primary="true"
+              data-tone={quickAction.tone ?? "default"}
+              disabled={quickAction.busy}
+              onClick={() => {
+                closePopover();
+                quickAction.onClick();
+              }}
+            >
+              {quickAction.label}
+            </button>
+          )}
+          {secondaryAction && (
+            <button
+              type="button"
+              className="pp-task-preview-action-btn"
+              disabled={secondaryAction.busy}
+              onClick={() => {
+                closePopover();
+                secondaryAction.onClick();
+              }}
+            >
+              {secondaryAction.label}
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }

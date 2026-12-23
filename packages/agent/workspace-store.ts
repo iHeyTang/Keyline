@@ -1,6 +1,7 @@
 import { parseMaterialInput } from "./material-input.ts";
 import { parseToolRecommendation } from "./tool-recommendation.ts";
 import { randomUUID } from "node:crypto";
+import { createSideChatChannelId } from "./task-side-chat.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { localRuntimePath } from "./windows-path.ts";
@@ -15,7 +16,7 @@ import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./qu
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import { slugifyProjectName } from "./project-wiki.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, UNBOUND_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, MICRO_TOOL_TRIGGER_INTENTS, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
@@ -329,7 +330,7 @@ export class WorkspaceStore {
     }
   }
 
-  initialize() {
+  initialize(options?: { deferPostV11Indexes?: boolean }) {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS organizations (
         id TEXT PRIMARY KEY,
@@ -383,7 +384,7 @@ export class WorkspaceStore {
         mcp_policy_json TEXT NOT NULL,
         memory_mode TEXT NOT NULL DEFAULT 'shared_global'
           CHECK(memory_mode IN ('shared_global', 'private_only', 'read_global_write_private')),
-        execution_safety_mode TEXT NOT NULL DEFAULT 'approve_high_risk'
+        execution_safety_mode TEXT NOT NULL DEFAULT 'auto_approve'
           CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'auto_approve', 'full_auto')),
         max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
         sort_order INTEGER,
@@ -410,7 +411,10 @@ export class WorkspaceStore {
         pinned INTEGER NOT NULL DEFAULT 0 CHECK(pinned IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         org_id TEXT,
+        parent_task_id TEXT,
         last_activity_at INTEGER NOT NULL,
+        last_reply_at INTEGER,
+        last_viewed_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
@@ -706,6 +710,11 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
       CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
     `);
+    if (!options?.deferPostV11Indexes) {
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC);
+      `);
+    }
   }
 
   migrateLegacyDataToDefaultOrgIfNeeded(at = Date.now()) {
@@ -1954,11 +1963,15 @@ export class WorkspaceStore {
     const existing = (agent.orgId
       ? this.db.prepare(`SELECT * FROM channels
           WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ? AND org_id = ?
+            AND parent_task_id IS NULL
             AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+            AND substr(id, 1, 9) != 'sidechat:'
           ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id, agent.orgId)
       : this.db.prepare(`SELECT * FROM channels
           WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ?
+            AND parent_task_id IS NULL
             AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
+            AND substr(id, 1, 9) != 'sidechat:'
           ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id)) as ChannelRow | undefined;
     if (existing) return this.attachMembers(existing);
     return this.createChannel({
@@ -2003,7 +2016,7 @@ export class WorkspaceStore {
       ? input.executionSafetyMode
       : (existingRow?.execution_safety_mode && SAFETY_MODES.includes(existingRow.execution_safety_mode)
         ? existingRow.execution_safety_mode
-        : "approve_high_risk");
+        : DEFAULT_EXECUTION_SAFETY_MODE);
     if (!SAFETY_MODES.includes(executionSafetyMode)) throw new Error("安全执行档位无效。");
     const maxConcurrency = input.maxConcurrency ?? 2;
     if (!Number.isSafeInteger(maxConcurrency) || maxConcurrency < 1 || maxConcurrency > 8) {
@@ -2445,6 +2458,7 @@ export class WorkspaceStore {
     return {
       id: row.id,
       ...(row.org_id ? { orgId: row.org_id } : {}),
+      ...(row.parent_task_id ? { parentTaskId: row.parent_task_id } : {}),
       kind: row.kind,
       title: row.title,
       description: row.description,
@@ -2455,15 +2469,23 @@ export class WorkspaceStore {
       archived: Boolean(row.archived),
       ...(members.length ? { members } : {}),
       lastActivityAt: row.last_activity_at,
+      ...(row.last_reply_at !== null && row.last_reply_at !== undefined ? { lastReplyAt: row.last_reply_at } : {}),
+      ...(row.last_viewed_at !== null && row.last_viewed_at !== undefined ? { lastViewedAt: row.last_viewed_at } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
   }
 
-  listChannels(includeArchived = false, orgId?: string): Channel[] {
+  listChannels(includeArchived = false, orgId?: string, parentTaskId?: string): Channel[] {
     const conditions: string[] = [];
     const params: (string | number)[] = [];
     if (!includeArchived) conditions.push("archived = 0");
+    if (parentTaskId) {
+      conditions.push("parent_task_id = ?");
+      params.push(assertId(parentTaskId, "关联任务标识"));
+    } else {
+      conditions.push("parent_task_id IS NULL");
+    }
     if (orgId) {
       conditions.push("org_id = ?");
       params.push(orgId);
@@ -2476,6 +2498,11 @@ export class WorkspaceStore {
     return rows.map((row) => this.attachMembers(row));
   }
 
+  findChannel(id: string): Channel | undefined {
+    const row = this.db.prepare("SELECT * FROM channels WHERE id = ?").get(assertId(id, "频道标识")) as ChannelRow | undefined;
+    return row ? this.attachMembers(row) : undefined;
+  }
+
   getChannel(id: string): Channel {
     const row = this.db.prepare("SELECT * FROM channels WHERE id = ?").get(assertId(id, "频道标识")) as ChannelRow | undefined;
     if (!row) throw new Error("找不到这个频道。");
@@ -2483,7 +2510,10 @@ export class WorkspaceStore {
   }
 
   createChannel(input: ChannelInput, at = Date.now()): Channel {
-    const id = input.id ? assertId(input.id, "频道标识") : `channel:${randomUUID()}`;
+    const parentTaskId = input.parentTaskId ? assertId(input.parentTaskId, "关联任务标识") : null;
+    const id = input.id
+      ? assertId(input.id, "频道标识")
+      : (parentTaskId ? createSideChatChannelId() : `channel:${randomUUID()}`);
     if (!CHANNEL_KINDS.includes(input.kind)) throw new Error("频道类型无效。");
     const title = assertText(input.title, "频道名称", 160);
     const description = assertText(input.description ?? "", "频道说明", 1_024, true);
@@ -2498,9 +2528,9 @@ export class WorkspaceStore {
     const guardrails = normalizeGuardrails(input.guardrails);
 
     this.db.prepare(`INSERT INTO channels
-      (id, org_id, kind, title, description, primary_agent_id, default_cwd, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
-      .run(id, finalOrgId, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
+      (id, org_id, parent_task_id, kind, title, description, primary_agent_id, default_cwd, guardrails_json, pinned, archived, last_activity_at, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`)
+      .run(id, finalOrgId, parentTaskId, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
         Number(Boolean(input.pinned)), at, at, at);
 
     if (input.kind === "team") {
@@ -2564,6 +2594,24 @@ export class WorkspaceStore {
   touchChannel(channelId: string, at = Date.now()) {
     this.db.prepare("UPDATE channels SET last_activity_at = MAX(last_activity_at, ?), updated_at = MAX(updated_at, ?) WHERE id = ?")
       .run(at, at, channelId);
+  }
+
+  recordChannelReply(channelId: string, at = Date.now()) {
+    this.db.prepare(`UPDATE channels SET
+      last_reply_at = MAX(COALESCE(last_reply_at, 0), ?),
+      last_activity_at = MAX(last_activity_at, ?),
+      updated_at = MAX(updated_at, ?)
+      WHERE id = ?`)
+      .run(at, at, at, channelId);
+  }
+
+  markChannelViewed(channelId: string, at = Date.now()): Channel | undefined {
+    const id = assertId(channelId, "频道标识");
+    const row = this.db.prepare("SELECT id FROM channels WHERE id = ?").get(id);
+    if (!row) return undefined;
+    this.db.prepare("UPDATE channels SET last_viewed_at = MAX(COALESCE(last_viewed_at, 0), ?) WHERE id = ?")
+      .run(at, id);
+    return this.getChannel(id);
   }
 
   // --- Channel Sessions (External CLI Resume Binding) ---
@@ -4025,97 +4073,6 @@ export class WorkspaceStore {
         cacheCount(input.cachedInputTokens),
         cacheCount(input.cacheWriteTokens),
       );
-  }
-
-  getMonthlyAgentSpend(agentId: string, now = Date.now()): {
-    agentId: string;
-    inputTokens: number;
-    outputTokens: number;
-    estimatedCostUsd: number;
-    runCount: number;
-  } {
-    const d = new Date(now);
-    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
-    const row = this.db.prepare(`SELECT
-      COALESCE(SUM(input_tokens), 0) AS inputTokens,
-      COALESCE(SUM(output_tokens), 0) AS outputTokens,
-      COALESCE(SUM(estimated_cost_usd), 0) AS estimatedCostUsd,
-      COUNT(*) AS runCount
-      FROM usage_ledger WHERE agent_id = ? AND created_at >= ?`)
-      .get(agentId, monthStart) as {
-        inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number;
-      } | undefined;
-    return {
-      agentId,
-      inputTokens: Number(row?.inputTokens ?? 0),
-      outputTokens: Number(row?.outputTokens ?? 0),
-      estimatedCostUsd: Number(row?.estimatedCostUsd ?? 0),
-      runCount: Number(row?.runCount ?? 0),
-    };
-  }
-
-  getBudgetSpendSnapshot(options: {
-    agentId?: string;
-    projectId?: string;
-    now?: number;
-  } = {}): {
-    dailyUsd: number;
-    weeklyUsd: number;
-    monthlyUsd: number;
-    automationDailyUsd: number;
-    agentMonthlyUsd: number;
-    projectMonthlyUsd: number;
-  } {
-    const now = options.now ?? Date.now();
-    const d = new Date(now);
-    const todayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-    const weekStart = todayStart - 6 * 86_400_000;
-    const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
-
-    const totals = this.db.prepare(`SELECT
-      COALESCE(SUM(CASE WHEN ul.created_at >= ? THEN ul.estimated_cost_usd ELSE 0 END), 0) AS dailyUsd,
-      COALESCE(SUM(CASE WHEN ul.created_at >= ? THEN ul.estimated_cost_usd ELSE 0 END), 0) AS weeklyUsd,
-      COALESCE(SUM(CASE WHEN ul.created_at >= ? THEN ul.estimated_cost_usd ELSE 0 END), 0) AS monthlyUsd,
-      COALESCE(SUM(CASE WHEN ul.created_at >= ? AND bt.schedule_id IS NOT NULL THEN ul.estimated_cost_usd ELSE 0 END), 0) AS automationDailyUsd
-      FROM usage_ledger ul
-      LEFT JOIN background_tasks bt ON bt.id = ul.root_task_id
-      WHERE ul.created_at >= ?`).get(
-      todayStart,
-      weekStart,
-      monthStart,
-      todayStart,
-      Math.min(weekStart, monthStart),
-    ) as {
-      dailyUsd: number;
-      weeklyUsd: number;
-      monthlyUsd: number;
-      automationDailyUsd: number;
-    } | undefined;
-
-    const agentMonthlyUsd = options.agentId
-      ? this.getMonthlyAgentSpend(options.agentId, now).estimatedCostUsd
-      : 0;
-
-    let projectMonthlyUsd = 0;
-    if (options.projectId) {
-      const projRow = this.db.prepare(`SELECT
-        COALESCE(SUM(ul.estimated_cost_usd), 0) AS projectMonthlyUsd
-        FROM usage_ledger ul
-        INNER JOIN background_tasks bt ON bt.id = ul.root_task_id
-        WHERE bt.project_id = ? AND ul.created_at >= ?`).get(options.projectId, monthStart) as {
-        projectMonthlyUsd: number;
-      } | undefined;
-      projectMonthlyUsd = Number(projRow?.projectMonthlyUsd ?? 0);
-    }
-
-    return {
-      dailyUsd: Number(totals?.dailyUsd ?? 0),
-      weeklyUsd: Number(totals?.weeklyUsd ?? 0),
-      monthlyUsd: Number(totals?.monthlyUsd ?? 0),
-      automationDailyUsd: Number(totals?.automationDailyUsd ?? 0),
-      agentMonthlyUsd,
-      projectMonthlyUsd,
-    };
   }
 
   listMonthlySpendByAgent(now = Date.now()): Record<string, {

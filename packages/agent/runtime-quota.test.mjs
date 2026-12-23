@@ -8,6 +8,7 @@ import { extractAcpUsage } from "./runtime-adapter.ts";
 import {
   detectRateLimitFromErrorText,
   maskAccountEmail,
+  matchQuotaWindowsForModel,
   parseAgyUsagePayload,
   parseClaudeAuthStatusPayload,
   parseCodexQuotaPayload,
@@ -705,4 +706,47 @@ test("RuntimeQuotaService classifies Hermes and OpenClaw billing modes cleanly",
   assert.equal(hermes?.billingMode, "mixed");
   assert.equal(openclaw?.planLabel, "多模型 / Gateway");
   assert.equal(openclaw?.billingMode, "mixed");
+});
+
+test("RuntimeQuotaService evaluates quota window groups and rate-limit cooldowns per model", () => {
+  const now = Date.parse("2026-12-23T06:00:00Z");
+  const service = new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({}),
+    nowFn: () => now,
+  });
+  const agy = {
+    id: "rt:agy",
+    name: "Antigravity",
+    kind: "cli_process",
+    preset: "agy",
+    available: true,
+    config: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+  const windows = [
+    { id: "gem-5h", group: "Gemini", label: "Gemini · 5 小时", usedPercent: 100, remainingPercent: 0, status: "limit_reached" },
+    { id: "cg-5h", group: "Claude/GPT", label: "Claude/GPT · 5 小时", usedPercent: 10, remainingPercent: 90, status: "ok" },
+  ];
+  assert.deepEqual(matchQuotaWindowsForModel("gemini-2.5-pro", windows).map((w) => w.id), ["gem-5h"]);
+  assert.deepEqual(matchQuotaWindowsForModel("claude-opus-4-6", windows).map((w) => w.id), ["cg-5h"]);
+  assert.deepEqual(matchQuotaWindowsForModel("gpt-5.4", windows).map((w) => w.id), ["cg-5h"]);
+
+  service.recordStreamQuota(agy.id, { windows });
+  assert.equal(service.getQuickHealth(agy, now, "gemini-2.5-pro").status, "rate_limited");
+  assert.equal(service.getQuickHealth(agy, now, "claude-opus-4-6").status, "ok");
+  assert.equal(service.getQuickHealth(agy, now, "claude-opus-4-6").maxUsedPercent, 10);
+
+  // Model-scoped rate-limit alerts only block the failed model without blocking sibling models
+  service.purgeProviderState(agy.id);
+  service.recordRateLimitAlert(agy.id, { message: "429 opus", detectedAt: now }, 600_000, { model: "claude-opus-4-6" });
+  assert.equal(service.getQuickHealth(agy, now, "claude-opus-4-6").status, "rate_limited");
+  assert.equal(service.getQuickHealth(agy, now, "gemini-2.5-pro").status, "ok");
+  assert.equal(service.getQuickHealth(agy, now).status, "rate_limited");
+
+  // Clearing a different model leaves claude-opus-4-6 cooldown intact; full clear removes all
+  service.clearRateLimitAlert(agy.id, { model: "gemini-2.5-pro" });
+  assert.equal(service.getQuickHealth(agy, now, "claude-opus-4-6").status, "rate_limited");
+  service.clearRateLimitAlert(agy.id);
+  assert.equal(service.getQuickHealth(agy, now, "claude-opus-4-6").status, "ok");
 });

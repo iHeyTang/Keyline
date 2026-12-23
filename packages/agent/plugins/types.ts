@@ -1,5 +1,6 @@
 import type {
   ConnectorFieldSpec,
+  ConnectorPlatform,
   ConnectorSecretFieldSpec,
   ConnectorSidecarInstallManager,
   ConnectorSidecarSource,
@@ -13,7 +14,7 @@ import type { CapabilityDeclarations } from "./capability-types.ts";
 import type { MicroToolTriggerIntent, ToolRegistryRecord } from "../protocol.ts";
 
 export const KEYLINE_PLUGIN_SCHEMA_VERSION = 1 as const;
-export const MAX_SUPPORTED_PLUGIN_SCHEMA = 3 as const;
+export const MAX_SUPPORTED_PLUGIN_SCHEMA = 4 as const;
 export const KEYLINE_CAPABILITY_SCHEMA_VERSION = 2 as const;
 export const KEYLINE_PLUGIN_MANIFEST_FILE = "manifest.json";
 export const KEYLINE_PLUGIN_REGISTRY_FILE = "registry.json";
@@ -83,7 +84,7 @@ export const KEYLINE_PLUGIN_ELEVATED_PERMISSIONS: readonly KeylinePluginPermissi
   "ui:webview",
 ];
 
-export type KeylinePluginRuntimeMode = "daemon" | "sandbox-fn";
+export type KeylinePluginRuntimeMode = "daemon" | "sandbox-fn" | "declarative";
 
 export interface KeylinePluginSidecarInstallSpec {
   manager: ConnectorSidecarInstallManager;
@@ -412,10 +413,132 @@ export interface PluginIslandSnapshotResponse {
   updatedAt: number;
 }
 
+export interface PluginLegacyGuidanceContribution {
+  skillIds: readonly string[];
+  ownedMcpServers?: readonly { id?: string; argContains?: string }[];
+  hasDynamicPrompt?: boolean;
+  hasWritableDirs?: boolean;
+}
+
+export interface PluginWorkspaceRpcContribution {
+  methods: readonly string[];
+  setupMethods?: readonly string[];
+}
+
+export interface PluginMicroToolHostApiContribution {
+  method: string;
+  permission: string;
+  description: string;
+  riskLevel: "read" | "write";
+  auditCategory?: import("../audit-store.ts").AuditCategory;
+  requiredArgs?: readonly string[];
+}
+
+export interface PluginLegacyToolSchema {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  riskLevel?: "read" | "write";
+  externalTrustAllowed?: boolean;
+  requiresOwner?: boolean;
+  /** Optional MCP policy flag (e.g. `partnerAdmin` or `schedule`) required to expose this tool. */
+  requiresPolicyFlag?: string;
+}
+
+export interface PluginLegacyToolNormalizeRule {
+  tool: string;
+  /** Mode for normalizing legacy tool calls cleanly without in-process code. */
+  kind: "action_dispatch" | "query_dispatch";
+  actionArg?: string;
+  sessionArg?: string;
+  defaultAction?: string;
+  sessionDefaultAction?: string;
+  dispatchMap?: Record<string, string>;
+  queryArg?: string;
+  targetTool?: string;
+}
+
+export interface PluginLegacyActionMapping {
+  legacyTool: string;
+  actionIds: readonly string[];
+  endpointArg?: string;
+  /** Input key mapping from legacy arg name -> capability input key (or direct pass-through if omitted). */
+  argMap?: Record<string, string>;
+  /** Static defaults merged into mapped input. */
+  defaults?: Record<string, unknown>;
+}
+
+export interface PluginLegacyToolsContribution {
+  platform: string;
+  slug?: string;
+  toolset?: {
+    id: string;
+    summary: string;
+    skillHint?: string;
+    matchPattern: string;
+    matchProjectUrls?: boolean;
+  };
+  aliases?: Record<string, string>;
+  normalizeRules?: readonly PluginLegacyToolNormalizeRule[];
+  wantsBrowserExcludePattern?: string;
+  readOnlyTools?: readonly string[];
+  hiddenInReadOnly?: readonly string[];
+  stagedActions?: readonly string[];
+  actionLabels?: Record<string, string>;
+  tools: readonly PluginLegacyToolSchema[];
+  legacyActionMappings?: readonly PluginLegacyActionMapping[];
+}
+
+export interface PluginAutomationSourceSpec {
+  kind: string;
+  defaultIntervalSec: number;
+  seedExistingDefault?: boolean;
+}
+
+export interface PluginAutomationContribution {
+  sources?: readonly PluginAutomationSourceSpec[];
+  stagedActions?: readonly { type: string; label: string }[];
+  supportsDraft?: boolean;
+}
+
+export interface PluginBackgroundRuntimeContribution {
+  syncEntity?: string;
+  watcherSummaryPrefix?: string;
+  watcherSummaryHeaderTemplate?: string;
+}
+
+export interface PluginRepositoryMaintenancePolicy {
+  id: string;
+  repository: string;
+  host?: string;
+  apiBaseUrl?: string;
+  baseBranch: string;
+  branchPrefix: string;
+  actions: readonly string[];
+  approvalSummary: string;
+  approvalSummaryEn?: string;
+  repairSummary: string;
+  legacyGrantPluginVersion?: string;
+}
+
+export interface PluginRepositoryDeliveryContribution {
+  remoteProviders: readonly string[];
+  supportsAutomation?: boolean;
+  maintenancePolicies?: readonly PluginRepositoryMaintenancePolicy[];
+}
+
 export interface KeylinePluginContributes extends Partial<CapabilityDeclarations> {
-  /** Privileged connector ABI. Installing requires a matching host trust pin. */
-  provider?: {id:string;entry:string};
+  /** Static JSON path inside package describing Settings/Partner UI (`ui/index.json`). */
+  connectorUi?: string;
   connectors?: readonly PluginConnectorContribution[];
+  legacySkills?: readonly import("./capability-types.ts").CapabilitySkillDeclaration[];
+  legacyGuidance?: PluginLegacyGuidanceContribution;
+  workspaceRpc?: PluginWorkspaceRpcContribution;
+  microToolHostApis?: readonly PluginMicroToolHostApiContribution[];
+  legacyTools?: PluginLegacyToolsContribution;
+  automation?: PluginAutomationContribution;
+  backgroundRuntime?: PluginBackgroundRuntimeContribution;
+  repositoryDelivery?: PluginRepositoryDeliveryContribution;
   workspaceHooks?: readonly PluginWorkspaceHookContribution[];
   workspaceDiff?: readonly PluginWorkspaceDiffContribution[];
   projectSettings?: readonly PluginProjectSettingsContribution[];
@@ -429,7 +552,7 @@ export interface KeylinePluginContributes extends Partial<CapabilityDeclarations
 }
 
 export interface KeylinePluginManifest {
-  schemaVersion: 1 | 2 | 3;
+  schemaVersion: 1 | 2 | 3 | 4;
   kind: "plugin";
   slug: string;
   name: string;
@@ -440,6 +563,7 @@ export interface KeylinePluginManifest {
   tagline: string;
   icon?: string;
   os?: readonly KeylinePluginOs[];
+  minAppVersion?: string;
   engines?: { keyline?: string };
   riskLevel: "standard" | "elevated";
   riskNotice?: string;
@@ -450,7 +574,6 @@ export interface KeylinePluginManifest {
 
 export interface KeylinePluginImportPreview {
   pluginSchema?: KeylinePluginManifest["schemaVersion"];
-  connectorProvider?: 1;
   startOnEnable?: boolean;
   upgradeImpact?: { grants:number; partners:number; pending:number };
   addedPermissions?: KeylinePluginPermission[];
@@ -467,6 +590,8 @@ export interface KeylinePluginImportPreview {
   permissions: KeylinePluginPermission[];
   elevatedPermissions: KeylinePluginPermission[];
   os?: readonly KeylinePluginOs[];
+  minAppVersion?: string;
+  enginesKeyline?: string;
   riskLevel: "standard" | "elevated";
   riskNotice?: string;
   contributionSummary: {
@@ -540,7 +665,7 @@ export interface KeylinePluginRecord {
   running: boolean;
   lastError?: string;
   sidecar?: KeylinePluginSidecarStatus;
-  connectorPlatforms?: ExternalConnectorPlatform[];
+  connectorPlatforms?: ConnectorPlatform[];
   connectorEndpointCount?: number;
 }
 

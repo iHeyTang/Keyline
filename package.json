@@ -1,6 +1,6 @@
 {
   "name": "keyline-launcher",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "license": "MIT",
   "private": true,
   "type": "module",
@@ -19,6 +19,7 @@
     "build:web": "vite build --config vite.web.config.ts",
     "tauri": "tauri",
     "prepare:runtime": "node scripts/prepare-runtime.mjs",
+    "gen:a2ui-docs": "node scripts/gen-a2ui-docs.mjs",
     "test:agent": "npm run prepare:runtime -- --runner-only && node scripts/run-tests.mjs agent",
     "test:ui": "node scripts/run-tests.mjs ui",
     "test:core": "npm run test:all",

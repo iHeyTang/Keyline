@@ -127,9 +127,19 @@ test("computeRuntimeHashForBundle matches Rust updater.rs SHA-256 contract byte-
     .update("agent-runner.mjs\0")
     .update("console.log('v1');")
     .update("\0mcp-stdio-bridge.mjs\0")
-    .update("console.log('mcp1');")
-    .digest("hex");
-  assert.equal(actual, expected);
+    .update("console.log('mcp1');");
+  assert.equal(actual, expected.copy().digest("hex"));
+
+  const npmDir = join(runtimeDir, "npm");
+  mkdirSync(npmDir);
+  writeFileSync(join(npmDir, ".keyline-node-release"), "22.23.5-darwin");
+  writeFileSync(join(npmDir, "package.json"), '{"version":"10.9.9"}');
+  assert.equal(computeRuntimeHashForBundle(dir), expected
+    .update("\0npm/.keyline-node-release\0")
+    .update("22.23.5-darwin")
+    .update("\0npm/package.json\0")
+    .update('{"version":"10.9.9"}')
+    .digest("hex"));
 });
 
 test("StagedUpdateBanner copy helpers describe busy, drain, UI-only, release, and auto-resume whisper accurately", () => {

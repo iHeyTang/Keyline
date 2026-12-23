@@ -8,14 +8,10 @@ import {
   normalizeOsSandboxSettings,
   type OsSandboxSettings,
 } from "./os-sandbox.ts";
-import {
-  BUDGET_ROUTING_SETTING_KEY,
-  normalizeBudgetRoutingPolicy,
-  type BudgetRoutingPolicy,
-} from "./budget-router.ts";
+import { KEYLINE_APP_VERSION } from "./app-version.ts";
 import type { AgentStore } from "./store.ts";
 
-export const KEYLINE_APP_VERSION = "0.4.3";
+export { KEYLINE_APP_VERSION };
 export const APP_UPDATE_FEED_SETTING_KEY = "app.update_feed_url";
 const OFFICIAL_UPDATE_ORIGIN = "https://keyline.iheytang.com";
 const OFFICIAL_UPDATE_FEED_URL = `${OFFICIAL_UPDATE_ORIGIN}/v1/meta/region`;
@@ -64,6 +60,58 @@ const SECRET_SCRUB_PATTERNS: readonly RegExp[] = [
   /((?:password|passwd|secret|token|api_?key|authorization)\s*[:=]\s*["']?)([^\s"',;}{]{6,})/gi,
 ];
 
+const BENIGN_SECRET_TYPE_OR_PROSE_WORDS = new Set([
+  "string",
+  "number",
+  "boolean",
+  "unknown",
+  "any",
+  "void",
+  "never",
+  "object",
+  "undefined",
+  "null",
+  "none",
+  "true",
+  "false",
+  "record",
+  "promise",
+  "array",
+  "buffer",
+  "uint8array",
+  "date",
+  "optional",
+  "required",
+  "default",
+  "refresh",
+  "expired",
+  "missing",
+  "invalid",
+  "rotate",
+  "rotation",
+  "error",
+  "failed",
+  "status",
+  "header",
+  "prefix",
+  "format",
+  "length",
+  "scope",
+  "budget",
+  "usage",
+  "count",
+  "limit",
+  "check",
+  "verify",
+  "update",
+  "revoke",
+  "clear",
+  "empty",
+  "bearer",
+  "basic",
+  "oauth",
+]);
+
 function isBenignCodeSecretExpression(prefix: string, rawValue: string): boolean {
   // Quoted values (e.g. token="...") are always scrubbed as potential literal secrets.
   if (/["']$/.test(prefix)) return false;
@@ -72,7 +120,15 @@ function isBenignCodeSecretExpression(prefix: string, rawValue: string): boolean
   // are code expressions rather than literal secrets.
   if (/^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_:-]*\})$/.test(rawValue)) return true;
   if (/^[A-Za-z_][A-Za-z0-9_.]*(?:\(|\[)/.test(rawValue)) return true;
-  if (/^(?:undefined|null|none|true|false)$/i.test(rawValue)) return true;
+  const lower = rawValue.replace(/[?)>,]+$/, "").toLowerCase();
+  if (BENIGN_SECRET_TYPE_OR_PROSE_WORDS.has(lower)) return true;
+  // Dotted member access like `cfg.apiKey` / `opts.token` or typed generic `Promise<string>`
+  if (/^[a-zA-Z_][a-zA-Z0-9_]*\.[a-zA-Z_][a-zA-Z0-9_.]*$/.test(rawValue)) return true;
+  // Plain camelCase / snake_case code identifier without digits or high-entropy symbols
+  // (e.g. `const secret = mySecret`, `token = refreshToken`)
+  if (/^[a-z][a-zA-Z_]{4,28}$/.test(rawValue) && (/[A-Z]/.test(rawValue) || rawValue.includes("_"))) {
+    return true;
+  }
   return false;
 }
 
@@ -278,10 +334,6 @@ export function exportDiagnosticBundle(
   const sandboxSettings = normalizeOsSandboxSettings(
     store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
   );
-  const budgetSettings = normalizeBudgetRoutingPolicy(
-    store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
-  );
-
   const counts = {
     organizations: orgs.length,
     projects: projects.length,
@@ -316,11 +368,6 @@ export function exportDiagnosticBundle(
     counts,
     security: {
       osSandbox: sandboxSettings,
-      budgetGuardrails: {
-        dailyBudgetUsd: budgetSettings.dailyBudgetUsd ?? null,
-        tieredRoutingEnabled: budgetSettings.tieredRoutingEnabled,
-        onExceedAction: budgetSettings.onExceedAction,
-      },
     },
     connectors,
   };

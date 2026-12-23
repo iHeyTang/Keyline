@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import test from "node:test";
 import { nodeShimTarget, runtimeCommand, windowsBatchCommand, windowsExecutable, spawnRuntime } from "./runtime-command.ts";
 import { localRuntimePath } from "./windows-path.ts";
 import { canAutoInstallRuntime, RUNTIME_CATALOG_BY_PRESET } from "./runtime-catalog.ts";
-import { probeRuntimeCommand, resolveExecutable, runVersionProbe } from "./runtime-adapter.ts";
+import { probeRuntimeCommand, resolveExecutable, runVersionProbe, setExtraRuntimeBinDirs } from "./runtime-adapter.ts";
 
 test("Win32 PATH skips extensionless shell wrappers and prefers native executable", () => {
   const root = String.raw`C:\Users\张 三\AppData\Roaming\npm`;
@@ -30,6 +30,34 @@ test("npm global and local Windows shims resolve to a direct Node entry", () => 
   assert.equal(nodeShimTarget(win32.join(root, "other.cmd"), "echo hello %*"), undefined);
   const buddy = String.raw`@tencent-ai\codebuddy-code\bin\codebuddy`;
   assert.equal(nodeShimTarget(win32.join(root, "codebuddy.cmd"), global.replace(target, buddy)), win32.join(root, "node_modules", buddy));
+});
+
+test("managed npm CLI uses the agent Node without changing user-project executable resolution", {
+  skip: process.platform === "win32",
+}, t => {
+  const root = mkdtempSync(join(tmpdir(), "keyline-managed-command-"));
+  t.after(() => {
+    setExtraRuntimeBinDirs([]);
+    rmSync(root, { recursive: true, force: true });
+  });
+  const managedBin = join(root, "managed", "node_modules", ".bin");
+  const entry = join(managedBin, "..", "example", "cli");
+  const executable = join(managedBin, "example");
+  const projectCli = join(root, "project", "node_modules", ".bin", "example");
+  mkdirSync(managedBin, { recursive: true });
+  mkdirSync(dirname(entry), { recursive: true });
+  mkdirSync(dirname(projectCli), { recursive: true });
+  writeFileSync(entry, "#!/usr/bin/env node\n", { mode: 0o755 });
+  symlinkSync(entry, executable);
+  symlinkSync(entry, projectCli);
+  setExtraRuntimeBinDirs([managedBin]);
+
+  assert.deepEqual(runtimeCommand(executable, ["--version"]), {
+    executable: process.execPath, args: [realpathSync(entry), "--version"],
+  });
+  assert.deepEqual(runtimeCommand(projectCli, ["--version"]), {
+    executable: projectCli, args: ["--version"],
+  });
 });
 
 test("Only ordinary Win32 drive paths lose the verbatim prefix", () => {

@@ -2,7 +2,12 @@ import {
   extractFirstApprovalExternalUrl,
   normalizeApprovalExternalUrl,
 } from "../../packages/agent/approval-links.ts";
-import { isRepositoryMaintenanceApproval } from "../../packages/agent/protocol.ts";
+import {
+  CUSTOM_DECISION_OPTION_ID,
+  isCustomDecisionOptionId,
+  isRepositoryMaintenanceApproval,
+} from "../../packages/agent/protocol.ts";
+export { CUSTOM_DECISION_OPTION_ID, isCustomDecisionOptionId };
 import type {
   AgentProfile,
   ApprovalActionKind,
@@ -306,6 +311,7 @@ export interface ApprovalDetailSummary {
   preferenceKey?: string;
   canRememberPreference: boolean;
   shouldRenderChoiceList: boolean;
+  supportsCustomDecision: boolean;
   secretInput?: ApprovalSecretInputMeta;
   capabilityGrant?: ApprovalCapabilityGrantMeta;
 }
@@ -572,10 +578,8 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
       || Boolean(preferenceKey)
       || hasOptionPreferenceRule
     );
-  const hasOptionDescriptions = opts.some((o) => Boolean(o.description?.trim()));
-  const shouldRenderChoiceList = approval.actionKind === "owner_escalation"
-    && opts.length >= 2
-    && (hasOptionDescriptions || questionKind === "choice" || Boolean(explicitRecommended));
+  const supportsCustomDecision = approval.actionKind === "owner_escalation";
+  const shouldRenderChoiceList = approval.actionKind === "owner_escalation";
 
   return {
     ...(engineLabel ? { engineLabel } : {}),
@@ -615,6 +619,7 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     ...(preferenceKey ? { preferenceKey } : {}),
     canRememberPreference,
     shouldRenderChoiceList,
+    supportsCustomDecision,
     ...(secretInput ? { secretInput } : {}),
     ...(capabilityGrant ? { capabilityGrant } : {}),
   };
@@ -726,6 +731,61 @@ export function resolveApprovalOptions(
     ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone !== "primary"),
     ...withAutoSend.filter((o) => !isRejectApprovalOption(o) && o.tone === "primary"),
   ];
+}
+
+export function formatResolvedApprovalOptionLabel(
+  approval: Pick<ApprovalRequest, "actionKind" | "chosenOptionId" | "options" | "detail">,
+  platform?: string,
+): string | undefined {
+  const chosenId = approval.chosenOptionId?.trim();
+  if (!chosenId) return undefined;
+  if (isCustomDecisionOptionId(chosenId)) {
+    return tr("自定义拍板指示", "Custom decision instruction");
+  }
+  const chosen = approval.options?.find((opt) => opt.id === chosenId);
+  if (chosen?.label?.trim()) return chosen.label.trim();
+  const secretCopy = approval.actionKind === "secret_input"
+    ? getSecretInputCopy(
+        extractApprovalDetailSummary(approval as ApprovalRequest).secretInput?.targetKind ?? "keychain_generic",
+        platform,
+      )
+    : undefined;
+  if (chosenId === "secret_saved") {
+    return secretCopy?.resolvedLabel ?? tr("已安全保存凭据", "Credentials saved securely");
+  }
+  if (chosenId === "cancel" && approval.actionKind === "secret_input") {
+    return secretCopy?.cancelLabel ?? tr("暂不配置", "Skip for now");
+  }
+  if (chosenId === "accept_project") {
+    return tr("本项目同类放行", "Allowed in project");
+  }
+  if (chosenId === "accept_session") {
+    return tr("本会话同类放行", "Allowed for session");
+  }
+  if (chosenId === "accept_always") {
+    return tr("始终允许", "Always allowed");
+  }
+  if (chosenId === "accept") {
+    return tr("已允许本次", "Allowed once");
+  }
+  if (chosenId === "approve_and_auto_send") {
+    return tr("批准并以后自动发送", "Approve & auto-send in future");
+  }
+  if (chosenId === "approve_send") {
+    return tr("批准发送", "Approve & send");
+  }
+  if (chosenId === "reject") {
+    return approval.actionKind === "external_send"
+      ? tr("取消发送", "Cancel send")
+      : tr("暂不采用", "Declined");
+  }
+  if (chosenId === "cancel") {
+    return tr("已取消", "Cancelled");
+  }
+  if (chosenId === "decline") {
+    return tr("已拒绝", "Denied");
+  }
+  return undefined;
 }
 
 /**

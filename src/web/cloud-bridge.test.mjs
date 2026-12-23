@@ -235,39 +235,42 @@ test("CloudWebBridge normalizes incoming remote approvals with id & approvalId a
     const stateEvents = [];
     bridge.addEventListener("cloud-state-update", (snap) => stateEvents.push(snap));
     bridge.connectRealtime();
-    await waitUntil(() => sockets.length === 1 && bridge.getSnapshot().wsStatus === "connected");
+    try {
+      await waitUntil(() => sockets.length === 1 && bridge.getSnapshot().wsStatus === "connected");
 
-    sockets[0].onmessage?.({
-      data: JSON.stringify({
-        type: "welcome",
-        devices: [mac],
-        pendingApprovals: [
-          {
-            approvalId: "appr_100",
-            requestDeviceId: "mac_1",
-            requestDeviceName: "MacBook Pro",
-            actionKind: "destructive_command",
-            title: "运行测试",
-            summary: "npm test",
-            status: "pending",
-            createdAt: 1000,
-          },
-        ],
-      }),
-    });
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: "welcome",
+          devices: [mac],
+        }),
+      });
+      sockets[0].onmessage?.({
+        data: JSON.stringify({
+          type: "approval:request",
+          approvalId: "appr_100",
+          requestDeviceId: "mac_1",
+          requestDeviceName: "MacBook Pro",
+          actionKind: "destructive_command",
+          title: "运行测试",
+          summary: "npm test",
+          status: "pending",
+          createdAt: 1000,
+        }),
+      });
 
-    const beforeSnap = bridge.getSnapshot();
-    assert.equal(beforeSnap.pendingApprovals.length, 1);
-    assert.equal(beforeSnap.pendingApprovals[0]?.id, "appr_100");
-    assert.equal(beforeSnap.pendingApprovals[0]?.approvalId, "appr_100");
+      const beforeSnap = bridge.getSnapshot();
+      assert.equal(beforeSnap.pendingApprovals.length, 1);
+      assert.equal(beforeSnap.pendingApprovals[0]?.id, "appr_100");
+      assert.equal(beforeSnap.pendingApprovals[0]?.approvalId, "appr_100");
 
-    bridge.markApprovalResolved("appr_100");
-    assert.equal(bridge.getSnapshot().pendingApprovals.length, 0);
-    const lastState = stateEvents[stateEvents.length - 1];
-    assert.equal(Array.isArray(lastState?.remotePendingApprovals), true);
-    assert.equal(lastState.remotePendingApprovals.length, 0);
-
-    bridge.disconnectRealtime();
+      bridge.markApprovalResolved("appr_100");
+      assert.equal(bridge.getSnapshot().pendingApprovals.length, 0);
+      const lastState = stateEvents[stateEvents.length - 1];
+      assert.equal(Array.isArray(lastState?.remotePendingApprovals), true);
+      assert.equal(lastState.remotePendingApprovals.length, 0);
+    } finally {
+      bridge.disconnectRealtime();
+    }
   } finally {
     env.restore();
   }
@@ -391,9 +394,7 @@ test("compact conversation pages and deferred traces stay scoped to the selected
       method: "run_trace", args: { runId: "run", channelId: "chat", targetDeviceId: mac.deviceId },
     });
     loadComputers(bridge, [{ ...mac, online: false }]);
-    assert.deepEqual(await bridge.readRunTrace("run", { taskId: "task" }), {
-      method: "run_trace", args: { runId: "run", taskId: "task", targetDeviceId: mac.deviceId },
-    });
+    await assert.rejects(bridge.readRunTrace("run", { taskId: "task" }), /上线后再操作/);
   } finally {
     env.restore();
   }
@@ -625,20 +626,16 @@ test("free accounts receive team shares and retrieve or revoke their own origina
     cloudBridge.handleWsFrame({ type: "welcome", personalCloudEnabled: false, devices: [] });
     const call = (method, args = {}) => invoke("agent_workspace_rpc", { method, args });
     assert.equal((await call("cloud_status_get")).personalCloudEnabled, false);
-    const shared = { spaceId: "lab", attachmentId: "file" };
+    const shared = { spaceId: "lab" };
     await call("team_list");
     assert.equal((await call("marketplace_catalog_list", shared)).items[0].id, "shared");
-    assert.equal((await call("team_file_download", shared)).downloadUrl, "https://files.test/shared");
-    await call("personal_file_download", shared);
     await call("personal_resource_unshare", { spaceId: "lab", id: "original" });
-    await call("personal_file_remove", shared);
+    await call("personal_resource_remove", { id: "original" });
     assert.deepEqual(requests, [
       ["GET", "/v1/spaces"],
       ["GET", "/v1/spaces/lab/templates?"],
-      ["POST", "/v1/spaces/lab/attachments/file/presign-download"],
-      ["POST", "/v1/me/shared-files/file/presign-download"],
       ["DELETE", "/v1/marketplace/personal/original/shares/lab"],
-      ["DELETE", "/v1/me/shared-files/file"],
+      ["DELETE", "/v1/marketplace/personal/original"],
     ]);
   } finally {
     cloudBridge.session = null;
@@ -655,8 +652,7 @@ test("personal requests and events follow the selected computer, including when 
     assert.equal(path, "/v1/workspace/rpc");
     const body = JSON.parse(init.body);
     calls.push(body);
-    return Response.json({ ok: true, result: body.method === "channel_workspace_bundle"
-      ? { lastRecordAt: 12345, workspaceOffline: true } : { queued: true } });
+    return Response.json({ ok: false, code: "WORKSTATION_OFFLINE", message: "offline" }, { status: 409 });
   } });
   try {
     env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
@@ -679,21 +675,13 @@ test("personal requests and events follow the selected computer, including when 
     assert.deepEqual(events, ["Mac"]);
     assert.deepEqual(bridge.getSnapshot().approvalDeviceIds, new Set([mac.deviceId, laptop.deviceId]));
     assert.deepEqual(bridge.getSnapshot().pendingApprovals.map(a => a.id), [mac.deviceId]);
-    await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
-    assert.equal(bridge.getSnapshot().offlineRecordsReady, true);
-    assert.equal(bridge.getSnapshot().lastRecordAt, 12345);
+    await assert.rejects(bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle"), { code: "WORKSTATION_OFFLINE" });
     assert.equal(bridge.buildCloudStatusSnapshot().devices[0].online, false);
     bridge.selectWorkstation(laptop.deviceId);
-    assert.equal(bridge.getSnapshot().offlineRecordsReady, false);
-    assert.equal(bridge.getSnapshot().lastRecordAt, undefined);
     assert.equal(bridge.getSnapshot().workstation.online, false);
     assert.equal(bridge.buildCloudStatusSnapshot().workstationId, laptop.deviceId);
     assert.deepEqual(bridge.getSnapshot().pendingApprovals.map(a => a.id), [laptop.deviceId]);
-    for (const method of ["send", "matter_create", "matter_instruct"]) {
-      assert.equal((await bridge.invokeCloudWorkspaceRpc(method)).queued, true);
-      assert.equal(calls.at(-1).args.targetDeviceId, laptop.deviceId);
-    }
-    for (const method of ["approval_resolve", "matter_set_disposition", "artifact_read", "workspace_backup_export"]) {
+    for (const method of ["send", "matter_create", "matter_instruct", "approval_resolve", "matter_set_disposition", "artifact_read", "workspace_backup_export"]) {
       await assert.rejects(bridge.invokeCloudWorkspaceRpc(method));
     }
     bridge.handleWsFrame({ type: "presence:update", devices: [mac] });
@@ -702,7 +690,7 @@ test("personal requests and events follow the selected computer, including when 
     bridge.handleWsFrame({ type: "approval:resolved", approvalId: laptop.deviceId });
     assert.deepEqual(bridge.getSnapshot().approvalDeviceIds, new Set([mac.deviceId]));
     await assert.rejects(bridge.invokeCloudWorkspaceRpc("send"));
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 1);
     bridge.handleWsFrame({ type: "presence:update", devices: [mac, { ...laptop, online: true }] });
     assert.equal(bridge.getSnapshot().workstation.online, true);
     assert.equal(bridge.getSnapshot().workstation.deviceId, laptop.deviceId);
@@ -762,11 +750,12 @@ test("switching computers discards late reads and cancels sends still preparing 
   try {
     env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
     const bridge = new CloudWebBridge();
-    loadComputers(bridge, [mac, laptop]);
+    const laptopOnline = { ...laptop, online: true };
+    loadComputers(bridge, [mac, laptopOnline]);
     bridge.selectWorkstation(mac.deviceId);
     const assertCurrent = bridge.captureWorkstation();
     const initial = bridge.invokeCloudWorkspaceRpc("snapshot", { channelId: "shared" });
-    bridge.selectWorkstation(laptop.deviceId);
+    bridge.selectWorkstation(laptopOnline.deviceId);
     assert.throws(assertCurrent);
     assert.equal(await bridge.invokeCloudWorkspaceRpc("snapshot", { channelId: "shared" }), "second");
     first.resolve(Response.json({ ok: true, result: "first" }));
@@ -845,52 +834,55 @@ test("a stale offline response cannot tear down a newer live workspace", async (
   try {
     env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
     const bridge = new CloudWebBridge();
-    loadComputers(bridge, [{ ...mac, online: false }]);
+    loadComputers(bridge, [mac]);
     const old = Promise.withResolvers();
     bridge.authedJson = () => old.promise;
     const previous = bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
-    bridge.handleWsFrame({ type: "presence:update", devices: [mac] });
     bridge.peers.isDirect = () => true;
     bridge.peers.request = async () => ({ workspaceOffline: false });
     await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
-    old.resolve({ ok: true, result: { workspaceOffline: true, lastRecordAt: 123 } });
-    await previous;
+    old.reject(new CloudApiError("offline", { status: 409, code: "WORKSTATION_OFFLINE" }));
+    await assert.rejects(previous, { code: "WORKSTATION_OFFLINE" });
     assert.equal(bridge.getSnapshot().workstation.online, true);
     assert.equal(bridge.getSnapshot().lastRecordAt, undefined);
   } finally { env.restore(); }
 });
 
-test("direct drafts switch to a single signed upload per file on fallback or shared size overflow", async () => {
-  const uploads = [], relays = [];
-  const env = installMockBrowserEnv({ fetchImpl: async (url, init) => {
-    assert.equal(url, "https://files.test/upload");
-    assert.equal(new Headers(init.headers).get("content-type"), "application/octet-stream");
-    uploads.push(init.body);
-    return new Response(null, { status: 200 });
-  } });
+test("direct drafts switch to chunked zero-retention relay upload on fallback or shared size overflow", async () => {
+  const uploadIds = new Map(), relays = [];
+  const env = installMockBrowserEnv({ fetchImpl: async () => assert.fail("unexpected raw fetch") });
   try {
     env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
     const bridge = new CloudWebBridge();
     loadComputers(bridge);
     bridge.authedJson = async (path, request) => {
-      if (path === "/v1/attachments/presign-upload") return {
-        uploadUrl: "https://files.test/upload", headers: { "content-type": "application/octet-stream" },
-        attachmentId: "uploaded-" + uploads.length,
-      };
+      if (path === "/v1/workspace/attachment-chunk") {
+        const headers = new Headers(request.headers);
+        assert.equal(headers.get("content-type"), "application/octet-stream");
+        assert.equal(headers.get("x-keyline-target-device"), mac.deviceId);
+        const uploadId = headers.get("x-keyline-upload-id");
+        const offset = Number(headers.get("x-keyline-offset"));
+        const total = Number(headers.get("x-keyline-total"));
+        if (!uploadIds.has(uploadId)) uploadIds.set(uploadId, { id: "stg-" + uploadIds.size, bytes: 0 });
+        const entry = uploadIds.get(uploadId);
+        assert.equal(offset, entry.bytes);
+        entry.bytes += request.body.byteLength;
+        return { ok: true, stagedAttachmentId: entry.id, complete: entry.bytes === total };
+      }
       relays.push(JSON.parse(request.body));
       return { ok: true, result: "sent" };
     };
     bridge.peers.isDirect = () => true;
     const file = new Blob([new Uint8Array(9 * 1024 * 1024)]);
     const draft = await bridge.prepareWorkspaceAttachment(file, "中文名.bin", "application/octet-stream");
-    assert.equal(uploads.length, 0);
+    assert.equal(uploadIds.size, 0);
     bridge.peers.request = () => assert.fail("oversized combined message must bypass WebRTC");
     await bridge.invokeCloudWorkspaceRpc("send", { attachments: [draft, draft] });
-    assert.equal(uploads.length, 2);
-    assert.deepEqual(relays[0].args.attachments.map(a => a.cloudAttachmentId), ["uploaded-0", "uploaded-1"]);
+    assert.equal(uploadIds.size, 2);
+    assert.deepEqual(relays[0].args.attachments.map(a => a.stagedAttachmentId), ["stg-0", "stg-1"]);
     bridge.peers.isDirect = () => false;
     await bridge.invokeCloudWorkspaceRpc("send", { attachments: [draft] });
-    assert.equal(uploads.length, 3);
+    assert.equal(uploadIds.size, 3);
     assert.equal(relays[1].args.attachments[0].localFile, undefined);
     assert.equal(relays[1].args.targetDeviceId, mac.deviceId);
   } finally { env.restore(); }

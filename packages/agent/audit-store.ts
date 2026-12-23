@@ -11,6 +11,7 @@ export type AuditCategory =
   | "browser_takeover"
   | "sandbox_policy"
   | "backup_sync"
+  | "runtime_settings"
   | "budget_guardrail"
   | "review"
   | "memory_governance";

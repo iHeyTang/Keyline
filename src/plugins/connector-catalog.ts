@@ -29,7 +29,7 @@ export interface PlatformCatalogItem {
 // Old hosts reported the same platform IDs as built-ins. A packaged provider
 // owns its own tile and must not also appear as a generic ext: connector.
 export function usesProviderUi(meta?: ConnectorPlatformMeta) {
-  return Boolean(meta?.providerApi || meta?.isBuiltin);
+  return Boolean(meta?.hasConnectorUi || meta?.isBuiltin || provider(meta?.platform ?? "")?.ui);
 }
 // A provider can also publish generic fields for older hosts. Render and
 // serialize one credential source, giving the current package UI priority.
@@ -38,7 +38,7 @@ export function usesGenericFields(platform: ConnectorPlatform, meta?: ConnectorP
     Boolean(platform.startsWith("ext:") || meta?.configFields || meta?.secretFields);
 }
 export function pluginVersionLabel(meta: ConnectorPlatformMeta | undefined, t: typeof tr) {
-  if (!meta || (meta.isBuiltin && !meta.providerApi && !meta.pluginSlug)) return "";
+  if (!meta || (meta.isBuiltin && !meta.hasConnectorUi && !meta.pluginSlug)) return "";
   const version = meta.pluginVersion?.trim().replace(/^v(?=\d)/i, "");
   return version ? t(" · 插件 v{version}", " · Plugin v{version}", {version}) : t(" · 插件", " · Plugin");
 }
@@ -50,7 +50,7 @@ export function mergePlatformCatalog(
 ): PlatformCatalogItem[] {
   const items = new Map(declared.map(tile => [tile.platform, tile]));
   for (const meta of metadata) {
-    if (items.has(meta.platform) || meta.providerApi || (meta.isBuiltin && meta.pluginSlug)) continue;
+    if (items.has(meta.platform) || usesProviderUi(meta)) continue;
     const tile = extensionTile ? extensionTile(meta) : {
       platform: meta.platform,
       name: meta.name,

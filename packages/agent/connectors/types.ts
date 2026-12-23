@@ -1,3 +1,4 @@
+import type { ManagedNpmFailure } from "../protocol.ts";
 import { legacyThreadReference, BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "./plugins/bundled-catalog.ts";
 
 export type BuiltinConnectorPlatform =
@@ -39,7 +40,7 @@ export function isValidConnectorPlatformId(value: string): value is ConnectorPla
 
 export interface DynamicConnectorPlatformRegistryEntry {
   canSendProactive?: boolean;
-  platform: ExternalConnectorPlatform;
+  platform: ConnectorPlatform;
   name: string;
   shortName: string;
   role: ConnectorPlatformRole;
@@ -667,6 +668,7 @@ export interface ConnectorCapabilities {
     canSendProactive: boolean;
     supportsThreads: boolean;
     supportsInteractiveCard: boolean;
+    supportsHandoffCard?: boolean;
     maxTextChars: number;
   };
   role?: ConnectorPlatformRole;
@@ -709,7 +711,7 @@ export type ConnectorSidecarInstallManager = "npm" | "pypi" | "homebrew";
 export interface PluginSidecarInstallJob {
   jobId: string;
   slug: string;
-  platform?: ExternalConnectorPlatform;
+  platform?: ConnectorPlatform;
   pluginName: string;
   pluginShortName: string;
   iconDataUrl?: string;
@@ -723,6 +725,7 @@ export interface PluginSidecarInstallJob {
   startedAt: number;
   finishedAt?: number;
   error?: string;
+  npmFailure?: ManagedNpmFailure;
   installedPath?: string;
   detectedVersion?: string;
 }
@@ -736,14 +739,38 @@ export interface ConnectorDefaultPolicies {
   modes?: ConnectorMode[];
 }
 
+export interface PluginConnectorQrSpec {
+  options?: Record<string, { enum: readonly string[]; default: string }>;
+  cardTemplates?: Record<string, { title: string; description: string; [key: string]: unknown }>;
+}
+
 export interface PluginConnectorContribution {
   /** Optional sub-id when a single .kplugin contributes multiple connectors. */
   id?: string;
+  /** Official reserved platform ID (e.g. `feishu`, `github`, `wechat`, `wecom`, `dingtalk`, `webhook`). Only allowed for its canonical `keyline-<id>` plugin slug. */
+  platformId?: BuiltinConnectorPlatform;
   role: ConnectorPlatformRole;
   capabilities: ConnectorCapabilities;
   defaultPolicies?: ConnectorDefaultPolicies;
   configFields?: ConnectorFieldSpec[];
   secretFields?: ConnectorSecretFieldSpec[];
+  identityField?: string;
+  typingIndicator?: boolean;
+  shortQrPoll?: boolean;
+  canSendProactive?: boolean;
+  pushAliases?: readonly string[];
+  channelAliases?: readonly string[];
+  verifySendsMessage?: boolean;
+  accountOnly?: boolean;
+  defaultPushTarget?: string;
+  subscriptionSlug?: string;
+  webhookSigningKey?: boolean;
+  legacyConfigSecrets?: readonly string[];
+  stripProactiveMetadataKeys?: readonly string[];
+  updatableMessageIdPattern?: string;
+  threadReferenceKeys?: readonly string[];
+  threadIdPrefixes?: readonly string[];
+  qr?: PluginConnectorQrSpec;
 }
 
 export type ConnectorSidecarSource = "managed" | "host" | "bundled";
@@ -782,9 +809,14 @@ export interface ConnectorPlatformMeta {
   capabilities: readonly string[];
   role: ConnectorPlatformRole;
   identities?: readonly ConnectorIdentityKind[];
-  /** Old clients may have native platforms. External providers always set this to false. */
+  /** Old clients may have native platforms. Out-of-process plugins always set this to false. */
   isBuiltin: boolean;
-  providerApi?: number;
+  /** True when the plugin supplies a declarative `ui/index.json` settings/onboarding schema. */
+  hasConnectorUi?: boolean;
+  /** True when the connector retains legacy top-level MCP flat config fields (official reserved platforms). */
+  legacyFlatConfig?: boolean;
+  channelAliases?: readonly string[];
+  legacyConfigSecrets?: readonly string[];
   iconDataUrl?: string;
   supportsQrOnboarding?: boolean;
   supportsRemoteApproval?: boolean;
@@ -813,6 +845,7 @@ export interface ConnectorPlatformMeta {
 export interface ConnectorPluginQrBeginInput {
   config?: PlatformEndpointConfig;
   secrets?: ConnectorSecretPayload;
+  options?: Record<string, unknown>;
 }
 
 export interface ConnectorPluginQrBeginResult {
@@ -829,6 +862,9 @@ export interface ConnectorPluginQrPollResult {
   scanned?: boolean;
   intervalSeconds?: number;
   error?: string;
+  ownerOpenId?: string;
+  domain?: string;
+  binding?: Pick<PartnerConnectorUpsertInput, "modes" | "scope" | "outboundPolicy" | "relayPolicy" | "triagePolicy">;
   credentials?: {
     label?: string;
     identityKind?: ConnectorIdentityKind;
@@ -887,7 +923,6 @@ export interface ConnectorPlugin {
   readonly verifySendsMessage?: boolean;
   /** A subscription may have its own read-only identity. Never use a send test to obtain it. */
   readonly subscriptionSlug?: string;
-  readonly webhookHistory?: boolean;
   readonly webhookSigningKey?: boolean;
   subscriptionIdentity?(endpoint: PlatformEndpoint): {externalAppId:string; externalActorId:string};
   supportsWebhook?(slug: string, sourceId: string): boolean;

@@ -39,7 +39,7 @@ export function localizePlatformLabel(key:ConnectorPlatform|"external",rawLabel?
   if (entry) return message(entry.ui.name);
   if (label) return label;
   if (key==="external") return tr("外部","External");
-  const name=key.replace(/^ext:/,"").replace(/^keyline-connector-/,"");
+  const name=key.replace(/^ext:/,"").replace(/^keyline-(?:connector-|provider-)?/,"");
   return name ? name.charAt(0).toUpperCase()+name.slice(1) : tr("外部","External");
 }
 export function platformLabelFromId(channelId?:string) {

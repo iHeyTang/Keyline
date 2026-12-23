@@ -28,12 +28,13 @@ interface Props {
   remaining: number;
   disabled?: boolean;
   onResize?: (height: number) => void;
+  onDismiss?: () => void;
   onAttach: (files: DesktopFile[], native: NativeFile[]) => void | Promise<void>;
 }
 
 const readSnapshot = () => invoke<DesktopSnapshot | null>("desktop_references");
 
-export function DesktopReferences({ launcher, context, existing = [], remaining, disabled, onResize, onAttach }: Props) {
+export function DesktopReferences({ launcher, context, existing = [], remaining, disabled, onResize, onDismiss, onAttach }: Props) {
   const { tr } = useI18n();
   const [snapshot, setSnapshot] = useState<DesktopSnapshot | null>(null);
   const [notice, setNotice] = useState("");
@@ -168,6 +169,8 @@ export function DesktopReferences({ launcher, context, existing = [], remaining,
       setSnapshot(null);
       setSelected(new Set());
       setNotice("");
+    } else if (onDismiss) {
+      onDismiss();
     } else {
       setHidden(true);
     }

@@ -436,3 +436,32 @@ test("pointerdown cancels pending tooltip and suppresses tooltips while popup me
     env.restore();
   }
 });
+
+test("right-click and contextmenu immediately dismiss visible tooltips so context menus are not obscured", () => {
+  const env = createFakeEnv();
+  try {
+    const linkBtn = env.makeAnchor({ delay: "instant", text: "打开网页链接" });
+    const detach = attachTooltip(linkBtn.anchor);
+
+    linkBtn.anchor.dispatch("pointerenter", { pointerType: "mouse" });
+    assert.equal(linkBtn.isVisible(), true);
+    assert.equal(linkBtn.isPopoverOpen(), true);
+
+    linkBtn.anchor.dispatch("pointerdown", { button: 2, target: linkBtn.trigger });
+    assert.equal(linkBtn.isVisible(), false);
+    assert.equal(linkBtn.isPopoverOpen(), false);
+
+    // Re-hover shows tooltip again, then contextmenu (e.g. macOS Ctrl+Click) hides it
+    linkBtn.anchor.dispatch("pointerleave");
+    linkBtn.anchor.dispatch("pointerenter", { pointerType: "mouse" });
+    assert.equal(linkBtn.isVisible(), true);
+
+    linkBtn.anchor.dispatch("contextmenu", { target: linkBtn.trigger });
+    assert.equal(linkBtn.isVisible(), false);
+    assert.equal(linkBtn.isPopoverOpen(), false);
+
+    detach();
+  } finally {
+    env.restore();
+  }
+});

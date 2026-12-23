@@ -15,8 +15,10 @@ import {
   isOAuthSubscriptionSlot,
   isSameVendorOAuthFallbackBlocked,
   isSlotEligibleForAutoPool,
+  matchFailoverRule,
   mergePreservedProviderConfig,
   mergeRuntimePoolPolicyPatch,
+  normalizeEngineFailoverPolicy,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
   resolveRuntimeAttempt,
@@ -57,10 +59,10 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     });
     assert.deepEqual(settings.failoverByEngine["preset:agy"].backupModels,
       { "preset:keyline": "cloud-model", "preset:codex": "chosen" });
-    const attempt = (provider, route) => resolveRuntimeAttempt(partner, provider, main, settings, route);
+    const attempt = (provider) => resolveRuntimeAttempt(partner, provider, main, settings);
     assert.deepEqual(attempt(codex).agent.runtimeOverride, { model: "chosen" });
     assert.deepEqual(attempt(cloud).agent.runtimeOverride, { model: "cloud-model" });
-    assert.equal(attempt(codex, "budget-model").model, "budget-model");
+    assert.equal(attempt(codex).model, "chosen");
     assert.equal(attempt(main).agent, partner);
     assert.equal(attempt(main).model, "main-model");
     assert.equal(codex.config.model, "slot-default");
@@ -68,6 +70,154 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     const other = resolveRuntimeAttempt(otherPartner, codex, cloud, settings);
     assert.equal(other.model, "slot-default");
     assert.equal(other.agent.runtimeOverride, undefined);
+  });
+
+  it("normalizes and resolves model-scoped failover rules including same-engine and multi-model backup targets", () => {
+    const agy = makeProvider("rt:agy", "agy", { name: "Antigravity" });
+    const codex = makeProvider("rt:codex", "codex", { name: "Codex" });
+    const codexIsolated = makeProvider("rt:codex:work", "codex", {
+      name: "Codex · Work",
+      config: { authMode: "oauth_isolated", slotLabel: "Work", poolRole: "active" },
+    });
+
+    const settings = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:agy": {
+          rules: [
+            {
+              id: "claude-group",
+              sourceModels: ["claude-opus-4-6", "claude-sonnet-4-6", "CLAUDE-OPUS-4-6"],
+              backups: [
+                { engineKey: "preset:agy" }, // invalid: same-engine without model
+                { engineKey: "preset:agy", model: "claude-opus-4-6" }, // invalid: same as source
+                { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+                { engineKey: "preset:codex", model: "gpt-5.4" },
+                { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+                { engineKey: "preset:codex", model: "GPT-5.4" }, // duplicate
+              ],
+              reservePercent: 20,
+              preferredBackup: { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+            },
+            {
+              id: "duplicate-sources-dropped",
+              sourceModels: ["claude-opus-4-6"], // already claimed by rule 1 -> dropped, NOT catch-all
+              backups: [{ engineKey: "preset:codex", model: "o3" }],
+              reservePercent: 0,
+            },
+            {
+              id: "gemini-group",
+              sourceModels: ["gemini-2.5-pro"],
+              backups: [{ engineKey: "preset:agy", model: "gemini-2.5-flash" }],
+              reservePercent: 15,
+            },
+          ],
+        },
+        "preset:codex": {
+          rules: [
+            {
+              id: "same-engine-only",
+              sourceModels: [],
+              backups: [{ engineKey: "preset:codex", model: "gpt-5.4-mini" }],
+              reservePercent: 10,
+            },
+          ],
+        },
+      },
+    });
+
+    const agyPolicy = settings.failoverByEngine["preset:agy"];
+    assert.equal(agyPolicy.rules.length, 2);
+    assert.deepEqual(agyPolicy.rules[0].sourceModels, ["claude-opus-4-6", "claude-sonnet-4-6"]);
+    assert.deepEqual(agyPolicy.rules[0].backups, [
+      { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+      { engineKey: "preset:codex", model: "gpt-5.4" },
+      { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+    ]);
+    assert.deepEqual(agyPolicy.rules[0].preferredBackup, { engineKey: "preset:agy", model: "gemini-2.5-pro" });
+    assert.deepEqual(agyPolicy.rules[1].sourceModels, ["gemini-2.5-pro"]);
+    assert.deepEqual(agyPolicy.rules[1].backups, [{ engineKey: "preset:agy", model: "gemini-2.5-flash" }]);
+
+    // Same-engine-only failover policy must be preserved even when cross-engine backupEngineKeys is empty
+    const codexPolicy = settings.failoverByEngine["preset:codex"];
+    assert.ok(codexPolicy, "same-engine-only failover policy must be kept");
+    assert.deepEqual(codexPolicy.backupEngineKeys, []);
+    assert.equal(codexPolicy.rules.length, 1);
+
+    assert.equal(matchFailoverRule(agyPolicy, "claude-opus-4-6", "preset:agy")?.id, "claude-group");
+    assert.equal(matchFailoverRule(agyPolicy, "GEMINI-2.5-PRO", "preset:agy")?.id, "gemini-group");
+    assert.equal(matchFailoverRule(agyPolicy, "unmatched-model", "preset:agy"), undefined);
+
+    // Same-engine backup preserves non-model partner overrides while switching model; cross-engine isolates overrides
+    const partner = {
+      runtimeProviderId: agy.id,
+      runtimeOverride: { model: "claude-opus-4-6", pinProviderSlot: true, extraArgs: ["--fast"] },
+    };
+    const sameEngineAttempt = resolveRuntimeAttempt(
+      partner,
+      { provider: agy, model: "gemini-2.5-pro", isBackup: true },
+      agy,
+      settings,
+    );
+    assert.deepEqual(sameEngineAttempt.agent.runtimeOverride, {
+      model: "gemini-2.5-pro",
+      pinProviderSlot: true,
+      extraArgs: ["--fast"],
+    });
+    assert.equal(sameEngineAttempt.model, "gemini-2.5-pro");
+    const crossEngineAttempt = resolveRuntimeAttempt(
+      partner,
+      { provider: codex, model: "gpt-5.4-mini", isBackup: true },
+      agy,
+      settings,
+    );
+    assert.deepEqual(crossEngineAttempt.agent.runtimeOverride, { model: "gpt-5.4-mini" });
+
+    // OAuth-isolated slot stays strictly on itself when failing over to another model on the same engine
+    const scheduler = new RuntimePoolScheduler();
+    const isolatedRes = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexIsolated.id,
+      primaryModel: "gpt-5.4",
+      allProviders: [codex, codexIsolated],
+      poolSettings: settings,
+      getHealth: () => ({ providerId: codexIsolated.id, status: "ok" }),
+      advanceCursor: false,
+    });
+    assert.deepEqual(
+      isolatedRes.targets.map((t) => [t.provider.id, t.model, Boolean(t.isBackup)]),
+      [
+        [codexIsolated.id, "gpt-5.4", false],
+        [codexIsolated.id, "gpt-5.4-mini", true],
+      ],
+    );
+
+    // Catch-all rule skips self-identical (sameEngine, sameModel) cleanly, even in manual mode
+    const catchAllManual = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:codex": {
+          rules: [{
+            id: "all",
+            sourceModels: [],
+            backups: [{ engineKey: "preset:codex", model: "gpt-5.4-mini" }, { engineKey: "preset:agy", model: "gemini-2.5-pro" }],
+            reservePercent: 0,
+            preferredBackup: { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+          }],
+        },
+      },
+    });
+    const alreadyOnPreferred = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codex.id,
+      primaryModel: "gpt-5.4-mini",
+      allProviders: [codex, agy],
+      poolSettings: catchAllManual,
+      getHealth: (p) => ({ providerId: p.id, status: "ok" }),
+      advanceCursor: false,
+    });
+    assert.deepEqual(
+      alreadyOnPreferred.targets.map((t) => [t.provider.id, t.model]),
+      [[codex.id, "gpt-5.4-mini"], [agy.id, "gemini-2.5-pro"]],
+    );
+    assert.equal(alreadyOnPreferred.preflightSwitch, undefined);
+    assert.equal(normalizeEngineFailoverPolicy({ rules: [] }, "preset:agy").rules, undefined);
   });
 
   it("declares official OAuth isolation, API Key presets, and explicit unsupported engines accurately", () => {

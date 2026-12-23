@@ -878,7 +878,7 @@ test("cold total-only resumes never charge the lifetime total or lose later meas
 
 // Dispatch RPC replies and notifications synchronously, as when they arrive
 // together in one stdout chunk before the awaiting promise resumes.
-async function replayUsageTurn({ timing, warm = false, requireRoutedModel = false, fresh = false, simulate, recovery, cliDir }) {
+async function replayUsageTurn({ timing, warm = false, model, fresh = false, simulate, recovery, cliDir }) {
   clearCodexThreadUsageBaselineCache();
   const threadId = "replay", turn = { id: "new" };
   const totals = (inputTokens, cachedInputTokens, outputTokens) => ({ inputTokens, cachedInputTokens, outputTokens });
@@ -889,6 +889,7 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
   const events = [];
   const context = [];
   const commands = [];
+  const modelRequests = [];
   let turnText;
   const handle = {
     isAlive: () => true, endStdin() {}, kill() {}, release() {},
@@ -896,6 +897,7 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
     writeLine(line) {
       const { id, method, params } = JSON.parse(line);
       commands.push(method);
+      if (params?.model) modelRequests.push({ method, model: params.model });
       if (method === "initialize") send({ id, result: {} });
       if (method === "thread/resume") {
         if (timing === "early" || timing === "fallback") usage("previous", old);
@@ -926,11 +928,11 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
   const brokerClient = { isConnected: () => true, spawnProcess: async () => handle };
   const { options } = makeBaseOptions(cliDir ?? tmpdir(), "codex", {
     request: {
-      brokerClient, resumeSessionId: fresh ? undefined : threadId, requireRoutedModel,
+      brokerClient, resumeSessionId: fresh ? undefined : threadId,
       onContextUsage: sample => context.push(sample), ...recovery,
     },
   });
-  if (requireRoutedModel) options.cfg.model = "economy";
+  if (model) options.cfg.model = model;
   let delivered = 0;
   const emit = event => {
     if (event.type === "completed") delivered = context.length;
@@ -949,7 +951,7 @@ async function replayUsageTurn({ timing, warm = false, requireRoutedModel = fals
     }
   } else await runCodexViaAppServer(options, emit);
   assert.equal(delivered, context.length, "context must be delivered before completion");
-  return { commands, events, context, turnText };
+  return { commands, events, context, turnText, modelRequests };
 }
 
 test("Codex replaces only the request on an exact resume and keeps the full prompt on fallback", async (t) => {
@@ -1039,11 +1041,15 @@ test("Codex suppresses context samples for replay-only, total-only or interrupte
   }
 });
 
-test("Codex does not start a turn if the server selected a different model for a budget route", async () => {
-  const { commands, events } = await replayUsageTurn({ requireRoutedModel: true });
-  assert.ok(!commands.includes("turn/start"));
-  assert.equal(events.at(-1).type, "failed");
-  assert.match(events.at(-1).error, /经济档/);
+test("Codex passes an explicit model through resume and turn start and reports the server's model", async () => {
+  const { events, modelRequests } = await replayUsageTurn({ model: "preferred" });
+  assert.deepEqual(modelRequests, [
+    { method: "thread/resume", model: "preferred" },
+    { method: "turn/start", model: "preferred" },
+  ]);
+  assert.equal(events.find(event => event.type === "session_bound").model, "main");
+  assert.ok(events.some(event => event.type === "usage" && event.usage.model === "main"));
+  assert.equal(events.at(-1).type, "completed");
 });
 
 test("Codex App Server applies low effort in quickMode (with fallback), appends efficiency guidance in normal mode, and sorts writableRoots", async (t) => {

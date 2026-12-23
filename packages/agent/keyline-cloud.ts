@@ -1,11 +1,15 @@
 import { ARTIFACT_BINARY, binaryArtifactResponse } from "../../src/shared/artifact-download.ts";
 import { cloudArtifactFrame } from "./cloud-artifact.ts";
+import {
+  isCloudUploadFrame,
+  parseCloudUploadFrame,
+  StagedUploadManager,
+  type ConsumedStagedAttachment,
+} from "./cloud-upload.ts";
 import { networkInterfaces } from "node:os";
 import { PEER_CAPABILITY, RECEIPT_METHOD, TRICKLE_CAPABILITY, WorkspacePeers } from "../../src/shared/workspace-peers.ts";
 import { agentRtc } from "./agent-rtc.ts";
 import { createHash, generateKeyPairSync, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
 import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
 import { readChallenge, type HumanAnswer, type HumanChallenge } from "./human-verification.ts";
 import { sha256Hex } from "./ktool-zip.ts";
@@ -107,7 +111,7 @@ export interface KeylineCloudAgentCapability {
   runtimePreset?: string;
 }
 
-export const KEYLINE_CLOUD_PROTOCOL_VERSION = 1;
+export const KEYLINE_CLOUD_PROTOCOL_VERSION = 2;
 
 export function buildCloudClientHeaders(extraHeaders: Record<string, string> = {}): Record<string, string> {
   return {
@@ -164,7 +168,7 @@ export interface KeylineCloudDevice {
 }
 
 export interface CloudAttachmentRef {
-  attachmentId?: string;
+  stagedAttachmentId?: string;
   filename: string;
   mimeType: string;
   sizeBytes: number;
@@ -190,35 +194,15 @@ export interface CloudRemoteApprovalItem {
   createdAt: number;
 }
 
-export interface CloudRemoteWorkstationRun {
-  dispatchId: string;
-  targetDeviceId: string;
-  targetDeviceName: string;
-  channelId?: string;
-  agentId?: string;
-  prompt: string;
-  phase: "dispatching" | "started" | "delta" | "thinking" | "tool" | "completed" | "failed" | "stopped";
-  text: string;
-  thinking?: string;
-  toolName?: string;
-  error?: string;
-  startedAt: number;
-  updatedAt: number;
-}
-
 export type CloudWsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
 export interface KeylineCloudPersistedState {
-  /** Explicit opt-in for this device, server and user. Never inferred from team membership. */
-  projectionUserId?: string | null;
   serverUrl: string;
   user: KeylineCloudUser | null;
   regionRouting: KeylineCloudRegionRouting | null;
-  latestSyncSeq: number;
 }
 
 export interface KeylineCloudStatusSnapshot {
-  projectionEnabled: boolean;
   supportsDeviceRemarks?: boolean;
   supportsPersonalSharing?: boolean;
   personalCloudEnabled?: boolean;
@@ -232,10 +216,8 @@ export interface KeylineCloudStatusSnapshot {
   user: KeylineCloudUser | null;
   regionRouting: KeylineCloudRegionRouting | null;
   wsStatus: CloudWsStatus;
-  latestSyncSeq: number;
   devices: KeylineCloudDevice[];
   remotePendingApprovals: CloudRemoteApprovalItem[];
-  activeRemoteRuns: CloudRemoteWorkstationRun[];
   oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
   registrationPolicy?: KeylineCloudRegistrationPolicy;
   serverCompatibility?: CloudServerCompatibilityInfo;
@@ -247,21 +229,6 @@ export interface CloudSecretStore {
   get(key: string): Promise<string | null>;
   set(key: string, value: string): Promise<void>;
   delete(key: string): Promise<void>;
-}
-
-export interface CloudInboundWorkstationDispatch {
-  dispatchId: string;
-  sourceDeviceId: string;
-  sourceDeviceName: string;
-  targetDeviceId: string;
-  channelId?: string;
-  taskId?: string;
-  agentId?: string;
-  text: string;
-  attachments?: CloudAttachmentRef[];
-  executionSafetyMode?: string;
-  runtimeProviderId?: string;
-  createdAt: number;
 }
 
 export interface CloudInboundApprovalResolve {
@@ -277,14 +244,6 @@ export interface CloudInboundApprovalResolve {
   resolvedAt: number;
 }
 
-export interface CloudInboundLeaseRevoked {
-  resourceKind: string;
-  resourceId: string;
-  newOwnerDeviceId: string;
-  newOwnerDeviceName: string;
-  leaseEpoch: number;
-}
-
 export interface CloudInboundRpcRequest {
   reqId: string;
   sourceDeviceId: string;
@@ -293,19 +252,12 @@ export interface CloudInboundRpcRequest {
   args: Record<string, unknown>;
 }
 
-export interface CloudInboundExecutionJob {
-  id: string;
-  orgId?: string | null;
-  executionTarget?: string;
-  preferredDeviceId?: string | null;
-  kind: string;
-  channelId?: string | null;
-  taskId?: string | null;
-  agentId?: string | null;
-  requestPayload: Record<string, unknown>;
-  status: string;
-  sourceDeviceId: string;
-  createdAt: number;
+export interface CloudInboundPluginWebhookEvent {
+  subscriptionId: string;
+  provider: string;
+  eventId: string;
+  resourceId: string;
+  receivedAt: number;
 }
 
 type RemoteTarget = { userId: string; serverUrl: string; targetDeviceId: string };
@@ -315,14 +267,9 @@ const REMOTE_WATCH_TTL_MS = 100_000;
 export interface KeylineCloudCallbacks {
   onRemoteWorkspaceEvent?: (event: { watchId: string; targetDeviceId: string; event: string; payload: unknown }) => void;
   onStateChanged?: (status: KeylineCloudStatusSnapshot) => void;
-  onSyncPoke?: (poke: { latestSeq: number; sourceDeviceId: string; paths: string[] }) => void;
-  onWorkstationDispatch?: (dispatch: CloudInboundWorkstationDispatch) => Promise<void> | void;
-  onWorkstationStop?: (stop: { dispatchId: string; sourceDeviceId: string; taskId?: string; runId?: string }) => void;
   onRemoteApprovalResolve?: (resolve: CloudInboundApprovalResolve) => Promise<void> | void;
-  onLeaseRevoked?: (revoked: CloudInboundLeaseRevoked) => Promise<void> | void;
   onRpcRequest?: (req: CloudInboundRpcRequest) => Promise<unknown> | unknown;
-  onWorkspaceConnected?: () => Promise<void> | void;
-  onWorkspaceJob?: (job: CloudInboundExecutionJob) => Promise<void> | void;
+  onPluginWebhookEvent?: (event: CloudInboundPluginWebhookEvent) => Promise<void> | void;
   onDeviceKicked?: (reason: string) => void;
 }
 
@@ -428,11 +375,11 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
     appVersion: KEYLINE_APP_VERSION,
     protocolVersion: KEYLINE_CLOUD_PROTOCOL_VERSION,
     supportedFeatures: [
-      "sync.v3",
-      "workspace_projection.v1",
       "workspace_device.v1",
       PEER_CAPABILITY,
       TRICKLE_CAPABILITY,
+      "workspace_attachment_stream.v1",
+      "zero_retention.v1",
       "spaces.v1",
       "marketplace.v1",
       "runtime_pool.v1",
@@ -500,7 +447,7 @@ export class KeylineCloudService {
   private pendingSnapshotTimer?: ReturnType<typeof setTimeout>;
   private pendingSnapshotPayload: unknown = null;
   private remotePendingApprovals = new Map<string, CloudRemoteApprovalItem>();
-  private activeRemoteRuns = new Map<string, CloudRemoteWorkstationRun>();
+  private readonly stagedUploads: StagedUploadManager;
   private oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }> = [];
   private registrationPolicy: KeylineCloudRegistrationPolicy | null = null;
   private serverCompatibility: CloudServerCompatibilityInfo | null = null;
@@ -512,9 +459,8 @@ export class KeylineCloudService {
     return this.isSignedIn() && this.personalCloudEnabled !== false;
   }
 
-  private setPersonalCloudAccess(enabled: unknown, reconnect = true): void {
+  private setPersonalCloudAccess(enabled: unknown): void {
     if (typeof enabled !== "boolean" || enabled === this.personalCloudEnabled) return;
-    const restored = this.personalCloudEnabled === false && enabled;
     if (!enabled) {
       this.clearRemoteWatch();
       this.peers.suspend();
@@ -522,13 +468,9 @@ export class KeylineCloudService {
     this.personalCloudEnabled = enabled;
     if (!enabled) {
       this.remotePendingApprovals.clear();
-      this.activeRemoteRuns.clear();
       this.clearPendingSnapshotTimer();
     }
     this.emitState();
-    if (restored && reconnect && this.wsStatus === "connected") {
-      void Promise.resolve(this.callbacks.onWorkspaceConnected?.()).catch(() => {});
-    }
   }
   private upgradeRequired: CloudClientUpgradeRequiredInfo | null = null;
   private pendingOAuth = new Map<string, PendingOAuthPkce>();
@@ -559,6 +501,7 @@ export class KeylineCloudService {
     this.wsHeartbeatIntervalMs = Math.max(20, opts.wsHeartbeatIntervalMs ?? DEFAULT_WS_HEARTBEAT_INTERVAL_MS);
     this.wsPongTimeoutMs = Math.max(this.wsHeartbeatIntervalMs + 10, opts.wsPongTimeoutMs ?? DEFAULT_WS_PONG_TIMEOUT_MS);
     this.refreshTimeoutMs = Math.max(500, opts.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
+    this.stagedUploads = new StagedUploadManager(opts.store.dataDir);
     this.state = this.loadPersistedState();
   }
 
@@ -575,10 +518,7 @@ export class KeylineCloudService {
     return {
       serverUrl,
       user: saved?.user ?? null,
-      // Only the account already signed in before this upgrade keeps auto-upload.
-      projectionUserId: saved?.projectionUserId === undefined ? saved?.user?.id ?? null : saved.projectionUserId,
       regionRouting: saved?.regionRouting ?? null,
-      latestSyncSeq: Number(saved?.latestSyncSeq) || 0,
     };
   }
 
@@ -659,7 +599,6 @@ export class KeylineCloudService {
     const deviceName = syncCfg.deviceName || identity.deviceName;
     return {
       signedIn: Boolean(this.state.user),
-      projectionEnabled: this.projectionEnabled(),
       supportsDeviceRemarks: this.serverCapabilities?.has("device_remark.v1") ?? false,
       supportsPersonalSharing: this.serverCapabilities?.has("personal_sharing.v1") ?? false,
       personalCloudEnabled: this.personalCloudEnabled,
@@ -672,10 +611,8 @@ export class KeylineCloudService {
       user: this.state.user,
       regionRouting: this.state.regionRouting,
       wsStatus: this.wsStatus,
-      latestSyncSeq: this.state.latestSyncSeq,
       devices: [...this.devices],
       remotePendingApprovals: [...this.remotePendingApprovals.values()].sort((a, b) => b.createdAt - a.createdAt),
-      activeRemoteRuns: [...this.activeRemoteRuns.values()].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 12),
       oauthProviders: [...this.oauthProviders],
       ...(this.registrationPolicy ? { registrationPolicy: { ...this.registrationPolicy } } : {}),
       ...(this.serverCompatibility ? { serverCompatibility: { ...this.serverCompatibility } } : {}),
@@ -760,11 +697,9 @@ export class KeylineCloudService {
       serverUrl: nextUrl,
       user: null,
       regionRouting: null,
-      latestSyncSeq: 0,
     };
     this.devices = [];
     this.remotePendingApprovals.clear();
-    this.activeRemoteRuns.clear();
     this.oauthProviders = [];
     this.registrationPolicy = null;
     this.serverCompatibility = null;
@@ -782,7 +717,7 @@ export class KeylineCloudService {
       try {
         const me = await this.authenticatedJson<{
           ok: boolean;
-          user: KeylineCloudUser & { latestSyncSeq?: number };
+          user: KeylineCloudUser;
           regionRouting: KeylineCloudRegionRouting;
         }>("/v1/auth/me", { method: "GET" });
         this.state.user = {
@@ -793,7 +728,6 @@ export class KeylineCloudService {
           region: me.user.region,
         };
         this.state.regionRouting = me.regionRouting;
-        this.state.latestSyncSeq = Number(me.user.latestSyncSeq) || 0;
         this.savePersistedState();
         void this.refreshDevices().catch(() => {});
         void this.connectRealtime().catch(() => {});
@@ -839,10 +773,8 @@ export class KeylineCloudService {
     this.personalCloudEnabled = undefined;
     this.state = {
       serverUrl,
-      projectionUserId: serverUrl === this.state.serverUrl && this.state.projectionUserId === resp.user.id ? resp.user.id : null,
       user: resp.user,
       regionRouting: resp.regionRouting,
-      latestSyncSeq: this.state.latestSyncSeq,
     };
     this.lastError = undefined;
     this.savePersistedState();
@@ -1485,7 +1417,6 @@ export class KeylineCloudService {
     this.state.user = null;
     this.devices = [];
     this.remotePendingApprovals.clear();
-    this.activeRemoteRuns.clear();
     this.oauthProviders = [];
     this.registrationPolicy = null;
     this.serverCompatibility = null;
@@ -1574,100 +1505,85 @@ export class KeylineCloudService {
     return this.refreshDevices();
   }
 
-  async acquireLease(params: {
-    resourceKind: string;
-    resourceId: string;
-    forceHandoff?: boolean;
-  }): Promise<{ ok: boolean; lease?: Record<string, unknown> }> {
-    const syncCfg = getBackupSyncConfig(this.store);
-    return this.authenticatedJson("/v1/leases/acquire", {
-      method: "POST",
-      body: {
-        resourceKind: params.resourceKind,
-        resourceId: params.resourceId,
-        deviceName: syncCfg.deviceName,
-        forceHandoff: params.forceHandoff !== false,
-      },
-    });
+  consumeStagedAttachment(stagedAttachmentId: string): ConsumedStagedAttachment {
+    return this.stagedUploads.consume(stagedAttachmentId);
   }
 
+  /**
+   * Zero-retention KLU1 chunked relay upload: streams <= 512 KiB chunks through
+   * Cloud directly into the online target desktop's local temporary staging directory.
+   */
   async uploadRelayAttachment(params: {
-    targetDeviceId?: string;
+    targetDeviceId: string;
     filename: string;
     mimeType: string;
     data: Buffer;
   }, ensureCurrent?: () => void): Promise<CloudAttachmentRef> {
-    const sha256 = sha256Hex(params.data);
-    const presigned = await this.authenticatedJson<{
-      ok: boolean;
-      attachmentId: string;
-      uploadUrl: string;
-      headers?: Record<string, string>;
-    }>("/v1/attachments/presign-upload", {
-      method: "POST",
-      body: {
-        ...(params.targetDeviceId ? { targetDeviceId: params.targetDeviceId } : {}),
-        filename: params.filename,
-        mimeType: params.mimeType,
-        sizeBytes: params.data.byteLength,
-        sha256,
-      },
-    }, ensureCurrent);
-    ensureCurrent?.();
-
-    const putRes = await this.fetchImpl(presigned.uploadUrl, {
-      method: "PUT",
-      headers: {
-        "content-type": params.mimeType || "application/octet-stream",
-        ...(presigned.headers ?? {}),
-      },
-      body: new Uint8Array(params.data),
-    });
-    if (!putRes.ok) {
-      throw new Error(`附件飞传上传失败（HTTP ${putRes.status}）。`);
+    if (!this.canUsePersonalCloud()) {
+      throw new Error("请先开通个人云服务后再使用远程附件传输。");
     }
+    const sha256 = sha256Hex(params.data);
+    const total = params.data.byteLength;
+    if (total < 1) throw new Error("不支持发送空附件。");
+    const uploadId = randomUUID();
+    const chunkSize = 512 * 1024;
+    const base = normalizeCloudServerUrl(this.state.serverUrl);
+    const url = `${base}/v1/workspace/attachment-chunk`;
+    let stagedAttachmentId = "";
+
+    for (let offset = 0; offset < total; offset += chunkSize) {
+      ensureCurrent?.();
+      const slice = params.data.subarray(offset, Math.min(total, offset + chunkSize));
+      const sendChunk = async (forceRefresh = false) => {
+        const token = await this.getValidAccessToken({ forceRefresh });
+        ensureCurrent?.();
+        return this.fetchImpl(url, {
+          method: "POST",
+          headers: buildCloudClientHeaders({
+            authorization: `Bearer ${token}`,
+            "content-type": "application/octet-stream",
+            "x-keyline-target-device": params.targetDeviceId,
+            "x-keyline-upload-id": uploadId,
+            "x-keyline-offset": String(offset),
+            "x-keyline-total": String(total),
+            "x-keyline-filename": encodeURIComponent(params.filename || "attachment.bin"),
+            "x-keyline-mime": params.mimeType || "application/octet-stream",
+          }),
+          body: new Uint8Array(slice),
+        });
+      };
+
+      let res = await sendChunk(false);
+      if (res.status === 401) {
+        res = await sendChunk(true);
+      }
+      const text = await res.text();
+      let json: Record<string, unknown> = {};
+      try { json = text ? (JSON.parse(text) as Record<string, unknown>) : {}; } catch { /* ignore */ }
+      if (!res.ok) {
+        const msg = typeof json.message === "string" && json.message
+          ? json.message
+          : `附件流式转发失败（HTTP ${res.status}）。`;
+        const err = new Error(msg) as Error & { statusCode?: number; code?: string };
+        err.statusCode = res.status;
+        err.code = typeof json.code === "string" ? json.code : undefined;
+        throw err;
+      }
+      if (typeof json.stagedAttachmentId === "string" && json.stagedAttachmentId) {
+        stagedAttachmentId = json.stagedAttachmentId;
+      }
+    }
+
+    if (!stagedAttachmentId) {
+      throw new Error("附件流式转发未返回暂存凭证，请重试。");
+    }
+
     return {
-      attachmentId: presigned.attachmentId,
+      stagedAttachmentId,
       filename: params.filename,
       mimeType: params.mimeType,
-      sizeBytes: params.data.byteLength,
+      sizeBytes: total,
       sha256,
-    };
-  }
-
-  async downloadRelayAttachment(attachmentId: string, dispatchId: string): Promise<{
-    localPath: string;
-    filename: string;
-    mimeType: string;
-    sizeBytes: number;
-  }> {
-    const meta = await this.authenticatedJson<{
-      ok: boolean;
-      filename: string;
-      mimeType: string;
-      sizeBytes: number;
-      downloadUrl: string;
-    }>(`/v1/attachments/${encodeURIComponent(attachmentId)}/presign-download`, {
-      method: "POST",
-    });
-    const res = await this.fetchImpl(meta.downloadUrl, { method: "GET" });
-    if (!res.ok) {
-      throw new Error(`下载跨机飞传附件失败（HTTP ${res.status}）。`);
-    }
-    const bytes = Buffer.from(await res.arrayBuffer());
-    // The store only accepts files inside staged-uploads. Keep the display name
-    // separate so two identically named attachments never share a staged file.
-    const inboxDir = join(this.store.dataDir, "staged-uploads");
-    mkdirSync(inboxDir, { recursive: true, mode: 0o700 });
-    const safeName = meta.filename.replace(/[/\\:\0]/g, "_").slice(0, 160) || "attachment.bin";
-    const batch = dispatchId.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);
-    const localPath = join(inboxDir, `relay-${batch}-${randomUUID()}`);
-    writeFileSync(localPath, bytes, { mode: 0o600, flag: "wx" });
-    return {
-      localPath,
-      filename: safeName,
-      mimeType: meta.mimeType,
-      sizeBytes: bytes.byteLength,
     };
   }
 
@@ -1817,8 +1733,22 @@ export class KeylineCloudService {
       socket.addEventListener("message", (event) => {
         if (this.ws !== socket || settled) return;
         this.wsLastActivityAt = Date.now();
-        const text = typeof event.data === "string" ? event.data : String(event.data ?? "");
-        void this.handleWsMessage(text);
+        const data = (event as MessageEvent).data;
+        if (typeof data === "string") {
+          void this.handleWsMessage(data);
+          return;
+        }
+        if (Buffer.isBuffer(data)) {
+          this.handleWsBinaryMessage(data);
+        } else if (data instanceof ArrayBuffer) {
+          this.handleWsBinaryMessage(Buffer.from(data));
+        } else if (ArrayBuffer.isView(data)) {
+          this.handleWsBinaryMessage(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+        } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+          void data.arrayBuffer().then((ab) => {
+            if (this.ws === socket && !settled) this.handleWsBinaryMessage(Buffer.from(ab));
+          }).catch(() => {});
+        }
       });
 
       socket.addEventListener("error", () => {
@@ -1961,13 +1891,36 @@ export class KeylineCloudService {
   }
 
   sendWsFrame(frame: Record<string, unknown>): boolean {
-    if (this.personalCloudEnabled === false && /^(workstation|rpc|approval):/.test(String(frame.type))) return false;
+    if (this.personalCloudEnabled === false && /^(rpc|approval):/.test(String(frame.type))) return false;
     if (!this.ws || this.ws.readyState !== 1) return false;
     try {
       this.ws.send(JSON.stringify(frame));
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private handleWsBinaryMessage(buf: Buffer): void {
+    if (this.closed || !isCloudUploadFrame(buf)) return;
+    const frame = parseCloudUploadFrame(buf);
+    if (!frame) return;
+    if (this.personalCloudEnabled === false) {
+      this.sendRpcResponse(frame.reqId, {
+        ok: false,
+        code: "CLOUD_SERVICE_REQUIRED",
+        error: "请先开通个人云服务。",
+      });
+      return;
+    }
+    try {
+      const receipt = this.stagedUploads.acceptChunk(frame);
+      this.sendRpcResponse(frame.reqId, { ok: true, result: receipt });
+    } catch (err) {
+      this.sendRpcResponse(frame.reqId, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
     }
   }
 
@@ -1991,7 +1944,7 @@ export class KeylineCloudService {
     }
 
     const type = String(msg.type || "");
-    if (type === "pong" || type === "welcome") this.setPersonalCloudAccess(msg.personalCloudEnabled, type !== "welcome");
+    if (type === "pong" || type === "welcome") this.setPersonalCloudAccess(msg.personalCloudEnabled);
     if (msg.code === "CLOUD_SERVICE_REQUIRED") this.setPersonalCloudAccess(false);
     if (type === "workspace:peer") {
       this.peers.handleSignal(msg);
@@ -2019,21 +1972,8 @@ export class KeylineCloudService {
           isCurrentDevice: d.deviceId === identity.deviceId,
         }));
       }
-      if (typeof msg.latestSyncSeq === "number") {
-        this.state.latestSyncSeq = msg.latestSyncSeq;
-        this.savePersistedState();
-      }
-      if (this.personalCloudEnabled !== false && Array.isArray(msg.pendingApprovals)) {
-        this.remotePendingApprovals.clear();
-        for (const ap of msg.pendingApprovals as CloudRemoteApprovalItem[]) {
-          if (ap.requestDeviceId !== identity.deviceId && ap.status === "pending") {
-            this.remotePendingApprovals.set(ap.approvalId, ap);
-          }
-        }
-      }
       this.emitState();
       if (this.remoteWatch) this.sendWsFrame({ type: "rpc:subscribe", targetDeviceId: this.remoteWatch.targetDeviceId });
-      if (this.personalCloudEnabled !== false) void Promise.resolve(this.callbacks.onWorkspaceConnected?.()).catch(() => {});
       return;
     }
 
@@ -2049,91 +1989,25 @@ export class KeylineCloudService {
     }
 
     // Already queued frames may arrive after an entitlement change. Keep device
-    // management, revocations and stop notifications working on the same socket.
+    // management and revocations working on the same socket.
     if (this.personalCloudEnabled === false &&
-        /^(sync:poke|workstation:dispatch|workstation:stream|approval:request|rpc:request|workspace:job)$/.test(type)) return;
-    if (type === "sync:poke") {
-      const latestSeq = Number(msg.latestSyncSeq ?? msg.latestSeq) || 0;
-      const sourceDeviceId = String(msg.sourceDeviceId || "");
-      const paths = Array.isArray(msg.paths) ? msg.paths.filter((p): p is string => typeof p === "string") : [];
-      if (latestSeq > this.state.latestSyncSeq) {
-        this.state.latestSyncSeq = latestSeq;
-        this.savePersistedState();
-      }
-      this.callbacks.onSyncPoke?.({ latestSeq, sourceDeviceId, paths });
-      this.emitState();
-      return;
-    }
+        /^(approval:request|rpc:request|plugin_webhook:event)$/.test(type)) return;
 
-    if (type === "workstation:dispatch") {
-      const dispatch = msg as unknown as CloudInboundWorkstationDispatch;
-      void Promise.resolve(this.callbacks.onWorkstationDispatch?.(dispatch)).catch((err) => {
-        this.sendWorkstationStream({
-          dispatchId: dispatch.dispatchId,
-          targetDeviceId: dispatch.sourceDeviceId,
-          channelId: dispatch.channelId,
-          phase: "failed",
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
-      return;
-    }
-
-    if (type === "workstation:dispatch_ack") {
-      const dispatchId = String(msg.dispatchId || "");
-      const run = this.activeRemoteRuns.get(dispatchId);
-      if (run) {
-        if (msg.ok === true) {
-          run.phase = "started";
-        } else {
-          run.phase = "failed";
-          run.error = String(msg.error || "工位派发失败。");
-        }
-        run.updatedAt = Date.now();
-        this.emitState();
+    if (type === "plugin_webhook:event") {
+      const subscriptionId = typeof msg.subscriptionId === "string" ? msg.subscriptionId.trim() : "";
+      const eventId = typeof msg.eventId === "string" ? msg.eventId.trim() : "";
+      const resourceId = typeof msg.resourceId === "string" ? msg.resourceId.trim() : "";
+      const provider = typeof msg.provider === "string" ? msg.provider.trim() : "";
+      const receivedAt = Number(msg.receivedAt) || Date.now();
+      if (subscriptionId && eventId && resourceId) {
+        void Promise.resolve(this.callbacks.onPluginWebhookEvent?.({
+          subscriptionId,
+          provider,
+          eventId,
+          resourceId,
+          receivedAt,
+        })).catch(() => {});
       }
-      return;
-    }
-
-    if (type === "workstation:stream") {
-      const dispatchId = String(msg.dispatchId || "");
-      const phase = String(msg.phase || "delta") as CloudRemoteWorkstationRun["phase"];
-      let run = this.activeRemoteRuns.get(dispatchId);
-      if (!run) {
-        run = {
-          dispatchId,
-          targetDeviceId: String(msg.sourceDeviceId || ""),
-          targetDeviceName: String(msg.sourceDeviceName || "远端工位"),
-          channelId: typeof msg.channelId === "string" ? msg.channelId : undefined,
-          prompt: "",
-          phase,
-          text: "",
-          startedAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        this.activeRemoteRuns.set(dispatchId, run);
-      }
-      run.phase = phase;
-      if (typeof msg.fullText === "string") {
-        run.text = msg.fullText;
-      } else if (typeof msg.delta === "string") {
-        run.text += msg.delta;
-      }
-      if (typeof msg.thinking === "string") run.thinking = msg.thinking;
-      if (typeof msg.toolName === "string") run.toolName = msg.toolName;
-      if (typeof msg.error === "string") run.error = msg.error;
-      run.updatedAt = Date.now();
-      this.emitState();
-      return;
-    }
-
-    if (type === "workstation:stop") {
-      this.callbacks.onWorkstationStop?.({
-        dispatchId: String(msg.dispatchId || ""),
-        sourceDeviceId: String(msg.sourceDeviceId || ""),
-        taskId: typeof msg.taskId === "string" ? msg.taskId : undefined,
-        runId: typeof msg.runId === "string" ? msg.runId : undefined,
-      });
       return;
     }
 
@@ -2157,31 +2031,6 @@ export class KeylineCloudService {
       if (approvalId && this.remotePendingApprovals.has(approvalId)) {
         this.remotePendingApprovals.delete(approvalId);
         this.emitState();
-      }
-      return;
-    }
-
-    if (type === "lease:revoked") {
-      await this.callbacks.onLeaseRevoked?.(msg as unknown as CloudInboundLeaseRevoked);
-      return;
-    }
-
-    if (type === "lease:updated" && msg.lease && typeof msg.lease === "object") {
-      const lease = msg.lease as {
-        resourceKind?: string;
-        resourceId?: string;
-        ownerDeviceId?: string;
-        ownerDeviceName?: string;
-        leaseEpoch?: number;
-      };
-      if (lease.resourceKind && lease.resourceId && lease.ownerDeviceId && lease.ownerDeviceId !== identity.deviceId) {
-        await this.callbacks.onLeaseRevoked?.({
-          resourceKind: lease.resourceKind,
-          resourceId: lease.resourceId,
-          newOwnerDeviceId: lease.ownerDeviceId,
-          newOwnerDeviceName: lease.ownerDeviceName || lease.ownerDeviceId,
-          leaseEpoch: Number(lease.leaseEpoch) || 1,
-        });
       }
       return;
     }
@@ -2238,11 +2087,6 @@ export class KeylineCloudService {
           });
         },
       );
-      return;
-    }
-
-    if (type === "workspace:job" && msg.job && typeof msg.job === "object") {
-      void Promise.resolve(this.callbacks.onWorkspaceJob?.(msg.job as CloudInboundExecutionJob)).catch(() => {});
       return;
     }
 
@@ -2373,123 +2217,7 @@ export class KeylineCloudService {
     }
   }
 
-  // Outbound relay helpers
-
-  async dispatchToWorkstation(params: {
-    targetDeviceId: string;
-    text: string;
-    channelId?: string;
-    taskId?: string;
-    agentId?: string;
-    executionSafetyMode?: string;
-    runtimeProviderId?: string;
-    attachments?: Array<{ name: string; mimeType: string; data: Buffer }>;
-  }): Promise<CloudRemoteWorkstationRun> {
-    if (this.personalCloudEnabled === false) throw new Error("请先开通个人云服务。");
-    if (!this.ws || this.ws.readyState !== 1) {
-      throw new Error("Keyline 官方云实时通道尚未连接，无法远程派发到工位设备。");
-    }
-    const targetDev = this.devices.find((d) => d.deviceId === params.targetDeviceId);
-    if (!targetDev) {
-      throw new Error("找不到目标工位设备。");
-    }
-    if (!targetDev.online) {
-      throw new Error(`工位设备「${targetDev.remark || targetDev.name}」当前离线。`);
-    }
-
-    const dispatchId = `disp_${randomUUID()}`;
-    const uploadedRefs: CloudAttachmentRef[] = [];
-    for (const att of params.attachments ?? []) {
-      if (att.data.byteLength <= 64 * 1024 && (att.mimeType.startsWith("text/") || att.mimeType === "application/json")) {
-        uploadedRefs.push({
-          filename: att.name,
-          mimeType: att.mimeType,
-          sizeBytes: att.data.byteLength,
-          sha256: sha256Hex(att.data),
-          inlineBase64: att.data.toString("base64"),
-        });
-      } else {
-        const ref = await this.uploadRelayAttachment({
-          targetDeviceId: params.targetDeviceId,
-          filename: att.name,
-          mimeType: att.mimeType,
-          data: att.data,
-        });
-        uploadedRefs.push(ref);
-      }
-    }
-
-    const now = Date.now();
-    const run: CloudRemoteWorkstationRun = {
-      dispatchId,
-      targetDeviceId: params.targetDeviceId,
-      targetDeviceName: targetDev.name,
-      channelId: params.channelId,
-      agentId: params.agentId,
-      prompt: params.text,
-      phase: "dispatching",
-      text: "",
-      startedAt: now,
-      updatedAt: now,
-    };
-    this.activeRemoteRuns.set(dispatchId, run);
-
-    const ok = this.sendWsFrame({
-      type: "workstation:dispatch",
-      dispatchId,
-      targetDeviceId: params.targetDeviceId,
-      ...(params.channelId ? { channelId: params.channelId } : {}),
-      ...(params.taskId ? { taskId: params.taskId } : {}),
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      text: params.text,
-      ...(uploadedRefs.length > 0 ? { attachments: uploadedRefs } : {}),
-      ...(params.executionSafetyMode ? { executionSafetyMode: params.executionSafetyMode } : {}),
-      ...(params.runtimeProviderId ? { runtimeProviderId: params.runtimeProviderId } : {}),
-    });
-    if (!ok) {
-      this.activeRemoteRuns.delete(dispatchId);
-      throw new Error("发送远程工位指令失败，请检查实时通道连接。");
-    }
-
-    this.emitState();
-    return run;
-  }
-
-  stopRemoteWorkstationRun(dispatchId: string, targetDeviceId: string): boolean {
-    const sent = this.sendWsFrame({
-      type: "workstation:stop",
-      dispatchId,
-      targetDeviceId,
-    });
-    const run = this.activeRemoteRuns.get(dispatchId);
-    if (run && sent) {
-      run.phase = "stopped";
-      run.updatedAt = Date.now();
-      this.emitState();
-    }
-    return sent;
-  }
-
-  sendWorkstationStream(frame: {
-    dispatchId: string;
-    targetDeviceId?: string;
-    channelId?: string;
-    taskId?: string;
-    runId?: string;
-    phase: "started" | "delta" | "thinking" | "tool" | "completed" | "failed" | "stopped";
-    delta?: string;
-    fullText?: string;
-    thinking?: string;
-    toolName?: string;
-    status?: string;
-    error?: string;
-    usage?: Record<string, unknown>;
-  }): boolean {
-    return this.sendWsFrame({
-      type: "workstation:stream",
-      ...frame,
-    });
-  }
+  // Outbound relay helpers (stateless approvals only)
 
   broadcastApprovalRequest(params: {
     approvalId: string;
@@ -2561,60 +2289,10 @@ export class KeylineCloudService {
     });
   }
 
-  projectionEnabled(): boolean {
-    return Boolean(this.personalCloudEnabled !== false && this.state.user && this.state.projectionUserId === this.state.user.id);
-  }
-
-  setProjectionEnabled(enabled: boolean, userId: string, serverUrl: string): KeylineCloudStatusSnapshot {
-    if (!this.isSignedIn() || this.state.user?.id !== userId || this.state.serverUrl !== serverUrl) {
-      throw new Error("账号已切换，请重新检查。");
-    }
-    if (enabled && this.personalCloudEnabled === false) throw new Error("请先开通个人云服务。");
-    this.state.projectionUserId = enabled ? userId : null;
-    this.savePersistedState();
-    this.emitState();
-    return this.getStatusSnapshot();
-  }
-
-  async pushWorkspaceProjection(payload: Record<string, unknown>): Promise<{
-    ok: boolean;
-    entitiesUpserted: number;
-    messagesUpserted: number;
-    xraysUpserted: number;
-    pendingJobCount: number;
-  }> {
-    if (!this.projectionEnabled()) throw new Error("本机已关闭云工作台自动上传。");
-    return this.authenticatedJson("/v1/workspace/sync-push", {
-      method: "POST",
-      body: payload,
-    });
-  }
-
-  async claimWorkspaceExecutionJobs(limit = 10): Promise<CloudInboundExecutionJob[]> {
-    if (this.personalCloudEnabled === false) return [];
-    const res = await this.authenticatedJson<{ ok: boolean; jobs: CloudInboundExecutionJob[] }>(
-      "/v1/workspace/jobs/claim",
-      {
-        method: "POST",
-        body: { limit },
-      },
-    );
-    return Array.isArray(res.jobs) ? res.jobs : [];
-  }
-
-  async completeWorkspaceExecutionJob(
-    jobId: string,
-    body: { ok: boolean; result?: Record<string, unknown>; error?: string },
-  ): Promise<void> {
-    await this.authenticatedJson(`/v1/workspace/jobs/${encodeURIComponent(jobId)}/complete`, {
-      method: "POST",
-      body,
-    });
-  }
-
   close(): void {
     this.closed = true;
     this.disconnectRealtime();
+    this.stagedUploads.dispose();
   }
 }
 

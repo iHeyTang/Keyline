@@ -26,14 +26,14 @@ function matter(row: Row) {
     "ownerAgentId", "collaboratorIds", "matterPhase", "disposition", "interactionState", "lastDeliveredAt",
     "lastViewedAt", "closedAt", "waitingMeta", "overviewCurating", "progressDone", "progressTotal", "bossSummary",
     "pendingDecisionCount", "pendingStagedActionCount", "subtaskCount", "artifactCount", "latestDeliverable",
-    "hasActiveTaskWork",
+    "hasActiveTaskWork", "userIntervened", "automationOrigin",
   ]);
   // Retain the host's existing task text preview for list search. Results, attempts,
   // ledgers, full turns and documents are fetched with matter_xray / doc_get.
   summary.task = pick(task, [
     "id", "orgId", "projectId", "title", "text", "status", "createdAt", "updatedAt", "finishedAt",
     "channelId", "ownerAgentId", "assigneeAgentId", "partnerCreation", "cloudQueued",
-    "scheduleId", "scheduleListMode", "scheduledAt",
+    "scheduleId", "scheduleListMode", "scheduledAt", "automationSource",
   ]);
   if (Array.isArray(row.activeAsyncCommands)) summary.activeAsyncCommands = rows(row.activeAsyncCommands).map(command);
   if (Array.isArray(row.activeWakeupWatches)) {
@@ -57,7 +57,7 @@ export function compactMobileBundle(raw: object): Row {
       "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description", "updatedAt", "archived",
     ])),
     channels: rows(data.channels).map(channel => pick(channel, [
-      "id", "orgId", "primaryAgentId", "title", "kind", "archived", "lastActivityAt", "description",
+      "id", "orgId", "primaryAgentId", "title", "kind", "archived", "lastActivityAt", "lastReplyAt", "lastViewedAt", "description",
     ])),
     matters: rows(data.matters).map(matter),
     // The approval prompt and its choices must be shown exactly as issued.

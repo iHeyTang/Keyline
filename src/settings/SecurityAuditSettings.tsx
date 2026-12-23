@@ -66,6 +66,10 @@ interface RuntimeCommandGrantView {
   actionKind: string;
   label: string;
   requiredTargets: string[];
+  scopeKind?: "global" | "project";
+  projectId?: string;
+  projectName?: string;
+  cwdPrefix?: string;
   engine?: string;
   commandPreview?: string;
   createdAt: number;
@@ -123,6 +127,7 @@ const AUDIT_CATEGORY_KEYS = [
   "browser_takeover",
   "sandbox_policy",
   "backup_sync",
+  "runtime_settings",
   "budget_guardrail",
   "review",
   "memory_governance",
@@ -165,6 +170,8 @@ function getCategoryLabel(category: string, tr: TrFn): string {
       return tr("沙箱策略", "Sandbox");
     case "backup_sync":
       return tr("备份同步", "Backup");
+    case "runtime_settings":
+      return tr("运行时设置", "Runtime Settings");
     case "budget_guardrail":
       return tr("预算护栏", "Budget");
     case "review":
@@ -182,6 +189,7 @@ function getAuditActionLabel(action: string, tr: TrFn): string {
       return tr("AI 自动放行", "AI Auto-Allowed");
     case "auto_approve_fallback_allow":
       return tr("规则兜底放行", "Fallback Auto-Allowed");
+    case "auto_approve_ai_escalated":
     case "auto_approve_ai_ask":
       return tr("AI 升级人工确认", "Escalated by AI");
     case "auto_approve_ai_parse_error":
@@ -190,6 +198,26 @@ function getAuditActionLabel(action: string, tr: TrFn): string {
       return tr("AI 审查不可用转人工", "AI Unavailable -> Ask");
     case "auto_approve_nuclear_veto":
       return tr("L0 安全红线拦截", "L0 Hard Redline Blocked");
+    case "runtime_command_grant_create":
+      return tr("新增持久放行规则", "Saved Command Grant");
+    case "runtime_command_grant_hit":
+      return tr("命中持久放行规则", "Matched Command Grant");
+    case "runtime_command_grant_revoke":
+      return tr("撤销持久放行规则", "Revoked Command Grant");
+    case "runtime_command_grants_clear":
+      return tr("清空持久放行规则", "Cleared Command Grants");
+    case "adaptive_approval_rule_tighten":
+      return tr("动态策略 · 立即收敛", "Adaptive Policy Tightened");
+    case "adaptive_approval_policy_curate":
+      return tr("动态策略 · 后台整理", "Adaptive Policy Curated");
+    case "adaptive_approval_rule_update":
+      return tr("动态策略 · 更新规则", "Adaptive Policy Updated");
+    case "adaptive_approval_rule_delete":
+      return tr("动态策略 · 删除规则", "Adaptive Policy Deleted");
+    case "adaptive_approval_policy_mode_update":
+      return tr("动态策略 · 切换学习模式", "Adaptive Learning Mode Changed");
+    case "adaptive_approval_policy_clear":
+      return tr("动态策略 · 清空规则", "Adaptive Policies Cleared");
     case "tool_publish:approved":
       return tr("小工具发布 · 已批准", "Tool Publish Approved");
     case "tool_publish:rejected":
@@ -483,8 +511,8 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
       setCommandGrants(res.grants ?? []);
       showNotice(
         tr(
-          "已撤销命令规则「{label}」的始终允许授权。",
-          "Revoked Always Allow grant for command rule \"{label}\".",
+          "已撤销「{label}」的持久放行授权。",
+          "Revoked persistent grant for \"{label}\".",
           { label: grant.label },
         ),
       );
@@ -1014,11 +1042,11 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
           >
             {commandGrants.length === 0 ? (
               <div className="sec-empty-box">
-                <div className="sec-empty-title">{tr("暂无命令始终允许规则", "No saved command Always Allow rules")}</div>
+                <div className="sec-empty-title">{tr("暂无项目级或全局持久放行规则", "No saved project or global command grants")}</div>
                 <div className="sec-empty-desc">
                   {tr(
-                    "在审批卡片中对命令或 CLI 外发工具点击「始终允许」后显示在此处；高危破坏性命令永远不会被记住。",
-                    "Commands or outbound CLI tools marked Always Allow appear here. High-risk destructive commands are never remembered.",
+                    "在审批卡片中点击「本项目同类放行」或「始终允许」后显示在此处（跨任务、跨引擎生效）；高危破坏性命令永远不会被记住。",
+                    "Commands granted via Allow in Project or Always Allow appear here (working across tasks and engines). High-risk destructive commands are never remembered.",
                   )}
                 </div>
               </div>
@@ -1027,11 +1055,19 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
                 const fullCmd = grant.commandPreview || grant.exactKey;
                 const preview = compactSingleLine(fullCmd);
                 const kindTone = grant.actionKind === "external_send" ? "sync-pill is-warm" : "sec-scope-pill";
+                const scopeLabel = grant.scopeKind === "project"
+                  ? (grant.projectName
+                      ? tr("项目：{name}", "Project: {name}", { name: grant.projectName })
+                      : grant.cwdPrefix
+                        ? tr("目录：{name}", "Dir: {name}", { name: grant.cwdPrefix.replace(/\/+$/, "").split("/").filter(Boolean).pop() || grant.cwdPrefix })
+                        : tr("项目级", "Project"))
+                  : tr("全局", "Global");
                 return (
                   <div key={grant.id} className="sec-grant-row">
                     <div className="sec-grant-copy">
                       <div className="sec-grant-head">
                         <span className={kindTone}>{getGrantActionKindLabel(grant.actionKind, tr)}</span>
+                        <span className="sync-pill is-accent">{scopeLabel}</span>
                         <span className="sec-grant-title">{grant.label}</span>
                       </div>
                       {preview && (
@@ -1136,8 +1172,8 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
               label={tr("覆盖外部 CLI 引擎子进程", "Apply to External CLI Runtimes")}
               htmlFor="sec-sandbox-cli"
               description={tr(
-                "按伙伴的执行安全模式（readonly / workspace_write 等）自动收紧 CLI 进程写入范围。",
-                "Automatically restrict CLI write boundaries based on each Partner's execution security mode.",
+                "按任务的执行安全模式（readonly / auto_approve 等）自动收紧 CLI 进程写入范围。",
+                "Automatically restrict CLI write boundaries based on each task's execution security mode.",
               )}
             >
               <SettingsSwitch
@@ -1282,7 +1318,11 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
             ) : (
               <>
                 {events.slice(0, 40).map((ev) => {
-                  const canTighten = (ev.action === "auto_approve_ai_review" || ev.action === "auto_approve_fallback_allow")
+                  const canTighten = (
+                    ev.action === "auto_approve_ai_review"
+                    || ev.action === "auto_approve_fallback_allow"
+                    || ev.action === "runtime_command_grant_hit"
+                  )
                     && ev.outcome === "allowed"
                     && Boolean(ev.target);
                   const reasonText = typeof ev.detail?.reason === "string" ? ev.detail.reason.trim() : "";

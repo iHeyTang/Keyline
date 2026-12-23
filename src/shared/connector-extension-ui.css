@@ -75,13 +75,15 @@
 .kplugin-review-icon {
   width: 44px;
   height: 44px;
-  border-radius: 11px;
+  border-radius: 10px;
   flex-shrink: 0;
   object-fit: cover;
-  border: 1px solid var(--keyline-surface-border);
-  background: var(--keyline-surface-control);
-  padding: 2px;
-  box-sizing: border-box;
+  overflow: hidden;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+  display: block;
 }
 
 .kplugin-review-head {

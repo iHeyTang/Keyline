@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { DEFAULT_MATTER_RELAY_MAX_HOPS } from "./matter-relay.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import {
-  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, UNBOUND_RUNTIME_PROVIDER_ID,
+  DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, UNBOUND_RUNTIME_PROVIDER_ID,
   DEFAULT_SECRETARY_AGENT_ID, DEFAULT_SECRETARY_CHANNEL_ID, boundText,
   type ActivityFeedItem, type AgentAvatar, type AgentContextResource, type AgentContextRules,
   type AgentMcpPolicy, type AgentMcpServerConfig, type AgentMemoryMode, type AgentMofliConfig, type AgentProfile, type AgentProfileInput,
@@ -506,9 +506,9 @@ export type AgentRow = {
 };
 
 export type ChannelRow = {
-  id: string; org_id?: string | null; kind: ChannelKind; title: string; description: string; primary_agent_id: string | null;
+  id: string; org_id?: string | null; parent_task_id?: string | null; kind: ChannelKind; title: string; description: string; primary_agent_id: string | null;
   default_cwd: string | null; guardrails_json: string; pinned: number; archived: number;
-  last_activity_at: number; created_at: number; updated_at: number;
+  last_activity_at: number; last_reply_at?: number | null; last_viewed_at?: number | null; created_at: number; updated_at: number;
 };
 
 export type MemberRow = {
@@ -645,7 +645,7 @@ export function agentFromRow(row: AgentRow): AgentProfile {
     memoryMode: row.memory_mode,
     executionSafetyMode: row.execution_safety_mode && SAFETY_MODES.includes(row.execution_safety_mode)
       ? row.execution_safety_mode
-      : "approve_high_risk",
+      : DEFAULT_EXECUTION_SAFETY_MODE,
     maxConcurrency: row.max_concurrency,
     ...(row.is_secretary ? { isSecretary: true } : {}),
     ...(typeof row.monthly_budget_usd === "number" ? { monthlyBudgetUsd: row.monthly_budget_usd } : {}),

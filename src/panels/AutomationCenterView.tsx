@@ -31,6 +31,7 @@ import {
   formatWaitingSummary,
   getMatterCurrentStateLine,
   isMatterUnseen,
+  isPartnerSetupPending,
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
   resolveMatterStatusIconKind,
@@ -48,6 +49,7 @@ import {
   formatWatcherFolderLabel,
   getMatterAutomationRuleKey,
   getMatterAutomationSource,
+  isAutomationMatterNeedsAttention,
   sortUnifiedAutomationRules,
   type AutomationStageViewMode,
   type UnifiedAutomationRule,
@@ -165,6 +167,7 @@ export interface AutomationCenterViewProps {
   onEditSignalFlow?: (flow: SignalFlowRule) => void;
   onPollSignalFlowNow?: (flowId: string) => Promise<void> | void;
   onOpenAutomationMatter: (matterId: string) => void;
+  onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
   hideRuleFilterBar?: boolean;
@@ -215,13 +218,19 @@ export function AutomationCenterView({
   onEditSignalFlow,
   onPollSignalFlowNow,
   onOpenAutomationMatter,
+  onCompleteMatters,
   onAutomationApplied,
   onFineTuneAutomationDraft,
   hideRuleFilterBar = false,
 }: AutomationCenterViewProps) {
   const { tr, locale, isEn } = useI18n();
   const [attentionOnly, setAttentionOnly] = useState(false);
-  useEffect(() => setAttentionOnly(false), [selectedRuleKey, effectiveProjectFilter, viewMode]);
+  const [confirmingBatchClear, setConfirmingBatchClear] = useState(false);
+  const [batchClearing, setBatchClearing] = useState(false);
+  useEffect(() => {
+    setAttentionOnly(false);
+    setConfirmingBatchClear(false);
+  }, [selectedRuleKey, effectiveProjectFilter, viewMode]);
   const [updatingRecord,setUpdatingRecord]=useState<string>();
   const [recordError,setRecordError]=useState<string>();
   const [reviewRule,setReviewRule]=useState<string>();
@@ -658,7 +667,10 @@ export function AutomationCenterView({
   );
 
   if (viewMode === "tasks") {
-    const pending = triggeredMatters.filter(m => m.automationDelivery?.status === "failed" || m.automationDelivery?.status === "unknown" || m.task.status === "failed");
+    const pending = triggeredMatters.filter(isAutomationMatterNeedsAttention);
+    const reviewableCompletedIds = triggeredMatters
+      .filter((m) => resolveMatterInteractionState(m) === "needs_review" && m.matterPhase === "completed" && !isPartnerSetupPending(m))
+      .map((m) => m.task.id);
     const showPending = attentionOnly && pending.length > 0;
     let failures = 0;
     for (const m of triggeredMatters) {
@@ -945,6 +957,39 @@ export function AutomationCenterView({
                 )}
               </div>
               <div className="pp-auto-section-trail">
+                {onCompleteMatters && reviewableCompletedIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="pp-task-rail-automated-clear-btn"
+                    data-confirming={confirmingBatchClear || undefined}
+                    disabled={batchClearing}
+                    title={tr(
+                      "将 {count} 项已完成的运行结果标记为已完成（不影响待确认与推进中的任务）",
+                      "Mark {count} completed runs as done (keeps approvals and active runs)",
+                      { count: reviewableCompletedIds.length },
+                    )}
+                    onBlur={() => setConfirmingBatchClear(false)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape" && confirmingBatchClear) {
+                        e.preventDefault();
+                        setConfirmingBatchClear(false);
+                      }
+                    }}
+                    onClick={() => {
+                      if (!confirmingBatchClear) {
+                        setConfirmingBatchClear(true);
+                        return;
+                      }
+                      setBatchClearing(true);
+                      setConfirmingBatchClear(false);
+                      void Promise.resolve(onCompleteMatters(reviewableCompletedIds)).finally(() => setBatchClearing(false));
+                    }}
+                  >
+                    {confirmingBatchClear
+                      ? tr("确认完成 {count} 项", "Confirm {count}", { count: reviewableCompletedIds.length })
+                      : tr("全部确认", "Clear all")}
+                  </button>
+                )}
                 {pending.length > 0 && <button type="button" className="pp-text-link pp-auto-section-link"
                   aria-pressed={showPending} onClick={() => setAttentionOnly(!showPending)}>
                   {showPending ? tr("返回全部记录", "Show all runs")

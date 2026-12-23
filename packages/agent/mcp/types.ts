@@ -1,4 +1,4 @@
-import { observeProviders, providers } from "../connectors/provider-runtime.ts";
+import { getDeclaredReadOnlyTools, observePluginExtensions } from "../plugins/plugin-extensions.ts";
 import type { BundledQrInput } from "../connectors/plugins/bundled-onboarding.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -137,6 +137,8 @@ export type McpToolsetId =
 export interface McpHotContextHints {
   /** Only a standalone salutation, not a reply, continuation or attached request. */
   standaloneGreeting?: boolean;
+  /** Focused local coding/engineering turn on an external CLI/ACP: defer non-coding Layer-1 tools into the on-demand gateway. */
+  focusedCoding?: boolean;
   /** Hot-mount embedded browser tools directly in tools/list for links or active tabs. */
   browser?: boolean;
   /** Hot-mount high-frequency Feishu doc/wiki/drive tools directly in tools/list. */
@@ -620,6 +622,8 @@ export interface McpBridgeCallbacks {
     agentId: string;
     toolset: McpToolsetId;
   }) => void;
+  /** Registers an active tool grant so out-of-process legacy plugin tools can request interactive approval via `host.approval.request`. */
+  registerActiveToolGrant?: (grant: McpRunGrant, ctx: McpToolContext) => () => void;
 }
 
 export interface McpToolAnnotations {
@@ -668,6 +672,10 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "quick_action_list",
   "project_list_files",
   "project_read_file",
+  "read_file",
+  "glob",
+  "grep",
+  "update_plan",
   "workspace_read_command",
   "project_list",
   "project_wiki_list",
@@ -698,12 +706,10 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "wakeup_watch_list",
 ]);
 export const MCP_READ_ONLY_TOOLS = new Set<string>();
-observeProviders(() => {
+observePluginExtensions(() => {
   MCP_READ_ONLY_TOOLS.clear();
   for (const name of CORE_READ_ONLY_TOOLS) MCP_READ_ONLY_TOOLS.add(name);
-  for (const provider of providers) {
-    for (const name of provider.readOnlyTools ?? []) MCP_READ_ONLY_TOOLS.add(name);
-  }
+  for (const name of getDeclaredReadOnlyTools()) MCP_READ_ONLY_TOOLS.add(name);
 });
 
 

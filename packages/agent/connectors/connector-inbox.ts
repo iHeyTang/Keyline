@@ -66,6 +66,7 @@ export const SUBSCRIPTIONS_SQL = `
 export const CONNECTOR_INBOX_SQL = SUBSCRIPTIONS_SQL + CONNECTOR_INBOX_V14;
 
 export interface WebhookSettings {
+  endpoint_id: string;
   subscription_id: string;
   cloud_origin: string;
   cloud_user: string;
@@ -205,6 +206,11 @@ export class ConnectorInbox {
 
   webhook(endpointId: string, source?: string) {
     return this.subscriptions(endpointId).find(x => !source || source === x.source);
+  }
+
+  webhookBySubscriptionId(subscriptionId: string) {
+    return this.db.prepare("SELECT * FROM connector_webhooks WHERE subscription_id=? AND disabling=0")
+      .get(subscriptionId) as WebhookSettings | undefined;
   }
 
   subscribe(endpointId: string, value: Pick<WebhookSettings,"subscription_id"|"cloud_origin"|"cloud_user"|"workspace"|"actor"|"source">) {

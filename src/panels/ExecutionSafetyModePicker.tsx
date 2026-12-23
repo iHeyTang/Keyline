@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ExecutionSafetyMode, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import {
+  DEFAULT_EXECUTION_SAFETY_MODE,
   EXECUTION_SAFETY_MODE_META,
   EXECUTION_SAFETY_MODE_ORDER,
   resolveEffectiveSafetyMode,
@@ -51,39 +52,39 @@ function SafetyModeIcon({ mode }: { mode: ExecutionSafetyMode }) {
 }
 
 export function ExecutionSafetyModePicker({
-  partnerName,
-  partnerDefaultMode,
-  sessionOverrideMode,
+  mode,
+  lockedReadonly = false,
   scopeLabel,
   provider,
   disabled = false,
-  savingDefault = false,
   onSelectMode,
   onResetToDefault,
-  onSetAsPartnerDefault,
 }: {
-  partnerName?: string;
-  partnerDefaultMode?: ExecutionSafetyMode;
-  sessionOverrideMode?: ExecutionSafetyMode | null;
+  mode?: ExecutionSafetyMode | null;
+  lockedReadonly?: boolean;
   scopeLabel?: string;
   provider?: Pick<RuntimeProviderRecord, "preset" | "name" | "command"> | null;
   disabled?: boolean;
-  savingDefault?: boolean;
   onSelectMode: (mode: ExecutionSafetyMode) => void;
   onResetToDefault?: () => void;
-  onSetAsPartnerDefault?: (mode: ExecutionSafetyMode) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
-  const resolvedScopeLabel = scopeLabel ?? tr("当前会话", "this session");
+  const resolvedScopeLabel = scopeLabel ?? tr("当前任务", "this task");
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const { defaultMode, effectiveMode, isOverridden } = resolveEffectiveSafetyMode(
-    partnerDefaultMode,
-    sessionOverrideMode,
+  const { defaultMode, effectiveMode: resolvedMode, isOverridden } = resolveEffectiveSafetyMode(
+    DEFAULT_EXECUTION_SAFETY_MODE,
+    mode,
   );
+  const effectiveMode: ExecutionSafetyMode = lockedReadonly ? "readonly" : resolvedMode;
+  const showOverrideDot = !lockedReadonly && isOverridden;
   const currentMeta = EXECUTION_SAFETY_MODE_META[effectiveMode];
   const engineHint = resolveSafetyModeEngineHint(effectiveMode, provider);
+
+  useEffect(() => {
+    if (lockedReadonly && open) setOpen(false);
+  }, [lockedReadonly, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -113,71 +114,81 @@ export function ExecutionSafetyModePicker({
         className="pp-safety-trigger"
         data-tone={currentMeta.tone}
         data-open={open || undefined}
-        data-overridden={isOverridden || undefined}
-        disabled={disabled}
-        aria-haspopup="menu"
-        aria-expanded={open}
+        data-overridden={showOverrideDot || undefined}
+        disabled={disabled || lockedReadonly}
+        aria-haspopup={lockedReadonly ? undefined : "menu"}
+        aria-expanded={lockedReadonly ? undefined : open}
         title={
-          isOverridden
+          lockedReadonly
             ? tr(
-              "审批方式：{current}（{scopeLabel}已覆盖 · 伙伴默认：{fallback}）· {engineHint}",
-              "Approval mode: {current} (overridden for {scopeLabel} · Partner default: {fallback}) · {engineHint}",
-              {
-                current: currentMeta.shortLabel,
-                scopeLabel: resolvedScopeLabel,
-                fallback: EXECUTION_SAFETY_MODE_META[defaultMode].shortLabel,
-                engineHint,
-              },
+              "当前负责伙伴已开启严格只读限制，{scopeLabel}固定以只读模式运行",
+              "The assigned Partner has Strict Read-Only enabled; {scopeLabel} runs in Read-Only mode",
+              { scopeLabel: resolvedScopeLabel },
             )
-            : tr(
-              "审批方式：{current}（{engineHint}）",
-              "Approval mode: {current} ({engineHint})",
-              {
-                current: currentMeta.shortLabel,
-                engineHint,
-              },
-            )
+            : showOverrideDot
+              ? tr(
+                "审批方式：{current}（{scopeLabel}已切换 · 默认：{fallback}）· {engineHint}",
+                "Approval mode: {current} (custom for {scopeLabel} · Default: {fallback}) · {engineHint}",
+                {
+                  current: currentMeta.shortLabel,
+                  scopeLabel: resolvedScopeLabel,
+                  fallback: EXECUTION_SAFETY_MODE_META[defaultMode].shortLabel,
+                  engineHint,
+                },
+              )
+              : tr(
+                "审批方式：{current}（{engineHint}）",
+                "Approval mode: {current} ({engineHint})",
+                {
+                  current: currentMeta.shortLabel,
+                  engineHint,
+                },
+              )
         }
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen((prev) => !prev)}
+        onClick={() => {
+          if (!lockedReadonly) setOpen((prev) => !prev);
+        }}
       >
         <SafetyModeIcon mode={effectiveMode} />
         <span className="pp-safety-trigger-label">{currentMeta.shortLabel}</span>
-        {isOverridden && <span className="pp-safety-override-dot" aria-hidden="true" />}
-        <svg
-          className="pp-safety-trigger-chevron"
-          width="11"
-          height="11"
-          viewBox="0 0 12 12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
-        </svg>
+        {showOverrideDot && <span className="pp-safety-override-dot" aria-hidden="true" />}
+        {!lockedReadonly && (
+          <svg
+            className="pp-safety-trigger-chevron"
+            width="11"
+            height="11"
+            viewBox="0 0 12 12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m3.5 4.75 2.5 2.5 2.5-2.5" />
+          </svg>
+        )}
       </button>
 
-      {open && (
+      {open && !lockedReadonly && (
         <div className="pp-safety-popover" role="menu" aria-label={tr("选择审批方式", "Choose approval mode")}>
           <div className="pp-safety-popover-head">
-            <span className="pp-safety-popover-title">{tr("审批方式", "Approval Mode")}</span>
+            <span className="pp-safety-popover-title">{tr("任务审批方式", "Task Approval Mode")}</span>
             {provider?.name && (
               <span className="pp-safety-popover-engine pp-mono">{provider.name}</span>
             )}
           </div>
 
           <div className="pp-safety-popover-list">
-            {EXECUTION_SAFETY_MODE_ORDER.map((mode) => {
-              const meta = EXECUTION_SAFETY_MODE_META[mode];
-              const isSelected = mode === effectiveMode;
-              const isDefault = mode === defaultMode;
-              const hint = resolveSafetyModeEngineHint(mode, provider);
+            {EXECUTION_SAFETY_MODE_ORDER.map((itemMode) => {
+              const meta = EXECUTION_SAFETY_MODE_META[itemMode];
+              const isSelected = itemMode === effectiveMode;
+              const isDefault = itemMode === defaultMode;
+              const hint = resolveSafetyModeEngineHint(itemMode, provider);
               return (
                 <button
-                  key={mode}
+                  key={itemMode}
                   type="button"
                   role="menuitemradio"
                   aria-checked={isSelected}
@@ -185,21 +196,21 @@ export function ExecutionSafetyModePicker({
                   data-tone={meta.tone}
                   data-selected={isSelected || undefined}
                   onClick={() => {
-                    if (mode === defaultMode && onResetToDefault) {
+                    if (itemMode === defaultMode && onResetToDefault) {
                       onResetToDefault();
                     } else {
-                      onSelectMode(mode);
+                      onSelectMode(itemMode);
                     }
                     setOpen(false);
                   }}
                 >
                   <span className="pp-safety-option-icon" data-tone={meta.tone}>
-                    <SafetyModeIcon mode={mode} />
+                    <SafetyModeIcon mode={itemMode} />
                   </span>
                   <span className="pp-safety-option-copy">
                     <span className="pp-safety-option-top">
                       <span className="pp-safety-option-name">{meta.shortLabel}</span>
-                      {isDefault && <span className="pp-safety-default-tag">{tr("伙伴默认", "Partner default")}</span>}
+                      {isDefault && <span className="pp-safety-default-tag">{tr("默认", "Default")}</span>}
                     </span>
                     <span className="pp-safety-option-desc">{meta.description}</span>
                     <span className="pp-safety-option-hint">{hint}</span>
@@ -217,43 +228,27 @@ export function ExecutionSafetyModePicker({
           </div>
 
           <div className="pp-safety-popover-foot">
-            {isOverridden && onSetAsPartnerDefault ? (
+            {showOverrideDot && onResetToDefault ? (
               <>
-                {onResetToDefault && (
-                  <button
-                    type="button"
-                    className="pp-text-link"
-                    disabled={savingDefault}
-                    onClick={() => {
-                      onResetToDefault();
-                      setOpen(false);
-                    }}
-                  >
-                    {tr("恢复默认", "Reset to default")}
-                  </button>
-                )}
+                <span className="pp-safety-popover-note">
+                  {tr("仅对{scopeLabel}生效", "Applies only to {scopeLabel}", { scopeLabel: resolvedScopeLabel })}
+                </span>
                 <button
                   type="button"
-                  className="pp-safety-save-default-btn"
-                  disabled={savingDefault}
+                  className="pp-text-link"
                   onClick={() => {
-                    void Promise.resolve(onSetAsPartnerDefault(effectiveMode)).then(() => {
-                      setOpen(false);
-                    });
+                    onResetToDefault();
+                    setOpen(false);
                   }}
                 >
-                  {savingDefault
-                    ? tr("保存中…", "Saving…")
-                    : partnerName
-                      ? tr("设为「{partnerName}」默认", "Set as default for {partnerName}", { partnerName })
-                      : tr("设为伙伴默认", "Set as Partner default")}
+                  {tr("恢复默认（帮我批准）", "Reset to Auto Review")}
                 </button>
               </>
             ) : (
               <span className="pp-safety-popover-note">
                 {tr(
-                  "默认继承伙伴策略，切换仅对{scopeLabel}生效",
-                  "Inherits the Partner's default policy; changes apply only to {scopeLabel}",
+                  "新建任务默认「帮我批准」，切换仅对{scopeLabel}生效",
+                  "New tasks default to Auto Review; changes apply only to {scopeLabel}",
                   { scopeLabel: resolvedScopeLabel },
                 )}
               </span>

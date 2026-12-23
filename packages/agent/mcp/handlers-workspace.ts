@@ -109,6 +109,7 @@ import {
   splitNativeQaRemovalRetryNote,
 } from "../runtime-permissions.ts";
 import {
+  buildInspectedPermissionOptions,
   buildInspectionDetailFields,
   inspectRuntimePermissionRequest,
 } from "../approval-command-inspector.ts";
@@ -1572,13 +1573,19 @@ export async function handleWorkspaceMcpTool(
         const wakeNote = typeof args.wakeNote === "string" && args.wakeNote.trim() ? args.wakeNote.trim() : undefined;
         const wakeOnComplete = typeof args.wakeOnComplete === "boolean" ? args.wakeOnComplete : true;
 
-        const safetyMode = grant.agent.executionSafetyMode ?? "workspace_write";
-        const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode);
+        const liveTaskSafety = grant.taskId
+          ? (ctx.store.background.findTask(grant.taskId)?.executionSafetyMode
+            ?? (grant.rootTaskId && grant.rootTaskId !== grant.taskId
+              ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
+              : undefined))
+          : undefined;
+        const safetyMode = liveTaskSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve";
+        const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd });
         if (splitNote) throw new Error(splitNote);
         const unownedRemoval = safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd: resolvedCwd });
         const isExternalSend = isExternalSendShellCommand(command);
         const isDestructive = !isExternalSend && safetyMode !== "full_auto"
-          && (unownedRemoval || isHighRiskDestructiveCommand(command));
+          && (unownedRemoval || isHighRiskDestructiveCommand(command, { cwd: resolvedCwd }));
         if (isDestructive || isExternalSend) {
           const actionKind = isExternalSend ? "external_send" : "destructive_command";
           const inspection = inspectRuntimePermissionRequest({
@@ -1599,7 +1606,13 @@ export async function handleWorkspaceMcpTool(
               ? `允许后台执行对外发送命令：${label ?? boundText(command, 80)}`
               : `允许后台执行高风险命令：${label ?? boundText(command, 80)}`,
             summary: inspection.instantSummary,
+            options: buildInspectedPermissionOptions(inspection, actionKind, {
+              allowSession: Boolean(inspection.grantRule?.canSession),
+              allowProject: Boolean(inspection.grantRule?.canProject),
+            }),
             detail: {
+              source: "runtime_permission",
+              requestType: "command_execution",
               toolName: "async_command_start",
               command: boundText(command, 1_600),
               cwd: resolvedCwd,
@@ -1721,7 +1734,15 @@ export async function handleWorkspaceMcpTool(
         if (!label) throw new Error("请提供简短清晰的监听名称（label）。");
         if (!wakePrompt) throw new Error("请提供触发唤醒后的续跑指令（wakePrompt）。");
 
-        const safetyMode = grant.agent.executionSafetyMode ?? "workspace_write";
+        const liveWatchSafety = grant.taskId
+          ? (ctx.store.background.findTask(grant.taskId)?.executionSafetyMode
+            ?? (grant.rootTaskId && grant.rootTaskId !== grant.taskId
+              ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
+              : undefined))
+          : undefined;
+        const safetyMode = grant.agent.executionSafetyMode === "readonly"
+          ? "readonly"
+          : (liveWatchSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve");
         const isReadOnlyAgent = safetyMode === "readonly";
 
         // Enforce safety policy consistent with async_command_start:
@@ -1740,7 +1761,7 @@ export async function handleWorkspaceMcpTool(
           const rawCwd = typeof args.cwd === "string" && args.cwd.trim() ? args.cwd.trim() : "";
           const resolvedCwd = rawCwd ? (isAbsolute(rawCwd) ? rawCwd : resolve(grant.cwd, rawCwd)) : grant.cwd;
           const isExternalSend = isExternalSendShellCommand(command);
-          const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command);
+          const isDestructive = !isExternalSend && safetyMode !== "full_auto" && isHighRiskDestructiveCommand(command, { cwd: resolvedCwd });
           if (isDestructive || isExternalSend) {
             const actionKind = isExternalSend ? "external_send" : "destructive_command";
             const inspection = inspectRuntimePermissionRequest({
@@ -1761,7 +1782,13 @@ export async function handleWorkspaceMcpTool(
                 ? `允许挂载含对外发送的定时探测：${label}`
                 : `允许挂载高风险定时探测命令：${label}`,
               summary: inspection.instantSummary,
+              options: buildInspectedPermissionOptions(inspection, actionKind, {
+                allowSession: Boolean(inspection.grantRule?.canSession),
+                allowProject: Boolean(inspection.grantRule?.canProject),
+              }),
               detail: {
+                source: "runtime_permission",
+                requestType: "command_execution",
                 toolName: "wakeup_watch_create",
                 command: boundText(command, 1_600),
                 cwd: resolvedCwd,

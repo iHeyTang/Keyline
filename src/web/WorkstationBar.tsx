@@ -21,8 +21,8 @@ export function desktopComputerMenu(snapshot: CloudBridgeSnapshot, allowAutoOpen
 
 /** Only a condition that needs attention takes vertical space. */
 export function WorkstationBar({ snapshot }: { snapshot: CloudBridgeSnapshot }) {
-  const { tr, formatDateTime } = useI18n();
-  const { workstation, workstationState: state, lastRecordAt } = snapshot;
+  const { tr } = useI18n();
+  const { workstation, workstationState: state } = snapshot;
   const hint = state === "entitlementError"
     ? tr("暂时无法确认个人云服务状态。", "Could not check your personal cloud subscription.")
     : state === "unsupported"
@@ -34,13 +34,11 @@ export function WorkstationBar({ snapshot }: { snapshot: CloudBridgeSnapshot }) 
         : state === "none"
           ? tr("在电脑上登录同一账号即可连接。", "Sign in to Keyline on a computer with the same account.")
           : workstation && !workstation.online
-            ? [
-                tr("{name} 离线", "{name} is offline", { name: deviceDisplayName(workstation) }),
-                snapshot.offlineRecordsReady && (lastRecordAt
-                  ? tr("上次记录 {time}", "Saved {time}", { time: formatDateTime(lastRecordAt, { dateStyle: "short", timeStyle: "short" }) })
-                  : tr("暂无保存的记录", "No saved records")),
-                tr("新任务和消息等待这台电脑上线，审批和文件操作暂不可用。", "Tasks and messages wait for this computer. Approvals and files require it online."),
-              ].filter(Boolean).join(" · ")
+            ? tr(
+                "{name} 离线 · 请在电脑上打开 Keyline 以实时连接，服务端不留存个人业务数据。",
+                "{name} is offline · Open Keyline on your computer to connect live. No personal data is retained on the server.",
+                { name: deviceDisplayName(workstation) },
+              )
             : "";
   if (!hint) return null;
   return (

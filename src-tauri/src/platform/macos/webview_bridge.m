@@ -118,6 +118,8 @@ static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
 @property (nonatomic, assign) NSTimeInterval lastUserInteractTime;
 @property (nonatomic, assign) BOOL sentGestureKeep;
 @property (nonatomic, copy, nullable) NSString *lastFaviconHintUrl;
+@property (nonatomic, copy, nullable) NSString *passkeyToken;
+@property (nonatomic, assign) NSTimeInterval lastPasskeyNoticeTime;
 - (instancetype)initWithTabId:(NSString *)tabId webView:(WKWebView *)webView host:(KeylineBrowserHost *)host;
 - (void)startObserving;
 - (void)stopObserving;
@@ -160,12 +162,95 @@ static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
 
 static void *kKeylineTabKVOContext = &kKeylineTabKVOContext;
 
+static NSString * const kPasskeyObserverJsTemplate =
+    @"(() => {"
+    @"  if (!window.isSecureContext) return;"
+    @"  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.keylinePasskey;"
+    @"  if (!handler || typeof handler.postMessage !== 'function') return;"
+    @"  const post = handler.postMessage.bind(handler);"
+    @"  const token = '__TOKEN__';"
+    @"  const notify = (action) => {"
+    @"    try { post({ token, action }); } catch (_) {}"
+    @"  };"
+    @"  const proto = (typeof CredentialsContainer !== 'undefined' && CredentialsContainer.prototype)"
+    @"    ? CredentialsContainer.prototype"
+    @"    : (navigator.credentials ? Object.getPrototypeOf(navigator.credentials) : null);"
+    @"  if (!proto) return;"
+    @"  const shouldReport = (err, signal) => {"
+    @"    if (signal && signal.aborted) return false;"
+    @"    const name = err && typeof err === 'object' ? String(err.name || '') : '';"
+    @"    if (name === 'AbortError' || name === 'InvalidStateError' || name === 'TypeError') return false;"
+    @"    const msg = err && typeof err === 'object' ? String(err.message || '') : '';"
+    @"    if (name === 'NotAllowedError' && /not focused/i.test(msg)) return false;"
+    @"    return true;"
+    @"  };"
+    @"  const wrap = (method) => {"
+    @"    const orig = proto[method];"
+    @"    if (typeof orig !== 'function') return;"
+    @"    const wrapped = function(options) {"
+    @"      const isPasskey = Boolean(options && typeof options === 'object' && options.publicKey && typeof options.publicKey === 'object');"
+    @"      const mediation = isPasskey ? options.mediation : undefined;"
+    @"      const interactive = isPasskey && mediation !== 'conditional' && mediation !== 'silent';"
+    @"      const signal = isPasskey && options.signal && typeof options.signal === 'object' ? options.signal : null;"
+    @"      let result;"
+    @"      try {"
+    @"        result = orig.apply(this, arguments);"
+    @"      } catch (err) {"
+    @"        if (interactive && shouldReport(err, signal)) notify(method);"
+    @"        throw err;"
+    @"      }"
+    @"      if (interactive && result && typeof result.then === 'function') {"
+    @"        result.then(null, (err) => {"
+    @"          if (shouldReport(err, signal)) notify(method);"
+    @"        });"
+    @"      }"
+    @"      return result;"
+    @"    };"
+    @"    try {"
+    @"      Object.defineProperty(proto, method, { value: wrapped, configurable: true, writable: true });"
+    @"    } catch (_) {}"
+    @"  };"
+    @"  wrap('get');"
+    @"  wrap('create');"
+    @"})();";
+
 @implementation KeylineTabDelegate
 
 - (void)userContentController:(WKUserContentController *)controller
       didReceiveScriptMessage:(WKScriptMessage *)message {
-    if ([message.name isEqualToString:@"keepPreview"] && message.webView == _webView) {
+    if (message.webView != _webView) {
+        return;
+    }
+    if ([message.name isEqualToString:@"keepPreview"]) {
         [self keepPreview];
+        return;
+    }
+    if ([message.name isEqualToString:@"keylinePasskey"]) {
+        if (_passkeyToken.length == 0 || ![message.body isKindOfClass:[NSDictionary class]]) {
+            return;
+        }
+        NSDictionary *body = (NSDictionary *)message.body;
+        NSString *token = [body[@"token"] isKindOfClass:[NSString class]] ? body[@"token"] : nil;
+        NSString *action = [body[@"action"] isKindOfClass:[NSString class]] ? body[@"action"] : nil;
+        if (![token isEqualToString:_passkeyToken]) {
+            return;
+        }
+        if (![action isEqualToString:@"get"] && ![action isEqualToString:@"create"]) {
+            return;
+        }
+        if (![_host isTabVisibleInViewport:_tabId]) {
+            return;
+        }
+        NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+        if (_lastPasskeyNoticeTime > 0 && now - _lastPasskeyNoticeTime < 1.0) {
+            return;
+        }
+        _lastPasskeyNoticeTime = now;
+        keyline_emit_browser_event(@{
+            @"type": @"passkey_unsupported",
+            @"tabId": _tabId ?: @"",
+            @"action": action,
+        });
     }
 }
 
@@ -832,12 +917,18 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
 
     KeylineTabDelegate *delegate = [[KeylineTabDelegate alloc] initWithTabId:tabId webView:wv host:self];
     delegate.profileId = profileId;
+    WKUserContentController *controller = wv.configuration.userContentController;
+    NSString *passkeyToken = [NSUUID UUID].UUIDString;
+    delegate.passkeyToken = passkeyToken;
+    [controller addScriptMessageHandler:delegate contentWorld:WKContentWorld.pageWorld name:@"keylinePasskey"];
+    NSString *passkeySource = [kPasskeyObserverJsTemplate stringByReplacingOccurrencesOfString:@"__TOKEN__" withString:passkeyToken];
+    [controller addUserScript:[[WKUserScript alloc] initWithSource:passkeySource
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:WKContentWorld.pageWorld]];
     if (preview) {
         delegate.preview = YES;
         // Observe only trusted edits, in an isolated world. No form values,
         // element metadata or keystrokes leave the page.
         WKContentWorld *world = WKContentWorld.defaultClientWorld;
-        WKUserContentController *controller = wv.configuration.userContentController;
         [controller addScriptMessageHandler:delegate contentWorld:world name:@"keepPreview"];
         NSString *source =
             @"(() => { let sent = false;"
@@ -926,6 +1017,9 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
                 [_hostWindow makeFirstResponder:_hostWebView];
             }
         }
+        WKUserContentController *controller = wv.configuration.userContentController;
+        [controller removeScriptMessageHandlerForName:@"keylinePasskey" contentWorld:WKContentWorld.pageWorld];
+        [controller removeScriptMessageHandlerForName:@"keepPreview" contentWorld:WKContentWorld.defaultClientWorld];
         wv.navigationDelegate = nil;
         wv.UIDelegate = nil;
         [wv stopLoading];

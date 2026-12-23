@@ -1,4 +1,4 @@
-use std::io::Cursor;
+use std::{io::Cursor, path::PathBuf};
 
 use base64::Engine as _;
 use image::{codecs::png::PngDecoder, DynamicImage, ImageDecoder, Limits, RgbaImage};
@@ -86,6 +86,14 @@ pub(crate) fn decode_png(data: &[u8]) -> Option<RgbaImage> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ClipboardFilePreview {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct ClipboardPreview {
     pub sequence: u64,
     pub kind: &'static str,
@@ -97,6 +105,8 @@ pub(crate) struct ClipboardPreview {
     pub image_width: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub image_height: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<ClipboardFilePreview>>,
 }
 
 impl ClipboardPreview {
@@ -108,6 +118,7 @@ impl ClipboardPreview {
             image_base64: None,
             image_width: None,
             image_height: None,
+            files: None,
         }
     }
 
@@ -131,6 +142,7 @@ impl ClipboardPreview {
             image_base64: None,
             image_width: None,
             image_height: None,
+            files: None,
         }
     }
 
@@ -145,8 +157,61 @@ impl ClipboardPreview {
             image_base64: Some(base64::engine::general_purpose::STANDARD.encode(&image.png)),
             image_width: Some(image.metadata.width),
             image_height: Some(image.metadata.height),
+            files: None,
         }
     }
+
+    fn from_files(sequence: u64, paths: &[PathBuf]) -> Self {
+        let mut items = Vec::new();
+        for path in paths.iter().take(6) {
+            let Ok(meta) = std::fs::symlink_metadata(path) else {
+                continue;
+            };
+            if !meta.is_file() || meta.file_type().is_symlink() || meta.len() == 0 {
+                continue;
+            }
+            let Some(raw_name) = path.file_name().map(|n| n.to_string_lossy()) else {
+                continue;
+            };
+            let name: String = raw_name
+                .chars()
+                .filter(|ch| !ch.is_control())
+                .take(240)
+                .collect();
+            if name.is_empty() {
+                continue;
+            }
+            items.push(ClipboardFilePreview {
+                mime: crate::context::infer_mime_from_path(path).to_owned(),
+                name,
+                size: meta.len(),
+            });
+        }
+        if items.is_empty() {
+            return Self::empty(sequence);
+        }
+        Self {
+            sequence,
+            kind: "files",
+            text: None,
+            image_base64: None,
+            image_width: None,
+            image_height: None,
+            files: Some(items),
+        }
+    }
+}
+
+pub(crate) fn read_file_paths() -> Vec<PathBuf> {
+    native::read_file_paths()
+}
+
+pub(crate) fn write_file_paths(paths: &[PathBuf]) -> Result<(), String> {
+    native::write_file_paths(paths)
+}
+
+pub(crate) fn read_raw_video(max_bytes: usize) -> Option<(Vec<u8>, String)> {
+    native::read_raw_video(max_bytes)
 }
 
 pub(crate) fn read_preview() -> ClipboardPreview {
@@ -154,6 +219,13 @@ pub(crate) fn read_preview() -> ClipboardPreview {
         let Some(sequence) = native::sequence() else {
             return ClipboardPreview::empty(0);
         };
+        let file_paths = native::read_file_paths();
+        if !file_paths.is_empty() {
+            if native::sequence() != Some(sequence) {
+                continue;
+            }
+            return ClipboardPreview::from_files(sequence, &file_paths);
+        }
         match native::read(sequence) {
             ClipboardRead::Retry => continue,
             ClipboardRead::Skip => return ClipboardPreview::empty(sequence),
@@ -206,4 +278,33 @@ pub(crate) async fn read_clipboard_text(window: WebviewWindow) -> Result<Option<
         .map_err(|_| {
             crate::i18n::tr("无法读取剪贴板文本。", "Could not read clipboard text.").into()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_from_files_includes_video_and_skips_directories_and_empty_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("demo.mp4");
+        let empty = dir.path().join("empty.mov");
+        let subdir = dir.path().join("folder");
+        std::fs::write(&video, b"0123456789abcdef").unwrap();
+        std::fs::write(&empty, b"").unwrap();
+        std::fs::create_dir(&subdir).unwrap();
+
+        let preview = ClipboardPreview::from_files(42, &[subdir.clone(), empty.clone(), video.clone()]);
+        assert_eq!(preview.kind, "files");
+        assert_eq!(preview.sequence, 42);
+        let files = preview.files.expect("expected files list");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "demo.mp4");
+        assert_eq!(files[0].mime, "video/mp4");
+        assert_eq!(files[0].size, 16);
+
+        let only_invalid = ClipboardPreview::from_files(43, &[subdir, empty]);
+        assert_eq!(only_invalid.kind, "empty");
+        assert!(only_invalid.files.is_none());
+    }
 }

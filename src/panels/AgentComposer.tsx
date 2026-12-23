@@ -59,6 +59,12 @@ import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
 import { isAlternateSubmitKeyEvent } from "../shared/running-send-mode";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { browserReferenceName, tokenizeComposerSyntax } from "../shared/composer-syntax";
+import {
+  getClipboardFiles,
+  insertPlainTextIntoEditable,
+  resolvePastedContent,
+  type ClipboardFilesResult,
+} from "../shared/clipboard-files";
 import { tr, useI18n } from "../shared/i18n";
 
 export type DraftUpdate = Dispatch<SetStateAction<AgentDraft>>;
@@ -163,11 +169,12 @@ type ResourceCategoryTab = "all" | "file" | "agent" | "skill" | "doc" | "clipboa
 
 interface QuickClipboardItem {
   id: string;
-  kind: "text" | "image";
+  kind: "text" | "image" | "files";
   text?: string;
   width?: number;
   height?: number;
   imageBase64?: string;
+  files?: { name: string; mime: string; size: number }[];
 }
 
 type PaletteItem =
@@ -181,7 +188,7 @@ type PaletteItem =
   | { kind: "clipboard"; key: string; group: string; clip: QuickClipboardItem }
   | { kind: "browser_tab"; key: string; group: string; tab: BrowserTabSnapshot };
 
-const UPLOAD_KEYWORDS = ["附件", "上传", "本地", "文件", "图片", "照片", "upload", "attach", "file", "image"];
+const UPLOAD_KEYWORDS = ["附件", "上传", "本地", "文件", "图片", "照片", "视频", "upload", "attach", "file", "image", "video"];
 
 function matchesUploadQuery(rawQuery: string): boolean {
   const q = rawQuery.trim().toLowerCase();
@@ -285,10 +292,20 @@ function DocGlyph({ isPlan }: { isPlan: boolean }) {
   );
 }
 
+function WikiBookGlyph() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3.2 2.8h7.4A1.6 1.6 0 0 1 12.2 4.4v8.8H4.6a1.4 1.4 0 0 1-1.4-1.4V2.8Z" />
+      <path d="M12.2 13.2H4.6a1.4 1.4 0 0 1 0-2.8h7.6" />
+    </svg>
+  );
+}
+
 function WorkbenchContextGlyph({ kind }: { kind: string }) {
   switch (kind) {
     case "tools": return <WorkHistoryIcon kind="tool" />;
     case "files": return <FileGlyph isDir={false} />;
+    case "wiki": return <WikiBookGlyph />;
     case "browser": return <span>@</span>;
     case "overview": return <DocGlyph isPlan />;
     case "tasks": return <SlashCommandIcon id="task" />;
@@ -648,16 +665,33 @@ export const AgentComposer = memo(function AgentComposer({
     const delay = activeQuery.length === 0 ? 0 : 120;
     const timer = window.setTimeout(() => {
       void Promise.all([
-        invoke<{ sequence: number; kind: "text" | "image" | "empty"; text?: string; imageWidth?: number; imageHeight?: number; imageBase64?: string }>("launcher_clipboard_preview").catch(() => null),
+        invoke<{
+          sequence: number;
+          kind: "text" | "image" | "files" | "empty";
+          text?: string;
+          imageWidth?: number;
+          imageHeight?: number;
+          imageBase64?: string;
+          files?: { name: string; mime: string; size: number }[];
+        }>("launcher_clipboard_preview").catch(() => null),
         invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", { method: "browser_status", args: {} }).catch(() => null),
       ]).then(([clip, browserSnap]) => {
         if (!active) return;
+        const qNorm = activeQuery.trim().toLocaleLowerCase();
         const matchingText = clip?.kind === "text" && clip.text
-          && clip.text.toLocaleLowerCase().includes(activeQuery.trim().toLocaleLowerCase());
-        setQuickClipboard(clip && (matchingText || (clip.kind === "image" && clip.imageBase64 && !activeQuery.trim()))
+          && clip.text.toLocaleLowerCase().includes(qNorm);
+        const matchingFiles = clip?.kind === "files" && (clip.files?.length ?? 0) > 0
+          && (!qNorm || clip.files!.some((f) => f.name.toLocaleLowerCase().includes(qNorm)));
+        const matchingImage = clip?.kind === "image" && Boolean(clip.imageBase64) && !qNorm;
+        setQuickClipboard(clip && (matchingText || matchingImage || matchingFiles)
           && clip.kind !== "empty" ? [{
-            id: String(clip.sequence), kind: clip.kind, text: clip.text, width: clip.imageWidth,
-            height: clip.imageHeight, imageBase64: clip.imageBase64,
+            id: String(clip.sequence),
+            kind: clip.kind,
+            text: clip.text,
+            width: clip.imageWidth,
+            height: clip.imageHeight,
+            imageBase64: clip.imageBase64,
+            files: clip.files,
           }] : []);
         const liveTabs = (browserSnap?.tabs ?? []).filter((t) => /^https?:\/\//i.test(t.url));
         setBrowserTabs(liveTabs);
@@ -1144,6 +1178,34 @@ export const AgentComposer = memo(function AgentComposer({
             addFiles([file]);
           })
           .catch(() => setError(tr("无法读取剪贴板图片记录。", "Unable to read clipboard image.")));
+        focusCaret(nextCaret);
+        return;
+      }
+      if (item.clip.kind === "files") {
+        const { nextText, nextCaret } = applyTextInsertion("");
+        setCaret(nextCaret);
+        onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+        const remaining = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length);
+        void invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit: remaining })
+          .then((res) => {
+            if (res.status === "files" && res.files.length > 0) {
+              setError("");
+              onDraftChange((current) => addAgentDraftInput(
+                current,
+                "",
+                res.files.map((f) => ({
+                  id: f.id,
+                  contextId: f.contextId,
+                  name: f.name,
+                  type: f.mime,
+                  size: f.size,
+                })),
+              ));
+            } else if (res.status === "error") {
+              setError(res.message);
+            }
+          })
+          .catch(() => setError(tr("无法读取剪贴板文件。", "Unable to read clipboard files.")));
         focusCaret(nextCaret);
       }
       return;
@@ -1750,19 +1812,35 @@ export const AgentComposer = memo(function AgentComposer({
                         {item.kind === "clipboard" && (
                           <>
                             <span className="agent-cmd-glyph" data-kind="file" aria-hidden="true">
-                              {item.clip.kind === "image" ? "🖼" : "📋"}
+                              {item.clip.kind === "image"
+                                ? "🖼"
+                                : item.clip.kind === "files"
+                                  ? (item.clip.files?.some((f) => f.mime.startsWith("video/")) ? "🎬" : "📎")
+                                  : "📋"}
                             </span>
                             <span className="agent-cmd-copy">
                               <span className="agent-cmd-title-row">
                                 <span className="agent-cmd-name">
                                   {item.clip.kind === "image"
                                     ? `${tr("剪贴板图片", "Clipboard image")}${item.clip.width && item.clip.height ? ` (${item.clip.width}×${item.clip.height})` : ""}`
-                                    : (item.clip.text?.replace(/\s+/g, " ").trim().slice(0, 48) || tr("剪贴板文本", "Clipboard text"))}
+                                    : item.clip.kind === "files"
+                                      ? ((item.clip.files?.length ?? 0) > 1
+                                          ? tr("{first} 等 {count} 个文件", "{first} and {count} files", {
+                                              first: item.clip.files![0]!.name,
+                                              count: item.clip.files!.length,
+                                            })
+                                          : (item.clip.files?.[0]?.name || tr("剪贴板文件", "Clipboard file")))
+                                      : (item.clip.text?.replace(/\s+/g, " ").trim().slice(0, 48) || tr("剪贴板文本", "Clipboard text"))}
                                 </span>
                               </span>
                               {item.clip.kind === "text" && item.clip.text && (
                                 <span className="agent-cmd-sub">
                                   {item.clip.text.replace(/\s+/g, " ").trim().slice(0, 80)}
+                                </span>
+                              )}
+                              {item.clip.kind === "files" && item.clip.files && item.clip.files.length > 0 && (
+                                <span className="agent-cmd-sub">
+                                  {tr("从剪贴板直接添加为附件", "Attach directly from clipboard")}
                                 </span>
                               )}
                             </span>
@@ -2130,7 +2208,54 @@ export const AgentComposer = memo(function AgentComposer({
               setCaret(event.currentTarget.selectionStart ?? event.currentTarget.value.length);
             }}
             onPaste={(event) => {
-              if (event.clipboardData.files.length) addFiles(Array.from(event.clipboardData.files));
+              if (pending || picking) return;
+              const domFiles = getClipboardFiles(event.clipboardData);
+              if (!isTauri()) {
+                if (domFiles.length > 0) {
+                  event.preventDefault();
+                  addFiles(domFiles);
+                }
+                return;
+              }
+              event.preventDefault();
+              const targetEl = event.currentTarget;
+              const plainText = event.clipboardData.getData("text/plain");
+              const remaining = Math.max(0, MAX_ATTACHMENTS - draft.attachments.length);
+              void resolvePastedContent({
+                isTauri: true,
+                limit: remaining,
+                domFiles,
+                plainText,
+                readNativeClipboardFiles: (limit) =>
+                  invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit }),
+              }).then((outcome) => {
+                if (outcome.kind === "native_files") {
+                  setError("");
+                  onDraftChange((current) => addAgentDraftInput(
+                    current,
+                    "",
+                    outcome.files.map((f) => ({
+                      id: f.id,
+                      contextId: f.contextId,
+                      name: f.name,
+                      type: f.mime,
+                      size: f.size,
+                    })),
+                  ));
+                } else if (outcome.kind === "error") {
+                  setError(outcome.message);
+                } else if (outcome.kind === "dom_files") {
+                  addFiles(outcome.files);
+                } else if (outcome.kind === "text") {
+                  insertPlainTextIntoEditable(targetEl, outcome.text, (nextText, nextCaret) => {
+                    setCaret(nextCaret);
+                    setDismissedKey(null);
+                    setPlusPickerOpen(false);
+                    onDraftChange((current) => ({ ...current, text: nextText, requestId: crypto.randomUUID() }));
+                    focusCaret(nextCaret);
+                  });
+                }
+              });
             }}
             onCompositionStart={() => {
               setIsComposing(true);

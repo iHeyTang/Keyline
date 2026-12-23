@@ -21,7 +21,7 @@
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(15, 23, 42, 0.36);
+  background: var(--keyline-surface-scrim, rgb(15 17 21 / 30%));
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
 }
@@ -32,12 +32,14 @@
   max-width: 392px;
   padding: 26px 26px 22px;
   border-radius: 16px;
-  background: var(--keyline-surface-canvas, #ffffff);
-  color: var(--keyline-text-primary, #111827);
-  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.1));
-  box-shadow:
-    0 24px 54px -16px rgba(15, 23, 42, 0.28),
-    0 4px 14px -4px rgba(15, 23, 42, 0.12);
+  background: var(--keyline-surface-dialog, var(--keyline-surface-canvas, #ffffff));
+  color: var(--keyline-text-primary, #18191c);
+  border: 1px solid var(--keyline-dialog-border, var(--keyline-surface-border, rgb(15 17 21 / 10%)));
+  box-shadow: var(
+    --keyline-shadow-dialog,
+    0 24px 54px -16px rgb(15 17 21 / 24%),
+    0 4px 14px -4px rgb(15 17 21 / 10%)
+  );
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -87,15 +89,23 @@
 }
 
 .kl-auth-emblem {
-  width: 40px;
-  height: 40px;
+  width: 46px;
+  height: 46px;
   border-radius: 12px;
+  overflow: hidden;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent);
-  color: var(--keyline-accent, #2563eb);
-  margin-bottom: 2px;
+  background: linear-gradient(165deg, #ffffff, #e8e9eb);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 6px 12px -3px rgb(0 0 0 / 12%), 0 0 0 0.5px rgb(19 19 23 / 10%);
+  margin-bottom: 4px;
+}
+
+.kl-auth-emblem svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 2px 1.5px rgb(0 0 0 / 12%));
 }
 
 .kl-auth-title {
@@ -163,13 +173,13 @@
   height: 36px;
   padding: 0 11px;
   border-radius: 9px;
-  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.14));
-  background: var(--keyline-surface-control, color-mix(in srgb, var(--keyline-text-primary, #111827) 4%, var(--keyline-surface-canvas, #ffffff)));
-  color: var(--keyline-text-primary, #111827);
+  border: 1px solid var(--pp-hairline-strong, var(--keyline-surface-border, rgb(15 17 21 / 12%)));
+  background: var(--pp-surface-control, var(--keyline-surface-control, color-mix(in srgb, var(--keyline-text-primary, #18191c) 4.5%, transparent)));
+  color: var(--keyline-text-primary, #18191c);
   font-size: 13px;
   outline: none;
   box-sizing: border-box;
-  transition: border-color 120ms ease, box-shadow 120ms ease, background 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .kl-auth-input.is-compact {
@@ -178,7 +188,7 @@
 }
 
 .kl-auth-input:focus {
-  background: var(--keyline-surface-canvas, #ffffff);
+  background: var(--keyline-surface-dialog, var(--keyline-surface-canvas, #ffffff));
 }
 
 .kl-auth-code-row {
@@ -192,18 +202,18 @@
   height: 36px;
   padding: 0 12px;
   border-radius: 9px;
-  border: 1px solid var(--keyline-surface-border, rgba(15, 23, 42, 0.14));
-  background: var(--keyline-surface-control, var(--keyline-surface-canvas, #ffffff));
-  color: var(--keyline-text-primary, #111827);
+  border: 1px solid var(--pp-hairline-strong, var(--keyline-surface-border, rgb(15 17 21 / 12%)));
+  background: var(--keyline-surface-dialog, var(--keyline-surface-canvas, #ffffff));
+  color: var(--keyline-text-primary, #18191c);
   font-size: 12.5px;
   font-weight: 540;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 
 .kl-auth-send-code:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--keyline-text-primary, #111827) 7%, var(--keyline-surface-canvas, #ffffff));
+  background: var(--pp-surface-subtle, color-mix(in srgb, var(--keyline-text-primary, #18191c) 6%, var(--keyline-surface-dialog, #ffffff)));
 }
 
 .kl-auth-send-code:disabled {
@@ -224,8 +234,8 @@
 }
 
 .kl-auth-feedback.is-info {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 10%, transparent);
-  color: var(--keyline-accent, #2563eb);
+  background: color-mix(in srgb, var(--keyline-text-primary, #18191c) 6%, transparent);
+  color: var(--keyline-text-primary, #18191c);
 }
 
 .kl-auth-feedback.is-notice {
@@ -239,20 +249,26 @@
   margin-top: 2px;
   border: 0;
   border-radius: 10px;
-  background: var(--keyline-accent, #2563eb);
-  color: #ffffff;
+  background: var(--pp-primary-bg, var(--keyline-text-primary, #18191c));
+  color: var(--pp-accent-fg, var(--keyline-surface-canvas, #ffffff));
   font-size: 13.5px;
   font-weight: 600;
   cursor: pointer;
-  transition: filter 120ms ease, opacity 120ms ease;
+  transition: background-color 120ms ease, opacity 120ms ease;
 }
 
 .kl-auth-submit:hover:not(:disabled) {
-  filter: brightness(1.06);
+  background: var(--pp-primary-hover, color-mix(in srgb, var(--pp-primary-bg, var(--keyline-text-primary, #18191c)) 88%, transparent));
+}
+
+.kl-auth-submit:focus-visible {
+  background: var(--pp-primary-bg, var(--keyline-text-primary, #18191c));
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 
 .kl-auth-submit:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
@@ -304,14 +320,17 @@
   border: 0;
   padding: 0;
   background: transparent;
-  color: var(--keyline-accent, #2563eb);
+  color: var(--keyline-text-primary, #18191c);
   font-size: 12px;
   font-weight: 560;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
   cursor: pointer;
 }
 
 .kl-auth-inline-link:hover:not(:disabled) {
-  text-decoration: underline;
+  text-decoration-color: currentColor;
 }
 
 .kl-auth-advanced-btn {

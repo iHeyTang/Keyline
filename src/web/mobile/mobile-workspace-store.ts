@@ -174,7 +174,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return switching.current;
   }, [reader, applyBundle, bridge.workstation?.deviceId, organizations, refreshWorkspace, showToast, tr]);
 
-  const uploadFiles = useCallback(async (files: FileList): Promise<MobileUploadedAttachment[]> => {
+  const uploadFiles = useCallback(async (files: FileList | File[]): Promise<MobileUploadedAttachment[]> => {
     const out: MobileUploadedAttachment[] = [];
     for (const file of Array.from(files).slice(0, 6)) {
       const mimeType = file.type || "application/octet-stream";
@@ -258,6 +258,21 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
         ? { ...m, lastViewedAt: viewedAt } : m));
     } catch {
       // ignore non-critical view ack error
+    }
+  }, []);
+
+  const markChannelViewed = useCallback(async (channelId: string, upTo?: number) => {
+    try {
+      const updated = await cloudBridge.invokeCloudWorkspaceRpc<Channel | null>("channel_mark_viewed", {
+        channelId,
+        ...(upTo ? { upTo } : {}),
+      });
+      const viewedAt = updated?.lastViewedAt;
+      if (!viewedAt || updated?.id !== channelId) return;
+      setChannels(prev => prev.map(ch => ch.id === channelId && (ch.lastViewedAt ?? 0) < viewedAt
+        ? { ...ch, lastViewedAt: viewedAt } : ch));
+    } catch {
+      // ignore non-critical channel view ack error
     }
   }, []);
 
@@ -398,6 +413,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     stopMatter,
     setMatterDisposition,
     markMatterViewed,
+    markChannelViewed,
     fetchChannelSnapshot,
     sendDirectMessage,
     stopDirectRun,

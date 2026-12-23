@@ -18,6 +18,7 @@ import {
   type MatterOverviewSectionId,
 } from "../shared/matter-ledger-presentation";
 import { useI18n } from "../shared/i18n";
+import { browserLinkHref } from "./browser-links";
 import "./styles/matter-ledger.css";
 
 function LedgerStatusIndicator({ tone }: { tone: LedgerTone }) {
@@ -707,6 +708,7 @@ export function MatterLedgerOverviewBoard({
                         type="button"
                         className="pp-ov-link-main"
                         data-clickable={Boolean(del.href) || undefined}
+                        data-browser-link-href={browserLinkHref(del.href)}
                         onClick={() => onOpenDeliverable(del)}
                       >
                         <LedgerStatusIndicator tone={meta.tone} />

@@ -1,11 +1,12 @@
-import { providers as connectorProviders } from "./connectors/provider-runtime.ts";
+import { getDeclaredMicroToolHostApiSpecs, getDeclaredMicroToolRequiredArgs } from "./plugins/plugin-extensions.ts";
 
 // Pass data only. The same wrappers are used in headless tools and A2UI.
 function providerMethods() {
-  return connectorProviders.flatMap(provider =>
-    (provider.microTools?.methods ?? []).map(({method}) => ({
-      method, keys: provider.microToolArgs?.[method] ?? [],
-    })));
+  const argsByMethod = new Map(getDeclaredMicroToolRequiredArgs());
+  return getDeclaredMicroToolHostApiSpecs().map(({ method }) => ({
+    method,
+    keys: argsByMethod.get(method) ?? [],
+  }));
 }
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -26,7 +27,13 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { normalizeA2UIResponse, type A2UIEffect, type A2UIResponse, type A2UIUserAction } from "./a2ui.ts";
+import { applyA2UIMessages, normalizeA2UIResponse, type A2UIEffect, type A2UIResponse, type A2UISurfaceState, type A2UIUserAction } from "./a2ui.ts";
+import {
+  A2UI_HOST_EFFECT_REQUIRED_PERMISSION,
+  validateA2UIResponse,
+  type A2UIValidationIssue,
+  type A2UIValidationReport,
+} from "./a2ui-catalog.ts";
 import { parseMaterialInput, type MaterialInput } from "./material-input.ts";
 import { parseToolRecommendation, type ToolRecommendation } from "./tool-recommendation.ts";
 import { assertAppVersionCompatible } from "./version-compat.ts";
@@ -243,14 +250,42 @@ const FORBIDDEN_EXEC_COMMANDS = new Set([
 const ALLOWED_OS_VALUES = new Set(["macos", "windows", "linux"]);
 const ALLOWED_TRIGGER_INTENTS = new Set<string>(MICRO_TOOL_TRIGGER_INTENTS);
 
-const HOST_EFFECT_REQUIRED_PERMISSION: Record<string, string> = {
-  pick_data_source: "keyline:sources:read",
-  host_clipboard_read: "clipboard:read",
-  host_sample_color: "system:color-sampler",
-  host_decode_qr: "system:qr-decode",
-  host_search_files: "system:files-search",
-  host_open_path: "system:files-open",
-};
+const HOST_EFFECT_REQUIRED_PERMISSION: Record<string, string> = A2UI_HOST_EFFECT_REQUIRED_PERMISSION;
+
+function validateA2UITestRun(
+  initRes: A2UIResponse,
+  actionResult: A2UIResponse | undefined,
+  pushedUpdates: readonly A2UIResponse[],
+  declaredPermissions: ReadonlySet<string>,
+): A2UIValidationReport {
+  const errors: A2UIValidationIssue[] = [];
+  const warnings: A2UIValidationIssue[] = [];
+  let surface: A2UISurfaceState | null = null;
+
+  const inspect = (res: A2UIResponse, prefix: string) => {
+    const existingIds = surface ? new Set(Object.keys(surface.components)) : undefined;
+    const report = validateA2UIResponse(res, {
+      scope: "panel",
+      declaredPermissions,
+      existingComponentIds: existingIds,
+    });
+    for (const issue of report.errors) {
+      errors.push({ ...issue, path: `${prefix}.${issue.path}` });
+    }
+    for (const issue of report.warnings) {
+      warnings.push({ ...issue, path: `${prefix}.${issue.path}` });
+    }
+    surface = applyA2UIMessages(surface, res.messages);
+  };
+
+  inspect(initRes, "init");
+  if (actionResult) inspect(actionResult, "action");
+  for (let i = 0; i < pushedUpdates.length; i += 1) {
+    inspect(pushedUpdates[i]!, `update[${i}]`);
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
+}
 
 export function filterPermittedA2UIEffects(
   effects: readonly A2UIEffect[] | undefined,
@@ -2428,7 +2463,7 @@ export async function testMicroToolDraft(options: {
   waitForUpdateMs?: number;
   projectContext?: MicroToolProjectContext;
   hostApiBridge?: MicroToolHostApiBridge;
-}): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse; pushedUpdates?: A2UIResponse[] }> {
+}): Promise<MicroToolExecutionOutput & { a2ui?: A2UIResponse; actionResult?: A2UIResponse; pushedUpdates?: A2UIResponse[]; validation?: A2UIValidationReport }> {
   const isA2UI = options.ui === "a2ui" || (
     options.ui !== "schema"
     && /\bexport\s+(?:async\s+)?function\s+init\b|\bexport\s+const\s+init\b/.test(options.code)
@@ -2504,6 +2539,12 @@ export async function testMicroToolDraft(options: {
         if (waitMs > 0) {
           await new Promise((r) => setTimeout(r, waitMs));
         }
+        const validation = validateA2UITestRun(
+          initRes,
+          actionResult,
+          pushedUpdates,
+          new Set(manifest.permissions),
+        );
         return {
           output: {
             ok: true,
@@ -2511,11 +2552,14 @@ export async function testMicroToolDraft(options: {
             initMessages: initRes.messages.length,
             ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
             ...(pushedUpdates.length > 0 ? { pushedUpdateCount: pushedUpdates.length } : {}),
+            ...(validation.errors.length > 0 ? { validationErrors: validation.errors.length } : {}),
+            ...(validation.warnings.length > 0 ? { validationWarnings: validation.warnings.length } : {}),
           },
           artifacts: [],
           a2ui: initRes,
           ...(actionResult ? { actionResult } : {}),
           ...(pushedUpdates.length > 0 ? { pushedUpdates } : {}),
+          validation,
           durationMs: Date.now() - started,
         };
       } finally {
@@ -2555,6 +2599,7 @@ export async function testMicroToolPackageDir(options: {
   a2ui?: A2UIResponse;
   actionResult?: A2UIResponse;
   pushedUpdates?: A2UIResponse[];
+  validation?: A2UIValidationReport;
 }> {
   const trimmed = options.sourceDir.trim();
   if (!trimmed || !existsSync(trimmed)) {
@@ -2640,6 +2685,12 @@ export async function testMicroToolPackageDir(options: {
         if (waitMs > 0) {
           await new Promise((r) => setTimeout(r, waitMs));
         }
+        const validation = validateA2UITestRun(
+          initRes,
+          actionResult,
+          pushedUpdates,
+          new Set(manifest.permissions),
+        );
         return {
           output: {
             ok: true,
@@ -2647,6 +2698,8 @@ export async function testMicroToolPackageDir(options: {
             initMessages: initRes.messages.length,
             ...(actionResult ? { actionMessages: actionResult.messages.length } : {}),
             ...(pushedUpdates.length > 0 ? { pushedUpdateCount: pushedUpdates.length } : {}),
+            ...(validation.errors.length > 0 ? { validationErrors: validation.errors.length } : {}),
+            ...(validation.warnings.length > 0 ? { validationWarnings: validation.warnings.length } : {}),
           },
           artifacts: [],
           manifest,
@@ -2654,6 +2707,7 @@ export async function testMicroToolPackageDir(options: {
           a2ui: initRes,
           ...(actionResult ? { actionResult } : {}),
           ...(pushedUpdates.length > 0 ? { pushedUpdates } : {}),
+          validation,
           durationMs: Date.now() - started,
         };
       } finally {

@@ -11,8 +11,9 @@ import {
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatInboxItemCompactLabel,
-  getSecretInputCopy,
+  formatResolvedApprovalOptionLabel,
   groupPendingInboxItems,
+  isCustomDecisionOptionId,
   resolveInboxItemSource,
   type ApprovalResolveExtra,
   type ApprovalResolveOutcome,
@@ -22,6 +23,7 @@ import {
 } from "../shared/approval-presentation";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { browserLinkHref } from "./browser-links";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ApprovalRichText } from "./ApprovalRichText";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
@@ -926,10 +928,12 @@ export function InboxView({
                                 ))}
                               </div>
                             )}
-                            {matter.signalOrigin && (
+                            {(matter.signalOrigin || matter.automationOrigin) && (
                               <MatterTriggerSource
                                 key={matter.task.id}
                                 origin={matter.signalOrigin}
+                                automation={matter.automationOrigin}
+                                fallbackTitle={matter.task.title}
                                 onOpenLink={onOpenLink}
                                 onChanged={() => { void onRefresh(); }}
                               />
@@ -982,6 +986,7 @@ export function InboxView({
                         <button
                           type="button"
                           className="pp-auto-inline-link"
+                          data-browser-link-href={browserLinkHref(act.originUrl)}
                           onClick={() => onOpenLink ? onOpenLink(act.originUrl!) : window.open(act.originUrl, "_blank")}
                         >
                           {t("查看原记录 ↗", "View Source Record ↗")}
@@ -1152,6 +1157,17 @@ export function InboxView({
                       />
                     ) : (
                       <div className="pp-inbox-resolved-body" data-keyline-selectable="">
+                        {(() => {
+                          const resolvedMeta = extractApprovalDetailSummary(approval);
+                          return resolvedMeta.recommendation ? (
+                            <div className="pp-decision-recommendation">
+                              <span className="pp-decision-rec-kicker">{t("推荐建议", "Recommendation")}</span>
+                              <span className="pp-decision-rec-text">
+                                <ApprovalRichText text={resolvedMeta.recommendation} onOpenLink={onOpenLink} />
+                              </span>
+                            </div>
+                          ) : null;
+                        })()}
                         {approval.summary && (
                           <p className="pp-decision-summary">
                             <ApprovalRichText text={stripAgentDirectives(approval.summary)} onOpenLink={onOpenLink} />
@@ -1159,25 +1175,7 @@ export function InboxView({
                         )}
                         <ApprovalDetailBlock approval={approval} onOpenLink={onOpenLink} />
                         {approval.chosenOptionId && (() => {
-                          const chosen = approval.options?.find((opt) => opt.id === approval.chosenOptionId);
-                          const secretCopy = approval.actionKind === "secret_input"
-                            ? getSecretInputCopy(
-                                extractApprovalDetailSummary(approval).secretInput?.targetKind ?? "keychain_generic",
-                                platformCaps.platform,
-                              )
-                            : undefined;
-                          const fallbackLabel = approval.chosenOptionId === "secret_saved"
-                            ? (secretCopy?.resolvedLabel ?? t("已安全保存凭据", "Credentials saved securely"))
-                            : approval.chosenOptionId === "cancel" && approval.actionKind === "secret_input"
-                              ? (secretCopy?.cancelLabel ?? t("暂不配置", "Skip for now"))
-                              : approval.chosenOptionId === "approve_and_auto_send"
-                                ? t("批准并以后自动发送", "Approve & auto-send in future")
-                                : approval.chosenOptionId === "approve_send"
-                                  ? t("批准发送", "Approve & send")
-                                  : approval.chosenOptionId === "reject"
-                                    ? t("取消发送", "Cancel send")
-                                    : undefined;
-                          const label = chosen?.label ?? fallbackLabel;
+                          const label = formatResolvedApprovalOptionLabel(approval, platformCaps.platform);
                           return label ? (
                             <div className="pp-inbox-resolution-note">
                               <span className="pp-inbox-section-kicker">{t("已选方案", "Selected Option")}</span>
@@ -1188,9 +1186,11 @@ export function InboxView({
                         {approval.decisionNote && (
                           <div className="pp-inbox-resolution-note">
                             <span className="pp-inbox-section-kicker">
-                              {approval.actionKind === "external_send" && approval.status === "approved"
-                                ? t("实际发送正文", "Sent Message Body")
-                                : t("补充说明", "Additional Note")}
+                              {isCustomDecisionOptionId(approval.chosenOptionId)
+                                ? t("自定义指示内容", "Custom Instruction")
+                                : approval.actionKind === "external_send" && approval.status === "approved"
+                                  ? t("实际发送正文", "Sent Message Body")
+                                  : t("补充说明", "Additional Note")}
                             </span>
                             <p><ApprovalRichText text={approval.decisionNote} onOpenLink={onOpenLink} /></p>
                           </div>
@@ -1353,10 +1353,12 @@ export function InboxView({
                       </section>
                     )}
 
-                    {matter.signalOrigin && (
+                    {(matter.signalOrigin || matter.automationOrigin) && (
                       <MatterTriggerSource
                         key={matter.task.id}
                         origin={matter.signalOrigin}
+                        automation={matter.automationOrigin}
+                        fallbackTitle={matter.task.title}
                         onOpenLink={onOpenLink}
                         onChanged={() => { void onRefresh(); }}
                       />

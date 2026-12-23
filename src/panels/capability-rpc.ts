@@ -16,8 +16,6 @@ export interface SubscriptionState {
   pendingRemoval?: boolean;
   verificationToken?: string;
   usesSigningKey?: boolean;
-  supportsHistory?: boolean;
-  history?: { receipt: string; receivedAt: number; acknowledged: boolean; attempts: number; replays: number }[];
   lastSyncAt?: number;
   pending: number;
   failed: number;
@@ -59,8 +57,8 @@ export const capabilities = {
     call<{ok:true}>("plugin_capability_reference", { ...scope, id, operation }),
   reference: (scope: ConversationScope, id: string, partId?:string) =>
     call<{ title?: string; text: string; url?: string; resourceId?:string; version?:string; partId?:string }>("plugin_capability_reference", { ...scope, id, partId }),
-  subscription: (target: Target, sourceId: string, op: "status" | "enable" | "disable" | "verify" | "sync" | "history" | "replay", receipt?: string) =>
-    call<SubscriptionState>("plugin_capability_subscription", { ...target, sourceId, op, receipt }),
+  subscription: (target: Target, sourceId: string, op: "status" | "enable" | "disable" | "verify" | "sync") =>
+    call<SubscriptionState>("plugin_capability_subscription", { ...target, sourceId, op }),
   flowStatus: (target: FlowTarget) => call<FlowStatus>("plugin_capability_flow_status", target),
   setFlow: (target: FlowTarget, enabled: boolean, title: string, filters:Record<string,string>, delivery?: FlowStatus["delivery"]) =>
     call<FlowStatus>("plugin_capability_flow_upsert", {

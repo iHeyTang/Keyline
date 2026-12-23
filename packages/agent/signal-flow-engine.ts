@@ -1,5 +1,5 @@
 import { portableSourceKey } from "./portable-flows.ts";
-import { connectorHooks, providers } from "./connectors/provider-runtime.ts";
+import { getPluginExtensionByCapabilitySlug } from "./plugins/plugin-extensions.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { extname, isAbsolute, join, relative, resolve } from "node:path";
@@ -453,7 +453,8 @@ function buildAutonomyDirective(
 function usesProviderPoll(flow:SignalFlowRule) {
   if (flow.source.kind !== "connector_event" || !isPluginTarget(flow.target)) return false;
   const {slug} = flow.target.plugin;
-  return providers.some(p => p.capability?.slug === slug && p.capability.pollInput);
+  const ext = getPluginExtensionByCapabilitySlug(slug);
+  return Boolean(ext?.manifest.contributes.eventSources?.some((e) => Boolean(e.pollInputFields?.length)));
 }
 
 // Generated fallback keys (payload digest + index) aren't a durable business identity.
@@ -542,7 +543,6 @@ export interface SignalFlowEngineDeps extends BundledSignalDeps {
 }
 
 export class SignalFlowEngine {
-  readonly setProviderHooks: ReturnType<typeof connectorHooks>;
   private readonly deps: SignalFlowEngineDeps;
   private readonly nextDueAt = new Map<string, number>();
   private readonly inFlight = new Set<string>();
@@ -555,7 +555,6 @@ export class SignalFlowEngine {
 
   constructor(deps: SignalFlowEngineDeps) {
     this.deps = deps;
-    this.setProviderHooks = connectorHooks(deps);
   }
 
   private hasStableKey(signal: ExternalSignal): boolean {
@@ -1139,10 +1138,8 @@ export class SignalFlowEngine {
       }]};
     }
 
-    const extension = pollBundledSource(flow, this.deps, {
-      pickRecordTitle, pickRecordSummary, computeSignalFingerprint, now, etags: this.etags, forceFresh,
-    });
-    if (extension) return extension;
+    const extension = await pollBundledSource(flow, { forceFresh }) as { signals: ExternalSignal[]; nextCursor?: string } | undefined;
+    if (extension && Array.isArray(extension.signals)) return extension;
 
     if (src.kind === "micro_tool") {
       const ran = await this.deps.runMicroTool({

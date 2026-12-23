@@ -428,8 +428,8 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   height: 30px;
   padding: 0 12px;
   border-radius: 999px;
-  background: var(--keyline-accent, #007aff);
-  color: #ffffff;
+  background: var(--pp-primary-bg, var(--keyline-text-primary, #18191c));
+  color: var(--pp-accent-fg, var(--keyline-surface-dialog, #ffffff));
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
@@ -466,7 +466,7 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
   border-radius: 7px;
   background: var(--pp-window-bg, var(--keyline-surface-dialog, #ffffff));
   border: 0.5px solid var(--pp-hairline-strong, rgb(0 0 0 / 10%));
-  color: var(--keyline-accent, #007aff);
+  color: var(--keyline-text-primary, #18191c);
   display: inline-flex;
   align-items: center;
   justify-content: center;

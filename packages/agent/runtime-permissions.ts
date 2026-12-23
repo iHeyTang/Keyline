@@ -63,6 +63,11 @@ export function normalizePermissionDecision(
   };
 }
 
+export function isProjectApprovalChoice(decision: ApprovalDecisionResult): boolean {
+  if (decision.status !== "approved") return false;
+  return decision.chosenOptionId === "accept_project";
+}
+
 export function isAlwaysApprovalChoice(decision: ApprovalDecisionResult): boolean {
   if (decision.status !== "approved") return false;
   return (
@@ -76,6 +81,7 @@ export function isSessionApprovalChoice(decision: ApprovalDecisionResult): boole
   if (decision.status !== "approved") return false;
   return (
     decision.chosenOptionId === "accept_session"
+    || decision.chosenOptionId === "accept_project"
     || decision.chosenOptionId === "accept_always"
     || decision.chosenOptionId === "allow_always"
     || decision.chosenOptionId === "acceptForSession"
@@ -85,15 +91,19 @@ export function isSessionApprovalChoice(decision: ApprovalDecisionResult): boole
 
 export function buildRuntimePermissionOptions(opts?: {
   allowSession?: boolean;
+  allowProject?: boolean;
   allowAlways?: boolean;
   approveLabel?: string;
   approveDescription?: string;
   sessionLabel?: string;
   sessionDescription?: string;
+  projectLabel?: string;
+  projectDescription?: string;
   alwaysLabel?: string;
   alwaysDescription?: string;
   rejectLabel?: string;
 }): DecisionOption[] {
+  const allowProject = opts?.allowProject === true;
   const allowSession = opts?.allowSession !== false;
   const allowAlways = opts?.allowAlways === true;
   return [
@@ -103,6 +113,14 @@ export function buildRuntimePermissionOptions(opts?: {
       description: opts?.approveDescription ?? "仅放行这一次操作，后续遇到类似高危动作仍会弹窗确认",
       tone: "primary",
     },
+    ...(allowProject
+      ? [{
+          id: "accept_project",
+          label: opts?.projectLabel ?? "本项目同类放行",
+          description: opts?.projectDescription ?? "沉淀到当前项目的授权规则，同项目跨任务、跨引擎与重启后自动放行",
+          tone: "default" as const,
+        }]
+      : []),
     ...(allowSession
       ? [{
           id: "accept_session",
@@ -239,15 +257,34 @@ export function removePersistedMcpElicitationGrant(
 
 export const RUNTIME_COMMAND_GRANTS_SETTING_KEY = "runtime_command_grants_v1";
 
+export type RuntimeCommandGrantScopeKind = "global" | "project";
+
 export interface PersistedRuntimeCommandGrant {
   id: string;
   exactKey: string;
   actionKind: ApprovalActionKind;
   label: string;
   requiredTargets: string[];
+  scopeKind?: RuntimeCommandGrantScopeKind;
+  projectId?: string;
+  projectName?: string;
+  cwdPrefix?: string;
   engine?: string;
   commandPreview?: string;
   createdAt: number;
+}
+
+function buildRuntimeGrantDedupId(input: {
+  exactKey: string;
+  scopeKind?: RuntimeCommandGrantScopeKind;
+  projectId?: string;
+  cwdPrefix?: string;
+}): string {
+  if (input.scopeKind === "project") {
+    const scopeToken = input.projectId?.trim() || input.cwdPrefix?.trim() || "project";
+    return `proj:${scopeToken}::${input.exactKey}`;
+  }
+  return input.exactKey;
 }
 
 export function normalizePersistedRuntimeCommandGrants(raw: unknown): PersistedRuntimeCommandGrant[] {
@@ -264,9 +301,20 @@ export function normalizePersistedRuntimeCommandGrants(raw: unknown): PersistedR
     const exactKey = typeof obj.exactKey === "string" ? obj.exactKey.trim() : "";
     const actionKind = typeof obj.actionKind === "string" ? obj.actionKind.trim() as ApprovalActionKind : undefined;
     const label = typeof obj.label === "string" ? obj.label.trim() : "";
-    if (!exactKey || !actionKind || !label || seen.has(exactKey)) continue;
-    seen.add(exactKey);
-    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : exactKey;
+    if (!exactKey || !actionKind || !label) continue;
+    const projectId = typeof obj.projectId === "string" && obj.projectId.trim() ? obj.projectId.trim() : undefined;
+    const projectName = typeof obj.projectName === "string" && obj.projectName.trim()
+      ? boundText(obj.projectName.trim(), 80)
+      : undefined;
+    const cwdPrefix = typeof obj.cwdPrefix === "string" && obj.cwdPrefix.trim()
+      ? obj.cwdPrefix.trim().replace(/\/+$/, "")
+      : undefined;
+    const scopeKind: RuntimeCommandGrantScopeKind =
+      obj.scopeKind === "project" && (projectId || cwdPrefix) ? "project" : "global";
+    const dedupId = buildRuntimeGrantDedupId({ exactKey, scopeKind, projectId, cwdPrefix });
+    if (seen.has(dedupId)) continue;
+    seen.add(dedupId);
+    const id = typeof obj.id === "string" && obj.id.trim() ? obj.id.trim() : dedupId;
     const requiredTargets = Array.isArray(obj.requiredTargets)
       ? [...new Set(obj.requiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim()))].slice(0, 8)
       : [];
@@ -283,6 +331,10 @@ export function normalizePersistedRuntimeCommandGrants(raw: unknown): PersistedR
       actionKind,
       label: boundText(label, 120),
       requiredTargets,
+      ...(scopeKind === "project" ? { scopeKind } : {}),
+      ...(scopeKind === "project" && projectId ? { projectId } : {}),
+      ...(scopeKind === "project" && projectName ? { projectName } : {}),
+      ...(scopeKind === "project" && cwdPrefix ? { cwdPrefix } : {}),
       ...(engine ? { engine } : {}),
       ...(commandPreview ? { commandPreview } : {}),
       createdAt,
@@ -302,17 +354,35 @@ export function upsertPersistedRuntimeCommandGrant(
     ? next.createdAt
     : Date.now();
   const requiredTargets = [...new Set(next.requiredTargets.map((t) => t.trim()).filter(Boolean))].slice(0, 8);
+  const projectId = next.projectId?.trim() || undefined;
+  const projectName = next.projectName?.trim() ? boundText(next.projectName.trim(), 80) : undefined;
+  const cwdPrefix = next.cwdPrefix?.trim() ? next.cwdPrefix.trim().replace(/\/+$/, "") : undefined;
+  const scopeKind: RuntimeCommandGrantScopeKind =
+    next.scopeKind === "project" && (projectId || cwdPrefix) ? "project" : "global";
+  const dedupId = buildRuntimeGrantDedupId({ exactKey, scopeKind, projectId, cwdPrefix });
   const entry: PersistedRuntimeCommandGrant = {
-    id: next.id?.trim() || exactKey,
+    id: next.id?.trim() || dedupId,
     exactKey,
     actionKind: next.actionKind,
     label: boundText(label, 120),
     requiredTargets,
+    ...(scopeKind === "project" ? { scopeKind } : {}),
+    ...(scopeKind === "project" && projectId ? { projectId } : {}),
+    ...(scopeKind === "project" && projectName ? { projectName } : {}),
+    ...(scopeKind === "project" && cwdPrefix ? { cwdPrefix } : {}),
     ...(next.engine?.trim() ? { engine: boundText(next.engine.trim(), 80) } : {}),
     ...(next.commandPreview?.trim() ? { commandPreview: boundText(next.commandPreview.trim(), 240) } : {}),
     createdAt,
   };
-  const filtered = existing.filter((g) => g.exactKey !== exactKey && g.id !== entry.id);
+  const filtered = existing.filter((g) => {
+    const gDedup = buildRuntimeGrantDedupId({
+      exactKey: g.exactKey,
+      scopeKind: g.scopeKind,
+      projectId: g.projectId,
+      cwdPrefix: g.cwdPrefix,
+    });
+    return gDedup !== dedupId && g.id !== entry.id;
+  });
   return [entry, ...filtered].slice(0, 200);
 }
 
@@ -333,23 +403,55 @@ export function removePersistedRuntimeCommandGrant(
   return { grants, removed };
 }
 
+function runtimeGrantScopeApplies(
+  grant: Pick<PersistedRuntimeCommandGrant, "scopeKind" | "projectId" | "cwdPrefix">,
+  candidate: { projectId?: string; cwd?: string },
+): boolean {
+  if (grant.scopeKind !== "project") return true;
+  if (grant.projectId && candidate.projectId && grant.projectId === candidate.projectId) {
+    return true;
+  }
+  if (grant.cwdPrefix && candidate.cwd) {
+    const normRule = grant.cwdPrefix.replace(/\\/g, "/").replace(/\/+$/, "");
+    const normCwd = candidate.cwd.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (normRule && (normCwd === normRule || normCwd.startsWith(`${normRule}/`))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function matchesRuntimeCommandGrantTargets(
-  grants: readonly Pick<PersistedRuntimeCommandGrant, "exactKey" | "actionKind" | "requiredTargets">[],
+  grants: readonly Pick<
+    PersistedRuntimeCommandGrant,
+    "exactKey" | "actionKind" | "requiredTargets" | "scopeKind" | "projectId" | "cwdPrefix"
+  >[],
   candidate: {
     exactKey: string;
     actionKind: ApprovalActionKind;
     requiredTargets: readonly string[];
     canAlways?: boolean;
+    canProject?: boolean;
+    projectId?: string;
+    cwd?: string;
   },
 ): boolean {
-  if (candidate.canAlways === false) return false;
-  if (grants.some((g) => g.actionKind === candidate.actionKind && g.exactKey === candidate.exactKey)) {
+  const scopedGrants = grants.filter((g) => {
+    if (g.actionKind !== candidate.actionKind) return false;
+    if (g.scopeKind === "project") {
+      if (candidate.canProject === false) return false;
+      return runtimeGrantScopeApplies(g, candidate);
+    }
+    if (candidate.canAlways === false) return false;
+    return true;
+  });
+  if (scopedGrants.length === 0) return false;
+  if (scopedGrants.some((g) => g.exactKey === candidate.exactKey)) {
     return true;
   }
   if (candidate.requiredTargets.length === 0) return false;
   const grantedTargets = new Set<string>();
-  for (const g of grants) {
-    if (g.actionKind !== candidate.actionKind) continue;
+  for (const g of scopedGrants) {
     for (const t of g.requiredTargets) grantedTargets.add(t);
   }
   return candidate.requiredTargets.every((t) => grantedTargets.has(t));
@@ -388,6 +490,7 @@ export const SPLIT_NATIVE_QA_REMOVAL_GUIDANCE =
 export function splitNativeQaRemovalRetryNote(
   command: string | readonly unknown[] | undefined,
   mode: ExecutionSafetyMode,
+  opts?: { cwd?: string },
 ): string | undefined {
   if (mode !== "auto_approve" || !command) return undefined;
   const script = typeof command === "string" ? command : (
@@ -396,11 +499,23 @@ export function splitNativeQaRemovalRetryNote(
     && typeof command[1] === "string" && /^-[a-zA-Z]*c$/.test(command[1])
     && typeof command[2] === "string" ? command[2] : undefined
   );
-  return script && shouldSplitQaAndRemoval(script) ? SPLIT_NATIVE_QA_REMOVAL_GUIDANCE : undefined;
+  return script && shouldSplitQaAndRemoval(script, opts) ? SPLIT_NATIVE_QA_REMOVAL_GUIDANCE : undefined;
 }
 
-export function splitNativeQaRemovalRetryNoteForToolInput(rawInput: unknown, mode: ExecutionSafetyMode): string | undefined {
-  return splitNativeQaRemovalRetryNote(shellCommandInput(rawInput), mode);
+export function splitNativeQaRemovalRetryNoteForToolInput(
+  rawInput: unknown,
+  mode: ExecutionSafetyMode,
+  opts?: { cwd?: string },
+): string | undefined {
+  const inputCwd = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+    ? (() => {
+        const rec = rawInput as Record<string, unknown>;
+        const raw = rec.cwd ?? rec.Cwd ?? rec.workdir ?? rec.working_directory;
+        return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+      })()
+    : undefined;
+  const cwd = opts?.cwd ?? inputCwd;
+  return splitNativeQaRemovalRetryNote(shellCommandInput(rawInput), mode, cwd ? { cwd } : undefined);
 }
 
 const EXTERNAL_SEND_ACTION_RE =
@@ -412,30 +527,70 @@ const EXTENSION_WRITE_ACTION_RE =
 const CROSS_CHANNEL_ACTION_RE =
   /\b(cross_channel|channel_history|other_channel)\b/;
 
+function unwrapSimpleOuterShellForClassifier(command: string): string {
+  const trimmed = command.trim();
+  const match = trimmed.match(/^(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\s+-[a-zA-Z]*c\s+([\s\S]+)$/);
+  if (!match) return trimmed;
+  const body = match[1]!.trim();
+  if ((body.startsWith("'") && body.endsWith("'")) || (body.startsWith('"') && body.endsWith('"'))) {
+    return body.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function isPureReadOnlyTextSearchPrefix(lower: string): boolean {
+  return /^(?:(?:[a-z_][a-z0-9_]*=\S*\s+)*(?:rg|grep|egrep|fgrep|echo|printf)\b)/.test(lower);
+}
+
 export function isExternalSendShellCommand(command: string): boolean {
-  const lower = command.toLowerCase();
-  return (
-    // Package / release / registry publishing commands
-    /(?:^|[;&|\n]\s*)(?:npm|pnpm|yarn|bun|cargo|poetry|gem|helm|vsce|ovsx)\s+publish\b/.test(lower)
-    || /(?:^|[;&|\n]\s*)(?:twine\s+upload|docker\s+push|podman\s+push|gh\s+release\s+create|gh\s+(?:issue|pr)\s+comment)\b/.test(lower)
-    // CLI email / messaging senders
-    || /(?:^|[;&|\n]\s*)(?:sendmail|mailx|mutt|msmtp|s-nail)\b/.test(lower)
-    || /(?:^|[;&|\n]\s*)mail\s+-[a-z]*s\b/.test(lower)
-    || /(?:^|[;&|\n]\s*)(?:lark-cli|feishu-cli|slack-cli|wecom-cli|dingtalk-cli)\b[^\n;&|]*\b(?:send|post|reply|notify|message)\b/.test(lower)
-    // Direct HTTP requests to webhook or IM messaging APIs
-    || /\b(?:curl|wget|http)\b[^\n]*?(?:webhook|open\.feishu\.cn|open\.larksuite\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com|hooks\.slack\.com|discord\.com\/api\/webhooks|api\.telegram\.org)/.test(lower)
+  const unwrapped = unwrapSimpleOuterShellForClassifier(command);
+  const lower = unwrapped.toLowerCase();
+  if (isPureReadOnlyTextSearchPrefix(lower) && !/[|;&\n]/.test(lower)) {
+    return false;
+  }
+  // Ignore leading env assignments (e.g. `FOO=1 npm publish`)
+  const envPrefix = "(?:^|[;&|\\n]\\s*)(?:[a-z_][a-z0-9_]*=\\S*\\s+)*";
+  const publishRe = new RegExp(`${envPrefix}(?:npm|pnpm|yarn|bun|cargo|poetry|gem|helm|vsce|ovsx)\\s+publish\\b`);
+  const releaseOrCommentRe = new RegExp(`${envPrefix}(?:twine\\s+upload|docker\\s+push|podman\\s+push|gh\\s+release\\s+create|gh\\s+(?:issue|pr)\\s+comment)\\b`);
+  const mailBinRe = new RegExp(`${envPrefix}(?:sendmail|mailx|mutt|msmtp|s-nail)\\b`);
+  const mailFlagRe = new RegExp(`${envPrefix}mail\\s+-[a-z]*s\\b`);
+  // Only flag mutating IM CLI invocations — NOT read-only `lark-cli im message list / get / search`
+  const imSendRe = new RegExp(
+    `${envPrefix}(?:lark-cli|feishu-cli|slack-cli|wecom-cli|dingtalk-cli)\\b[^\\n;&|]*?(?:\\+(?:messages-(?:send|reply|create)|chats-create)|\\b(?:send|post|reply|notify)\\b)`,
   );
+  if (publishRe.test(lower) || releaseOrCommentRe.test(lower) || mailBinRe.test(lower) || mailFlagRe.test(lower) || imSendRe.test(lower)) {
+    return true;
+  }
+  // Direct HTTP requests to webhook or IM messaging APIs (only mutating requests or explicit webhook URLs)
+  const httpImRe = /\b(?:curl|wget|http)\b[^\n]*?(?:webhook|open\.feishu\.cn|open\.larksuite\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com|hooks\.slack\.com|discord\.com\/api\/webhooks|api\.telegram\.org)/;
+  if (httpImRe.test(lower)) {
+    const isExplicitWebhook = /(?:webhook|hooks\.slack\.com|discord\.com\/api\/webhooks)/.test(lower);
+    const isMutatingHttp = /(?:\s-(?:X|--request)\s*(?:post|put|patch|delete)\b|\s(?:-d|--data(?:-[a-z]+)?|-F|--form|--json)\b|\b(?:post|put|patch|delete)\s+https?:\/\/)/.test(lower);
+    const isExplicitGet = /\s(?:-X|--request)\s*get\b/.test(lower);
+    if (isExplicitWebhook || isMutatingHttp || !isExplicitGet) {
+      // Allow pure GET calls to Feishu/Lark read APIs when no data/mutating flag is present
+      const isReadOnlyImApi = !isExplicitWebhook
+        && !isMutatingHttp
+        && /(?:open\.feishu\.cn|open\.larksuite\.com)/.test(lower)
+        && /(?:\/open-apis\/[^\s"']*(?:get|list|search|info|meta)|-G\b|--get\b|-s\b)/.test(lower);
+      if (!isReadOnlyImApi) return true;
+    }
+  }
+  return false;
 }
 
 export function isExtensionWriteShellCommand(command: string): boolean {
-  const lower = command.toLowerCase();
-  return (
-    /(?:^|[;&|\n]\s*)(?:code|cursor|agy|claude|codex|gemini)\s+(?:plugin|extension|mcp)\s+(?:install|add|remove|uninstall|enable|disable)\b/.test(lower)
-    || /\b(install_package|settings_write|config_write)\b/.test(lower)
-  );
+  const unwrapped = unwrapSimpleOuterShellForClassifier(command);
+  const lower = unwrapped.toLowerCase();
+  if (isPureReadOnlyTextSearchPrefix(lower) && !/[|;&\n]/.test(lower)) {
+    return false;
+  }
+  const envPrefix = "(?:^|[;&|\\n]\\s*)(?:[a-z_][a-z0-9_]*=\\S*\\s+)*";
+  const cliExtRe = new RegExp(`${envPrefix}(?:code|cursor|agy|claude|codex|gemini)\\s+(?:plugin|extension|mcp)\\s+(?:install|add|remove|uninstall|enable|disable)\\b`);
+  return cliExtRe.test(lower);
 }
 
-function looksLikeShellCommandTitle(title: string): boolean {
+export function looksLikeShellCommandTitle(title: string): boolean {
   const trimmed = title.trim();
   if (!trimmed) return false;
   if (trimmed.includes("\n")) return true;
@@ -620,6 +775,9 @@ export function sanitizeRuntimePermissionDetail(
   if (typeof safe.upstreamAutoReviewed === "boolean") {
     compact.upstreamAutoReviewed = safe.upstreamAutoReviewed;
   }
+  if (typeof safe.inWorkspaceEdit === "boolean") {
+    compact.inWorkspaceEdit = safe.inWorkspaceEdit;
+  }
   if (typeof safe.staticAutoApproveDecision === "string") {
     compact.staticAutoApproveDecision = safe.staticAutoApproveDecision;
   }
@@ -727,8 +885,17 @@ export function classifyKeylineNativeMcpPermission(
     const browser = classifyBrowserPermission(named, rawInput, safetyMode);
     if (browser) return browser;
   }
+  // Never let arbitrary shell commands spoof Keyline native MCP tool names via title/comments
+  // (e.g., `sudo shutdown -h now # memory_search`). Require an authentic MCP envelope or
+  // explicit `mcp__keyline__...` / `mcp_keyline_...` prefix and zero shell command payload.
+  const hasShellPayload = Boolean(extractShellCommandFromInput(rawInput));
+  const isAuthenticMcpCall = !hasShellPayload && (isMcpEnvelope || Boolean(qualified) || Boolean(envelopeTool));
+  if (!isAuthenticMcpCall) {
+    return undefined;
+  }
+
   const targetLower = inputTool ? `${titleLower} ${inputTool}` : titleLower;
-  if (inputTool && inputTool === named && !extractShellCommandFromInput(rawInput)
+  if (inputTool && inputTool === named && !hasShellPayload
       && ["create_document", "edit_document", "organize_files", "read_document", "analyze_data", "view_image"].includes(named)) {
     const writes = named === "create_document" || named === "edit_document" || named === "organize_files"
       || (named === "analyze_data" && mcpArguments(mcpArguments(rawInput).arguments).export !== undefined);
@@ -833,7 +1000,21 @@ export function classifyRuntimePermissionAction(
   if (isFileReadKind) {
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
   } else if (isFileEditKind) {
-    isExtensionWrite = EXTENSION_WRITE_ACTION_RE.test(titleLower);
+    // Only flag genuine system/host config edits (like /etc/hosts or settings_write/config_write),
+    // NOT ordinary repo source files whose filenames contain `plugin`, `extension`, or `hosts`.
+    // When no explicit file path is present in rawInput, fall back to title intent matching.
+    const hasExplicitFilePath = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
+      ? Boolean(
+          (rawInput as Record<string, unknown>).Path
+          ?? (rawInput as Record<string, unknown>).path
+          ?? (rawInput as Record<string, unknown>).file_path
+          ?? (rawInput as Record<string, unknown>).filePath
+          ?? (rawInput as Record<string, unknown>).TargetFile
+          ?? (rawInput as Record<string, unknown>).targetFile,
+        )
+      : false;
+    isExtensionWrite = /(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])|\b(?:install_package|settings_write|config_write)\b/.test(haystack)
+      || (!hasExplicitFilePath && EXTENSION_WRITE_ACTION_RE.test(titleLower));
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
   } else if (effectiveShellCommand) {
     const normalizedTitle = title.replace(/\s+/g, " ").trim().toLowerCase();
@@ -847,7 +1028,8 @@ export function classifyRuntimePermissionAction(
       || (!titleIsCommandOrGeneric && EXTERNAL_SEND_ACTION_RE.test(titleLower));
     isExtensionWrite = isExtensionWriteShellCommand(effectiveShellCommand)
       || (!titleIsCommandOrGeneric && EXTENSION_WRITE_ACTION_RE.test(titleLower));
-    isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(cmdLower) || CROSS_CHANNEL_ACTION_RE.test(titleLower);
+    isCrossChannel = (!isPureReadOnlyTextSearchPrefix(cmdLower) && CROSS_CHANNEL_ACTION_RE.test(cmdLower))
+      || (!titleIsCommandOrGeneric && CROSS_CHANNEL_ACTION_RE.test(titleLower));
   } else {
     isExternalSend = EXTERNAL_SEND_ACTION_RE.test(haystack);
     isExtensionWrite = EXTENSION_WRITE_ACTION_RE.test(haystack);
@@ -875,9 +1057,17 @@ export function classifyRuntimePermissionAction(
           ? editActionKind
           : "destructive_command";
 
+  // Check sensitive path access on file read/edit tools before fast-allowing
+  const touchesSensitivePath = (isReadOnlyOp || isEditOp) && SENSITIVE_READONLY_PATH_RE.test(inputText);
+  if (safetyMode === "readonly") {
+    if (isReadOnlyOp && !touchesSensitivePath && !isCrossChannel && !isExternalSend) {
+      return { decision: "allow", actionKind };
+    }
+    return { decision: "reject", actionKind };
+  }
   if (isExternalSend) return { decision: "ask", actionKind: "external_send" };
+  if (touchesSensitivePath) return { decision: "ask", actionKind: isEditOp ? "system_change" : "destructive_command" };
   if (isReadOnlyOp) return { decision: "allow", actionKind };
-  if (safetyMode === "readonly") return { decision: "reject", actionKind };
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
   if (safetyMode === "auto_approve") {
     const destructiveTarget = effectiveShellCommand ?? haystack;
@@ -886,7 +1076,6 @@ export function classifyRuntimePermissionAction(
       isExtensionWrite
       || isCrossChannel
       || destructiveRisk.level === "high_risk"
-      || destructiveRisk.level === "workspace_cleanup"
       || (effectiveShellCommand !== undefined && hasUnownedShellRemoval(effectiveShellCommand, { cwd: opts?.cwd }))
     ) {
       return { decision: "ask", actionKind };
@@ -991,7 +1180,11 @@ const SAFE_READONLY_GIT_SUBCOMMANDS = new Set([
 ]);
 
 const SENSITIVE_READONLY_PATH_RE =
-  /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|id_ecdsa|known_hosts|authorized_keys|keychain|\.env(?:\.[a-z0-9._-]+)?|credentials\.json|secrets?\.json|\/etc\/(?:shadow|passwd|sudoers))(?=$|[\s"'/:;,])/i;
+  /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|id_ecdsa|known_hosts|authorized_keys|keychain|\.env(?:\.[a-z0-9._-]+)?|credentials\.json|secrets?\.json|\/etc\/(?:shadow|passwd|sudoers)|library\/cookies|login data|\.docker\/config\.json|\.config\/gh\/hosts\.yml|\.codex\/auth\.json|\.claude\/\.credentials\.json)(?=$|[\s"'/:;,])/i;
+
+export function isSensitiveReadOnlyPath(pathOrText: string): boolean {
+  return SENSITIVE_READONLY_PATH_RE.test(pathOrText);
+}
 
 const WORKSPACE_INSPECTION_COMMANDS = new Set([
   "pwd", "ls", "stat", "cat", "nl", "head", "tail", "wc", "grep", "cut", "tr", "uniq", "cmp",
@@ -1243,24 +1436,32 @@ function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
   const sub = args[idx]?.toLowerCase();
   if (!sub) return false;
   const rest = args.slice(idx + 1);
-  if (SAFE_READONLY_GIT_SUBCOMMANDS.has(sub)) return true;
+  if (SAFE_READONLY_GIT_SUBCOMMANDS.has(sub)) {
+    if (
+      (sub === "diff" || sub === "show" || sub === "log")
+      && rest.some((arg) => arg === "--ext-diff" || arg === "--textconv" || arg === "--output" || arg.startsWith("--output="))
+    ) {
+      return false;
+    }
+    return true;
+  }
   if (sub === "branch") {
-    return rest.every((arg) => (
-      arg === "--show-current"
-      || arg === "-a"
+    if (rest[0] === "--show-current") return rest.length === 1;
+    const listIdx = rest.indexOf("--list");
+    return rest.every((arg, i) => (
+      /^-(?:[ar]v{0,2}|v{1,2})$/.test(arg)
       || arg === "--all"
-      || arg === "-r"
       || arg === "--remotes"
-      || arg === "-v"
-      || arg === "-vv"
+      || arg === "--verbose"
+      || arg === "--no-abbrev"
       || arg === "--list"
       || arg === "--contains"
       || arg === "--merged"
       || arg === "--no-merged"
       || arg.startsWith("--format=")
       || arg.startsWith("--sort=")
-      || (!arg.startsWith("-") && rest.includes("--list"))
-    )) && !rest.some((arg) => /^-(?:[dDmMcCf]|-[a-z-]*delete|-[a-z-]*move|-[a-z-]*copy|-[a-z-]*force|-[a-z-]*set-upstream|-[a-z-]*unset-upstream)/.test(arg));
+      || (!arg.startsWith("-") && listIdx >= 0 && i > listIdx)
+    )) && !rest.some((arg) => /^-(?:[dDmMcCf]|-[a-z-]*delete|-[a-z-]*move|-[a-z-]*copy|-[a-z-]*force|-[a-z-]*set-upstream|-[a-z-]*unset-upstream|-[a-z-]*edit-description)/.test(arg));
   }
   if (sub === "tag") {
     return rest.length === 0 || rest.every((arg) => arg === "-l" || arg === "--list" || arg.startsWith("--sort=") || (!arg.startsWith("-") && (rest.includes("-l") || rest.includes("--list"))));
@@ -1272,7 +1473,8 @@ function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
       || rest[0] === "get-url";
   }
   if (sub === "worktree") {
-    return rest[0] === "list";
+    return rest[0] === "list"
+      && rest.slice(1).every((arg) => arg === "--porcelain" || arg === "-v" || arg === "--verbose" || arg === "-z");
   }
   if (sub === "stash") {
     return rest[0] === "list" || rest[0] === "show";
@@ -1341,11 +1543,50 @@ function isReadOnlyShellCommand(command: string | undefined, checkGit: (args: re
     if (baseCmd === "xcrun") {
       const sub = args[0]?.toLowerCase();
       const action = args[1]?.toLowerCase();
-      if ((sub === "devicectl" || sub === "xctrace") && action === "list") {
+      if ((sub === "devicectl" || sub === "xctrace" || sub === "simctl") && action === "list") {
         hasSubstantiveReadOnlyCmd = true;
         continue;
       }
       return false;
+    }
+    if (baseCmd === "xcodebuild") {
+      if (args.length > 0 && args.every((arg) => arg === "-list" || arg === "-version" || arg === "-showsdks" || arg === "-json" || arg === "-project" || arg === "-workspace" || !arg.startsWith("-")) && args.some((arg) => arg === "-list" || arg === "-version" || arg === "-showsdks")) {
+        hasSubstantiveReadOnlyCmd = true;
+        continue;
+      }
+      return false;
+    }
+    if (baseCmd === "adb" && args.length >= 1 && args[0] === "devices") {
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
+    }
+    if (baseCmd === "hdc" && args[0] === "list" && args[1] === "targets") {
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
+    }
+    if ((baseCmd === "gh" || baseCmd === "glab") && args.length >= 2) {
+      const res = args[0]?.toLowerCase();
+      const act = args[1]?.toLowerCase();
+      if ((res === "issue" || res === "pr" || res === "mr" || res === "repo" || res === "release" || res === "run")
+        && (act === "view" || act === "list" || act === "status" || act === "diff" || act === "checks")) {
+        hasSubstantiveReadOnlyCmd = true;
+        continue;
+      }
+      return false;
+    }
+    if (
+      /^(?:node|npm|pnpm|yarn|bun|python|python3|swift|cargo|rustc|go|gh|glab|adb|hdc)$/.test(baseCmd)
+      && args.length === 1
+      && (args[0] === "--version" || args[0] === "-v" || args[0] === "-V" || args[0] === "version")
+    ) {
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
+    }
+    if (baseCmd === "rg") {
+      const hasPreExec = args.some((arg) => arg === "--pre" || arg.startsWith("--pre=") || arg === "--pre-glob" || arg.startsWith("--pre-glob="));
+      if (hasPreExec) return false;
+      hasSubstantiveReadOnlyCmd = true;
+      continue;
     }
     if (SAFE_READONLY_SHELL_COMMANDS.has(baseCmd)) {
       hasSubstantiveReadOnlyCmd = true;
@@ -1367,6 +1608,27 @@ function isReadOnlyShellCommand(command: string | undefined, checkGit: (args: re
  * AI safety classifier at 0ms. Every mutating/arbitrary shell command and every
  * other action defers to the AI safety classifier.
  */
+const MCP_ENVELOPE_KEYS = new Set([
+  "servername",
+  "server",
+  "toolname",
+  "name",
+  "arguments",
+]);
+
+function extractStrictKeylineMcpEnvelope(rawInput?: unknown): { tool: string } | undefined {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  const obj = rawInput as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length === 0) return undefined;
+  for (const key of keys) {
+    if (!MCP_ENVELOPE_KEYS.has(key.toLowerCase())) return undefined;
+  }
+  const tool = extractKeylineMcpToolNameFromInput(rawInput);
+  if (!tool || !/^[a-z0-9_]+$/.test(tool)) return undefined;
+  return { tool };
+}
+
 export function shouldDeferAutoApproveToAiReviewer(
   title: string,
   kindRaw = "",
@@ -1376,6 +1638,27 @@ export function shouldDeferAutoApproveToAiReviewer(
   const titleLower = title.toLowerCase();
   if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp")) {
     return false;
+  }
+  // In auto_approve mode, Antigravity CLI reports Keyline's own sandboxed MCP tools
+  // (e.g. `MCP Tool workspace_cleanup_temp_file`, `workspace_create_temp_file`,
+  // `workspace_read_command`, `call_mcp_tool`) with `kind: "execute"` and a pure
+  // `{ ServerName: "keyline", ToolName, Arguments }` envelope (no shell command).
+  // Keyline's LocalMcpBridge enforces strict ownership tokens, read-only sandboxes,
+  // and host-side approval cards internally, so deferring these envelopes to the AI
+  // reviewer causes truncation / opaque-ID false escalations.
+  if (!extractShellCommandFromInput(rawInput) && /^mcp tool\s/.test(titleLower)) {
+    const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
+    if (
+      strictEnvelope
+      && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`
+      && (
+        isKeylineOwnedTempTool(strictEnvelope.tool)
+        || strictEnvelope.tool === "workspace_read_command"
+        || strictEnvelope.tool === "call_mcp_tool"
+      )
+    ) {
+      return false;
+    }
   }
   const inputText = typeof rawInput === "string"
     ? rawInput
@@ -1387,6 +1670,11 @@ export function shouldDeferAutoApproveToAiReviewer(
   const isFileReadKind = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind);
   const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
   const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
+
+  const touchesSensitivePath = (isFileReadKind || isFileEditKind) && SENSITIVE_READONLY_PATH_RE.test(inputText);
+  if (touchesSensitivePath) {
+    return true;
+  }
 
   const isReadOnlyOp = isFileReadKind
     || (!effectiveShellCommand && !isExecKind
@@ -1400,7 +1688,8 @@ export function shouldDeferAutoApproveToAiReviewer(
     || (!effectiveShellCommand && !isExecKind
       && /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
       && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
-  if (isEditOp && !EXTENSION_WRITE_ACTION_RE.test(titleLower) && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
+  const isSensitiveEdit = /(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])|\b(?:install_package|settings_write|config_write)\b/.test(haystack);
+  if (isEditOp && !isSensitiveEdit && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
     return false;
   }
 

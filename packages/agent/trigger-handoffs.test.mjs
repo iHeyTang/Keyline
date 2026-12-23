@@ -122,7 +122,7 @@ test("mixed recipients, temporary exceptions, failures, wrong signatures and rep
 
 test("mixed routes and incompatible permissions never suggest changing an entire rule",t=>{
   const {store,orgId,ws,transfer,finish,file,candidate}=fixture(t);
-  const other=ws.upsertAgent({orgId,name:"外部顾问",executionSafetyMode:"auto_approve"});
+  const other=ws.upsertAgent({orgId,name:"外部顾问",executionSafetyMode:"full_auto"});
   for(let i=0;i<3;i++) {
     const task=file();
     finish(transfer(task,{targetAgentId:other.id}));

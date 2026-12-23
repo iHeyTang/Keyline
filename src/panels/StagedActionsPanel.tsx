@@ -9,6 +9,7 @@ import type {
   StagedActionType,
 } from "../../packages/agent/protocol.ts";
 import { tr, useI18n } from "../shared/i18n";
+import { browserLinkHref } from "./browser-links";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -364,6 +365,7 @@ export function StagedActionDetailModal({
                 <button
                   type="button"
                   className="pp-auto-inline-link"
+                  data-browser-link-href={browserLinkHref(action.originUrl)}
                   onClick={() => {
                     if (onOpenLink) {
                       onClose();
@@ -1075,6 +1077,7 @@ export function StagedActionsPanel({
                 <button
                   type="button"
                   className="pp-auto-inline-link"
+                  data-browser-link-href={browserLinkHref(String(act.result.prUrl))}
                   onClick={() => onOpenLink ? onOpenLink(String(act.result!.prUrl)) : window.open(String(act.result!.prUrl), "_blank")}
                 >
                   {tr("已创建 PR：{url} ↗", "PR created: {url} ↗", { url: String(act.result.prUrl) })}

@@ -1539,16 +1539,14 @@ impl Client {
         }
         if frame.get("event").and_then(Value::as_str) == Some("agent-delta") {
             let payload = frame["payload"].take();
-            if self
-                .app
-                .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
-                .is_some_and(|win| win.is_visible().unwrap_or(false))
-            {
-                let _ = self.app.emit_to(
-                    crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                    "agent-delta",
-                    payload,
-                );
+            for label in [crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL, "launcher"] {
+                if self
+                    .app
+                    .get_webview_window(label)
+                    .is_some_and(|win| win.is_visible().unwrap_or(false))
+                {
+                    let _ = self.app.emit_to(label, "agent-delta", payload.clone());
+                }
             }
             return true;
         }
@@ -2317,6 +2315,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "channel_get",
     "channel_create",
     "channel_update",
+    "channel_mark_viewed",
     "channel_members_set",
     "channel_sessions_list",
     "channel_session_upsert",
@@ -2365,6 +2364,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_set_project",
     "matter_set_owner",
     "matter_set_safety_mode",
+    "matter_set_reasoning_effort",
     "matter_instruct",
     "matter_prioritize_followup",
     "matter_cancel_followup",
@@ -2586,9 +2586,6 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "adaptive_approval_policy_clear",
     "adaptive_approval_tighten_from_audit",
     "adaptive_approval_policy_curate_now",
-    "budget_routing_get",
-    "budget_routing_update",
-    "budget_routing_preview",
     "system_assistant_settings_get",
     "system_assistant_settings_update",
     "micro_tool_draft",
@@ -3260,6 +3257,188 @@ pub(crate) async fn agent_upload_abort(
     .map_err(|_| worker_error().to_owned())?
 }
 
+fn build_dropped_file_payloads(
+    opened_files: &[ContextFile],
+    context_id: &str,
+    material_only: bool,
+) -> Vec<DroppedFilePayload> {
+    let mut out = Vec::with_capacity(opened_files.len());
+    for file in opened_files {
+        let is_image = matches!(
+            file.mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        );
+        let base64 = if !material_only && is_image && file.size <= MAX_DROPPED_IMAGE_PREVIEW_BYTES {
+            file.read(MAX_DROPPED_IMAGE_PREVIEW_BYTES as usize)
+                .ok()
+                .map(|bytes| STANDARD.encode(&bytes))
+        } else {
+            None
+        };
+        let mut text_excerpt = None;
+        let mut truncated = false;
+        if !material_only && !is_image {
+            if let Ok(prefix) = file.read_prefix(MAX_DROPPED_TEXT_EXCERPT_READ_BYTES) {
+                if !prefix.iter().take(4096).any(|&b| b == 0) {
+                    let utf8_text = match std::str::from_utf8(&prefix) {
+                        Ok(s) => Some(s),
+                        Err(err)
+                            if err.valid_up_to() > 0
+                                && file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64 =>
+                        {
+                            std::str::from_utf8(&prefix[..err.valid_up_to()]).ok()
+                        }
+                        Err(_) => None,
+                    };
+                    if let Some(utf8) = utf8_text {
+                        const MAX_CHARS: usize = 14_000;
+                        text_excerpt = Some(utf8.chars().take(MAX_CHARS).collect());
+                        truncated = file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64
+                            || utf8.chars().count() > MAX_CHARS;
+                    }
+                }
+            }
+        }
+        out.push(DroppedFilePayload {
+            context_id: context_id.to_owned(),
+            id: file.id.clone(),
+            name: file.name.clone(),
+            mime: file.mime.clone(),
+            size: file.size,
+            base64,
+            is_image,
+            text_excerpt,
+            truncated,
+        });
+    }
+    out
+}
+
+#[derive(Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub(crate) enum ClipboardFilesResult {
+    None,
+    Files { files: Vec<DroppedFilePayload> },
+    Error { message: String },
+}
+
+const MAX_CLIPBOARD_RAW_VIDEO_BYTES: usize = 256 * 1024 * 1024;
+
+#[tauri::command]
+pub(crate) async fn agent_read_clipboard_files(
+    window: WebviewWindow,
+    limit: usize,
+) -> Result<ClipboardFilesResult, String> {
+    let app = check_attachment_window(&window)?;
+    let clamped_limit = limit.min(MAX_ATTACHMENTS);
+    tauri::async_runtime::spawn_blocking(move || {
+        let paths = crate::system_clipboard::read_file_paths();
+        if !paths.is_empty() {
+            if clamped_limit == 0 {
+                return Ok(ClipboardFilesResult::Error {
+                    message: crate::i18n::tr(
+                        "每次最多添加 6 个附件，请先移除部分文件。",
+                        "You can attach up to 6 files at a time. Remove a file first.",
+                    )
+                    .to_owned(),
+                });
+            }
+            if paths.len() > clamped_limit {
+                return Ok(ClipboardFilesResult::Error {
+                    message: if crate::i18n::is_en() {
+                        if clamped_limit == 1 {
+                            "You can add at most 1 more attachment.".into()
+                        } else {
+                            format!("You can add at most {clamped_limit} more attachments.")
+                        }
+                    } else {
+                        format!("还可以添加 {clamped_limit} 个附件。")
+                    },
+                });
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut opened_files = Vec::with_capacity(paths.len());
+            for path in paths {
+                if !path.is_absolute() || !seen.insert(path.clone()) {
+                    continue;
+                }
+                let Some(file) = ContextFile::open(&path) else {
+                    return Ok(ClipboardFilesResult::Error {
+                        message: format!(
+                            "{} · {}",
+                            path.file_name().unwrap_or_default().to_string_lossy(),
+                            crate::i18n::tr(
+                                "暂不支持直接粘贴文件夹、空文件或符号链接。",
+                                "Pasting folders, empty files, or symlinks is not supported.",
+                            )
+                        ),
+                    });
+                };
+                opened_files.push(file);
+            }
+            if opened_files.is_empty() {
+                return Ok(ClipboardFilesResult::None);
+            }
+            let context_id = uuid::Uuid::new_v4().to_string();
+            let out = build_dropped_file_payloads(&opened_files, &context_id, false);
+            app.state::<AgentState>().remember_grant(ContextGrant {
+                context_id,
+                image: None,
+                files: opened_files,
+            });
+            return Ok(ClipboardFilesResult::Files { files: out });
+        }
+
+        if let Some((bytes, ext)) =
+            crate::system_clipboard::read_raw_video(MAX_CLIPBOARD_RAW_VIDEO_BYTES)
+        {
+            if clamped_limit == 0 {
+                return Ok(ClipboardFilesResult::Error {
+                    message: crate::i18n::tr(
+                        "每次最多添加 6 个附件，请先移除部分文件。",
+                        "You can attach up to 6 files at a time. Remove a file first.",
+                    )
+                    .to_owned(),
+                });
+            }
+            let dir = staged_uploads_dir(&app)?;
+            let staged_path = dir.join(format!("clipboard-{}.{ext}", uuid::Uuid::new_v4()));
+            write_staged_bytes(&staged_path, &bytes)?;
+            let ro_file = match fs::File::open(&staged_path) {
+                Ok(f) => f,
+                Err(_) => {
+                    let _ = fs::remove_file(&staged_path);
+                    return Ok(ClipboardFilesResult::Error {
+                        message: crate::i18n::tr(
+                            "无法读取剪贴板中的视频数据。",
+                            "Unable to read video data from the clipboard.",
+                        )
+                        .to_owned(),
+                    });
+                }
+            };
+            let name = format!("clipboard-video.{ext}");
+            let mime = crate::context::infer_mime_from_path(std::path::Path::new(&name)).to_owned();
+            let context_file =
+                ContextFile::from_staged_file(name, mime, ro_file, bytes.len() as u64, staged_path);
+            let context_id = uuid::Uuid::new_v4().to_string();
+            let out = build_dropped_file_payloads(std::slice::from_ref(&context_file), &context_id, false);
+            app.state::<AgentState>().remember_grant(ContextGrant {
+                context_id,
+                image: None,
+                files: vec![context_file],
+            });
+            return Ok(ClipboardFilesResult::Files { files: out });
+        }
+
+        Ok(ClipboardFilesResult::None)
+    })
+    .await
+    .map_err(|_| {
+        crate::i18n::tr("读取剪贴板文件失败。", "Failed to read clipboard files.").to_owned()
+    })?
+}
+
 #[tauri::command]
 pub(crate) async fn read_dropped_files(
     window: WebviewWindow,
@@ -3305,55 +3484,7 @@ pub(crate) async fn read_dropped_files(
             opened_files.push(ContextFile::open(&path).ok_or_else(invalid)?);
         }
         let context_id = uuid::Uuid::new_v4().to_string();
-        let mut out = Vec::with_capacity(opened_files.len());
-        for file in &opened_files {
-            let is_image = matches!(
-                file.mime.as_str(),
-                "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-            );
-            let base64 = if !material_only && is_image && file.size <= MAX_DROPPED_IMAGE_PREVIEW_BYTES {
-                file.read(MAX_DROPPED_IMAGE_PREVIEW_BYTES as usize)
-                    .ok()
-                    .map(|bytes| STANDARD.encode(&bytes))
-            } else {
-                None
-            };
-            let mut text_excerpt = None;
-            let mut truncated = false;
-            if !material_only && !is_image {
-                if let Ok(prefix) = file.read_prefix(MAX_DROPPED_TEXT_EXCERPT_READ_BYTES) {
-                    if !prefix.iter().take(4096).any(|&b| b == 0) {
-                        let utf8_text = match std::str::from_utf8(&prefix) {
-                            Ok(s) => Some(s),
-                            Err(err)
-                                if err.valid_up_to() > 0
-                                    && file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64 =>
-                            {
-                                std::str::from_utf8(&prefix[..err.valid_up_to()]).ok()
-                            }
-                            Err(_) => None,
-                        };
-                        if let Some(utf8) = utf8_text {
-                            const MAX_CHARS: usize = 14_000;
-                            text_excerpt = Some(utf8.chars().take(MAX_CHARS).collect());
-                            truncated = file.size > MAX_DROPPED_TEXT_EXCERPT_READ_BYTES as u64
-                                || utf8.chars().count() > MAX_CHARS;
-                        }
-                    }
-                }
-            }
-            out.push(DroppedFilePayload {
-                context_id: context_id.clone(),
-                id: file.id.clone(),
-                name: file.name.clone(),
-                mime: file.mime.clone(),
-                size: file.size,
-                base64,
-                is_image,
-                text_excerpt,
-                truncated,
-            });
-        }
+        let out = build_dropped_file_payloads(&opened_files, &context_id, material_only);
         app.state::<AgentState>().remember_grant(ContextGrant {
             context_id,
             image: None,
@@ -5529,6 +5660,62 @@ pub(crate) async fn agent_draft_attachment_open(
     .map_err(|_| worker_error().to_owned())?
 }
 
+fn clipboard_export_dir(bucket: &str, id: &str) -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir()
+        .join("keyline-clipboard")
+        .join(format!("{bucket}-{id}"));
+    std::fs::create_dir_all(&dir).map_err(|_| {
+        crate::i18n::tr(
+            "无法创建剪贴板临时目录。",
+            "Unable to create temporary clipboard directory.",
+        )
+        .to_owned()
+    })?;
+    Ok(dir)
+}
+
+#[tauri::command]
+pub(crate) async fn agent_draft_attachment_copy(
+    window: WebviewWindow,
+    context_id: String,
+    id: String,
+) -> Result<(), String> {
+    let app = check_draft_preview_window(&window)?;
+    if !valid_id(&context_id) || !valid_id(&id) {
+        return Err(
+            crate::i18n::tr("待发送附件标识无效。", "Invalid draft attachment ID.").into(),
+        );
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let attachment = app.state::<AgentState>().attachment(&context_id, &id)?;
+        let raw_name = match &attachment {
+            NativeAttachment::Image(img) => img.name.as_str(),
+            NativeAttachment::File(file) => file.name.as_str(),
+        };
+        let name = files::sanitize_name(raw_name);
+        let dir = clipboard_export_dir("draft", &id)?;
+        let target = dir.join(&name);
+        let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+        match attachment {
+            NativeAttachment::Image(img) => write_staged_bytes(&tmp, &img.bytes)?,
+            NativeAttachment::File(file) => {
+                file.copy_to(&tmp)?;
+            }
+        }
+        if std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(crate::i18n::tr(
+                "无法准备剪贴板文件。",
+                "Unable to prepare clipboard file.",
+            )
+            .into());
+        }
+        crate::system_clipboard::write_file_paths(&[target])
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
 #[tauri::command]
 pub(crate) async fn agent_artifact_get(window: WebviewWindow, id: String) -> Reply {
     let app = launcher_only(&window)?;
@@ -5572,7 +5759,7 @@ struct ResolvedArtifact {
 }
 
 const SAFE_OPEN_ARTIFACT_EXTENSIONS: &[&str] = &[
-    "mp4", "m4v", "mov", "webm", "ogv", "mkv",
+    "mp4", "m4v", "mov", "webm", "ogv", "mkv", "avi", "wmv", "flv", "3gp",
     "mp3", "wav", "m4a", "aac", "ogg", "oga", "opus", "flac", "aif", "aiff",
     "png", "jpg", "jpeg", "jfif", "gif", "webp", "avif", "bmp", "ico", "heic", "heif", "tif", "tiff", "svg",
     "pdf", "txt", "md", "markdown", "json", "csv", "tsv", "xml", "yaml", "yml", "toml", "srt", "vtt", "log",
@@ -5782,6 +5969,63 @@ pub(crate) async fn agent_artifact_open(window: WebviewWindow, id: String) -> Re
 }
 
 #[tauri::command]
+pub(crate) async fn agent_artifact_copy_file(
+    window: WebviewWindow,
+    id: String,
+) -> Result<(), String> {
+    let app = launcher_only(&window)?;
+    if !valid_id(&id) {
+        return Err(crate::i18n::tr("附件标识无效。", "Invalid attachment ID.").into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
+        let name = files::sanitize_name(&artifact.name);
+        let dir = clipboard_export_dir("artifact", &id)?;
+        let target = dir.join(&name);
+        let reuse = (|| -> bool {
+            let Ok(src_meta) = std::fs::metadata(&blob_path) else {
+                return false;
+            };
+            let Ok(dst_meta) = std::fs::symlink_metadata(&target) else {
+                return false;
+            };
+            if !dst_meta.is_file() || dst_meta.file_type().is_symlink() {
+                return false;
+            }
+            if dst_meta.len() != src_meta.len() {
+                return false;
+            }
+            match (dst_meta.modified(), src_meta.modified()) {
+                (Ok(dst_t), Ok(src_t)) => dst_t >= src_t,
+                _ => false,
+            }
+        })();
+        if !reuse {
+            let tmp = dir.join(format!(".tmp-{}", uuid::Uuid::new_v4()));
+            if std::fs::copy(&blob_path, &tmp).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(crate::i18n::tr(
+                    "无法准备剪贴板文件。",
+                    "Unable to prepare clipboard file.",
+                )
+                .into());
+            }
+            if std::fs::rename(&tmp, &target).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(crate::i18n::tr(
+                    "无法准备剪贴板文件。",
+                    "Unable to prepare clipboard file.",
+                )
+                .into());
+            }
+        }
+        crate::system_clipboard::write_file_paths(&[target])
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn agent_artifact_preview_html(
     window: WebviewWindow,
     id: String,
@@ -5831,6 +6075,11 @@ fn resolve_artifact_mime(name: &str, declared: &str) -> String {
         "mov" => "video/quicktime",
         "webm" => "video/webm",
         "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "3gp" => "video/3gpp",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "m4a" => "audio/mp4",
@@ -6276,6 +6525,50 @@ pub(crate) async fn agent_workspace_open_file(
             )
             .into()
         })
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_copy_file(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    root_key: Option<String>,
+    relative_path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err(crate::i18n::tr(
+            "请指定要复制的工作区文件。",
+            "Please specify a workspace file to copy.",
+        )
+        .into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (resolved, target) = resolve_workspace_target_blocking(
+            &app,
+            &scope,
+            agent_id.as_deref(),
+            task_id.as_deref(),
+            org_id.as_deref(),
+            project_id.as_deref(),
+            root_key.as_deref(),
+            Some(&relative_path),
+        )?;
+        if resolved.is_dir || !target.is_file() {
+            return Err(crate::i18n::tr(
+                "目标不是可复制的文件。",
+                "Target is not a copyable file.",
+            )
+            .into());
+        }
+        crate::system_clipboard::write_file_paths(&[target])
     })
     .await
     .map_err(|_| worker_error().to_owned())?
@@ -7568,5 +7861,11 @@ mod tests {
         }
         assert!(!is_allowed_workspace_rpc_window("unknown-window", "channel_workspace_bundle"));
         assert!(!is_allowed_launcher_window("unknown-window"));
+        assert!(WORKSPACE_RPC_METHODS.contains(&"channel_mark_viewed"));
+        assert!(is_allowed_workspace_rpc_window("launcher", "channel_mark_viewed"));
+        assert!(is_allowed_workspace_rpc_window(
+            crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+            "channel_mark_viewed"
+        ));
     }
 }

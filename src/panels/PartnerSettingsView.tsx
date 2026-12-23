@@ -182,11 +182,6 @@ function getMemoryModeLabel(mode: AgentMemoryMode): string {
   }
 }
 
-import {
-  EXECUTION_SAFETY_MODE_META,
-  EXECUTION_SAFETY_MODE_ORDER,
-  resolveSafetyModeEngineHint,
-} from "../shared/execution-safety-modes";
 
 const ALL_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "folder", "url"];
 
@@ -267,6 +262,8 @@ function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
   return ver ? `${base} ${ver}` : base;
 }
 
+type MonthlyUsageByAgent = Record<string, { estimatedCostUsd: number; runCount: number }>;
+
 interface PartnerDraft {
   name: string;
   roleTitle: string;
@@ -278,7 +275,6 @@ interface PartnerDraft {
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
   executionSafetyMode: ExecutionSafetyMode;
-  monthlyBudgetUsd: string;
   memoryMode: AgentMemoryMode;
   defaultCwd: string;
   skillIds: string[];
@@ -315,8 +311,7 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     cliModel: readAgentModelOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
-    executionSafetyMode: agent.executionSafetyMode ?? "workspace_write",
-    monthlyBudgetUsd: typeof agent.monthlyBudgetUsd === "number" ? String(agent.monthlyBudgetUsd) : "",
+    executionSafetyMode: agent.executionSafetyMode === "readonly" ? "readonly" : "auto_approve",
     memoryMode: agent.memoryMode ?? "read_global_write_private",
     defaultCwd: agent.defaultCwd ?? "",
     skillIds: [...(agent.skillIds ?? [])],
@@ -345,8 +340,7 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     cliModel: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
-    executionSafetyMode: "workspace_write",
-    monthlyBudgetUsd: "",
+    executionSafetyMode: "auto_approve",
     memoryMode: "read_global_write_private",
     defaultCwd: "",
     skillIds: isFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILLS] : [],
@@ -375,7 +369,6 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
     && a.executionSafetyMode === b.executionSafetyMode
-    && a.monthlyBudgetUsd === b.monthlyBudgetUsd
     && a.memoryMode === b.memoryMode
     && a.defaultCwd === b.defaultCwd
     && a.mcpTeam === b.mcpTeam
@@ -598,7 +591,6 @@ export interface PartnerSavePayload {
     defaultCwd?: string;
     workspacePolicy: WorkspacePolicy;
     executionSafetyMode?: ExecutionSafetyMode;
-    monthlyBudgetUsd?: number | null;
     memoryMode: AgentMemoryMode;
     systemPrompt: string;
     skillIds: string[];
@@ -763,6 +755,7 @@ export function PartnerSettingsView({
   const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
   const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
   const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
+  const [monthlyUsageByAgent, setMonthlyUsageByAgent] = useState<MonthlyUsageByAgent>({});
   const [cwdMode, setCwdMode] = useState<"isolated" | "custom">(() => (
     !startInCreateMode && initialAgent?.defaultCwd?.trim() ? "custom" : "isolated"
   ));
@@ -785,12 +778,6 @@ export function PartnerSettingsView({
     tools: { name: string; description?: string }[];
     message: string;
   } | null>(null);
-  const [monthlySpendByAgent, setMonthlySpendByAgent] = useState<Record<string, {
-    inputTokens: number;
-    outputTokens: number;
-    estimatedCostUsd: number;
-    runCount: number;
-  }>>({});
   const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
   const [mcpIdInput, setMcpIdInput] = useState("");
   const [mcpNameInput, setMcpNameInput] = useState("");
@@ -847,6 +834,7 @@ export function PartnerSettingsView({
     () => (creating ? undefined : agents.find((a) => a.id === selectedId) ?? agents[0]),
     [agents, creating, selectedId],
   );
+  const monthlyUsage = selectedAgent ? monthlyUsageByAgent[selectedAgent.id] : undefined;
 
   const refreshCatalogs = useCallback(async () => {
     try {
@@ -888,9 +876,9 @@ export function PartnerSettingsView({
       .catch(() => {
         if (!cancelled) setConnectorCount(0);
       });
-    void workspaceRpc<{ byAgent?: Record<string, { inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number }> }>("usage_summary")
+    void workspaceRpc<{ byAgent?: MonthlyUsageByAgent }>("usage_summary")
       .then((res) => {
-        if (!cancelled && res?.byAgent) setMonthlySpendByAgent(res.byAgent);
+        if (!cancelled && res?.byAgent) setMonthlyUsageByAgent(res.byAgent);
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -1014,8 +1002,7 @@ export function PartnerSettingsView({
         tools: draft.mcpServerIds.length > 0 || !draft.mcpExtensions,
         connectors: false,
         permissions: (
-          draft.executionSafetyMode !== "workspace_write"
-          || draft.monthlyBudgetUsd.trim().length > 0
+          draft.executionSafetyMode === "readonly"
           || draft.mcpPartnerAdmin
           || !draft.mcpTeam
         ),
@@ -1052,7 +1039,6 @@ export function PartnerSettingsView({
       connectors: false,
       permissions: (
         draft.executionSafetyMode !== baselineDraft.executionSafetyMode
-        || draft.monthlyBudgetUsd !== baselineDraft.monthlyBudgetUsd
         || draft.mcpTeam !== baselineDraft.mcpTeam
         || draft.mcpPartnerAdmin !== baselineDraft.mcpPartnerAdmin
       ),
@@ -1296,9 +1282,6 @@ export function PartnerSettingsView({
           defaultCwd: draft.defaultCwd.trim() || undefined,
           workspacePolicy: draft.workspacePolicy,
           executionSafetyMode: draft.executionSafetyMode,
-          monthlyBudgetUsd: draft.monthlyBudgetUsd.trim() !== "" && Number.isFinite(Number(draft.monthlyBudgetUsd))
-            ? Math.max(0, Number(draft.monthlyBudgetUsd))
-            : null,
           memoryMode: draft.memoryMode,
           systemPrompt: draft.systemPrompt.trim(),
           skillIds: draft.skillIds,
@@ -1974,38 +1957,6 @@ export function PartnerSettingsView({
                       />
                       {(() => {
                         const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
-                        const engineHint = resolveSafetyModeEngineHint(draft.executionSafetyMode, boundProvider);
-                        return (
-                          <div className="pp-set-row">
-                            <div className="pp-set-label-wrap">
-                              <label className="pp-set-label" htmlFor="partner-general-safety-mode">{tr("默认审批方式", "Default Approval Mode")}</label>
-                              <SettingsInfoTip content={tr("控制该伙伴执行写文件、终端命令与越界操作时的默认审批策略；对话或任务输入框底部也可针对当前会话临时切换。", "Controls the default approval policy for file writes, shell commands, and out-of-scope actions; can also be overridden per session in the chat or task composer.")} />
-                              <span className="pp-set-hint">{engineHint}</span>
-                            </div>
-                            <div className="pp-set-control">
-                              <CapsuleSelect
-                                id="partner-general-safety-mode"
-                                className="pp-set-select"
-                                variant="compact"
-                                selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
-                                value={draft.executionSafetyMode}
-                                onChange={(e) => setDraft((prev) => ({
-                                  ...prev,
-                                  executionSafetyMode: e.target.value as ExecutionSafetyMode,
-                                }))}
-                              >
-                                {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
-                                  <option key={mode} value={mode}>
-                                    {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
-                                  </option>
-                                ))}
-                              </CapsuleSelect>
-                            </div>
-                          </div>
-                        );
-                      })()}
-                      {(() => {
-                        const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
                         if (!boundProvider) return null;
                         const badges = runtimeCapabilityBadges(boundProvider);
                         return (
@@ -2108,7 +2059,7 @@ export function PartnerSettingsView({
                       </div>
                     ) : (
                       <div className="pp-tier-foot-links">
-                        <span className="pp-set-hint">{tr("需要单独微调目录、预算或沙盒策略？", "Need to fine-tune directory, budget, or sandbox policies individually?")}</span>
+                        <span className="pp-set-hint">{tr("需要单独微调目录或沙盒策略？", "Need to fine-tune directory or sandbox policies individually?")}</span>
                         <div className="pp-tier-custom-links">
                           <button
                             type="button"
@@ -2541,67 +2492,41 @@ export function PartnerSettingsView({
                   <div className="pp-set-card">
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-safety-mode">{tr("默认审批方式", "Default Approval Mode")}</label>
-                        <SettingsInfoTip content={tr("统一控制 Codex / Claude Code / Antigravity / ACP 等引擎的默认沙盒与审批方式；在伙伴对话与任务输入框底部也可针对当前会话随时切换。", "Controls the default sandbox and approval mode across Codex, Claude Code, Antigravity, ACP, and other runtimes. Can also be switched per session in the chat or task composer.")} />
+                        <label className="pp-set-label" htmlFor="partner-readonly-only">{tr("严格只读限制", "Strict Read-Only Restriction")}</label>
+                        <SettingsInfoTip content={tr("伙伴私聊始终以只读顾问方式沟通，处理实际事务时通过开任务推进（新建任务默认「帮我批准」，可在任务内随时切换）。开启此项后，该伙伴在任务与外部群中也仅限只读分析。", "Partner direct chats always run as a read-only advisor; real work is handled via tasks (defaulting to Auto Review, switchable per task). When enabled, this Partner stays strictly read-only even inside tasks and external groups.")} />
                         <span className="pp-set-hint">
-                          {resolveSafetyModeEngineHint(
-                            draft.executionSafetyMode,
-                            externalProviders.find((p) => p.id === draft.providerId),
-                          )}
+                          {draft.executionSafetyMode === "readonly"
+                            ? tr("已锁定只读：在任务与外部群中也禁止写文件与执行写命令", "Locked read-only: blocks file writes and write commands even in tasks and external groups")
+                            : tr("私聊只读顾问 · 实际执行通过任务推进（新建任务默认「帮我批准」）", "Read-only advisor in chat · Executes via tasks (default: Auto Review)")}
                         </span>
                       </div>
                       <div className="pp-set-control">
-                        <CapsuleSelect
-                          id="partner-safety-mode"
-                          className="pp-set-select"
-                          variant="compact"
-                          selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
-                          value={draft.executionSafetyMode}
+                        <Switch
+                          id="partner-readonly-only"
+                          checked={draft.executionSafetyMode === "readonly"}
                           onChange={(e) => setDraft((prev) => ({
                             ...prev,
-                            executionSafetyMode: e.target.value as ExecutionSafetyMode,
+                            executionSafetyMode: e.target.checked ? "readonly" : "auto_approve",
                           }))}
-                        >
-                          {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
-                            <option key={mode} value={mode}>
-                              {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
-                            </option>
-                          ))}
-                        </CapsuleSelect>
-                      </div>
-                    </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-monthly-budget">{tr("月度预算上限（USD）", "Monthly Budget Limit (USD)")}</label>
-                        <SettingsInfoTip content={tr("设置后，当该伙伴本月累计成本达到上限时，系统会在运行前自动弹出审批卡征得你同意；留空表示不设上限。", "When set, Keyline prompts for your approval before running once this partner reaches the monthly cost cap. Leave blank for no limit.")} />
-                      </div>
-                      <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        {selectedAgent && monthlySpendByAgent[selectedAgent.id] && (
-                          <span className="pp-set-hint">
-                            {tr(
-                              "本月已用 ${cost}（{runs} 次）",
-                              "Spent ${cost} this month ({runs} {runUnit})",
-                              {
-                                cost: monthlySpendByAgent[selectedAgent.id]!.estimatedCostUsd.toFixed(2),
-                                runs: monthlySpendByAgent[selectedAgent.id]!.runCount,
-                                runUnit: monthlySpendByAgent[selectedAgent.id]!.runCount === 1 ? "run" : "runs",
-                              },
-                            )}
-                          </span>
-                        )}
-                        <input
-                          id="partner-monthly-budget"
-                          type="number"
-                          min={0}
-                          step={0.5}
-                          className="pp-set-input pp-set-input-mono"
-                          style={{ width: 110 }}
-                          value={draft.monthlyBudgetUsd}
-                          placeholder={tr("不限", "Unlimited")}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, monthlyBudgetUsd: e.target.value }))}
                         />
                       </div>
                     </div>
+                    {monthlyUsage && (
+                      <div className="pp-set-row">
+                        <span className="pp-set-label">{tr("本月用量", "This Month's Usage")}</span>
+                        <span className="pp-set-hint">
+                          {tr(
+                            "API 费用 ${cost} · {runs} 次",
+                            "API cost ${cost} · {runs} {runUnit}",
+                            {
+                              cost: monthlyUsage.estimatedCostUsd.toFixed(2),
+                              runs: monthlyUsage.runCount,
+                              runUnit: monthlyUsage.runCount === 1 ? "run" : "runs",
+                            },
+                          )}
+                        </span>
+                      </div>
+                    )}
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-mcp-team">{tr("允许与其他 AI 伙伴协作", "Allow collaboration with other AI partners")}</label>

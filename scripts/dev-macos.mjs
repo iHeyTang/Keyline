@@ -28,6 +28,7 @@ export function nodeEntitlements(target) {
 const previewRecord = join("Contents", "Resources", "keyline-dev-build.json");
 const agentRuntime = join("Contents", "Resources", "raycast-runtime", "agent-runner.mjs");
 const mcpBridgeRuntime = join("Contents", "Resources", "raycast-runtime", "mcp-stdio-bridge.mjs");
+const managedNpmRuntime = join("Contents", "Resources", "raycast-runtime", "npm");
 
 function capture(command, args) {
   return execFileSync(command, args, { cwd: root, encoding: "utf8" }).trim();
@@ -48,6 +49,13 @@ export function computeRuntimeHashForBundle(bundle) {
   hasher.update(readFileSync(runnerPath));
   hasher.update("\0mcp-stdio-bridge.mjs\0");
   hasher.update(existsSync(bridgePath) ? readFileSync(bridgePath) : Buffer.alloc(0));
+  const npmDir = join(bundle, managedNpmRuntime);
+  if (existsSync(npmDir)) {
+    for (const name of [".keyline-node-release", "package.json"]) {
+      hasher.update(`\0npm/${name}\0`);
+      hasher.update(readFileSync(join(npmDir, name)));
+    }
+  }
   return hasher.digest("hex");
 }
 
@@ -90,6 +98,9 @@ function checkPreview(bundle, source) {
   }
   if (build.agentSha256 !== fileHash(join(bundle, agentRuntime))) {
     throw new Error("开发版的 Agent 运行时与构建记录不一致。");
+  }
+  if (!existsSync(join(bundle, managedNpmRuntime, "bin", "npm-cli.js"))) {
+    throw new Error("开发版缺少内置 npm，请从 dev 重新构建。");
   }
   if (build.runtimeHash && build.runtimeHash !== computeRuntimeHashForBundle(bundle)) {
     throw new Error("开发版的 Agent 运行时完整校验哈希与构建记录不一致。");
@@ -348,7 +359,20 @@ export function verifyAgentRuntimes(bundle, work) {
   if (snapshot.id !== 1 || !snapshot.ok || !Array.isArray(snapshot.result?.messages)) {
     throw new Error("Agent 运行时未返回对话。");
   }
+  const npmVersion = execFileSync(node, [join(resources, "npm", "bin", "npm-cli.js"), "--version"], {
+    env: {
+      NPM_CONFIG_CACHE: join(data, "npm-cache"),
+      NPM_CONFIG_USERCONFIG: join(data, ".npmrc"),
+      NPM_CONFIG_UPDATE_NOTIFIER: "false",
+    },
+    encoding: "utf8",
+    timeout: 15_000,
+  }).trim();
+  if (!/^\d+\.\d+\.\d+$/.test(npmVersion)) {
+    throw new Error("签名后的内置 npm 未返回有效版本。");
+  }
   console.log("签名后的 Agent 运行时已通过启动检查。");
+  console.log(`签名后的内置 npm ${npmVersion} 已通过启动检查。`);
 }
 
 function clearStagedArtifacts() {
@@ -378,7 +402,7 @@ async function stageIncomingBundle(incoming, { newRuntimeHash, uiOnly, source, r
     stagedBundlePath: stagedBundle,
     targetBundlePath: installed,
     bundleId,
-    version: typeof pkg?.version === "string" ? pkg.version : "0.4.3",
+    version: typeof pkg?.version === "string" ? pkg.version : "0.4.4",
     revision: source.keyline.revision,
     agentRuntimeHash: newRuntimeHash,
     uiOnly,

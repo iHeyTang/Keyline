@@ -29,6 +29,7 @@ export interface ApprovalCommandGrantRule {
   requiredTargets: string[];
   actionKind: ApprovalActionKind;
   canSession: boolean;
+  canProject?: boolean;
   canAlways: boolean;
 }
 
@@ -100,6 +101,112 @@ const SHELL_PLUMBING_BINS = new Set([
 
 const WRAPPER_BINS = new Set(["env", "command", "nohup", "time", "builtin"]);
 
+const SHELL_CONTROL_KEYWORDS = new Set([
+  "if",
+  "then",
+  "elif",
+  "else",
+  "fi",
+  "for",
+  "while",
+  "until",
+  "do",
+  "done",
+  "case",
+  "esac",
+  "{",
+  "}",
+  "!",
+]);
+
+const WRAPPER_VALUE_FLAGS = new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]);
+
+const READONLY_PIPELINE_BINS = new Set([
+  "head",
+  "tail",
+  "grep",
+  "rg",
+  "egrep",
+  "fgrep",
+  "cat",
+  "nl",
+  "wc",
+  "sort",
+  "uniq",
+  "cut",
+  "tr",
+  "jq",
+  "tee",
+  "ls",
+  "stat",
+  "file",
+  "diff",
+  "cmp",
+  "comm",
+  "basename",
+  "dirname",
+  "realpath",
+  "readlink",
+  "which",
+  "type",
+  "date",
+  "uname",
+  "hostname",
+  "whoami",
+  "id",
+  "ps",
+  "tree",
+  "du",
+  "df",
+  "shasum",
+  "sha256sum",
+  "md5",
+  "md5sum",
+  "sleep",
+  "mkdir",
+  "mktemp",
+]);
+
+const READONLY_GIT_SUBCOMMANDS = new Set([
+  "status",
+  "log",
+  "diff",
+  "show",
+  "rev-parse",
+  "ls-files",
+  "ls-tree",
+  "ls-remote",
+  "cat-file",
+  "merge-base",
+  "describe",
+  "shortlog",
+  "blame",
+  "grep",
+  "reflog",
+  "rev-list",
+  "for-each-ref",
+  "name-rev",
+  "show-ref",
+  "count-objects",
+  "branch",
+  "remote",
+  "worktree",
+]);
+
+const SCRIPT_RUNNER_BINS = new Set([
+  "python",
+  "python3",
+  "node",
+  "tsx",
+  "ts-node",
+  "deno",
+  "ruby",
+  "perl",
+  "bash",
+  "sh",
+  "zsh",
+]);
+
 const OPAQUE_ALWAYS_DENY_BINS = new Set([
   "sh",
   "bash",
@@ -121,7 +228,6 @@ const OPAQUE_ALWAYS_DENY_BINS = new Set([
   "python3",
   "node",
   "deno",
-  "bun",
   "ruby",
   "perl",
   "php",
@@ -156,6 +262,8 @@ const MULTI_SUBCOMMAND_BINS = new Set([
   "kubectl",
   "helm",
   "gh",
+  "glab",
+  "xcrun",
   "brew",
   "lark-cli",
   "feishu-cli",
@@ -185,6 +293,8 @@ const MULTI_SUBCOMMAND_BINS = new Set([
   "gcloud",
   "az",
 ]);
+
+const TWO_WORD_SUBCOMMAND_BINS = new Set(["gh", "glab", "xcrun", "uv"]);
 
 const IM_CLI_BINS = new Set([
   "lark-cli",
@@ -430,7 +540,7 @@ function splitLineIntoSegments(line: string): string[] {
           cur = "";
           continue;
         }
-        if ((ch === "&" && next === "&") || (ch === "|" && next === "|")) {
+        if ((ch === "&" && next === "&") || (ch === "|" && next === "|") || (ch === "|" && next === "&")) {
           if (cur.trim()) segments.push(cur.trim());
           cur = "";
           i += 1;
@@ -441,12 +551,30 @@ function splitLineIntoSegments(line: string): string[] {
           cur = "";
           continue;
         }
+        if (ch === "&" && line[i - 1] !== ">" && line[i - 1] !== "<" && next !== ">") {
+          if (cur.trim()) segments.push(cur.trim());
+          cur = "";
+          continue;
+        }
       }
     }
     cur += ch;
   }
   if (cur.trim()) segments.push(cur.trim());
-  return segments;
+  // Recursively unwrap grouped subshells `(cmd1 && cmd2)` so inner statements are parsed properly.
+  const expanded: string[] = [];
+  for (const seg of segments) {
+    const trimmed = seg.trim();
+    if (trimmed.startsWith("(") && trimmed.endsWith(")") && trimmed.length > 2) {
+      const inner = trimmed.slice(1, -1).trim();
+      if (inner) {
+        expanded.push(...splitLineIntoSegments(inner));
+        continue;
+      }
+    }
+    expanded.push(trimmed);
+  }
+  return expanded;
 }
 
 function tokenizeSegment(segment: string): ParsedShellToken[] {
@@ -507,10 +635,26 @@ function parseStatementFromSegment(segment: string): ParsedShellStatement {
   const tokens = tokenizeSegment(segment);
   const hasHeredoc = /(?<!<)<<-?\s*['"]?[A-Za-z_][A-Za-z0-9_-]*['"]?/.test(segment);
 
-  // Skip leading env assignments (FOO=bar) and wrappers (env, command, nohup, time)
+  // Strip leading control-flow prefixes (`if`, `then`, `elif`, `else`, `do`, `{`, `!`),
+  // env assignments (FOO=bar), and wrappers (env -u FOO, command, nohup, time).
   let idx = 0;
   while (idx < tokens.length) {
     const t = tokens[idx]!;
+    if (!t.quoted && SHELL_CONTROL_KEYWORDS.has(t.text)) {
+      // `for var in ...` / `case x in` header segments are control syntax, not executables
+      if (t.text === "for" || t.text === "case" || t.text === "fi" || t.text === "done" || t.text === "esac") {
+        return {
+          raw: segment,
+          tokens: [],
+          hasUnquotedDryRun: false,
+          urls: [],
+          hasHeredoc,
+          isPlumbing: true,
+        };
+      }
+      idx += 1;
+      continue;
+    }
     if (!t.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(t.text)) {
       // Assignments opening a multi-token command substitution `FOO=$(...` are inspected
       // via `nestedFragments` so inner flags like `-` are not mistaken for a command binary.
@@ -530,9 +674,13 @@ function parseStatementFromSegment(segment: string): ParsedShellStatement {
     const base = basenameBinary(t.text);
     if (!t.quoted && WRAPPER_BINS.has(base)) {
       idx += 1;
-      // Skip wrapper flags like `env -u FOO`
+      // Skip wrapper flags like `env -u FOO` (including the flag value argument)
       while (idx < tokens.length && !tokens[idx]!.quoted && tokens[idx]!.text.startsWith("-")) {
+        const flagText = tokens[idx]!.text;
         idx += 1;
+        if (WRAPPER_VALUE_FLAGS.has(flagText) && idx < tokens.length) {
+          idx += 1;
+        }
       }
       continue;
     }
@@ -542,9 +690,9 @@ function parseStatementFromSegment(segment: string): ParsedShellStatement {
   const cmdTokens = tokens.slice(idx);
   const rawBin = cmdTokens[0] ? basenameBinary(cmdTokens[0].text) : undefined;
   const binary = rawBin && /^[a-z0-9_][a-z0-9_.+-]*$/.test(rawBin) ? rawBin : undefined;
-  const isPlumbing = !binary || SHELL_PLUMBING_BINS.has(binary);
+  const isPlumbing = !binary || SHELL_PLUMBING_BINS.has(binary) || SHELL_CONTROL_KEYWORDS.has(binary);
 
-  // Extract subcommands (first 1-2 non-flag tokens after binary, skipping flag arguments for common options like -C <dir>)
+  // Extract subcommands (first 1-2 non-flag tokens after binary, skipping flag arguments accurately)
   const positionalArgs: string[] = [];
   let skipNextValue = false;
   for (let i = 1; i < cmdTokens.length; i += 1) {
@@ -553,7 +701,19 @@ function parseStatementFromSegment(segment: string): ParsedShellStatement {
       skipNextValue = false;
       continue;
     }
-    if (!tok.quoted && (tok.text === "-C" || tok.text === "-c" || tok.text === "-f" || tok.text === "-p" || tok.text === "--cwd" || tok.text === "--prefix" || tok.text === "--as" || tok.text === "-X" || tok.text === "--request")) {
+    const takesValueFlag = !tok.quoted && (
+      tok.text === "-C"
+      || tok.text === "--cwd"
+      || tok.text === "--prefix"
+      || tok.text === "--filter"
+      || tok.text === "--as"
+      || tok.text === "-X"
+      || tok.text === "--request"
+      || (tok.text === "-c" && (binary === "git" || binary === "sh" || binary === "bash" || binary === "zsh" || binary === "python" || binary === "python3"))
+      || (tok.text === "-f" && (binary === "make" || binary === "docker" || binary === "podman"))
+      || (tok.text === "-p" && (binary === "mktemp" || binary === "docker" || binary === "podman"))
+    );
+    if (takesValueFlag) {
       skipNextValue = true;
       continue;
     }
@@ -737,17 +897,29 @@ export function extractExternalSendTargets(statements: readonly ParsedShellState
       continue;
     }
 
+    if (bin === "git" && stmt.subcommand?.toLowerCase() === "push") {
+      add({
+        key: "bin:git push",
+        label: "git push",
+        buttonTarget: "git push",
+        category: "publish",
+        hasDryRun: stmt.hasUnquotedDryRun,
+        supportsDryRunFlag: true,
+      });
+      continue;
+    }
+
     if (
-      bin === "gh"
+      (bin === "gh" || bin === "glab")
       && ((stmt.subcommand?.toLowerCase() === "release" && stmt.subcommand2?.toLowerCase() === "create")
-        || ((stmt.subcommand?.toLowerCase() === "issue" || stmt.subcommand?.toLowerCase() === "pr")
-          && stmt.subcommand2?.toLowerCase() === "comment"))
+        || ((stmt.subcommand?.toLowerCase() === "issue" || stmt.subcommand?.toLowerCase() === "pr" || stmt.subcommand?.toLowerCase() === "mr")
+          && /^(?:comment|note|create|edit|review|close|reopen|merge)$/i.test(stmt.subcommand2 ?? "")))
     ) {
       const sub = `${stmt.subcommand!.toLowerCase()} ${stmt.subcommand2!.toLowerCase()}`;
       add({
-        key: `ext:gh:${stmt.subcommand!.toLowerCase()}_${stmt.subcommand2!.toLowerCase()}`,
-        label: `gh ${sub}`,
-        buttonTarget: `gh ${sub}`,
+        key: `ext:${bin}:${stmt.subcommand!.toLowerCase()}_${stmt.subcommand2!.toLowerCase()}`,
+        label: `${bin} ${sub}`,
+        buttonTarget: `${bin} ${sub}`,
         category: "publish",
         hasDryRun: false,
         supportsDryRunFlag: false,
@@ -796,6 +968,116 @@ function normalizeSubcommandToken(raw?: string): string | undefined {
   return trimmed.toLowerCase();
 }
 
+function extractConcreteScriptTarget(stmt: ParsedShellStatement): {
+  key: string;
+  label: string;
+  buttonTarget: string;
+} | undefined {
+  const bin = stmt.binary;
+  if (!bin || !SCRIPT_RUNNER_BINS.has(bin)) return undefined;
+  // Inline code flags (`-c`, `-e`, `--eval`, `-m`) stay opaque — never auto-grant arbitrary inline code.
+  for (let i = 1; i < stmt.tokens.length; i += 1) {
+    const tok = stmt.tokens[i]!;
+    if (!tok.quoted && (tok.text === "-c" || tok.text === "-e" || tok.text === "--eval" || tok.text === "-lc")) {
+      return undefined;
+    }
+  }
+  const candidate = stmt.subcommand?.trim();
+  if (!candidate || candidate.includes("..") || /[*?$`|;&]/.test(candidate)) return undefined;
+  if (!/\.(?:py|mjs|cjs|js|ts|mts|cts|sh|bash|zsh|rb|pl)$/i.test(candidate)) return undefined;
+  const cleanRel = candidate.replace(/^(?:\.\/)+/, "").replace(/\\/g, "/");
+  const segs = cleanRel.split("/").filter(Boolean);
+  const shortPath = segs.length >= 2 ? segs.slice(-2).join("/") : (segs[0] ?? cleanRel);
+  const fileName = segs[segs.length - 1] ?? shortPath;
+  const normKey = shortPath.toLowerCase().replace(/[^a-z0-9._/-]+/g, "_");
+  return {
+    key: `script:${bin}:${normKey}`,
+    label: `${bin} ${shortPath}`,
+    buttonTarget: fileName.length <= 14 ? fileName : shortPath.slice(-14),
+  };
+}
+
+const INLINE_FORMATTER_UNSAFE_RE =
+  /(?:writeFile|appendFile|unlink|rmSync|rmdir|mkdir|rename|copyFile|chmod|chown|createWriteStream|child_process|\bspawn\w*\b|\bexec\w*\b|\bsubprocess\b|\bos\.system\b|\bos\.popen\b|\bos\.remove\b|\bos\.unlink\b|\bshutil\b|\bpathlib\b[^\n]*\.write|\bopen\s*\([^)]*['"][wa+x]|\bfetch\s*\(|\bhttp\.|\bhttps\.|\burllib\b|\brequests\b|\bsocket\b|\bprocess\.env\b|\bos\.environ\b|eval\s*\(|Function\s*\(|\b__import__\b)/i;
+
+/**
+ * Recognizes strictly read-only inline stdin formatters (e.g. `| node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(...)"`,
+ * `| python3 -c "import sys,json; ..."`, `| awk 'NR<=27'`) used ONLY as downstream output helpers alongside real commands.
+ * Standalone inline scripts still remain opaque and never yield a grant rule.
+ */
+function isReadOnlyInlinePipeFormatter(stmt: ParsedShellStatement): boolean {
+  const bin = stmt.binary;
+  if (!bin) return false;
+  if (bin === "awk") {
+    const raw = stmt.raw;
+    if (/\bsystem\s*\(|\|\s*["']|>\s*["']|getline\s*</i.test(raw)) return false;
+    return true;
+  }
+  if (bin === "node" || bin === "python" || bin === "python3") {
+    const codeFlagIdx = stmt.tokens.findIndex((t, i) => i > 0 && !t.quoted && (t.text === "-e" || t.text === "--eval" || t.text === "-c"));
+    if (codeFlagIdx < 0) return false;
+    const code = stmt.tokens[codeFlagIdx + 1]?.text ?? "";
+    if (!code || code.length > 1_200) return false;
+    if (INLINE_FORMATTER_UNSAFE_RE.test(code)) return false;
+    // Must explicitly consume stdin (not arbitrary file/network reads)
+    const readsStdin = bin === "node"
+      ? /\breadFileSync\s*\(\s*0\b|\bprocess\.stdin\b/.test(code)
+      : /\bsys\.stdin\b|\bjson\.load\s*\(\s*sys\.stdin\b/.test(code);
+    if (!readsStdin) return false;
+    // Disallow opening arbitrary file paths in the inline formatter
+    if (bin === "node" && /\breadFileSync\s*\(\s*['"`]/.test(code)) return false;
+    if (bin !== "node" && /\bopen\s*\(/.test(code)) return false;
+    return true;
+  }
+  return false;
+}
+
+function isReadOnlyHelperStatement(stmt: ParsedShellStatement): boolean {
+  const bin = stmt.binary;
+  if (!bin) return true;
+  if (READONLY_PIPELINE_BINS.has(bin)) return true;
+  if (bin === "git") {
+    const sub = normalizeSubcommandToken(stmt.subcommand);
+    if (sub && READONLY_GIT_SUBCOMMANDS.has(sub)) return true;
+  }
+  if (bin === "glab" || bin === "gh") {
+    const sub = normalizeSubcommandToken(stmt.subcommand);
+    const sub2 = normalizeSubcommandToken(stmt.subcommand2);
+    if (
+      (sub === "mr" || sub === "pr" || sub === "issue" || sub === "repo" || sub === "release" || sub === "run")
+      && (sub2 === "view" || sub2 === "list" || sub2 === "status" || sub2 === "diff" || sub2 === "checks")
+    ) {
+      return true;
+    }
+    if (sub === "api") {
+      const mutatingApi = stmt.tokens.some((t, idx) => {
+        if (t.quoted) return false;
+        if (t.text === "-f" || t.text === "-F" || t.text === "--field" || t.text === "--raw-field" || t.text === "--input") {
+          return true;
+        }
+        if ((t.text === "-X" || t.text === "--method") && /^(?:post|put|patch|delete)$/i.test(stmt.tokens[idx + 1]?.text ?? "")) {
+          return true;
+        }
+        return false;
+      });
+      if (!mutatingApi) return true;
+    }
+  }
+  if (bin === "opscli") {
+    const sub = normalizeSubcommandToken(stmt.subcommand);
+    const sub2 = normalizeSubcommandToken(stmt.subcommand2);
+    if (
+      (sub === "deploy" && (sub2 === "status" || sub2 === "list" || sub2 === "records"))
+      || (sub === "app" && (sub2 === "version" || sub2 === "list" || sub2 === "get"))
+      || (sub === "project" && (sub2 === "get" || sub2 === "list"))
+      || stmt.tokens.some((t) => !t.quoted && t.text === "--help")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function extractCommandPatternTargets(
   statements: readonly ParsedShellStatement[],
   riskLevel: DestructiveCommandRiskLevel = "none",
@@ -803,15 +1085,18 @@ function extractCommandPatternTargets(
   targets: Array<{ key: string; label: string; buttonTarget: string }>;
   hasOpaqueOrUnsafeBin: boolean;
   hasWorkspaceCleanupRm: boolean;
+  hasProjectOnlyTarget: boolean;
 } {
-  const byKey = new Map<string, { key: string; label: string; buttonTarget: string }>();
+  const mutatingByKey = new Map<string, { key: string; label: string; buttonTarget: string }>();
+  const readOnlyByKey = new Map<string, { key: string; label: string; buttonTarget: string }>();
   let hasOpaqueOrUnsafeBin = false;
   let hasWorkspaceCleanupRm = false;
+  let hasProjectOnlyTarget = false;
 
   const addScopedRmTarget = () => {
     if (riskLevel === "safe_temp") {
-      if (!byKey.has("safe_temp_rm")) {
-        byKey.set("safe_temp_rm", {
+      if (!mutatingByKey.has("safe_temp_rm")) {
+        mutatingByKey.set("safe_temp_rm", {
           key: "safe_temp_rm",
           label: "清理临时目录 (/tmp / mktemp)",
           buttonTarget: "临时目录清理",
@@ -821,8 +1106,8 @@ function extractCommandPatternTargets(
     }
     if (riskLevel === "workspace_cleanup") {
       hasWorkspaceCleanupRm = true;
-      if (!byKey.has("workspace_cleanup_rm")) {
-        byKey.set("workspace_cleanup_rm", {
+      if (!mutatingByKey.has("workspace_cleanup_rm")) {
+        mutatingByKey.set("workspace_cleanup_rm", {
           key: "workspace_cleanup_rm",
           label: "工作区构建产物/局部文件清理",
           buttonTarget: "工作区清理",
@@ -833,22 +1118,50 @@ function extractCommandPatternTargets(
     return false;
   };
 
+  let hasReadOnlyInlineFormatter = false;
+  let nonFormatterCount = 0;
+
   for (const stmt of statements) {
     if (!stmt.binary || stmt.isPlumbing) continue;
     const bin = stmt.binary;
     if (bin === "rm" && addScopedRmTarget()) {
+      nonFormatterCount += 1;
       continue;
+    }
+    if (isReadOnlyInlinePipeFormatter(stmt)) {
+      hasReadOnlyInlineFormatter = true;
+      continue;
+    }
+    nonFormatterCount += 1;
+    if (SCRIPT_RUNNER_BINS.has(bin)) {
+      const scriptTarget = extractConcreteScriptTarget(stmt);
+      if (scriptTarget) {
+        hasProjectOnlyTarget = true;
+        if (!mutatingByKey.has(scriptTarget.key)) {
+          mutatingByKey.set(scriptTarget.key, scriptTarget);
+        }
+        continue;
+      }
     }
     if (OPAQUE_ALWAYS_DENY_BINS.has(bin)) {
       hasOpaqueOrUnsafeBin = true;
       continue;
     }
     const sub = MULTI_SUBCOMMAND_BINS.has(bin) ? normalizeSubcommandToken(stmt.subcommand) : undefined;
-    const label = sub ? `${bin} ${sub}` : bin;
+    const sub2 = sub && TWO_WORD_SUBCOMMAND_BINS.has(bin) ? normalizeSubcommandToken(stmt.subcommand2) : undefined;
+    const label = sub2 ? `${bin} ${sub} ${sub2}` : (sub ? `${bin} ${sub}` : bin);
     const key = `bin:${label}`;
-    if (!byKey.has(key)) {
-      byKey.set(key, { key, label, buttonTarget: label });
+    const targetEntry = { key, label, buttonTarget: label };
+    if (isReadOnlyHelperStatement(stmt)) {
+      if (!readOnlyByKey.has(key)) readOnlyByKey.set(key, targetEntry);
+    } else if (!mutatingByKey.has(key)) {
+      mutatingByKey.set(key, targetEntry);
     }
+  }
+
+  // Standalone inline formatters without any real primary command stay opaque.
+  if (hasReadOnlyInlineFormatter && nonFormatterCount === 0) {
+    hasOpaqueOrUnsafeBin = true;
   }
 
   // If destructive rm only appeared inside `trap`, ensure the scoped target is still required.
@@ -856,10 +1169,17 @@ function extractCommandPatternTargets(
     addScopedRmTarget();
   }
 
+  // When substantive/mutating targets exist (e.g. `git push && git ls-remote && git status`),
+  // strip read-only helper targets so they don't blow past target caps or fragment grant matching.
+  const effectiveTargets = mutatingByKey.size > 0
+    ? [...mutatingByKey.values()]
+    : [...readOnlyByKey.values()];
+
   return {
-    targets: [...byKey.values()],
+    targets: effectiveTargets,
     hasOpaqueOrUnsafeBin,
     hasWorkspaceCleanupRm,
+    hasProjectOnlyTarget,
   };
 }
 
@@ -934,6 +1254,7 @@ export function deriveRuntimePermissionGrantRule(input: {
       requiredTargets: [`net:${host}`],
       actionKind,
       canSession: true,
+      canProject: true,
       canAlways: true,
     };
   }
@@ -963,6 +1284,7 @@ export function deriveRuntimePermissionGrantRule(input: {
         requiredTargets: sortedKeys,
         actionKind: "external_send",
         canSession: true,
+        canProject: true,
         canAlways: false,
       };
     }
@@ -980,6 +1302,7 @@ export function deriveRuntimePermissionGrantRule(input: {
       requiredTargets: sortedKeys,
       actionKind: "external_send",
       canSession: true,
+      canProject: true,
       canAlways: true,
     };
   }
@@ -993,15 +1316,16 @@ export function deriveRuntimePermissionGrantRule(input: {
       requiredTargets: [],
       actionKind,
       canSession: false,
+      canProject: false,
       canAlways: false,
     };
   }
 
-  const { targets, hasOpaqueOrUnsafeBin, hasWorkspaceCleanupRm } = extractCommandPatternTargets(
+  const { targets, hasOpaqueOrUnsafeBin, hasWorkspaceCleanupRm, hasProjectOnlyTarget } = extractCommandPatternTargets(
     statements,
     risk.level,
   );
-  if (targets.length === 0 || targets.length > 2 || hasOpaqueOrUnsafeBin) {
+  if (targets.length === 0 || targets.length > 4 || hasOpaqueOrUnsafeBin) {
     return undefined;
   }
   const sortedKeys = targets.map((t) => t.key).sort();
@@ -1016,7 +1340,8 @@ export function deriveRuntimePermissionGrantRule(input: {
     requiredTargets: sortedKeys,
     actionKind,
     canSession: true,
-    canAlways: !hasWorkspaceCleanupRm,
+    canProject: true,
+    canAlways: targets.length <= 2 && !hasWorkspaceCleanupRm && !hasProjectOnlyTarget,
   };
 }
 
@@ -1247,11 +1572,15 @@ export function buildInspectedPermissionOptions(
   actionKind: ApprovalActionKind,
   overrides?: {
     allowSession?: boolean;
+    allowProject?: boolean;
     allowAlways?: boolean;
+    projectName?: string;
     approveLabel?: string;
     approveDescription?: string;
     sessionLabel?: string;
     sessionDescription?: string;
+    projectLabel?: string;
+    projectDescription?: string;
     alwaysLabel?: string;
     alwaysDescription?: string;
     rejectLabel?: string;
@@ -1259,14 +1588,28 @@ export function buildInspectedPermissionOptions(
 ): DecisionOption[] {
   const rule = inspection.grantRule;
   const isExternal = actionKind === "external_send";
+  const allowProject = overrides?.allowProject !== undefined
+    ? overrides.allowProject
+    : Boolean(overrides?.projectName && (rule?.canProject ?? rule?.canSession));
   const allowSession = overrides?.allowSession !== undefined
     ? overrides.allowSession
-    : (isExternal
-      ? Boolean(rule?.canSession)
-      : (rule ? rule.canSession : true));
+    : (allowProject
+      ? false
+      : (isExternal
+        ? Boolean(rule?.canSession)
+        : (rule ? rule.canSession : true)));
   const allowAlways = overrides?.allowAlways !== undefined
     ? overrides.allowAlways
     : Boolean(rule?.canAlways);
+
+  const targetHint = rule?.buttonTarget?.trim() ?? "";
+  const projectName = overrides?.projectName?.trim();
+  const projectLabel = overrides?.projectLabel
+    ?? (targetHint && targetHint.length <= 14 ? `本项目允许 ${targetHint}` : "本项目同类放行");
+  const projectDescription = overrides?.projectDescription
+    ?? (rule
+      ? `沉淀到项目「${projectName ?? "当前项目"}」的放行规则，后续同项目任务与跨引擎自动放行「${rule.label}」（可随时在「设置 → 安全与审计」中撤销）`
+      : undefined);
 
   const sessionLabel = overrides?.sessionLabel
     ?? (isExternal ? "本会话放行" : "本会话同类放行");
@@ -1286,10 +1629,13 @@ export function buildInspectedPermissionOptions(
       : undefined);
 
   return buildRuntimePermissionOptions({
+    allowProject,
     allowSession,
     allowAlways,
     ...(overrides?.approveLabel ? { approveLabel: overrides.approveLabel } : {}),
     ...(overrides?.approveDescription ? { approveDescription: overrides.approveDescription } : {}),
+    projectLabel,
+    ...(projectDescription ? { projectDescription } : {}),
     sessionLabel,
     ...(sessionDescription ? { sessionDescription } : {}),
     alwaysLabel,
@@ -1307,10 +1653,11 @@ export function buildInspectionDetailFields(
     instantSummary: inspection.instantSummary,
     ...(inspection.signals.length > 0 ? { riskSignals: inspection.signals } : {}),
     ...(inspection.upstreamSummary ? { upstreamSummary: inspection.upstreamSummary } : {}),
-    ...(rule && (rule.canSession || rule.canAlways) ? {
+    ...(rule && (rule.canSession || rule.canProject || rule.canAlways) ? {
       grantRuleKey: rule.exactKey,
       grantRuleLabel: rule.label,
       grantRequiredTargets: rule.requiredTargets,
+      grantCanProject: rule.canProject ?? rule.canSession,
       grantCanAlways: rule.canAlways,
     } : {}),
     ...(inspection.shouldAiExplain ? { shouldAiExplain: true } : {}),

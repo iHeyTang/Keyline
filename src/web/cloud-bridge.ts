@@ -187,10 +187,10 @@ async function rawRequest<T>(
     headers.set("X-Keyline-Client-Kind", "web");
   }
   if (!headers.has("X-Keyline-Client-Version")) {
-    headers.set("X-Keyline-Client-Version", "web-0.4.3");
+    headers.set("X-Keyline-Client-Version", "web-0.4.4");
   }
   if (!headers.has("X-Keyline-Protocol-Version")) {
-    headers.set("X-Keyline-Protocol-Version", "1");
+    headers.set("X-Keyline-Protocol-Version", "2");
   }
   if (restInit.body && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
@@ -598,7 +598,6 @@ export class CloudWebBridge {
           }
         : null,
       wsStatus: this.wsStatus,
-      latestSyncSeq: 0,
       devices,
       supportsDeviceRemarks: this.supportsDeviceRemarks,
       personalCloudEnabled: this.personalCloudEnabled,
@@ -724,7 +723,7 @@ export class CloudWebBridge {
       deviceName: detectWebDeviceName(),
       platform: detectWebPlatform(),
       arch: "browser",
-      appVersion: "web-0.4.3",
+      appVersion: "web-0.4.4",
       capabilities: {
         supportsWorkstation: false,
         isWebClient: true,
@@ -952,18 +951,29 @@ export class CloudWebBridge {
           }
           const upload = await this.uploadRelayAttachment(item.localFile, item.name, item.mimeType);
           assertCurrent();
-          files.push({ cloudAttachmentId: upload.attachmentId, name: item.name, mimeType: item.mimeType });
+          files.push({ stagedAttachmentId: upload.stagedAttachmentId, name: item.name, mimeType: item.mimeType });
         }
         parameters.attachments = files;
       }
       const binary = name === "artifact_read" && parameters.binary === true && this.meta?.capabilities?.includes(ARTIFACT_BINARY);
       if (name === "artifact_read" && !binary) delete parameters.binary;
-      const response = await this.authedJson<{ ok: boolean; result: T }>("/v1/workspace/rpc", {
-        ...(binary ? { headers: { Accept: "application/octet-stream" } } : {}),
-        method: "POST", body: JSON.stringify({ method: name, args: parameters }),
-      }, name);
-      assertCurrent();
-      return response.result;
+      try {
+        const response = await this.authedJson<{ ok: boolean; result: T }>("/v1/workspace/rpc", {
+          ...(binary ? { headers: { Accept: "application/octet-stream" } } : {}),
+          method: "POST", body: JSON.stringify({ method: name, args: parameters }),
+        }, name);
+        assertCurrent();
+        return response.result;
+      } catch (err) {
+        if (err instanceof CloudApiError && (err.status === 409 || err.code === "WORKSTATION_OFFLINE")) {
+          if (this.workstationId === device && (bundleSequence === undefined || bundleSequence === this.bundleSequence) && this.workspaceOffline !== true) {
+            this.workspaceOffline = true;
+            this.lastRecordAt = undefined;
+            this.emitState();
+          }
+        }
+        throw err;
+      }
     };
     let directArgs = payload;
     const tryDirect = this.peers.isDirect(device) && (!hasLocalFiles(payload.attachments)
@@ -988,13 +998,20 @@ export class CloudWebBridge {
     const res = { result: await (direct ?? relay(method, payload)) as T };
     assertCurrent();
     if (bundleSequence === this.bundleSequence && res.result) {
-      const bundle = res.result as { lastRecordAt?: number; workspaceOffline?: boolean };
-      const timestamp = Number.isFinite(bundle.lastRecordAt) ? bundle.lastRecordAt : undefined;
-      if (timestamp !== this.lastRecordAt || this.workspaceOffline !== bundle.workspaceOffline) {
-        this.lastRecordAt = timestamp;
-        this.workspaceOffline = bundle.workspaceOffline;
-        this.emitState();
+      const bundle = res.result as { workspaceOffline?: boolean; approvals?: Array<Record<string, unknown>> };
+      const nextOffline = bundle.workspaceOffline === true;
+      let changed = this.workspaceOffline !== nextOffline || this.lastRecordAt !== undefined;
+      this.lastRecordAt = undefined;
+      this.workspaceOffline = nextOffline;
+      if (Array.isArray(bundle.approvals)) {
+        const others = this.pendingApprovals.filter(a => (a.requestDeviceId ?? a.sourceDeviceId) !== device);
+        const scopedApprovals = bundle.approvals
+          .filter((a) => Boolean(a && typeof a === "object" && a.status === "pending"))
+          .map((a) => this.normalizePendingApproval({ ...a, requestDeviceId: device }));
+        this.pendingApprovals = [...scopedApprovals, ...others];
+        changed = true;
       }
+      if (changed) this.emitState();
     }
     return res.result;
   }
@@ -1003,47 +1020,69 @@ export class CloudWebBridge {
     const device = this.getWorkstation().workstation;
     if (device && this.peers.isDirect(device.deviceId) && file.size > 0 && file.size <= MAX_UPLOAD_BYTES) {
       // Drafts are memory-only and scoped to one account and workstation.
-      return { cloudAttachmentId: "draft_" + crypto.randomUUID(), name, mimeType, sizeBytes: file.size, localFile: file };
+      return { stagedAttachmentId: "draft_" + crypto.randomUUID(), name, mimeType, sizeBytes: file.size, localFile: file };
     }
     const uploaded = await this.uploadRelayAttachment(file, name, mimeType);
-    return { cloudAttachmentId: uploaded.attachmentId, name: uploaded.filename, mimeType: uploaded.mimeType, sizeBytes: uploaded.sizeBytes };
+    return { stagedAttachmentId: uploaded.stagedAttachmentId, name: uploaded.filename, mimeType: uploaded.mimeType, sizeBytes: uploaded.sizeBytes };
   }
 
+  /**
+   * Zero-retention KLU1 chunked relay upload: streams <= 512 KiB chunks through
+   * Cloud directly into the selected online desktop's temporary staging dir.
+   */
   async uploadRelayAttachment(file: Blob, filename: string, mimeType: string): Promise<{
-    attachmentId: string;
+    stagedAttachmentId: string;
     filename: string;
     mimeType: string;
     sizeBytes: number;
   }> {
-    const presigned = await this.authedJson<{
-      attachmentId: string;
-      uploadUrl: string;
-      headers?: Record<string, string>;
-    }>("/v1/attachments/presign-upload", {
-      method: "POST",
-      body: JSON.stringify({
-        filename: filename || "attachment.bin",
-        mimeType: mimeType || "application/octet-stream",
-        sizeBytes: file.size,
-      }),
-    });
-
-    const headers = new Headers(presigned.headers);
-    if (!headers.has("content-type")) headers.set("content-type", mimeType || "application/octet-stream");
-    const uploadRes = await fetch(presigned.uploadUrl, {
-      method: "PUT",
-      headers,
-      body: file,
-    });
-    if (!uploadRes.ok) {
-      throw new Error(tr("附件上传失败 (HTTP {status})", "Attachment upload failed (HTTP {status})", { status: uploadRes.status }));
+    const target = this.getWorkstation().workstation;
+    if (!target || !target.online) {
+      throw new Error(tr("目标电脑当前离线，请打开桌面端 Keyline 后再发送附件。", "The selected computer is offline. Open Keyline Desktop to send attachments."));
     }
-    this.peers.quality.traffic("relayBytes", file.size, "attachment", true);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const total = bytes.byteLength;
+    if (total < 1) {
+      throw new Error(tr("不支持发送空附件。", "Cannot send an empty attachment."));
+    }
+    const uploadId = crypto.randomUUID();
+    const safeName = filename || "attachment.bin";
+    const safeMime = mimeType || "application/octet-stream";
+    const chunkSize = 512 * 1024;
+    let stagedAttachmentId = "";
+
+    for (let offset = 0; offset < total; offset += chunkSize) {
+      const slice = bytes.subarray(offset, Math.min(total, offset + chunkSize));
+      const receipt = await this.authedJson<{
+        ok: boolean;
+        stagedAttachmentId: string;
+        complete: boolean;
+      }>("/v1/workspace/attachment-chunk", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/octet-stream",
+          "X-Keyline-Target-Device": target.deviceId,
+          "X-Keyline-Upload-Id": uploadId,
+          "X-Keyline-Offset": String(offset),
+          "X-Keyline-Total": String(total),
+          "X-Keyline-Filename": encodeURIComponent(safeName),
+          "X-Keyline-Mime": safeMime,
+        },
+        body: slice,
+      });
+      if (receipt.stagedAttachmentId) stagedAttachmentId = receipt.stagedAttachmentId;
+    }
+
+    if (!stagedAttachmentId) {
+      throw new Error(tr("附件流式转发未返回暂存凭证，请重试。", "Attachment transfer did not return a staging receipt. Please try again."));
+    }
+
+    this.peers.quality.traffic("relayBytes", total, "attachment", true);
     return {
-      attachmentId: presigned.attachmentId,
-      filename: filename || "attachment.bin",
-      mimeType: mimeType || "application/octet-stream",
-      sizeBytes: file.size,
+      stagedAttachmentId,
+      filename: safeName,
+      mimeType: safeMime,
+      sizeBytes: total,
     };
   }
 
@@ -1253,7 +1292,7 @@ export class CloudWebBridge {
     }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.3&protocolVersion=1&conversationPage=1`;
+    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.4&protocolVersion=2&conversationPage=1`;
     let socket: WebSocket;
     try {
       socket = new WebSocket(wsUrl);
@@ -1439,11 +1478,6 @@ export class CloudWebBridge {
       if (Array.isArray(msg.devices)) {
         this.deviceRequest++;
         this.applyDevices(msg.devices as CloudDevice[]);
-      }
-      if (this.personalCloudEnabled !== false && Array.isArray(msg.pendingApprovals)) {
-        this.pendingApprovals = (msg.pendingApprovals as Array<Record<string, unknown>>)
-          .filter((a) => Boolean(a && typeof a === "object"))
-          .map((a) => this.normalizePendingApproval(a));
       }
       this.emitState();
       this.emitEvent("cloud-workspace-updated", {

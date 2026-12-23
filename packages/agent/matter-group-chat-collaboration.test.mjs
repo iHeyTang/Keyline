@@ -151,7 +151,7 @@ test("/review inside a Matter directly invites a reviewer partner into the group
   const reviewTasks1 = store.listSubtasksForMatter(matter.task.id, false).filter((task) => task.taskKind === "review");
   assert.equal(reviewTasks1.length, 1, "should spawn a visible taskKind='review' turn directly");
   assert.equal(reviewTasks1[0].assigneeAgentId, qa.id, "should auto-pick peer reviewer partner over owner");
-  assert.equal(reviewTasks1[0].executionSafetyMode, undefined, "must NOT force executionSafetyMode='readonly' by default");
+  assert.equal(reviewTasks1[0].executionSafetyMode, "auto_approve", "must inherit default auto_approve and NOT force executionSafetyMode='readonly'");
   assert.equal(store.listFollowupsForMatter(matter.task.id, false).length, 0, "must NOT route /review through owner followup black-box");
   assert.ok(xray1.matter.collaboratorIds.includes(qa.id), "reviewer partner must join collaboratorIds");
 

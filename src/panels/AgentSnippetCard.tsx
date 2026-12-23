@@ -3,6 +3,7 @@ import { onboardingPlatform, qrPresentation } from "../plugins/connector-model";
 import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
+import { browserLinkHref } from "./browser-links";
 import type {
   AgentProfile,
   Artifact,
@@ -565,6 +566,7 @@ function ActionCardView({
             <StreamCardAction
               key={`${action.href}-${idx}`}
               tone={action.tone === "primary" ? "primary" : "secondary"}
+              data-browser-link-href={browserLinkHref(action.href)}
               onClick={() => onOpenLink(action.href)}
             >
               <span>{action.label}</span>
@@ -1222,6 +1224,7 @@ export function ConnectorQrCardView({
         {phase !== "success" && fallbackConsoleUrl && (
           <StreamCardAction
             tone="primary"
+            data-browser-link-href={browserLinkHref(fallbackConsoleUrl)}
             onClick={() => onOpenLink(fallbackConsoleUrl)}
           >
             <span>{authorization?.adminLink() ?? tr("前往后台开通权限", "Open Admin Console")}</span>
@@ -1231,6 +1234,7 @@ export function ConnectorQrCardView({
         {phase !== "success" && meta.showOpenBrowser && verificationUri && (
           <StreamCardAction
             tone="secondary"
+            data-browser-link-href={browserLinkHref(verificationUri)}
             onClick={() => onOpenLink(verificationUri)}
           >
             <span>{tr("在浏览器中打开", "Open in Browser")}</span>
@@ -1557,6 +1561,7 @@ function TriageCardView({
                     type="button"
                     className="agent-rich-link-pill"
                     title={item.href}
+                    data-browser-link-href={browserLinkHref(item.href)}
                     onClick={() => onOpenLink(item.href!)}
                   >
                     <span>{item.linkLabel || tr("查看", "View")}</span>
@@ -1756,6 +1761,7 @@ function TableCardView({
                             type="button"
                             className="agent-rich-link-pill"
                             title={cell.href}
+                            data-browser-link-href={browserLinkHref(cell.href)}
                             onClick={() => onOpenLink(cell.href!)}
                           >
                             <span>{cell.text || tr("查看", "View")}</span>

@@ -22,15 +22,15 @@ function setup(t) {
   return { store, engine, dir };
 }
 
-test("changing the skill mount or memory update file only changes the turn, never the session instructions", t => {
+test("changing the skill mount or memory update file only changes the turn, never the session instructions", async t => {
   const { store, engine, dir } = setup(t);
   const agent = store.workspace.getSecretaryAgent();
-  const build = (run, id = "plugin:example:format") => {
+  const build = async (run, id = "plugin:example:format") => {
     const taskDir = join(dir, run);
     const skillsDir = join(taskDir, "skills");
     const skills = [{ id, name: "Format", description: "Format text", instructions: "body",
       path: join(skillsDir, ".plugins", "plugin-folder", "format", "SKILL.md") }];
-    const capabilities = engine.buildBoundCapabilitiesPrompt(agent, skills, [
+    const capabilities = await engine.buildBoundCapabilitiesPrompt(agent, skills, [
       { transport: "http", id: "remote", name: "Example", url: "https://example.invalid/?private-config" },
       { transport: "stdio", id: "local", command: "sample", args: ["private-config"] },
     ], skillsDir, "owner", { guides: [] });
@@ -44,7 +44,7 @@ test("changing the skill mount or memory update file only changes the turn, neve
       systemContext: [...capabilities, ...memory].join("\n"), turnContext: turn.join("\n") };
     return { system: composeSystemInstructions(req), turn: composeTurnPrompt(req), skillsDir };
   };
-  const a = build("first-mount"), b = build("next-mount");
+  const a = await build("first-mount"), b = await build("next-mount");
   assert.equal(a.system, b.system);
   assert.doesNotMatch(a.system, /first-mount|private-config/);
   assert.match(a.system, /plugin:example:format/);
@@ -54,7 +54,7 @@ test("changing the skill mount or memory update file only changes the turn, neve
   assert.ok(b.turn.includes(b.skillsDir));
   assert.ok(b.turn.includes(join(dir, "next-mount", "memory-updates.json")));
   assert.doesNotMatch(b.turn, /first-mount/);
-  assert.notEqual(a.system, build("next-mount", "plugin:other:format").system);
+  assert.notEqual(a.system, (await build("next-mount", "plugin:other:format")).system);
 });
 
 test("compact instructions retain approval, independent verification and audience boundaries", () => {

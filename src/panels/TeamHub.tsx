@@ -10,7 +10,6 @@ import { useI18n } from "../shared/i18n";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { InlineTeamInvite, SpaceMembersSection, type JoinedTeam } from "./SpaceCollaborationModal";
 import { sharingChanged } from "./PersonalResources";
-import { TeamFiles } from "./TeamFiles";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import "./team-hub.css";
 
@@ -37,8 +36,8 @@ export function CreateTeam({ onCreated, onCancel }: { onCreated: (team: CloudSpa
         if (!busy) onCancel();
       }}
       description={tr(
-        "邀请朋友或同事加入，选择要分享的伙伴配置、技能、工具和文件。个人对话和任务保持私密。",
-        "Invite people to access selected partner configurations, skills, tools and files. Chats and tasks stay private.",
+        "邀请朋友或同事加入，选择要分享的伙伴配置、技能和小工具。个人对话、任务和文件保持私密。",
+        "Invite people to access selected partner configurations, skills and tools. Chats, tasks and files stay private.",
       )}
       actions={
         <>
@@ -144,8 +143,8 @@ export function TeamHub(props: HubProps) {
           ) : (
             <>
               <p>{props.canShare === false
-                ? tr("加入团队，免费接收伙伴配置、技能和文件", "Join a team to receive partner configurations, skills and files for free")
-                : tr("向团队分享伙伴配置、技能和文件", "Share partner configurations, skills and files with your team")}</p>
+                ? tr("加入团队，免费接收伙伴配置、技能和小工具", "Join a team to receive partner configurations, skills and tools for free")
+                : tr("向团队分享伙伴配置、技能和小工具", "Share partner configurations, skills and tools with your team")}</p>
               <InlineTeamInvite onJoined={props.onJoined} onBusyChange={setJoining} />
               <button type="button" className="kl-team-create" disabled={joining} onClick={() => setCreate(true)}>
                 {tr("创建团队", "Create team")}
@@ -252,11 +251,10 @@ function TeamDetail({
   onShare,
 }: HubProps & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<"resources" | "members" | "files">("members");
+  const [tab, setTab] = useState<"resources" | "members">("members");
   const tabs = {
     members: tr("成员与权限", "Members & access"),
     resources: tr("共享资源", "Resources"),
-    files: tr("共享文件", "Files"),
   };
   return (
     <div className="kl-team-body">
@@ -301,7 +299,6 @@ function TeamDetail({
           }}
         />
       )}
-      {tab === "files" && <TeamFiles canShare={canShare} spaceId={team.id} onChange={sharingChanged} />}
     </div>
   );
 }

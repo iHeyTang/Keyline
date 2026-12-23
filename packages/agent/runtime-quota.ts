@@ -61,6 +61,8 @@ export interface PersistedProviderStreamState {
   updatedAt?: number;
   codexAccess?: { access: CodexQuotaAccess; checkedAt: number; resetsAt?: number };
   rateLimitAlert?: RuntimeRateLimitAlert;
+  /** Model-scoped rate-limit alerts keyed by trimmed lowercase model ID. */
+  rateLimitAlertsByModel?: Record<string, RuntimeRateLimitAlert>;
 }
 
 export interface PersistedRuntimeQuotaState {
@@ -1138,7 +1140,7 @@ function probeCodexAppServer(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { clientInfo: { name: "keyline", version: "0.4.3" }, capabilities: null },
+      params: { clientInfo: { name: "keyline", version: "0.4.4" }, capabilities: null },
     });
   });
 }
@@ -1152,13 +1154,71 @@ function activeStreamWindows(state: PersistedProviderStreamState | undefined, no
   });
 }
 
+function isAlertActive(alert: RuntimeRateLimitAlert | undefined, now: number): alert is RuntimeRateLimitAlert {
+  if (!alert) return false;
+  if (alert.resetsAt !== undefined) {
+    return alert.resetsAt > now;
+  }
+  return now - alert.detectedAt < ALERT_FALLBACK_TTL_MS;
+}
+
+function normalizeModelAlertKey(model?: string | null): string {
+  return typeof model === "string" ? model.trim().toLowerCase() : "";
+}
+
 function activeRateLimitAlert(state: PersistedProviderStreamState | undefined, now: number): RuntimeRateLimitAlert | undefined {
   const alert = state?.rateLimitAlert;
-  if (!alert) return undefined;
-  if (alert.resetsAt !== undefined) {
-    return alert.resetsAt > now ? alert : undefined;
+  return isAlertActive(alert, now) ? alert : undefined;
+}
+
+function activeModelRateLimitAlert(
+  state: PersistedProviderStreamState | undefined,
+  model: string | undefined,
+  now: number,
+): RuntimeRateLimitAlert | undefined {
+  const key = normalizeModelAlertKey(model);
+  if (!key || !state?.rateLimitAlertsByModel) return undefined;
+  const alert = state.rateLimitAlertsByModel[key];
+  return isAlertActive(alert, now) ? alert : undefined;
+}
+
+function latestActiveModelRateLimitAlert(
+  state: PersistedProviderStreamState | undefined,
+  now: number,
+): { modelKey: string; alert: RuntimeRateLimitAlert } | undefined {
+  const map = state?.rateLimitAlertsByModel;
+  if (!map) return undefined;
+  let latest: { modelKey: string; alert: RuntimeRateLimitAlert } | undefined;
+  for (const [modelKey, alert] of Object.entries(map)) {
+    if (!isAlertActive(alert, now)) continue;
+    if (!latest || alert.detectedAt > latest.alert.detectedAt) {
+      latest = { modelKey, alert };
+    }
   }
-  return now - alert.detectedAt < ALERT_FALLBACK_TTL_MS ? alert : undefined;
+  return latest;
+}
+
+export function matchQuotaWindowsForModel(
+  model: string | undefined,
+  windows: readonly RuntimeQuotaWindow[],
+): RuntimeQuotaWindow[] {
+  const cleanModel = model?.trim().toLowerCase();
+  if (!cleanModel || windows.length === 0) return [...windows];
+  if (!windows.some((win) => Boolean(win.group?.trim()))) return [...windows];
+  const matched = windows.filter((win) => {
+    const group = win.group?.trim().toLowerCase() ?? "";
+    if (!group) return false;
+    if (group.includes("gemini") && /gemini/.test(cleanModel)) return true;
+    if (
+      (group.includes("claude") || group.includes("gpt"))
+      && /(?:claude|sonnet|opus|haiku|gpt|o1|o3|o4|openai|codex)/.test(cleanModel)
+    ) {
+      return true;
+    }
+    const tokens = group.split(/[\s/·,_-]+/).filter((token) => token.length >= 2);
+    return tokens.some((token) => cleanModel.includes(token));
+  });
+  return matched.length > 0 ? matched : [...windows];
 }
 
 function readCodexAccess(
@@ -1173,10 +1233,21 @@ function readCodexAccess(
   return access && (access.resetsAt ?? access.checkedAt + ttl) > now ? access : undefined;
 }
 
-function quotaAlert(state: PersistedProviderStreamState | undefined, now: number, creditsAvailable: boolean): RuntimeRateLimitAlert | undefined {
-  const alert = activeRateLimitAlert(state, now);
+function quotaAlert(
+  state: PersistedProviderStreamState | undefined,
+  now: number,
+  creditsAvailable: boolean,
+  model?: string,
+): RuntimeRateLimitAlert | undefined {
+  const globalAlert = activeRateLimitAlert(state, now);
   // Older Codex notifications recorded a synthetic alert for ordinary allowance exhaustion.
-  return creditsAvailable && alert?.message === STREAM_LIMIT_MESSAGE ? undefined : alert;
+  const effectiveGlobal = creditsAvailable && globalAlert?.message === STREAM_LIMIT_MESSAGE ? undefined : globalAlert;
+  if (effectiveGlobal) return effectiveGlobal;
+  if (model?.trim()) {
+    return activeModelRateLimitAlert(state, model, now);
+  }
+  const latest = latestActiveModelRateLimitAlert(state, now);
+  return latest ? { ...latest.alert, message: `[${latest.modelKey}] ${latest.alert.message}` } : undefined;
 }
 
 export class RuntimeQuotaService {
@@ -1280,23 +1351,54 @@ export class RuntimeQuotaService {
     providerId: string,
     alert: RuntimeRateLimitAlert,
     fallbackCooldownMs?: number,
+    options?: { model?: string },
   ): void {
     const existing = this.streamStateByProvider.get(providerId) ?? {};
     const normalizedAlert: RuntimeRateLimitAlert = !alert.resetsAt && typeof fallbackCooldownMs === "number" && fallbackCooldownMs > 0
       ? { ...alert, resetsAt: alert.detectedAt + fallbackCooldownMs }
       : alert;
-    this.streamStateByProvider.set(providerId, {
-      ...existing,
-      rateLimitAlert: normalizedAlert,
-    });
+    const modelKey = normalizeModelAlertKey(options?.model);
+    if (modelKey) {
+      const now = this.nowFn();
+      const nextByModel: Record<string, RuntimeRateLimitAlert> = {};
+      for (const [k, existingAlert] of Object.entries(existing.rateLimitAlertsByModel ?? {})) {
+        if (isAlertActive(existingAlert, now)) nextByModel[k] = existingAlert;
+      }
+      nextByModel[modelKey] = normalizedAlert;
+      this.streamStateByProvider.set(providerId, {
+        ...existing,
+        rateLimitAlertsByModel: nextByModel,
+      });
+    } else {
+      this.streamStateByProvider.set(providerId, {
+        ...existing,
+        rateLimitAlert: normalizedAlert,
+      });
+    }
     this.snapshotCache.delete(providerId);
     this.persistStreamState();
   }
 
-  clearRateLimitAlert(providerId: string): void {
+  clearRateLimitAlert(providerId: string, options?: { model?: string }): void {
     const existing = this.streamStateByProvider.get(providerId);
-    if (!existing?.rateLimitAlert && !existing?.limitReached) return;
-    const { rateLimitAlert: _removed, limitReached: _limit, ...rest } = existing;
+    if (!existing) return;
+    const modelKey = normalizeModelAlertKey(options?.model);
+    if (modelKey) {
+      const hasModelAlert = Boolean(existing.rateLimitAlertsByModel?.[modelKey]);
+      if (!hasModelAlert && !existing.rateLimitAlert && !existing.limitReached) return;
+      const { rateLimitAlert: _removed, limitReached: _limit, rateLimitAlertsByModel, ...rest } = existing;
+      const nextByModel = rateLimitAlertsByModel ? { ...rateLimitAlertsByModel } : undefined;
+      if (nextByModel) delete nextByModel[modelKey];
+      this.streamStateByProvider.set(providerId, {
+        ...rest,
+        ...(nextByModel && Object.keys(nextByModel).length > 0 ? { rateLimitAlertsByModel: nextByModel } : {}),
+      });
+      this.snapshotCache.delete(providerId);
+      this.persistStreamState();
+      return;
+    }
+    if (!existing.rateLimitAlert && !existing.limitReached && !existing.rateLimitAlertsByModel) return;
+    const { rateLimitAlert: _removed, limitReached: _limit, rateLimitAlertsByModel: _models, ...rest } = existing;
     this.streamStateByProvider.set(providerId, rest);
     this.snapshotCache.delete(providerId);
     this.persistStreamState();
@@ -1321,7 +1423,7 @@ export class RuntimeQuotaService {
    * pre-flight failover decisions. Uses live cached snapshots + persisted stream
    * rate-limit alerts without spawning external CLI probes.
    */
-  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn()): RuntimeQuickHealth {
+  getQuickHealth(provider?: RuntimeProviderRecord | null, now = this.nowFn(), model?: string): RuntimeQuickHealth {
     if (!provider) {
       return {
         providerId: "",
@@ -1344,7 +1446,7 @@ export class RuntimeQuotaService {
     const codexObservation = readCodexAccess(cached, streamState, now);
     const codexAccess = codexObservation?.access;
     const creditsAvailable = codexAccess === "credits";
-    const alert = quotaAlert(streamState, now, creditsAvailable);
+    const alert = quotaAlert(streamState, now, creditsAvailable, model);
     const streamWindows = activeStreamWindows(streamState, now);
     const cachedWindows = cached?.windows.filter((window) =>
       window.resetsAt !== undefined ? window.resetsAt > now : now - cached.checkedAt < QUOTA_CACHE_TTL_MS,
@@ -1352,13 +1454,14 @@ export class RuntimeQuotaService {
     const useCodexProbeWindows = cached?.preset === "codex" && cachedWindows.length > 0
       && cached.checkedAt >= (streamState?.updatedAt ?? 0);
     const mergedWindows = useCodexProbeWindows || streamWindows.length === 0 ? cachedWindows : streamWindows;
+    const scopedWindows = matchQuotaWindowsForModel(model, mergedWindows);
     const cachedLimitWithoutWindow = cached?.limitReached && !cached.windows.length && now - cached.checkedAt < QUOTA_CACHE_TTL_MS;
 
     let maxUsedPercent: number | undefined;
     let earliestReset = alert?.resetsAt ?? codexObservation?.resetsAt;
     let limitWindow: RuntimeQuotaWindow | undefined;
     let otherWindowUsedPercent: number | null = null;
-    for (const win of mergedWindows) {
+    for (const win of scopedWindows) {
       if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
         maxUsedPercent = maxUsedPercent === undefined ? win.usedPercent : Math.max(maxUsedPercent, win.usedPercent);
       }

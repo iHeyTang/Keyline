@@ -127,14 +127,14 @@ test("an empty team directory accepts invitations inline with creation below, an
   assert.doesNotMatch(error, /kl-team-invite/);
 });
 
-test("team management opens on membership with shared files and resources independent of billing", () => {
+test("team management opens on membership with shared resources independent of billing", () => {
   const teams = [{ id: "lab", name: "Lab", myRole: "owner", memberCount: 2, templateCount: 7 }];
   const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams, current: "lab", ...props }));
   const detail = view();
   assert.match(detail, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
   assert.match(detail, /生成邀请链接|Invite Link/);
-  assert.match(detail, /共享文件|>Files</);
-  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 3);
+  assert.doesNotMatch(detail, /共享文件|>Files</);
+  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 2);
   assert.doesNotMatch(detail, /席位|套餐|[Ss]eats|[Pp]lans/);
   assert.doesNotMatch(detail, /团队中转|Team transfer|团队容量|team storage/);
   const list = view({current: ""});
@@ -143,12 +143,12 @@ test("team management opens on membership with shared files and resources indepe
   const oldTab = view({initialTab: "plan", personalSharing: true});
   assert.match(oldTab, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
   assert.doesNotMatch(oldTab, /团队编号|Team ID|席位|套餐|[Ss]eats|[Pp]lans/);
-  assert.match(oldTab, /资源和文件归分享者|Members own what they share/);
+  assert.match(oldTab, /归分享者所有|Members own what they share/);
   const membership = personalSharing => renderToStaticMarkup(React.createElement(SpaceMembersSection, {
     cloudSignedIn: true, personalSharing, organization: { id: "lab", cloudSpaceId: "lab", cloudSpaceRole: "member" },
   }));
-  assert.match(membership(true), /资源和文件归分享者|Members own what they share/);
-  assert.doesNotMatch(membership(false), /资源和文件归分享者|Members own what they share/);
+  assert.match(membership(true), /归分享者所有|Members own what they share/);
+  assert.doesNotMatch(membership(false), /归分享者所有|Members own what they share/);
   assert.doesNotMatch(membership(true), /生成邀请链接|Invite Link/);
 });
 
@@ -160,9 +160,8 @@ test("desktop shows even a single computer in the existing switcher without an e
   const offline = { ...snapshot, workstation: office, offlineRecordsReady: true, devices: [office, browser] };
   assert.equal(desktopComputerMenu(offline, true).shortName, office.name);
   assert.match(bar(offline), /办公室 MacBook Pro/);
-  assert.doesNotMatch(bar({ ...offline, offlineRecordsReady: false }), /暂无保存的记录|No saved records/);
-  assert.match(bar(offline), /暂无保存的记录|No saved records/);
-  assert.match(bar({ ...offline, lastRecordAt: office.lastSeenAt }), /上次记录|Saved /);
+  assert.match(bar(offline), /实时连接|connect live/);
+  assert.doesNotMatch(bar(offline), /上次记录|Saved |暂无保存的记录|No saved records/);
 });
 
 test("desktop browser shares one menu between computers and the selected computer's workspaces", () => {
@@ -272,12 +271,9 @@ test("mobile Me offers team management before joining a team and shows the count
 
 test("offline and invalid computer states stay explicit and keep cloud services accessible", () => {
   const offline = { ...snapshot, workstation: office, offlineRecordsReady: true };
-  const pending = { bridge: { ...offline, offlineRecordsReady: false } };
-  assert.doesNotMatch(renderMobile(MobileComputerNotice, pending), /暂无保存的记录|No saved records/);
-  const queued = { bridge: offline, matters: [{ task: { cloudQueued: true } }] };
-  assert.match(renderMobile(MobileComputerNotice, queued), /已排队|Queued tasks/);
-  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }), /暂无保存的记录|No saved records/);
-  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }, "approvals"), /暂不可审批|Approvals paused/);
+  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }), /电脑离线.*实时连接|Computer offline.*connect live/);
+  assert.match(renderMobile(MobileComputerNotice, { bridge: offline }, "approvals"), /电脑离线.*处理审批|Computer offline.*approvals/);
+  assert.doesNotMatch(renderMobile(MobileComputerNotice, { bridge: offline }), /已排队|Queued tasks|暂无保存的记录|No saved records/);
   const unavailable = {
     bridge: { ...snapshot, workstationState: "unavailable", workstation: null },
   };

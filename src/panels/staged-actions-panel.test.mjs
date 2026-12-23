@@ -104,6 +104,57 @@ test("StagedActionsPanel never renders an empty card shell before actions arrive
   assert.match(batchHtml, /反馈整理 · 合并处理 2 条记录/);
   assert.doesNotMatch(batchHtml, /反馈整理 · 反馈整理|忽略这条记录|查看原记录/);
 
+  // Scheduled, folder watcher, and deleted automation rules share the same 触发来源 popover
+  const scheduleHtml = renderToStaticMarkup(React.createElement(MatterTriggerSource, {
+    automation: {
+      kind: "schedule",
+      ruleId: "sched-1",
+      ruleTitle: "每日动态简报",
+      scheduleCadence: "daily",
+      scheduleStartsAt: new Date(2026, 11, 23, 9, 0, 0).getTime(),
+      scheduleEnabled: true,
+      triggeredAt: Date.now(),
+    },
+    onOpenRule() {},
+    onOpenHistory() {},
+  }));
+  assert.match(scheduleHtml, /aria-expanded="false"[^>]*>触发来源/);
+  assert.match(scheduleHtml, /定时任务 · 每日动态简报/);
+  assert.match(scheduleHtml, /每天 09:00/);
+  assert.match(scheduleHtml, /查看规则/);
+  assert.match(scheduleHtml, /运行历史/);
+
+  const deletedScheduleHtml = renderToStaticMarkup(React.createElement(MatterTriggerSource, {
+    automation: {
+      kind: "schedule",
+      ruleId: "sched-gone",
+      ruleDeleted: true,
+      triggeredAt: Date.now(),
+    },
+    fallbackTitle: "历史巡检",
+    onOpenRule() {},
+    onOpenHistory() {},
+  }));
+  assert.match(deletedScheduleHtml, /定时任务 · 历史巡检/);
+  assert.match(deletedScheduleHtml, /原规则已删除/);
+  assert.doesNotMatch(deletedScheduleHtml, /查看规则|运行历史/);
+
+  const watcherHtml = renderToStaticMarkup(React.createElement(MatterTriggerSource, {
+    automation: {
+      kind: "watcher",
+      ruleId: "watch-1",
+      ruleTitle: "发票提取",
+      ruleTarget: "/Users/test/Downloads",
+      triggeredAt: Date.now(),
+    },
+    onOpenRule() {},
+    onOpenHistory() {},
+  }));
+  assert.match(watcherHtml, /文件夹监听 · 发票提取/);
+  assert.match(watcherHtml, /下载文件夹/);
+  assert.match(watcherHtml, /查看规则/);
+  assert.match(watcherHtml, /运行历史/);
+
   // Standalone staged action renders the staged action card immediately
   const standaloneHtml = renderToStaticMarkup(
     React.createElement(StagedActionsPanel, {
@@ -135,6 +186,8 @@ test("StagedActionsPanel aligns width and centering with other MatterXrayView co
   assert.doesNotMatch(panelSrc, /全部执行成功后自动完结此任务|pp-staged-close-check/);
   assert.match(xraySrc, /<StagedActionsPanel[\s\S]*?className="pp-matter-staged-panel"/);
   assert.match(xraySrc, /className="pp-composer-top-rail"[^>]*>[\s\S]*?<MatterTriggerSource[\s\S]*?className="pp-composer-lifecycle-actions"/);
+  assert.doesNotMatch(xraySrc, /className="sr-origin"/);
+  assert.match(xraySrc, /automation=\{automationOrigin\}/);
 
   assert.match(css, /\.pp-staged-card\s*\{[^}]*box-sizing:\s*border-box/s);
   assert.match(

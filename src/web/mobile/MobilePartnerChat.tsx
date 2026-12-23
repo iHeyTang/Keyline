@@ -160,6 +160,26 @@ export function MobilePartnerChat({
   const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
   const latestRun = lastMsg?.runId ? runsById.get(lastMsg.runId) : undefined;
   const latestRunId = snapshot?.runs?.at(-1)?.id ?? lastMsg?.runId;
+
+  const viewedChannel = useMemo(
+    () => store.channels.find((c) => c.id === target.channelId),
+    [store.channels, target.channelId],
+  );
+  const lastMarkedChannelKeyRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!active || loading || isRunning || !store.workstationOnline) return;
+    if (!viewedChannel?.lastReplyAt || viewedChannel.lastReplyAt <= (viewedChannel.lastViewedAt ?? 0)) return;
+    const key = `${viewedChannel.id}:${viewedChannel.lastReplyAt}`;
+    if (lastMarkedChannelKeyRef.current === key) return;
+    const markIfVisible = () => {
+      if (document.hidden || lastMarkedChannelKeyRef.current === key) return;
+      lastMarkedChannelKeyRef.current = key;
+      void store.markChannelViewed(viewedChannel.id, viewedChannel.lastReplyAt);
+    };
+    markIfVisible();
+    document.addEventListener("visibilitychange", markIfVisible);
+    return () => document.removeEventListener("visibilitychange", markIfVisible);
+  }, [active, isRunning, loading, store.markChannelViewed, store.workstationOnline, viewedChannel?.id, viewedChannel?.lastReplyAt, viewedChannel?.lastViewedAt]);
   const activeRunScrollSignature = activeRuns
     .map((r) => `${r.id}:${r.phase ?? ""}:${r.draftText?.length ?? 0}:${r.tools?.length ?? 0}:${r.thinking?.length ?? 0}`)
     .join(",");
@@ -205,7 +225,7 @@ export function MobilePartnerChat({
         role: "user",
         text,
         attachments: attachments.map((a) => ({
-          id: a.cloudAttachmentId,
+          id: a.stagedAttachmentId,
           name: a.name,
           mimeType: a.mimeType,
           size: a.sizeBytes ?? 0,

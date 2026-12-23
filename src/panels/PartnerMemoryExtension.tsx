@@ -23,6 +23,7 @@ export function usePartnerMemoryExtension({
     return {
       id: "memory",
       label: tr("记忆", "Memory"),
+      icon: "memory",
       renderHeaderActions: ({ usesExternalHeader }) => (
         <Tooltip content={tr("刷新", "Refresh")} placement="down" renderAnchor={(props) => (
           <button

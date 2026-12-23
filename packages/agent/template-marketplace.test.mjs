@@ -173,8 +173,8 @@ test("Sanitization preflight strips secrets, webhooks, and host user paths while
   assert.ok(importedPartner.extensionIds.includes(installed.created.tools[0].id));
   assert.equal(
     importedPartner.executionSafetyMode,
-    "approve_high_risk",
-    "Imported full_auto partner must be safely capped to approve_high_risk",
+    "auto_approve",
+    "Imported full_auto partner must be safely capped to auto_approve",
   );
 
   const importedPlaybook = storeB.workspace
@@ -821,7 +821,7 @@ test("Native .kplugin standalone publish/inspect/install and .kpack bundle with 
 
 test("Marketplace negotiates the same compatible artifact on every public route and guards legacy servers", async () => {
   const calls = [];
-  let connectorProvider;
+  let maxPluginSchema;
   let compatibilityVersion;
   let stale = false;
   const cloud = {
@@ -836,7 +836,7 @@ test("Marketplace negotiates the same compatible artifact on every public route 
     const u = new URL(url);
     calls.push([u, "GET"]);
     if (u.pathname.endsWith("/download")) return new Response("sample");
-    return Response.json({ok: true, compatibilityVersion, connectorProvider, items: [], template: {
+    return Response.json({ok: true, compatibilityVersion, maxPluginSchema, items: [], template: {
       slug: "sample", ...(stale ? {packSha256: "0".repeat(64)} : {}),
     }});
   });
@@ -847,8 +847,8 @@ test("Marketplace negotiates the same compatible artifact on every public route 
   assert.equal(calls.length, 5);
   assert.equal(calls[3][0].searchParams.get("track"), "0");
   for (const [url] of calls) {
-    assert.equal(url.searchParams.get("pluginSchema"), "3");
-    assert.equal(url.searchParams.get("connectorProvider"), "1");
+    assert.equal(url.searchParams.get("pluginSchema"), "4");
+    assert.equal(url.searchParams.has("connectorProvider"), false);
     assert.equal(url.searchParams.get("startOnEnable"), "1");
     assert.equal(url.searchParams.get("os"), {darwin:"macos",win32:"windows"}[process.platform] || "linux");
   }
@@ -861,10 +861,10 @@ test("Marketplace negotiates the same compatible artifact on every public route 
   compatibilityVersion = 1;
   await publish({pluginSchema:3});
   assert.equal(calls.filter(([,m])=>m==="POST").length,2);
-  await assert.rejects(publish({pluginSchema:3,connectorProvider:1}), /升级市场服务/);
+  await assert.rejects(publish({pluginSchema:4}), /升级市场服务/);
   assert.equal(calls.filter(([,m]) => m==="POST").length, 2);
-  connectorProvider = 1;
-  await publish({pluginSchema:3,connectorProvider:1});
+  maxPluginSchema = 4;
+  await publish({pluginSchema:4});
   assert.equal(calls.filter(([,m]) => m==="POST").length, 3);
   stale = true;
   await assert.rejects(client.downloadTemplateArchive("sample"), /版本不一致/);

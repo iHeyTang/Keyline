@@ -225,3 +225,89 @@ test("managing a marketplace tool opens only its settings, even with a competing
   assert.match(regular, /class="tools-ws-stage" aria-label="活动成果"/);
   assert.doesNotMatch(regular, /tool-settings-modal/);
 });
+
+test("automated runs stay out of the top task pane and light up their bottom-rail automation rule with task status colors", async () => {
+  const { TasksView } = await views;
+  const matter = (id, overrides = {}) => ({
+    task: { id, title: id, text: "", status: "completed", updatedAt: 100, ...(overrides.task ?? {}) },
+    ownerAgentId: "agent:1",
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    lastDeliveredAt: 100,
+    pendingDecisionCount: 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+    progressDone: 1,
+    progressTotal: 1,
+    bossSummary: "",
+    ...overrides,
+    ...(overrides.task ? { task: { id, title: id, text: "", status: "completed", updatedAt: 100, ...overrides.task } } : {}),
+  });
+  const html = render(TasksView, {
+    agents: [],
+    approvals: [],
+    recentBackgroundTasks: [],
+    schedules: [
+      { id: "sched-idle", title: "安静巡检", text: "巡检", enabled: true, cadence: "daily", startsAt: 1, timeZone: "Asia/Shanghai", createdAt: 1, updatedAt: 1 },
+      { id: "sched-new", title: "每日简报", text: "简报", enabled: true, cadence: "daily", startsAt: 1, timeZone: "Asia/Shanghai", createdAt: 1, updatedAt: 1 },
+      { id: "sched-warn", title: "发布审批流", text: "发布", enabled: true, cadence: "daily", startsAt: 1, timeZone: "Asia/Shanghai", createdAt: 1, updatedAt: 1 },
+    ],
+    signalFlows: [
+      {
+        id: "flow:keyline:issue-confirm",
+        title: "Keyline · 新 Issue 公开确认",
+        enabled: true,
+        source: { kind: "github_repo" },
+        filter: {},
+        target: { kind: "create_matter" },
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ],
+    matters: [
+      matter("手动任务A"),
+      matter("已接管定时任务", {
+        userIntervened: true,
+        task: { scheduleId: "sched-new", automationSource: { kind: "schedule", ruleId: "sched-new" } },
+      }),
+      matter("例行简报运行", {
+        task: { scheduleId: "sched-new", automationSource: { kind: "schedule", ruleId: "sched-new" } },
+      }),
+      matter("待审批发布运行", {
+        pendingDecisionCount: 1,
+        matterPhase: "running",
+        task: { status: "running", scheduleId: "sched-warn", automationSource: { kind: "schedule", ruleId: "sched-warn" } },
+      }),
+      matter("Keyline Issue #12 等待唤醒", {
+        userIntervened: true,
+        matterPhase: "completed",
+        activeWakeupWatches: [{ watchId: "watch-gh-12", label: "等待作者回复", status: "active" }],
+        signalOrigin: { flowId: "flow:keyline:issue-confirm", sourceId: "flow:keyline:issue-confirm", entityKey: "issue:12" },
+        task: { status: "completed", updatedAt: 200 },
+      }),
+    ],
+  });
+
+  const [tasksPane = "", toolsPane = ""] = html.split('class="pp-task-rail-tools-pane"');
+  // Top task pane stays clean: contains manual + promoted tasks, NEVER untouched rule-backed automated runs
+  assert.match(tasksPane, /手动任务A/);
+  assert.match(tasksPane, /已接管定时任务/);
+  assert.match(tasksPane, /Keyline Issue #12 等待唤醒/);
+  assert.doesNotMatch(tasksPane, /例行简报运行/);
+  assert.doesNotMatch(tasksPane, /待审批发布运行/);
+
+  // Bottom automations pane renders rules sorted by task attention priority (warn -> ready -> busy -> idle) with task status glyphs,
+  // including promoted signal-flow tasks in `等待唤醒中` (blue busy glyph).
+  assert.ok(toolsPane.length > 0, "Expected bottom automations pane to render in global Tasks view");
+  assert.match(toolsPane, /data-tone="warn"[^>]*>1 待确认/);
+  const warnPos = toolsPane.indexOf("发布审批流");
+  const newPos = toolsPane.indexOf("每日简报");
+  const busyPos = toolsPane.indexOf("Keyline · 新 Issue 公开确认");
+  const idlePos = toolsPane.indexOf("安静巡检");
+  assert.ok(warnPos > 0 && newPos > warnPos && busyPos > newPos && idlePos > busyPos, "Expected rules ordered warn -> ready -> busy -> idle");
+  assert.match(toolsPane, /pp-subtask-status-icon" data-tone="warn"[\s\S]*?发布审批流/);
+  assert.match(toolsPane, /pp-subtask-status-icon" data-tone="ready"[\s\S]*?每日简报/);
+  assert.match(toolsPane, /pp-subtask-status-icon" data-tone="busy"[\s\S]*?Keyline · 新 Issue 公开确认/);
+  assert.doesNotMatch(toolsPane, /pp-task-rail-auto-dot/);
+});

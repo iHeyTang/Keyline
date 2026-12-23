@@ -14,8 +14,47 @@ import { unpackToolResult, type ToolResponse } from "./pi-tool-result.ts";
 
 const DISCOVER = "keyline_find_tools";
 const GATEWAY = new Set(["keyline_toolset_help", "keyline_toolset_read", "keyline_toolset_exec"]);
-const MAX_INITIAL_BYTES = 6_000;
+const MAX_INITIAL_BYTES = 8_500;
 const MAX_RESULT_BYTES = 10_240;
+
+// Only provably read-only, non-image, non-approval native tools may run concurrently in a tool batch.
+// Every mutating, approval-gated, image-returning, handoff, or unknown tool runs sequentially.
+const PARALLEL_SAFE_NATIVE_TOOLS = new Set([
+  "read_file",
+  "glob",
+  "grep",
+  "update_plan",
+  "project_list_files",
+  "project_read_file",
+  "read_document",
+  "memory_search",
+  "skill_read",
+  "project_wiki_list",
+  "project_wiki_read",
+  "project_wiki_history",
+  "artifact_list",
+  "artifact_read",
+  "team_list_agents",
+  "team_get_task",
+  "project_list",
+  "keyline_list_tools",
+  "keyline_list_plugins",
+  "external_mcp_list",
+  "async_command_status",
+  "wakeup_watch_list",
+]);
+
+const CODE_READ_HOSTED = new Set(["read_file", "glob", "grep", "update_plan"]);
+const WRITE_HOSTED = new Set([
+  "edit_file",
+  "apply_patch",
+  "shell",
+  "external_mcp_list",
+  "external_mcp_call",
+  "project_list_files",
+  "project_read_file",
+  "project_write_file",
+]);
 
 const DENIED = "该工具操作未获授权，已停止执行。";
 
@@ -50,10 +89,16 @@ async function rpc<T>(endpoint: RuntimeMcpEndpoint, signal: AbortSignal, method:
 // Native descriptions are English. Pick common Chinese intents locally instead
 // of paying for a separate model request to identify a tool.
 const INTENTS = new Map<string, RegExp>([
+  ["read_file", /文件|读取|查看|源码|代码|仓库|修复|调试|重构|实现|补丁|排查|bug|fix|debug|read_file|tsconfig|package\.json/i],
+  ["edit_file", /修改|编辑|修复|实现|编写|重构|补丁|代码|源码|bug|fix|edit_file/i],
+  ["apply_patch", /修改|编辑|修复|实现|重构|补丁|多文件|代码|源码|patch|apply_patch|refactor/i],
+  ["glob", /文件|目录|查找|列出|源码|代码|仓库|项目|结构|glob|find/i],
+  ["grep", /搜索|检索|查找|定位|引用|调用|源码|代码|仓库|报错|grep|search/i],
+  ["update_plan", /计划|步骤|重构|实现|排查|多文件|方案|plan/i],
   ["project_list_files", /文件|修复|代码|仓库|项目|issue/],
   ["project_read_file", /文件|修复|代码|仓库|项目|issue/],
   ["project_write_file", /修改|修复|代码|仓库|项目|issue/],
-  ["shell", /shell|命令|终端|脚本|编[译码]|构建|代码|运行|测试|仓库|修复|\b(?:cli|git|gh|node|npm|python3?|bash|pwd|ls)\b/],
+  ["shell", /shell|命令|终端|脚本|编[译码]|构建|代码|运行|测试|仓库|修复|\b(?:cli|git|gh|node|npm|python3?|bash|pwd|ls|cargo|pytest|tsc)\b/i],
   ["external_mcp_list", /mcp|外部工具|已挂载/],
   ["external_mcp_call", /mcp|外部工具|已挂载/],
   ["edit_document", /修改|更改|修订|替换|改成|改为|改一下|编辑文档|edit_document|replace/],
@@ -159,6 +204,8 @@ export class PiTools {
         : GATEWAY.has(tool.name) ? (focused ? 1 : 1_000) : rank(tool, query),
     })).sort((a, b) => b.score - a.score);
     let remaining = MAX_INITIAL_BYTES;
+    const codingIntent = /代码|源码|仓库|修复|调试|重构|实现|补丁|编译|构建|测试|bug|fix|debug|refactor|patch|read_file|edit_file|apply_patch|grep|glob/i.test(query);
+    const maxInitialTools = codingIntent ? 9 : 7;
     const deferred: string[] = [];
     for (const { tool, score } of ranked) {
       const size = Buffer.byteLength(JSON.stringify(tool));
@@ -167,7 +214,7 @@ export class PiTools {
       const defer = (inlineDraft && tool.name === "read_document") ||
         (tabular && ["create_document", "read_document"].includes(tool.name)
           && !query.includes(tool.name) && this.catalog.get("analyze_data")?.annotations);
-      const full = this.initial.length >= 7 || (size > remaining && score < 50) || (score === 0 && ranked.length > 7);
+      const full = this.initial.length >= maxInitialTools || (size > remaining && score < 50) || (score === 0 && ranked.length > 7);
       if (defer || (GATEWAY.has(tool.name) ? canDeferGateway : full)) {
         deferred.push(tool.name);
         continue;
@@ -190,6 +237,7 @@ export class PiTools {
   private findTool(names: string[]): AgentTool {
     return {
       name: DISCOVER, label: "查找工具",
+      executionMode: "sequential",
       description: "按名称或关键词加载最多 4 个已授权工具，下轮可直接调用。可选工具含 " + boundText(names.sort().join(", "), 1_500),
       parameters: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 256 } }, required: ["query"], additionalProperties: false },
       execute: async (_, args) => {
@@ -201,7 +249,7 @@ export class PiTools {
           this.discovered.delete(tool.name);
           this.discovered.set(tool.name, this.wrap(tool));
         }
-        while (this.discovered.size > 6) this.discovered.delete(this.discovered.keys().next().value!);
+        while (this.discovered.size > 10) this.discovered.delete(this.discovered.keys().next().value!);
         return textResult(selected.length
           ? "已加载 " + selected.map(({ tool }) => tool.name).join(", ")
           : "没有匹配项。请换用简短关键词，或查看 keyline_toolset_help 可用的工具包。");
@@ -210,9 +258,11 @@ export class PiTools {
   }
 
   private wrap(tool: McpToolDescriptor): AgentTool {
+    const parallelSafe = Boolean(tool.annotations?.readOnlyHint) && PARALLEL_SAFE_NATIVE_TOOLS.has(tool.name);
     return {
       name: tool.name, label: tool.name, description: boundText(tool.description, 750),
       parameters: tool.inputSchema,
+      ...(parallelSafe ? {} : { executionMode: "sequential" as const }),
       execute: async (_, args) => {
         this.signal.throwIfAborted();
         if (this.stopped) return textResult(this.stopped, true);
@@ -246,8 +296,9 @@ export class PiTools {
                 }
               }
             }
-            if (actual === "shell" || actual === "async_command_start" || actual === "external_mcp_call") {
-              // Host commands and mounted MCP calls carry their own outcome
+            if (actual === "shell" || actual === "async_command_start" || actual === "external_mcp_call"
+                || actual === "edit_file" || actual === "apply_patch") {
+              // Host commands, code edits and mounted MCP calls carry their own outcome
               // inside a successful local JSON-RPC response.
               if (JSON.parse(text)?.ok === false) failed = true;
             }
@@ -309,9 +360,11 @@ export class PiTools {
     // the run's grant lookup, never from arguments or a trusted-looking name.
     // These built-ins apply the live grant and action-specific approvals in the host.
     // Never authorize a plugin or external tool based on its name alone.
-    const hosted = tool.annotations && ["shell", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name);
+    const codeReadHosted = tool.annotations && CODE_READ_HOSTED.has(name);
+    if (codeReadHosted && (this.request.externalTrustScope ?? "owner") !== "owner") return this.block(DENIED);
+    const hosted = tool.annotations && WRITE_HOSTED.has(name);
     if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) return this.block(DENIED);
-    const decision = hosted ? { decision: "allow" as const, actionKind: "extension_write" as const } : tool.annotations
+    const decision = (hosted || codeReadHosted) ? { decision: "allow" as const, actionKind: "extension_write" as const } : tool.annotations
       ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
     if (decision?.decision === "reject") return this.block(DENIED);

@@ -1,4 +1,3 @@
-import { connectorHooks } from "./connectors/provider-runtime.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -39,6 +38,7 @@ import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
 import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 import { PiHostTools } from "./pi-host-tools.ts";
+import { ALL_CODE_TOOL_NAMES } from "./pi-code-tools.ts";
 
 export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
 
@@ -65,7 +65,6 @@ interface RunPluginTool {
 }
 
 export class LocalMcpBridge {
-  readonly setProviderHooks: ReturnType<typeof connectorHooks>;
   private readonly store: AgentStore;
   private readonly callbacks: McpBridgeCallbacks;
   // Only the response to a real client request marks discovery complete.
@@ -83,7 +82,6 @@ export class LocalMcpBridge {
   constructor(store: AgentStore, callbacks: McpBridgeCallbacks) {
     this.store = store;
     this.callbacks = callbacks;
-    this.setProviderHooks = connectorHooks(callbacks);
   }
 
   /**
@@ -724,7 +722,7 @@ export class LocalMcpBridge {
     // Browser inputs recheck the grant after approval, immediately before applying
     // clicks, typing or form submissions. Human takeover can outlive its caller.
     const ctx = this.createToolContext(browserToolAccess(name, args) === "input" ? isDisconnected : undefined);
-    if (grant.piHostMode && ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name)) {
+    if (grant.piHostMode && (ALL_CODE_TOOL_NAMES.has(name) || ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name))) {
       ctx.assertActiveGrant(grant);
       let host = this.piHosts.get(grant);
       if (!host) {

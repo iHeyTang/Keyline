@@ -1,5 +1,11 @@
-import type { ExecutionSafetyMode, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import {
+  DEFAULT_EXECUTION_SAFETY_MODE,
+  type ExecutionSafetyMode,
+  type RuntimeProviderRecord,
+} from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
+
+export { DEFAULT_EXECUTION_SAFETY_MODE };
 
 export interface ExecutionSafetyModeMeta {
   id: ExecutionSafetyMode;
@@ -51,13 +57,13 @@ export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSa
   auto_approve: {
     id: "auto_approve",
     get shortLabel() { return tr("帮我批准", "Auto Review"); },
-    get optionLabel() { return tr("帮我批准（AI 安全审查自动评估）", "Auto Review (AI safety review evaluates automatically)"); },
-    get description() { return tr("只读与工作区编辑自动放行，所有执行命令均由安全审查模型逐项语义评估", "Allow read-only and workspace edits automatically; every command is evaluated semantically by a safety review model"); },
+    get optionLabel() { return tr("帮我批准（AI 安全审查 + 项目级学习）", "Auto Review (AI safety review + project learning)"); },
+    get description() { return tr("低风险与符合目标的可逆操作自动放行，可沉淀项目级同类放行规则，高危红线始终弹窗确认", "Automatically allows low-risk & goal-aligned reversible ops with project-scoped grants; hard redlines always ask"); },
     tone: "auto",
     engineHints: {
-      codex: "Codex --approve-for-me (auto_review)",
-      get claude() { return tr("Claude auto · 自动安全分类器", "Claude auto · Automatic safety classifier"); },
-      get other() { return tr("只读与工作区编辑放行 · 所有执行命令由系统辅助模型安全审查", "Allow read-only & workspace edits · Commands reviewed by safety model"); },
+      get codex() { return tr("Codex workspace-write · Keyline 统一安全审查与项目学习", "Codex workspace-write · Unified Keyline safety review & project learning"); },
+      get claude() { return tr("Claude acceptEdits · Keyline 统一安全审查与项目学习", "Claude acceptEdits · Unified Keyline safety review & project learning"); },
+      get other() { return tr("Keyline 统一安全审查 · 支持项目级同类放行与动态学习", "Unified Keyline safety review · Supports project grants & adaptive learning"); },
     },
   },
   full_auto: {
@@ -98,20 +104,20 @@ export function isExecutionSafetyMode(raw: unknown): raw is ExecutionSafetyMode 
 
 export function normalizeExecutionSafetyMode(
   raw: unknown,
-  fallback: ExecutionSafetyMode = "approve_high_risk",
+  fallback: ExecutionSafetyMode = DEFAULT_EXECUTION_SAFETY_MODE,
 ): ExecutionSafetyMode {
   return isExecutionSafetyMode(raw) ? raw : fallback;
 }
 
 export function resolveEffectiveSafetyMode(
-  partnerDefault?: ExecutionSafetyMode | null,
+  baseDefault?: ExecutionSafetyMode | null,
   sessionOverride?: ExecutionSafetyMode | null,
 ): {
   defaultMode: ExecutionSafetyMode;
   effectiveMode: ExecutionSafetyMode;
   isOverridden: boolean;
 } {
-  const defaultMode = normalizeExecutionSafetyMode(partnerDefault, "approve_high_risk");
+  const defaultMode = normalizeExecutionSafetyMode(baseDefault, DEFAULT_EXECUTION_SAFETY_MODE);
   const effectiveMode = isExecutionSafetyMode(sessionOverride) ? sessionOverride : defaultMode;
   return {
     defaultMode,

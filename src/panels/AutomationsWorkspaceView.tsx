@@ -18,7 +18,12 @@ import type { PartnerConnectorRecord } from "../../packages/agent/connectors/typ
 import { CapabilityPanel } from "./CapabilityPanel";
 import { Button, Modal, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
-import { resolveMatterInteractionState } from "../shared/matter-disposition";
+import {
+  computeAutomationRuleActivityMap,
+  formatProjectNavStatusSummary,
+  resolveMatterInteractionState,
+} from "../shared/matter-disposition";
+import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
 import { AutomationDeliveryStatus, type DeliveryControls } from "./AutomationDeliveryStatus";
 import { AutomationCenterView } from "./AutomationCenterView";
 import { useAutomationTaskHistory } from "./useAutomationTaskHistory";
@@ -78,13 +83,12 @@ export interface AutomationsWorkspaceViewProps {
   selectedMatterId?: string | null;
   onSelectMatter?: (matterId: string | null) => void;
   onOpenMatterXray: (matterId: string) => void;
+  onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
   renderMatterDetail?: (
     matterId: string,
     opts: {
       sidebarToggle?: ReactNode;
       headerActions?: ReactNode;
-      onToggleProjectWiki?: (project: TaskProject) => void;
-      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
     },
@@ -177,6 +181,7 @@ export function AutomationsWorkspaceView({
   selectedMatterId = null,
   onSelectMatter,
   onOpenMatterXray,
+  onCompleteMatters,
   renderMatterDetail,
   wikiRevealRequest,
   onConsumeWikiRevealRequest,
@@ -430,6 +435,10 @@ export function AutomationsWorkspaceView({
     () => countAutomationMattersByRule(mergedAutomationMatters),
     [mergedAutomationMatters],
   );
+  const ruleActivityMap = useMemo(
+    () => computeAutomationRuleActivityMap(mergedAutomationMatters),
+    [mergedAutomationMatters],
+  );
   const runningAutomationCount = useMemo(
     () => mergedAutomationMatters.filter((m) => resolveMatterInteractionState(m) === "in_progress").length,
     [mergedAutomationMatters],
@@ -613,31 +622,31 @@ export function AutomationsWorkspaceView({
           ? (onScanWatcherNow ? { label: tr("立即扫描", "Scan Now"), run: () => { void scanWatcherInWorkspace(rule.watcher.id); } } : null)
           : (onPollRepositoryWatcherNow ? { label: tr("立即检查", "Check Now"), run: () => { void pollRepositoryWatcherInWorkspace(rule.repositoryWatcher.id); } } : null);
     const count = taskCountsByRule.get(rule.id) ?? 0;
+    const activity = ruleActivityMap.get(rule.id);
+    const activityDetail = formatProjectNavStatusSummary(activity);
 
     return (
       <DeskRailItem
         key={rule.id}
-        icon={<RuleKindGlyph kind={rule.kind} />}
+        icon={activity ? <MatterStatusGlyph kind={activity.iconKind} /> : <RuleKindGlyph kind={rule.kind} />}
         label={title}
         subtitle={subtitle}
         active={isActive}
-        muted={!rule.enabled}
+        muted={!rule.enabled && !activity}
         ariaCurrent={isActive ? "page" : undefined}
-        title={count > 0
-          ? tr("{title}（{subtitle} · {count} 条记录）", count === 1 ? "{title} ({subtitle} · {count} run)" : "{title} ({subtitle} · {count} runs)", { title, subtitle, count })
-          : tr("{title}（{subtitle}）", "{title} ({subtitle})", { title, subtitle })}
+        title={activityDetail
+          ? tr("{title}（{detail} · {subtitle}）", "{title} ({detail} · {subtitle})", { title, detail: activityDetail, subtitle })
+          : count > 0
+            ? tr("{title}（{subtitle} · {count} 条记录）", count === 1 ? "{title} ({subtitle} · {count} run)" : "{title} ({subtitle} · {count} runs)", { title, subtitle, count })
+            : tr("{title}（{subtitle}）", "{title} ({subtitle})", { title, subtitle })}
         onClick={() => {
           setSelectedRuleKey(rule.id);
           setViewMode("tasks");
           closeMatterDetail();
         }}
-        trailing={(
-          <span
-            className="pp-task-rail-auto-dot"
-            data-enabled={rule.enabled || undefined}
-            aria-hidden="true"
-          />
-        )}
+        trailing={activity && activity.total > 0 ? (
+          <span className="pp-rail-section-count">{activity.total}</span>
+        ) : undefined}
         hoverActions={rule.enabled && runMeta ? (
           <Tooltip content={runMeta.label} placement="up" delay="slow" renderAnchor={(props) => (
             <button
@@ -998,8 +1007,6 @@ export function AutomationsWorkspaceView({
                 onEdit={rule && onEditSchedule ? () => onEditSchedule(rule) : undefined} />}
               {renderMatterDetail(detailMatterId, {
               sidebarToggle: automationDetailLeading,
-              onToggleProjectWiki: toggleProjectWiki,
-              projectWikiActive: false,
               fallbackMatter: automationMattersById.get(detailMatterId),
               onBack: closeMatterDetail,
             })}</>;
@@ -1056,6 +1063,7 @@ export function AutomationsWorkspaceView({
               }}
               onPollSignalFlowNow={pollSignalFlowInWorkspace}
               onOpenAutomationMatter={openMatterDetail}
+              onCompleteMatters={onCompleteMatters}
               onAutomationApplied={onAutomationApplied}
               onFineTuneAutomationDraft={handleFineTuneDraftInWorkspace}
             />

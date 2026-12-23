@@ -3,6 +3,9 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 const modalSrc = readFileSync(new URL("./AccountAuthModal.tsx", import.meta.url), "utf8");
+const modalCss = readFileSync(new URL("./account-auth-modal.css", import.meta.url), "utf8");
+const humanCss = readFileSync(new URL("./human-verification.css", import.meta.url), "utf8");
+const webShellCss = readFileSync(new URL("../web/web-shell.css", import.meta.url), "utf8");
 const accountSettingsSrc = readFileSync(new URL("../settings/AccountSettings.tsx", import.meta.url), "utf8");
 
 test("AccountAuthModal enforces unified passwordless OTP login without upfront invite input", () => {
@@ -21,6 +24,16 @@ test("AccountAuthModal enforces unified passwordless OTP login without upfront i
   assert.match(modalSrc, /id="kl-auth-email"/);
   assert.match(modalSrc, /id="kl-auth-code"/);
   assert.match(modalSrc, /未注册邮箱验证后将自动注册/);
+});
+
+test("AccountAuthModal and auth surfaces use monochrome primary tokens instead of accent blue", () => {
+  assert.match(modalSrc, /kl-auth-mallow-body/);
+  assert.doesNotMatch(modalSrc, /Mallow\.svg\?inline/);
+  assert.doesNotMatch(modalCss, /--keyline-accent|#2563eb|#007aff/i);
+  assert.match(modalCss, /\.kl-auth-submit\s*\{[^}]*background:\s*var\(--pp-primary-bg/);
+  assert.match(modalCss, /\.kl-auth-submit\s*\{[^}]*color:\s*var\(--pp-accent-fg/);
+  assert.doesNotMatch(humanCss, /--keyline-accent|#2563eb|#007aff/i);
+  assert.doesNotMatch(webShellCss, /\.kl-web-install-(?:tip-btn|step-ico)\s*\{[^}]*(?:--keyline-accent|#007aff)/i);
 });
 
 test("AccountSettings exposes a single unified sign-in / auto-register entry", () => {

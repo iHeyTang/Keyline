@@ -11,7 +11,7 @@ import type {
   PlatformEndpointUpsertInput,
 } from "./types.ts";
 import { platformDisplayName } from "./outbound-renderer.ts";
-import { bundledQrProviders, type BundledQrChallenge, type BundledQrOptions } from "./plugins/bundled-qr.ts";
+import type { BundledQrOptions } from "./plugins/bundled-qr.ts";
 
 export type QrOnboardingPlatform = ConnectorPlatform;
 
@@ -55,7 +55,6 @@ interface QrOnboardingSession {
   qrImageDataUrl?: string;
   sessionId: string;
   platform: QrOnboardingPlatform;
-  pollBuiltin?: BundledQrChallenge["poll"];
   intervalSeconds: number;
   expiresAt: number;
   externalSessionId?: string;
@@ -150,22 +149,6 @@ export class QrOnboardingService {
 
   async begin(input: QrOnboardingBeginInput): Promise<QrOnboardingBeginResult> {
     this.pruneExpired();
-    const provider = bundledQrProviders.find(p => p.platform === input.platform);
-    if (provider) {
-      const { display, poll } = await provider.begin(input, {
-        fetchJson: (url,init) => fetchJsonSafe(this.fetchImpl,url,init),
-      });
-      const sessionId = randomUUID();
-      this.sessions.set(sessionId, {
-        sessionId,
-        platform: input.platform,
-        agentId: input.agentId,
-        pollBuiltin: poll,
-        intervalSeconds: display.intervalSeconds,
-        expiresAt: Date.now() + display.expiresInSeconds * 1000,
-      });
-      return { sessionId, platform: input.platform, ...display };
-    }
     const resolved = this.pluginResolver?.(input.platform);
     if (resolved?.plugin.beginQrOnboarding && resolved.plugin.pollQrOnboarding) {
       return this.beginExternalPlugin(input, resolved.plugin);
@@ -177,9 +160,15 @@ export class QrOnboardingService {
     input: QrOnboardingBeginInput,
     plugin: ConnectorPlugin,
   ): Promise<QrOnboardingBeginResult> {
+    const extraOptions: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(input)) {
+      if (key === "agentId" || key === "platform" || key === "config" || key === "secrets") continue;
+      if (val !== undefined) extraOptions[key] = val;
+    }
     const res = await plugin.beginQrOnboarding!({
       ...(input.config ? { config: input.config } : {}),
       ...(input.secrets ? { secrets: input.secrets } : {}),
+      ...(Object.keys(extraOptions).length > 0 ? { options: extraOptions } : {}),
     });
     const externalSessionId = typeof res.sessionId === "string" ? res.sessionId.trim() : "";
     const verificationUri = typeof res.verificationUri === "string" ? res.verificationUri.trim() : "";
@@ -248,32 +237,6 @@ export class QrOnboardingService {
 
     if (session.agentId && session.agentId !== input.agentId) {
       return {status:"failed",error:"扫码会话与目标伙伴不匹配。"};
-    }
-    if (session.pollBuiltin) {
-      const result = await session.pollBuiltin(input);
-      // Do not persist a cancelled session or a duplicate concurrent poll.
-      if (this.sessions.get(input.sessionId) !== session || Date.now() >= session.expiresAt) {
-        return this.completedSessions.get(input.sessionId)?.result ??
-          { status:"expired", error:"二维码已失效，请重新生成。" };
-      }
-      if (result.status === "pending") return result;
-      this.sessions.delete(session.sessionId);
-      if (result.status !== "authorized") return result;
-      const {credentials, binding, ownerOpenId, domain} = result;
-      if (credentials.platform !== session.platform) throw new Error("扫码结果与接入平台不一致。");
-      const agentId = input.agentId?.trim();
-      const record = agentId ? await upsertConnector({...credentials, ...binding, agentId}) : undefined;
-      if (!record && !upsertEndpoint) throw new Error("未提供软件级连接保存回调。");
-      const endpoint = record ? record.endpoint : await upsertEndpoint!(credentials);
-      const saved = {
-        status: "success" as const,
-        endpoint,
-        ...(record ? {record} : {}),
-        ...(ownerOpenId ? {ownerOpenId} : {}),
-        ...(domain ? {domain} : {}),
-      };
-      this.recordCompleted(session.sessionId, saved);
-      return saved;
     }
     return this.pollExternalPlugin(session, input, upsertConnector, upsertEndpoint);
   }
@@ -372,19 +335,22 @@ export class QrOnboardingService {
       label: input.label?.trim() || defaultLabel,
       enabled: true,
       ...(creds.externalAppId ? { externalAppId: creds.externalAppId } : {}),
+      ...(creds.externalActorId ? { externalActorId: creds.externalActorId } : {}),
+      ...(creds.externalActorName ? { externalActorName: creds.externalActorName } : {}),
       config: mergedConfig,
       ...(hasSecrets ? { secrets: mergedSecrets } : {}),
     };
 
     const defaults = resolved.meta?.defaultPolicies;
+    const pluginBinding = res.binding;
     let record: PartnerConnectorRecord | undefined;
     let endpoint: PlatformEndpoint;
     if (input.agentId?.trim()) {
       record = await upsertConnector({
         ...endpointPayload,
         agentId: input.agentId.trim(),
-        modes: defaults?.modes ?? ["interactive", "observe_and_digest"],
-        scope: {
+        modes: pluginBinding?.modes ?? defaults?.modes ?? ["interactive", "observe_and_digest"],
+        scope: pluginBinding?.scope ?? {
           allowDm: defaults?.allowDm ?? true,
           dmPolicy: defaults?.dmPolicy ?? (isPersonalIm ? "open" : "owner_only"),
           ownerCanonicalIds,
@@ -392,13 +358,13 @@ export class QrOnboardingService {
           ...(defaults?.groupReplyMode ? { groupReplyMode: defaults.groupReplyMode } : {}),
           allowChatIds: [],
         },
-        outboundPolicy: defaults?.outboundPolicy ?? "require_approval",
-        relayPolicy: {
+        outboundPolicy: pluginBinding?.outboundPolicy ?? defaults?.outboundPolicy ?? "require_approval",
+        relayPolicy: pluginBinding?.relayPolicy ?? {
           allowInternalCollab: false,
           allowInGroupRelay: false,
           maxGroupRelayHops: 1,
         },
-        triagePolicy: {
+        triagePolicy: pluginBinding?.triagePolicy ?? {
           enabled: true,
           notifyOnUrgency: "P1",
           urgentKeywords: [],
@@ -410,12 +376,15 @@ export class QrOnboardingService {
       endpoint = await upsertEndpoint(endpointPayload);
     }
 
+    const resolvedOwnerOpenId = res.ownerOpenId ?? creds.ownerOpenId;
+    const resolvedDomain = res.domain ?? (typeof mergedConfig.domain === "string" ? mergedConfig.domain : undefined)
+      ?? (typeof mergedConfig.baseUrl === "string" ? mergedConfig.baseUrl : undefined);
     const successResult: Extract<QrOnboardingPollResult, { status: "success" }> = {
       status: "success",
       ...(record ? { record } : {}),
       endpoint,
-      ...(creds.ownerOpenId ? { ownerOpenId: creds.ownerOpenId } : {}),
-      ...(typeof mergedConfig.baseUrl === "string" ? { domain: mergedConfig.baseUrl } : {}),
+      ...(resolvedOwnerOpenId ? { ownerOpenId: resolvedOwnerOpenId } : {}),
+      ...(resolvedDomain ? { domain: resolvedDomain } : {}),
     };
     this.recordCompleted(session.sessionId, successResult);
     return successResult;

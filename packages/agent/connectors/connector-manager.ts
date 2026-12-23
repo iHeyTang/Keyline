@@ -1,9 +1,8 @@
-import {observeProviders,providers,replaceProvider,type ConnectorProvider} from "./provider-runtime.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../protocol.ts";
 import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
 import { ExternalConnectorPluginAdapter } from "./external-connector-adapter.ts";
-import { CapabilityWebhooks, type CapabilityCloud } from "../plugins/capability-events.ts";
+import { CapabilityWebhooks, type CapabilityCloud, type LiveWebhookEventInput } from "../plugins/capability-events.ts";
 import { groupContextScope } from "../group-context.ts";
 import { connectorPrincipal } from "./connector-inbox.ts";
 import { ConnectorStore } from "./connector-store.ts";
@@ -331,7 +330,6 @@ interface RemoteMatterHandoffDelivery {
 }
 
 export const DEFAULT_CONNECTOR_PLUGINS: ConnectorPlugin[] = [];
-observeProviders(()=>DEFAULT_CONNECTOR_PLUGINS.splice(0,Infinity,...providers.map(p=>p.plugin)));
 
 export class ConnectorManager {
   readonly store: ConnectorStore;
@@ -367,7 +365,6 @@ export class ConnectorManager {
       if (!this.closed) void this.webhooks.retryRemovals().catch(() => {});
     }, 60_000);
     this.removalTimer.unref();
-    for(const provider of providers) this.attachAccountService(provider);
     const defaults: ConnectorPlugin[] = deps.plugins ?? [...DEFAULT_CONNECTOR_PLUGINS];
     for (const builtinMeta of BUILTIN_CONNECTOR_PLATFORM_CATALOG) {
       this.platformMeta.set(builtinMeta.platform, builtinMeta);
@@ -381,18 +378,16 @@ export class ConnectorManager {
     this.plugins.set(plugin.platform, plugin);
     if (meta) {
       this.platformMeta.set(plugin.platform, meta);
-      if (isExternalConnectorPlatform(plugin.platform)) {
-        registerDynamicPlatformMetadata({
-          platform: plugin.platform,
-          name: meta.name,
-          shortName: meta.shortName,
-          role: meta.role,
-          canSendProactive: plugin.capabilities.outbound.canSendProactive,
-          supportsRemoteApproval: Boolean(meta.supportsRemoteApproval),
-          supportsQrOnboarding: Boolean(meta.supportsQrOnboarding),
-          supportsGroups: Boolean(meta.supportsGroups),
-        });
-      }
+      registerDynamicPlatformMetadata({
+        platform: plugin.platform,
+        name: meta.name,
+        shortName: meta.shortName,
+        role: meta.role,
+        canSendProactive: plugin.capabilities.outbound.canSendProactive,
+        supportsRemoteApproval: Boolean(meta.supportsRemoteApproval),
+        supportsQrOnboarding: Boolean(meta.supportsQrOnboarding),
+        supportsGroups: Boolean(meta.supportsGroups),
+      });
     }
   }
 
@@ -407,12 +402,10 @@ export class ConnectorManager {
     const existing = this.plugins.get(platform);
     this.plugins.delete(platform);
     if (!options?.preserveSubscriptions) {
-      await Promise.allSettled(endpoints.map(ep => this.webhooks.revoke(ep.id)));
+      await Promise.allSettled(endpoints.map((ep) => this.webhooks.revoke(ep.id)));
     }
     this.platformMeta.delete(platform);
-    if (isExternalConnectorPlatform(platform)) {
-      unregisterDynamicPlatformMetadata(platform);
-    }
+    unregisterDynamicPlatformMetadata(platform);
     if (existing?.dispose) {
       try {
         await existing.dispose();
@@ -442,8 +435,9 @@ export class ConnectorManager {
       const meta = this.platformMeta.get(platform);
       if (meta && this.plugins.has(platform)) ordered.push(this.plugins.get(platform)?.verifySendsMessage ? { ...meta, verifySendsMessage: true } : meta);
     }
+    const orderedPlatforms = new Set<ConnectorPlatform>(builtinOrder);
     const externals = [...this.platformMeta.values()]
-      .filter((item) => !item.isBuiltin && !item.providerApi && this.plugins.has(item.platform))
+      .filter((item) => !orderedPlatforms.has(item.platform) && !item.isBuiltin && this.plugins.has(item.platform))
       .map((item) => {
         if (!includeSidecarProbe || !item.supportsSidecar) return item;
         const sidecarStatus = this.plugins.get(item.platform)?.getSidecarStatus?.();
@@ -574,7 +568,12 @@ export class ConnectorManager {
   }
 
   /** Host only. Do not expose raw endpoint operations through plugin_rpc. */
-  async invokeCapability(endpointId: string, platform: string, params: Record<string, unknown>): Promise<unknown> {
+  async invokeCapability(
+    endpointId: string,
+    platform: string,
+    params: Record<string, unknown>,
+    options?: { beforeDispatch?: () => void; approvedPreview?: unknown; scope?: Record<string, unknown> },
+  ): Promise<unknown> {
     const endpoint = this.store.getEndpoint(endpointId);
     if (this.closed || !endpoint?.enabled || endpoint.platform !== platform) throw new Error("账号与平台不匹配或已停用。");
     const plugin = this.getPlugin(endpoint.platform);
@@ -585,7 +584,17 @@ export class ConnectorManager {
         latest.externalAppId !== endpoint.externalAppId || this.plugins.get(endpoint.platform) !== plugin) {
       throw new Error("调用前连接已失效。");
     }
-    return plugin.invokeCapability(ctx, params);
+    return plugin.invokeCapability(ctx, params, options);
+  }
+
+  /** Host only. Calls plugin-side custom preview for v4 capability actions. */
+  async previewCapability(endpointId: string, platform: string, params: Record<string, unknown>): Promise<unknown> {
+    const endpoint = this.store.getEndpoint(endpointId);
+    if (this.closed || !endpoint?.enabled || endpoint.platform !== platform) throw new Error("账号与平台不匹配或已停用。");
+    const plugin = this.getPlugin(endpoint.platform);
+    if (!(plugin instanceof ExternalConnectorPluginAdapter)) throw new Error("该连接未提供能力预览。");
+    const ctx = await this.buildPluginContext(endpoint);
+    return plugin.previewCapability(ctx, params);
   }
 
   async capabilitySubscription(args: Record<string, unknown>) {
@@ -600,8 +609,7 @@ export class ConnectorManager {
       throw new Error("此账号不支持所选事件源。");
     }
     const status = () => ({ ...this.webhooks.status(endpointId, sourceId),
-      ...(plugin.webhookSigningKey ? { usesSigningKey: true } : {}),
-      ...(plugin.webhookHistory ? { supportsHistory: true } : {}) });
+      ...(plugin.webhookSigningKey ? { usesSigningKey: true } : {}) });
     if (op === "status") return status();
     if (op === "disable") {
       await this.webhooks.revoke(endpointId, sourceId);
@@ -639,13 +647,6 @@ export class ConnectorManager {
       }
       case "verify":
         return { ...status(), ...await this.webhooks.verify(endpointId, sourceId) };
-      case "history":
-      case "replay": {
-        if (!plugin.webhookHistory) throw new Error("此订阅没有重放记录。");
-        const history = await this.webhooks.history(endpointId, sourceId,
-          op === "replay" ? String(args.receipt || "") : undefined);
-        return { ...status(), history };
-      }
       case "sync":
         this.store.inbox.retryNow(endpointId);
         await this.pollEndpointOnce(endpointId);
@@ -1103,9 +1104,10 @@ export class ConnectorManager {
         }
       }
 
-      const channelId = stableChannelId(endpoint.platform, endpoint.id, chatId, "");
+      const fallbackChannelId = stableChannelId(endpoint.platform, endpoint.id, chatId, "");
       const existingLink = this.store.findChannelLinkByExternal(endpoint.id, chatId, "")
-        ?? this.store.findChannelLinkByChannelId(channelId);
+        ?? this.store.findChannelLinkByChannelId(fallbackChannelId);
+      const channelId = existingLink?.channelId ?? fallbackChannelId;
       const existingTitle = existingLink?.externalTitle?.trim();
       const title = formattedFromEvent
         || (existingTitle && !this.isPlaceholderExternalTitle(existingTitle) ? existingTitle : undefined)
@@ -1246,11 +1248,6 @@ export class ConnectorManager {
   close() {
     this.closed = true;
     clearInterval(this.removalTimer);
-    for (const { plugin } of [...providers]) {
-      if (this.ownedProviders.has(plugin)) replaceProvider(plugin.platform);
-    }
-    this.ownedProviders.clear();
-    this.accountServices.clear();
     for (const timer of this.pendingApprovalTimers.values()) {
       clearTimeout(timer);
     }
@@ -1503,12 +1500,41 @@ export class ConnectorManager {
     }
   }
 
+  async handleLiveWebhookEvent(event: LiveWebhookEventInput): Promise<void> {
+    if (this.closed) return;
+    const delivered = await this.webhooks.deliverLiveEvent(event, async (sub) => {
+      const endpoint = this.store.getEndpoint(sub.endpoint_id);
+      if (this.closed || !endpoint?.enabled) return null;
+      const plugin = this.getPlugin(endpoint.platform);
+      const slug = plugin.subscriptionSlug ?? plugin.platform.split(":")[1];
+      if (!plugin.readWebhookEvent || !plugin.supportsWebhook?.(slug, sub.source)) return null;
+      const ctx = await this.buildPluginContext(endpoint);
+      const active = () => {
+        if (this.closed || this.plugins.get(endpoint.platform) !== plugin) return false;
+        const latest = this.store.getEndpoint(sub.endpoint_id);
+        return Boolean(latest?.enabled && latest.platform === endpoint.platform
+          && latest.externalAppId === endpoint.externalAppId && latest.externalActorId === endpoint.externalActorId
+          && (!plugin.subscriptionIdentity || JSON.stringify(latest.config) === JSON.stringify(endpoint.config)));
+      };
+      return {
+        endpoint,
+        principal: plugin.subscriptionIdentity?.(endpoint) ?? endpoint,
+        active,
+        read: (source, id) => plugin.readWebhookEvent!(ctx, source, id, () => {
+          if (active()) this.deps.onCapabilityResourceUnavailable?.(sub.endpoint_id, id);
+        }),
+      };
+    });
+    if (delivered?.accepted) {
+      void this.pollEndpointOnce(delivered.endpointId).catch(() => {});
+    }
+  }
+
   private async receiveEndpointBatch(endpointId: string, signal?: AbortSignal): Promise<number> {
     const endpoint = this.store.getEndpoint(endpointId);
     if (this.closed || !endpoint?.enabled || signal?.aborted) return 0;
     const plugin = this.getPlugin(endpoint.platform);
     if (!plugin.poll) return 0;
-    let lease: { valid(): boolean; failed: boolean } | undefined;
     const active = () => {
       if (this.closed || signal?.aborted || this.plugins.get(endpoint.platform) !== plugin) return false;
       const latest = this.store.getEndpoint(endpointId);
@@ -1521,7 +1547,7 @@ export class ConnectorManager {
     let failed = false;
     const drain = async () => {
       for (const row of inbox.pending(endpointId)) {
-        if (!active() || (lease && !lease.valid())) break;
+        if (!active()) break;
         try {
           const { _principal, _delivery, ...event } = JSON.parse(row.payload) as NormalizedInboundEvent & {
             _principal?: string; _delivery?: DeliveryCheckpoint;
@@ -1559,22 +1585,11 @@ export class ConnectorManager {
         }
       }
     };
-    // A second device must not bypass a cloud lease conflict via a local
-    // fallback poll. Unsubscribed connectors make no cloud requests.
     const ctx = await this.buildPluginContext(endpoint);
     if (!active()) return ingested;
-    if (inbox.webhook(endpointId)) {
-      const slug = plugin.subscriptionSlug ?? plugin.platform.split(":")[1];
-      lease = await this.webhooks.receive(endpoint, active, async (source, id) => {
-        if (!plugin.readWebhookEvent || !plugin.supportsWebhook?.(slug, source)) throw new Error("插件已停用事件源。");
-        return plugin.readWebhookEvent(ctx, source, id, () => {
-          if (active()) this.deps.onCapabilityResourceUnavailable?.(endpointId, id);
-        });
-      }, plugin.subscriptionIdentity?.(endpoint));
-    }
     // Recover committed events even if the next platform poll will fail.
     await drain();
-    if (!active() || (lease && !lease.valid())) return ingested;
+    if (!active()) return ingested;
     const cursors = new Map<string, string>();
     await this.checkPersonalAccount(plugin, ctx);
     if (!active()) return ingested;
@@ -1585,12 +1600,11 @@ export class ConnectorManager {
       getCursor: (key) => cursors.get(key) ?? ctx.getCursor(key),
       setCursor: (key, value) => { cursors.set(key, value); },
     }, signal ?? new AbortController().signal);
-    if (!active() || (lease && !lease.valid())) return ingested;
+    if (!active()) return ingested;
     inbox.accept(endpoint, events, () => {
       for (const [key, value] of cursors) ctx.setCursor(key, value);
     });
     await drain();
-    if (lease?.failed) throw new Error("部分订阅事件未能回读，稍后将重试。");
     if (failed) throw new Error("部分动态处理失败，已保存并安排重试。");
     if (warning) throw new Error(`部分动态同步未完成，已保存成功部分。${warning}`);
     return ingested;
@@ -1763,10 +1777,11 @@ export class ConnectorManager {
       ((effectiveSourceKind === "group" || effectiveSourceKind === "feed") && isExternalConnectorPlatform(event.platform)
         && this.plugins.get(event.platform)?.capabilities.outbound.supportsThreads);
     const threadKey = scopedThread ? event.externalThreadId?.trim() ?? "" : "";
-    const channelId = stableChannelId(event.platform, endpoint.id, event.externalChatId, threadKey);
+    const fallbackChannelId = stableChannelId(event.platform, endpoint.id, event.externalChatId, threadKey);
     const platLabel = platformDisplayName(event.platform);
     const existingLink = this.store.findChannelLinkByExternal(endpoint.id, event.externalChatId, threadKey)
-      ?? this.store.findChannelLinkByChannelId(channelId);
+      ?? this.store.findChannelLinkByChannelId(fallbackChannelId);
+    const channelId = existingLink?.channelId ?? fallbackChannelId;
     const existingTitle = existingLink?.externalTitle?.trim();
     const existingIsPlaceholder = this.isPlaceholderExternalTitle(existingTitle);
     const resolvedGroupTitle = effectiveSourceKind === "group" && !event.externalTitle?.trim()
@@ -2984,9 +2999,7 @@ export class ConnectorManager {
   }
 
   private remoteCards(platform: ConnectorPlatform) {
-    const plugin = this.plugins.get(platform);
-    // Legacy replacements of a built-in transport keep its existing card format.
-    return plugin && (plugin.remoteCards ?? DEFAULT_CONNECTOR_PLUGINS.find(p => p.platform === platform)?.remoteCards);
+    return this.plugins.get(platform)?.remoteCards;
   }
 
   /**
@@ -4495,29 +4508,6 @@ export class ConnectorManager {
     };
   }
 
-  /** In-process providers only. Neither worker RPCs nor UI receive this context. */
-  async runBundledConnector<T>(endpointId:string, platform:ConnectorPlatform, run:(ctx:BundledConnectorContext) => Promise<T>) {
-    const endpoint = this.store.getEndpoint(endpointId);
-    if (this.closed || !endpoint?.enabled || endpoint.platform !== platform ||
-        !DEFAULT_CONNECTOR_PLUGINS.includes(this.getPlugin(platform))) {
-      throw new Error("当前连接与已授权的插件账号不匹配。");
-    }
-    return run(await this.buildWorkspaceContext(endpoint));
-  }
-
-  private async buildWorkspaceContext(endpoint: PlatformEndpoint): Promise<BundledConnectorContext> {
-    const secrets = await this.loadSecrets(endpoint.credentialKey);
-    return {
-      endpoint,
-      secrets,
-      saveSecrets: (patch) => this.saveSecrets(endpoint.credentialKey, patch),
-      patchEndpointConfig: (patch) => {
-        this.store.patchEndpointConfig(endpoint.id, patch);
-      },
-      ...(this.deps.fetchImpl ? { fetchImpl: this.deps.fetchImpl } : {}),
-    };
-  }
-
   hasPostedExternalItem(endpointId: string, externalItemId: string): boolean {
     return this.store.hasPostedExternalItem(endpointId, externalItemId);
   }
@@ -4526,76 +4516,30 @@ export class ConnectorManager {
     this.store.recordPostedExternalItem(endpointId, externalItemId);
   }
 
-
-  private accountServices = new Map<string,Record<string, (...args:any[])=>any>>();
-  private attachAccountService(provider: ConnectorProvider) {
-    if(!provider.accounts) return;
-    const instance = new provider.accounts({
-      store: this.store, fetchImpl:this.deps.fetchImpl,
-      getAgentName: (id:string)=>this.deps.getAgentName(id),
-      context: (endpoint: PlatformEndpoint)=>this.buildWorkspaceContext(endpoint),
-      loadSecrets:(key:string)=>this.loadSecrets(key),
-      saveSecrets:(key:string,patch:ConnectorSecretPayload)=>this.saveSecrets(key,patch),
-      confirm:(ep:PlatformEndpoint)=>this.assertDispatchCurrent(ep,this.getPlugin(ep.platform)),
-    }) as Record<string,(...args:any[])=>any>;
-    const platform=provider.plugin.platform;
-    this.accountServices.set(platform,instance);
-    // Pre-plugin desktop and MCP methods retain their exact call signatures.
-    for (const method of provider.accountMethods??[]) {
-      if(method in this || typeof instance[method]!=="function") continue;
-      Object.defineProperty(this,method,{configurable:true,value:(...args:unknown[])=>{
-        const current=this.accountServices.get(platform);
-        if(!current || !this.hasPlatform(platform)) throw new Error("请先启用连接器插件 "+platform);
-        return current[method](...args);
-      }});
-    }
+  /** Scoped host RPC helper: caller has already verified endpoint ownership and `secrets` permission. */
+  async loadEndpointSecretsForPlugin(endpointId: string): Promise<ConnectorSecretPayload> {
+    const ep = this.store.getEndpoint(endpointId);
+    if (!ep) throw new Error(`找不到连接器端点：${endpointId}`);
+    return this.loadSecrets(ep.credentialKey);
   }
 
-  private readonly ownedProviders = new Set<ConnectorPlugin>();
-  registerProvider(provider: ConnectorProvider, restart=false) {
-    this.ownedProviders.add(provider.plugin);
-    const id=provider.plugin.platform;
-    replaceProvider(id,provider);
-    this.attachAccountService(provider);
-    this.registerPlugin(provider.plugin,provider.meta);
-    if(restart) for(const ep of this.store.listEndpoints(id)){
-      if(ep.enabled) void this.restartEndpoint(ep.id).catch(()=>{});
-    }
+  /** Scoped host RPC helper: caller has already verified endpoint ownership and `secrets` permission. */
+  async saveEndpointSecretsForPlugin(endpointId: string, patch: ConnectorSecretPayload): Promise<void> {
+    const ep = this.store.getEndpoint(endpointId);
+    if (!ep) throw new Error(`找不到连接器端点：${endpointId}`);
+    await this.saveSecrets(ep.credentialKey, patch);
   }
 
-  async detachProvider(platform: ConnectorPlatform) {
-    const current = this.plugins.get(platform);
-    if (current) this.ownedProviders.delete(current);
-    this.accountServices.delete(platform);
-    replaceProvider(platform);
-    await this.unregisterPlugin(platform,{preserveSubscriptions:true});
+  /** Scoped host RPC helper: re-verifies endpoint/plugin dispatch validity. */
+  confirmEndpointDispatchForPlugin(endpoint: PlatformEndpoint): void {
+    this.assertDispatchCurrent(endpoint, this.getPlugin(endpoint.platform));
   }
-}
 
-// Public compatibility surface. Implementations are provided by the owning package.
-export interface ConnectorManager {
-  getFeishuWorkspaceStatus(...args:any[]):any;
-  readFeishuDocument(...args:any[]):any;
-  searchFeishuDocs(...args:any[]):any;
-  listFeishuWiki(...args:any[]):any;
-  listFeishuDrive(...args:any[]):any;
-  inspectFeishuBitableSchema(...args:any[]):any;
-  listFeishuBitableRecords(...args:any[]):any;
-  updateFeishuBitableRecord(...args:any[]):any;
-  createFeishuBitableRecord(...args:any[]):any;
-  createFeishuDocComment(...args:any[]):any;
-  beginFeishuUserOAuth(...args:any[]):any;
-  pollFeishuUserOAuth(...args:any[]):any;
-  getFeishuBridgeCredentials(...args:any[]):any;
-  inspectFeishuLarkCliSync(...args:any[]):any;
-  syncFeishuToLarkCli(...args:any[]):any;
-  getGitHubWorkspaceStatus(...args:any[]):any;
-  listGitHubRepos(...args:any[]):any;
-  listGitHubIssues(...args:any[]):any;
-  listGitHubRepoComments(...args:any[]):any;
-  getGitHubIssue(...args:any[]):any;
-  getGitHubPullRequest(...args:any[]):any;
-  searchGitHubIssues(...args:any[]):any;
-  commentGitHubIssue(...args:any[]):any;
-  createGitHubIssue(...args:any[]):any;
+  /** Scoped host RPC helper: dispatches a bidirectional card action from an out-of-process worker. */
+  async dispatchPluginCardAction(action: ConnectorCardActionEvent): Promise<ConnectorCardActionResult | void> {
+    const ep = this.store.getEndpoint(action.endpointId);
+    if (!ep || ep.platform !== action.platform) return;
+    this.assertDispatchCurrent(ep, this.getPlugin(ep.platform));
+    return this.handleCardAction(action);
+  }
 }

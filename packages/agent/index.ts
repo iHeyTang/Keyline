@@ -9,7 +9,7 @@ import { DatabaseMigrationError, DatabaseSchemaTooNewError } from "./migrations/
 import { errorMessage, type AbnormalExitReason } from "./protocol.ts";
 import { AgentStore, type AgentStoreOptions } from "./store.ts";
 import type { KeylineCloudService } from "./keyline-cloud.ts";
-import { providers } from "./connectors/provider-runtime.ts";
+import { moduleExtensionRegistry } from "./plugins/plugin-extensions.ts";
 
 // macOS development builds only. This operation has no prompt, URL, command,
 // model, profile path or callback supplied by the caller.
@@ -33,7 +33,7 @@ let rehearsal: { state: string; progress?: object; result?: unknown; error?: str
 function localRehearsal(engine: AgentEngine, args: Record<string,unknown>) {
   if (Object.keys(args).length !== 1 || (args.action !== "start" && args.action !== "status")) throw new Error("参数无效。");
   if (args.action === "status" || rehearsal.state === "running") return rehearsal;
-  const plugin = engine.plugins.listPlugins().find(p => p.slug === "keyline-provider-github" && p.enabled);
+  const plugin = engine.plugins.listPlugins().find(p => (p.slug === "keyline-github" || p.slug === "keyline-provider-github") && p.enabled);
   if (!plugin) throw new Error("请先启用已核验的 GitHub 插件。");
   if (!engine.cloudService.getAiAccountId()) throw new Error("请先登录 Keyline。");
   // The shipped runner is a single, unsplit ESM bundle. A separate module
@@ -42,7 +42,7 @@ function localRehearsal(engine: AgentEngine, args: Record<string,unknown>) {
   const entry = new URL("?local-issue-workspace", import.meta.url);
   rehearsal = {state:"running"};
   void import(entry.href).then(async (workspace: typeof import("./index.ts")) => {
-    if (workspace.moduleProviders === providers) throw new Error("无法隔离插件运行环境。");
+    if (workspace.moduleProviders === moduleExtensionRegistry) throw new Error("无法隔离插件运行环境。");
     rehearsal.result = await workspace.runLocalIssue(engine.cloudService,plugin.packageDir,
       progress => { rehearsal.progress = progress; });
     rehearsal.state = "completed";
@@ -52,7 +52,7 @@ function localRehearsal(engine: AgentEngine, args: Record<string,unknown>) {
   });
   return rehearsal;
 }
-export const moduleProviders = providers;
+export const moduleProviders = moduleExtensionRegistry;
 
 const STARTUP_ERROR_FILENAME = "daemon-startup-error.json";
 

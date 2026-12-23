@@ -1,18 +1,26 @@
-use std::{io::Cursor, ptr, slice, sync::OnceLock};
+use std::{
+    ffi::OsString,
+    io::Cursor,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::PathBuf,
+    ptr, slice,
+    sync::OnceLock,
+};
 
 use image::{codecs::bmp::BmpDecoder, DynamicImage, ImageDecoder};
 
 use windows_sys::Win32::{
-    Foundation::HGLOBAL,
+    Foundation::{GlobalFree, HANDLE, HGLOBAL, POINT},
     Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS, BI_RGB},
     System::{
         DataExchange::{
-            CloseClipboard, GetClipboardData, GetClipboardSequenceNumber,
-            IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW,
+            CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+            IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
-        Memory::{GlobalLock, GlobalSize, GlobalUnlock},
+        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
         Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
     },
+    UI::Shell::{DragQueryFileW, DROPFILES, HDROP},
 };
 
 use super::{
@@ -261,4 +269,127 @@ pub(super) fn read_plain_text(max_bytes: usize) -> Option<String> {
         return None;
     }
     Some(text)
+}
+
+pub(super) fn read_file_paths() -> Vec<PathBuf> {
+    let format = u32::from(CF_HDROP);
+    if !available(format) {
+        return Vec::new();
+    }
+    let Some(_board) = OpenBoard::acquire() else {
+        return Vec::new();
+    };
+    static EXCLUDE_FORMAT: OnceLock<u32> = OnceLock::new();
+    let exclude = *EXCLUDE_FORMAT.get_or_init(|| {
+        format_id("ExcludeClipboardContentFromMonitorProcessing")
+    });
+    if exclude != 0 && available(exclude) {
+        return Vec::new();
+    }
+    let handle = unsafe { GetClipboardData(format) };
+    if handle.is_null() {
+        return Vec::new();
+    }
+    let hdrop = handle as HDROP;
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, ptr::null_mut(), 0) };
+    if count == 0 {
+        return Vec::new();
+    }
+    let mut paths = Vec::with_capacity((count as usize).min(64));
+    for idx in 0..count.min(64) {
+        let chars = unsafe { DragQueryFileW(hdrop, idx, ptr::null_mut(), 0) };
+        if chars == 0 || chars > 32_768 {
+            continue;
+        }
+        let mut buf = vec![0u16; chars as usize + 1];
+        let written = unsafe { DragQueryFileW(hdrop, idx, buf.as_mut_ptr(), chars + 1) };
+        if written > 0 {
+            let path = PathBuf::from(OsString::from_wide(&buf[..written as usize]));
+            if !paths.contains(&path) {
+                paths.push(path);
+            }
+        }
+    }
+    paths
+}
+
+pub(super) fn write_file_paths(paths: &[PathBuf]) -> Result<(), String> {
+    let mut wide_list: Vec<u16> = Vec::new();
+    let mut valid_count = 0usize;
+    for path in paths {
+        let wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if wide.is_empty() || wide.contains(&0) {
+            continue;
+        }
+        wide_list.extend_from_slice(&wide);
+        wide_list.push(0);
+        valid_count += 1;
+    }
+    if valid_count == 0 {
+        return Err(crate::i18n::tr("文件路径无效。", "Invalid file path.").into());
+    }
+    wide_list.push(0); // double-null terminator
+
+    let header_size = std::mem::size_of::<DROPFILES>();
+    let payload_bytes = wide_list.len().saturating_mul(std::mem::size_of::<u16>());
+    let total_bytes = header_size.saturating_add(payload_bytes);
+
+    let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes) };
+    if hmem.is_null() {
+        return Err(
+            crate::i18n::tr("无法分配剪贴板内存。", "Could not allocate clipboard memory.").into(),
+        );
+    }
+    let locked = unsafe { GlobalLock(hmem) }.cast::<u8>();
+    if locked.is_null() {
+        unsafe { GlobalFree(hmem) };
+        return Err(
+            crate::i18n::tr("无法锁定剪贴板内存。", "Could not lock clipboard memory.").into(),
+        );
+    }
+    let header = DROPFILES {
+        pFiles: header_size as u32,
+        pt: POINT { x: 0, y: 0 },
+        fNC: 0,
+        fWide: 1,
+    };
+    unsafe {
+        ptr::copy_nonoverlapping(
+            (&header as *const DROPFILES).cast::<u8>(),
+            locked,
+            header_size,
+        );
+        ptr::copy_nonoverlapping(
+            wide_list.as_ptr().cast::<u8>(),
+            locked.add(header_size),
+            payload_bytes,
+        );
+        GlobalUnlock(hmem);
+    }
+
+    let Some(_board) = OpenBoard::acquire() else {
+        unsafe { GlobalFree(hmem) };
+        return Err(
+            crate::i18n::tr("无法打开系统剪贴板。", "Could not open system clipboard.").into(),
+        );
+    };
+    if unsafe { EmptyClipboard() } == 0 {
+        unsafe { GlobalFree(hmem) };
+        return Err(
+            crate::i18n::tr("无法清空系统剪贴板。", "Could not clear system clipboard.").into(),
+        );
+    }
+    let set = unsafe { SetClipboardData(u32::from(CF_HDROP), hmem as HANDLE) };
+    if set.is_null() {
+        unsafe { GlobalFree(hmem) };
+        return Err(
+            crate::i18n::tr("无法写入系统剪贴板。", "Could not write files to system clipboard.")
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn read_raw_video(_max_bytes: usize) -> Option<(Vec<u8>, String)> {
+    None
 }

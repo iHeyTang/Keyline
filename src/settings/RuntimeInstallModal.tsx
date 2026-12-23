@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
-import type { ExternalConnectorPlatform, RuntimeAuthStateInfo } from "../../packages/agent/protocol.ts";
+import type { ConnectorPlatform, RuntimeAuthStateInfo } from "../../packages/agent/protocol.ts";
 import type { RuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { makeExtensionMonogramSvg } from "../shared/connector-extension-ui";
@@ -34,7 +34,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 
 export interface RuntimeInstallModalProps {
   onRequestLogin?: (entry: RuntimeCatalogEntry, providerId: string) => void;
-  onRequestConnectorConnect?: (platform: ExternalConnectorPlatform) => void;
+  onRequestConnectorConnect?: (platform: ConnectorPlatform) => void;
 }
 
 function renderInstallTargetIcon(

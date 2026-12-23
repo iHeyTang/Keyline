@@ -1,5 +1,5 @@
 import { EXECUTION_SAFETY_MODES, validation } from "./engine-helpers.ts";
-import { MAX_UPLOAD_BYTES, type ExecutionSafetyMode } from "./protocol.ts";
+import { MAX_UPLOAD_BYTES, normalizeReasoningEffort, type ExecutionSafetyMode } from "./protocol.ts";
 import { decodeUpload } from "./store.ts";
 
 // This bridge is for the selected computer's workspace. Adding an engine or
@@ -10,7 +10,7 @@ const WORKSPACE_METHODS = new Set([
   "organizations_list", "organization_set_active", "organization_upsert", "organization_delete",
   "agents_list", "agent_get", "agent_workspace_info", "agent_upsert", "agent_archive", "agents_reorder",
   "partner_creation_start", "partner_creation_action", "agent_set_secretary", "agent_set_extensions",
-  "channels_list", "channel_get", "channel_create", "channel_update", "channel_members_set", "channel_sessions_list",
+  "channels_list", "channel_get", "channel_create", "channel_update", "channel_mark_viewed", "channel_members_set", "channel_sessions_list",
   "mailbox_list", "mailbox_mark_read", "activity_feed", "inbox_list", "inbox_dismiss",
   "projects_list", "project_upsert", "projects_reorder", "project_set_archived", "project_delete",
   "project_bootstrap_task", "project_pin_document", "project_wiki_tree", "project_wiki_read", "project_wiki_write",
@@ -19,7 +19,7 @@ const WORKSPACE_METHODS = new Set([
   "project_wiki_audit", "project_wiki_resolve_proposal", "project_wiki_set_protection",
   "doc_get", "doc_list", "doc_upsert", "doc_revisions", "doc_set_status", "doc_delete",
   "matter_list", "matters_list", "matter_xray", "matter_usage", "matter_create", "matter_instruct", "matter_mark_viewed", "matter_rename",
-  "matter_set_disposition", "matter_set_project", "matter_set_owner", "matter_set_safety_mode",
+  "matter_set_disposition", "matter_set_project", "matter_set_owner", "matter_set_safety_mode", "matter_set_reasoning_effort",
   "matter_ledger_patch", "matter_ledger_reconcile", "matter_stop_turn", "matter_retry_with_runtime",
   "matter_prioritize_followup", "matter_cancel_followup", "matter_delete", "matter_distill_draft",
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
@@ -43,17 +43,18 @@ const WORKSPACE_METHODS = new Set([
 const approvalFields = ["approvalId", "id", "status", "chosenOptionId", "note", "overrideText", "rememberPreference", "preferenceText"];
 const fields = new Map<string, string[]>([
   ["channel_workspace_bundle", ["orgId", "channelId", "includeArchived", "includeSnapshot", "conversationPage", "beforeRunId", "mobile", "mobileVersion"]],
+  ["channel_mark_viewed", ["channelId", "upTo"]],
   ["workbench_reference_create", ["orgId", "scopeId", "kind", "label", "text"]],
   ["snapshot", ["orgId", "channelId", "conversationPage", "beforeRunId"]],
   ["matter_xray", ["orgId", "taskId", "threadPage"]],
   ["matter_usage", ["taskId"]],
   ["run_trace", ["runId", "taskId", "channelId"]],
   ["send", ["requestId", "orgId", "channelId", "taskId", "agentId", "text", "replyTo", "topicAnchorId",
-    "mentions", "runtimeProviderId", "executionSafetyMode", "attachments"]],
+    "mentions", "runtimeProviderId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_create", ["requestId", "orgId", "channelId", "ownerAgentId", "projectId", "title", "autoTitle", "text",
-    "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "attachments"]],
+    "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
-    "workRelations", "executionSafetyMode", "attachments"]],
+    "workRelations", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],
 ]);
@@ -70,12 +71,17 @@ export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string
   if (payload.executionSafetyMode != null && !EXECUTION_SAFETY_MODES.has(payload.executionSafetyMode as ExecutionSafetyMode)) {
     delete payload.executionSafetyMode;
   }
+  if (payload.reasoningEffort != null) {
+    const normalized = normalizeReasoningEffort(payload.reasoningEffort);
+    if (normalized) payload.reasoningEffort = normalized;
+    else delete payload.reasoningEffort;
+  }
   return payload;
 }
 
 export async function remoteWorkspaceAttachments(
   raw: unknown,
-  upload?: (file: { filename: string; mimeType: string; data: Buffer }) => Promise<{ attachmentId?: string }>,
+  upload?: (file: { filename: string; mimeType: string; data: Buffer }) => Promise<{ stagedAttachmentId?: string }>,
 ) {
   if (!Array.isArray(raw) || raw.length > 6) throw new Error("请选择最多 6 个附件。");
   let remaining = MAX_UPLOAD_BYTES;
@@ -100,9 +106,9 @@ export async function remoteWorkspaceAttachments(
     } else if (!upload || file.data.length <= 64 * 1024) {
       result.push({ name: file.filename, mimeType: file.mimeType, base64: file.data.toString("base64") });
     } else {
-      const { attachmentId } = await upload(file);
-      if (!attachmentId) throw new Error("远程附件上传失败，请重试。");
-      result.push({ name: file.filename, mimeType: file.mimeType, cloudAttachmentId: attachmentId });
+      const { stagedAttachmentId } = await upload(file);
+      if (!stagedAttachmentId) throw new Error("远程附件传输失败，请重试。");
+      result.push({ name: file.filename, mimeType: file.mimeType, stagedAttachmentId });
     }
   }
   return result;

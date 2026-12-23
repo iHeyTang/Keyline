@@ -336,6 +336,58 @@ test("WorkBuddy installs, signs in once and offers a model before confirming cre
   }
 });
 
+test("first use polls the same WorkBuddy install through automatic fallback before signing in", async () => {
+  const entry = catalog.RUNTIME_CATALOG_BY_PRESET.get("codebuddy");
+  const runtimes = [];
+  let polled = false;
+  const { click, find, calls } = mount({ runtimes, auth: "unauthenticated", override: {
+    runtime_install_start: () => ({ jobId: "install", status: "running" }),
+    runtime_install_status: () => {
+      assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
+      if (!polled) {
+        polled = true;
+        return { jobId: "install", status: "running", logs: ["Trying another registry"] };
+      }
+      runtimes.push({ ...entry, available: true });
+      return { jobId: "install", providerId: entry.id, status: "succeeded" };
+    },
+  } });
+
+  await click("WorkBuddy");
+  await click("安装并登录");
+  assert.deepEqual(structuredClone(calls.filter(c => c.method === "runtime_install_start").map(c => c.args)), [
+    { preset: "codebuddy", installOnly: true },
+  ]);
+  assert.deepEqual(calls.filter(c => c.method === "runtime_install_status").map(c => c.args.jobId), ["install", "install"]);
+  assert.equal(calls.filter(c => c.method === "runtime_login_start").length, 1);
+  assert.ok(find("确认创建"));
+});
+
+test("first use keeps ordinary retry after a terminal install failure", async () => {
+  for (const npmFailure of [
+    { kind: "network", registryHost: "registry.npmjs.org", mirrorRetry: true },
+    { kind: "authentication", registryHost: "registry.corp.invalid" },
+    undefined,
+  ]) {
+    const { click, find, calls } = mount({ runtimes: [], override: {
+      runtime_install_start: () => ({
+        jobId: "install-failed", preset: "codebuddy", status: "failed", error: "安装失败", npmFailure,
+      }),
+    } });
+    await click("WorkBuddy");
+    await click("安装并登录");
+    assert.equal(find(p => p.role === "alert")?.children, "安装失败");
+    assert.equal(find("用国内镜像重试"), undefined);
+    assert.ok(find("已安装，选择文件位置"));
+    await click("安装并登录");
+    assert.deepEqual(structuredClone(calls.filter(c => c.method === "runtime_install_start").map(c => c.args)), [
+      { preset: "codebuddy", installOnly: true },
+      { preset: "codebuddy", installOnly: true },
+    ]);
+    assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
+  }
+});
+
 test("each other recommended tool uses the in-wizard install and login path and reuses a signed-in installation", async () => {
   for (const entry of catalog.FIRST_USE_TOOLS.filter(tool => tool.preset !== "codebuddy")) {
     const label = picker.providerDisplayLabel(entry);

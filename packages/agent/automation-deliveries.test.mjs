@@ -490,19 +490,47 @@ test("a watcher target changed during local processing cannot receive the file",
 });
 
 test("a provider watcher using the shared push path records a receipt and rechecks its current rule", async t => {
+  const { replacePluginExtension } = await import("./plugins/plugin-extensions.ts");
   const { store, engine, binding, endpoint, get, retry, sent } = fixture(t);
-  const provider = {
-    service: { close() {}, start() {}, sync() {} },
-    summaryTarget: id => id?.startsWith("ghwatch:") ? { bindingId: binding.id, header: "来源更新" } : undefined,
-  };
-  engine.providerRuntimes.set("fixture-provider", provider);
-  const task = store.createBackgroundTask({ requestId: "ghwatch:ghwatch:one:55", title: "提交", text: "更新" });
+  const watcher = store.background.createGitHubWatcher({
+    title: "测试监听",
+    endpointId: endpoint.id,
+    repo: "acme/demo",
+    notifyConnectorBindingId: binding.id,
+  }, Date.now());
+  t.after(() => replacePluginExtension("fixture-watcher-plugin"));
+  replacePluginExtension("fixture-watcher-plugin", {
+    slug: "fixture-watcher-plugin",
+    capabilitySlug: "fixture-watcher-plugin",
+    manifest: {
+      schemaVersion: 4,
+      kind: "plugin",
+      slug: "fixture-watcher-plugin",
+      name: "Fixture Watcher",
+      shortName: "Watcher",
+      version: "1.0.0",
+      category: "test",
+      tagline: "test",
+      riskLevel: "standard",
+      runtime: { mode: "daemon", transport: "stdio", entry: "worker.mjs", permissions: [] },
+      contributes: {
+        backgroundRuntime: {
+          syncEntity: "github_watcher",
+          watcherSummaryPrefix: "ghwatch:",
+          watcherSummaryHeaderTemplate: "来源更新",
+        },
+      },
+    },
+    platforms: [],
+    connectorMetas: [],
+  });
+  const task = store.createBackgroundTask({ requestId: `ghwatch:${watcher.id}:55`, title: "提交", text: "更新" });
   store.connectors.setEndpointEnabled(endpoint.id, false);
   engine.handleAutomationTaskFinished(task.id, "completed", "原通知");
   store.connectors.setEndpointEnabled(endpoint.id, true);
   const before = get(task.id);
   assert.equal(before.canRetry, true);
-  engine.providerRuntimes.delete("fixture-provider");
+  replacePluginExtension("fixture-watcher-plugin");
   assert.throws(() => retry(before), /变更/);
   assert.equal(sent.length, 0);
 });

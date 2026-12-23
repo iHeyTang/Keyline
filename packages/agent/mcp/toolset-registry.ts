@@ -1,4 +1,4 @@
-import {observeProviders} from "../connectors/provider-runtime.ts";
+import { observePluginExtensions } from "../plugins/plugin-extensions.ts";
 import type { PartnerCapabilityKey } from "../protocol.ts";
 import {
   bundledLegacyAliases, bundledLegacyToolsets, normalizeLegacyConnectorTool, wantsBrowserForUrl,
@@ -111,7 +111,7 @@ const baseAliases: Readonly<Record<string,string>> = {
 export const MCP_TOOLSET_METADATA = Object.create(null) as Record<McpToolsetId,McpToolsetMeta>;
 export const LEGACY_TO_CANONICAL_TOOL:Record<string,string> = Object.create(null);
 export const MCP_TOOLSET_ORDER:McpToolsetId[]=[];
-observeProviders(()=>{
+observePluginExtensions(()=>{
   for(const table of [MCP_TOOLSET_METADATA,LEGACY_TO_CANONICAL_TOOL]) {
     for(const key of Object.keys(table)) Reflect.deleteProperty(table,key);
   }

@@ -6,7 +6,7 @@ import { checkCopilotAuth } from "./copilot-control.ts";
 import { type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import type {
   RuntimeAuthStateInfo,
   RuntimeAuthStatus,
@@ -20,6 +20,9 @@ import type {
 import {
   CLI_INSTALL_MAX_LOG_LINES,
   CLI_INSTALL_TIMEOUT_MS,
+  findManagedNpmCli,
+  queryManagedNpmVersion,
+  readManagedNpmSource,
   resolveCliPackageInstallPlan,
   spawnCliInstallJob,
   stripAnsi,
@@ -46,6 +49,7 @@ import {
   extractProviderConfigEnv,
   getProviderSlotMeta,
 } from "./runtime-pool.ts";
+import { localRuntimePath } from "./windows-path.ts";
 
 export { stripAnsi };
 
@@ -265,9 +269,10 @@ export class RuntimeLifecycleService {
   private readonly fetchImpl: typeof fetch;
   private readonly onProviderUpsert: (input: RuntimeProviderInput) => RuntimeProviderRecord;
   private readonly onProviderUpdated?: () => void;
-  private readonly updateCache = new Map<string, RuntimeUpdateInfo>();
+  private readonly updateCache = new Map<string, { info: RuntimeUpdateInfo; sourceKey?: string }>();
   private readonly authCache = new Map<string, RuntimeAuthStateInfo>();
   private readonly installJobs = new Map<string, CliInstallProcessHandle<RuntimeInstallJob>>();
+  private readonly preparingInstalls = new Set<RuntimePreset>();
   private readonly loginJobs = new Map<string, InternalLoginJob>();
 
   constructor(options: RuntimeLifecycleOptions) {
@@ -377,13 +382,30 @@ export class RuntimeLifecycleService {
         };
       }
 
+      const npmPrefix = managedNpmPrefixDir(this.dataDir);
+      const command = localRuntimePath(provider.command ?? "");
+      const fromPrefix = relative(localRuntimePath(npmPrefix), command);
+      const managed = isAbsolute(command) && !isAbsolute(fromPrefix)
+        && fromPrefix !== ".." && !fromPrefix.startsWith(`..${sep}`);
+      const managedPackage = managed && entry.packageSpec?.manager === "npm" ? entry.packageSpec.packageName : undefined;
+      const npmSource = managedPackage
+        ? await readManagedNpmSource(npmPrefix, managedPackage).catch(() => undefined)
+        : undefined;
+      const sourceKey = npmSource?.cacheKey;
       const cached = this.updateCache.get(provider.id);
-      if (!options.force && cached && now - cached.checkedAt < UPDATE_CACHE_TTL_MS && cached.installedVersion === installedVersion) {
-        return cached;
+      if (!options.force && (!managedPackage || npmSource) && cached && cached.sourceKey === sourceKey
+        && now - cached.info.checkedAt < UPDATE_CACHE_TTL_MS && cached.info.installedVersion === installedVersion) {
+        return cached.info;
       }
 
-      const fetched = await this.fetchLatestPackageVersion(entry);
-      const latestVersion = fetched.version;
+      let fetched: { version?: string; error?: string };
+      if (managedPackage) {
+        const unavailable = { error: "无法获取 Keyline 托管 npm 最新版本。" };
+        fetched = npmSource ? await queryManagedNpmVersion(npmPrefix, managedPackage, npmSource).catch(() => unavailable) : unavailable;
+      } else {
+        fetched = await this.fetchLatestPackageVersion(entry);
+      }
+      const latestVersion = extractSemver(fetched.version);
       const updateAvailable = Boolean(
         installedVersion && latestVersion && compareSemver(latestVersion, installedVersion) > 0,
       );
@@ -398,7 +420,7 @@ export class RuntimeLifecycleService {
         checkedAt: now,
         ...(fetched.error ? { error: fetched.error } : {}),
       };
-      this.updateCache.set(provider.id, info);
+      if (!managedPackage || !fetched.error) this.updateCache.set(provider.id, { info, sourceKey });
       return info;
     }));
   }
@@ -572,7 +594,7 @@ export class RuntimeLifecycleService {
     entry: RuntimeCatalogEntry,
     action: "install" | "upgrade",
     existing?: RuntimeProviderRecord,
-    managedNpm = false,
+    options: { managedNpm?: boolean } = {},
   ): Promise<CliInstallPlan> {
     const spec = entry.packageSpec;
     if (!spec || !canAutoInstallRuntime(entry, process.platform === "win32")) {
@@ -593,7 +615,7 @@ export class RuntimeLifecycleService {
     // New machines may have no package manager. Prefer the vendor's native
     // installer in that case, using the same HTTPS script path as other CLIs.
     const nativeFallback = spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32"
-      && (entry.preset === "kimi" || !resolveExecutable("npm"));
+      && (entry.preset === "kimi" || (!findManagedNpmCli() && !resolveExecutable("npm")));
     if (spec.manager === "script" || nativeFallback) {
       const scriptUrl = spec.scriptUrl;
       if (!scriptUrl || !scriptUrl.startsWith("https://")) {
@@ -680,7 +702,10 @@ export class RuntimeLifecycleService {
         installFlags: spec.installFlags,
         // First-use installations should not depend on global write access or
         // replace a command outside Keyline. Settings keeps the original policy.
-        npmMode: managedNpm || entry.preset === "kimi" ? "isolated_prefix" : "auto_global_or_managed",
+        npmMode: options.managedNpm || entry.preset === "kimi"
+          || (entry.preset === "codebuddy" && action === "install")
+          ? "isolated_prefix"
+          : "auto_global_or_managed",
         managedPrefixDir: managedNpmPrefixDir(this.dataDir),
         managedPrefixLabel: "<Keyline 托管目录>",
         existingCommandPath: existing?.command,
@@ -698,20 +723,28 @@ export class RuntimeLifecycleService {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry) throw new Error(`未找到引擎预设：${preset}`);
 
-    // Reuse an already-running job for the same preset to prevent duplicate concurrent installs
+    const action = existing?.available ? "upgrade" : "install";
+    const providerId = existing?.id ?? entry.id;
+    // Reuse an already-running job for the same preset to prevent duplicate concurrent installs.
     for (const active of this.installJobs.values()) {
       if (active.record.preset === preset && active.record.status === "running") {
         return active.snapshot();
       }
     }
 
-    const action: "install" | "upgrade" = existing?.available ? "upgrade" : "install";
-    const plan: CliInstallPlan = await this.resolveInstallCommand(entry, action, existing, options.managedNpm);
+    if (this.preparingInstalls.has(preset)) throw new Error("此工具的安装任务正在准备，请稍后重试。");
+    this.preparingInstalls.add(preset);
+    let plan: CliInstallPlan;
+    try {
+      plan = await this.resolveInstallCommand(entry, action, existing, options);
+    } finally {
+      this.preparingInstalls.delete(preset);
+    }
     const jobId = `rtjob:${randomUUID().slice(0, 12)}`;
     const record: RuntimeInstallJob = {
       jobId,
       preset: entry.preset,
-      providerId: existing?.id ?? entry.id,
+      providerId,
       name: entry.shortName,
       action,
       manager: plan.manager,

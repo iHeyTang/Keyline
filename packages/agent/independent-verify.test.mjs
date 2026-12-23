@@ -571,7 +571,7 @@ test("independent_verify inside a Matter dispatches a non-blocking visible group
     assert.ok(reviewTask);
     assert.equal(reviewTask.taskKind, "review");
     assert.equal(reviewTask.assigneeAgentId, reviewer.id);
-    assert.equal(reviewTask.executionSafetyMode, undefined);
+    assert.equal(reviewTask.executionSafetyMode, "auto_approve");
     const prompt = engine.v2PromptLines(reviewer, true, reviewTask.id, DEFAULT_CHANNEL_ID).join("\n");
     assert.match(prompt, /从新会话开始/);
     assert.doesNotMatch(prompt, /无污染|干净上下文/);

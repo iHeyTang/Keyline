@@ -1,11 +1,7 @@
 import { readRemoteArtifact } from "./artifact-download.ts";
 
-// Match the device-scoped offline reads and queued actions supported by Cloud.
-export const OFFLINE_WORKSPACE_METHODS = new Set([
-  "channel_workspace_bundle", "snapshot", "matter_xray", "run_trace", "doc_get", "doc_list", "approvals_list",
-  "organizations_list", "agents_list", "channels_list", "matters_list", "projects_list", "background_snapshot",
-  "matter_create", "send", "matter_instruct",
-]);
+// Zero-retention cloud: workspace reads and actions require the selected desktop workstation online.
+export const OFFLINE_WORKSPACE_METHODS = new Set<string>();
 
 export function pickBrowserFiles(limit: number): Promise<Array<{
   id: string;

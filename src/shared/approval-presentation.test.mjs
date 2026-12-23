@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CUSTOM_DECISION_OPTION_ID,
   approvalDraftState,
   countPendingChatApprovalsByChannel,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
   formatApprovalTabLabel,
   formatInboxItemCompactLabel,
+  formatResolvedApprovalOptionLabel,
   getSecretInputCopy,
   groupPendingInboxItems,
   normalizeApprovalRequests,
@@ -796,6 +798,96 @@ test("pickRemoteApproveOptionId never selects destructive option at index 0 and 
 
   assert.equal(pickRemoteApproveOptionId(undefined), undefined);
   assert.equal(pickRemoteRejectOptionId(undefined), "cancel");
+});
+
+test("owner_escalation unifies all decisions as options + built-in Other and formats resolved labels accurately", async () => {
+  const simpleDecision = makeApproval({
+    id: "ap-simple-decision",
+    actionKind: "owner_escalation",
+    title: "是否允许隔离预发配置？",
+    summary: "确认变更范围。",
+    options: [
+      { id: "iso_only", label: "仅允许隔离预发", description: "限原项目实测", tone: "primary", recommended: true },
+      { id: "reject", label: "暂不采用", description: "先不执行", tone: "destructive" },
+    ],
+    detail: { questionKind: "judgment" },
+  });
+  const meta = extractApprovalDetailSummary(simpleDecision);
+  assert.equal(meta.supportsCustomDecision, true);
+  assert.equal(meta.shouldRenderChoiceList, true);
+
+  // Even a compact owner_escalation without descriptions uses the unified choice list + Other card
+  const minimalDecision = makeApproval({
+    id: "ap-minimal-decision",
+    actionKind: "owner_escalation",
+    title: "是否继续发布？",
+    summary: "确认发布动作。",
+    options: [
+      { id: "yes", label: "继续发布" },
+      { id: "no", label: "暂缓", tone: "destructive" },
+    ],
+    detail: {},
+  });
+  assert.equal(extractApprovalDetailSummary(minimalDecision).shouldRenderChoiceList, true);
+  assert.equal(extractApprovalDetailSummary(minimalDecision).supportsCustomDecision, true);
+
+  // formatResolvedApprovalOptionLabel handles custom_input and distinguishes external_send reject vs generic reject
+  assert.equal(
+    formatResolvedApprovalOptionLabel({ ...simpleDecision, chosenOptionId: CUSTOM_DECISION_OPTION_ID }),
+    "自定义拍板指示",
+  );
+  assert.equal(
+    formatResolvedApprovalOptionLabel({
+      actionKind: "owner_escalation",
+      chosenOptionId: "reject",
+      options: [],
+      detail: {},
+    }),
+    "暂不采用",
+  );
+  assert.equal(
+    formatResolvedApprovalOptionLabel({
+      actionKind: "external_send",
+      chosenOptionId: "reject",
+      options: [],
+      detail: {},
+    }),
+    "取消发送",
+  );
+
+  // Structural guarantees: unified Other option lives inside the choice list, no exam-type questionKind badge,
+  // DecisionCard surfaces inline errors, SecretBlindInputForm keeps non-overlapping scrollable body + footer.
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const dockSrc = readFileSync(join(here, "../panels/ComposerApprovalDock.tsx"), "utf8");
+  const paperclipSrc = readFileSync(join(here, "../panels/PaperclipViews.tsx"), "utf8");
+  const secretFormSrc = readFileSync(join(here, "../panels/SecretBlindInputForm.tsx"), "utf8");
+  const inboxSrc = readFileSync(join(here, "../panels/InboxView.tsx"), "utf8");
+  const railCss = readFileSync(join(here, "../panels/styles/desk-workbench-and-rail.css"), "utf8");
+
+  assert.match(dockSrc, /pp-approval-dock-choices/);
+  assert.match(dockSrc, /pp-decision-other-item/);
+  assert.match(dockSrc, /CUSTOM_DECISION_OPTION_ID/);
+  assert.match(dockSrc, /createImeCompositionGuard/);
+  assert.match(dockSrc, /busyOptionId === opt\.id/);
+  assert.doesNotMatch(dockSrc, /questionKindLabel/);
+
+  assert.match(paperclipSrc, /pp-decision-other-item/);
+  assert.match(paperclipSrc, /CUSTOM_DECISION_OPTION_ID/);
+  assert.match(paperclipSrc, /pp-decision-card-error/);
+  assert.doesNotMatch(paperclipSrc, /questionKindLabel/);
+
+  assert.match(secretFormSrc, /createImeCompositionGuard/);
+  assert.match(secretFormSrc, /pp-secret-progress/);
+  assert.match(secretFormSrc, /pp-secret-body/);
+  assert.match(secretFormSrc, /pp-secret-footer/);
+  assert.match(railCss, /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-body\s*\{[^}]*overflow-y:\s*auto;/);
+  assert.match(railCss, /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-footer\s*\{[^}]*border-top:/);
+  assert.match(railCss, /\.pp-approval-dock-choices\s*\{[^}]*overflow-y:\s*auto;/);
+  assert.match(inboxSrc, /formatResolvedApprovalOptionLabel/);
+  assert.match(inboxSrc, /isCustomDecisionOptionId/);
 });
 
 

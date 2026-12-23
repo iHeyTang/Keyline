@@ -1,7 +1,16 @@
 import test from "node:test";
 import { composeComposerPrompt } from "../../packages/agent/composer-commands.ts";
 import assert from "node:assert/strict";
-import { browserScopeId, canPresentBrowser, capturePoint, cropBounds, isConversationTab } from "./browser-collaboration.ts";
+import {
+  browserScopeId,
+  canPresentBrowser,
+  capturePoint,
+  collectScopedAgentTabUrls,
+  cropBounds,
+  isConversationTab,
+  isScopedConversation,
+  selectAutoOpenAgentBrowserTab,
+} from "./browser-collaboration.ts";
 import { agentInternalLink } from "../panels/agent-links.ts";
 
 test("presentations never switch channels, open background matters, override manual control or undo a dismissal", () => {
@@ -20,6 +29,95 @@ test("presentations never switch channels, open background matters, override man
   assert.notEqual(browserScopeId(scope), browserScopeId({ kind: "matter", taskId: "chat" }));
   assert.equal(isConversationTab({ owner: { channelId: "chat", agentId: "other" } }, scope), false);
   assert.equal(isConversationTab({ owner: { channelId: "chat", agentId: "a" } }, scope), true);
+});
+
+test("sidebar auto-opens agent-visited pages on entry and live visits while respecting dismissals, human takeover, and deep-linked panels", () => {
+  const taskScope = { kind: "matter", taskId: "root" };
+  const partnerScope = { kind: "agent", channelId: "ch_1", agentId: "ag_1" };
+  const unscoped = { kind: "agent" };
+  assert.equal(isScopedConversation(taskScope), true);
+  assert.equal(isScopedConversation(partnerScope), true);
+  assert.equal(isScopedConversation(unscoped), false);
+
+  const tabA = {
+    tabId: "t_a",
+    url: "https://docs.example.com/a",
+    owner: { kind: "agent", rootTaskId: "root", taskId: "sub", agentId: "ag_1" },
+    controlState: "agent",
+    createdAt: 100,
+    updatedAt: 100,
+    lastAgentActivityAt: 200,
+  };
+  const tabB = {
+    tabId: "t_b",
+    url: "https://docs.example.com/b",
+    owner: { kind: "agent", rootTaskId: "root", taskId: "sub", agentId: "ag_1" },
+    controlState: "awaiting_human",
+    createdAt: 110,
+    updatedAt: 110,
+    lastAgentActivityAt: 150,
+  };
+  const userTab = {
+    tabId: "t_u",
+    url: "https://notes.example.com",
+    owner: { kind: "user", rootTaskId: "root" },
+    controlState: "idle",
+    createdAt: 300,
+    updatedAt: 300,
+  };
+
+  // Unscoped standalone sidebar never auto-opens agent tabs.
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(unscoped, [tabA], { dismissed: false, previousAgentTabUrls: null }),
+    null,
+  );
+
+  // Initial entry into a conversation with agent tabs opens the highest-priority agent tab.
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(taskScope, [userTab, tabA, tabB], { dismissed: false, previousAgentTabUrls: null })?.tabId,
+    "t_b",
+  );
+  // Deep-linked non-blank sidebar panel (files/wiki/tools) is not overridden on initial entry.
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(taskScope, [tabA], {
+      dismissed: false,
+      sidebarShowingOtherPanel: true,
+      previousAgentTabUrls: null,
+    }),
+    null,
+  );
+  // Manual dismissal suppresses auto-open.
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(taskScope, [tabA], { dismissed: true, previousAgentTabUrls: null }),
+    null,
+  );
+
+  // Live update: no new visit -> returns null.
+  const seen = collectScopedAgentTabUrls(taskScope, [tabA]);
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(taskScope, [tabA], { dismissed: false, previousAgentTabUrls: seen }),
+    null,
+  );
+  // Live update: brand-new agent tab opens automatically.
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(taskScope, [tabA, tabB], { dismissed: false, previousAgentTabUrls: seen })?.tabId,
+    "t_b",
+  );
+  // Live update: agent navigates an existing tab to a new URL while user is not viewing it.
+  const navigatedA = { ...tabA, url: "https://docs.example.com/next" };
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(taskScope, [navigatedA], { dismissed: false, previousAgentTabUrls: seen })?.tabId,
+    "t_a",
+  );
+  // Human manual control on another tab is never interrupted.
+  assert.equal(
+    selectAutoOpenAgentBrowserTab(taskScope, [tabA, tabB], {
+      dismissed: false,
+      currentTab: { tabId: "t_a", controlState: "human" },
+      previousAgentTabUrls: seen,
+    }),
+    null,
+  );
 });
 
 test("sidebar links preserve encoded project URLs and reject unsafe destinations", () => {

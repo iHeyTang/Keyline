@@ -6,6 +6,7 @@ import type { MatterThreadReceipt, MatterWikiReceiptFile } from "../shared/matte
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import { UnifiedDiffView, type WikiDiffRpcResponse } from "./ProjectWikiHistoryDrawer";
 import { getActionTypeLabel, StagedActionDetailModal } from "./StagedActionsPanel";
+import { browserLinkHref } from "./browser-links";
 import "./project-wiki.css";
 
 interface MatterRollbackRpcResult {
@@ -297,6 +298,7 @@ export function MatterThreadReceiptRow({
               <button
                 type="button"
                 className="pp-auto-inline-link"
+                data-browser-link-href={browserLinkHref(resultLink)}
                 onClick={() => onOpenLink(resultLink)}
               >
                 {prUrl ? tr("查看 PR ↗", "View PR ↗") : tr("查看记录 ↗", "View Record ↗")}

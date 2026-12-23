@@ -12,6 +12,22 @@ import type {
   RuntimeSlotRole,
 } from "./protocol.ts";
 import {
+  failoverTargetIdentity,
+  getEngineFailoverRules,
+  isSameFailoverTarget,
+  matchFailoverRule,
+  normalizeEngineFailoverPolicy,
+  sameFailoverModelId,
+} from "./runtime-failover-policy.ts";
+export {
+  failoverTargetIdentity,
+  getEngineFailoverRules,
+  isSameFailoverTarget,
+  matchFailoverRule,
+  normalizeEngineFailoverPolicy,
+  sameFailoverModelId,
+};
+import {
   findRuntimeCatalogEntry,
   runtimeEngineKey,
   RUNTIME_CATALOG_BY_ID,
@@ -409,51 +425,66 @@ export function normalizePresetPoolPolicy(
   };
 }
 
-export function normalizeEngineFailoverPolicy(raw: unknown, engineKey: string): RuntimeEngineFailoverPolicy {
-  const policy = asRecord(raw);
-  const entries = Array.isArray(policy?.backupEngineKeys) ? policy.backupEngineKeys : [];
-  const backupEngineKeys = [...new Set(entries.filter((key): key is string =>
-    typeof key === "string" && key !== engineKey && /^(?:id|preset):.{1,128}$/.test(key),
-  ))];
-  const reserve = policy?.reservePercent;
-  const reservePercent = typeof reserve === "number" && Number.isFinite(reserve)
-    ? Math.max(0, Math.min(99, Math.round(reserve)))
-    : 0;
-  const preferred = policy?.preferredEngineKey;
-  const rawModels = asRecord(policy?.backupModels);
-  const backupModels: Record<string, string> = {};
-  for (const key of backupEngineKeys) {
-    const rawModel = rawModels?.[key];
-    const model = typeof rawModel === "string" ? rawModel.trim() : "";
-    if (model && model.length <= 160 && !/[\0\r\n]/.test(model)) backupModels[key] = model;
-  }
-  return {
-    backupEngineKeys,
-    ...(Object.keys(backupModels).length ? { backupModels } : {}),
-    reservePercent,
-    ...(typeof preferred === "string" && backupEngineKeys.includes(preferred) ? { preferredEngineKey: preferred } : {}),
-  };
+export interface RuntimeExecutionTarget {
+  provider: RuntimeProviderRecord;
+  /** Explicit target model for this step. Omitted means inherit slot/CLI default (or partner override on primary). */
+  model?: string;
+  /** True when this step was introduced by a failover rule's backup list (including same-engine model backups). */
+  isBackup?: boolean;
+}
+
+function isExecutionTarget(
+  value: RuntimeProviderRecord | RuntimeExecutionTarget,
+): value is RuntimeExecutionTarget {
+  return "provider" in value && Boolean((value as RuntimeExecutionTarget).provider);
 }
 
 /** Resolve a single attempt without changing the partner or a shared slot's defaults. */
 export function resolveRuntimeAttempt(
   agent: AgentProfile,
-  provider: RuntimeProviderRecord,
+  providerOrTarget: RuntimeProviderRecord | RuntimeExecutionTarget,
   bound: RuntimeProviderRecord | undefined,
   settings: RuntimePoolSettings,
-  routedModel?: string,
 ) {
+  const isTarget = isExecutionTarget(providerOrTarget);
+  const provider = isTarget ? providerOrTarget.provider : providerOrTarget;
+  const targetModel = isTarget ? providerOrTarget.model?.trim() || undefined : undefined;
+  const isBackup = isTarget ? Boolean(providerOrTarget.isBackup) : false;
+
   const boundKey = bound && runtimeEngineKey(bound);
   const targetKey = runtimeEngineKey(provider);
   const sameEngine = provider.id === agent.runtimeProviderId || targetKey === boundKey;
-  // A sibling slot keeps partner overrides. A different engine must never
-  // inherit the original model, arguments or environment.
-  const inherited = sameEngine ? agent.runtimeOverride : undefined;
-  const backupModel = !sameEngine && boundKey
-    ? settings.failoverByEngine?.[boundKey]?.backupModels?.[targetKey]
-    : undefined;
-  const selected = routedModel || backupModel;
-  const runtimeOverride = selected ? { ...inherited, model: selected } : inherited;
+
+  let runtimeOverride: Record<string, unknown> | undefined;
+  if (isBackup) {
+    if (sameEngine) {
+      // Same-engine model failover preserves non-model slot/arg overrides while switching model.
+      runtimeOverride = targetModel
+        ? { ...(agent.runtimeOverride ?? {}), model: targetModel }
+        : agent.runtimeOverride;
+    } else {
+      // A different engine must never inherit the original model, arguments or environment.
+      runtimeOverride = targetModel ? { model: targetModel } : undefined;
+    }
+  } else if (isTarget) {
+    runtimeOverride = sameEngine
+      ? agent.runtimeOverride
+      : (targetModel ? { model: targetModel } : undefined);
+  } else {
+    // Legacy call site passing a bare RuntimeProviderRecord without RuntimeExecutionTarget.
+    const inherited = sameEngine ? agent.runtimeOverride : undefined;
+    let backupModel: string | undefined;
+    if (!sameEngine && boundKey) {
+      const primaryModel = (typeof agent.runtimeOverride?.model === "string" && agent.runtimeOverride.model.trim())
+        || (typeof bound?.config?.model === "string" && bound.config.model.trim())
+        || undefined;
+      const matched = matchFailoverRule(settings.failoverByEngine?.[boundKey], primaryModel, boundKey);
+      backupModel = matched?.backups.find((target) => target.engineKey === targetKey)?.model
+        ?? settings.failoverByEngine?.[boundKey]?.backupModels?.[targetKey];
+    }
+    runtimeOverride = backupModel ? { model: backupModel } : inherited;
+  }
+
   const attemptAgent = provider.id === agent.runtimeProviderId && runtimeOverride === agent.runtimeOverride
     ? agent
     : { ...agent, runtimeProviderId: provider.id, runtimeOverride };
@@ -483,7 +514,7 @@ export function normalizeRuntimePoolSettings(
   const failoverByEngine = Object.fromEntries(
     Object.entries(asRecord(rec?.failoverByEngine) ?? {})
       .map(([key, policy]) => [key, normalizeEngineFailoverPolicy(policy, key)] as const)
-      .filter(([, policy]) => policy.backupEngineKeys.length > 0),
+      .filter(([, policy]) => (policy.rules?.length ?? 0) > 0 || policy.backupEngineKeys.length > 0),
   );
   return { byPreset, ...(Object.keys(failoverByEngine).length ? { failoverByEngine } : {}) };
 }
@@ -521,6 +552,8 @@ export function mergeRuntimePoolPolicyPatch(
 }
 
 export interface PooledProviderChainResolution extends ProviderChainResolution {
+  /** Ordered `(provider, model)` execution targets, including same-engine model backups. */
+  targets?: RuntimeExecutionTarget[];
   /** Present when multi-slot pool scheduling actively selected the initial provider. */
   poolSelection?: {
     preset: string;
@@ -549,13 +582,14 @@ function remainingQuotaPercent(health?: RuntimeQuickHealth): number | undefined 
 
 interface RuntimeChainInput {
   primaryProviderId: string;
+  primaryModel?: string;
   pinProviderSlot?: boolean;
   fallbackProviderIds?: readonly string[];
   overrideProviderId?: string;
   stickyProviderId?: string;
   allProviders: readonly RuntimeProviderRecord[];
   poolSettings?: RuntimePoolSettings;
-  getHealth?: (provider: RuntimeProviderRecord) => RuntimeQuickHealth;
+  getHealth?: (provider: RuntimeProviderRecord, model?: string) => RuntimeQuickHealth;
   advanceCursor?: boolean;
 }
 
@@ -683,73 +717,213 @@ export class RuntimePoolScheduler {
     const bound = params.allProviders.find((provider) => provider.id === params.primaryProviderId);
     const boundKey = bound && runtimeEngineKey(bound);
     const policy = boundKey ? params.poolSettings?.failoverByEngine?.[boundKey] : undefined;
-    if (!bound || !policy?.backupEngineKeys.length) return this.resolvePooledProviderChain(params);
+    const effectivePrimaryModel = params.primaryModel?.trim()
+      || (typeof bound?.config?.model === "string" && bound.config.model.trim())
+      || undefined;
+    const primaryHealthGetter = params.getHealth
+      ? (provider: RuntimeProviderRecord) => params.getHealth!(provider, effectivePrimaryModel)
+      : undefined;
+    const matchedRule = bound && boundKey
+      ? matchFailoverRule(policy, effectivePrimaryModel, boundKey)
+      : undefined;
 
-    const preferred = params.overrideProviderId ? undefined : policy.preferredEngineKey;
-    const orderedKeys = preferred
-      ? [preferred, ...policy.backupEngineKeys.filter((key) => key !== preferred)]
-      : policy.backupEngineKeys;
-    const backup = orderedKeys.flatMap((key) => {
+    if (!bound || !boundKey || !matchedRule?.backups.length) {
+      const resolved = this.resolvePooledProviderChain({ ...params, getHealth: primaryHealthGetter });
+      return {
+        ...resolved,
+        targets: resolved.chain.map((provider) => ({
+          provider,
+          ...(effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
+          isBackup: false,
+        })),
+      };
+    }
+
+    const rawPreferred = params.overrideProviderId ? undefined : matchedRule.preferredBackup;
+    const preferredAlreadyActive = Boolean(
+      rawPreferred
+      && rawPreferred.engineKey === boundKey
+      && effectivePrimaryModel
+      && sameFailoverModelId(rawPreferred.model, effectivePrimaryModel),
+    );
+    const preferred = preferredAlreadyActive ? undefined : rawPreferred;
+    const orderedBackupSpecs = preferred
+      ? [preferred, ...matchedRule.backups.filter((spec) => !isSameFailoverTarget(spec, preferred))]
+      : matchedRule.backups;
+
+    const backupTargets: RuntimeExecutionTarget[] = [];
+    const seenBackupSteps = new Set<string>();
+    const pushBackupTarget = (provider: RuntimeProviderRecord, model?: string) => {
+      const cleanModel = model?.trim() || undefined;
+      const stepKey = `${provider.id}::${(cleanModel ?? "").toLowerCase()}`;
+      if (seenBackupSteps.has(stepKey)) return;
+      seenBackupSteps.add(stepKey);
+      backupTargets.push({
+        provider,
+        ...(cleanModel ? { model: cleanModel } : {}),
+        isBackup: true,
+      });
+    };
+
+    for (const spec of orderedBackupSpecs) {
+      const specModel = spec.model?.trim() || undefined;
+      if (spec.engineKey === boundKey) {
+        // Same-engine model failover requires a distinct concrete model.
+        if (!specModel || (effectivePrimaryModel && sameFailoverModelId(specModel, effectivePrimaryModel))) {
+          continue;
+        }
+        const sameEngineSlots = params.pinProviderSlot || isOAuthIsolatedSlot(bound)
+          ? [bound]
+          : (() => {
+            const eligible = params.allProviders.filter((provider) =>
+              runtimeEngineKey(provider) === boundKey && isEngineBackupSlot(provider),
+            );
+            const representative = eligible.find((provider) => provider.id === bound.id)
+              ?? eligible.find(isPrimaryCatalogProvider)
+              ?? eligible[0];
+            if (!representative) return [bound];
+            return this.resolvePooledProviderChain({
+              primaryProviderId: representative.id,
+              allProviders: eligible,
+              poolSettings: params.poolSettings,
+              getHealth: params.getHealth ? (provider) => params.getHealth!(provider, specModel) : undefined,
+              advanceCursor: false,
+            }).chain;
+          })();
+        for (const slot of sameEngineSlots) {
+          pushBackupTarget(slot, specModel);
+        }
+        continue;
+      }
+
       const eligible = params.allProviders.filter((provider) =>
-        runtimeEngineKey(provider) === key && isEngineBackupSlot(provider) && !isSameVendorOAuthFallbackBlocked(bound, provider),
+        runtimeEngineKey(provider) === spec.engineKey
+        && isEngineBackupSlot(provider)
+        && !isSameVendorOAuthFallbackBlocked(bound, provider),
       );
       const representative = eligible.find(isPrimaryCatalogProvider) ?? eligible[0];
-      if (!representative) return [];
-      return this.resolvePooledProviderChain({
+      if (!representative) continue;
+      const expanded = this.resolvePooledProviderChain({
         primaryProviderId: representative.id,
         allProviders: eligible,
         poolSettings: params.poolSettings,
-        getHealth: params.getHealth,
+        getHealth: params.getHealth ? (provider) => params.getHealth!(provider, specModel) : undefined,
         advanceCursor: false,
       }).chain;
-    });
+      for (const slot of expanded) {
+        pushBackupTarget(slot, specModel);
+      }
+    }
 
     if (params.overrideProviderId?.trim()) {
-      return this.resolvePooledProviderChain({ ...params, fallbackProviderIds: backup.map((provider) => provider.id) });
+      const overrideResolved = this.resolvePooledProviderChain({
+        ...params,
+        getHealth: primaryHealthGetter,
+        fallbackProviderIds: [],
+      });
+      const overrideTargets: RuntimeExecutionTarget[] = overrideResolved.chain.map((provider) => ({
+        provider,
+        ...(provider.id === bound.id && effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
+        isBackup: false,
+      }));
+      const seen = new Set(overrideTargets.map((t) => `${t.provider.id}::${(t.model ?? "").toLowerCase()}`));
+      for (const backup of backupTargets) {
+        const stepKey = `${backup.provider.id}::${(backup.model ?? "").toLowerCase()}`;
+        if (seen.has(stepKey)) continue;
+        seen.add(stepKey);
+        overrideTargets.push(backup);
+      }
+      return {
+        ...overrideResolved,
+        chain: overrideTargets.map((target) => target.provider),
+        targets: overrideTargets,
+      };
     }
 
-    const primary = this.resolvePooledProviderChain({ ...params, advanceCursor: false });
-    const healthy = (provider: RuntimeProviderRecord) => isProviderHealthy(provider, params.getHealth?.(provider));
-    const healthyBackup = backup.filter(healthy);
+    const primary = this.resolvePooledProviderChain({ ...params, getHealth: primaryHealthGetter, advanceCursor: false });
+    const primaryTargets: RuntimeExecutionTarget[] = primary.chain.map((provider) => ({
+      provider,
+      ...(effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
+      isBackup: false,
+    }));
+    const targetHealth = (target: RuntimeExecutionTarget) => params.getHealth?.(target.provider, target.model);
+    const healthyTarget = (target: RuntimeExecutionTarget) => isProviderHealthy(target.provider, targetHealth(target));
+    const healthyBackup = backupTargets.filter(healthyTarget);
+    const unhealthyBackup = backupTargets.filter((target) => !healthyTarget(target));
+
     if (!preferred && healthyBackup.length === 0) {
-      const resolved = this.resolvePooledProviderChain(params);
-      return { ...resolved, chain: [...resolved.chain, ...backup] };
+      const resolved = this.resolvePooledProviderChain({ ...params, getHealth: primaryHealthGetter });
+      const resolvedPrimaryTargets: RuntimeExecutionTarget[] = resolved.chain.map((provider) => ({
+        provider,
+        ...(effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
+        isBackup: false,
+      }));
+      const combinedTargets = [...resolvedPrimaryTargets, ...backupTargets];
+      return {
+        ...resolved,
+        chain: combinedTargets.map((target) => target.provider),
+        targets: combinedTargets,
+      };
     }
-    const reservesQuota = (provider: RuntimeProviderRecord) => {
-      if (!policy.reservePercent) return false;
-      const remaining = remainingQuotaPercent(params.getHealth?.(provider));
-      return remaining !== undefined && remaining <= policy.reservePercent;
+
+    const reservesQuota = (target: RuntimeExecutionTarget) => {
+      if (!matchedRule.reservePercent) return false;
+      const remaining = remainingQuotaPercent(targetHealth(target));
+      return remaining !== undefined && remaining <= matchedRule.reservePercent;
     };
-    const primaryHealthy = primary.chain.filter(healthy);
+    const primaryHealthy = primaryTargets.filter(healthyTarget);
     const reservedPrimary = primaryHealthy.filter(reservesQuota);
 
-    // Manual selection excludes the main engine. Automatic reservation only
+    // Manual selection excludes the main model/engine. Automatic reservation only
     // changes priority: a backup can still fail after a healthy preflight.
-    const chain = preferred
-      ? [...healthyBackup, ...backup.filter((provider) => !healthy(provider))]
+    const targets: RuntimeExecutionTarget[] = preferred
+      ? [...healthyBackup, ...unhealthyBackup]
       : [
-          ...primaryHealthy.filter((provider) => !reservedPrimary.includes(provider)),
+          ...primaryHealthy.filter((target) => !reservedPrimary.includes(target)),
           ...healthyBackup,
           ...reservedPrimary,
-          ...primary.chain.filter((provider) => !healthy(provider) && !reservesQuota(provider)),
-          ...backup.filter((provider) => !healthy(provider)),
+          ...primaryTargets.filter((target) => !healthyTarget(target) && !reservesQuota(target)),
+          ...unhealthyBackup,
         ];
-    if (!preferred && primaryHealthy[0] === chain[0] && primary.chain[0] === chain[0]) {
-      const resolved = this.resolvePooledProviderChain(params);
-      return { ...resolved, chain };
+    const chain = targets.map((target) => target.provider);
+
+    if (!preferred && primaryHealthy[0] === targets[0] && primaryTargets[0] === targets[0]) {
+      const resolved = this.resolvePooledProviderChain({ ...params, getHealth: primaryHealthGetter });
+      return { ...resolved, chain, targets };
     }
 
-    const chosen = chain[0];
-    if (!chosen || runtimeEngineKey(chosen) === boundKey || !healthy(chosen)) return { chain };
+    const chosen = targets[0];
+    if (!chosen || !chosen.isBackup || !healthyTarget(chosen)) {
+      return {
+        chain,
+        targets,
+        ...(primary.preflightSwitch && chosen && chosen.provider.id === primary.preflightSwitch.toProvider.id
+          ? { preflightSwitch: primary.preflightSwitch }
+          : {}),
+      };
+    }
+
     const fromProvider = primary.preflightSwitch?.fromProvider ?? bound;
+    const sameEngineSwitch = runtimeEngineKey(chosen.provider) === boundKey;
+    const toModel = chosen.model
+      || (typeof chosen.provider.config?.model === "string" && chosen.provider.config.model.trim())
+      || undefined;
     const reason = preferred
-      ? "手动切换至备用引擎"
+      ? (sameEngineSwitch ? "手动切换至备用模型" : "手动切换至备用引擎")
       : reservedPrimary.length > 0
-        ? `主引擎剩余额度已达到 ${policy.reservePercent}% 自动切换阈值`
-        : describeFailoverReason(undefined, params.getHealth?.(fromProvider));
+        ? `主引擎剩余额度已达到 ${matchedRule.reservePercent}% 自动切换阈值`
+        : describeFailoverReason(undefined, params.getHealth?.(fromProvider, effectivePrimaryModel));
     return {
       chain,
-      preflightSwitch: { fromProvider, toProvider: chosen, reason, stage: "preflight" },
+      targets,
+      preflightSwitch: {
+        fromProvider,
+        ...(effectivePrimaryModel ? { fromModel: effectivePrimaryModel } : {}),
+        toProvider: chosen.provider,
+        ...(toModel ? { toModel } : {}),
+        reason,
+        stage: "preflight",
+      },
     };
   }
 

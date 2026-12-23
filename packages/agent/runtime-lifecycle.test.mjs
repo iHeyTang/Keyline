@@ -1,25 +1,43 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   RuntimeLifecycleService,
   compareSemver,
   extractSemver,
   managedNpmBinDir,
+  managedNpmPrefixDir,
   parseAuthStatusOutput,
   parseLoginLineSignals,
   stripAnsi,
 } from "./runtime-lifecycle.ts";
 import { writeMockRuntime } from "./test-runtime-fixture.mjs";
 import { discoverRuntimeModels } from "./runtime-adapter.ts";
+import { resolveCliPackageInstallPlan } from "./cli-package-installer.ts";
 
 function makeTempDir(t, prefix) {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("a managed npm install runs the agent's Node with its paired npm CLI", async t => {
+  const managedPrefixDir = makeTempDir(t, "keyline-managed-npm-");
+  const plan = await resolveCliPackageInstallPlan({
+    manager: "npm",
+    packageName: "@tencent-ai/codebuddy-code",
+    npmMode: "isolated_prefix",
+    managedPrefixDir,
+  });
+  assert.equal(plan.executable, process.execPath);
+  assert.match(plan.args[0], /[/\\]npm[/\\]bin[/\\]npm-cli\.js$/);
+  assert.deepEqual(plan.args.slice(1, 4), ["install", "--prefix", realpathSync(managedPrefixDir)]);
+});
 
 test("extractSemver and compareSemver handle real CLI version banners and prereleases", () => {
   assert.equal(extractSemver("codex-cli 0.174.0"), "0.174.0");
@@ -138,6 +156,110 @@ test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with cachi
   assert.equal(forced.length, 1);
   assert.equal(forced[0].latestVersion, "0.181.0");
   assert.equal(requestedUrls.length, useBrew ? 5 : 4);
+});
+
+test("managed npm update checks follow a scoped registry change and never use the external lookup", async t => {
+  const dir = makeTempDir(t, "keyline-managed-updates-");
+  const requested = [];
+  const name = "@tencent-ai/codebuddy-code";
+  const registry = createServer((req, res) => {
+    const path = decodeURIComponent(req.url);
+    requested.push(path);
+    const version = path.startsWith("/first/") ? "2.10.1" : "2.10.2";
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ name, "dist-tags": { latest: version }, versions: { [version]: { name, version } } }));
+  });
+  registry.listen(0, "127.0.0.1");
+  await once(registry, "listening");
+  t.after(() => { registry.close(); registry.closeAllConnections(); });
+
+  const prefix = managedNpmPrefixDir(dir);
+  mkdirSync(prefix, { recursive: true });
+  writeFileSync(join(prefix, "package.json"), '{"private":true}');
+  const setSource = path => writeFileSync(join(prefix, ".npmrc"),
+    `@tencent-ai:registry=http://127.0.0.1:${registry.address().port}/${path}/\ncache=${join(dir, "cache")}\n`);
+  setSource("first");
+  const svc = new RuntimeLifecycleService({
+    dataDir: dir,
+    fetchImpl: () => assert.fail("managed providers should use the bundled npm client"),
+    onProviderUpsert: () => assert.fail("version checks should never mutate the provider"),
+  });
+  t.after(() => svc.shutdown());
+  const provider = { id: "rt:codebuddy", name: "WorkBuddy CLI", kind: "cli_process", preset: "codebuddy",
+    command: join(managedNpmBinDir(dir), process.platform === "win32" ? "codebuddy.cmd" : "codebuddy"),
+    config: {}, available: true, detectedVersion: "2.10.0", createdAt: 1, updatedAt: 1 };
+
+  assert.equal((await svc.checkUpdates([provider]))[0].latestVersion, "2.10.1");
+  assert.equal((await svc.checkUpdates([provider]))[0].latestVersion, "2.10.1");
+  assert.deepEqual(requested, [`/first/${name}`]);
+  setSource("second");
+  const [updated] = await svc.checkUpdates([provider]);
+  assert.equal(updated.latestVersion, "2.10.2");
+  assert.equal(updated.updateAvailable, true);
+  assert.deepEqual(requested, [`/first/${name}`, `/second/${name}`]);
+  assert.doesNotMatch(JSON.stringify(updated), /127\.0\.0\.1|registry/);
+});
+
+test("a managed npm engine install checks public registries and reports the original source when all are unreachable", async t => {
+  const dir = makeTempDir(t, "keyline-npm-registry-fallback-");
+  const attempts = [];
+  const proxy = createServer();
+  proxy.on("connect", (req, socket) => {
+    attempts.push(req.url);
+    socket.destroy();
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => { proxy.close(); proxy.closeAllConnections(); });
+
+  const prefix = managedNpmPrefixDir(dir);
+  mkdirSync(prefix, { recursive: true });
+  const userConfig = join(dir, "user.npmrc");
+  const globalConfig = join(dir, "global.npmrc");
+  writeFileSync(userConfig, "");
+  writeFileSync(globalConfig, "");
+  const npmrc = [
+    "registry=https://registry.npmjs.org/",
+    `userconfig=${userConfig.replaceAll("\\", "/")}`,
+    `globalconfig=${globalConfig.replaceAll("\\", "/")}`,
+    `https-proxy=http://127.0.0.1:${proxy.address().port}/`,
+    "noproxy=unused.invalid",
+    "fetch-retries=0",
+    `cache=${join(dir, "cache").replaceAll("\\", "/")}`,
+    "",
+  ].join("\n");
+  const npmrcPath = join(prefix, ".npmrc");
+  writeFileSync(npmrcPath, npmrc);
+  const svc = new RuntimeLifecycleService({ dataDir: dir, onProviderUpsert: () => assert.fail("the proxy never installs a package") });
+  t.after(() => svc.shutdown());
+  const waitForFailure = async started => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const job = svc.getInstallJob(started.jobId);
+      if (job.status !== "running") {
+        assert.equal(job.status, "failed");
+        return job;
+      }
+      await delay(50);
+    }
+    assert.fail("expected the job to fail through the local proxy");
+  };
+
+  const started = await svc.startInstallOrUpgrade("codebuddy");
+  const failed = await waitForFailure(started);
+  assert.deepEqual(failed.npmFailure, {
+    kind: "network",
+    registryHost: "registry.npmjs.org",
+  }, failed.logs.join("\n"));
+  assert.deepEqual(svc.listInstallJobs().map(job => job.jobId), [started.jobId]);
+  assert.deepEqual(new Set(attempts.slice(0, 3)), new Set([
+    "registry.npmjs.org:443",
+    "registry.npmmirror.com:443",
+    "mirrors.huaweicloud.com:443",
+  ]));
+  const installAttempts = attempts.slice(3);
+  assert.deepEqual(installAttempts, ["registry.npmjs.org:443"]);
+  assert.equal(readFileSync(npmrcPath, "utf8"), npmrc);
 });
 
 test("RuntimeLifecycleService runs terminal-free login job, captures URL/deviceCode/QR PNG, and updates auth status", async (t) => {

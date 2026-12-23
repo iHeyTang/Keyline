@@ -4,7 +4,7 @@ import { checkPluginUpdates, connectorRecovery } from "./plugin-management.ts";
 
 const plugin = {
   slug: "mail", enabled: false, installedAt: 10,
-  manifest: { version: "1.0.0", contributes: { provider: { id: "imap" } } },
+  manifest: { version: "1.0.0", contributes: { connectors: [{ platformId: "imap" }] } },
 };
 const source = {
   source: "cloud", templateKind: "plugin", templateSlug: "community-mail", templateId: "public-1",

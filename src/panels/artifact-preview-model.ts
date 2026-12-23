@@ -31,7 +31,7 @@ export interface ArtifactLike {
   size?: number;
 }
 
-const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|ogv|mkv)$/i;
+const VIDEO_EXT_RE = /\.(?:mp4|m4v|mov|webm|ogv|mkv|avi|wmv|flv|3gp)$/i;
 const AUDIO_EXT_RE = /\.(?:mp3|wav|m4a|aac|ogg|oga|opus|flac|aiff?|caf|weba)$/i;
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|jfif|gif|webp|avif|apng|bmp|ico|heic|heif|tiff?|svg)$/i;
 const PDF_EXT_RE = /\.pdf$/i;
@@ -111,6 +111,10 @@ const MIME_BY_EXT: Record<string, string> = {
   webm: "video/webm",
   ogv: "video/ogg",
   mkv: "video/x-matroska",
+  avi: "video/x-msvideo",
+  wmv: "video/x-ms-wmv",
+  flv: "video/x-flv",
+  "3gp": "video/3gpp",
   mp3: "audio/mpeg",
   wav: "audio/wav",
   m4a: "audio/mp4",

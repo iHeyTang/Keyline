@@ -34,7 +34,7 @@ const now = Date.now();
 const summary = {
   ok: true, account: { id: "user", email: "sample@example.invalid" }, isAdmin: false,
   ai: { enabled: true, remainingPercent: 94.5, resetsAt: now + 86400000, packRemainingPercent: 36 },
-  cloud: { storageMB: null, usedBytes: 3145728, retentionDays: 6, hubItems: null, usedHubItems: 5 },
+  cloud: { hubItems: null, usedHubItems: 5 },
   teams: [{id:"space", name:"Lab", role:"owner", seats:12, usedSeats:4, hubItems:56, usedHubItems:11}],
   plans: [plan, {...plan, id:"paused", active:false, name:"Paused"}],
   grants: ["active","expired","revoked"].map((status,i) => ({
@@ -99,18 +99,17 @@ test("services only show personal benefits, including when legacy servers send p
 test("summary shows only the combined percent, effective grants and usage", () => {
   const view = page();
   assert.match(view, /94.5%/);
-  assert.match(view, /3 MiB \/ (不限|Unlimited)/);
   assert.match(view, /AI 额度|AI allowance/);
   assert.match(view, /个人云服务|Personal cloud/);
-  assert.match(view, /远程执行任务需要目标电脑在线|must be online to run tasks/);
-  assert.doesNotMatch(view, /4 \/ 12/);
+  assert.match(view, /服务端不留存个人对话|No personal chats, tasks or attachments are stored/);
+  assert.doesNotMatch(view, /4 \/ 12|3 MiB|附件中转|File transfer/);
   assert.match(view, /5 \/ (不限|Unlimited)/);
   assert.match(view, /Snapshot-active/);
   assert.doesNotMatch(view, /可选套餐|Available plans|Sample description|12\.34/);
   assert.doesNotMatch(view, /987|36%|Snapshot-expired|Snapshot-revoked|Paused|Manage services|管理增值服务|Token|Buy now|立即购买/);
-  const empty = page({teams:[],plans:[],grants:[],ai:{...summary.ai,enabled:false},cloud:{...summary.cloud,storageMB:0}});
+  const empty = page({teams:[],plans:[],grants:[],ai:{...summary.ai,enabled:false},cloud:{...summary.cloud,enabled:false}});
   assert.match(empty, /未开通 AI|AI is disabled/);
-  assert.match(empty, /未开通附件中转|File transfer is disabled/);
+  assert.match(empty, /个人云服务未开通|Personal cloud is inactive/);
   assert.doesNotMatch(empty, /94.5%|Snapshot-/);
   assert.doesNotMatch(empty, /团队用量|Team usage/);
 });
@@ -118,31 +117,27 @@ test("summary shows only the combined percent, effective grants and usage", () =
 test("legacy storage, publication and seat grants do not count as personal usage", () => {
   const teams = [{...summary.teams[0], teamStorageMB:256, teamUsedBytes:8388608, teamRetentionDays:11}];
   const old = {...plan, kind:"team", name:"Legacy", limits:{seats:3,hubItems:10,teamStorageMB:1024,teamRetentionDays:14}};
-  const cloud = {...plan, id:"cloud", kind:"cloud", name:"Cloud", limits:{storageMB:128,retentionDays:9,hubItems:40}};
+  const cloud = {...plan, id:"cloud", kind:"cloud", name:"Cloud", limits:{hubItems:40}};
   const view = page({teams, plans:[old, cloud], grants:[{...summary.grants[0],subjectId:"space",plan:old}]});
-  assert.match(view, /共用个人容量|use your storage/);
   assert.match(view, /多个团队只计一次|multiple teams counts once/);
   assert.match(view, /我的共享资源|My Shared Resources/);
   assert.doesNotMatch(view, /<details[^>]* open=""/);
   assert.match(page({}, { resourceRequest: {} }), /<details[^>]* open=""[^>]*data-settings-target="personal-files"/);
-  assert.match(view, /3 MiB \/ (不限|Unlimited)/);
   assert.match(view, /5 \/ (不限|Unlimited)/);
-  assert.doesNotMatch(view, /11 \/ 56|8 MiB \/ 256 MiB|团队中转|Team transfer|1 GiB|14 天|14 days/);
+  assert.doesNotMatch(view, /11 \/ 56|8 MiB \/ 256 MiB|团队中转|Team transfer|1 GiB|14 天|14 days|个人中转/);
   assert.doesNotMatch(view, /Legacy|席位|seats|40 项私有发布|40 private publications/);
   assert.match(page({cloud:{...summary.cloud,hubItems:12}}), /5 \/ 12/);
-  const previous = page({teams,cloud:{storageMB:null,usedBytes:3145728,retentionDays:6}});
-  assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|共用个人容量|use your storage|我的共享资源|My Shared Resources/);
-  assert.match(previous, /3 MiB \/ (不限|Unlimited)/);
+  const previous = page({teams,cloud:{enabled:true}});
+  assert.doesNotMatch(previous, /私有发布|Private publications|11 \/ 56|我的共享资源|My Shared Resources/);
   assert.doesNotMatch(previous, /4 \/ 12/);
 });
 
-test("mobile shared resources open on their own page with the transfer list visible", () => {
+test("mobile shared resources open on their own page with personal resources visible", () => {
   const view = page({}, { view: "shared-resources" });
   assert.match(view, /kl-personal-library is-page/);
-  assert.match(view, /我的中转文件|My transfer files/);
-  assert.doesNotMatch(view, /<details|Keyline AI 剩余额度|Keyline AI remaining/);
+  assert.doesNotMatch(view, /<details|Keyline AI 剩余额度|Keyline AI remaining|我的中转文件|My transfer files/);
   assert.doesNotMatch(page({}, { view: "usage" }), /kl-personal-library/);
-  const legacy = page({ cloud: { storageMB: null, usedBytes: 0, retentionDays: 6 } }, { view: "shared-resources" });
+  const legacy = page({ cloud: { enabled: true } }, { view: "shared-resources" });
   assert.match(legacy, /当前无法查看共享资源|Shared resources are unavailable/);
 });
 
@@ -153,10 +148,10 @@ test("personal cloud must be active and the seven-day AI period starts at first 
   assert.match(inactive, /仍可接收团队分享|You can still receive team shares/);
   assert.match(inactive, /首次使用后每 7 天重置|Resets every 7 days from first use/);
   assert.match(inactive, /94\.5%/);
-  assert.doesNotMatch(inactive, /1970|每日额度|Daily allowance|多设备访问|Access across devices|3 MiB/);
+  assert.doesNotMatch(inactive, /1970|每日额度|Daily allowance|多设备在线访问|Live cross-device access|3 MiB/);
   const active = page({ ai: { ...ai, resetsAt: new Date(2030,0,21,16,33).valueOf() }, cloud: { ...summary.cloud, enabled: true } });
   assert.match(active, /下次为 [^<]*21[^<]*:33|Next reset [^<]*21[^<]*:33/);
-  assert.match(active, /多设备访问|Access across devices/);
+  assert.match(active, /多设备在线访问|Live cross-device access/);
   assert.doesNotMatch(active, /每日额度|Daily allowance|个人云服务未开通|Personal cloud is inactive/);
 });
 
@@ -179,11 +174,11 @@ test("older servers cannot expose trial activation in workbench settings", async
 test("each personal bundle shows its active benefits and one expiry, including an unlisted snapshot", () => {
   const bundle = {
     ...plan, kind:"bundle", id:"bundle", name:"Flexible plan", priceFen:2571, durationDays:43,
-    limits:{ storageMB:1536, retentionDays:11, packTokens:123456789, hubItems:25 },
+    limits:{ packTokens:123456789, hubItems:25 },
   };
   const snapshot = {
     ...bundle, version:1, active:false, name:"Earlier plan", priceFen:1983,
-    limits:{ storageMB:768, retentionDays:8, dailyTokens:87654321 },
+    limits:{ dailyTokens:87654321, hubItems:12 },
   };
   const grant = { ...summary.grants[0], plan:snapshot, subjectName:"private-account-name" };
   const view = page({plans:[bundle, {...snapshot,name:"Off shelf"}], grants:[grant], teams:[]});
@@ -191,7 +186,7 @@ test("each personal bundle shows its active benefits and one expiry, including a
   assert.doesNotMatch(view, /19\.83|25\.71|Flexible plan|43 天|43 days/);
   assert.equal(view.match(/到期|Expires/g)?.length, 1);
   assert.match(view, /Keyline AI · (每日额度|Daily allowance)/);
-  assert.match(view, /(个人云服务|Personal cloud) · 768 MiB · (附件保留 8 天|Files retained for 8 days)/);
+  assert.match(view, /(个人云服务|Personal cloud) · .*?(12 项私有发布|12 private publications)/);
   assert.doesNotMatch(view, /123456789|87654321|Token|private-account-name|Off shelf|Manage services|管理增值服务/);
   const expired = page({plans:[], grants:[{...grant,expiresAt:now}]});
   assert.doesNotMatch(expired, /Earlier plan|19\.83/);

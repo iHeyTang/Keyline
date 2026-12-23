@@ -3,15 +3,24 @@ import { describe, it } from "node:test";
 import {
   computeQuickStartProgress,
   defaultQuickStartState,
+  defaultWorkspaceExploreState,
+  dismissWorkspaceExploreStrip,
   formatAcceleratorTokens,
   formatLauncherBindingTokens,
   formatPttKeyCap,
   formatPttKeyLabel,
   loadQuickStartState,
+  loadWorkspaceExploreState,
   markQuickStartStepDone,
+  markWorkspaceExploreStepDone,
+  markWorkspaceTourCompleted,
   normalizeQuickStartState,
+  normalizeWorkspaceExploreState,
   reopenQuickStartGuide,
+  reopenWorkspaceExploreStrip,
+  resolveWorkspaceExploreProgress,
   saveQuickStartState,
+  saveWorkspaceExploreState,
   toggleQuickStartStep,
   toLauncherKeyCombo,
 } from "./quick-start-guide.ts";
@@ -86,5 +95,66 @@ describe("quick-start-guide state model", () => {
     assert.equal(formatPttKeyLabel("right_option"), "右 ⌥ Option");
     assert.equal(formatPttKeyCap("right_option"), "右 ⌥");
     assert.equal(formatPttKeyCap("fn"), "Fn");
+  });
+
+  it("tracks workspace exploration milestones from persisted state and live signals", () => {
+    assert.deepEqual(normalizeWorkspaceExploreState(null), defaultWorkspaceExploreState());
+    assert.deepEqual(
+      normalizeWorkspaceExploreState({
+        completedIds: ["partner_chat", "invalid", "partner_chat", "tools_try"],
+        stripDismissed: true,
+        tourCompleted: true,
+      }),
+      {
+        completedIds: ["partner_chat", "tools_try"],
+        stripDismissed: true,
+        tourCompleted: true,
+      },
+    );
+
+    let state = defaultWorkspaceExploreState();
+    state = markWorkspaceExploreStepDone(state, "partner_chat");
+    state = markWorkspaceExploreStepDone(state, "partner_chat");
+    assert.deepEqual(state.completedIds, ["partner_chat"]);
+
+    const progress = resolveWorkspaceExploreProgress(state, {
+      hasChatTurn: false,
+      hasToolOrPlaybook: true,
+      hasProject: true,
+      hasTask: false,
+      hasDesktopEntry: false,
+    });
+    assert.deepEqual(progress, {
+      completedIds: ["partner_chat", "tools_try", "project_create"],
+      done: 3,
+      total: 5,
+      allDone: false,
+      percent: 60,
+    });
+
+    const allDone = resolveWorkspaceExploreProgress(state, {
+      hasChatTurn: true,
+      hasToolOrPlaybook: true,
+      hasProject: true,
+      hasTask: true,
+      hasDesktopEntry: true,
+    });
+    assert.equal(allDone.allDone, true);
+    assert.equal(allDone.done, 5);
+    assert.equal(allDone.percent, 100);
+
+    const dismissed = dismissWorkspaceExploreStrip(state);
+    assert.equal(dismissed.stripDismissed, true);
+    assert.equal(reopenWorkspaceExploreStrip(dismissed).stripDismissed, false);
+    assert.equal(markWorkspaceTourCompleted(state).tourCompleted, true);
+
+    const map = new Map();
+    const storage = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => { map.set(k, v); },
+    };
+    const saved = markWorkspaceTourCompleted(dismissed);
+    saveWorkspaceExploreState(storage, saved);
+    assert.deepEqual(loadWorkspaceExploreState(storage), saved);
   });
 });

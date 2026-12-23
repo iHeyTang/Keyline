@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from "react";
@@ -15,6 +16,39 @@ import { Tooltip } from "../../packages/ui/index.js";
 import "../../packages/ui/tooltip.css";
 import { useI18n } from "../shared/i18n";
 import { CONVERSATION_STREAM_MIN_WIDTH } from "./pane-layout";
+import {
+  BLANK_SIDEBAR_EXTENSION_ID,
+  getActiveSidebarTab,
+  isBlankSidebarTab,
+  type SidebarTabGroupState,
+  type SidebarTabInstance,
+} from "./conversation-sidebar-tabs";
+import { SidebarBlankTabLauncher, inferExtensionIcon } from "./SidebarBlankTabLauncher";
+
+export type SidebarExtensionIconKind =
+  | "sidechat"
+  | "overview"
+  | "files"
+  | "wiki"
+  | "tasks"
+  | "partners"
+  | "memory"
+  | "browser"
+  | "tools"
+  | "terminal"
+  | "plugin"
+  | "resource"
+  | "blank";
+
+export interface SidebarLauncherRecommendation {
+  id: string;
+  title: string;
+  subtitle: string;
+  icon: SidebarExtensionIconKind | "doc" | "file" | "globe";
+  tone?: "warn" | "accent" | "default";
+  keywords?: string;
+  onSelect: () => void;
+}
 
 export interface ConversationSidebarExtensionContext {
   open: boolean;
@@ -22,6 +56,7 @@ export interface ConversationSidebarExtensionContext {
   fullscreen: boolean;
   isSplitView: boolean;
   usesExternalHeader: boolean;
+  tab?: SidebarTabInstance;
 }
 
 export interface ConversationSidebarExtension {
@@ -29,6 +64,14 @@ export interface ConversationSidebarExtension {
   workbenchSource?: WorkbenchSource | null;
   id: string;
   label: string;
+  /** Icon used in dynamic tab pills and the blank New Tab launcher. */
+  icon?: SidebarExtensionIconKind;
+  /** Optional keyboard shortcut badge (e.g. "⌘J") shown in the launcher tile. */
+  shortcutHint?: string;
+  /** Group inside the blank New Tab launcher ("primary" shown in Open grid; "plugin" tucked under extra plugins). */
+  launcherGroup?: "primary" | "plugin";
+  /** Keep the tab pane mounted (hidden) while open in the background tab strip. */
+  keepAlive?: boolean;
   badge?: number;
   statusDot?: {
     tone: "warn" | "ready" | "busy";
@@ -36,6 +79,13 @@ export interface ConversationSidebarExtension {
   };
   onReselect?: () => void;
   onEscape?: () => boolean;
+  resolveTabLabel?: (tab: SidebarTabInstance) => string;
+  /** Leading icon slot renderer for a tab instance (e.g. webpage favicon, file-type icon, task status, partner avatar, tool/plugin icon). Returning null/undefined falls back to `SidebarExtensionGlyph`. */
+  renderTabIcon?: (tab: SidebarTabInstance) => ReactNode;
+  resolveTabStatusDot?: (tab: SidebarTabInstance) => ConversationSidebarExtension["statusDot"];
+  resolveTabWorkbenchSource?: (tab: SidebarTabInstance, ctx: ConversationSidebarExtensionContext) => WorkbenchSource | null | undefined;
+  onTabReselect?: (tab: SidebarTabInstance) => void;
+  onTabEscape?: (tab: SidebarTabInstance) => boolean;
   renderHeaderActions?: (ctx: ConversationSidebarExtensionContext) => ReactNode;
   renderContent: (ctx: ConversationSidebarExtensionContext) => ReactNode;
 }
@@ -46,6 +96,15 @@ export interface ConversationSidebarProps {
   extensions: readonly ConversationSidebarExtension[];
   activeExtensionId?: string;
   onActiveExtensionChange?: (id: string) => void;
+  /** When supplied, renders Codex/Antigravity-style closable instance tabs with a blank New Tab launcher and inline '+' button. */
+  tabGroup?: SidebarTabGroupState;
+  onSelectTab?: (tabId: string) => void;
+  onNewTab?: () => void;
+  onCloseTab?: (tabId: string) => void;
+  onOpenExtensionInTab?: (extensionId: string) => void;
+  onOpenUrlInTab?: (url: string) => void;
+  launcherRecommendations?: readonly SidebarLauncherRecommendation[];
+  launcherFocusNonce?: number;
   /** Optional portal slot inside DeskHeader so tabs and extension actions live in the unified topbar. */
   headerSlot?: HTMLElement | null;
   /** Whether the sidebar drawer is currently open (kept mounted while false for smooth collapse animation). */
@@ -58,6 +117,107 @@ export interface ConversationSidebarProps {
   onResetWidth?: () => void;
   fullscreen?: boolean;
   onToggleFullscreen?: () => void;
+}
+
+export function SidebarExtensionGlyph({
+  kind,
+  size = 13.5,
+}: {
+  kind: SidebarExtensionIconKind;
+  size?: number;
+}) {
+  switch (kind) {
+    case "blank":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
+          <path d="M8 3.2v9.6M3.2 8h9.6" />
+        </svg>
+      );
+    case "sidechat":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M8 2.4a5.4 5.4 0 0 0-4.7 8.05L2.4 13.6l3.2-.85A5.4 5.4 0 1 0 8 2.4Z" />
+          <path d="M8 5.6v4.4M5.8 7.8h4.4" />
+        </svg>
+      );
+    case "overview":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.4" y="2.4" width="11.2" height="11.2" rx="2.2" />
+          <path d="M5.2 5.8h5.6M5.2 8.2h5.6M5.2 10.6h3.4" />
+        </svg>
+      );
+    case "files":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.2 4.8A1.3 1.3 0 0 1 3.5 3.5h2.7l1.3 1.3h5a1.3 1.3 0 0 1 1.3 1.3v5.1a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.8Z" />
+        </svg>
+      );
+    case "wiki":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 3.2h3.8A2.2 2.2 0 0 1 9 5.4v7.8a1.7 1.7 0 0 0-1.7-1.7H3V3.2Z" />
+          <path d="M13 3.2H9.2A2.2 2.2 0 0 0 7 5.4v7.8a1.7 1.7 0 0 1 1.7-1.7H13V3.2Z" />
+        </svg>
+      );
+    case "tasks":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.5" y="2.5" width="11" height="11" rx="2.2" />
+          <path d="M5.5 8.1 7.2 9.8 10.7 6.2" />
+        </svg>
+      );
+    case "partners":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M2.8 4.4A1.9 1.9 0 0 1 4.7 2.5h6.6a1.9 1.9 0 0 1 1.9 1.9v5a1.9 1.9 0 0 1-1.9 1.9H6.7l-2.6 2.1v-2.1h-.1a1.2 1.2 0 0 1-1.2-1.2V4.4Z" />
+        </svg>
+      );
+    case "memory":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m8 2.2 1.4 3.5 3.6 1.3-3.6 1.4L8 12l-1.4-3.6L3 7l3.6-1.3L8 2.2Z" />
+          <path d="M12.6 11.2v2.4M11.4 12.4h2.4" />
+        </svg>
+      );
+    case "browser":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="8" cy="8" r="5.6" />
+          <path d="M2.6 8h10.8M8 2.4c1.5 1.55 2.3 3.5 2.3 5.6S9.5 12.05 8 13.6C6.5 12.05 5.7 10.1 5.7 8S6.5 3.95 8 2.4Z" />
+        </svg>
+      );
+    case "tools":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2.4" y="2.4" width="4.6" height="4.6" rx="1.1" />
+          <rect x="9" y="2.4" width="4.6" height="4.6" rx="1.1" />
+          <rect x="2.4" y="9" width="4.6" height="4.6" rx="1.1" />
+          <path d="M11.3 9.2v4.2M9.2 11.3h4.2" />
+        </svg>
+      );
+    case "terminal":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="2" y="2.8" width="12" height="10.4" rx="2" />
+          <path d="m4.8 6.3 2.1 1.7-2.1 1.7M8.3 9.7h2.9" />
+        </svg>
+      );
+    case "resource":
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="m8 2.4 5.4 3-5.4 3-5.4-3 5.4-3Z" />
+          <path d="m2.6 8.2 5.4 3 5.4-3M2.6 10.8 8 13.8l5.4-3" />
+        </svg>
+      );
+    case "plugin":
+    default:
+      return (
+        <svg aria-hidden="true" width={size} height={size} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6.4 3.4a1.4 1.4 0 1 1 2.8 0v.8h2.2a1.2 1.2 0 0 1 1.2 1.2v2.1h-.8a1.4 1.4 0 1 0 0 2.8h.8v2.1a1.2 1.2 0 0 1-1.2 1.2H4.6a1.2 1.2 0 0 1-1.2-1.2V5.4a1.2 1.2 0 0 1 1.2-1.2h1.8v-.8Z" />
+        </svg>
+      );
+  }
 }
 
 export function SidebarRefreshGlyph({ spinning }: { spinning?: boolean }) {
@@ -149,6 +309,24 @@ export function SidebarSettingsGlyph() {
     >
       <circle cx="8" cy="8" r="2.2" />
       <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
+    </svg>
+  );
+}
+
+export function SidebarOpenFullGlyph() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="13.5"
+      height="13.5"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.45"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M4 12 12 4M4.8 4H12v7.2" />
     </svg>
   );
 }
@@ -387,12 +565,22 @@ export function useConversationSidebar({
   };
 }
 
+const isMacPlatform = typeof navigator !== "undefined" && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+
 export const ConversationSidebar = memo(function ConversationSidebar({
   onWorkbenchSourceChange,
   contextLabel,
   extensions,
   activeExtensionId: controlledExtensionId,
   onActiveExtensionChange,
+  tabGroup,
+  onSelectTab,
+  onNewTab,
+  onCloseTab,
+  onOpenExtensionInTab,
+  onOpenUrlInTab,
+  launcherRecommendations,
+  launcherFocusNonce = 0,
   headerSlot,
   open = true,
   width,
@@ -406,14 +594,35 @@ export const ConversationSidebar = memo(function ConversationSidebar({
 }: ConversationSidebarProps) {
   const { tr } = useI18n();
   const [uncontrolledExtId, setUncontrolledExtId] = useState<string>(extensions[0]?.id ?? "");
-  const requestedId = controlledExtensionId ?? uncontrolledExtId;
+  const [internalFocusNonce, setInternalFocusNonce] = useState(0);
+  const tabbedMode = Boolean(tabGroup);
 
-  const activeExtension = useMemo(
-    () => extensions.find((ext) => ext.id === requestedId) ?? extensions[0] ?? null,
-    [extensions, requestedId],
+  const extensionsById = useMemo(
+    () => new Map(extensions.map((ext) => [ext.id, ext])),
+    [extensions],
   );
-  const resolvedActiveId = activeExtension?.id ?? "";
-  const activeTabRef = useRef<HTMLButtonElement>(null);
+
+  const activeTab = useMemo(
+    () => (tabGroup ? getActiveSidebarTab(tabGroup) : null),
+    [tabGroup],
+  );
+
+  const requestedId = tabbedMode
+    ? (activeTab?.extensionId ?? BLANK_SIDEBAR_EXTENSION_ID)
+    : (controlledExtensionId ?? uncontrolledExtId);
+
+  const activeExtension = useMemo(() => {
+    if (tabbedMode) {
+      if (!activeTab || isBlankSidebarTab(activeTab)) return null;
+      return extensionsById.get(activeTab.extensionId) ?? null;
+    }
+    return extensionsById.get(requestedId) ?? extensions[0] ?? null;
+  }, [tabbedMode, activeTab, extensionsById, requestedId, extensions]);
+
+  const resolvedActiveId = tabbedMode
+    ? (activeTab?.id ?? "")
+    : (activeExtension?.id ?? "");
+  const activeTabRef = useRef<HTMLDivElement | HTMLButtonElement | null>(null);
 
   // The action area can grow after a tool opens, narrowing the tabs even if
   // the selected tab and sidebar width are unchanged. Only scroll this row.
@@ -432,7 +641,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     const observer = new ResizeObserver(revealTab);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [open, resolvedActiveId, headerSlot]);
+  }, [open, resolvedActiveId, headerSlot, tabGroup?.tabs.length]);
 
   const selectExtension = useCallback((nextId: string) => {
     if (onActiveExtensionChange) onActiveExtensionChange(nextId);
@@ -440,10 +649,40 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   }, [onActiveExtensionChange]);
 
   const asideRef = useRef<HTMLElement>(null);
-  usePublishSidebarSource(asideRef, !open || !activeExtension ? null
-    : activeExtension.workbenchSource === undefined ? {
-        key: activeExtension.id, label: activeExtension.label, kind: activeExtension.id.split(":")[0],
-      } : activeExtension.workbenchSource, onWorkbenchSourceChange);
+  const isSplitView = Boolean(fullscreen);
+  const canResize = Boolean(onWidthChange && !fullscreen);
+  const usesExternalHeader = headerSlot !== undefined;
+
+  const activeExtensionCtx = useMemo<ConversationSidebarExtensionContext>(() => ({
+    open,
+    active: true,
+    fullscreen,
+    isSplitView,
+    usesExternalHeader,
+    ...(activeTab ? { tab: activeTab } : {}),
+  }), [open, fullscreen, isSplitView, usesExternalHeader, activeTab]);
+
+  const publishedSource = useMemo<WorkbenchSource | null>(() => {
+    if (!open || !activeExtension) return null;
+    if (tabbedMode && activeTab && activeExtension.resolveTabWorkbenchSource) {
+      const custom = activeExtension.resolveTabWorkbenchSource(activeTab, activeExtensionCtx);
+      if (custom !== undefined) return custom;
+    }
+    if (activeExtension.workbenchSource === undefined) {
+      const label = tabbedMode && activeTab
+        ? (activeExtension.resolveTabLabel?.(activeTab) ?? activeTab.title ?? activeExtension.label)
+        : activeExtension.label;
+      return {
+        key: tabbedMode && activeTab ? activeTab.id : activeExtension.id,
+        label,
+        kind: activeExtension.id.split(":")[0],
+      };
+    }
+    return activeExtension.workbenchSource;
+  }, [open, activeExtension, tabbedMode, activeTab, activeExtensionCtx]);
+
+  usePublishSidebarSource(asideRef, publishedSource, onWorkbenchSourceChange);
+
   const dragStateRef = useRef<{
     pointerId: number;
     oldCursor: string;
@@ -456,37 +695,77 @@ export const ConversationSidebar = memo(function ConversationSidebar({
   } | null>(null);
   const [draggingResize, setDraggingResize] = useState(false);
 
-  const isSplitView = Boolean(fullscreen);
-  const canResize = Boolean(onWidthChange && !fullscreen);
-  const usesExternalHeader = headerSlot !== undefined;
+  const triggerNewTab = useCallback(() => {
+    if (!onNewTab) return;
+    onNewTab();
+    setInternalFocusNonce((n) => n + 1);
+  }, [onNewTab]);
 
+  // Escape & tabbed shortcuts (⌘T new tab, ⌘W close active tab when sidebar is focused outside browser/inputs)
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
-      if (asideRef.current?.querySelector('[data-ws-popover="open"]')) return;
-      if (
-        document.fullscreenElement
-        || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
-      ) {
+      if (e.defaultPrevented || e.isComposing) return;
+      if (e.key === "Escape") {
+        if (asideRef.current?.querySelector('[data-ws-popover="open"]')) return;
+        if (
+          document.fullscreenElement
+          || (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement
+        ) {
+          return;
+        }
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+        if (fullscreen && onToggleFullscreen) {
+          e.preventDefault();
+          e.stopPropagation();
+          onToggleFullscreen();
+          return;
+        }
+        const handled = tabbedMode && activeTab && activeExtension?.onTabEscape
+          ? activeExtension.onTabEscape(activeTab)
+          : activeExtension?.onEscape?.();
+        if (handled) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
         return;
       }
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (fullscreen && onToggleFullscreen) {
+
+      if (!tabbedMode) return;
+      const mod = isMacPlatform ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+      if (!mod || e.altKey || e.shiftKey) return;
+      const key = e.key.toLowerCase();
+      if (key !== "t" && key !== "w") return;
+
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl?.closest(".eb-shell") || activeEl?.tagName === "IFRAME") return;
+      const insideSidebar = Boolean(
+        (activeEl && asideRef.current?.contains(activeEl))
+        || (activeEl && headerSlot?.contains(activeEl)),
+      );
+      if (key === "t" && onNewTab && (insideSidebar || fullscreen)) {
         e.preventDefault();
-        e.stopPropagation();
-        onToggleFullscreen();
-        return;
-      }
-      if (activeExtension?.onEscape?.()) {
+        triggerNewTab();
+      } else if (key === "w" && onCloseTab && activeTab && (insideSidebar || fullscreen)) {
         e.preventDefault();
-        e.stopPropagation();
+        onCloseTab(activeTab.id);
       }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, fullscreen, onToggleFullscreen, activeExtension]);
+  }, [
+    open,
+    fullscreen,
+    onToggleFullscreen,
+    activeExtension,
+    tabbedMode,
+    activeTab,
+    onNewTab,
+    onCloseTab,
+    headerSlot,
+    triggerNewTab,
+  ]);
 
   const handleResizePointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
     if (!onWidthChange || fullscreen || e.button !== 0 || dragStateRef.current) return;
@@ -566,56 +845,174 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     };
   }, [open, canResize]);
 
-  const extensionCtx = useMemo<ConversationSidebarExtensionContext>(() => ({
-    open,
-    active: true,
-    fullscreen,
-    isSplitView,
-    usesExternalHeader,
-  }), [open, fullscreen, isSplitView, usesExternalHeader]);
+  const openExtensionIdSet = useMemo(() => {
+    if (!tabGroup) return undefined;
+    const set = new Set<string>();
+    for (const tab of tabGroup.tabs) {
+      if (!isBlankSidebarTab(tab)) set.add(tab.extensionId);
+    }
+    return set;
+  }, [tabGroup]);
+
+  const handleTabAuxClick = useCallback((e: ReactMouseEvent, tabId: string, canClose: boolean) => {
+    if (e.button === 1 && canClose && onCloseTab) {
+      e.preventDefault();
+      onCloseTab(tabId);
+    }
+  }, [onCloseTab]);
+
+  const newTabTooltip = isMacPlatform
+    ? tr("新标签页 ⌘T", "New Tab ⌘T")
+    : tr("新标签页 Ctrl+T", "New Tab Ctrl+T");
 
   const barControls = (
     <>
-      <div className="pp-ws-tabs" role="tablist" aria-label={tr("侧栏扩展", "Sidebar extensions")}>
-        {extensions.map((ext) => {
-          const isSelected = ext.id === resolvedActiveId;
-          return (
-            <button
-              key={ext.id}
-              ref={isSelected ? activeTabRef : undefined}
-              type="button"
-              role="tab"
-              aria-selected={isSelected}
-              className="pp-ws-tab"
-              onClick={() => {
-                if (isSelected) {
-                  ext.onReselect?.();
-                }
-                selectExtension(ext.id);
-              }}
-            >
-              <span>{ext.label}</span>
-              {typeof ext.badge === "number" && ext.badge > 0 && (
-                <span className="pp-ws-tab-num">{ext.badge}</span>
-              )}
-              {ext.statusDot && (
-                <span
-                  className="pp-dot"
-                  data-state={ext.statusDot.tone}
-                  aria-label={ext.statusDot.label}
-                />
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {tabbedMode && tabGroup ? (
+        <div className="pp-ws-tabs-group">
+          <div
+            className="pp-ws-tabs"
+            data-mode="tabbed"
+            role="tablist"
+            aria-label={tr("侧栏标签页", "Sidebar tabs")}
+          >
+            {tabGroup.tabs.map((tab) => {
+              const isSelected = tab.id === resolvedActiveId;
+              const blank = isBlankSidebarTab(tab);
+              const ext = blank ? null : extensionsById.get(tab.extensionId) ?? null;
+              const label = blank
+                ? tr("新标签页", "New Tab")
+                : (ext?.resolveTabLabel?.(tab) ?? tab.title ?? ext?.label ?? tab.extensionId);
+              const iconKind: SidebarExtensionIconKind = blank
+                ? "blank"
+                : ext
+                  ? inferExtensionIcon(ext)
+                  : "plugin";
+              const customTabIcon = !blank ? ext?.renderTabIcon?.(tab) : null;
+              const hasCustomTabIcon = customTabIcon !== null && customTabIcon !== undefined && customTabIcon !== false;
+              const canClose = Boolean(onCloseTab) && !(tabGroup.tabs.length === 1 && blank);
+              const tabStatusDot = !blank
+                ? (ext?.resolveTabStatusDot ? ext.resolveTabStatusDot(tab) : ext?.statusDot)
+                : undefined;
+
+              return (
+                <div
+                  key={tab.id}
+                  ref={isSelected ? (el) => { activeTabRef.current = el; } : undefined}
+                  className="pp-ws-tab-pill"
+                  data-active={isSelected || undefined}
+                  data-blank={blank || undefined}
+                  onAuxClick={(e) => handleTabAuxClick(e, tab.id, canClose)}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    className="pp-ws-tab-pill-main"
+                    title={label}
+                    onClick={() => {
+                      if (isSelected && ext) {
+                        if (ext.onTabReselect) ext.onTabReselect(tab);
+                        else ext.onReselect?.();
+                      }
+                      onSelectTab?.(tab.id);
+                    }}
+                  >
+                    <span
+                      className="pp-ws-tab-pill-icon"
+                      data-slot-custom={hasCustomTabIcon ? "true" : undefined}
+                      aria-hidden="true"
+                    >
+                      {hasCustomTabIcon ? customTabIcon : <SidebarExtensionGlyph kind={iconKind} size={13} />}
+                    </span>
+                    <span className="pp-ws-tab-pill-label">{label}</span>
+                    {!blank && label === ext?.label && typeof ext?.badge === "number" && ext.badge > 0 && (
+                      <span className="pp-ws-tab-num">{ext.badge}</span>
+                    )}
+                    {!blank && tabStatusDot && (
+                      <span
+                        className="pp-dot"
+                        data-state={tabStatusDot.tone}
+                        aria-label={tabStatusDot.label}
+                      />
+                    )}
+                  </button>
+                  {canClose && (
+                    <button
+                      type="button"
+                      className="pp-ws-tab-close"
+                      aria-label={tr("关闭标签页 {label}", "Close tab {label}", { label })}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onCloseTab?.(tab.id);
+                      }}
+                    >
+                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
+                        <path d="M3 3 9 9M9 3 3 9" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {onNewTab && (
+            <Tooltip content={newTabTooltip} placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="pp-ws-tab-add"
+                aria-label={tr("新标签页", "New Tab")}
+                onClick={triggerNewTab}
+              >
+                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                  <path d="M8 3.2v9.6M3.2 8h9.6" />
+                </svg>
+              </button>
+            )} />
+          )}
+        </div>
+      ) : (
+        <div className="pp-ws-tabs" role="tablist" aria-label={tr("侧栏扩展", "Sidebar extensions")}>
+          {extensions.map((ext) => {
+            const isSelected = ext.id === resolvedActiveId;
+            return (
+              <button
+                key={ext.id}
+                ref={isSelected ? (el) => { activeTabRef.current = el; } : undefined}
+                type="button"
+                role="tab"
+                aria-selected={isSelected}
+                className="pp-ws-tab"
+                onClick={() => {
+                  if (isSelected) {
+                    ext.onReselect?.();
+                  }
+                  selectExtension(ext.id);
+                }}
+              >
+                <span>{ext.label}</span>
+                {typeof ext.badge === "number" && ext.badge > 0 && (
+                  <span className="pp-ws-tab-num">{ext.badge}</span>
+                )}
+                {ext.statusDot && (
+                  <span
+                    className="pp-dot"
+                    data-state={ext.statusDot.tone}
+                    aria-label={ext.statusDot.label}
+                  />
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {usesExternalHeader && (
         <div className="pp-shell-drag-spacer" data-tauri-drag-region aria-hidden="true" />
       )}
 
       <div className="pp-ws-bar-actions">
-        {activeExtension?.renderHeaderActions?.(extensionCtx)}
+        {activeExtension?.renderHeaderActions?.(activeExtensionCtx)}
         {onToggleFullscreen && (
           <Tooltip content={fullscreen ? tr("退出全屏 (Esc)", "Exit fullscreen (Esc)") : tr("全屏展开", "Expand fullscreen")} placement="down" renderAnchor={(props) => (
             <button
@@ -636,12 +1033,82 @@ export const ConversationSidebar = memo(function ConversationSidebar({
     </>
   );
 
+  const renderBody = () => {
+    if (!tabbedMode || !tabGroup) {
+      return activeExtension?.renderContent(activeExtensionCtx) ?? null;
+    }
+
+    return (
+      <div className="pp-ws-tab-stage">
+        {tabGroup.tabs.map((tab) => {
+          const isActive = tab.id === resolvedActiveId;
+          if (isBlankSidebarTab(tab)) {
+            if (!isActive || !open) return null;
+            return (
+              <div key={tab.id} className="pp-ws-tab-pane">
+                <SidebarBlankTabLauncher
+                  extensions={extensions}
+                  recommendations={launcherRecommendations}
+                  activeTabIds={openExtensionIdSet}
+                  autoFocusNonce={launcherFocusNonce + internalFocusNonce}
+                  onSelectExtension={(extensionId) => onOpenExtensionInTab?.(extensionId)}
+                  onOpenUrl={onOpenUrlInTab}
+                />
+              </div>
+            );
+          }
+
+          const ext = extensionsById.get(tab.extensionId);
+          if (!ext) {
+            if (!isActive || !open) return null;
+            return (
+              <div key={tab.id} className="pp-ws-tab-pane">
+                <SidebarBlankTabLauncher
+                  extensions={extensions}
+                  recommendations={launcherRecommendations}
+                  activeTabIds={openExtensionIdSet}
+                  autoFocusNonce={launcherFocusNonce + internalFocusNonce}
+                  onSelectExtension={(extensionId) => onOpenExtensionInTab?.(extensionId)}
+                  onOpenUrl={onOpenUrlInTab}
+                />
+              </div>
+            );
+          }
+
+          const shouldMount = isActive || Boolean(ext.keepAlive);
+          if (!shouldMount) return null;
+
+          const tabCtx: ConversationSidebarExtensionContext = {
+            open,
+            active: isActive,
+            fullscreen,
+            isSplitView,
+            usesExternalHeader,
+            tab,
+          };
+
+          return (
+            <div
+              key={tab.id}
+              className="pp-ws-tab-pane"
+              hidden={!isActive}
+              aria-hidden={!isActive || undefined}
+            >
+              {ext.renderContent(tabCtx)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <aside
       ref={asideRef}
       className="pp-ws-sidebar"
       data-fullscreen={fullscreen || undefined}
       data-split={isSplitView || undefined}
+      data-tabbed={tabbedMode || undefined}
       aria-label={tr("{contextLabel} 侧栏", "{contextLabel} sidebar", { contextLabel })}
     >
       {usesExternalHeader && headerSlot && createPortal(barControls, headerSlot)}
@@ -669,7 +1136,7 @@ export const ConversationSidebar = memo(function ConversationSidebar({
         </div>
       )}
 
-      {activeExtension?.renderContent(extensionCtx)}
+      {renderBody()}
     </aside>
   );
 });

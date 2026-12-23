@@ -18,6 +18,7 @@ import type {
   SystemAssistantState,
 } from "../../packages/agent/protocol.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
+import { getEngineFailoverRules } from "../../packages/agent/runtime-failover-policy.ts";
 import {
   canAutoInstallRuntime,
   ACTIVE_RUNTIME_CATALOG,
@@ -46,7 +47,6 @@ import { tr, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
-import { BudgetRoutingGuardrailSection } from "./UsageBackupSettings";
 import {
   RuntimePoolPolicyModal,
   RuntimeSlotEditorModal,
@@ -592,6 +592,13 @@ export default function AgentRuntimeSettings({
   }, [providers, authById]);
 
   const failoverTarget = engineGroups.find((group) => group.key === failoverTargetKey);
+  const allEngineNameByKey = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const group of engineGroups) {
+      map.set(group.key, findCatalogForProvider(group.primary)?.shortName ?? providerDisplayLabel(group.primary));
+    }
+    return map;
+  }, [engineGroups]);
   const backupChoices = engineGroups
     .filter((group) => group.key !== failoverTargetKey && group.poolEligibleSlots.length > 0)
     .map((group) => ({
@@ -599,6 +606,9 @@ export default function AgentRuntimeSettings({
       name: findCatalogForProvider(group.primary)?.shortName ?? providerDisplayLabel(group.primary),
       provider: group.poolEligibleSlots.find((slot) => slot.available) ?? group.poolEligibleSlots[0]!,
     }));
+  const failoverTargetProvider = failoverTarget
+    ? (failoverTarget.poolEligibleSlots.find((slot) => slot.available) ?? failoverTarget.poolEligibleSlots[0] ?? failoverTarget.primary)
+    : undefined;
 
   const outdatedEntries = useMemo(() => {
     const list: RuntimeCatalogEntry[] = [];
@@ -1122,9 +1132,7 @@ export default function AgentRuntimeSettings({
       : resolved.model ? ` · ${resolved.model}` : tr("（默认模型）", " (default model)");
     const sourceTag = resolved.source === "configured"
       ? tr("已手动指定", "Manual")
-      : resolved.source === "economy_policy"
-        ? tr("复用经济档", "Economy tier")
-        : tr("自动选择", "Auto");
+      : tr("自动选择", "Auto");
     return tr("当前生效：{provider}{model}（{source}）", "Active: {provider}{model} ({source})", {
       provider: resolved.providerName,
       model: modelPart,
@@ -1399,29 +1407,58 @@ export default function AgentRuntimeSettings({
           const canAddSlot = Boolean(catalogEntry && multiSlotSpec.supported && group.slots.some((s) => s.available));
 
           const failover = poolState?.settings.failoverByEngine?.[group.key];
-          const backupName = (key: string) => backupChoices.find((choice) => choice.key === key)?.name
-            ?? tr("已停用或移除", "Disabled or removed");
-          const backupOrder = failover?.backupEngineKeys.map((key) => {
-            const model = failover.backupModels?.[key];
-            return model ? `${backupName(key)} (${model})` : backupName(key);
-          }).join(" → ");
-          const failoverStatus = failover?.preferredEngineKey
-            ? tr("已手动切换至 {name}", "Manually switched to {name}", { name: backupName(failover.preferredEngineKey) })
-            : failover?.reservePercent
-              ? tr("剩余 ≤ {percent}% 时切换", "Switch at ≤ {percent}% remaining", { percent: failover.reservePercent })
-              : null;
+          const failoverRules = getEngineFailoverRules(failover, group.key);
+          const formatTargetSummary = (target: { engineKey: string; model?: string }) => {
+            if (target.engineKey === group.key) {
+              return target.model
+                ? tr("本引擎 ({model})", "This engine ({model})", { model: target.model })
+                : displayTitle;
+            }
+            const name = allEngineNameByKey.get(target.engineKey) ?? tr("已停用或移除", "Disabled or removed");
+            return target.model ? `${name} (${target.model})` : name;
+          };
+          const formatSourceSummary = (sourceModels: readonly string[], hasMultipleRules: boolean) => {
+            if (sourceModels.length === 0) {
+              return hasMultipleRules ? tr("其余模型", "Other models") : tr("全部模型", "All models");
+            }
+            if (sourceModels.length <= 2) return sourceModels.join("、");
+            return tr("{models} 等 {count} 个模型", "{models} +{more}", {
+              models: sourceModels.slice(0, 2).join("、"),
+              count: sourceModels.length,
+              more: sourceModels.length - 2,
+            });
+          };
+          const failoverSummaries = failoverRules.map((rule) => {
+            const sourceText = formatSourceSummary(rule.sourceModels, failoverRules.length > 1);
+            const chainText = rule.backups.map(formatTargetSummary).join(" → ");
+            const statusText = rule.preferredBackup
+              ? tr("已手动切换至 {target}", "Manually switched to {target}", { target: formatTargetSummary(rule.preferredBackup) })
+              : rule.reservePercent > 0
+                ? tr("剩余 ≤ {percent}% 时切换", "Switch at ≤ {percent}% remaining", { percent: rule.reservePercent })
+                : null;
+            return {
+              id: rule.id,
+              text: [`${sourceText} → ${chainText}`, statusText].filter(Boolean).join(" · "),
+            };
+          });
           const failoverRow = (
             <div className="rt-engine-failover-row">
               <div className="rt-engine-failover-copy">
-                <span className="rt-slot-row-label">{tr("备用引擎", "Backup Engines")}</span>
-                <span className="rt-slot-row-sub">
-                  {[backupOrder || tr("未配置", "Not configured"), failoverStatus].filter(Boolean).join(" · ")}
-                </span>
+                <span className="rt-slot-row-label">{tr("备用模型", "Backup Models")}</span>
+                {failoverSummaries.length > 0 ? (
+                  <div className="rt-failover-summary-list">
+                    {failoverSummaries.map((item) => (
+                      <span key={item.id} className="rt-slot-row-sub">{item.text}</span>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="rt-slot-row-sub">{tr("未配置", "Not configured")}</span>
+                )}
               </div>
               <button
                 type="button"
                 className="rt-pill-btn"
-                aria-label={tr("配置 {name} 的备用引擎", "Configure backup engines for {name}", { name: displayTitle })}
+                aria-label={tr("配置 {name} 的备用模型", "Configure backup models for {name}", { name: displayTitle })}
                 disabled={!poolState}
                 onClick={() => setFailoverTargetKey(group.key)}
               >
@@ -2589,8 +2626,6 @@ export default function AgentRuntimeSettings({
         </SettingsGroup>
       )}
 
-      <BudgetRoutingGuardrailSection />
-
       {status && <div className="settings-note">{status}</div>}
       {error && <div className="settings-error" role="alert">{error}</div>}
 
@@ -2899,7 +2934,9 @@ export default function AgentRuntimeSettings({
       {failoverTarget && (
         <RuntimeEngineFailoverModal
           key={failoverTarget.key}
+          engineKey={failoverTarget.key}
           engineName={findCatalogForProvider(failoverTarget.primary)?.shortName ?? providerDisplayLabel(failoverTarget.primary)}
+          mainProvider={failoverTargetProvider}
           policy={poolState?.settings.failoverByEngine?.[failoverTarget.key]}
           quotaReadable={failoverTarget.slots.some((slot) =>
             poolState?.slotStates[slot.id]?.maxUsedPercent !== undefined
@@ -2913,7 +2950,7 @@ export default function AgentRuntimeSettings({
               failoverPolicy: policy,
             });
             setPoolState(updated);
-            setStatus(tr("已更新备用引擎配置。", "Backup engines updated."));
+            setStatus(tr("已更新备用模型配置。", "Backup models updated."));
           }}
         />
       )}

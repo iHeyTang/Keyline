@@ -1837,7 +1837,7 @@ export function DynamicIslandWindow() {
                   {approval.summary || tr("等待你的审批决策", "Waiting for your decision")}
                 </span>
                 <div className="di-approval-actions">
-                  {opts.slice(0, 2).map((opt) => (
+                  {opts.length > 0 ? opts.slice(0, 2).map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
@@ -1848,7 +1848,18 @@ export function DynamicIslandWindow() {
                     >
                       {opt.label}
                     </button>
-                  ))}
+                  )) : (
+                    <button
+                      type="button"
+                      className="di-act-pill"
+                      data-tone="accent"
+                      onClick={() => openWorkspaceTarget({ section: "inbox", approvalId: approval.id })}
+                    >
+                      {approval.actionKind === "secret_input"
+                        ? tr("前往录入 →", "Enter →")
+                        : tr("查看详情 →", "Review →")}
+                    </button>
+                  )}
                 </div>
               </div>
             </div>

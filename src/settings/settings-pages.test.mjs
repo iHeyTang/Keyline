@@ -35,8 +35,9 @@ test("backup model pickers follow engine keys, support old policies and respect 
     name: preset,
     provider: { id: `rt:${preset}`, name: preset, kind: "cli_process", preset, available: preset !== "keyline" },
   }));
+  const mainProvider = { id: "rt:agy", name: "Antigravity", kind: "cli_process", preset: "agy", available: true };
   const render = (backupModels) => renderToStaticMarkup(createElement(module.exports.RuntimeEngineFailoverModal, {
-    choices, engineName: "Antigravity", quotaReadable: true,
+    choices, engineKey: "preset:agy", engineName: "Antigravity", mainProvider, quotaReadable: true,
     policy: { backupEngineKeys: ["preset:claude", "preset:codex", "preset:keyline"], reservePercent: 10, backupModels },
   }));
   const original = render();
@@ -45,6 +46,44 @@ test("backup model pickers follow engine keys, support old policies and respect 
   const saved = render({ "preset:codex": "codex-model", "preset:claude": "claude-model" });
   assert.match(saved, /1\. claude[\s\S]*claude-model[\s\S]*2\. codex[\s\S]*codex-model/);
   assert.equal(saved.match(/class="pp-model-picker-trigger"/g)?.length, 2);
+
+  // Unified multi-rule policy with specific source models, same-engine backup model, and multiple models on same backup engine
+  const multiRuleHtml = renderToStaticMarkup(createElement(module.exports.RuntimeEngineFailoverModal, {
+    choices, engineKey: "preset:agy", engineName: "Antigravity", mainProvider, quotaReadable: true,
+    policy: {
+      backupEngineKeys: ["preset:codex"],
+      reservePercent: 20,
+      rules: [
+        {
+          id: "claude-group",
+          sourceModels: ["claude-opus-4-6", "claude-sonnet-4-6"],
+          backups: [
+            { engineKey: "preset:agy", model: "gemini-2.5-pro" },
+            { engineKey: "preset:codex", model: "gpt-5.4" },
+            { engineKey: "preset:codex", model: "gpt-5.4-mini" },
+          ],
+          reservePercent: 20,
+        },
+        {
+          id: "gemini-group",
+          sourceModels: ["gemini-2.5-pro"],
+          backups: [
+            { engineKey: "preset:agy", model: "gemini-2.5-flash" },
+          ],
+          reservePercent: 15,
+        },
+      ],
+    },
+  }));
+  assert.match(multiRuleHtml, /Antigravity（当前引擎）|Antigravity \(Current Engine\)/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="ungrouped"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="group:claude-group"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="group:gemini-group"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="new-group"/);
+  assert.match(multiRuleHtml, /claude-opus-4-6[\s\S]*claude-sonnet-4-6/);
+  assert.match(multiRuleHtml, /1\.[\s\S]*Antigravity[\s\S]*gemini-2\.5-pro[\s\S]*2\.[\s\S]*codex[\s\S]*gpt-5\.4[\s\S]*3\.[\s\S]*codex[\s\S]*gpt-5\.4-mini/);
+  assert.match(multiRuleHtml, /gemini-2\.5-flash/);
+  assert.equal(multiRuleHtml.match(/class="pp-model-picker-trigger"/g)?.length, 4);
 });
 
 test("general settings exposes startup, send behavior, language, updates, and logs before native status arrives", () => {

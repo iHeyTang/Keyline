@@ -16,7 +16,10 @@ import {
 import { inspectKpackArchive, KPACK_FORMAT_V1 } from "./template-pack.ts";
 import {
   assertAppVersionCompatible,
+  extractMinAppVersion,
+  formatMinAppVersionLabel,
   IncompatibleAppVersionError,
+  maxMinAppVersion,
   satisfiesVersionRequirement,
 } from "./version-compat.ts";
 import {
@@ -295,10 +298,10 @@ test("version-compat enforces minAppVersion and schemaVersion across .kpack, .kt
     IncompatibleAppVersionError,
   );
 
-  // 2. .kplugin manifests support v1 through v3. A future schema and unsupported engine still fail closed.
+  // 2. .kplugin manifests support v1 through v4. A future schema and unsupported engine still fail closed.
   assert.throws(
     () => validateKeylinePluginManifest({
-      schemaVersion: 4,
+      schemaVersion: 5,
       kind: "plugin",
       slug: "future-plugin",
       name: "未来插件",
@@ -388,4 +391,55 @@ test("version-compat enforces minAppVersion and schemaVersion across .kpack, .kt
     () => inspectFullWorkspaceBackupArchive({ buffer: makeBackup({ minAppVersion: "0.9.0" }) }),
     IncompatibleAppVersionError,
   );
+});
+
+test("version-compat extracts, merges, formats, and propagates plugin minAppVersion across manifest and .kplugin inspect", async (t) => {
+  assert.equal(extractMinAppVersion({ enginesKeyline: ">=0.4.3" }), "0.4.3");
+  assert.equal(extractMinAppVersion({ minAppVersion: "0.4.1", enginesKeyline: ">=0.4.3 <1.0.0" }), "0.4.3");
+  assert.equal(extractMinAppVersion({ enginesKeyline: ">=0.4.0 || >=0.5.0" }), "0.4.0");
+  assert.equal(maxMinAppVersion(["0.4.0", undefined, "0.4.3", "0.4.1"]), "0.4.3");
+  assert.equal(formatMinAppVersionLabel(">=0.4.3"), "Keyline ≥ 0.4.3");
+
+  const validManifest = validateKeylinePluginManifest({
+    schemaVersion: 1,
+    kind: "plugin",
+    slug: "compat-demo",
+    name: "兼容演示插件",
+    version: "1.0.0",
+    category: "developer",
+    tagline: "test minAppVersion propagation",
+    engines: { keyline: ">=0.4.3" },
+    runtime: { mode: "daemon", transport: "stdio", entry: "index.mjs", permissions: [] },
+    contributes: {},
+  });
+  assert.equal(validManifest.minAppVersion, "0.4.3");
+  assert.equal(validManifest.engines?.keyline, ">=0.4.3");
+
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-kplugin-minver-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const kpluginZip = createZipArchive([
+    {
+      name: "manifest.json",
+      data: Buffer.from(JSON.stringify({
+        schemaVersion: 1,
+        kind: "plugin",
+        slug: "compat-demo",
+        name: "兼容演示插件",
+        version: "1.0.0",
+        category: "developer",
+        tagline: "test minAppVersion propagation",
+        engines: { keyline: ">=0.4.3" },
+        runtime: { mode: "daemon", transport: "stdio", entry: "index.mjs", permissions: [] },
+        contributes: {},
+      }), "utf8"),
+    },
+    { name: "index.mjs", data: Buffer.from("export default {};", "utf8") },
+  ]);
+  const preview = inspectKpackArchive(store, kpluginZip);
+  assert.equal(preview.manifest.minAppVersion, "0.4.3");
+  assert.equal(preview.manifest.engines?.keyline, ">=0.4.3");
+  assert.equal(preview.manifest.contents.plugins?.[0]?.minAppVersion, "0.4.3");
+  assert.equal(preview.pluginPreviews["compat-demo"]?.minAppVersion, "0.4.3");
+  assert.equal(preview.pluginPreviews["compat-demo"]?.enginesKeyline, ">=0.4.3");
 });

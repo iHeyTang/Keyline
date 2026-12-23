@@ -5,6 +5,7 @@ import {
   formatCompactExternalUrl,
   normalizeApprovalExternalUrl,
 } from "../../packages/agent/approval-links.ts";
+import { browserLinkHref } from "./browser-links";
 
 export function openApprovalLink(href: string, onOpenLink?: (href: string) => void): void {
   const trimmed = href.trim();
@@ -44,10 +45,15 @@ export const ApprovalRichText = memo(function ApprovalRichText({
             href={seg.href}
             className="pp-approval-inline-link"
             title={seg.href}
+            data-browser-link-href={browserLinkHref(seg.href)}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
               openApprovalLink(seg.href, onOpenLink);
+            }}
+            onAuxClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
             }}
           >
             {seg.label}

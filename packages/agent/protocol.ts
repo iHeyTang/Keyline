@@ -20,6 +20,23 @@ export type ExecutionSafetyMode =
   | "approve_high_risk"
   | "auto_approve"
   | "full_auto";
+export const DEFAULT_EXECUTION_SAFETY_MODE: ExecutionSafetyMode = "auto_approve";
+export type ReasoningEffortLevel = "off" | "low" | "medium" | "high" | "xhigh";
+export const REASONING_EFFORT_LEVELS: readonly ReasoningEffortLevel[] = [
+  "off",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+] as const;
+export function normalizeReasoningEffort(raw: unknown): ReasoningEffortLevel | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "off" || v === "none" || v === "minimal") return "off";
+  if (v === "low" || v === "medium" || v === "high" || v === "xhigh") return v;
+  if (v === "max") return "xhigh";
+  return undefined;
+}
 export type RuntimePreset =
   | "keyline"
   | "codex"
@@ -379,6 +396,13 @@ export interface BrowserWorkspaceSnapshot {
 
 export type DecisionQuestionKind = "judgment" | "choice" | "input";
 export type DecisionReversibility = "two_way" | "one_way";
+
+/** Reserved option ID when the user bypasses preset options and submits a freeform decision instruction. */
+export const CUSTOM_DECISION_OPTION_ID = "custom_input" as const;
+
+export function isCustomDecisionOptionId(id?: string | null): boolean {
+  return typeof id === "string" && id.trim() === CUSTOM_DECISION_OPTION_ID;
+}
 
 export interface DecisionOption {
   id: string;
@@ -1077,7 +1101,33 @@ export interface RuntimePresetPoolPolicy {
   defaultCooldownMinutes: number;
 }
 
+export interface RuntimeFailoverTarget {
+  /** Target engine key (`preset:<preset>` or `id:<providerId>`). May equal the main engine key for same-engine model fallback. */
+  engineKey: string;
+  /** Target model ID on that engine. Omitted means the engine's default model (cross-engine only). */
+  model?: string;
+}
+
+export interface RuntimeEngineFailoverRule {
+  /** Stable identifier for the rule. */
+  id: string;
+  /**
+   * Source model IDs on this main engine that trigger this rule.
+   * Empty array means catch-all (all models not matched by a more specific rule).
+   */
+  sourceModels: string[];
+  /** Ordered backup `(engineKey, model)` targets (may include this engine itself or other engines). */
+  backups: RuntimeFailoverTarget[];
+  /** Prefer backups at or below this remaining percentage (0–99). Zero disables early switching. */
+  reservePercent: number;
+  /** Manually route matching new runs to this backup target until automatic routing is restored. */
+  preferredBackup?: RuntimeFailoverTarget;
+}
+
 export interface RuntimeEngineFailoverPolicy {
+  /** Model-scoped failover rules for this main engine (canonical format). */
+  rules?: RuntimeEngineFailoverRule[];
+  /** Legacy compatibility fields mirrored from rules when representable. */
   backupEngineKeys: string[];
   /** Model IDs keyed by backup engine. Missing entries use that engine's default. */
   backupModels?: Record<string, string>;
@@ -1232,6 +1282,11 @@ export interface RuntimeUpdateInfo {
   error?: string;
 }
 
+export interface ManagedNpmFailure {
+  kind: "network" | "authentication" | "certificate" | "package" | "other";
+  registryHost?: string;
+}
+
 export interface RuntimeInstallJob {
   jobId: string;
   preset: RuntimePreset;
@@ -1248,6 +1303,7 @@ export interface RuntimeInstallJob {
   installedPath?: string;
   detectedVersion?: string;
   error?: string;
+  npmFailure?: ManagedNpmFailure;
 }
 
 export interface RuntimeLoginJob {
@@ -1544,8 +1600,10 @@ export interface AgentProfile {
   contextRules?: AgentContextRules;
   memoryMode: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency: number;
   isSecretary?: boolean;
+  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
   monthlyBudgetUsd?: number;
   sortOrder?: number;
   isBuiltin: boolean;
@@ -1576,8 +1634,10 @@ export interface AgentProfileInput {
   contextRules?: AgentContextRules;
   memoryMode?: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency?: number;
   isSecretary?: boolean;
+  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
   monthlyBudgetUsd?: number;
   sortOrder?: number;
 }
@@ -1608,6 +1668,8 @@ export interface ChannelMemberInput {
 export interface Channel {
   id: string;
   orgId?: string;
+  /** When set, this channel is a task-attached Side Chat (isolated from global Partner lists). */
+  parentTaskId?: string;
   kind: ChannelKind;
   title: string;
   description: string;
@@ -1618,6 +1680,8 @@ export interface Channel {
   archived: boolean;
   members?: ChannelMember[];
   lastActivityAt: number;
+  lastReplyAt?: number;
+  lastViewedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -1625,6 +1689,7 @@ export interface Channel {
 export interface ChannelInput {
   id?: string;
   orgId?: string;
+  parentTaskId?: string;
   kind: ChannelKind;
   title: string;
   description?: string;
@@ -2262,8 +2327,10 @@ export interface BackgroundTask {
   bossSummary?: string;
   workspaceMode?: WorkspacePolicy;
   workspacePath?: string;
-  /** Optional per-task override; when omitted, execution inherits the assignee/owner partner's executionSafetyMode. */
+  /** Task-level execution approval mode; newly created tasks default to `auto_approve`. */
   executionSafetyMode?: ExecutionSafetyMode;
+  /** Optional task-level reasoning effort override (passed to Codex, Claude, AGY, and Keyline AI). */
+  reasoningEffort?: ReasoningEffortLevel;
   /** Optional per-task runtime provider override (e.g. "换引擎重做"). */
   runtimeProviderId?: string;
   reviewRound?: number;
@@ -2362,6 +2429,10 @@ export interface MatterSummary {
   pendingStagedActionCount?: number;
   /** External signal origin metadata when this Matter was created/linked from a SignalFlowRule. */
   signalOrigin?: MatterSignalOrigin;
+  /** Resolved automation origin metadata for scheduled, folder/repo watcher, and signal flow runs. */
+  automationOrigin?: MatterAutomationOrigin;
+  /** True when the user sent an explicit follow-up instruction on this Matter, promoting automated runs to the primary task list. */
+  userIntervened?: boolean;
 }
 
 export interface MatterEdge {
@@ -2484,6 +2555,7 @@ export interface SystemAssistantSettings {
 
 export type SystemAssistantResolutionSource =
   | "configured"
+  // Legacy clients can still send this value.
   | "economy_policy"
   | "active_agent"
   | "first_available"
@@ -2603,6 +2675,20 @@ export interface MatterSignalOrigin {
   sourceUrl?: string;
   title?: string;
   originRef?: Record<string, unknown>;
+}
+
+export interface MatterAutomationOrigin {
+  kind: AutomationRuleKind;
+  ruleId: string;
+  ruleTitle?: string;
+  /** Target detail when applicable (e.g. watched folder path or repository slug). */
+  ruleTarget?: string;
+  /** Schedule cadence metadata when kind === "schedule" and the rule exists. */
+  scheduleCadence?: TaskScheduleCadence;
+  scheduleStartsAt?: number;
+  scheduleEnabled?: boolean;
+  triggeredAt?: number;
+  ruleDeleted?: boolean;
 }
 
 export type SignalSourceKind =
@@ -3141,10 +3227,12 @@ export interface VibeMicroToolDraft {
   slug: string;
   title: string;
   description: string;
+  ui?: "schema" | "a2ui";
   permissions: string[];
   inputSchema: Record<string, unknown>;
   code: string;
   usedAi: boolean;
+  repairedRounds?: number;
 }
 
 export interface ToolDefinition {
@@ -3182,6 +3270,7 @@ export interface Send {
   agentId?: string;
   mentions?: string[];
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   runtimeProviderId?: string;
   externalOrigin?: MessageExternalOrigin;
 }
@@ -3286,9 +3375,10 @@ export function buildInterruptedResumeTurnContext(
   if (brief.workspacePath) {
     lines.push(`- 复用工作区路径：\`${brief.workspacePath}\``);
   }
-  if (brief.expiredApprovals.length > 0) {
+  const expiredApprovals = brief.expiredApprovals.filter(ap => ap.actionKind !== "budget_override");
+  if (expiredApprovals.length > 0) {
     lines.push("- 中断时挂起（已失效）的待审批操作（如需执行请重新发起或核实状态）：");
-    for (const ap of brief.expiredApprovals.slice(-4)) {
+    for (const ap of expiredApprovals.slice(-4)) {
       const cmdHint = ap.command ? `（命令：\`${boundText(ap.command.replace(/\s+/g, " "), 160)}\`）` : "";
       lines.push(`  - [${ap.actionKind}] ${boundText(ap.title, 180)}${cmdHint}`);
     }
@@ -3351,6 +3441,8 @@ export interface BrokerAdapterAttachState {
   activeAgentMessagePhase?: string;
   supportsSessionResume?: boolean;
   supportsHttpMcp?: boolean;
+  upstreamAutoReviewed?: boolean;
+  approvalsReviewer?: "user" | "auto_review";
   collectedText: string;
   fallbackLastText: string;
   finalJsonResult?: string;
@@ -3424,6 +3516,7 @@ export interface DetachedBrokerRunState {
   persistentWorkspace?: boolean;
   projectId?: string;
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   aiAutoReviewEnabled?: boolean;
   isFreshContextTask?: boolean;
   sessionTaskScope?: string;

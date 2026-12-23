@@ -5,7 +5,7 @@ import { getDynamicPlatformMetadata, type ConnectorPlatform, type PartnerConnect
 export function pushInfo(platform: ConnectorPlatform) {
   const local = BUILTIN_CONNECTOR_PLATFORM_CATALOG.find(p=>p.platform===platform);
   const dynamic = getDynamicPlatformMetadata(platform);
-  const slug = platform.replace(/^ext:(?:keyline-connector-)?/, "");
+  const slug = platform.replace(/^ext:(?:keyline-(?:connector-)?)?/, "");
   const label = local?.shortName ?? dynamic?.shortName ?? slug;
   const [name, alternate] = dynamic?.name?.split(/[（()）]/) ?? [];
   const aliases = [slug, label, name, alternate, name && name + "插件", ...local?.pushAliases ?? []]

@@ -12,9 +12,16 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from "react";
+import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
 import type { PluginRuntimeEvent } from "../../packages/agent/plugins/types.ts";
+import {
+  extractMinAppVersion,
+  formatMinAppVersionLabel,
+  satisfiesVersionRequirement,
+} from "../../packages/agent/version-compat.ts";
 import type {
+  ConnectorPlatform,
   ExternalConnectorPlatform,
   KeylinePluginImportPreview,
   KeylinePluginPermission,
@@ -410,7 +417,7 @@ export function PluginsSettings({
   onUpdatePlugin,
   onSharePlugin,
 }: {
-  onConnectPlatform?: (platform: ExternalConnectorPlatform) => void;
+  onConnectPlatform?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: () => void;
   focusPluginSlug?: string;
   onConsumeFocusPlugin?: () => void;
@@ -917,6 +924,10 @@ export function PluginsSettings({
                   : null;
                 const primaryConnectorPlatform = plugin.connectorPlatforms?.[0];
                 const iconSrc = plugin.iconDataUrl || makeExtensionMonogramSvg(plugin.manifest.shortName || plugin.manifest.name);
+                const pluginMinAppVersion = extractMinAppVersion({
+                  minAppVersion: plugin.manifest.minAppVersion,
+                  enginesKeyline: plugin.manifest.engines?.keyline,
+                });
                 const hasError = Boolean(plugin.lastError || plugin.sidecar?.lastError);
                 const liveState = !plugin.enabled
                   ? "offline"
@@ -1030,6 +1041,14 @@ export function PluginsSettings({
 
                     <div className="kplugin-item-meta">
                       <span className="kplugin-chip is-mono">{plugin.slug}</span>
+                      {pluginMinAppVersion && (
+                        <span
+                          className="kplugin-chip is-mono"
+                          data-tone={!satisfiesVersionRequirement(KEYLINE_APP_VERSION, pluginMinAppVersion) ? "warn" : undefined}
+                        >
+                          {formatMinAppVersionLabel(pluginMinAppVersion)}
+                        </span>
+                      )}
                       {tags.map((t) => (
                         <span key={t} className="kplugin-chip">{t}</span>
                       ))}
@@ -1212,6 +1231,10 @@ export function PluginsSettings({
             ? tr("插件包 (.kplugin)", "Package (.kplugin)")
             : tr("本地开发目录", "Local Dev Folder");
           const contribTags = summarizePreviewContributions(importPreview.contributionSummary, tr);
+          const importMinAppVersion = extractMinAppVersion({
+            minAppVersion: importPreview.minAppVersion,
+            enginesKeyline: importPreview.enginesKeyline,
+          });
           const iconSrc = importPreview.iconDataUrl || makeExtensionMonogramSvg(importPreview.shortName || importPreview.name);
           return (
             <div className="kplugin-review-body">
@@ -1245,6 +1268,14 @@ export function PluginsSettings({
                   <div className="kplugin-review-tags">
                     <span className="kplugin-review-tag">{formatLabel}</span>
                     <span className="kplugin-review-tag">{importPreview.category}</span>
+                    {importMinAppVersion && (
+                      <span
+                        className="kplugin-review-tag"
+                        data-tone={!satisfiesVersionRequirement(KEYLINE_APP_VERSION, importMinAppVersion) ? "warn" : undefined}
+                      >
+                        {formatMinAppVersionLabel(importMinAppVersion)}
+                      </span>
+                    )}
                     {importPreview.checksumVerified && (
                       <span className="kplugin-review-tag" data-tone="ok">{tr("SHA-256 校验通过", "SHA-256 Verified")}</span>
                     )}
@@ -1416,6 +1447,10 @@ export function PluginsSettings({
           const cleanedMarkdown = detailReadme.markdown
             ? stripLeadingDuplicateTitle(detailReadme.markdown, m.name)
             : null;
+          const detailMinAppVersion = extractMinAppVersion({
+            minAppVersion: m.minAppVersion,
+            enginesKeyline: m.engines?.keyline,
+          });
 
           return (
             <div className="kl-pd-shell">
@@ -1895,6 +1930,17 @@ export function PluginsSettings({
                         <span className="kl-pd-spec-key">{tr("标识", "Slug")}</span>
                         <span className="kl-pd-spec-val"><code>{detailPlugin.slug}</code></span>
                       </div>
+                      {detailMinAppVersion && (
+                        <div className="kl-pd-spec-row">
+                          <span className="kl-pd-spec-key">{tr("最低版本", "Min Keyline")}</span>
+                          <span
+                            className="kl-pd-spec-val"
+                            data-tone={!satisfiesVersionRequirement(KEYLINE_APP_VERSION, detailMinAppVersion) ? "warn" : undefined}
+                          >
+                            <code>{formatMinAppVersionLabel(detailMinAppVersion)}</code>
+                          </span>
+                        </div>
+                      )}
                       <div className="kl-pd-spec-row">
                         <span className="kl-pd-spec-key">{tr("运行模式", "Runtime")}</span>
                         <span className="kl-pd-spec-val">

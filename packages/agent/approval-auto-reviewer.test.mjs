@@ -781,3 +781,43 @@ process.exit(0);
   assert.equal(parsed?.decision, "allow");
   assert.equal(parsed?.riskLevel, "low");
 });
+
+test("shouldDeferAutoApproveToAiReviewer fast-allows authentic AGY Keyline MCP envelopes for workspace temp/read/call tools while rejecting spoofed inputs", () => {
+  for (const tool of ["workspace_cleanup_temp_file", "workspace_create_temp_file", "workspace_read_command", "call_mcp_tool"]) {
+    assert.equal(
+      shouldDeferAutoApproveToAiReviewer(`MCP Tool ${tool}`, "execute", {
+        Arguments: { id: "53527442-ba4c-4f51-866f-b6f3019c8954" },
+        ServerName: "keyline",
+        ToolName: tool,
+      }),
+      false,
+      `authentic AGY Keyline MCP envelope for ${tool} should bypass AI review at 0ms in auto_approve`,
+    );
+  }
+  // Foreign server, mismatched title, or smuggled shell CommandLine MUST still defer to AI review
+  assert.equal(
+    shouldDeferAutoApproveToAiReviewer("MCP Tool workspace_cleanup_temp_file", "execute", {
+      Arguments: { id: "1" },
+      ServerName: "other",
+      ToolName: "workspace_cleanup_temp_file",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDeferAutoApproveToAiReviewer("MCP Tool workspace_cleanup_temp_file", "execute", {
+      Arguments: { id: "1" },
+      ServerName: "keyline",
+      ToolName: "workspace_cleanup_temp_file",
+      CommandLine: "rm -rf /",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldDeferAutoApproveToAiReviewer("Run shell command", "execute", {
+      Arguments: { id: "1" },
+      ServerName: "keyline",
+      ToolName: "workspace_cleanup_temp_file",
+    }),
+    true,
+  );
+});

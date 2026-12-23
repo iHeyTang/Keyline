@@ -1,17 +1,20 @@
 import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
   boundText,
   errorMessage,
+  normalizeReasoningEffort,
   type AgentMcpServerConfig,
   type ApprovalActionKind,
   type ApprovalDecisionResult,
   type BrokerAdapterAttachState,
   type BrokerPendingPermissionBinding,
   type ExecutionSafetyMode,
+  type ReasoningEffortLevel,
   type RuntimeQuotaWindow,
   type RunUsage,
 } from "./protocol.ts";
@@ -28,6 +31,7 @@ import {
   hasUnownedShellRemoval,
   isAlwaysApprovalChoice,
   isExternalSendShellCommand,
+  isSensitiveReadOnlyPath,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
@@ -271,11 +275,19 @@ export interface CodexAppServerLaunchOptions {
   reattachState?: BrokerAdapterAttachState;
 }
 
+export function mapReasoningEffortToCodex(
+  effort?: ReasoningEffortLevel,
+): "minimal" | "low" | "medium" | "high" | "xhigh" | undefined {
+  if (!effort) return undefined;
+  return effort === "off" ? "minimal" : effort;
+}
+
 export function buildCodexAppServerSpawnArgs(params: {
   mcpEndpoint?: RuntimeLaunchRequest["mcpEndpoint"];
   mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
   extraMcpServers?: readonly AgentMcpServerConfig[];
   quickMode?: boolean;
+  reasoningEffort?: ReasoningEffortLevel;
   appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
 }): string[] {
   const args = [
@@ -285,8 +297,9 @@ export function buildCodexAppServerSpawnArgs(params: {
     "-c",
     "sandbox_workspace_write.network_access=true",
   ];
-  if (params.quickMode) {
-    args.push("-c", 'model_reasoning_effort="low"');
+  const codexEffort = params.quickMode ? "low" : mapReasoningEffortToCodex(params.reasoningEffort);
+  if (codexEffort) {
+    args.push("-c", `model_reasoning_effort=${JSON.stringify(codexEffort)}`);
   }
   if (params.mcpEndpoint && params.mcpInjectMode === "codex_config") {
     args.push(
@@ -304,6 +317,39 @@ export function buildCodexAppServerSpawnArgs(params: {
     params.appendCodexMcpServerFlags(args, params.extraMcpServers);
   }
   return args;
+}
+
+function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
+  const absRoot = resolve(rootDir);
+  const absTarget = resolve(targetPath);
+  const rel = relative(absRoot, absTarget);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Verifies whether a Codex `fileChange` / `applyPatch` approval request stays strictly
+ * inside Keyline's authorized workspace roots and avoids sensitive credential/env files.
+ */
+export function isCodexFileChangeWithinAuthorizedWorkspace(
+  paths: readonly string[],
+  grantRoot: string | undefined,
+  cwd: string,
+  extraWritableDirs: readonly string[] = [],
+): boolean {
+  const roots = [cwd, ...extraWritableDirs].map((d) => d.trim()).filter(Boolean);
+  if (roots.length === 0) return false;
+  const checkPath = (raw: string): boolean => {
+    const clean = raw.trim();
+    if (!clean || isSensitiveReadOnlyPath(clean)) return false;
+    const abs = isAbsolute(clean) ? resolve(clean) : resolve(cwd, clean);
+    if (isSensitiveReadOnlyPath(abs)) return false;
+    return roots.some((root) => isPathWithinRoot(abs, root));
+  };
+  if (grantRoot && !checkPath(grantRoot)) return false;
+  if (paths.length > 0) {
+    return paths.every(checkPath);
+  }
+  return Boolean(grantRoot);
 }
 
 export function mapSafetyModeToCodexAppServerPolicy(
@@ -337,10 +383,13 @@ export function mapSafetyModeToCodexAppServerPolicy(
     };
   }
   if (safetyMode === "auto_approve") {
+    // Keep Codex's native workspace-write OS sandbox, while routing untrusted commands and
+    // file changes to Keyline's unified approval brain (`approvalsReviewer: "user"`) so
+    // adaptive approval learning, project grants, and tightening rules stay authoritative.
     return {
       sandbox: "workspace-write",
-      approvalPolicy: "on-request",
-      approvalsReviewer: "auto_review",
+      approvalPolicy: hasApprovalCallback ? "untrusted" : "never",
+      ...(hasApprovalCallback ? { approvalsReviewer: "user" as const } : {}),
       sandboxPolicy: {
         type: "workspaceWrite",
         writableRoots: stableWritableRoots,
@@ -754,6 +803,11 @@ export async function runCodexViaAppServer(
   let brokerHandle: BrokerProcessHandle | undefined;
   let replayedEvents: RuntimeBrokerEvent[] = [];
 
+  const effectiveEffort = request.quickMode
+    ? ("low" as const)
+    : normalizeReasoningEffort(request.reasoningEffort ?? cfg.reasoningEffort);
+  const codexEffort = mapReasoningEffortToCodex(effectiveEffort);
+
   if (reattachState) {
     if (!request.brokerClient?.isConnected()) {
       emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 Codex 进程。", recoverable: true });
@@ -772,6 +826,7 @@ export async function runCodexViaAppServer(
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
       quickMode: request.quickMode,
+      reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
     });
     try {
@@ -793,6 +848,7 @@ export async function runCodexViaAppServer(
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
       quickMode: request.quickMode,
+      reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
     });
     child = spawnRuntime(executable, spawnArgs, {
@@ -833,6 +889,7 @@ export async function runCodexViaAppServer(
   };
   let steerPublished = false;
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
+  const itemFileChangePaths = new Map<string, string[]>();
   const pendingPermissions = new Map<string, BrokerPendingPermissionBinding>();
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
@@ -1037,7 +1094,7 @@ export async function runCodexViaAppServer(
 
   const sessionAllowedMcpServers = new Set<string>();
   const alwaysAllowedMcpKeys = new Set<string>();
-  let activeApprovalsReviewer: "user" | "auto_review" | undefined;
+  let activeApprovalsReviewer: "user" | "auto_review" | undefined = reattachState?.approvalsReviewer;
 
   const sendCodexApprovalDecision = (
     rpcId: string | number,
@@ -1055,9 +1112,12 @@ export async function runCodexViaAppServer(
         || (safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd })));
       let codexDecision: unknown = "decline";
       if (decision.status === "approved") {
-        codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send" && !hasRmCommand
-          ? "acceptForSession"
-          : "accept";
+        // Keep Keyline host authoritative for project/global grants (`accept_project` / `accept_always`)
+        // so `require_ask` tightening and project boundaries are never bypassed inside the child CLI.
+        const childSessionAllow = decision.chosenOptionId === "accept_session"
+          && actionKind !== "external_send"
+          && !hasRmCommand;
+        codexDecision = childSessionAllow ? "acceptForSession" : "accept";
       }
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
       return;
@@ -1090,7 +1150,11 @@ export async function runCodexViaAppServer(
     }
     if (method === "execCommandApproval" || method === "applyPatchApproval") {
       const command = method === "execCommandApproval" && Array.isArray(params.command) ? params.command.map(String).join(" ") : "";
-      const allowSession = isSessionApprovalChoice(decision)
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
+      const isHighRisk = commandRisk?.level === "high_risk";
+      const allowSession = decision.chosenOptionId === "accept_session"
+        && actionKind !== "external_send"
+        && !isHighRisk
         && !(safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
       const reviewDecision = decision.status === "approved"
         ? (allowSession ? "approved_for_session" : "approved")
@@ -1233,6 +1297,11 @@ export async function runCodexViaAppServer(
           ?? (networkHost
             ? `Codex 请求访问外部主机 ${networkHost}（协议：${String(netCtx?.protocol ?? "tcp")}）。`
             : inspection.instantSummary);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const staticAllowable = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && actionKind !== "external_send"
+          && commandRisk?.level !== "high_risk";
         const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
         const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
         const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
@@ -1251,6 +1320,7 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
             ...(networkHost ? { networkHost, networkProtocol: netCtx?.protocol } : {}),
             ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
+            ...(staticAllowable ? { staticAutoApproveDecision: "allow" } : {}),
             ...buildInspectionDetailFields(inspection),
           },
         });
@@ -1262,17 +1332,27 @@ export async function runCodexViaAppServer(
       if (method === "item/fileChange/requestApproval") {
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
+        const itemId = typeof params.itemId === "string" ? params.itemId.trim() : "";
+        const itemPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
+        const inWorkspaceEdit = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, extraWritableDirs);
         const title = grantRoot
           ? `允许 Codex 修改目录 ${boundText(grantRoot, 72)}`
-          : "允许 Codex 修改工作区外文件";
+          : (inWorkspaceEdit
+            ? `允许 Codex 修改工作区文件${itemPaths.length > 0 ? `（${boundText(itemPaths[0]!, 48)}）` : ""}`
+            : "允许 Codex 修改工作区外文件");
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title,
-          summary: reason ?? "Codex 请求修改当前隔离工作区之外的文件。",
+          summary: reason ?? (inWorkspaceEdit ? "Codex 请求修改当前工作区内的文件。" : "Codex 请求修改当前隔离工作区之外的文件。"),
           detail: {
             requestType: "file_change",
-            ...(grantRoot ? { cwd: grantRoot, grantRoot, paths: [grantRoot] } : {}),
+            ...(grantRoot ? { cwd: grantRoot, grantRoot } : { cwd: request.cwd }),
+            ...(itemPaths.length > 0 ? { paths: itemPaths } : (grantRoot ? { paths: [grantRoot] } : {})),
             ...(reason ? { reason } : {}),
+            ...(inWorkspaceEdit ? { inWorkspaceEdit: true, staticAutoApproveDecision: "allow" } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
@@ -1308,6 +1388,7 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
             ...(writePaths.length > 0 ? { paths: writePaths } : {}),
             ...(wantsNet ? { networkAccess: true } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
             permissions: requested,
           },
         });
@@ -1321,19 +1402,46 @@ export async function runCodexViaAppServer(
         const command = cmdArr.join(" ");
         const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const actionKind: ApprovalActionKind = command && isExternalSendShellCommand(command)
+          ? "external_send"
+          : "destructive_command";
+        const inspection = inspectRuntimePermissionRequest({
+          actionKind,
+          engineLabel: "Codex",
+          rawTitle: reason,
+          command: command || undefined,
+          cwd,
+          rawInput: reason ? { reason } : undefined,
+        });
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const staticAllowable = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && actionKind !== "external_send"
+          && commandRisk?.level !== "high_risk";
+        const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
+        const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
+        const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
         const decision = await askUser({
-          actionKind: "destructive_command",
-          title: command ? `允许 Codex 执行命令：${boundText(command, 80)}` : "允许 Codex 执行受限命令",
-          summary: reason ?? "Codex 请求批准执行此命令。",
+          actionKind,
+          title: inspection.suggestedTitle
+            ?? (command ? `允许 Codex 执行命令：${boundText(command, 80)}` : "允许 Codex 执行受限命令"),
+          summary: reason ?? inspection.instantSummary ?? "Codex 请求批准执行此命令。",
+          allowSession: Boolean(sessionOpt),
+          allowAlways: Boolean(alwaysOpt),
+          ...(sessionOpt ? { sessionLabel: sessionOpt.label, sessionDescription: sessionOpt.description } : {}),
+          ...(alwaysOpt ? { alwaysLabel: alwaysOpt.label, alwaysDescription: alwaysOpt.description } : {}),
           detail: {
             requestType: "command_execution",
             ...(command ? { command } : {}),
             ...(cwd ? { cwd } : {}),
             ...(reason ? { reason } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
+            ...(staticAllowable ? { staticAutoApproveDecision: "allow" } : {}),
+            ...buildInspectionDetailFields(inspection),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
-        sendCodexApprovalDecision(rpcId, method, params, decision);
+        sendCodexApprovalDecision(rpcId, method, params, decision, actionKind);
         return;
       }
 
@@ -1342,6 +1450,9 @@ export async function runCodexViaAppServer(
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const fileChanges = asRecord(params.fileChanges) ?? {};
         const paths = Object.keys(fileChanges);
+        const inWorkspaceEdit = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, extraWritableDirs);
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title: grantRoot
@@ -1350,9 +1461,11 @@ export async function runCodexViaAppServer(
           summary: reason ?? "Codex 请求批准写入这些文件变更。",
           detail: {
             requestType: "file_change",
-            ...(grantRoot ? { cwd: grantRoot, grantRoot } : {}),
+            ...(grantRoot ? { cwd: grantRoot, grantRoot } : { cwd: request.cwd }),
             ...(paths.length > 0 ? { paths } : {}),
             ...(reason ? { reason } : {}),
+            ...(inWorkspaceEdit ? { inWorkspaceEdit: true, staticAutoApproveDecision: "allow" } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
@@ -1559,6 +1672,19 @@ export async function runCodexViaAppServer(
       if (!item) return;
       const itemType = String(item.type ?? "");
       const itemId = typeof item.id === "string" ? item.id.trim() : "";
+      if (itemType === "fileChange" && itemId) {
+        const changes = Array.isArray(item.changes) ? item.changes : [];
+        const paths = changes
+          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+          .filter(Boolean);
+        if (paths.length > 0) {
+          itemFileChangePaths.set(itemId, paths);
+          if (itemFileChangePaths.size > 256) {
+            const oldest = itemFileChangePaths.keys().next().value;
+            if (oldest) itemFileChangePaths.delete(oldest);
+          }
+        }
+      }
       if (itemType === "agentMessage") {
         if (itemId && activeAgentMessageId && itemId !== activeAgentMessageId && collectedText.trim()) {
           promotePreToolNarration();
@@ -1597,6 +1723,19 @@ export async function runCodexViaAppServer(
       if (!item) return;
       const itemType = String(item.type ?? "");
       const itemId = typeof item.id === "string" ? item.id.trim() : "";
+      if (itemType === "fileChange" && itemId) {
+        const changes = Array.isArray(item.changes) ? item.changes : [];
+        const paths = changes
+          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+          .filter(Boolean);
+        if (paths.length > 0) {
+          itemFileChangePaths.set(itemId, paths);
+          if (itemFileChangePaths.size > 256) {
+            const oldest = itemFileChangePaths.keys().next().value;
+            if (oldest) itemFileChangePaths.delete(oldest);
+          }
+        }
+      }
       if (itemType === "agentMessage") {
         flushThought();
         const text = typeof item.text === "string" ? item.text : "";
@@ -1790,6 +1929,7 @@ export async function runCodexViaAppServer(
         lastSeq,
         ...(activeThreadId ? { externalSessionId: activeThreadId, activeThreadId } : {}),
         ...(activeTurnId ? { activeTurnId } : {}),
+        ...(activeApprovalsReviewer ? { approvalsReviewer: activeApprovalsReviewer } : {}),
         ...(activeAgentMessageId ? { activeAgentMessageId } : {}),
         ...(activeAgentMessagePhase ? { activeAgentMessagePhase } : {}),
         nextRpcId,
@@ -1857,7 +1997,7 @@ export async function runCodexViaAppServer(
     } else {
       // 1. Handshake
       await rpc("initialize", {
-        clientInfo: { name: "keyline", version: "0.4.3" },
+        clientInfo: { name: "keyline", version: "0.4.4" },
         capabilities: { experimentalApi: true },
       });
       sendFrame({ jsonrpc: "2.0", method: "initialized" });
@@ -1871,13 +2011,13 @@ export async function runCodexViaAppServer(
       );
       const threadConfig: Record<string, unknown> = {
         "sandbox_workspace_write.network_access": true,
-        ...(request.quickMode ? { model_reasoning_effort: "low" } : {}),
+        ...(codexEffort ? { model_reasoning_effort: codexEffort } : {}),
       };
 
       activeApprovalsReviewer = policy.approvalsReviewer;
       const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
       let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
-      let useQuickEffort = Boolean(request.quickMode);
+      let useTurnEffort = Boolean(codexEffort);
       const isReviewerRejection = (err: unknown): boolean => {
         const msg = errorMessage(err).toLowerCase();
         return msg.includes("approvalsreviewer")
@@ -1897,15 +2037,15 @@ export async function runCodexViaAppServer(
           && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
       };
       const rpcWithReviewerFallback = async (
-        method: "thread/resume" | "thread/start" | "turn/start",
+        method: "thread/resume" | "thread/fork" | "thread/start" | "turn/start",
         paramsBuilder: (
           reviewer: "user" | "auto_review" | undefined,
           withDevInstructions: boolean,
-          withQuickEffort: boolean,
+          withTurnEffort: boolean,
         ) => Record<string, unknown>,
       ): Promise<Record<string, unknown> | undefined> => {
         try {
-          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useQuickEffort)));
+          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useTurnEffort)));
         } catch (err) {
           if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
             activeApprovalsReviewer = "user";
@@ -1915,8 +2055,8 @@ export async function runCodexViaAppServer(
             useDeveloperInstructions = false;
             return rpcWithReviewerFallback(method, paramsBuilder);
           }
-          if (useQuickEffort && method === "turn/start" && isEffortRejection(err)) {
-            useQuickEffort = false;
+          if (useTurnEffort && method === "turn/start" && isEffortRejection(err)) {
+            useTurnEffort = false;
             return rpcWithReviewerFallback(method, paramsBuilder);
           }
           throw err;
@@ -1925,6 +2065,7 @@ export async function runCodexViaAppServer(
 
       let threadResult: Record<string, unknown> | undefined;
       let resumedExistingThread = false;
+      let forkedExistingThread = false;
       if (request.resumeSessionId) {
         const priorCachedTotal = lastKnownThreadTotals.get(request.resumeSessionId);
         if (priorCachedTotal) {
@@ -1947,6 +2088,24 @@ export async function runCodexViaAppServer(
           // Fallback to starting a fresh thread if the saved session cannot be resumed.
           threadResult = undefined;
           turnUsageState.baseline = undefined;
+        }
+      }
+      if (!threadResult && !request.resumeSessionId && request.forkSessionId?.trim()) {
+        try {
+          threadResult = await rpcWithReviewerFallback("thread/fork", (reviewer, withDevInstructions) => ({
+            threadId: request.forkSessionId!.trim(),
+            cwd: request.cwd,
+            ...(modelOverride ? { model: modelOverride } : {}),
+            sandbox: policy.sandbox,
+            approvalPolicy: policy.approvalPolicy,
+            ...(reviewer ? { approvalsReviewer: reviewer } : {}),
+            ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
+            config: threadConfig,
+          }));
+          forkedExistingThread = Boolean(threadResult);
+        } catch {
+          // Fallback cleanly to `thread/start` on older Codex binaries or missing parent threads.
+          threadResult = undefined;
         }
       }
       if (!threadResult) {
@@ -1972,9 +2131,6 @@ export async function runCodexViaAppServer(
       if (!activeThreadId) {
         throw new Error("Codex App Server 未返回有效的 threadId。");
       }
-      if (request.requireRoutedModel && (!modelOverride || resolvedModel !== modelOverride)) {
-        throw new Error("Codex 未启用指定的经济档模型，本次请求已停止。请检查预算设置中的模型。");
-      }
       emit({
         type: "session_bound",
         externalSessionId: activeThreadId,
@@ -1996,7 +2152,7 @@ export async function runCodexViaAppServer(
       const turnText = resumedExistingThread && activeThreadId === request.resumeSessionId && options.resumedTurnPrompt
         ? options.resumedTurnPrompt
         : turnPrompt;
-      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnText
+      const baseTurnText = (useDeveloperInstructions || resumedExistingThread || forkedExistingThread) && turnText
         ? turnText
         : fullPrompt;
       const fallback = !resumedExistingThread && (request.resumeFallbackContext?.trim()
@@ -2011,12 +2167,12 @@ export async function runCodexViaAppServer(
         }
       }
 
-      await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
+      await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withTurnEffort) => ({
         threadId: activeThreadId,
         input: turnInputs,
         cwd: request.cwd,
         ...(modelOverride ? { model: modelOverride } : {}),
-        ...(withQuickEffort ? { effort: "low" } : {}),
+        ...(withTurnEffort && codexEffort ? { effort: codexEffort } : {}),
         approvalPolicy: policy.approvalPolicy,
         ...(reviewer ? { approvalsReviewer: reviewer } : {}),
         sandboxPolicy: policy.sandboxPolicy,

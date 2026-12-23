@@ -744,13 +744,20 @@ export function classifyMatterTimelineItem(
     }
 
     if (ev.metadata?.failoverStage || ev.title.startsWith("引擎自动接力：")) {
+      const fromId = asTrimmedString(ev.metadata?.fromProviderId);
+      const toId = asTrimmedString(ev.metadata?.toProviderId);
       const toName = asTrimmedString(ev.metadata?.toProviderName);
+      const toModel = asTrimmedString(ev.metadata?.toModel);
+      const toLabel = toName && toModel ? `${toName} (${toModel})` : toName;
+      const sameProvider = Boolean(fromId && toId && fromId === toId);
       return {
         kind: "system_notice",
         icon: "switch",
         tone: "warn",
-        label: toName
-          ? tr("引擎已自动切换至「{provider}」", "Runtime auto-switched to \"{provider}\"", { provider: toName })
+        label: toLabel
+          ? (sameProvider
+            ? tr("模型已自动切换至「{provider}」", "Model auto-switched to \"{provider}\"", { provider: toLabel })
+            : tr("引擎已自动切换至「{provider}」", "Runtime auto-switched to \"{provider}\"", { provider: toLabel }))
           : ev.title,
         ...(ev.body ? { detail: ev.body } : {}),
         displayAt: ev.at,

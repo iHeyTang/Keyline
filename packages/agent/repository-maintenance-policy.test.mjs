@@ -3,7 +3,10 @@ import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
-import { providers, replaceProvider } from "./connectors/provider-runtime.ts";
+import {
+  invokeRepositoryGuard,
+  replacePluginExtension,
+} from "./plugins/plugin-extensions.ts";
 import { deliveryKey, ruleRevision } from "./delivery-lifecycle.ts";
 import { keylineProvider } from "./keyline-ai.ts";
 import { isMacOsSandboxAvailable } from "./os-sandbox.ts";
@@ -84,30 +87,58 @@ function fixture(t) {
   const flow = new RepositoryDeliveryFlow(store, () => {}, () => {}, process.env.PATH);
   onCleanup(() => flow.close());
   const calls = [];
-  const previous = providers.find(provider => provider.meta.platform === "github");
-  onCleanup(() => replaceProvider("github", previous));
-  function installProvider(policyOverrides = {}) {
-    replaceProvider("github", {
-      meta: { platform: "github", pluginSlug, pluginVersion: "1.4.0" },
-      exports: {
-        resolveRepositoryMaintenancePolicy(input) {
-          if (input.repo !== repo || input.host !== host || input.apiBaseUrl !== apiBaseUrl ||
-            (input.baseBranch !== undefined && input.baseBranch !== "main")) return;
-          return {
-            id: "keyline-documentation-maintenance",
-            repository: repo,
-            baseBranch: "main",
-            branchPrefix: "feat/issue-",
-            actions,
-            approvalSummary: "Only make bounded documentation repairs.",
-            repairSummary: "Only edit existing Markdown.",
-            legacyGrantPluginVersion: oldVersion,
-            ...policyOverrides,
-          };
+  onCleanup(() => replacePluginExtension(pluginSlug));
+  function installProvider(policyOverrides = {}, opts = {}) {
+    const policySpec = opts.noPolicy ? [] : [{
+      id: "keyline-documentation-maintenance",
+      repository: repo,
+      host,
+      apiBaseUrl,
+      baseBranch: "main",
+      branchPrefix: "feat/issue-",
+      actions,
+      approvalSummary: "Only make bounded documentation repairs.",
+      repairSummary: "Only edit existing Markdown.",
+      legacyGrantPluginVersion: oldVersion,
+      ...policyOverrides,
+    }];
+    replacePluginExtension(pluginSlug, {
+      slug: pluginSlug,
+      capabilitySlug: pluginSlug,
+      manifest: {
+        schemaVersion: 4,
+        kind: "plugin",
+        slug: pluginSlug,
+        name: "GitHub",
+        shortName: "GitHub",
+        version: opts.version ?? "1.4.0",
+        category: "开发协作",
+        tagline: "GitHub",
+        riskLevel: "standard",
+        runtime: { mode: "daemon", transport: "stdio", entry: "worker.mjs", permissions: ["net:all"] },
+        contributes: {
+          repositoryDelivery: {
+            remoteProviders: ["github"],
+            supportsAutomation: !opts.noPolicy,
+            maintenancePolicies: policySpec,
+          },
         },
-        async runRepositoryAutomation({ op, guard, repo, actorId, baseBranch, issueId, issueCreatedAt, issueContentSha }) {
-          guard();
-          calls.push({ op, repo, actorId, baseBranch, issueId, issueCreatedAt, issueContentSha });
+      },
+      platforms: ["github"],
+      connectorMetas: [],
+      host: opts.noPolicy ? undefined : {
+        async request(method, params) {
+          assert.equal(method, "repository.automation");
+          if (params.guardId) invokeRepositoryGuard(params.guardId);
+          calls.push({
+            op: params.op,
+            repo: params.repo,
+            actorId: params.actorId,
+            baseBranch: params.baseBranch,
+            issueId: params.issueId,
+            issueCreatedAt: params.issueCreatedAt,
+            issueContentSha: params.issueContentSha,
+          });
           return { labels: ["bug"] };
         },
       },
@@ -217,7 +248,7 @@ test("a scheduled maintenance job keeps its checkpoint while waiting for the pol
   store.signalFlows.saveDeliveryEntry("job", job.id, job);
   const start = t.mock.method(flow.life, "start", () => {});
   const advance = t.mock.method(flow, "advance", async () => {});
-  replaceProvider("github", { meta: { platform: "github", pluginVersion: oldVersion }, exports: {} });
+  installProvider({}, { noPolicy: true, version: oldVersion });
   flow.start();
   const [resume] = start.mock.calls[0].arguments;
   await resume(job);

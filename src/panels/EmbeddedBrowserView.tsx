@@ -4,12 +4,15 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type DragEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
   BrowserTabSnapshot,
   BrowserTakeoverReason,
@@ -21,6 +24,31 @@ import { getLinkPreferences, linkHostname, setSiteDispatchEnabled, subscribeLink
 import { BrowserCapture, type BrowserCaptureSource } from "./BrowserCapture";
 import { browserScopeId, isConversationTab, quoteBrowserView } from "../shared/browser-collaboration";
 import { createBrowserReference } from "../shared/browser-reference";
+import {
+  canOpenPasskeyUrlExternally,
+  parseBrowserPasskeyEvent,
+  reconcilePasskeyNotice,
+  type BrowserPasskeyNotice,
+  type NativePasskeyUnsupportedEvent,
+} from "../shared/browser-passkey";
+import {
+  addTabToManualGroup,
+  BROWSER_TAB_GROUP_COLORS,
+  buildBrowserTabStripItems,
+  createManualTabGroup,
+  getBrowserTabGroupsSnapshot,
+  pruneClosedTabsFromGroups,
+  removeTabFromManualGroup,
+  renameBrowserTabGroup,
+  resolveDisplayedBrowserTab,
+  setBrowserTabGroupCollapsed,
+  setBrowserTabGroupColor,
+  subscribeBrowserTabGroups,
+  toggleBrowserTabGroupCollapsed,
+  ungroupManualTabGroup,
+  type BrowserTabGroupsState,
+  type ResolvedBrowserTabGroup,
+} from "../shared/browser-tab-groups";
 import "./review-queue.css";
 import {
   addQuickSiteItem,
@@ -91,6 +119,31 @@ export interface EmbeddedBrowserViewProps {
   occluded?: boolean;
   /** Preferred tab ID to select when switching into this view. */
   preferredTabId?: string | null;
+  /** True when hosted as the standalone Browser main module (shows all tabs by default). */
+  standalone?: boolean;
+  /**
+   * Optional portal target inside DeskHeader's top titlebar row. When supplied
+   * (and not in `singleTab` mode), browser tabs and `+` render directly in the
+   * top header row, removing the redundant second-row `.eb-split-tabbar`.
+   */
+  headerSlot?: HTMLElement | null;
+  /**
+   * True when hosted inside a conversation sidebar tab (1 outer sidebar tab = 1 webpage):
+   * hides the redundant inner browser tab bar and binds strictly to `boundTabId`.
+   */
+  singleTab?: boolean;
+  /** Exact underlying browser tabId bound to this view in `singleTab` mode (null = Start Page). */
+  boundTabId?: string | null;
+  /** Notifies the outer sidebar when this single-tab view binds to a newly created or chosen browser tabId. */
+  onBoundTabIdChange?: (tabId: string | null) => void;
+  /** Asks the outer sidebar to focus or open a sidebar browser tab bound to `tabId` (e.g. target="_blank" or Start Page pick). */
+  onRequestOpenOuterTab?: (tabId: string) => void;
+  /** Asks the outer sidebar to open a new outer tab (blank when url omitted, or browser tab for url). */
+  onRequestNewOuterTab?: (url?: string) => void;
+  /** Asks the outer sidebar to close this outer browser tab (⌘W in single-tab mode). */
+  onRequestCloseOuterTab?: () => void;
+  /** True when an active conversation composer is available to receive browser quotes. */
+  canQuote?: boolean;
   /** Opens Keyline Settings -> 浏览器. */
   onOpenSettings?: () => void;
 }
@@ -246,6 +299,15 @@ export function EmbeddedBrowserView({
   fullscreen = false,
   occluded = false,
   preferredTabId,
+  standalone = false,
+  headerSlot,
+  singleTab = false,
+  boundTabId,
+  onBoundTabIdChange,
+  onRequestOpenOuterTab,
+  onRequestNewOuterTab,
+  onRequestCloseOuterTab,
+  canQuote = true,
   onOpenSettings,
 }: EmbeddedBrowserViewProps) {
   const { tr, locale } = useI18n();
@@ -256,13 +318,28 @@ export function EmbeddedBrowserView({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const activeTabElRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const usesHeaderSlot = headerSlot !== undefined && !singleTab;
   const addressFocusedRef = useRef(false);
   const lastRecordedTabRef = useRef<Map<string, string>>(new Map());
 
   const [localSnapshot, setLocalSnapshot] = useState<BrowserWorkspaceSnapshot | null>(externalSnapshot);
   const [library, setLibrary] = useState<BrowserLibraryState>(() => getBrowserLibrarySnapshot());
-  const defaultScopeIsolated = library.prefs.isolateTabsByConversation !== false;
+  const [tabGroupsState, setTabGroupsState] = useState<BrowserTabGroupsState>(() => getBrowserTabGroupsSnapshot());
+  const [selectedTabId, setSelectedTabId] = useState<string | null>(null);
+  const [groupBar, setGroupBar] = useState<
+    | { kind: "tab"; tabId: string }
+    | { kind: "group"; groupId: string }
+    | null
+  >(null);
+  const [groupTitleDraft, setGroupTitleDraft] = useState("");
+  const groupTitleInputRef = useRef<HTMLInputElement | null>(null);
+  const groupTitleIme = useImeCompositionGuard();
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const lastHandledPreferredRef = useRef<string | null>(null);
+  const defaultScopeIsolated = !standalone && library.prefs.isolateTabsByConversation !== false;
   const [splitFilterActive, setSplitFilterActive] = useState<boolean>(defaultScopeIsolated);
   const [stageWidth, setStageWidth] = useState(0);
   const [urlDraft, setUrlDraft] = useState("");
@@ -280,6 +357,7 @@ export function EmbeddedBrowserView({
   const [historyQuery, setHistoryQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [passkeyNotice, setPasskeyNotice] = useState<BrowserPasskeyNotice | null>(null);
   const [domModalOpen, setDomModalOpen] = useState(false);
   const [designModeTabId, setDesignModeTabId] = useState<string | null>(null);
   const [capture, setCapture] = useState<BrowserCaptureSource | null>(null);
@@ -365,6 +443,7 @@ export function EmbeddedBrowserView({
 
   // Subscribe to reactive local browser library (bookmarks, quick sites, history, prefs)
   useEffect(() => subscribeBrowserLibrary(setLibrary), []);
+  useEffect(() => subscribeBrowserTabGroups(setTabGroupsState), []);
 
   // Proactively hydrate favicons for bookmarks (including nested folder items for NSMenu),
   // quick sites, active tabs, and recent history so icons are ready before folders are opened.
@@ -566,7 +645,10 @@ export function EmbeddedBrowserView({
     for (const id of lastRecordedTabRef.current.keys()) {
       if (!liveIds.has(id)) lastRecordedTabRef.current.delete(id);
     }
-  }, [allTabs]);
+    if (localSnapshot) {
+      pruneClosedTabsFromGroups(liveIds);
+    }
+  }, [allTabs, localSnapshot]);
 
   const scopedTabs = useMemo(
     () => allTabs.filter((tab) => browserTabMatchesScope(tab, scope)),
@@ -578,17 +660,78 @@ export function EmbeddedBrowserView({
     [splitFilterActive, scopedTabs, allTabs],
   );
 
-  const activeTab = useMemo<BrowserTabSnapshot | null>(() => {
-    if (visibleTabs.length === 0) return null;
-    if (preferredTabId) {
-      const preferred = visibleTabs.find((t) => t.tabId === preferredTabId);
-      if (preferred) return preferred;
+  const groupSidebarScopes = !singleTab && (standalone || !splitFilterActive);
+  const stripLayout = useMemo(
+    () => buildBrowserTabStripItems(visibleTabs, tabGroupsState, { groupSidebarScopes, trFn: tr }),
+    [visibleTabs, tabGroupsState, groupSidebarScopes, tr],
+  );
+  const allTabsGroupLayout = useMemo(
+    () => buildBrowserTabStripItems(allTabs, tabGroupsState, { groupSidebarScopes: true, trFn: tr }),
+    [allTabs, tabGroupsState, tr],
+  );
+
+  useEffect(() => {
+    if (!preferredTabId) {
+      lastHandledPreferredRef.current = null;
+      return;
     }
-    const globalActive = localSnapshot?.activeTabId
-      ? visibleTabs.find((t) => t.tabId === localSnapshot.activeTabId)
-      : undefined;
-    return globalActive ?? visibleTabs[0] ?? null;
-  }, [visibleTabs, preferredTabId, localSnapshot?.activeTabId]);
+    if (lastHandledPreferredRef.current === preferredTabId) return;
+    const targetGroup = stripLayout.groupByTabId.get(preferredTabId);
+    if (!visibleTabs.some((t) => t.tabId === preferredTabId)) return;
+    lastHandledPreferredRef.current = preferredTabId;
+    if (targetGroup?.collapsed) {
+      setBrowserTabGroupCollapsed(targetGroup.id, false);
+    }
+    setSelectedTabId(preferredTabId);
+  }, [preferredTabId, stripLayout.groupByTabId, visibleTabs]);
+
+  const activeTab = useMemo<BrowserTabSnapshot | null>(() => {
+    if (singleTab) {
+      if (!boundTabId) return null;
+      return allTabs.find((t) => t.tabId === boundTabId) ?? null;
+    }
+    return resolveDisplayedBrowserTab(visibleTabs, stripLayout.groupByTabId, {
+      preferredTabId,
+      selectedTabId,
+      globalActiveTabId: localSnapshot?.activeTabId,
+      allowCollapsedFallback: !standalone,
+    });
+  }, [singleTab, boundTabId, allTabs, visibleTabs, stripLayout.groupByTabId, preferredTabId, selectedTabId, localSnapshot?.activeTabId, standalone]);
+
+  const activeGroupBarGroup = useMemo<ResolvedBrowserTabGroup | null>(() => {
+    if (groupBar?.kind !== "group") return null;
+    return stripLayout.groups.find((g) => g.id === groupBar.groupId)
+      ?? allTabsGroupLayout.groups.find((g) => g.id === groupBar.groupId)
+      ?? null;
+  }, [groupBar, stripLayout.groups, allTabsGroupLayout.groups]);
+
+  const activeGroupBarTab = useMemo<BrowserTabSnapshot | null>(() => {
+    if (groupBar?.kind !== "tab") return null;
+    return allTabs.find((t) => t.tabId === groupBar.tabId) ?? null;
+  }, [groupBar, allTabs]);
+
+  useEffect(() => {
+    if (groupBar?.kind === "group" && !activeGroupBarGroup) setGroupBar(null);
+    if (groupBar?.kind === "tab" && !activeGroupBarTab) setGroupBar(null);
+  }, [groupBar, activeGroupBarGroup, activeGroupBarTab]);
+
+  const hasGroupBar = Boolean(activeGroupBarGroup || activeGroupBarTab);
+
+  // Detect native popup / target="_blank" user tabs created while viewing a bound singleTab page
+  const prevKnownTabIdsRef = useRef<Set<string> | null>(null);
+  const selfCreatingTabRef = useRef(false);
+  useEffect(() => {
+    const currentIds = new Set(allTabs.map((t) => t.tabId));
+    const prevIds = prevKnownTabIdsRef.current;
+    prevKnownTabIdsRef.current = currentIds;
+    if (!singleTab || !prevIds || selfCreatingTabRef.current || occluded || !activeTab) return;
+    const newestActiveId = localSnapshot?.activeTabId;
+    if (!newestActiveId || newestActiveId === activeTab.tabId || prevIds.has(newestActiveId)) return;
+    const newestTab = allTabs.find((t) => t.tabId === newestActiveId);
+    if (newestTab && newestTab.owner.kind === "user" && ownsBrowserViewport(ownerTokenRef.current)) {
+      onRequestOpenOuterTab?.(newestActiveId);
+    }
+  }, [singleTab, allTabs, localSnapshot?.activeTabId, occluded, activeTab, onRequestOpenOuterTab]);
 
   // Sync address bar text with active tab URL when user isn't typing in it
   useEffect(() => {
@@ -684,6 +827,10 @@ export function EmbeddedBrowserView({
   }, [captureKey]);
   const quote = (snippet: string, image: File) => {
     if (lastKey.current !== captureKey) return;
+    if (!canQuote) {
+      setError(tr("请先在右侧栏打开一个任务或伙伴对话后再引用。", "Open a task or partner conversation in the right sidebar to quote this page."));
+      return;
+    }
     if (quoteBrowserView({ scopeId: browserScopeId(scope), snippet, image })) {
       setCapture(null);
       setError("");
@@ -691,6 +838,15 @@ export function EmbeddedBrowserView({
       setError(tr("无法加入当前对话，请检查输入框和附件数量。", "Check the composer and attachment limit, then try again."));
     }
   };
+
+  const visiblePasskeyNotice = passkeyNotice && activeTab && passkeyNotice.tabId === activeTab.tabId
+    ? passkeyNotice
+    : null;
+  const hasPasskeyNotice = Boolean(visiblePasskeyNotice);
+
+  useEffect(() => {
+    setPasskeyNotice((prev) => reconcilePasskeyNotice(prev, activeTab, Date.now()));
+  }, [activeTab?.tabId, activeTab?.url]);
 
   // Native viewport geometry and visibility sync
   const drawerOccludesWebView = Boolean(drawerTab && drawerUsesOverlay);
@@ -773,7 +929,7 @@ export function EmbeddedBrowserView({
     };
   }, [shouldShowNativeWebView, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
     selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
-    activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
+    activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen, hasPasskeyNotice, hasGroupBar]);
 
   useEffect(() => () => onDisplayedTabChange?.(null), [onDisplayedTabChange]);
 
@@ -790,7 +946,7 @@ export function EmbeddedBrowserView({
     setBusy(true);
     setError("");
     try {
-      const res = await invoke<BrowserWorkspaceSnapshot | { snapshot?: BrowserWorkspaceSnapshot }>("agent_workspace_rpc", {
+      const res = await invoke<BrowserWorkspaceSnapshot | { tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>("agent_workspace_rpc", {
         method,
         args,
       });
@@ -801,14 +957,27 @@ export function EmbeddedBrowserView({
       } else {
         await refreshStatus();
       }
+      return res;
     } catch (err) {
       setError(errorText(err));
+      return undefined;
     } finally {
       setBusy(false);
     }
   }, [applySnapshot, refreshStatus]);
 
+  const extractCreatedTabId = (
+    res: BrowserWorkspaceSnapshot | { tabId?: string; snapshot?: BrowserWorkspaceSnapshot } | undefined,
+  ): string | null => {
+    if (!res) return null;
+    if ("tabId" in res && typeof res.tabId === "string" && res.tabId.trim()) return res.tabId.trim();
+    if ("snapshot" in res && res.snapshot?.activeTabId) return res.snapshot.activeTabId;
+    if ("activeTabId" in res && res.activeTabId) return res.activeTabId;
+    return null;
+  };
+
   const scopeCreateArgs = useMemo(() => {
+    if (standalone) return {};
     if (scope.kind === "matter" && scope.taskId) {
       return { rootTaskId: scope.taskId, taskId: scope.taskId };
     }
@@ -816,38 +985,176 @@ export function EmbeddedBrowserView({
       ...(scope.channelId ? { channelId: scope.channelId } : {}),
       ...(scope.agentId ? { agentId: scope.agentId } : {}),
     };
-  }, [scope.kind, scope.taskId, scope.channelId, scope.agentId]);
+  }, [standalone, scope.kind, scope.taskId, scope.channelId, scope.agentId]);
 
   const handleNewTab = useCallback(async (rawUrl = "") => {
     const trimmed = rawUrl.trim();
     const resolved = trimmed ? resolveBrowserAddressInput(trimmed, library.prefs.searchEngine) : "";
-    await runRpc("browser_tab_create", {
+    if (singleTab) {
+      if (!trimmed) {
+        onRequestNewOuterTab?.();
+        return;
+      }
+      if (activeTab && onRequestNewOuterTab) {
+        onRequestNewOuterTab(resolved);
+        return;
+      }
+      selfCreatingTabRef.current = true;
+      try {
+        const res = await runRpc("browser_tab_create", {
+          url: resolved,
+          newTab: true,
+          activate: true,
+          ...scopeCreateArgs,
+        });
+        const createdId = extractCreatedTabId(res);
+        if (createdId) onBoundTabIdChange?.(createdId);
+      } finally {
+        selfCreatingTabRef.current = false;
+      }
+      return;
+    }
+    const res = await runRpc("browser_tab_create", {
       url: resolved,
       newTab: true,
       activate: true,
       ...scopeCreateArgs,
     });
+    const createdId = extractCreatedTabId(res);
+    if (createdId) setSelectedTabId(createdId);
     if (!trimmed) {
       setTimeout(() => {
         addressInputRef.current?.focus();
         addressInputRef.current?.select();
       }, 30);
     }
-  }, [library.prefs.searchEngine, runRpc, scopeCreateArgs]);
+  }, [singleTab, activeTab, onRequestNewOuterTab, onBoundTabIdChange, library.prefs.searchEngine, runRpc, scopeCreateArgs]);
 
   const handleActivateTab = useCallback(async (tabId: string) => {
     if (drawerUsesOverlay) setDrawerTab(null);
+    const targetGroup = stripLayout.groupByTabId.get(tabId) ?? allTabsGroupLayout.groupByTabId.get(tabId);
+    if (targetGroup?.collapsed) {
+      setBrowserTabGroupCollapsed(targetGroup.id, false);
+    }
+    if (singleTab) {
+      if (onRequestOpenOuterTab) {
+        onRequestOpenOuterTab(tabId);
+      } else {
+        onBoundTabIdChange?.(tabId);
+      }
+      await runRpc("browser_tab_activate", { tabId });
+      return;
+    }
+    setSelectedTabId(tabId);
     if (splitFilterActive && !scopedTabs.some((t) => t.tabId === tabId)) {
       setSplitFilterActive(false);
     }
     if (tabId === activeTab?.tabId && tabId === localSnapshot?.activeTabId && activeTab.owner.kind === "user") return;
     await runRpc("browser_tab_activate", { tabId });
-  }, [drawerUsesOverlay, splitFilterActive, scopedTabs, activeTab?.tabId, activeTab?.owner.kind, localSnapshot?.activeTabId, runRpc]);
+  }, [singleTab, onRequestOpenOuterTab, onBoundTabIdChange, drawerUsesOverlay, stripLayout.groupByTabId, allTabsGroupLayout.groupByTabId, splitFilterActive, scopedTabs, activeTab?.tabId, activeTab?.owner.kind, localSnapshot?.activeTabId, runRpc]);
+
+  const openGroupEditor = useCallback((group: ResolvedBrowserTabGroup, focusInput = false) => {
+    setGroupTitleDraft(
+      group.kind === "manual" && (group.title === tr("未命名分组", "Untitled Group"))
+        ? ""
+        : group.title,
+    );
+    setGroupBar({ kind: "group", groupId: group.id });
+    if (focusInput) {
+      requestAnimationFrame(() => {
+        groupTitleInputRef.current?.focus();
+        groupTitleInputRef.current?.select();
+      });
+    }
+  }, [tr]);
+
+  const handleCreateGroupFromTab = useCallback((tabId: string) => {
+    const created = createManualTabGroup([tabId], { title: "" });
+    if (!created) return;
+    setGroupTitleDraft("");
+    setGroupBar({ kind: "group", groupId: created.group.id });
+    requestAnimationFrame(() => {
+      groupTitleInputRef.current?.focus();
+      groupTitleInputRef.current?.select();
+    });
+  }, []);
+
+  const handleCreateNewManualGroup = useCallback(async () => {
+    const res = await runRpc("browser_tab_create", {
+      url: "",
+      newTab: true,
+      activate: true,
+      ...scopeCreateArgs,
+    });
+    const createdId = extractCreatedTabId(res);
+    if (!createdId) return;
+    setSelectedTabId(createdId);
+    const created = createManualTabGroup([createdId], { title: "" });
+    if (!created) return;
+    setGroupTitleDraft("");
+    setGroupBar({ kind: "group", groupId: created.group.id });
+    requestAnimationFrame(() => {
+      groupTitleInputRef.current?.focus();
+      groupTitleInputRef.current?.select();
+    });
+  }, [runRpc, scopeCreateArgs]);
+
+  const handleNewTabInGroup = useCallback(async (group: ResolvedBrowserTabGroup) => {
+    const groupScopeArgs = group.kind === "scope"
+      ? {
+          ...(group.taskId ? { rootTaskId: group.taskId, taskId: group.taskId } : {}),
+          ...(group.channelId ? { channelId: group.channelId } : {}),
+          ...(group.agentId ? { agentId: group.agentId } : {}),
+        }
+      : scopeCreateArgs;
+    const res = await runRpc("browser_tab_create", {
+      url: "",
+      newTab: true,
+      activate: true,
+      ...groupScopeArgs,
+    });
+    const createdId = extractCreatedTabId(res);
+    if (!createdId) return;
+    if (group.kind === "manual") {
+      addTabToManualGroup(group.id, createdId);
+    }
+    setBrowserTabGroupCollapsed(group.id, false);
+    setSelectedTabId(createdId);
+    setTimeout(() => {
+      addressInputRef.current?.focus();
+      addressInputRef.current?.select();
+    }, 30);
+  }, [runRpc, scopeCreateArgs]);
+
+  const handleCloseGroup = useCallback(async (group: ResolvedBrowserTabGroup) => {
+    const tabIds = group.tabs.map((t) => t.tabId);
+    setGroupBar((prev) => (prev?.kind === "group" && prev.groupId === group.id ? null : prev));
+    for (const tabId of tabIds) {
+      lastRecordedTabRef.current.delete(tabId);
+      await runRpc("browser_tab_close", { tabId });
+    }
+    if (group.kind === "manual") {
+      ungroupManualTabGroup(group.id);
+    }
+  }, [runRpc]);
+
+  const handleToggleGroupCollapsed = useCallback((group: ResolvedBrowserTabGroup) => {
+    const nextCollapsed = !group.collapsed;
+    toggleBrowserTabGroupCollapsed(group.id);
+    if (nextCollapsed && activeTab && group.tabs.some((t) => t.tabId === activeTab.tabId)) {
+      setSelectedTabId(null);
+    }
+  }, [activeTab]);
 
   const handleCloseTab = useCallback(async (tabId: string) => {
+    if (singleTab && onRequestCloseOuterTab) {
+      onRequestCloseOuterTab();
+      return;
+    }
     lastRecordedTabRef.current.delete(tabId);
+    setSelectedTabId((prev) => (prev === tabId ? null : prev));
     await runRpc("browser_tab_close", { tabId });
-  }, [runRpc]);
+  }, [singleTab, onRequestCloseOuterTab, runRpc]);
 
   const handleNavigate = useCallback(async (action: "url" | "back" | "forward" | "reload" | "stop", url?: string) => {
     if (action === "url") {
@@ -856,12 +1163,23 @@ export function EmbeddedBrowserView({
       const resolved = resolveBrowserAddressInput(trimmed, library.prefs.searchEngine);
       if (drawerUsesOverlay) setDrawerTab(null);
       if (!activeTab) {
-        await runRpc("browser_tab_create", {
-          url: resolved,
-          newTab: true,
-          activate: true,
-          ...scopeCreateArgs,
-        });
+        selfCreatingTabRef.current = true;
+        try {
+          const res = await runRpc("browser_tab_create", {
+            url: resolved,
+            newTab: true,
+            activate: true,
+            ...scopeCreateArgs,
+          });
+          const createdId = extractCreatedTabId(res);
+          if (singleTab) {
+            if (createdId) onBoundTabIdChange?.(createdId);
+          } else if (createdId) {
+            setSelectedTabId(createdId);
+          }
+        } finally {
+          selfCreatingTabRef.current = false;
+        }
         return;
       }
       await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action: "url", url: resolved });
@@ -869,7 +1187,7 @@ export function EmbeddedBrowserView({
     }
     if (!activeTab) return;
     await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action });
-  }, [activeTab, drawerUsesOverlay, library.prefs.searchEngine, runRpc, scopeCreateArgs]);
+  }, [activeTab, singleTab, onBoundTabIdChange, drawerUsesOverlay, library.prefs.searchEngine, runRpc, scopeCreateArgs]);
 
   const handleSelectOmniboxSuggestion = useCallback((item: BrowserOmniboxSuggestion, openInNewTab = false) => {
     setOmniboxEdited(false);
@@ -939,20 +1257,32 @@ export function EmbeddedBrowserView({
   const handleStartNavigate = useCallback((url: string, openInNewTab = false) => {
     const trimmed = url.trim();
     if (!trimmed) return;
+    if (singleTab) {
+      if (openInNewTab && onRequestNewOuterTab) {
+        onRequestNewOuterTab(resolveBrowserAddressInput(trimmed, library.prefs.searchEngine));
+      } else {
+        void handleNavigate("url", trimmed);
+      }
+      return;
+    }
     if (!openInNewTab && activeTab && isBlankBrowserUrl(activeTab.url)) {
       void handleNavigate("url", trimmed);
     } else {
       void handleNewTab(trimmed);
     }
-  }, [activeTab, handleNavigate, handleNewTab]);
+  }, [singleTab, onRequestNewOuterTab, library.prefs.searchEngine, activeTab, handleNavigate, handleNewTab]);
 
   const handleOpenSavedUrl = useCallback((url: string, openInNewTab = false) => {
     if (openInNewTab) {
+      if (singleTab && onRequestNewOuterTab) {
+        onRequestNewOuterTab(resolveBrowserAddressInput(url.trim(), library.prefs.searchEngine));
+        return;
+      }
       void handleNewTab(url);
     } else {
       void handleNavigate("url", url);
     }
-  }, [handleNavigate, handleNewTab]);
+  }, [singleTab, onRequestNewOuterTab, library.prefs.searchEngine, handleNavigate, handleNewTab]);
 
   const openDrawerTab = useCallback((tab: BrowserDrawerTab) => {
     if (tab !== "groups") {
@@ -1143,6 +1473,10 @@ export function EmbeddedBrowserView({
 
   function quoteReference(target?: Pick<BrowserDispatchEvent, "selection" | "element">) {
     if (!activeTab) return;
+    if (!canQuote) {
+      setError(tr("请先在右侧栏打开一个任务或伙伴对话后再引用。", "Open a task or partner conversation in the right sidebar to quote this page."));
+      return;
+    }
     const scopeId = browserScopeId(scope);
     setQuoteFeedback("");
     void createBrowserReference(activeTab, scopeId, target ?? { preferSelection: true }).then((reference) => {
@@ -1203,6 +1537,20 @@ export function EmbeddedBrowserView({
     return () => { live = false; void subscription.then((stop) => stop?.()); };
   }, []);
 
+  const handlePasskeyUnsupported = useEffectEvent((payload: NativePasskeyUnsupportedEvent) => {
+    if (!activeTab || !shouldShowNativeWebView || !ownsBrowserViewport(ownerTokenRef.current)) return;
+    const next = parseBrowserPasskeyEvent(payload, activeTab, Date.now());
+    if (next) setPasskeyNotice(next);
+  });
+
+  useEffect(() => {
+    let live = true;
+    const subscription = listen<NativePasskeyUnsupportedEvent>("browser-passkey-unsupported", ({ payload }) => {
+      if (live && payload) handlePasskeyUnsupported(payload);
+    }).catch(() => undefined);
+    return () => { live = false; void subscription.then((stop) => stop?.()); };
+  }, []);
+
   // Forwarded by WKWebView or the WebView2 accelerator handler.
   useEffect(() => {
     let mounted = true;
@@ -1211,8 +1559,12 @@ export function EmbeddedBrowserView({
       if (!mounted || !payload?.key || (payload.tabId && payload.tabId !== activeTab?.tabId)) return;
       if (payload.key === "t") {
         void handleNewTab("");
-      } else if (payload.key === "w" && activeTab) {
-        void handleCloseTab(activeTab.tabId);
+      } else if (payload.key === "w") {
+        if (singleTab && onRequestCloseOuterTab) {
+          onRequestCloseOuterTab();
+        } else if (activeTab) {
+          void handleCloseTab(activeTab.tabId);
+        }
       } else if (payload.key === "l") {
         addressInputRef.current?.focus();
         addressInputRef.current?.select();
@@ -1226,16 +1578,23 @@ export function EmbeddedBrowserView({
       mounted = false;
       unlisten?.();
     };
-  }, [activeTab, handleNewTab, handleCloseTab]);
+  }, [singleTab, onRequestCloseOuterTab, activeTab, handleNewTab, handleCloseTab]);
 
-  // Handle the same shortcuts when the browser toolbar has focus or the sidebar is fullscreen.
+  // Handle the same shortcuts when the browser toolbar/header tabs have focus or the sidebar is fullscreen.
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
       if (occluded || domModalOpen) return;
       const activeEl = document.activeElement;
-      const focusInsideBrowser = Boolean(activeEl && shellRef.current?.contains(activeEl));
-      if (!fullscreen && !focusInsideBrowser) return;
+      const focusInsideBrowser = Boolean(
+        (activeEl && shellRef.current?.contains(activeEl))
+        || (activeEl && headerSlot?.contains(activeEl)),
+      );
+      const focusNeutralInStandalone = Boolean(
+        standalone
+        && (!activeEl || activeEl === document.body || activeEl === document.documentElement),
+      );
+      if (!fullscreen && !focusInsideBrowser && !focusNeutralInStandalone) return;
       const key = e.key.toLowerCase();
       if (key === "l") {
         e.preventDefault();
@@ -1244,57 +1603,58 @@ export function EmbeddedBrowserView({
       } else if (key === "t") {
         e.preventDefault();
         void handleNewTab("");
-      } else if (key === "w" && activeTab) {
-        e.preventDefault();
-        void handleCloseTab(activeTab.tabId);
+      } else if (key === "w") {
+        if (singleTab && onRequestCloseOuterTab) {
+          e.preventDefault();
+          onRequestCloseOuterTab();
+        } else if (activeTab) {
+          e.preventDefault();
+          void handleCloseTab(activeTab.tabId);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mac, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+  }, [mac, standalone, headerSlot, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+
+  // Keep the active browser tab visible inside horizontally scrollable tab strips.
+  useLayoutEffect(() => {
+    const tabEl = activeTabElRef.current;
+    const row = tabEl?.parentElement;
+    if (!tabEl || !row) return;
+    const reveal = () => {
+      const bounds = row.getBoundingClientRect();
+      const selected = tabEl.getBoundingClientRect();
+      if (!bounds.width) return;
+      if (selected.left < bounds.left) row.scrollLeft -= Math.ceil(bounds.left - selected.left);
+      else if (selected.right > bounds.right) row.scrollLeft += Math.ceil(selected.right - bounds.right);
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(reveal);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [activeTab?.tabId, visibleTabs.length, headerSlot]);
 
   // Grouped tabs for the inline Tab Groups drawer
   const groupedTabs = useMemo(() => {
-    const awaiting: BrowserTabSnapshot[] = [];
-    const userTabs: BrowserTabSnapshot[] = [];
-    const taskGroups = new Map<string, {
-      scopeKey: string;
-      title: string;
-      colorIndex: number;
-      tabs: BrowserTabSnapshot[];
-    }>();
-
-    for (const tab of allTabs) {
-      if (tab.controlState === "awaiting_human") {
-        awaiting.push(tab);
-      }
-      if (tab.owner.kind === "user") {
-        userTabs.push(tab);
-      } else {
-        const key = tab.owner.scopeKey || `agent:${tab.owner.agentId || "default"}`;
-        const existing = taskGroups.get(key);
-        if (existing) {
-          existing.tabs.push(tab);
-        } else {
-          taskGroups.set(key, {
-            scopeKey: key,
-            title: tab.owner.taskTitle || tr("{agent} 的对话", "{agent}'s conversation", { agent: tab.owner.agentName || tr("伙伴", "Partner") }),
-            colorIndex: tab.owner.groupColorIndex ?? 0,
-            tabs: [tab],
-          });
-        }
-      }
-    }
+    const awaiting = allTabs.filter((tab) => tab.controlState === "awaiting_human");
+    const manualGroups = allTabsGroupLayout.groups.filter((group) => group.kind === "manual");
+    const sidebarGroups = allTabsGroupLayout.groups.filter((group) => group.kind === "scope");
+    const ungroupedTabs = allTabsGroupLayout.items
+      .filter((item): item is { kind: "tab"; tab: BrowserTabSnapshot } => item.kind === "tab")
+      .map((item) => item.tab);
     return {
       awaiting,
-      userTabs,
-      taskGroups: Array.from(taskGroups.values()),
+      manualGroups,
+      sidebarGroups,
+      ungroupedTabs,
     };
-  }, [allTabs, tr]);
+  }, [allTabs, allTabsGroupLayout]);
 
   const awaitingCount = localSnapshot?.awaitingTakeoverCount ?? 0;
 
-  const renderTabPill = (tab: BrowserTabSnapshot) => {
+  const renderTabPill = (tab: BrowserTabSnapshot, parentGroup?: ResolvedBrowserTabGroup) => {
     const isActive = tab.tabId === activeTab?.tabId;
     const isAgent = tab.owner.kind === "agent";
     const agentInitial = (tab.owner.agentName || tr("伙", "P")).slice(0, 1);
@@ -1303,24 +1663,52 @@ export function EmbeddedBrowserView({
       || tab.controlState === "awaiting_human"
       || tab.controlState === "human"
     );
+    const colorIndex = parentGroup ? parentGroup.colorIndex : (isAgent ? (tab.owner.groupColorIndex ?? 0) : undefined);
 
     return (
       <div
         key={tab.tabId}
+        ref={isActive ? (el) => { activeTabElRef.current = el; } : undefined}
         role="tab"
         tabIndex={0}
         aria-selected={isActive}
+        draggable={!singleTab}
         className="eb-tab"
         data-active={isActive ? "true" : undefined}
         data-owner={tab.owner.kind}
-        data-group-color={isAgent ? String(tab.owner.groupColorIndex ?? 0) : undefined}
+        data-in-group={parentGroup ? "true" : undefined}
+        data-group-color={colorIndex !== undefined ? String(colorIndex) : undefined}
+        data-dragging={draggingTabId === tab.tabId ? "true" : undefined}
         data-preview={tab.preview || undefined}
-        title={tab.preview
-          ? tr("双击保留此页签", "Double-click to keep this tab") + "\n" + tabOwnerTooltip(tab, tr)
-          : tabOwnerTooltip(tab, tr)}
+        title={
+          (tab.preview ? tr("双击保留此页签", "Double-click to keep this tab") + "\n" : "")
+          + tabOwnerTooltip(tab, tr)
+          + (!singleTab ? `\n${tr("右键可加入或管理标签页组", "Right-click to manage tab groups")}` : "")
+        }
+        onDragStart={(event) => {
+          if (singleTab) return;
+          setDraggingTabId(tab.tabId);
+          event.dataTransfer.effectAllowed = "move";
+          event.dataTransfer.setData("text/x-keyline-tab-id", tab.tabId);
+        }}
+        onDragEnd={() => {
+          setDraggingTabId(null);
+          setDropTargetId(null);
+        }}
+        onContextMenu={(event) => {
+          if (singleTab) return;
+          event.preventDefault();
+          setGroupBar((prev) => (prev?.kind === "tab" && prev.tabId === tab.tabId ? null : { kind: "tab", tabId: tab.tabId }));
+        }}
         onDoubleClick={(event) => {
           if (!tab.preview || (event.target as Element).closest("button")) return;
           void runRpc("browser_tab_keep", { tabId: tab.tabId });
+        }}
+        onAuxClick={(event) => {
+          if (event.button === 1) {
+            event.preventDefault();
+            void handleCloseTab(tab.tabId);
+          }
         }}
         onClick={() => { void handleActivateTab(tab.tabId); }}
         onKeyDown={(e) => {
@@ -1367,10 +1755,129 @@ export function EmbeddedBrowserView({
     );
   };
 
+  const renderTabGroupCluster = (group: ResolvedBrowserTabGroup) => {
+    const canDropIntoGroup = group.kind === "manual" && Boolean(draggingTabId);
+    const isDropTarget = canDropIntoGroup && dropTargetId === group.id;
+    const containsActive = Boolean(activeTab && group.tabs.some((t) => t.tabId === activeTab.tabId));
+    const chipTooltip = group.collapsed
+      ? tr("{title}（{count} 个页签）\n点击展开 · 右键编辑分组", "{title} ({count} tabs)\nClick to expand · Right-click to edit group", { title: group.title, count: group.tabs.length })
+      : tr("{title}（{count} 个页签）\n点击折叠 · 右键编辑分组", "{title} ({count} tabs)\nClick to collapse · Right-click to edit group", { title: group.title, count: group.tabs.length });
+
+    return (
+      <div
+        key={group.id}
+        className="eb-tab-group"
+        data-kind={group.kind}
+        data-collapsed={group.collapsed ? "true" : "false"}
+        data-active-inside={containsActive ? "true" : undefined}
+        data-group-color={String(group.colorIndex)}
+        data-drop-target={isDropTarget ? "true" : undefined}
+        onDragOver={(event) => {
+          if (!canDropIntoGroup) return;
+          event.preventDefault();
+          event.stopPropagation();
+          event.dataTransfer.dropEffect = "move";
+          if (dropTargetId !== group.id) setDropTargetId(group.id);
+        }}
+        onDragLeave={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget as Node | null) && dropTargetId === group.id) {
+            setDropTargetId(null);
+          }
+        }}
+        onDrop={(event) => {
+          if (!canDropIntoGroup) return;
+          event.preventDefault();
+          event.stopPropagation();
+          const droppedTabId = event.dataTransfer.getData("text/x-keyline-tab-id") || draggingTabId;
+          setDraggingTabId(null);
+          setDropTargetId(null);
+          if (droppedTabId) {
+            addTabToManualGroup(group.id, droppedTabId);
+            setBrowserTabGroupCollapsed(group.id, false);
+          }
+        }}
+      >
+        <button
+          type="button"
+          className="eb-group-chip"
+          aria-expanded={!group.collapsed}
+          title={chipTooltip}
+          onClick={() => handleToggleGroupCollapsed(group)}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            openGroupEditor(group, false);
+          }}
+        >
+          <span className="eb-group-chip-dot" aria-hidden="true" />
+          <span className="eb-group-chip-title">{group.title}</span>
+          {group.collapsed && (
+            <span className="eb-group-chip-count">{group.tabs.length}</span>
+          )}
+          {group.collapsed && (group.hasAwaitingTakeover || group.hasActiveAgent) && (
+            <span
+              className="eb-group-chip-status"
+              data-state={group.hasAwaitingTakeover ? "awaiting_human" : "agent"}
+              aria-hidden="true"
+            />
+          )}
+          <svg
+            className="eb-group-chip-chevron"
+            data-collapsed={group.collapsed ? "true" : undefined}
+            width="9"
+            height="9"
+            viewBox="0 0 12 12"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.7"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M3 4.5 6 7.5l3-3" />
+          </svg>
+        </button>
+        {!group.collapsed && group.tabs.map((tab) => renderTabPill(tab, group))}
+      </div>
+    );
+  };
+
+  const renderStripItems = () => stripLayout.items.map((item) => (
+    item.kind === "group" ? renderTabGroupCluster(item.group) : renderTabPill(item.tab)
+  ));
+
+  const draggingManualTab = Boolean(
+    draggingTabId && stripLayout.groupByTabId.get(draggingTabId)?.kind === "manual",
+  );
+
+  const tabScrollDragProps = {
+    "data-ungroup-drop": draggingManualTab && dropTargetId === "__ungroup__" ? "true" : undefined,
+    onDragOver: (event: DragEvent<HTMLDivElement>) => {
+      if (!draggingManualTab) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      if (dropTargetId !== "__ungroup__") setDropTargetId("__ungroup__");
+    },
+    onDragLeave: (event: DragEvent<HTMLDivElement>) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null) && dropTargetId === "__ungroup__") {
+        setDropTargetId(null);
+      }
+    },
+    onDrop: (event: DragEvent<HTMLDivElement>) => {
+      if (!draggingManualTab) return;
+      event.preventDefault();
+      const droppedTabId = event.dataTransfer.getData("text/x-keyline-tab-id") || draggingTabId;
+      setDraggingTabId(null);
+      setDropTargetId(null);
+      if (droppedTabId) {
+        removeTabFromManualGroup(droppedTabId);
+      }
+    },
+  };
+
   const tabStripContent = (
     <>
-      <div className="eb-tab-scroll" role="tablist" aria-label={tr("浏览器页签", "Browser tabs")}>
-        {visibleTabs.map(renderTabPill)}
+      <div className="eb-tab-scroll" role="tablist" aria-label={tr("浏览器页签", "Browser tabs")} {...tabScrollDragProps}>
+        {renderStripItems()}
       </div>
       <button
         type="button"
@@ -1398,58 +1905,112 @@ export function EmbeddedBrowserView({
   const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
   const showScopeToggle = allTabs.length > 0 && (allTabs.length !== scopedTabs.length || !splitFilterActive);
 
+  const libraryDrawerButton = (
+    <button
+      type="button"
+      className="eb-icon-btn"
+      data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
+      title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+      aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+      onClick={() => {
+        setDrawerTab((prev) => (
+          prev === "bookmarks" || prev === "history" || prev === "actions"
+            ? null
+            : lastLibraryTab
+        ));
+      }}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2.6 3.5h3.9A1.9 1.9 0 0 1 8 5.2v7.7a1.5 1.5 0 0 0-1.5-1.3H2.6V3.5Z" />
+        <path d="M13.4 3.5H9.5A1.9 1.9 0 0 0 8 5.2v7.7a1.5 1.5 0 0 1 1.5-1.3h3.9V3.5Z" />
+      </svg>
+    </button>
+  );
+
+  const tabGroupsButton = (
+    <button
+      type="button"
+      className="eb-count-btn"
+      data-active={drawerTab === "groups" ? "true" : undefined}
+      data-warn={awaitingCount > 0 ? "true" : undefined}
+      title={tr("按任务与伙伴查看全部页签", "View all tabs by task and partner")}
+      aria-label={tr("按任务与伙伴查看全部页签 ({count})", "View all tabs by task and partner ({count})", { count: allTabs.length })}
+      onClick={() => setDrawerTab((prev) => (prev === "groups" ? null : "groups"))}
+    >
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.5" y="3" width="11" height="10" rx="2" />
+        <path d="M2.5 6.5h11" />
+      </svg>
+      <span>{allTabs.length}</span>
+    </button>
+  );
+
   return (
-    <div ref={shellRef} className="eb-shell" data-mode={isWideStage ? "main" : "split"}>
-      {/* Unified Embedded Tab Strip + Scope Filter + Drawer Controls */}
-      <div className="eb-split-tabbar">
-        {tabStripContent}
-        {showScopeToggle && (
+    <div
+      ref={shellRef}
+      className="eb-shell"
+      data-mode={isWideStage ? "main" : "split"}
+      data-single-tab={singleTab ? "true" : undefined}
+      data-header-slot={usesHeaderSlot ? "true" : undefined}
+    >
+      {/* Unified Top-Row Browser Tab Strip (portaled into DeskHeader when Browser is main content) */}
+      {usesHeaderSlot && headerSlot && createPortal(
+        <div
+          className="eb-header-strip"
+          data-empty={visibleTabs.length === 0 ? "true" : undefined}
+          data-tauri-drag-region
+        >
+          {visibleTabs.length === 0 ? (
+            <h1 className="pp-shell-title eb-header-empty-title" data-tauri-drag-region>
+              {tr("浏览器", "Browser")}
+            </h1>
+          ) : (
+            <div className="eb-tab-scroll" role="tablist" aria-label={tr("浏览器页签", "Browser tabs")} {...tabScrollDragProps}>
+              {renderStripItems()}
+            </div>
+          )}
           <button
             type="button"
-            className="eb-scope-toggle"
-            data-active={splitFilterActive ? "true" : undefined}
-            title={splitFilterActive ? tr("当前仅显示本对话页签，点击查看全部页签", "Showing tabs for this conversation only. Click to show all tabs") : tr("当前显示全部页签，点击仅看本对话", "Showing all tabs. Click to show only this conversation")}
-            onClick={() => setSplitFilterActive((v) => !v)}
+            className="eb-icon-btn eb-header-new-tab"
+            title={tr("新建页签 ({key}T)", "New tab ({key}T)", { key: shortcut })}
+            aria-label={tr("新建页签", "New tab")}
+            onClick={() => { void handleNewTab(""); }}
           >
-            {splitFilterActive ? tr("当前 {count}", "Current {count}", { count: scopedTabs.length }) : tr("全部 {count}", "All {count}", { count: allTabs.length })}
-          </button>
-        )}
-        <div className="eb-header-right">
-          <button
-            type="button"
-            className="eb-count-btn"
-            data-active={drawerTab === "groups" ? "true" : undefined}
-            data-warn={awaitingCount > 0 ? "true" : undefined}
-            title={tr("按任务与伙伴查看全部页签", "View all tabs by task and partner")}
-            onClick={() => setDrawerTab((prev) => (prev === "groups" ? null : "groups"))}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2.5" y="3" width="11" height="10" rx="2" />
-              <path d="M2.5 6.5h11" />
-            </svg>
-            <span>{allTabs.length}</span>
-          </button>
-          <button
-            type="button"
-            className="eb-icon-btn"
-            data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
-            title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-            aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-            onClick={() => {
-              setDrawerTab((prev) => (
-                prev === "bookmarks" || prev === "history" || prev === "actions"
-                  ? null
-                  : lastLibraryTab
-              ));
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-              <path d="M9.75 2.75v10.5" />
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <path d="M8 3.5v9M3.5 8h9" />
             </svg>
           </button>
+          <div className="eb-drag-fill" data-tauri-drag-region aria-hidden="true" />
+          {(allTabs.length > 0 || awaitingCount > 0) && (
+            <div className="eb-header-right">
+              {tabGroupsButton}
+            </div>
+          )}
+        </div>,
+        headerSlot,
+      )}
+
+      {/* Fallback Inline Tab Strip (omitted in singleTab sidebar mode and when portaled into DeskHeader) */}
+      {!singleTab && !usesHeaderSlot && (
+        <div className="eb-split-tabbar">
+          {tabStripContent}
+          {showScopeToggle && (
+            <button
+              type="button"
+              className="eb-scope-toggle"
+              data-active={splitFilterActive ? "true" : undefined}
+              title={splitFilterActive ? tr("当前仅显示本对话页签，点击查看全部页签", "Showing tabs for this conversation only. Click to show all tabs") : tr("当前显示全部页签，点击仅看本对话", "Showing all tabs. Click to show only this conversation")}
+              onClick={() => setSplitFilterActive((v) => !v)}
+            >
+              {splitFilterActive ? tr("当前 {count}", "Current {count}", { count: scopedTabs.length }) : tr("全部 {count}", "All {count}", { count: allTabs.length })}
+            </button>
+          )}
+          <div className="eb-header-right">
+            {tabGroupsButton}
+            {libraryDrawerButton}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Slim Single-Row Navigation Bar */}
       <div className="eb-toolbar">
@@ -1640,6 +2201,26 @@ export function EmbeddedBrowserView({
           </div>
         )}
 
+        {(singleTab || usesHeaderSlot) && (
+          <div className="eb-toolbar-actions">
+            {libraryDrawerButton}
+            {usesHeaderSlot && onOpenSettings && (
+              <button
+                type="button"
+                className="eb-icon-btn"
+                title={tr("内置浏览器设置", "Built-in browser settings")}
+                aria-label={tr("内置浏览器设置", "Built-in browser settings")}
+                onClick={onOpenSettings}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="2.2" />
+                  <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
+                </svg>
+              </button>
+            )}
+          </div>
+        )}
+
         {activeTab?.isLoading && (
           <div
             className="eb-progress-line"
@@ -1755,6 +2336,176 @@ export function EmbeddedBrowserView({
         </div>
       )}
 
+      {/* In-Flow Tab Group Action / Editor Bar (always above WKWebView, never clipped!) */}
+      {activeGroupBarGroup && (
+        <div
+          className="eb-group-bar"
+          data-group-color={String(activeGroupBarGroup.colorIndex)}
+          role="region"
+          aria-label={tr("编辑标签页组", "Edit tab group")}
+        >
+          <span className="eb-group-bar-dot" aria-hidden="true" />
+          <input
+            ref={groupTitleInputRef}
+            type="text"
+            className="eb-group-bar-input"
+            value={groupTitleDraft}
+            placeholder={tr("分组名称…", "Group name…")}
+            aria-label={tr("分组名称", "Group name")}
+            onCompositionStart={groupTitleIme.onCompositionStart}
+            onCompositionEnd={groupTitleIme.onCompositionEnd}
+            onBlur={groupTitleIme.onBlur}
+            onChange={(e) => {
+              const next = e.target.value;
+              setGroupTitleDraft(next);
+              renameBrowserTabGroup(activeGroupBarGroup.id, next);
+            }}
+            onKeyDown={(e) => {
+              if (groupTitleIme.shouldIgnoreKeyDown(e)) return;
+              if (e.key === "Enter" || e.key === "Escape") {
+                e.preventDefault();
+                setGroupBar(null);
+              }
+            }}
+          />
+          <div className="eb-group-bar-colors" role="radiogroup" aria-label={tr("分组颜色", "Group color")}>
+            {BROWSER_TAB_GROUP_COLORS.map((opt) => (
+              <button
+                key={opt.index}
+                type="button"
+                role="radio"
+                aria-checked={activeGroupBarGroup.colorIndex === opt.index}
+                className="eb-group-color-swatch"
+                data-selected={activeGroupBarGroup.colorIndex === opt.index ? "true" : undefined}
+                style={{ backgroundColor: opt.color }}
+                title={tr(opt.labelZh, opt.labelEn)}
+                aria-label={tr(opt.labelZh, opt.labelEn)}
+                onClick={() => setBrowserTabGroupColor(activeGroupBarGroup.id, opt.index)}
+              />
+            ))}
+          </div>
+          <div className="eb-group-bar-actions">
+            <button
+              type="button"
+              className="eb-strip-btn"
+              data-tone="ghost"
+              disabled={busy}
+              onClick={() => { void handleNewTabInGroup(activeGroupBarGroup); }}
+            >
+              {tr("+ 组内新页签", "+ New Tab")}
+            </button>
+            <button
+              type="button"
+              className="eb-strip-btn"
+              data-tone="ghost"
+              onClick={() => handleToggleGroupCollapsed(activeGroupBarGroup)}
+            >
+              {activeGroupBarGroup.collapsed ? tr("展开", "Expand") : tr("折叠", "Collapse")}
+            </button>
+            {activeGroupBarGroup.kind === "manual" && (
+              <button
+                type="button"
+                className="eb-strip-btn"
+                data-tone="ghost"
+                onClick={() => {
+                  ungroupManualTabGroup(activeGroupBarGroup.id);
+                  setGroupBar(null);
+                }}
+              >
+                {tr("取消分组", "Ungroup")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="eb-strip-btn"
+              data-tone="ghost"
+              disabled={busy}
+              onClick={() => { void handleCloseGroup(activeGroupBarGroup); }}
+            >
+              {tr("关闭分组", "Close Group")}
+            </button>
+            <button
+              type="button"
+              className="eb-passkey-close"
+              onClick={() => setGroupBar(null)}
+              aria-label={tr("完成编辑", "Done")}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeGroupBarTab && (
+        <div className="eb-group-bar" role="region" aria-label={tr("页签分组操作", "Tab group actions")}>
+          <span className="eb-group-bar-label" title={displayTabTitle(activeGroupBarTab, tr)}>
+            {displayTabTitle(activeGroupBarTab, tr)}
+          </span>
+          <div className="eb-group-bar-actions">
+            <button
+              type="button"
+              className="eb-strip-btn"
+              data-tone="primary"
+              onClick={() => handleCreateGroupFromTab(activeGroupBarTab.tabId)}
+            >
+              {tr("添加到新分组", "Add to New Group")}
+            </button>
+            {groupedTabs.manualGroups.map((grp) => {
+              const alreadyIn = grp.tabs.some((t) => t.tabId === activeGroupBarTab.tabId);
+              return (
+                <button
+                  key={grp.id}
+                  type="button"
+                  className="eb-group-move-pill"
+                  data-group-color={String(grp.colorIndex)}
+                  disabled={alreadyIn}
+                  onClick={() => {
+                    addTabToManualGroup(grp.id, activeGroupBarTab.tabId);
+                    setBrowserTabGroupCollapsed(grp.id, false);
+                    setGroupBar(null);
+                  }}
+                >
+                  <span className="eb-group-chip-dot" aria-hidden="true" />
+                  <span>{grp.title}</span>
+                </button>
+              );
+            })}
+            {allTabsGroupLayout.groupByTabId.get(activeGroupBarTab.tabId)?.kind === "manual" && (
+              <button
+                type="button"
+                className="eb-strip-btn"
+                data-tone="ghost"
+                onClick={() => {
+                  removeTabFromManualGroup(activeGroupBarTab.tabId);
+                  setGroupBar(null);
+                }}
+              >
+                {tr("移出分组", "Remove from Group")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="eb-strip-btn"
+              data-tone="ghost"
+              onClick={() => {
+                setGroupBar(null);
+                void handleCloseTab(activeGroupBarTab.tabId);
+              }}
+            >
+              {tr("关闭页签", "Close Tab")}
+            </button>
+            <button
+              type="button"
+              className="eb-passkey-close"
+              onClick={() => setGroupBar(null)}
+              aria-label={tr("关闭操作栏", "Close bar")}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Conditional Slim Single-Line Takeover / Human-Paused Strip */}
       {activeNeedsStrip && activeTab && (
         <div className="eb-takeover-strip" data-mode={activeTab.controlState}>
@@ -1808,6 +2559,61 @@ export function EmbeddedBrowserView({
         </div>
       )}
 
+      {visiblePasskeyNotice && activeTab && (
+        <div className="eb-passkey-strip" role="status">
+          <svg
+            className="eb-passkey-icon"
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="5.5" cy="8" r="2.75" />
+            <path d="M8.25 8H14m-2.25 0v2.25M13.5 8v1.75" />
+          </svg>
+          <span className="eb-passkey-copy">
+            {visiblePasskeyNotice.action === "create"
+              ? tr(
+                  "受 macOS 系统限制，内置浏览器暂不支持创建通行密钥（Passkey），请在系统浏览器中完成设置。",
+                  "Creating passkeys isn’t supported in the built-in browser due to macOS restrictions. Open this page in your system browser to finish setup.",
+                )
+              : tr(
+                  "受 macOS 系统限制，内置浏览器暂不支持通行密钥（Passkey），可改用密码或验证码登录，或在系统浏览器中打开。",
+                  "Passkeys aren’t supported in the built-in browser due to macOS restrictions. Use a password or code instead, or open this page in your system browser.",
+                )}
+          </span>
+          <div className="eb-passkey-actions">
+            {canOpenPasskeyUrlExternally(activeTab.url) && (
+              <button
+                type="button"
+                className="eb-strip-btn"
+                data-tone="ghost"
+                onClick={() => {
+                  void invoke("agent_runtime_open_url", { url: activeTab.url }).catch((err) => {
+                    setError(errorText(err));
+                  });
+                }}
+              >
+                {tr("在系统浏览器中打开", "Open in System Browser")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="eb-passkey-close"
+              onClick={() => setPasskeyNotice(null)}
+              aria-label={tr("关闭提示", "Dismiss notice")}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
       {error && (
         <div className="eb-error-strip" role="alert">
           <span>{error}</span>
@@ -1825,9 +2631,16 @@ export function EmbeddedBrowserView({
           {(!activeTab || isBlankBrowserUrl(activeTab.url)) && (
             <EmbeddedBrowserStartPage
               compact={!isWideStage}
-              scope={scope}
+              scope={standalone ? { kind: "agent" } : scope}
               startTabId={activeTab?.tabId}
-              onPluginOpened={applySnapshot}
+              onPluginOpened={(snap) => {
+                applySnapshot(snap);
+                if (singleTab && snap.activeTabId) {
+                  onBoundTabIdChange?.(snap.activeTabId);
+                } else if (snap.activeTabId) {
+                  setSelectedTabId(snap.activeTabId);
+                }
+              }}
               busy={busy}
               allTabs={allTabs}
               awaitingTabs={groupedTabs.awaiting}
@@ -1932,130 +2745,258 @@ export function EmbeddedBrowserView({
 
               <div className="eb-drawer-body">
                 {renderedDrawerTab === "groups" && (
-                allTabs.length === 0 ? (
-                  <div className="eb-drawer-empty">{tr("暂无已打开的页签", "No open tabs")}</div>
-                ) : (
                   <>
-                    {groupedTabs.awaiting.length > 0 && (
-                      <div className="eb-group-block">
-                        <div className="eb-group-header">
-                          <span className="eb-group-header-left">
-                            <span className="eb-group-accent" style={{ background: "#f59e0b" }} />
-                            <span className="eb-group-name">{tr("等待接管（{count}）", "Awaiting Takeover ({count})", { count: groupedTabs.awaiting.length })}</span>
-                          </span>
-                        </div>
-                        {groupedTabs.awaiting.map((tab) => (
-                          <div
-                            key={`await:${tab.tabId}`}
-                            className="eb-group-row"
-                            data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
-                            onClick={() => { void handleActivateTab(tab.tabId); }}
-                          >
-                            <span className="eb-group-row-copy">
-                              <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
-                              <span className="eb-group-row-meta">
-                                {tab.owner.agentName || tr("伙伴", "Partner")} · {tab.takeoverReason ? getTakeoverReasonText(tab.takeoverReason, tr) : tr("接管", "Takeover")}
-                              </span>
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {groupedTabs.userTabs.length > 0 && (
-                      <div className="eb-group-block">
-                        <div className="eb-group-header">
-                          <span className="eb-group-header-left">
-                            <span className="eb-group-name">{tr("我的页签（{count}）", "My Tabs ({count})", { count: groupedTabs.userTabs.length })}</span>
-                          </span>
-                        </div>
-                        {groupedTabs.userTabs.map((tab) => (
-                          <div
-                            key={tab.tabId}
-                            className="eb-group-row"
-                            data-preview={tab.preview || undefined}
-                            data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
-                            onClick={() => { void handleActivateTab(tab.tabId); }}
-                          >
-                            <BrowserFavicon
-                              url={isBlankBrowserUrl(tab.url) ? undefined : tab.url}
-                              size={14}
-                              className="eb-bm-bar-favicon"
-                              fallback={(
-                                <svg className="eb-tab-globe" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
-                                  <circle cx="8" cy="8" r="5.5" />
-                                  <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
-                                </svg>
-                              )}
-                            />
-                            <span className="eb-group-row-copy">
-                              <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
-                              <span className="eb-group-row-meta">{displayBrowserHost(tab.url) || tr("新标签页", "New Tab")}</span>
-                            </span>
-                            <button
-                              type="button"
-                              className="eb-group-row-close"
-                              aria-label={tr("关闭页签", "Close tab")}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleCloseTab(tab.tabId);
-                              }}
-                            >
-                              ×
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {groupedTabs.taskGroups.map((group) => (
-                      <div key={group.scopeKey} className="eb-group-block">
-                        <div className="eb-group-header">
-                          <span className="eb-group-header-left">
-                            <span className="eb-group-accent" data-color={String(group.colorIndex)} />
-                            <span className="eb-group-name" title={group.title}>{group.title}</span>
-                          </span>
+                    {!singleTab && (
+                      <div className="eb-drawer-tools">
+                        <div className="eb-drawer-tool-row">
                           <button
                             type="button"
-                            className="eb-group-clear"
-                            title={tr("仅关闭该组的伙伴页签", "Close only the partner tabs in this group")}
-                            onClick={() => { void runRpc("browser_tabs_close_scope", { scopeKey: group.scopeKey, agentOnly: true }); }}
+                            className="eb-drawer-mini-btn"
+                            disabled={busy}
+                            onClick={() => { void handleCreateNewManualGroup(); }}
                           >
-                            {tr("全关", "Close All")}
+                            {tr("+ 新建标签页组", "+ New Tab Group")}
                           </button>
                         </div>
-                        {group.tabs.map((tab) => (
-                          <div
-                            key={tab.tabId}
-                            className="eb-group-row"
-                            data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
-                            onClick={() => { void handleActivateTab(tab.tabId); }}
-                          >
-                            <span className="eb-group-row-copy">
-                              <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
-                              <span className="eb-group-row-meta">
-                                {tab.owner.agentName || tr("伙伴", "Partner")}
-                                {displayBrowserHost(tab.url) ? ` · ${displayBrowserHost(tab.url)}` : ""}
+                      </div>
+                    )}
+                    {allTabs.length === 0 ? (
+                      <div className="eb-drawer-empty">{tr("暂无已打开的页签", "No open tabs")}</div>
+                    ) : (
+                      <>
+                        {groupedTabs.awaiting.length > 0 && (
+                          <div className="eb-group-block">
+                            <div className="eb-group-header">
+                              <span className="eb-group-header-left">
+                                <span className="eb-group-accent" style={{ background: "#f59e0b" }} />
+                                <span className="eb-group-name">{tr("等待接管（{count}）", "Awaiting Takeover ({count})", { count: groupedTabs.awaiting.length })}</span>
                               </span>
-                            </span>
-                            <button
-                              type="button"
-                              className="eb-group-row-close"
-                              aria-label={tr("关闭页签", "Close tab")}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleCloseTab(tab.tabId);
-                              }}
-                            >
-                              ×
-                            </button>
+                            </div>
+                            {groupedTabs.awaiting.map((tab) => (
+                              <div
+                                key={`await:${tab.tabId}`}
+                                className="eb-group-row"
+                                data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
+                                onClick={() => { void handleActivateTab(tab.tabId); }}
+                              >
+                                <span className="eb-group-row-copy">
+                                  <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
+                                  <span className="eb-group-row-meta">
+                                    {tab.owner.agentName || tr("伙伴", "Partner")} · {tab.takeoverReason ? getTakeoverReasonText(tab.takeoverReason, tr) : tr("接管", "Takeover")}
+                                  </span>
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {groupedTabs.manualGroups.map((group) => (
+                          <div key={group.id} className="eb-group-block">
+                            <div className="eb-group-header">
+                              <button
+                                type="button"
+                                className="eb-group-header-toggle"
+                                aria-expanded={!group.collapsed}
+                                onClick={() => handleToggleGroupCollapsed(group)}
+                              >
+                                <span className="eb-group-accent" data-color={String(group.colorIndex)} />
+                                <span className="eb-group-name" title={group.title}>
+                                  {group.title} ({group.tabs.length})
+                                </span>
+                              </button>
+                              <div className="eb-group-header-actions">
+                                <button
+                                  type="button"
+                                  className="eb-group-clear"
+                                  title={tr("编辑分组名称与颜色", "Edit group name and color")}
+                                  onClick={() => openGroupEditor(group, true)}
+                                >
+                                  {tr("编辑", "Edit")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="eb-group-clear"
+                                  title={tr("取消分组（保留页签）", "Ungroup (keep tabs)")}
+                                  onClick={() => ungroupManualTabGroup(group.id)}
+                                >
+                                  {tr("解散", "Ungroup")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="eb-group-clear"
+                                  title={tr("关闭该组全部页签", "Close all tabs in this group")}
+                                  onClick={() => { void handleCloseGroup(group); }}
+                                >
+                                  {tr("全关", "Close")}
+                                </button>
+                              </div>
+                            </div>
+                            {!group.collapsed && group.tabs.map((tab) => (
+                              <div
+                                key={tab.tabId}
+                                className="eb-group-row"
+                                data-preview={tab.preview || undefined}
+                                data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
+                                onClick={() => { void handleActivateTab(tab.tabId); }}
+                              >
+                                <BrowserFavicon
+                                  url={isBlankBrowserUrl(tab.url) ? undefined : tab.url}
+                                  size={14}
+                                  className="eb-bm-bar-favicon"
+                                  fallback={(
+                                    <svg className="eb-tab-globe" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                                      <circle cx="8" cy="8" r="5.5" />
+                                      <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
+                                    </svg>
+                                  )}
+                                />
+                                <span className="eb-group-row-copy">
+                                  <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
+                                  <span className="eb-group-row-meta">{displayBrowserHost(tab.url) || tr("新标签页", "New Tab")}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="eb-group-row-close"
+                                  aria-label={tr("关闭页签", "Close tab")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleCloseTab(tab.tabId);
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
                           </div>
                         ))}
-                      </div>
-                    ))}
+
+                        {groupedTabs.ungroupedTabs.length > 0 && (
+                          <div className="eb-group-block">
+                            <div className="eb-group-header">
+                              <span className="eb-group-header-left">
+                                <span className="eb-group-name">{tr("未分组页签（{count}）", "Ungrouped Tabs ({count})", { count: groupedTabs.ungroupedTabs.length })}</span>
+                              </span>
+                            </div>
+                            {groupedTabs.ungroupedTabs.map((tab) => (
+                              <div
+                                key={tab.tabId}
+                                className="eb-group-row"
+                                data-preview={tab.preview || undefined}
+                                data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
+                                onClick={() => { void handleActivateTab(tab.tabId); }}
+                              >
+                                <BrowserFavicon
+                                  url={isBlankBrowserUrl(tab.url) ? undefined : tab.url}
+                                  size={14}
+                                  className="eb-bm-bar-favicon"
+                                  fallback={(
+                                    <svg className="eb-tab-globe" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
+                                      <circle cx="8" cy="8" r="5.5" />
+                                      <path d="M2.8 8h10.4M8 2.5c1.5 1.5 2.3 3.4 2.3 5.5S9.5 12 8 13.5C6.5 12 5.7 10.1 5.7 8S6.5 4 8 2.5Z" />
+                                    </svg>
+                                  )}
+                                />
+                                <span className="eb-group-row-copy">
+                                  <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
+                                  <span className="eb-group-row-meta">{displayBrowserHost(tab.url) || tr("新标签页", "New Tab")}</span>
+                                </span>
+                                {!singleTab && (
+                                  <button
+                                    type="button"
+                                    className="eb-group-row-close"
+                                    title={tr("加入标签页组", "Add to tab group")}
+                                    aria-label={tr("加入标签页组", "Add to tab group")}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setGroupBar({ kind: "tab", tabId: tab.tabId });
+                                    }}
+                                  >
+                                    +
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="eb-group-row-close"
+                                  aria-label={tr("关闭页签", "Close tab")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleCloseTab(tab.tabId);
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {groupedTabs.sidebarGroups.map((group) => (
+                          <div key={group.id} className="eb-group-block">
+                            <div className="eb-group-header">
+                              <button
+                                type="button"
+                                className="eb-group-header-toggle"
+                                aria-expanded={!group.collapsed}
+                                onClick={() => handleToggleGroupCollapsed(group)}
+                              >
+                                <span className="eb-group-accent" data-color={String(group.colorIndex)} />
+                                <span className="eb-group-name" title={group.title}>
+                                  {group.title} ({group.tabs.length})
+                                </span>
+                              </button>
+                              <div className="eb-group-header-actions">
+                                <button
+                                  type="button"
+                                  className="eb-group-clear"
+                                  onClick={() => handleToggleGroupCollapsed(group)}
+                                >
+                                  {group.collapsed ? tr("展开", "Expand") : tr("折叠", "Collapse")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="eb-group-clear"
+                                  title={tr("关闭该侧边栏分组的全部页签", "Close all tabs in this sidebar group")}
+                                  onClick={() => { void handleCloseGroup(group); }}
+                                >
+                                  {tr("全关", "Close")}
+                                </button>
+                              </div>
+                            </div>
+                            {!group.collapsed && group.tabs.map((tab) => (
+                              <div
+                                key={tab.tabId}
+                                className="eb-group-row"
+                                data-active={tab.tabId === activeTab?.tabId ? "true" : undefined}
+                                onClick={() => { void handleActivateTab(tab.tabId); }}
+                              >
+                                <span className="eb-group-row-copy">
+                                  <span className="eb-group-row-title">{displayTabTitle(tab, tr)}</span>
+                                  <span className="eb-group-row-meta">
+                                    {tab.owner.kind === "agent"
+                                      ? (tab.owner.agentName || tr("伙伴", "Partner"))
+                                      : tr("侧边栏", "Sidebar")}
+                                    {displayBrowserHost(tab.url) ? ` · ${displayBrowserHost(tab.url)}` : ""}
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  className="eb-group-row-close"
+                                  aria-label={tr("关闭页签", "Close tab")}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleCloseTab(tab.tabId);
+                                  }}
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        ))}
+                      </>
+                    )}
                   </>
-                )
-              )}
+                )}
 
               {renderedDrawerTab === "bookmarks" && (
                 <div className="eb-drawer-lib">

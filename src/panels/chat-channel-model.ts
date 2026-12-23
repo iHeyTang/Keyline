@@ -4,12 +4,21 @@ export const LEGACY_SECRETARY_CHANNEL_ID = "channel:secretary";
 export const LEGACY_GENERAL_CHANNEL_ID = "channel:general";
 
 /**
+ * A task-attached Side Chat channel (`sidechat:*` or `parentTaskId` set).
+ * Owned exclusively by its parent Task's right sidebar and NEVER mixed into
+ * global Partner direct chats or standalone topic lists.
+ */
+export function isSideChatChannel(ch: Pick<Channel, "id" | "parentTaskId">): boolean {
+  return Boolean(ch.parentTaskId) || ch.id.startsWith("sidechat:");
+}
+
+/**
  * A standalone 1:1 conversation thread created explicitly by the user ("新对话").
  * Lives in the optional "独立对话" section and NEVER duplicates or highlights the
  * underlying agent's fixed 1:1 entry under "伙伴".
  */
-export function isTopicChannel(ch: Pick<Channel, "id" | "kind">): boolean {
-  return ch.kind === "direct" && (ch.id.startsWith("channel:sec:") || ch.id.startsWith("channel:topic:"));
+export function isTopicChannel(ch: Pick<Channel, "id" | "kind" | "parentTaskId">): boolean {
+  return !isSideChatChannel(ch) && ch.kind === "direct" && (ch.id.startsWith("channel:sec:") || ch.id.startsWith("channel:topic:"));
 }
 
 /**
@@ -24,8 +33,8 @@ export function isExternalChannel(ch: Pick<Channel, "id">): boolean {
  * A canonical 1:1 local direct chat belonging exclusively to the "伙伴" list.
  * Never includes topic threads (`channel:topic:*`) or external platform chats (`ext:*`).
  */
-export function isPrimaryDirectChannel(ch: Pick<Channel, "id" | "kind">): boolean {
-  return ch.kind === "direct" && !isTopicChannel(ch) && !isExternalChannel(ch);
+export function isPrimaryDirectChannel(ch: Pick<Channel, "id" | "kind" | "parentTaskId">): boolean {
+  return ch.kind === "direct" && !isSideChatChannel(ch) && !isTopicChannel(ch) && !isExternalChannel(ch);
 }
 
 /**
@@ -99,7 +108,7 @@ export function resolveActiveDirectChannel(
   requestedChannelId: string,
   agents: readonly AgentProfile[],
 ): Channel | undefined {
-  const direct = channels.filter((c) => !c.archived && c.kind === "direct");
+  const direct = channels.filter((c) => !c.archived && c.kind === "direct" && !isSideChatChannel(c));
   const matched = direct.find((c) => c.id === requestedChannelId);
   if (matched) return matched;
   for (const ag of agents) {

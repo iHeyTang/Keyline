@@ -1,12 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import { formatCompactExternalUrl } from "../../packages/agent/approval-links.ts";
 import type { ApprovalRequest } from "../../packages/agent/protocol.ts";
 import {
   getSecretInputCopy,
+  type ApprovalResolveOutcome,
   type ApprovalSecretInputMeta,
 } from "../shared/approval-presentation.ts";
+import { createImeCompositionGuard } from "../shared/ime-guard";
 import { usePlatformCapabilities } from "../shared/platform-capabilities.ts";
 import { useI18n } from "../shared/i18n";
 import { ApprovalRichText, openApprovalLink } from "./ApprovalRichText";
@@ -23,7 +25,7 @@ export function SecretBlindInputForm({
   secretMeta: ApprovalSecretInputMeta;
   compact?: boolean;
   onSubmitted?: () => Promise<void> | void;
-  onCancel: () => Promise<void> | void;
+  onCancel: () => Promise<ApprovalResolveOutcome | void> | ApprovalResolveOutcome | void;
   onOpenLink?: (href: string) => void;
 }) {
   const { tr } = useI18n();
@@ -31,6 +33,8 @@ export function SecretBlindInputForm({
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [submitting, setSubmitting] = useState(false);
   const [errorText, setErrorText] = useState("");
+  const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+  const imeRef = useRef(createImeCompositionGuard());
   const platformCaps = usePlatformCapabilities();
   const copy = getSecretInputCopy(secretMeta.targetKind, platformCaps.platform);
 
@@ -41,14 +45,26 @@ export function SecretBlindInputForm({
     setErrorText("");
   }, [approval.id]);
 
-  const missingRequired = secretMeta.fields.some(
-    (field) => field.required !== false && !(values[field.id] ?? "").trim(),
-  );
+  const requiredFields = secretMeta.fields.filter((field) => field.required !== false);
+  const missingRequiredFields = requiredFields.filter((field) => !(values[field.id] ?? "").trim());
+  const missingRequired = missingRequiredFields.length > 0;
   const hasAnyValue = secretMeta.fields.some((field) => Boolean((values[field.id] ?? "").trim()));
   const canSubmit = !submitting && !missingRequired && hasAnyValue;
 
   const handleSubmit = async () => {
-    if (!canSubmit) return;
+    if (submitting) return;
+    if (missingRequiredFields.length > 0) {
+      const firstMissing = missingRequiredFields[0]!;
+      inputRefs.current[firstMissing.id]?.focus();
+      setErrorText(tr("请先填写必填项「{label}」。", 'Please fill in required field "{label}".', { label: firstMissing.label }));
+      return;
+    }
+    if (!hasAnyValue) {
+      const firstField = secretMeta.fields[0];
+      if (firstField) inputRefs.current[firstField.id]?.focus();
+      setErrorText(tr("请至少填写一项凭据后再提交。", "Please enter at least one credential before submitting."));
+      return;
+    }
     setSubmitting(true);
     setErrorText("");
     const payload: Record<string, string> = {};
@@ -97,10 +113,16 @@ export function SecretBlindInputForm({
     if (submitting) return;
     setSubmitting(true);
     setErrorText("");
-    setValues({});
-    setRevealed({});
     try {
-      await onCancel();
+      const outcome = await onCancel();
+      if (outcome && typeof outcome === "object" && "ok" in outcome && !outcome.ok) {
+        setErrorText(outcome.error || tr("取消操作失败，请稍后重试。", "Failed to cancel. Please try again."));
+        return;
+      }
+      setValues({});
+      setRevealed({});
+    } catch (err) {
+      setErrorText(typeof err === "string" ? err : err instanceof Error ? err.message : tr("取消操作失败，请稍后重试。", "Failed to cancel. Please try again."));
     } finally {
       setSubmitting(false);
     }
@@ -117,10 +139,11 @@ export function SecretBlindInputForm({
         void handleSubmit();
       }}
     >
-      <div
-        className="pp-secret-privacy-banner"
-        data-ephemeral={copy.isEphemeral || undefined}
-      >
+      <div className="pp-secret-body">
+        <div
+          className="pp-secret-privacy-banner"
+          data-ephemeral={copy.isEphemeral || undefined}
+        >
         {copy.isEphemeral ? (
           <svg
             className="pp-secret-lock-icon"
@@ -201,6 +224,7 @@ export function SecretBlindInputForm({
               </div>
               <div className="pp-secret-input-wrap">
                 <input
+                  ref={(el) => { inputRefs.current[field.id] = el; }}
                   id={inputId}
                   type={isShown ? "text" : "password"}
                   className="pp-decision-note-input pp-secret-input"
@@ -212,6 +236,26 @@ export function SecretBlindInputForm({
                   autoCapitalize="off"
                   spellCheck={false}
                   placeholder={field.placeholder || tr("粘贴或输入 {label}…", "Paste or enter {label}…", { label: field.label })}
+                  onCompositionStart={() => imeRef.current.onCompositionStart()}
+                  onCompositionEnd={(e) => imeRef.current.onCompositionEnd(e)}
+                  onBlur={() => imeRef.current.onBlur()}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter") return;
+                    if (imeRef.current.shouldIgnoreKeyDown(e)) return;
+                    const nextMissing = secretMeta.fields
+                      .slice(index + 1)
+                      .find((f) => f.required !== false && !(values[f.id] ?? "").trim())
+                      ?? missingRequiredFields.find((f) => f.id !== field.id);
+                    if (nextMissing) {
+                      e.preventDefault();
+                      inputRefs.current[nextMissing.id]?.focus();
+                      return;
+                    }
+                    if (!canSubmit) {
+                      e.preventDefault();
+                      void handleSubmit();
+                    }
+                  }}
                   onChange={(e) => {
                     const next = e.target.value;
                     setValues((prev) => ({ ...prev, [field.id]: next }));
@@ -236,31 +280,41 @@ export function SecretBlindInputForm({
             </div>
           );
         })}
+        </div>
       </div>
 
-      {errorText && (
-        <div className="pp-secret-error" role="alert">
-          {errorText}
-        </div>
-      )}
+      <div className="pp-secret-footer">
+        {errorText && (
+          <div className="pp-secret-error" role="alert">
+            {errorText}
+          </div>
+        )}
 
-      <div className="pp-secret-actions">
-        <button
-          type="submit"
-          className="pp-btn-primary"
-          disabled={!canSubmit}
-        >
-          {submitting ? copy.submittingLabel : copy.submitLabel}
-        </button>
-        <Button
-          type="button"
-          variant="glass"
-          disabled={submitting}
-          data-destructive=""
-          onClick={() => { void handleCancel(); }}
-        >
-          {copy.cancelLabel}
-        </Button>
+        <div className="pp-secret-actions">
+          {missingRequired && requiredFields.length > 1 && (
+            <span className="pp-secret-progress">
+              {tr("还差 {count} 项必填", "{count} required left", { count: missingRequiredFields.length })}
+            </span>
+          )}
+          <div className="pp-secret-action-btns">
+            <Button
+              type="button"
+              variant="glass"
+              disabled={submitting}
+              data-destructive=""
+              onClick={() => { void handleCancel(); }}
+            >
+              {copy.cancelLabel}
+            </Button>
+            <button
+              type="submit"
+              className="pp-btn-primary"
+              disabled={!canSubmit}
+            >
+              {submitting ? copy.submittingLabel : copy.submitLabel}
+            </button>
+          </div>
+        </div>
       </div>
     </form>
   );

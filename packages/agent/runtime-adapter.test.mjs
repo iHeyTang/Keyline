@@ -187,14 +187,12 @@ test("model override injects -m / --model cleanly for codex, claude, and gemini 
   assert.deepEqual(geminiArgs.slice(0, 2), ["-m", "gemini-2.5-pro"]);
 });
 
-test("budget-routed CLI checks the selected model in the actual start or resume arguments", async (t) => {
+test("custom CLI uses its configured start and resume templates with an explicit model", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-cli-model-");
   trackChildProcesses(t, dir, onCleanup);
   const command = join(dir, "cli.mjs");
   writeFileSync(command, `#!/usr/bin/env node
-import { appendFileSync } from "node:fs";
-appendFileSync("sent", "1");
-console.log(process.argv.slice(2).join(" "));
+console.log(JSON.stringify(process.argv.slice(2)));
 `, { mode: 0o755 });
   const adapter = new CliProcessAdapter();
   onCleanup(() => adapter.dispose());
@@ -205,21 +203,17 @@ console.log(process.argv.slice(2).join(" "));
       attachments: [], timeoutMs: 5_000, signal: new AbortController().signal,
       provider: { id: "rt:mock", kind: "cli_process", preset: "custom", command,
         config: { argsTemplate, resumeArgsTemplate, promptMode: "stdin", outputMode: "plain_text" } },
-      agent: { id: "a", runtimeOverride: { model: "fast" } },
-      requireRoutedModel: true, resumeSessionId: resumeArgsTemplate ? "s" : undefined,
+      agent: { id: "a", runtimeOverride: { model: "preferred" } },
+      resumeSessionId: resumeArgsTemplate ? "s" : undefined,
     }, event => events.push(event));
-    return events.at(-1);
+    const completed = events.at(-1);
+    assert.equal(completed.type, "completed");
+    return JSON.parse(completed.finalText);
   };
-  assert.equal((await launch(["--model", "fast"])).type, "completed");
-  assert.equal((await launch(["--model={{model}}"])).type, "completed");
-  assert.equal((await launch(["--custom={{model}}"])).type, "completed");
-  assert.equal((await launch(["-m", "other"], ["-m", "fast"])).type, "completed");
-  assert.match((await launch([])).error, /未应用经济档/);
-  assert.match((await launch(["--model", "other"])).error, /未应用经济档/);
-  assert.match((await launch(["-m", "fast"], ["--model=other"])).error, /未应用经济档/);
-  assert.match((await launch(["--model", "fast", "--model=other"])).error, /未应用经济档/);
-  assert.match((await launch(["--", "--model={{model}}"])).error, /未应用经济档/);
-  assert.equal(readFileSync(join(dir, "sent"), "utf8"), "1111");
+  assert.deepEqual(await launch([]), []);
+  assert.deepEqual(await launch(["--model", "pinned"]), ["--model", "pinned"]);
+  assert.deepEqual(await launch(["--model", "pinned"], ["--resume", "{{sessionId}}", "--model={{model}}"]),
+    ["--resume", "s", "--model=preferred"]);
 });
 
 test("extractCliErrorMessage and formatCliFailureMessage unwrap nested JSON errors and strip noisy boilerplate", () => {
@@ -1229,8 +1223,8 @@ test("ACP usage preserves cache values through merging and never reconstructs in
   assert.equal(extractAcpUsage({ totalTokens: 125, outputTokens: 10 })?.inputTokens, undefined);
 });
 
-test("AGY ACP never submits a rejected economy model via session/prompt or print fallback", async (t) => {
-  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-agy-routed-");
+test("AGY ACP submits the prompt and reports the model acknowledged by the session", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-agy-model-");
   trackChildProcesses(t, dir, onCleanup);
   const command = join(dir, "agy.mjs");
   writeFileSync(command, `#!/usr/bin/env node
@@ -1257,30 +1251,23 @@ for await (const line of createInterface({ input: process.stdin })) {
 `, { mode: 0o755 });
   const adapter = new CliProcessAdapter();
   onCleanup(() => { adapter.dispose(); clearCliInteractiveProtocolCache(); });
-  const launch = async (model, requireRoutedModel) => {
+  const launch = async (model) => {
     const events = [];
     await adapter.run({
       runId: "r", channelId: "c", cwd: dir, taskDir: dir, prompt: "test", systemContext: "",
       attachments: [], timeoutMs: 5_000, signal: new AbortController().signal,
       provider: { id: "rt:agy", name: "AGY", kind: "cli_process", preset: "agy", command, config: {} },
-      agent: { id: "a", runtimeOverride: { model } }, requireRoutedModel,
+      agent: { id: "a", runtimeOverride: { model } },
       onPermissionRequest: async () => "rejected",
     }, e => events.push(e));
     return events;
   };
-  for (const model of ["reject", "mismatch", "decline"]) {
-    const events = await launch(model, true);
-    assert.equal(events.some(e => e.type === "session_bound"), false);
-    assert.equal(events.at(-1).recoverable, false);
-    assert.match(events.at(-1).error, /ACP 未能应用经济档/);
+  for (const [requested, applied] of [["reject", undefined], ["mismatch", "other"], ["decline", undefined], ["preferred", "preferred"]]) {
+    const events = await launch(requested);
+    assert.equal(events.find(e => e.type === "session_bound").model, applied);
+    assert.equal(events.at(-1).type, "completed");
   }
-  const ordinary = await launch("reject", false);
-  assert.equal(ordinary.find(e => e.type === "session_bound").model, undefined);
-  assert.equal(ordinary.at(-1).type, "completed");
-  const routed = await launch("fast", true);
-  assert.equal(routed.find(e => e.type === "session_bound").model, "fast");
-  assert.equal(routed.at(-1).type, "completed");
-  assert.equal(readFileSync(join(dir, "sent"), "utf8"), "11");
+  assert.equal(readFileSync(join(dir, "sent"), "utf8"), "1111");
 });
 
 test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async (t) => {

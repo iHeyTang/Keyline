@@ -542,7 +542,7 @@ test("team creation, joining, signing back in and explicit publishing leave both
   const { invite } = await alice.engine.handle("space_invite_create", { spaceId: first.id });
   await bob.login();
   const status = await bob.engine.handle("cloud_status_get", {});
-  assert.equal(status.projectionEnabled, false);
+  assert.equal(status.signedIn, true);
   const preview = await bob.engine.handle("space_invite_preview", { code: baseUrl + "/app/?invite=" + invite.code });
   assert.equal(preview.invite.space.id, first.id);
   const joined = await bob.engine.handle("team_join", { code: invite.deepLink });
@@ -550,20 +550,12 @@ test("team creation, joining, signing back in and explicit publishing leave both
   assert.equal(joined.space.id, first.id);
   assert.equal(joined.alreadyMember, false);
   assert.equal(joined.organization, undefined);
-  assert.equal(bob.engine.cloudService.projectionEnabled(), false);
-  const consent = { enabled: true, userId: status.user.id, serverUrl: status.serverUrl };
-  await assert.rejects(bob.engine.handleInboundCloudRpc({ method: "cloud_projection_set", args: consent }), /本机/);
-  assert.throws(() => bob.engine.handle("cloud_projection_set", { ...consent, userId: "different" }), /账号/);
-  assert.equal(bob.engine.handle("cloud_projection_set", consent).projectionEnabled, true);
   assert.equal((await bob.engine.handle("team_join", { code: invite.code })).alreadyMember, true);
   assert.equal(bob.store.workspace.getActiveOrganizationId(), null);
   assert.deepEqual(bob.store.workspace.listOrganizations(), []);
   await bob.engine.handle("cloud_auth_logout", {});
-  await assert.rejects(bob.engine.handle("team_files", { spaceId: first.id }), /登录/);
+  await assert.rejects(bob.engine.handle("team_list", {}), /登录/);
   await bob.login();
-  assert.equal((await bob.engine.handle("cloud_status_get", {})).projectionEnabled, true);
-  assert.equal(bob.engine.handle("cloud_projection_set", { ...consent, enabled: false }).projectionEnabled, false);
-  await assert.rejects(bob.engine.cloudService.pushWorkspaceProjection({}), /已关闭/);
   const synced = await bob.engine.handle("space_sync_memberships", {});
   assert.equal(synced.spaces[0].id, first.id);
   assert.deepEqual(synced.organizations, []);
@@ -616,7 +608,7 @@ test("team creation, joining, signing back in and explicit publishing leave both
   assert.equal(afterLeave.agents[0].id, install.created.partners[0].id);
 });
 
-test("desktop team relay negotiates capabilities and uses scoped requests with the original file bytes", async t => {
+test("desktop personal resource sharing negotiates personal_sharing.v1 capability and rejects removed team file relay", async t => {
   const { mockFetch, baseUrl } = createMockSpaceCloudFetch();
   const previous = process.env.KEYLINE_DISABLE_AUTO_SYNC;
   process.env.KEYLINE_DISABLE_AUTO_SYNC = "1";
@@ -627,39 +619,16 @@ test("desktop team relay negotiates capabilities and uses scoped requests with t
   });
   const capabilities = ["spaces.v1", "marketplace.v1"];
   const calls = [];
-  const bytes = Buffer.from([0, 10, 13, 127, 128, 200, 255]);
-  const contentType = "application/octet-stream";
-  const uploadUrl = "https://object.example.invalid/upload";
-  const attachmentId = "team_0a-1b";
-  let base;
   t.mock.method(globalThis, "fetch", async (input, init = {}) => {
     const url = String(input);
     const headers = new Headers(init.headers);
     const json = body => Response.json({ ok: true, ...body });
     if (url === baseUrl + "/v1/meta/region") return json({ capabilities });
-    if (url === uploadUrl) {
-      assert.equal(init.method, "PUT");
-      assert.equal(headers.has("authorization"), false);
-      assert.equal(headers.get("content-type"), contentType);
-      assert.equal(headers.get("if-none-match"), "*");
-      assert.deepEqual(Buffer.from(await init.body.arrayBuffer()), bytes);
-      calls.push("PUT");
-      return new Response(null, { status: 200 });
-    }
-    assert.equal(url.includes("/v1/attachments/"), false);
-    if (base && url.startsWith(base)) {
+    if (url.startsWith(baseUrl + "/v1/marketplace/personal") || url.includes("/templates/")) {
       assert.equal(headers.get("authorization"), "Bearer tok-alice");
       assert.ok(headers.get("x-keyline-protocol-version"));
-      const path = url.slice(base.length);
-      calls.push(init.method + " " + path);
-      if (path.includes("?page=")) return json({ items: [], page: 1, total: 0, teamUsedBytes: 0 });
-      if (path === "/presign-upload") {
-        assert.deepEqual(JSON.parse(init.body), { ownership: "personal", filename: "sample.bin", mimeType: contentType, sizeBytes: bytes.length });
-        return json({ attachmentId, uploadUrl, headers: { "content-type": contentType, "if-none-match": "*" } });
-      }
-      if (path === "/" + attachmentId + "/complete") return json({ item: { attachmentId } });
-      if (path === "/" + attachmentId + "/presign-download") return json({ downloadUrl: uploadUrl + "/read" });
-      if (init.method === "DELETE") return json({});
+      calls.push((init.method ?? "GET") + " " + url.slice(baseUrl.length));
+      return json({ items: [] });
     }
     return mockFetch(input, init);
   });
@@ -668,31 +637,19 @@ test("desktop team relay negotiates capabilities and uses scoped requests with t
   const engine = new AgentEngine(store, async () => ({}), () => {});
   onCleanup(() => engine.close());
   await engine.handle("cloud_auth_verify_code", { email: "alice@keyline.test", code: "123456", serverUrl: baseUrl });
-  const { space } = await engine.handle("team_create", { name: "Files" });
+  const { space } = await engine.handle("team_create", { name: "Resources" });
   const spaceId = space.id;
-  base = baseUrl + "/v1/spaces/" + spaceId + "/attachments";
   await engine.handle("cloud_status_get", { refreshMeta: true });
-  await assert.rejects(engine.handle("team_files", { spaceId }), /不支持/);
-  assert.deepEqual(calls, []);
-  capabilities.push("team_relay.v1");
-  await engine.handle("cloud_status_get", { refreshMeta: true });
-  await assert.rejects(engine.handle("team_file_remove", { spaceId, attachmentId }), /个人资源分享/);
   await assert.rejects(engine.handle("personal_resource_unshare", { spaceId, slug: "draft" }), /个人资源分享/);
+  assert.throws(() => engine.handle("team_files", { spaceId }), /未知的 Agent 请求/);
   assert.deepEqual(calls, []);
   capabilities.push("personal_sharing.v1");
   await engine.handle("cloud_status_get", { refreshMeta: true });
-  assert.equal((await engine.handle("team_files", { spaceId })).teamUsedBytes, 0);
-  const uploaded = await engine.handle("team_file_upload", {
-    spaceId, filename: "sample.bin", mimeType: contentType, data: bytes.toString("base64"),
-  });
-  assert.equal(uploaded.item.attachmentId, attachmentId);
-  const signed = await engine.handle("team_file_download", { spaceId, attachmentId });
-  assert.equal(signed.downloadUrl, uploadUrl + "/read");
-  await engine.handle("team_file_remove", { spaceId, attachmentId });
+  await engine.handle("personal_resources", {});
+  await engine.handle("personal_resource_unshare", { spaceId, slug: "draft" });
   assert.deepEqual(calls, [
-    "GET ?page=1&pageSize=30", "POST /presign-upload", "PUT",
-    "POST /" + attachmentId + "/complete", "POST /" + attachmentId + "/presign-download",
-    "DELETE /" + attachmentId,
+    "GET /v1/marketplace/personal",
+    "DELETE /v1/spaces/" + spaceId + "/templates/draft",
   ]);
   assert.deepEqual(store.workspace.listOrganizations(), []);
 });

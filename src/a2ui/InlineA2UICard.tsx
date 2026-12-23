@@ -16,6 +16,7 @@ import {
 } from "../../packages/agent/a2ui.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
+import { browserLinkHref } from "../panels/browser-links";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
@@ -25,6 +26,8 @@ export interface InlineA2UICardProps {
   surface: A2UISurfaceState;
   renderToolEmbed: (spec: A2UIToolEmbedSpec) => ReactNode;
   onOpenLink: (href: string) => void;
+  /** True while the enclosing ```a2ui block is still streaming incrementally. */
+  streaming?: boolean;
   /** True when subsequent conversation turns exist after this message, locking mutating actions while keeping links & copy usable. */
   superseded?: boolean;
   /** Optional input attachments from the user message that triggered this turn, carried over on `split_matter`. */
@@ -98,6 +101,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   surface,
   renderToolEmbed,
   onOpenLink,
+  streaming = false,
   superseded = false,
   turnAttachments,
   fallback,
@@ -155,6 +159,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   const resolveActionState = useCallback((
     spec: A2UIActionSpec,
     dm: Record<string, unknown>,
+    scopePath?: string,
   ): A2UIResolvedActionState | undefined => {
     const name = spec.name.trim().toLowerCase();
     const kind = classifyInlineA2UIAction(name);
@@ -172,24 +177,26 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     // Read-only actions (open links, copy, open overview, toast) stay usable forever, even in historical turns
     if (isReadOnlyInlineA2UIAction(name)) {
       if (kind === "link") {
-        const ctx = resolveActionContext(spec.context, dm);
+        const ctx = resolveActionContext(spec.context, dm, scopePath);
         const href = isSafeA2UIHref(ctx.href ?? ctx.url);
         if (!href) {
           return { disabled: true, title: tr("链接地址无效", "Invalid link URL"), actionKind: "link" };
         }
+        const isWebLink = Boolean(browserLinkHref(href));
         return {
           actionKind: "link",
+          href,
           tooltip: {
-            heading: href.toLowerCase().startsWith("keyline://")
-              ? tr("在 Keyline 内打开", "Open in Keyline")
-              : tr("打开外部链接", "Open external link"),
+            heading: isWebLink
+              ? tr("打开网页链接（右键可选择浏览器）", "Open web link (right-click to choose browser)")
+              : tr("在 Keyline 内打开", "Open in Keyline"),
             preview: formatA2UIActionPreview(href, { maxLines: 2, maxChars: 140 }),
             tone: "link",
           },
         };
       }
       if (kind === "copy") {
-        const ctx = resolveActionContext(spec.context, dm);
+        const ctx = resolveActionContext(spec.context, dm, scopePath);
         const raw = ctx.text ?? ctx.value ?? ctx.code ?? "";
         const text = typeof raw === "string" ? raw : JSON.stringify(raw);
         return {
@@ -220,7 +227,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       if (sending) {
         return { disabled: true, actionKind: "new_task" };
       }
-      const ctx = resolveActionContext(spec.context, dm);
+      const ctx = resolveActionContext(spec.context, dm, scopePath);
       const rawText = typeof ctx.text === "string"
         ? ctx.text.trim()
         : (typeof ctx.brief === "string"
@@ -305,7 +312,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       if (sending || interaction.busy || !interaction.onWaitMatter) {
         return { disabled: true, actionKind: "wait" };
       }
-      const ctx = resolveActionContext(spec.context, dm);
+      const ctx = resolveActionContext(spec.context, dm, scopePath);
       const rawReason = typeof ctx.reason === "string"
         ? ctx.reason.trim()
         : (typeof ctx.note === "string" ? ctx.note.trim() : "");
@@ -337,7 +344,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return { disabled: true };
     }
 
-    const ctx = resolveActionContext(spec.context, dm);
+    const ctx = resolveActionContext(spec.context, dm, scopePath);
 
     if (kind === "prefill") {
       const preview = resolvePayloadPreview(ctx);
@@ -378,12 +385,14 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     // Fallback custom action name carrying a safe href or prompt payload
     const fallbackHref = isSafeA2UIHref(ctx.href ?? ctx.url);
     if (fallbackHref) {
+      const isWebLink = Boolean(browserLinkHref(fallbackHref));
       return {
         actionKind: "link",
+        href: fallbackHref,
         tooltip: {
-          heading: fallbackHref.toLowerCase().startsWith("keyline://")
-            ? tr("在 Keyline 内打开", "Open in Keyline")
-            : tr("打开外部链接", "Open external link"),
+          heading: isWebLink
+            ? tr("打开网页链接（右键可选择浏览器）", "Open web link (right-click to choose browser)")
+            : tr("在 Keyline 内打开", "Open in Keyline"),
           preview: formatA2UIActionPreview(fallbackHref, { maxLines: 2, maxChars: 140 }),
           tone: "link",
         },
@@ -631,7 +640,11 @@ export const InlineA2UICard = memo(function InlineA2UICard({
 
   return (
     <A2UIErrorBoundary resetKey={surfaceResetKey} contextLabel="InlineA2UICard" fallback={fallback}>
-      <div className="a2ui-root a2ui-inline-host" data-superseded={superseded ? "true" : undefined}>
+      <div
+        className="a2ui-root a2ui-inline-host"
+        data-superseded={superseded ? "true" : undefined}
+        data-streaming={streaming ? "true" : undefined}
+      >
         <KeylineA2UIRenderer
           surface={liveSurface}
           onDataChange={setDataModel}
@@ -639,8 +652,15 @@ export const InlineA2UICard = memo(function InlineA2UICard({
           onOpenLink={onOpenLink}
           resolveActionState={resolveActionState}
           renderToolEmbed={renderToolEmbed}
+          busy={streaming}
           inline
         />
+        {streaming && (
+          <div className="a2ui-stream-badge" role="status">
+            <span className="a2ui-stream-dot" aria-hidden="true" />
+            <span>{tr("正在生成…", "Streaming…")}</span>
+          </div>
+        )}
       </div>
     </A2UIErrorBoundary>
   );

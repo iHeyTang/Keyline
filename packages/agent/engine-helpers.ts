@@ -5,9 +5,11 @@ import {
   MAX_TEXT_BYTES,
   MAX_UPLOAD_BYTES,
   boundText,
+  normalizeReasoningEffort,
   type ExecutionSafetyMode,
   type FolderWatcherInput,
   type MatterInstructionDeliveryMode,
+  type ReasoningEffortLevel,
   type Send,
   type TaskProject,
   type TaskScheduleCadence,
@@ -274,6 +276,13 @@ export function parseOptionalSafetyMode(raw: unknown): ExecutionSafetyMode | und
     return raw as ExecutionSafetyMode;
   }
   throw new Error("审批方式参数无效。");
+}
+
+export function parseOptionalReasoningEffort(raw: unknown): ReasoningEffortLevel | undefined {
+  if (raw === undefined || raw === null || raw === "") return undefined;
+  const normalized = normalizeReasoningEffort(raw);
+  if (normalized) return normalized;
+  throw new Error("推理强度参数无效。");
 }
 
 export const MATTER_DELIVERY_MODES = new Set<MatterInstructionDeliveryMode>([

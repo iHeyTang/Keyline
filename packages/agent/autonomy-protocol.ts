@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { CREDENTIAL_IN_MEMORY } from "./memory.ts";
 import {
   boundText,
+  isCustomDecisionOptionId,
   type AgentProfile,
   type ApprovalRequest,
   type ConnectorTrustScope,
@@ -81,7 +82,7 @@ export function normalizeStructuredDecisionOptions(
   }
 
   if (normalized.length === 0) {
-    if (opts?.questionKind === "judgment") {
+    if (opts?.questionKind) {
       return [
         {
           id: "approve_recommended",
@@ -99,6 +100,25 @@ export function normalizeStructuredDecisionOptions(
       ];
     }
     return [];
+  }
+
+  // A decision card with only 1 constructive option leaves the user with no way to decline
+  // without cancelling the task; automatically append a non-destructive-exit reject choice.
+  if (
+    normalized.length === 1
+    && !isDestructiveLikeOption(normalized[0]!)
+  ) {
+    normalized[0] = {
+      ...normalized[0]!,
+      tone: "primary",
+      recommended: true,
+    };
+    normalized.push({
+      id: "reject",
+      label: "暂不采用",
+      description: "先不按此执行，由我补充调整方向",
+      tone: "destructive",
+    });
   }
 
   // Enforce at most 1 non-destructive recommended option
@@ -172,10 +192,13 @@ export function buildDecisionPreferenceMemoryEntry(params: {
   const detail = params.approval.detail && typeof params.approval.detail === "object"
     ? params.approval.detail
     : {};
-  const chosenOption = params.chosenOptionId
+  const isCustomDecision = isCustomDecisionOptionId(params.chosenOptionId);
+  const chosenOption = !isCustomDecision && params.chosenOptionId
     ? params.approval.options?.find((o) => o.id === params.chosenOptionId)
     : undefined;
-  const chosenLabel = params.chosenLabel?.trim() || chosenOption?.label?.trim() || "";
+  const chosenLabel = isCustomDecision
+    ? ""
+    : (params.chosenLabel?.trim() || chosenOption?.label?.trim() || "");
   const cleanTitle = boundText(params.approval.title.replace(/\s+/g, " ").trim(), 90);
   const cleanNote = params.note?.trim() ? boundText(params.note.replace(/\s+/g, " ").trim(), 160) : "";
 
@@ -362,6 +385,8 @@ export function buildAutonomyProtocolLines(params: {
   isExternalChannel?: boolean;
   proactive?: boolean;
   privateChatTaskRouting?: boolean;
+  /** Compact variant for focused local coding runs on external CLIs / ACP engines. */
+  compact?: boolean;
   /** A separate matter protocol already covers review and delegation for this turn. */
   hasMatterTeamProtocol?: boolean;
 }): string[] {
@@ -377,6 +402,29 @@ export function buildAutonomyProtocolLines(params: {
   const subtask = params.mode === "subtask";
   const matter = !chat && !subtask;
   const fanout = subtask && params.isMatterFanoutTurn;
+  if (params.compact && owner && !external && !privateChat) {
+    const compactLines = [
+      "【自主推进】先用已有上下文与工具核实，常规错误自行排查修复并交付已验证结果。授权内可逆步骤按合理默认值推进并交代假设；未经确认的对外发送、重要删除/覆盖或重大方向取舍先请示。",
+    ];
+    if ((matter && params.canEscalateMatter !== false) || (chat && params.canAskDirectDecision)) {
+      compactLines.push("确需拍板时调用 boss_ask_decision，给 2–3 个清晰选项（至多一项 recommended=true）并说明推荐理由。");
+    }
+    if (!fanout) {
+      compactLines.push(
+        "结论先行、简洁直给，省略过程流水账与冗余路径；完成实质工作且有明确下一步时可附精简 ```a2ui 推进卡。",
+      );
+      if (matter) {
+        compactLines.push("仅整件任务闭环时加 closeMatter:true；若新诉求明显偏离原任务目标且需独立改动，先停手说明差异并给 splitMatter 与「就在本任务继续」。");
+      }
+    }
+    if (!subtask && params.mode !== "matter_recovery") {
+      compactLines.push(
+        "缺宿主能力时用 boss_request_capability 申请；用户机密只用 boss_request_secret 盲填（临时口令用 ephemeral_secret），明文绝不进聊天、终端或脚本。"
+        + (params.canWriteMemory ? "可复用偏好用 memory_write 保存。" : ""),
+      );
+    }
+    return compactLines;
+  }
   const lines = [
     "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。",
   ];
@@ -384,7 +432,7 @@ export function buildAutonomyProtocolLines(params: {
     lines.push("用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据与未核实项。只要求检查时不改成果、不转派返工。明确授权才修正并验证。");
   }
   if ((matter && params.canEscalateMatter !== false) || (chat && params.canAskDirectDecision)) {
-    lines.push('确需拍板时调用 boss_ask_decision，先给推荐方案和理由。questionKind 优先 judgment，其次 choice（2–3 个互斥选项，仅一项 recommended=true），最后才用 input。');
+    lines.push('确需拍板时调用 boss_ask_decision，给 2–3 个清晰选项（至多一项 recommended=true）并说明推荐理由；界面会自动附带「其他」供用户自由填写。');
   } else if (chat) {
     lines.push("需确认时先给推荐方案和理由供判断，或给 2–3 个选项并标出首选。");
   }

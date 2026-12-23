@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
@@ -36,6 +36,27 @@ import {
 } from "./conversation-files-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
 import { useI18n, tr as globalTr } from "../shared/i18n";
+import type { WorkbenchSource } from "./workbench-context";
+
+interface FilesTabHandle {
+  label: string | null;
+  fileIconKind: ArtifactPreviewKind | null;
+  workbenchSource: WorkbenchSource | null;
+  loading: boolean;
+  canReveal: boolean;
+  refresh: () => void;
+  reveal: () => void;
+  reselect: () => void;
+  escape: () => boolean;
+}
+
+interface FilesTabMeta {
+  label: string | null;
+  fileIconKind: ArtifactPreviewKind | null;
+  workbenchSource: WorkbenchSource | null;
+  loading: boolean;
+  canReveal: boolean;
+}
 
 export interface SharedArtifactItem {
   artifact: Artifact;
@@ -241,7 +262,11 @@ export interface UseConversationFilesExtensionOptions {
   onOpenLink: (url: string) => void;
 }
 
-export function useConversationFilesExtension({
+function ConversationFilesTabPane({
+  tabKey,
+  consumedDocSeqRef,
+  consumedArtifactSeqRef,
+  onHandleChange,
   scope,
   agentId,
   taskId,
@@ -265,9 +290,20 @@ export function useConversationFilesExtension({
   onDocumentChanged,
   onRefreshShared,
   onOpenLink,
-}: UseConversationFilesExtensionOptions): ConversationSidebarExtension {
+}: UseConversationFilesExtensionOptions & {
+  tabKey: string;
+  consumedDocSeqRef: MutableRefObject<number>;
+  consumedArtifactSeqRef: MutableRefObject<number>;
+  onHandleChange: (tabKey: string, handle: FilesTabHandle | null) => void;
+}) {
   const { tr } = useI18n();
   const isMac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+  const initialHasPendingDoc = Boolean(
+    active && docOpenSeq && activeDocId && docOpenSeq > consumedDocSeqRef.current,
+  );
+  const initialHasPendingArtifact = Boolean(
+    active && artifactOpenSeq && activeArtifact && artifactOpenSeq > consumedArtifactSeqRef.current,
+  );
   const [fileFilter, setFileFilter] = useState<FileFilterTab>("all");
   const [rootKey, setRootKey] = useState<string | undefined>(undefined);
   const [rootMenuOpen, setRootMenuOpen] = useState(false);
@@ -277,20 +313,18 @@ export function useConversationFilesExtension({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [inlineFileOpen, setInlineFileOpen] = useState(false);
-  const [inlineSharedOpen, setInlineSharedOpen] = useState(() => Boolean(
-    active && ((docOpenSeq && activeDocId) || (artifactOpenSeq && activeArtifact)),
-  ));
+  const [inlineSharedOpen, setInlineSharedOpen] = useState(() => initialHasPendingDoc || initialHasPendingArtifact);
   const [inlineDocCreate, setInlineDocCreate] = useState(false);
   const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(null);
   const [selectedSharedKey, setSelectedSharedKey] = useState<string | null>(() => (
-    artifactOpenSeq && activeArtifact
+    initialHasPendingArtifact && activeArtifact
       ? `art:${activeArtifact.id}`
-      : docOpenSeq && activeDocId
+      : initialHasPendingDoc && activeDocId
         ? `doc:${activeDocId}`
         : null
   ));
   const [fallbackArtifact, setFallbackArtifact] = useState<AgentArtifactFile | null>(() => (
-    artifactOpenSeq && activeArtifact ? activeArtifact : null
+    initialHasPendingArtifact && activeArtifact ? activeArtifact : null
   ));
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
   const userPickedFileFilterRef = useRef(false);
@@ -388,43 +422,39 @@ export function useConversationFilesExtension({
     }
   }, [targetIdentity]);
 
-  const prevDocOpenSeqRef = useRef(docOpenSeq ?? 0);
   useEffect(() => {
     const seq = docOpenSeq ?? 0;
-    if (seq !== prevDocOpenSeqRef.current) {
-      prevDocOpenSeqRef.current = seq;
-      if (activeDocId) {
-        userPickedFileFilterRef.current = true;
-        setInlineDocCreate(false);
-        setInlineFileOpen(false);
-        setFallbackArtifact(null);
-        const matchedDoc = documents.find((d) => d.id === activeDocId);
-        const docOrigin: SharedFileOrigin = matchedDoc ? resolveDocumentOrigin(matchedDoc) : "agent";
-        setFileFilter((curr) => resolveFilterForRevealedOrigin(curr, docOrigin));
-        setSelectedSharedKey(`doc:${activeDocId}`);
-        setInlineSharedOpen(true);
-      }
+    if (!active || seq <= consumedDocSeqRef.current) return;
+    consumedDocSeqRef.current = seq;
+    if (activeDocId) {
+      userPickedFileFilterRef.current = true;
+      setInlineDocCreate(false);
+      setInlineFileOpen(false);
+      setFallbackArtifact(null);
+      const matchedDoc = documents.find((d) => d.id === activeDocId);
+      const docOrigin: SharedFileOrigin = matchedDoc ? resolveDocumentOrigin(matchedDoc) : "agent";
+      setFileFilter((curr) => resolveFilterForRevealedOrigin(curr, docOrigin));
+      setSelectedSharedKey(`doc:${activeDocId}`);
+      setInlineSharedOpen(true);
     }
-  }, [docOpenSeq, activeDocId, documents]);
+  }, [active, docOpenSeq, activeDocId, documents, consumedDocSeqRef]);
 
-  const prevArtifactOpenSeqRef = useRef(artifactOpenSeq ?? 0);
   useEffect(() => {
     const seq = artifactOpenSeq ?? 0;
-    if (seq !== prevArtifactOpenSeqRef.current) {
-      prevArtifactOpenSeqRef.current = seq;
-      if (activeArtifact) {
-        userPickedFileFilterRef.current = true;
-        setInlineDocCreate(false);
-        setInlineFileOpen(false);
-        const matchedItem = resolvedSharedArtifacts.find((item) => item.artifact.id === activeArtifact.id);
-        const artOrigin: SharedFileOrigin = matchedItem?.origin ?? "agent";
-        setFileFilter((curr) => resolveFilterForRevealedOrigin(curr, artOrigin));
-        setFallbackArtifact(activeArtifact);
-        setSelectedSharedKey(`art:${activeArtifact.id}`);
-        setInlineSharedOpen(true);
-      }
+    if (!active || seq <= consumedArtifactSeqRef.current) return;
+    consumedArtifactSeqRef.current = seq;
+    if (activeArtifact) {
+      userPickedFileFilterRef.current = true;
+      setInlineDocCreate(false);
+      setInlineFileOpen(false);
+      const matchedItem = resolvedSharedArtifacts.find((item) => item.artifact.id === activeArtifact.id);
+      const artOrigin: SharedFileOrigin = matchedItem?.origin ?? "agent";
+      setFileFilter((curr) => resolveFilterForRevealedOrigin(curr, artOrigin));
+      setFallbackArtifact(activeArtifact);
+      setSelectedSharedKey(`art:${activeArtifact.id}`);
+      setInlineSharedOpen(true);
     }
-  }, [artifactOpenSeq, activeArtifact, resolvedSharedArtifacts]);
+  }, [active, artifactOpenSeq, activeArtifact, resolvedSharedArtifacts, consumedArtifactSeqRef]);
 
   const loadFiles = useCallback(async (opts?: {
     overrideRootKey?: string;
@@ -1218,21 +1248,56 @@ export function useConversationFilesExtension({
   } : shared?.kind === "artifact" ? {
     label: shared.item.artifact.name, locator: "artifactId: " + shared.item.artifact.id,
   } : null;
-  return {
-    id: "files",
-    workbenchSource: inlineDocCreate ? null : file ? { kind: "files", key: file.locator, ...file } : {
-      kind: "files", key: JSON.stringify([fileFilter, effectiveRootKey, listing?.subpath]), label: tr("文件", "Files"),
+
+  const tabLabel = inlineDocCreate
+    ? tr("新建文档", "New Document")
+    : file?.label || null;
+  const fileIconKind: ArtifactPreviewKind | null = inlineDocCreate
+    ? "markdown"
+    : local
+      ? detectArtifactPreviewKind({ name: local.name, mimeType: local.mimeType })
+      : shared?.kind === "doc"
+        ? "markdown"
+        : shared?.kind === "artifact"
+          ? shared.previewKind
+          : null;
+  const workbenchSource: WorkbenchSource | null = inlineDocCreate
+    ? null
+    : file
+      ? { kind: "files", key: file.locator, ...file }
+      : {
+          kind: "files",
+          key: JSON.stringify([fileFilter, effectiveRootKey, listing?.subpath]),
+          label: tr("文件", "Files"),
+        };
+
+  const handleActionsRef = useRef<{
+    refresh: () => void;
+    reveal: () => void;
+    reselect: () => void;
+    escape: () => boolean;
+  }>({
+    refresh: () => {},
+    reveal: () => {},
+    reselect: () => {},
+    escape: () => false,
+  });
+  handleActionsRef.current = {
+    refresh: () => {
+      void loadFiles();
+      onRefreshShared?.();
     },
-    label: tr("文件", "Files"),
-    badge: sharedEntries.length,
-    onReselect: () => {
+    reveal: () => {
+      void revealInFinder(subpath || undefined);
+    },
+    reselect: () => {
       setInlineFileOpen(false);
       setInlineSharedOpen(false);
       setInlineDocCreate(false);
       setFallbackArtifact(null);
       onSelectArtifact?.(null);
     },
-    onEscape: () => {
+    escape: () => {
       if (rootMenuOpen) {
         setRootMenuOpen(false);
         return true;
@@ -1250,111 +1315,268 @@ export function useConversationFilesExtension({
       }
       return false;
     },
-    renderHeaderActions: ({ usesExternalHeader }) => (
-      <>
-        <Tooltip content={tr("刷新", "Refresh")} placement="down" renderAnchor={(props) => (
-          <button
-            {...props}
-            type="button"
-            className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label={tr("刷新文件", "Refresh files")}
-            onClick={() => {
-              void loadFiles();
-              onRefreshShared?.();
-            }}
-          >
-            <SidebarRefreshGlyph spinning={loading} />
-          </button>
-        )} />
-        <Tooltip content={revealInFileManagerLabel()} placement="down" renderAnchor={(props) => (
-          <button
-            {...props}
-            type="button"
-            className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
-            aria-label={revealInFileManagerLabel()}
-            disabled={!listing?.exists}
-            onClick={() => { void revealInFinder(subpath || undefined); }}
-          >
-            <SidebarFinderGlyph />
-          </button>
-        )} />
-      </>
-    ),
-    renderContent: () => (
-      <>
-        {error && (
-          <div className="pp-ws-error-bar" role="alert">
-            <span>{error}</span>
-            <Tooltip content={tr("关闭提示", "Dismiss alert")} placement="up" renderAnchor={(props) => (
-              <button {...props} type="button" onClick={() => setError("")} aria-label={tr("关闭提示", "Dismiss alert")}>×</button>
-            )} />
-          </div>
-        )}
-        {fileFilter === "local" ? (
-          isSplitView ? (
-            <div className="pp-ws-split">
-              <div className="pp-ws-split-list">
-                {renderLocalFilesListContent()}
-              </div>
-              <div className="pp-ws-split-preview">
-                {selectedFileTarget ? (
-                  <WorkspaceFilePreview target={selectedFileTarget} onOpenLink={onOpenLink} />
-                ) : (
-                  <div className="pp-ws-preview-placeholder">
-                    <div className="pp-ws-empty-title">{tr("选择一个文件预览", "Select a file to preview")}</div>
-                    <p className="pp-ws-empty-desc">{tr("点击左侧任意文件，即可在此直接预览视频、图片、代码、文档或压缩包。", "Click any file on the left to preview videos, images, code, documents, or archives here.")}</p>
-                  </div>
-                )}
-              </div>
-            </div>
-          ) : inlineFileOpen && selectedFileTarget ? (
-            <div className="pp-ws-inline-preview">
-              <WorkspaceFilePreview
-                compact
-                target={selectedFileTarget}
-                leadingAction={(
-                  <SidebarInlineBackButton
-                    label={tr("返回本地目录", "Back to local folder")}
-                    onClick={() => setInlineFileOpen(false)}
-                  />
-                )}
-                onOpenLink={onOpenLink}
-              />
-            </div>
-          ) : (
-            <div className="pp-ws-body">
-              {renderLocalFilesListContent()}
-            </div>
-          )
-        ) : isSplitView ? (
+  };
+
+  useEffect(() => {
+    onHandleChange(tabKey, {
+      label: tabLabel,
+      fileIconKind,
+      workbenchSource,
+      loading,
+      canReveal: Boolean(listing?.exists),
+      refresh: () => handleActionsRef.current.refresh(),
+      reveal: () => handleActionsRef.current.reveal(),
+      reselect: () => handleActionsRef.current.reselect(),
+      escape: () => handleActionsRef.current.escape(),
+    });
+  }, [
+    tabKey,
+    onHandleChange,
+    tabLabel,
+    fileIconKind,
+    workbenchSource?.key,
+    workbenchSource?.label,
+    workbenchSource?.locator,
+    loading,
+    listing?.exists,
+  ]);
+
+  useEffect(() => () => {
+    onHandleChange(tabKey, null);
+  }, [tabKey, onHandleChange]);
+
+  return (
+    <>
+      {error && (
+        <div className="pp-ws-error-bar" role="alert">
+          <span>{error}</span>
+          <Tooltip content={tr("关闭提示", "Dismiss alert")} placement="up" renderAnchor={(props) => (
+            <button {...props} type="button" onClick={() => setError("")} aria-label={tr("关闭提示", "Dismiss alert")}>×</button>
+          )} />
+        </div>
+      )}
+      {fileFilter === "local" ? (
+        isSplitView ? (
           <div className="pp-ws-split">
             <div className="pp-ws-split-list">
-              {renderSharedFilesListContent()}
+              {renderLocalFilesListContent()}
             </div>
-            <div
-              className={`pp-ws-split-preview ${inlineDocCreate || activeSharedEntry?.kind === "doc" ? "pp-ws-split-preview-flush" : ""}`}
-            >
-              {renderSharedPreviewPane({ compact: false })}
+            <div className="pp-ws-split-preview">
+              {selectedFileTarget ? (
+                <WorkspaceFilePreview target={selectedFileTarget} onOpenLink={onOpenLink} />
+              ) : (
+                <div className="pp-ws-preview-placeholder">
+                  <div className="pp-ws-empty-title">{tr("选择一个文件预览", "Select a file to preview")}</div>
+                  <p className="pp-ws-empty-desc">{tr("点击左侧任意文件，即可在此直接预览视频、图片、代码、文档或压缩包。", "Click any file on the left to preview videos, images, code, documents, or archives here.")}</p>
+                </div>
+              )}
             </div>
           </div>
-        ) : (inlineSharedOpen && (inlineDocCreate || activeSharedEntry)) ? (
+        ) : inlineFileOpen && selectedFileTarget ? (
           <div className="pp-ws-inline-preview">
-            {renderSharedPreviewPane({
-              compact: true,
-              onBack: () => {
-                setInlineSharedOpen(false);
-                setInlineDocCreate(false);
-                setFallbackArtifact(null);
-                onSelectArtifact?.(null);
-              },
-            })}
+            <WorkspaceFilePreview
+              compact
+              target={selectedFileTarget}
+              leadingAction={(
+                <SidebarInlineBackButton
+                  label={tr("返回本地目录", "Back to local folder")}
+                  onClick={() => setInlineFileOpen(false)}
+                />
+              )}
+              onOpenLink={onOpenLink}
+            />
           </div>
         ) : (
           <div className="pp-ws-body">
+            {renderLocalFilesListContent()}
+          </div>
+        )
+      ) : isSplitView ? (
+        <div className="pp-ws-split">
+          <div className="pp-ws-split-list">
             {renderSharedFilesListContent()}
           </div>
-        )}
-      </>
+          <div
+            className={`pp-ws-split-preview ${inlineDocCreate || activeSharedEntry?.kind === "doc" ? "pp-ws-split-preview-flush" : ""}`}
+          >
+            {renderSharedPreviewPane({ compact: false })}
+          </div>
+        </div>
+      ) : (inlineSharedOpen && (inlineDocCreate || activeSharedEntry)) ? (
+        <div className="pp-ws-inline-preview">
+          {renderSharedPreviewPane({
+            compact: true,
+            onBack: () => {
+              setInlineSharedOpen(false);
+              setInlineDocCreate(false);
+              setFallbackArtifact(null);
+              onSelectArtifact?.(null);
+            },
+          })}
+        </div>
+      ) : (
+        <div className="pp-ws-body">
+          {renderSharedFilesListContent()}
+        </div>
+      )}
+    </>
+  );
+}
+
+export function useConversationFilesExtension(
+  options: UseConversationFilesExtensionOptions,
+): ConversationSidebarExtension {
+  const { tr } = useI18n();
+  const consumedDocSeqRef = useRef(0);
+  const consumedArtifactSeqRef = useRef(0);
+  const handlesRef = useRef<Map<string, FilesTabHandle>>(new Map());
+  const [tabMetaById, setTabMetaById] = useState<Record<string, FilesTabMeta>>({});
+
+  const targetIdentity = `${options.scope}:${options.agentId ?? ""}:${options.taskId ?? ""}`;
+  const prevTargetRef = useRef(targetIdentity);
+  useEffect(() => {
+    if (prevTargetRef.current !== targetIdentity) {
+      prevTargetRef.current = targetIdentity;
+      consumedDocSeqRef.current = 0;
+      consumedArtifactSeqRef.current = 0;
+      handlesRef.current.clear();
+      setTabMetaById({});
+    }
+  }, [targetIdentity]);
+
+  useEffect(() => {
+    if ((options.docOpenSeq ?? 0) === 0) consumedDocSeqRef.current = 0;
+  }, [options.docOpenSeq]);
+
+  useEffect(() => {
+    if ((options.artifactOpenSeq ?? 0) === 0) consumedArtifactSeqRef.current = 0;
+  }, [options.artifactOpenSeq]);
+
+  const handleTabStateChange = useCallback((tabKey: string, handle: FilesTabHandle | null) => {
+    if (!handle) {
+      handlesRef.current.delete(tabKey);
+      setTabMetaById((all) => {
+        if (!(tabKey in all)) return all;
+        const next = { ...all };
+        delete next[tabKey];
+        return next;
+      });
+      return;
+    }
+    handlesRef.current.set(tabKey, handle);
+    setTabMetaById((all) => {
+      const prev = all[tabKey];
+      if (
+        prev
+        && prev.label === handle.label
+        && prev.fileIconKind === handle.fileIconKind
+        && prev.loading === handle.loading
+        && prev.canReveal === handle.canReveal
+        && prev.workbenchSource?.key === handle.workbenchSource?.key
+        && prev.workbenchSource?.label === handle.workbenchSource?.label
+      ) {
+        return all;
+      }
+      return {
+        ...all,
+        [tabKey]: {
+          label: handle.label,
+          fileIconKind: handle.fileIconKind,
+          workbenchSource: handle.workbenchSource,
+          loading: handle.loading,
+          canReveal: handle.canReveal,
+        },
+      };
+    });
+  }, []);
+
+  const showDocs = options.showDocs ?? true;
+  const sharedCount = (showDocs ? options.documents.length : 0)
+    + (options.sharedArtifacts ? options.sharedArtifacts.length : options.artifacts.length);
+  const fallbackSource: WorkbenchSource = useMemo(
+    () => ({ kind: "files", key: JSON.stringify(["all", undefined, undefined]), label: tr("文件", "Files") }),
+    [tr],
+  );
+  const defaultMeta = tabMetaById["default"];
+
+  return {
+    id: "files",
+    icon: "files",
+    keepAlive: true,
+    label: tr("文件", "Files"),
+    badge: sharedCount,
+    workbenchSource: defaultMeta ? defaultMeta.workbenchSource : fallbackSource,
+    resolveTabLabel: (tab) => tabMetaById[tab.id]?.label || tr("文件", "Files"),
+    renderTabIcon: (tab) => {
+      const kind = tabMetaById[tab.id]?.fileIconKind;
+      if (!kind) return null;
+      return (
+        <span className="pp-ws-tab-file-icon" data-kind={kind}>
+          <FileTypeIcon kind={kind} />
+        </span>
+      );
+    },
+    resolveTabWorkbenchSource: (tab) => (
+      tab.id in tabMetaById ? tabMetaById[tab.id]!.workbenchSource : fallbackSource
     ),
+    onReselect: () => {
+      handlesRef.current.get("default")?.reselect();
+    },
+    onTabReselect: (tab) => {
+      handlesRef.current.get(tab.id)?.reselect();
+    },
+    onEscape: () => handlesRef.current.get("default")?.escape() ?? false,
+    onTabEscape: (tab) => handlesRef.current.get(tab.id)?.escape() ?? false,
+    renderHeaderActions: ({ usesExternalHeader, tab }) => {
+      const tabKey = tab?.id ?? "default";
+      const meta = tabMetaById[tabKey];
+      return (
+        <>
+          <Tooltip content={tr("刷新", "Refresh")} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+              aria-label={tr("刷新文件", "Refresh files")}
+              onClick={() => {
+                handlesRef.current.get(tabKey)?.refresh();
+              }}
+            >
+              <SidebarRefreshGlyph spinning={meta?.loading} />
+            </button>
+          )} />
+          <Tooltip content={revealInFileManagerLabel()} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
+              aria-label={revealInFileManagerLabel()}
+              disabled={!meta?.canReveal}
+              onClick={() => {
+                handlesRef.current.get(tabKey)?.reveal();
+              }}
+            >
+              <SidebarFinderGlyph />
+            </button>
+          )} />
+        </>
+      );
+    },
+    renderContent: ({ open, active, fullscreen, tab }) => {
+      const tabKey = tab?.id ?? "default";
+      return (
+        <ConversationFilesTabPane
+          key={tabKey}
+          {...options}
+          open={open}
+          active={active}
+          fullscreen={fullscreen}
+          tabKey={tabKey}
+          consumedDocSeqRef={consumedDocSeqRef}
+          consumedArtifactSeqRef={consumedArtifactSeqRef}
+          onHandleChange={handleTabStateChange}
+        />
+      );
+    },
   };
 }

@@ -7,7 +7,7 @@ import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
 import type {
   AgentProfile, ApprovalRequest, BackgroundTask, Channel, DecisionOption, FolderWatcher, InboxItem,
-  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, TaskProject, TaskSchedule,
+  MatterDisposition, MatterPhase, MatterSummary, MatterWaitingMeta, PlatformEndpoint, QuickAction, RuntimePreset, RuntimeProviderRecord, SignalFlowRule, TaskProject, TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { filterPlaybooksForProject } from "../shared/capability-scope";
 import { createImeCompositionGuard } from "../shared/ime-guard";
@@ -27,6 +27,11 @@ import { MatterStatusGlyph, PauseCircleGlyph } from "../shared/MatterStatusGlyph
 export { MatterStatusGlyph };
 import {
   canMarkMatterComplete,
+  computeAutomationRuleActivityMap,
+  formatProjectNavStatusSummary,
+  getMatterAutomationRuleKeyOrNull,
+  isAutomatedMatter,
+  isCollapsedAutomationMatter,
   isPartnerSetupPending,
   canShelveMatter,
   formatWaitingSummary,
@@ -36,6 +41,7 @@ import {
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
   selectExternalPendingInboxItems,
+  splitTaskRailActiveMatters,
 } from "../shared/matter-disposition";
 import { matterAttention, pendingByMatter } from "../shared/matter-attention";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
@@ -64,13 +70,14 @@ import {
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { TaskProjectLabel } from "./TaskProjectLabel";
-import { TaskRailPreview } from "./TaskRailPreview";
+import { TaskRailPreview, type TaskRailPreviewAction } from "./TaskRailPreview";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock, ApprovalMessageDraft, ApprovalReviewReason } from "./ComposerApprovalDock";
 import { ApprovalRichText } from "./ApprovalRichText";
 import { SecretBlindInputForm } from "./SecretBlindInputForm";
 import {
   APPROVAL_ACTION_KIND_LABELS,
+  CUSTOM_DECISION_OPTION_ID,
   approvalDraftState,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
@@ -90,7 +97,7 @@ import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
 import { matterOwnerCandidates } from "./MatterOwnerChangeModal";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
-import { buildTaskRailFilterChips } from "./task-rail-filter-model";
+import { buildTaskRailFilterChips, type TaskRailSourceFilter } from "./task-rail-filter-model";
 import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 import { GeneralPreferences, type LocalWorkspaceSettings } from "../settings/GeneralPreferences";
@@ -231,6 +238,11 @@ export function DecisionCard({
   const [note, setNote] = useState("");
   const [rememberPreference, setRememberPreference] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [busyOptionId, setBusyOptionId] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState("");
+  const [otherFocused, setOtherFocused] = useState(false);
+  const noteInputRef = useRef<HTMLInputElement | null>(null);
+  const noteImeRef = useRef(createImeCompositionGuard());
   const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval, locale]);
   const [draftText, setDraftText] = useState(meta.initialDraftText);
 
@@ -239,7 +251,16 @@ export function DecisionCard({
     setNote("");
     setRememberPreference(false);
     setBusy(false);
+    setBusyOptionId(null);
+    setSubmitError("");
+    setOtherFocused(false);
   }, [approval.id, meta.initialDraftText]);
+
+  useEffect(() => {
+    if (!compact && meta.shouldRenderChoiceList && !(approval.options?.length)) {
+      noteInputRef.current?.focus();
+    }
+  }, [approval.id, approval.options?.length, compact, meta.shouldRenderChoiceList]);
 
   const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? tr("操作审批", "Action Approval");
   const displayTitle = formatApprovalDisplayTitle(approval, { contextTitle });
@@ -247,11 +268,12 @@ export function DecisionCard({
     () => resolveApprovalOptions(approval, tr("批准执行", "Approve"), tr("驳回", "Reject")),
     [approval, tr],
   );
+  const hasChoiceList = meta.shouldRenderChoiceList && !compact;
   const choiceListOptions = useMemo(
-    () => (meta.shouldRenderChoiceList && !compact
-      ? orderDecisionChoicesForList(approval.options ?? options, meta.recommendedOptionId)
+    () => (hasChoiceList
+      ? orderDecisionChoicesForList(approval.options ?? [], meta.recommendedOptionId)
       : []),
-    [approval.options, compact, meta.recommendedOptionId, meta.shouldRenderChoiceList, options],
+    [approval.options, hasChoiceList, meta.recommendedOptionId],
   );
   const externalDraftText = meta.isConnectorExternalSend && !compact && meta.initialDraftText
     ? meta.initialDraftText
@@ -263,20 +285,67 @@ export function DecisionCard({
   const triggerOption = async (opt: DecisionOption) => {
     if (busy || (draft.empty && !isRejectApprovalOption(opt))) return;
     setBusy(true);
+    setBusyOptionId(opt.id);
+    setSubmitError("");
     const isReject = isRejectApprovalOption(opt);
-    const resolvedNote = isReject && meta.isConnectorExternalSend ? undefined : draft.note;
-    const extra: ApprovalResolveExtra | undefined = !compact && meta.canRememberPreference && rememberPreference
-      ? { rememberPreference: true }
-      : undefined;
+    const resolvedNote = hasChoiceList || (isReject && meta.isConnectorExternalSend) ? undefined : draft.note;
+    const extra: ApprovalResolveExtra = {
+      inlineError: true,
+      ...(!compact && meta.canRememberPreference && rememberPreference ? { rememberPreference: true } : {}),
+    };
     try {
       const outcome = await onResolve(approval.id, isReject ? "rejected" : "approved", opt.id, resolvedNote, extra);
       if (outcome && typeof outcome === "object" && "ok" in outcome && !outcome.ok) {
+        setSubmitError(outcome.error || tr("提交审批失败，请稍后重试。", "Failed to submit approval. Please try again."));
         return;
       }
       setNote("");
       setRememberPreference(false);
+      setSubmitError("");
+    } catch (failure) {
+      setSubmitError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : (typeof failure === "string" && failure.trim()
+            ? failure.trim()
+            : tr("提交审批失败，请稍后重试。", "Failed to submit approval. Please try again.")),
+      );
     } finally {
       setBusy(false);
+      setBusyOptionId(null);
+    }
+  };
+
+  const triggerCustomDecision = async () => {
+    const customText = note.trim();
+    if (busy || !customText || !meta.supportsCustomDecision) return;
+    setBusy(true);
+    setBusyOptionId(CUSTOM_DECISION_OPTION_ID);
+    setSubmitError("");
+    const extra: ApprovalResolveExtra = {
+      inlineError: true,
+      ...(!compact && meta.canRememberPreference && rememberPreference ? { rememberPreference: true } : {}),
+    };
+    try {
+      const outcome = await onResolve(approval.id, "approved", CUSTOM_DECISION_OPTION_ID, customText, extra);
+      if (outcome && typeof outcome === "object" && "ok" in outcome && !outcome.ok) {
+        setSubmitError(outcome.error || tr("提交拍板失败，请稍后重试。", "Failed to submit decision. Please try again."));
+        return;
+      }
+      setNote("");
+      setRememberPreference(false);
+      setSubmitError("");
+    } catch (failure) {
+      setSubmitError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : (typeof failure === "string" && failure.trim()
+            ? failure.trim()
+            : tr("提交拍板失败，请稍后重试。", "Failed to submit decision. Please try again.")),
+      );
+    } finally {
+      setBusy(false);
+      setBusyOptionId(null);
     }
   };
 
@@ -291,9 +360,6 @@ export function DecisionCard({
       <div className="pp-decision-head">
         <div className="pp-decision-meta">
           <StreamCardPill tone="warn">{kindLabel}</StreamCardPill>
-          {meta.questionKindLabel && approval.actionKind === "owner_escalation" && (
-            <StreamCardPill tone="accent">{meta.questionKindLabel}</StreamCardPill>
-          )}
           {meta.reversibilityLabel && !compact && (
             <StreamCardPill tone={meta.reversibility === "one_way" ? "warn" : "muted"}>
               {meta.reversibilityLabel}
@@ -355,7 +421,7 @@ export function DecisionCard({
         <SecretBlindInputForm
           approval={approval}
           secretMeta={meta.secretInput}
-          onCancel={async () => { await onResolve(approval.id, "rejected", "cancel"); }}
+          onCancel={() => onResolve(approval.id, "rejected", "cancel", undefined, { inlineError: true })}
           onOpenLink={onOpenLink}
         />
       ) : (
@@ -381,16 +447,121 @@ export function DecisionCard({
             </details>
           )}
 
+          {hasChoiceList && (
+            <div className="pp-decision-choice-list" role="group" aria-label={tr("可选方案", "Available options")}>
+              {choiceListOptions.map((opt) => {
+                const isRec = opt.id === meta.recommendedOptionId;
+                const isReject = isRejectApprovalOption(opt);
+                const isThisOptionBusy = busy && busyOptionId === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className="pp-decision-choice-item"
+                    data-recommended={isRec ? "true" : undefined}
+                    data-destructive={isReject ? "true" : undefined}
+                    disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
+                    onClick={() => { void triggerOption(opt); }}
+                  >
+                    <span className="pp-decision-choice-head">
+                      <span className="pp-decision-choice-label">{isThisOptionBusy ? tr("提交中…", "Submitting…") : opt.label}</span>
+                      {isRec && <span className="pp-decision-rec-pill">{tr("推荐", "Recommended")}</span>}
+                    </span>
+                    {opt.description && (
+                      <span className="pp-decision-choice-desc">{opt.description}</span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {meta.supportsCustomDecision && (
+                <div
+                  className="pp-decision-choice-item pp-decision-other-item"
+                  data-active={(otherFocused || Boolean(note.trim())) ? "true" : undefined}
+                  data-disabled={busy ? "true" : undefined}
+                  onClick={() => {
+                    if (!busy) noteInputRef.current?.focus();
+                  }}
+                >
+                  <span className="pp-decision-choice-head">
+                    <span className="pp-decision-choice-label">{tr("其他", "Other")}</span>
+                    {!otherFocused && !note.trim() && (
+                      <span className="pp-decision-other-hint">{tr("按自己的想法填写", "Write your own answer")}</span>
+                    )}
+                  </span>
+                  <div className="pp-decision-other-row">
+                    <input
+                      ref={noteInputRef}
+                      type="text"
+                      className="pp-decision-other-input"
+                      value={note}
+                      disabled={busy}
+                      placeholder={tr("输入你的想法或要求，回车即可提交…", "Type your thoughts or instructions, press Enter to submit…")}
+                      onFocus={() => setOtherFocused(true)}
+                      onBlur={() => {
+                        noteImeRef.current.onBlur();
+                        setOtherFocused(false);
+                      }}
+                      onCompositionStart={() => noteImeRef.current.onCompositionStart()}
+                      onCompositionEnd={(e) => noteImeRef.current.onCompositionEnd(e)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter") return;
+                        if (noteImeRef.current.shouldIgnoreKeyDown(e)) return;
+                        if (!note.trim() || busy) return;
+                        e.preventDefault();
+                        void triggerCustomDecision();
+                      }}
+                      onChange={(e) => setNote(e.target.value)}
+                    />
+                    {(otherFocused || Boolean(note.trim())) && (
+                      <button
+                        type="button"
+                        className="pp-btn-primary pp-decision-other-submit"
+                        disabled={busy || !note.trim()}
+                        onMouseDown={(e) => { e.preventDefault(); }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void triggerCustomDecision();
+                        }}
+                      >
+                        {busy && busyOptionId === CUSTOM_DECISION_OPTION_ID
+                          ? tr("提交中…", "Submitting…")
+                          : tr("提交", "Submit")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {submitError && (
+            <div className="pp-approval-dock-error pp-decision-card-error" role="alert">
+              <span className="pp-approval-dock-error-text">{submitError}</span>
+              <button
+                type="button"
+                className="pp-approval-dock-error-close"
+                aria-label={tr("关闭错误提示", "Dismiss error")}
+                onClick={() => setSubmitError("")}
+              >
+                ×
+              </button>
+            </div>
+          )}
+
           {!compact && !meta.isConnectorExternalSend && (
             <>
-              <input
-                type="text"
-                className="pp-decision-note-input"
-                value={note}
-                disabled={busy}
-                placeholder={tr("可选：补充说明或拒绝理由（会反馈给伙伴）…", "Optional: add a note or rejection reason (sent to the partner)…")}
-                onChange={(e) => setNote(e.target.value)}
-              />
+              {!hasChoiceList && (
+                <input
+                  ref={noteInputRef}
+                  type="text"
+                  className="pp-decision-note-input"
+                  value={note}
+                  disabled={busy}
+                  placeholder={tr("可选：补充说明或拒绝理由（会反馈给伙伴）…", "Optional: add a note or rejection reason (sent to the partner)…")}
+                  onChange={(e) => setNote(e.target.value)}
+                />
+              )}
               {meta.canRememberPreference && (
                 <label className="pp-decision-remember-row">
                   <input
@@ -405,36 +576,11 @@ export function DecisionCard({
             </>
           )}
 
-          {choiceListOptions.length > 0 ? (
-            <div className="pp-decision-choice-list" role="group" aria-label={tr("可选方案", "Available options")}>
-              {choiceListOptions.map((opt) => {
-                const isRec = opt.id === meta.recommendedOptionId;
-                const isReject = isRejectApprovalOption(opt);
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    className="pp-decision-choice-item"
-                    data-recommended={isRec ? "true" : undefined}
-                    data-destructive={isReject ? "true" : undefined}
-                    disabled={busy || (draft.empty && !isRejectApprovalOption(opt))}
-                    onClick={() => { void triggerOption(opt); }}
-                  >
-                    <span className="pp-decision-choice-head">
-                      <span className="pp-decision-choice-label">{busy ? tr("提交中…", "Submitting…") : opt.label}</span>
-                      {isRec && <span className="pp-decision-rec-pill">{tr("推荐", "Recommended")}</span>}
-                    </span>
-                    {opt.description && (
-                      <span className="pp-decision-choice-desc">{opt.description}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          ) : (
+          {!hasChoiceList && (
             <div className="pp-decision-options">
-              {options.map((opt) => (
-                opt.tone === "primary" ? (
+              {options.map((opt) => {
+                const isThisOptionBusy = busy && busyOptionId === opt.id;
+                return opt.tone === "primary" ? (
                   <button
                     key={opt.id}
                     type="button"
@@ -443,7 +589,7 @@ export function DecisionCard({
                     title={opt.description}
                     onClick={() => { void triggerOption(opt); }}
                   >
-                    {busy
+                    {isThisOptionBusy
                       ? tr("提交中…", "Submitting…")
                       : (opt.id === meta.recommendedOptionId
                         ? tr("推荐 · {label}", "Recommended · {label}", { label: opt.label })
@@ -458,10 +604,10 @@ export function DecisionCard({
                     title={opt.description}
                     onClick={() => { void triggerOption(opt); }}
                   >
-                    {opt.label}
+                    {isThisOptionBusy ? tr("提交中…", "Submitting…") : opt.label}
                   </Button>
-                )
-              ))}
+                );
+              })}
             </div>
           )}
         </>
@@ -490,6 +636,7 @@ type TaskRailPopup = {
 );
 
 export const TasksView = memo(function TasksView({
+  orgId = null,
   matters,
   providersById,
   recentBackgroundTasks,
@@ -502,6 +649,7 @@ export const TasksView = memo(function TasksView({
   schedules,
   watchers = [],
   repositoryWatchers = [],
+  signalFlows = [],
   connectors = [],
   endpoints = [],
   approvals,
@@ -540,6 +688,7 @@ export const TasksView = memo(function TasksView({
   onOpenMatterXray,
   onOpenChannel,
   onSetMatterDisposition,
+  onCompleteMatters,
   onRequestWaitMatter,
   onMoveMatterToProject,
   onRequestOwnerChange,
@@ -565,11 +714,16 @@ export const TasksView = memo(function TasksView({
   onToggleRepositoryWatcher,
   onDeleteRepositoryWatcher,
   onPollRepositoryWatcherNow,
+  onToggleSignalFlow,
+  onDeleteSignalFlow,
+  onEditSignalFlow,
+  onPollSignalFlowNow,
   activeChannelId,
   onAutomationApplied,
   onFineTuneAutomationDraft,
   emptyGuide,
 }: {
+  orgId?: string | null;
   matters: MatterSummary[];
   providersById?: ReadonlyMap<string, RuntimeProviderRecord>;
   recentBackgroundTasks: readonly BackgroundTask[];
@@ -582,6 +736,7 @@ export const TasksView = memo(function TasksView({
   schedules: TaskSchedule[];
   watchers?: FolderWatcher[];
   repositoryWatchers?: RepositoryWatcher[];
+  signalFlows?: readonly SignalFlowRule[];
   connectors?: PartnerConnectorRecord[];
   endpoints?: PlatformEndpoint[];
   approvals: ApprovalRequest[];
@@ -612,8 +767,6 @@ export const TasksView = memo(function TasksView({
     ctx: {
       sidebarToggle: ReactNode;
       headerActions?: ReactNode;
-      onToggleProjectWiki?: (project: TaskProject) => void;
-      projectWikiActive?: boolean;
       fallbackMatter?: MatterSummary;
       onBack?: () => void;
     },
@@ -630,6 +783,7 @@ export const TasksView = memo(function TasksView({
   onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[] }) => void;
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
+  onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
   onRequestWaitMatter?: (matter: MatterSummary) => void;
   onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
   onRequestOwnerChange?: (matter: MatterSummary) => void;
@@ -661,6 +815,10 @@ export const TasksView = memo(function TasksView({
   onToggleRepositoryWatcher?: (watcherId: string, enabled: boolean) => void;
   onDeleteRepositoryWatcher?: (watcherId: string) => void;
   onPollRepositoryWatcherNow?: (watcherId: string) => Promise<void> | void;
+  onToggleSignalFlow?: (flowId: string, enabled: boolean) => void;
+  onDeleteSignalFlow?: (flowId: string) => void;
+  onEditSignalFlow?: (flow: SignalFlowRule) => void;
+  onPollSignalFlowNow?: (flowId: string) => Promise<void> | void;
   activeChannelId?: string;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
@@ -831,6 +989,7 @@ export const TasksView = memo(function TasksView({
   }, [onRenameMatter]);
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<TaskRailSourceFilter>("all");
   const taskSearchRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [createAutoMenuOpen, setCreateAutoMenuOpen] = useState(false);
@@ -938,6 +1097,11 @@ export const TasksView = memo(function TasksView({
         (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
       );
     }
+    if (sourceFilter === "manual") {
+      list = list.filter((m) => !isCollapsedAutomationMatter(m));
+    } else if (sourceFilter === "automated") {
+      list = list.filter((m) => isAutomatedMatter(m));
+    }
     if (normalizedQuery) {
       list = list.filter((m) => {
         const projName = m.task.projectId ? (projectsById.get(m.task.projectId)?.name ?? "") : "";
@@ -954,14 +1118,13 @@ export const TasksView = memo(function TasksView({
       });
     }
     return list;
-  }, [projectScopedMatters, effectiveAgentFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
+  }, [projectScopedMatters, effectiveAgentFilter, sourceFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
 
   const railPartition = useMemo(
     () => partitionTaskRailMatters(agentScopedMatters),
     [agentScopedMatters],
   );
   const waitingMatters = railPartition.waiting;
-  const closedMatters = railPartition.closed;
 
   const scopedExternalPending = useMemo(() => {
     let list = externalPendingInboxItems;
@@ -1046,6 +1209,70 @@ export const TasksView = memo(function TasksView({
     });
   }, [repositoryWatchers, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
 
+  const filteredSignalFlows = useMemo(() => {
+    return signalFlows.filter((f) => {
+      if (effectiveProjectFilter === "unassigned") {
+        if (f.projectId && projectsById.has(f.projectId)) return false;
+      } else if (effectiveProjectFilter !== "all") {
+        if (f.projectId !== effectiveProjectFilter) return false;
+      } else if (f.projectId && archivedProjectIds.has(f.projectId) && !f.enabled) {
+        return false;
+      }
+      if (effectiveAgentFilter !== "all") {
+        const ownerId = f.target.kind === "create_matter" || f.target.kind === "wake_or_create_matter"
+          ? f.target.ownerAgentId
+          : f.target.kind === "write_knowledge"
+            ? f.target.agentId
+            : undefined;
+        if (ownerId && ownerId !== effectiveAgentFilter) return false;
+      }
+      if (normalizedQuery) {
+        const projName = f.projectId ? (projectsById.get(f.projectId)?.name ?? "") : "";
+        return (
+          f.title.toLowerCase().includes(normalizedQuery)
+          || (f.description ?? "").toLowerCase().includes(normalizedQuery)
+          || projName.toLowerCase().includes(normalizedQuery)
+        );
+      }
+      return true;
+    });
+  }, [signalFlows, effectiveProjectFilter, effectiveAgentFilter, normalizedQuery, projectsById, archivedProjectIds]);
+
+  const bottomRailRuleKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const s of filteredSchedules) keys.add(formatAutomationRuleKey("schedule", s.id));
+    for (const w of filteredWatchers) keys.add(formatAutomationRuleKey("watcher", w.id));
+    for (const gw of filteredRepositoryWatchers) keys.add(formatAutomationRuleKey("github_watcher", gw.id));
+    for (const f of filteredSignalFlows) keys.add(formatAutomationRuleKey("signal_flow", f.id));
+    return keys;
+  }, [filteredSchedules, filteredWatchers, filteredRepositoryWatchers, filteredSignalFlows]);
+
+  const automationRuleActivity = useMemo(() => {
+    const scope = effectiveAgentFilter === "all"
+      ? projectScopedMatters
+      : projectScopedMatters.filter(
+        (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
+      );
+    return computeAutomationRuleActivityMap(scope);
+  }, [projectScopedMatters, effectiveAgentFilter]);
+
+  const activeRailSplit = useMemo(
+    () => splitTaskRailActiveMatters(railPartition.activeOrdered, { collapsedRuleKeys: bottomRailRuleKeys }),
+    [railPartition.activeOrdered, bottomRailRuleKeys],
+  );
+  const primaryActiveMatters = sourceFilter === "automated"
+    ? railPartition.activeOrdered
+    : activeRailSplit.primary;
+  const automatedSummary = activeRailSplit.automatedSummary;
+  const closedMatters = useMemo(() => {
+    if (sourceFilter !== "all" || bottomRailRuleKeys.size === 0) return railPartition.closed;
+    return railPartition.closed.filter((m) => {
+      if (!isCollapsedAutomationMatter(m)) return true;
+      const key = getMatterAutomationRuleKeyOrNull(m);
+      return !key || !bottomRailRuleKeys.has(key);
+    });
+  }, [railPartition.closed, sourceFilter, bottomRailRuleKeys]);
+
   const connectorsByBindingId = useMemo(
     () => new Map(connectors.map((c) => [c.binding.id, c])),
     [connectors],
@@ -1056,8 +1283,8 @@ export const TasksView = memo(function TasksView({
   );
 
   const unifiedAutomationRules = useMemo(
-    () => sortUnifiedAutomationRules(filteredSchedules, filteredWatchers, filteredRepositoryWatchers),
-    [filteredSchedules, filteredWatchers, filteredRepositoryWatchers],
+    () => sortUnifiedAutomationRules(filteredSchedules, filteredWatchers, filteredRepositoryWatchers, filteredSignalFlows),
+    [filteredSchedules, filteredWatchers, filteredRepositoryWatchers, filteredSignalFlows],
   );
   const focusedAutomationRule = useMemo(
     () => (selectedRailAutomationKey
@@ -1096,9 +1323,9 @@ export const TasksView = memo(function TasksView({
   }, [selectedRailAutomationKey, focusedAutomationRule]);
 
   const automationHistoryScope = {
-    enabled: automationsActive && Boolean(selectedProject),
-    orgId: selectedProject?.orgId,
-    projectId: selectedProject?.id,
+    enabled: automationsActive,
+    orgId: selectedProject?.orgId ?? orgId ?? undefined,
+    projectId: selectedProject?.id ?? (effectiveProjectFilter === "unassigned" ? "__unassigned__" : undefined),
     refreshNonce: automationFetchNonce,
     recentTasks: recentBackgroundTasks,
     schedules,
@@ -1119,8 +1346,9 @@ export const TasksView = memo(function TasksView({
     for (const s of schedules) map.set(formatAutomationRuleKey("schedule", s.id), s.title);
     for (const w of watchers) map.set(formatAutomationRuleKey("watcher", w.id), w.title);
     for (const gw of repositoryWatchers) map.set(formatAutomationRuleKey("github_watcher", gw.id), gw.title);
+    for (const f of signalFlows) map.set(formatAutomationRuleKey("signal_flow", f.id), f.title);
     return map;
-  }, [schedules, watchers, repositoryWatchers]);
+  }, [schedules, watchers, repositoryWatchers, signalFlows]);
 
   const mergedAutomationMatters = useMemo(
     () => mergeAutomationTriggeredMatters(
@@ -1208,16 +1436,21 @@ export const TasksView = memo(function TasksView({
     setAutomationFetchNonce((n) => n + 1);
   }, [onPollRepositoryWatcherNow]);
 
+  const pollSignalFlowInAutomation = useCallback(async (flowId: string) => {
+    if (!onPollSignalFlowNow) return;
+    await Promise.resolve(onPollSignalFlowNow(flowId));
+    setAutomationFetchNonce((n) => n + 1);
+  }, [onPollSignalFlowNow]);
+
   const projectPlaybooks = useMemo(
     () => (selectedProject ? filterPlaybooksForProject(playbooks, selectedProject.id) : []),
     [selectedProject, playbooks],
   );
-  const projectRailAutomations = useMemo(() => {
-    if (!selectedProject) return [];
+  const railAutomations = useMemo(() => {
     const items: Array<{
       key: string;
       id: string;
-      kind: "schedule" | "watcher" | "github_watcher";
+      kind: "schedule" | "watcher" | "github_watcher" | "signal_flow";
       title: string;
       enabled: boolean;
       runLabel: string;
@@ -1250,26 +1483,47 @@ export const TasksView = memo(function TasksView({
         runLabel: tr("立即检查", "Check Now"),
         ...(onPollRepositoryWatcherNow ? { onRunNow: () => pollRepositoryWatcherInAutomation(gw.id) } : {}),
       })),
+      ...filteredSignalFlows.map((f) => ({
+        key: formatAutomationRuleKey("signal_flow", f.id),
+        id: f.id,
+        kind: "signal_flow" as const,
+        title: f.title.trim() || tr("事件触发", "Event Trigger"),
+        enabled: f.enabled,
+        runLabel: tr("立即检测", "Check Now"),
+        ...(onPollSignalFlowNow && f.source.kind !== "connector_event" && f.source.kind !== "webhook"
+          ? { onRunNow: () => pollSignalFlowInAutomation(f.id) }
+          : {}),
+      })),
     ];
-    items.sort((a, b) => (a.enabled === b.enabled ? 0 : a.enabled ? -1 : 1));
+    items.sort((a, b) => {
+      const actA = automationRuleActivity.get(a.key);
+      const actB = automationRuleActivity.get(b.key);
+      if (actA && actB) return actA.priorityRank - actB.priorityRank;
+      if (actA) return -1;
+      if (actB) return 1;
+      return a.enabled === b.enabled ? 0 : a.enabled ? -1 : 1;
+    });
     return items;
   }, [
-    selectedProject,
     filteredSchedules,
     filteredWatchers,
     filteredRepositoryWatchers,
+    filteredSignalFlows,
+    automationRuleActivity,
     onRunScheduleNow,
     onScanWatcherNow,
     onPollRepositoryWatcherNow,
+    onPollSignalFlowNow,
     runScheduleInAutomation,
     scanWatcherInAutomation,
     pollRepositoryWatcherInAutomation,
+    pollSignalFlowInAutomation,
     tr,
   ]);
-  const openTasksCount = scopedExternalPending.length + railPartition.activeOrdered.length;
+  const openTasksCount = scopedExternalPending.length + primaryActiveMatters.length;
   const totalVisibleTasks = openTasksCount + waitingMatters.length + closedMatters.length;
 
-  const firstMatterId = railPartition.activeOrdered[0]?.task.id
+  const firstMatterId = primaryActiveMatters[0]?.task.id
     ?? waitingMatters[0]?.task.id
     ?? closedMatters[0]?.task.id
     ?? null;
@@ -1297,7 +1551,7 @@ export const TasksView = memo(function TasksView({
     || (effectiveProjectFilter === "all" && !mattersById.has(selectedMatterId))) ? selectedMatterId : null;
 
   const underlyingMatter = useMemo(() => {
-    if (automationsActive && selectedProject && automationDetailMatterId) {
+    if (automationsActive && automationDetailMatterId) {
       return automationMattersById.get(automationDetailMatterId);
     }
     if (selectedMatterInScope) {
@@ -1341,7 +1595,7 @@ export const TasksView = memo(function TasksView({
     | { kind: "empty" } = useMemo(() => {
     if (wikiActive && wikiStageProject) return { kind: "wiki", project: wikiStageProject };
     if (shortcutsActive && selectedProject) return { kind: "shortcuts", project: selectedProject };
-    if (automationsActive && selectedProject) return { kind: "automations" };
+    if (automationsActive) return { kind: "automations" };
     if (selectedExternalItem) return { kind: "external", item: selectedExternalItem };
     if (selectedMatterInScope) {
       return { kind: "matter", matterId: selectedMatterInScope };
@@ -1381,13 +1635,13 @@ export const TasksView = memo(function TasksView({
       setSelectedExternalItemId(null);
     }
     if (
-      searchQuery
-      && projectScopedMatterIds.has(selectedMatterId)
+      projectScopedMatterIds.has(selectedMatterId)
       && !agentScopedMatters.some((m) => m.task.id === selectedMatterId)
     ) {
-      setSearchQuery("");
+      if (searchQuery) setSearchQuery("");
+      if (sourceFilter !== "all") setSourceFilter("all");
     }
-  }, [selectedMatterId, automationDetailMatterId, selectedExternalItemId, searchQuery, projectScopedMatterIds, agentScopedMatters]);
+  }, [selectedMatterId, automationDetailMatterId, selectedExternalItemId, searchQuery, sourceFilter, projectScopedMatterIds, agentScopedMatters]);
 
   useEffect(() => {
     if (effectiveMatterId && effectiveMatterId !== selectedMatterId && onSelectMatter) {
@@ -1436,6 +1690,23 @@ export const TasksView = memo(function TasksView({
     setBusyActionKey(key);
     try {
       await onSetMatterDisposition(matterId, disp);
+    } finally {
+      setBusyActionKey((curr) => (curr === key ? null : curr));
+    }
+  };
+
+  const runCompleteAutomatedMatters = async (matterIds: readonly string[]) => {
+    if ((!onCompleteMatters && !onSetMatterDisposition) || busyActionKey || matterIds.length === 0) return;
+    const key = matterIds.length === 1 ? `auto:${matterIds[0]}:closed` : "batch:automated:closed";
+    setBusyActionKey(key);
+    try {
+      if (onCompleteMatters) {
+        await onCompleteMatters(matterIds);
+      } else if (onSetMatterDisposition) {
+        for (const id of matterIds) {
+          await onSetMatterDisposition(id, "closed");
+        }
+      }
     } finally {
       setBusyActionKey((curr) => (curr === key ? null : curr));
     }
@@ -1524,6 +1795,31 @@ export const TasksView = memo(function TasksView({
     const isRenamingRow = renamingMatter?.matterId === matter.task.id;
     const previewId = railPopup || draggingMatterId || isRenamingRow ? undefined : `${previewIdPrefix}-${matter.task.id}`;
     const timestamp = <span className="pp-task-rail-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>;
+    const isCollapsedAutomatedRow = isCollapsedAutomationMatter(matter);
+    const previewQuickAction: TaskRailPreviewAction | undefined = (() => {
+      if (!isCollapsedAutomatedRow) return undefined;
+      if (state === "needs_review" && canMarkMatterComplete(state) && !isPartnerSetupPending(matter) && (onCompleteMatters || onSetMatterDisposition)) {
+        return {
+          label: tr("确认完成", "Mark complete"),
+          busy: Boolean(busyActionKey),
+          onClick: () => { void runCompleteAutomatedMatters([matter.task.id]); },
+        };
+      }
+      if (state === "awaiting_approval" && !isSelected) {
+        return {
+          label: tr("前往确认", "Review decision"),
+          tone: "warn",
+          onClick: () => handleSelectMatterItem(matter.task.id),
+        };
+      }
+      return undefined;
+    })();
+    const previewSecondaryAction: TaskRailPreviewAction | undefined = (
+      isCollapsedAutomatedRow && previewQuickAction && state === "needs_review" && !isSelected
+    ) ? {
+      label: tr("打开查看", "Open"),
+      onClick: () => handleSelectMatterItem(matter.task.id),
+    } : undefined;
 
     return (
       <div
@@ -1653,6 +1949,8 @@ export const TasksView = memo(function TasksView({
             matter={matter}
             project={project}
             subtitle={subtitleText}
+            quickAction={previewQuickAction}
+            secondaryAction={previewSecondaryAction}
             agentsById={agentsById}
             providersById={providersById}
           />
@@ -1684,11 +1982,12 @@ export const TasksView = memo(function TasksView({
     () => buildTaskRailFilterChips({
       projectFilter: effectiveProjectFilter,
       agentFilter: effectiveAgentFilter,
+      sourceFilter,
       selectedProject,
       activeFilterAgent,
       hideProjectChip: hideProjectFilterChrome,
     }),
-    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, locale],
+    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, sourceFilter, locale],
   );
 
   return (
@@ -1892,12 +2191,14 @@ export const TasksView = memo(function TasksView({
                 <TaskRailFilterPopover
                   projectFilter={effectiveProjectFilter}
                   agentFilter={effectiveAgentFilter}
+                  sourceFilter={sourceFilter}
                   activeProjects={activeProjects}
                   archivedProjects={archivedProjects}
                   activeAgents={activeAgents}
                   hideProjectSection={hideProjectFilterChrome}
                   onProjectFilterChange={setCurrentProjectFilter}
                   onAgentFilterChange={setCurrentAgentFilter}
+                  onSourceFilterChange={setSourceFilter}
                   onCreateProject={onCreateProject}
                   onEditProject={onEditProject}
                 />
@@ -1944,6 +2245,8 @@ export const TasksView = memo(function TasksView({
                         onClick={() => {
                           if (chip.id === "project") {
                             setCurrentProjectFilter("all");
+                          } else if (chip.id === "source") {
+                            setSourceFilter("all");
                           } else {
                             setCurrentAgentFilter("all");
                           }
@@ -1985,7 +2288,7 @@ export const TasksView = memo(function TasksView({
             >
               {totalVisibleTasks === 0 ? (
                 <div className="pp-task-rail-empty">
-                  {normalizedQuery || effectiveAgentFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
+                  {normalizedQuery || effectiveAgentFilter !== "all" || sourceFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
                     <>
                       <span>{tr("没有匹配的任务", "No matching tasks")}</span>
                       <button
@@ -1994,6 +2297,7 @@ export const TasksView = memo(function TasksView({
                         onClick={() => {
                           setSearchQuery("");
                           setCurrentAgentFilter("all");
+                          setSourceFilter("all");
                           if (!hideProjectFilterChrome) setCurrentProjectFilter("all");
                         }}
                       >
@@ -2061,7 +2365,7 @@ export const TasksView = memo(function TasksView({
                           </div>
                         );
                       })}
-                      {railPartition.activeOrdered.map(renderSidebarMatterItem)}
+                      {primaryActiveMatters.map(renderSidebarMatterItem)}
                     </div>
                   )}
 
@@ -2114,13 +2418,14 @@ export const TasksView = memo(function TasksView({
               )}
             </div>
 
-            {selectedProject && (() => {
+            {(selectedProject || railAutomations.length > 0) && (() => {
               const hasCapabilityRows = projectPlaybooks.length > 0
-                || projectRailAutomations.length > 0;
+                || railAutomations.length > 0;
               const totalCapabilityCount = projectPlaybooks.length
-                + projectRailAutomations.length;
+                + railAutomations.length;
+              const createScopeProjectId = activeProjectIdForCreate;
 
-              const openProjectAutomations = (
+              const openRailAutomations = (
                 focusKey?: string,
                 mode: AutomationStageViewMode = "tasks",
               ) => {
@@ -2134,33 +2439,31 @@ export const TasksView = memo(function TasksView({
               };
 
               const addMenuGroups = [
-                {
+                ...(selectedProject && onCreatePlaybook ? [{
                   label: tr("快捷指令", "Quick Actions"),
-                  actions: [
-                    ...(onCreatePlaybook ? [{
-                      title: tr("新建项目快捷指令", "New Project Quick Action"),
-                      onSelect: () => onCreatePlaybook(selectedProject.id),
-                    }] : []),
-                  ],
-                },
+                  actions: [{
+                    title: tr("新建项目快捷指令", "New Project Quick Action"),
+                    onSelect: () => onCreatePlaybook(selectedProject.id),
+                  }],
+                }] : []),
                 {
                   label: tr("自动化规则", "Automation Rules"),
                   actions: [
                     {
                       title: tr("定时执行", "Scheduled Run"),
-                      onSelect: () => onCreateSchedule(selectedProject.id),
+                      onSelect: () => onCreateSchedule(createScopeProjectId),
                     },
                     ...(onCreateWatcher ? [{
                       title: tr("文件夹有新文件时", "When a new file arrives in a folder"),
-                      onSelect: () => onCreateWatcher(selectedProject.id),
+                      onSelect: () => onCreateWatcher(createScopeProjectId),
                     }] : []),
                     ...(onCreateRepositoryWatcher ? [{
                       title: repositoryWatcherTitle(true),
-                      onSelect: () => onCreateRepositoryWatcher(selectedProject.id),
+                      onSelect: () => onCreateRepositoryWatcher(createScopeProjectId),
                     }] : []),
-                    ...(projectRailAutomations.length > 0 ? [{
-                      title: tr("管理全部规则（{count}）", "Manage all rules ({count})", { count: projectRailAutomations.length }),
-                      onSelect: () => openProjectAutomations(undefined, "config"),
+                    ...(railAutomations.length > 0 ? [{
+                      title: tr("管理全部规则（{count}）", "Manage all rules ({count})", { count: railAutomations.length }),
+                      onSelect: () => openRailAutomations(undefined, "config"),
                     }] : []),
                   ],
                 },
@@ -2191,20 +2494,40 @@ export const TasksView = memo(function TasksView({
                     className="pp-task-rail-tools-pane"
                     data-has-items={hasCapabilityRows || undefined}
                     role="region"
-                    aria-label={tr("{name} 指令与自动化", "{name} Quick Actions & Automations", { name: selectedProject.name })}
+                    aria-label={selectedProject
+                      ? tr("{name} 指令与自动化", "{name} Quick Actions & Automations", { name: selectedProject.name })
+                      : tr("自动化", "Automations")}
                   >
                     <div className="pp-task-rail-tools-head">
                       <span className="pp-task-rail-tools-label">
-                        <span className="pp-task-rail-group-title">{tr("指令与自动化", "Quick Actions & Automations")}</span>
-                        {totalCapabilityCount > 0 && (
+                        <span className="pp-task-rail-group-title">
+                          {selectedProject
+                            ? tr("指令与自动化", "Quick Actions & Automations")
+                            : tr("自动化", "Automations")}
+                        </span>
+                        {automatedSummary.decisionCount > 0 ? (
+                          <span className="pp-task-rail-automated-pill" data-tone="warn">
+                            {tr("{count} 待确认", "{count} to confirm", { count: automatedSummary.decisionCount })}
+                          </span>
+                        ) : automatedSummary.interruptedCount > 0 ? (
+                          <span className="pp-task-rail-automated-pill" data-tone="warn">
+                            {tr("{count} 已中断", "{count} interrupted", { count: automatedSummary.interruptedCount })}
+                          </span>
+                        ) : automatedSummary.newReplyCount > 0 ? (
+                          <span className="pp-task-rail-automated-pill" data-tone="ready">
+                            {tr("{count} 新", "{count} new", { count: automatedSummary.newReplyCount })}
+                          </span>
+                        ) : totalCapabilityCount > 0 ? (
                           <span className="pp-rail-section-count">{totalCapabilityCount}</span>
-                        )}
+                        ) : null}
                       </span>
 
                       <Menu
                         open={projectCapMenuOpen}
                         onOpenChange={setProjectCapMenuOpen}
-                        label={tr("为「{name}」添加快捷指令或自动化", "Add quick actions or automations to \"{name}\"", { name: selectedProject.name })}
+                        label={selectedProject
+                          ? tr("为「{name}」添加快捷指令或自动化", "Add quick actions or automations to \"{name}\"", { name: selectedProject.name })
+                          : tr("新建自动化规则", "New automation rule")}
                         placement="up"
                         align="end"
                         contentClassName="pp-auto-create-menu"
@@ -2215,8 +2538,12 @@ export const TasksView = memo(function TasksView({
                             type="button"
                             className="pp-task-rail-tools-add-btn"
                             data-open={projectCapMenuOpen || undefined}
-                            title={tr("添加快捷指令或自动化", "Add quick action or automation")}
-                            aria-label={tr("为「{name}」添加快捷指令或自动化", "Add quick actions or automations to \"{name}\"", { name: selectedProject.name })}
+                            title={selectedProject
+                              ? tr("添加快捷指令或自动化", "Add quick action or automation")
+                              : tr("新建自动化规则", "New automation rule")}
+                            aria-label={selectedProject
+                              ? tr("为「{name}」添加快捷指令或自动化", "Add quick actions or automations to \"{name}\"", { name: selectedProject.name })
+                              : tr("新建自动化规则", "New automation rule")}
                           >
                             <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
                               <path d="M8 3.2v9.6M3.2 8h9.6" />
@@ -2229,7 +2556,7 @@ export const TasksView = memo(function TasksView({
                     {hasCapabilityRows && (
                       <div className="pp-task-rail-tools-scroll">
                         <div className="pp-rail-list pp-task-rail-tools-list">
-                          {projectPlaybooks.length > 0 && (() => {
+                          {selectedProject && projectPlaybooks.length > 0 && (() => {
                             const shortcutsRowActive = activeStage.kind === "shortcuts";
                             return (
                               <DeskRailItem
@@ -2259,28 +2586,38 @@ export const TasksView = memo(function TasksView({
                             );
                           })()}
 
-                          {projectRailAutomations.map((rule) => {
+                          {railAutomations.map((rule) => {
                             const isAutoActive = activeStage.kind === "automations"
                               && automationStageView === "tasks"
                               && selectedRailAutomationKey === rule.key;
+                            const activity = automationRuleActivity.get(rule.key);
+                            const statusDetail = formatProjectNavStatusSummary(activity);
                             return (
                               <DeskRailItem
                                 key={rule.key}
                                 compact
-                                className="pp-task-rail-tool-row"
+                                className="pp-task-rail-tool-row pp-task-rail-auto-row"
                                 actionsClassName="pp-task-rail-tool-actions"
                                 active={isAutoActive}
-                                muted={!rule.enabled}
+                                muted={!rule.enabled && !activity}
                                 ariaCurrent={isAutoActive ? "page" : undefined}
-                                title={tr(
-                                  "{title}（{status} · 点击查看拉起的任务）",
-                                  "{title} ({status} · Click to view triggered tasks)",
-                                  {
-                                    title: rule.title,
-                                    status: rule.enabled ? tr("运行中", "Active") : tr("已暂停", "Paused"),
-                                  },
-                                )}
-                                icon={rule.kind === "schedule" ? (
+                                title={statusDetail
+                                  ? tr(
+                                      "{title}（{detail} · 点击查看运行任务）",
+                                      "{title} ({detail} · Click to view task runs)",
+                                      { title: rule.title, detail: statusDetail },
+                                    )
+                                  : tr(
+                                      "{title}（{status} · 点击查看拉起的任务）",
+                                      "{title} ({status} · Click to view triggered tasks)",
+                                      {
+                                        title: rule.title,
+                                        status: rule.enabled ? tr("运行中", "Active") : tr("已暂停", "Paused"),
+                                      },
+                                    )}
+                                icon={activity ? (
+                                  <MatterStatusGlyph kind={activity.iconKind} />
+                                ) : rule.kind === "schedule" ? (
                                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
                                     <path d="M12.8 3.2v3h-3" />
@@ -2288,6 +2625,13 @@ export const TasksView = memo(function TasksView({
                                 ) : rule.kind === "watcher" ? (
                                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.5a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
+                                  </svg>
+                                ) : rule.kind === "signal_flow" ? (
+                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                                    <circle cx="3.3" cy="8" r="1.7" />
+                                    <circle cx="12.7" cy="4.2" r="1.7" />
+                                    <circle cx="12.7" cy="11.8" r="1.7" />
+                                    <path d="M5 7.4 11 4.8M5 8.6l6 2.6" />
                                   </svg>
                                 ) : (
                                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
@@ -2298,14 +2642,10 @@ export const TasksView = memo(function TasksView({
                                   </svg>
                                 )}
                                 label={rule.title}
-                                trailing={(
-                                  <span
-                                    className="pp-task-rail-auto-dot"
-                                    data-enabled={rule.enabled || undefined}
-                                    aria-hidden="true"
-                                  />
-                                )}
-                                onClick={() => openProjectAutomations(rule.key, "tasks")}
+                                trailing={activity && activity.total > 0 ? (
+                                  <span className="pp-rail-section-count">{activity.total}</span>
+                                ) : undefined}
+                                onClick={() => openRailAutomations(rule.key, "tasks")}
                                 hoverActions={rule.enabled && rule.onRunNow ? (
                                   <Tooltip content={rule.runLabel} placement="up" delay="slow" renderAnchor={(props) => (
                                     <button
@@ -2372,8 +2712,6 @@ export const TasksView = memo(function TasksView({
         ) : activeStage.kind === "matter" && renderMatterDetail ? (
           renderMatterDetail(activeStage.matterId, {
             sidebarToggle,
-            onToggleProjectWiki: toggleProjectWiki,
-            projectWikiActive: false,
           })
         ) : activeStage.kind === "external" ? (() => {
           const item = activeStage.item;
@@ -2498,13 +2836,12 @@ export const TasksView = memo(function TasksView({
             );
             return renderMatterDetail(automationDetailMatterId, {
               sidebarToggle: automationDetailLeading,
-              onToggleProjectWiki: toggleProjectWiki,
-              projectWikiActive: false,
               fallbackMatter: automationMattersById.get(automationDetailMatterId),
               onBack: () => setAutomationDetailMatterId(null),
             });
           })() : (
             <AutomationCenterView
+              orgId={selectedProject?.orgId ?? orgId}
               viewMode={automationStageView}
               onViewModeChange={(mode) => {
                 setAutomationStageView(mode);
@@ -2521,6 +2858,7 @@ export const TasksView = memo(function TasksView({
               schedules={filteredSchedules}
               watchers={filteredWatchers}
               repositoryWatchers={filteredRepositoryWatchers}
+              signalFlows={filteredSignalFlows}
               agentsById={agentsById}
               projectsById={projectsById}
               mattersById={automationMattersById}
@@ -2546,7 +2884,12 @@ export const TasksView = memo(function TasksView({
               onDeleteRepositoryWatcher={onDeleteRepositoryWatcher}
               onEditRepositoryWatcher={onEditRepositoryWatcher}
               onPollRepositoryWatcherNow={onPollRepositoryWatcherNow ? (watcherId) => pollRepositoryWatcherInAutomation(watcherId) : undefined}
+              onToggleSignalFlow={onToggleSignalFlow}
+              onDeleteSignalFlow={onDeleteSignalFlow}
+              onEditSignalFlow={onEditSignalFlow}
+              onPollSignalFlowNow={onPollSignalFlowNow ? (flowId) => pollSignalFlowInAutomation(flowId) : undefined}
               onOpenAutomationMatter={openAutomationMatterDetail}
+              onCompleteMatters={onCompleteMatters}
               onAutomationApplied={onAutomationApplied}
               onFineTuneAutomationDraft={onFineTuneAutomationDraft}
             />
@@ -2561,7 +2904,9 @@ export const TasksView = memo(function TasksView({
             <p className="pp-wb-empty-desc">
               {normalizedQuery
                 ? tr("换个关键词试试，或清空筛选条件。", "Try another keyword or clear the filters.")
-                : tr("新建后台任务或和伙伴沟通后，所有任务的进展与交付都会汇聚在这里。", "Create a background task or chat with a partner — all progress and deliverables will appear here.")}
+                : selectedProject
+                  ? tr("在这个项目里新建任务后，归属伙伴会自动读取项目目录与资料库规则。", "Create a task in this project so Partners automatically share its folder and Wiki rules.")
+                  : tr("临时问答直接找伙伴聊；需要多步推进、产文件、多伙伴协作或等你审批把关的复杂事项，交给这里后台追踪。", "Chat with a Partner for quick questions; use Tasks for multi-step deliverables, teamwork, and approval gates.")}
             </p>
             <div className="pp-wb-empty-actions">
               {normalizedQuery ? (
@@ -2571,6 +2916,11 @@ export const TasksView = memo(function TasksView({
                   <Button variant="glass" size="small" onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}>
                     {tr("+ 新建任务", "+ New Task")}
                   </Button>
+                  {!selectedProject && projects.length === 0 && onCreateProject && (
+                    <Button variant="glass" size="small" onClick={onCreateProject}>
+                      {tr("+ 新建项目空间", "+ New Project Space")}
+                    </Button>
+                  )}
                   {selectedProject && onBootstrapProject && activeAgents.length > 0 && (
                     <Button
                       variant="glass"

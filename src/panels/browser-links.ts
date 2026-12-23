@@ -6,6 +6,43 @@ import { agentExternalUrl, agentInternalLink } from "./agent-links.ts";
 
 export type LinkOpenAction = LinkBrowser | "new-tab";
 
+export const BROWSER_LINK_HREF_ATTR = "data-browser-link-href";
+
+export const BROWSER_LINK_SELECTOR = [
+  "a.agent-markdown-link",
+  "a.pp-user-md-link",
+  "a[href^='keyline://browser/']",
+  `[${BROWSER_LINK_HREF_ATTR}]`,
+].join(", ");
+
+interface BrowserLinkElementLike {
+  closest?(selector: string): BrowserLinkElementLike | null;
+  matches?(selector: string): boolean;
+  getAttribute?(name: string): string | null;
+  parentElement?: BrowserLinkElementLike | null;
+}
+
+export function browserLinkHref(href: string | null | undefined): string | undefined {
+  if (typeof href !== "string" || /[\u0000-\u001f\u007f]/u.test(href)) return undefined;
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.length > 8192) return undefined;
+  const internal = agentInternalLink(trimmed);
+  if (internal) return internal.kind === "browser" ? trimmed : undefined;
+  return agentExternalUrl(trimmed) ? trimmed : undefined;
+}
+
+export function browserLinkHrefFromTarget(target: unknown): string | undefined {
+  if (!target || typeof target !== "object") return undefined;
+  const candidate = target as BrowserLinkElementLike;
+  const element = typeof candidate.closest === "function" ? candidate : candidate.parentElement ?? null;
+  if (!element || typeof element.closest !== "function") return undefined;
+  const link = element.closest(BROWSER_LINK_SELECTOR);
+  if (!link || typeof link.getAttribute !== "function") return undefined;
+  if (typeof link.matches === "function" && link.matches(":disabled, [aria-disabled='true']")) return undefined;
+  const href = (link.getAttribute(BROWSER_LINK_HREF_ATTR) ?? link.getAttribute("href") ?? "").trim();
+  return href || undefined;
+}
+
 export function opensSeparateTab(event: Pick<MouseEvent, "button" | "metaKey" | "ctrlKey">) {
   return event.button === 1 || (event.button === 0 && (event.metaKey || event.ctrlKey));
 }

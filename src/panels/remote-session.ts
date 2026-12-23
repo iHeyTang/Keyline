@@ -13,7 +13,7 @@ export type RemoteWorkbenchProps = {
   onClose: () => void;
 };
 export type RemoteWorkspaceEvent = { watchId: string; targetDeviceId: string; event: string; payload?: unknown };
-type Presence = { workspaceOffline?: boolean; lastRecordAt?: number };
+type Presence = { workspaceOffline?: boolean };
 type Listener = (event: { event: string; id: number; payload: unknown }) => void;
 
 export type RemoteFrame = HTMLIFrameElement & { workbench?: RemoteSession };
@@ -24,7 +24,7 @@ const ACCOUNT_METHODS = new Set([
   "cloud_devices_refresh", "cloud_entitlements_get", "cloud_device_remark", "cloud_device_kick", "cloud_auth_logout",
   "team_list", "team_create", "team_join", "space_detail_get", "space_members_list", "space_invites_list",
   "space_invite_preview", "space_invite_create", "space_invite_revoke", "space_member_update_role", "space_member_remove",
-  "team_files", "personal_files", "personal_resources",
+  "personal_resources",
 ]);
 
 function record(value: unknown): Params {
@@ -67,7 +67,6 @@ export class RemoteSession {
     return this.presence.workspaceOffline === undefined ? device : { ...device, online: !this.presence.workspaceOffline };
   }
 
-  get lastRecordAt() { return this.presence.lastRecordAt; }
   get refreshMs() { return this.device.online ? (this.busy ? 1800 : 8000) : 15000; }
 
   get menu() {
@@ -85,7 +84,7 @@ export class RemoteSession {
   private scopedStatus(status = this.current.status): CloudStatusSnapshotView {
     const id = this.target.targetDeviceId;
     return {
-      ...status, workstationId: id, activeRemoteRuns: [],
+      ...status, workstationId: id,
       devices: status.devices.map(d => d.deviceId === id ? this.device : d),
       remotePendingApprovals: (status.remotePendingApprovals ?? []).filter(a => a.requestDeviceId === id),
     };
@@ -207,8 +206,8 @@ export class RemoteSession {
       const bundle = result as Presence & { activeOrgId?: string; activeRunCounts?: { total?: number }; snapshot?: Snapshot };
       if (bundle.activeOrgId) this.orgId = bundle.activeOrgId;
       this.busy = Boolean(bundle.activeRunCounts?.total || bundle.snapshot?.runs?.some(r => r.status === "running"));
-      if (this.presence.workspaceOffline !== bundle.workspaceOffline || this.lastRecordAt !== bundle.lastRecordAt) {
-        this.presence = { workspaceOffline: bundle.workspaceOffline, lastRecordAt: bundle.lastRecordAt };
+      if (this.presence.workspaceOffline !== bundle.workspaceOffline) {
+        this.presence = { workspaceOffline: bundle.workspaceOffline };
         this.notify();
       }
     }

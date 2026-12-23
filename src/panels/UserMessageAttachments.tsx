@@ -142,7 +142,7 @@ export function UserMessageAttachments({
     const kind = detectArtifactPreviewKind(att);
     if (kind === "image") {
       visualMedia.push({ artifact: att, kind: "image" });
-    } else if (kind === "video" && tauri && !/\.(?:webm|ogv)$/i.test(att.name)) {
+    } else if (kind === "video" && tauri && /\.(?:mp4|m4v|mov|3gp)$/i.test(att.name)) {
       visualMedia.push({ artifact: att, kind: "video" });
     } else {
       files.push(att);

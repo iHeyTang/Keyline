@@ -15,16 +15,18 @@ import type {
   TaskSchedule,
 } from "../../packages/agent/protocol.ts";
 import { getIntlLocale, isEnglish, tr } from "../shared/i18n.ts";
-import { resolveMatterInteractionState } from "../shared/matter-disposition.ts";
+import { isMatterUnseen, resolveMatterInteractionState } from "../shared/matter-disposition.ts";
 import { describeScheduleRule } from "../shared/schedule-helpers.ts";
 
 export type AutomationTab = "rules" | "shortcuts";
 export type AutomationStageViewMode = "tasks" | "config";
 
 export interface AutomationsNavActivity {
-  readonly status: "idle" | "running" | "attention";
+  readonly status: "idle" | "running" | "review" | "attention";
   readonly runningCount: number;
   readonly attentionCount: number;
+  readonly reviewCount: number;
+  readonly unseenReviewCount: number;
   readonly tooltipSuffix: string;
 }
 
@@ -32,36 +34,76 @@ export function resolveInitialAutomationStageView(ruleCount: number): Automation
   return ruleCount === 0 ? "config" : "tasks";
 }
 
+export function isAutomationMatterNeedsAttention(matter: MatterSummary): boolean {
+  if (
+    matter.automationDelivery?.status === "failed"
+    || matter.automationDelivery?.status === "unknown"
+    || matter.task.status === "failed"
+  ) {
+    return true;
+  }
+  const state = resolveMatterInteractionState(matter);
+  return state === "awaiting_approval" || state === "needs_review";
+}
+
 export function summarizeAutomationsNavActivity(
   matters: readonly MatterSummary[],
 ): AutomationsNavActivity {
   let runningCount = 0;
   let attentionCount = 0;
+  let reviewCount = 0;
+  let unseenReviewCount = 0;
   for (const m of matters) {
     if (!getMatterAutomationSource(m)) continue;
     const state = resolveMatterInteractionState(m);
     if (state === "closed") continue;
     const isUrgentFailure = m.matterPhase === "needs_boss"
       || m.matterPhase === "interrupted"
-      || m.task.status === "failed";
+      || m.task.status === "failed"
+      || m.automationDelivery?.status === "failed"
+      || m.automationDelivery?.status === "unknown";
     if (state === "awaiting_approval" || isUrgentFailure) {
       attentionCount += 1;
+    } else if (state === "needs_review") {
+      reviewCount += 1;
+      if (isMatterUnseen(m)) {
+        unseenReviewCount += 1;
+      }
     } else if (state === "in_progress") {
       runningCount += 1;
     }
   }
   const status: AutomationsNavActivity["status"] = attentionCount > 0
     ? "attention"
-    : runningCount > 0
-      ? "running"
-      : "idle";
+    : unseenReviewCount > 0
+      ? "review"
+      : runningCount > 0
+        ? "running"
+        : "idle";
   const parts: string[] = [];
   if (attentionCount > 0) {
     parts.push(
       tr(
-        "{count} 项待处理",
+        "{count} 项待确认",
         attentionCount === 1 ? "{count} needs attention" : "{count} need attention",
         { count: attentionCount },
+      ),
+    );
+  }
+  if (unseenReviewCount > 0) {
+    parts.push(
+      tr(
+        "{count} 项新结果",
+        unseenReviewCount === 1 ? "{count} new result" : "{count} new results",
+        { count: unseenReviewCount },
+      ),
+    );
+  } else if (reviewCount > 0) {
+    parts.push(
+      tr(
+        "{count} 项待处理",
+        reviewCount === 1 ? "{count} pending review" : "{count} pending review",
+        { count: reviewCount },
       ),
     );
   }
@@ -72,6 +114,8 @@ export function summarizeAutomationsNavActivity(
     status,
     runningCount,
     attentionCount,
+    reviewCount,
+    unseenReviewCount,
     tooltipSuffix: parts.join(" · "),
   };
 }
@@ -146,8 +190,11 @@ export function formatSignalTargetKindLabel(kind: SignalTargetConfig["kind"]): s
 }
 
 export function getMatterAutomationSource(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): AutomationTaskSource | null {
+  if (matter.signalOrigin?.flowId) {
+    return { kind: "signal_flow", ruleId: matter.signalOrigin.flowId };
+  }
   if (matter.task.automationSource) return matter.task.automationSource;
   if (matter.task.scheduleId) {
     return { kind: "schedule", ruleId: matter.task.scheduleId };
@@ -156,7 +203,7 @@ export function getMatterAutomationSource(
 }
 
 export function getMatterAutomationRuleKey(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): string | null {
   const source = getMatterAutomationSource(matter);
   return source ? formatAutomationRuleKey(source.kind, source.ruleId) : null;

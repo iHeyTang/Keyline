@@ -1,4 +1,4 @@
-import { providers } from "../connectors/provider-runtime.ts";
+import { getDeclaredHiddenInReadOnly } from "../plugins/plugin-extensions.ts";
 import {
   connectorSchemas, qrDescription,
 } from "../connectors/plugins/bundled-onboarding.ts";
@@ -48,6 +48,20 @@ const DEFER_ON_GREETING = new Set([
   "partner_list_channel_threads", "partner_search_channel_history",
 ]);
 
+// Focused local coding runs on external CLIs/ACPs keep core safety, async wakeup,
+// memory, skill_read, and matter docs direct, while deferring non-coding host tools
+// behind the zero-restart gateway (`chat_tools`).
+const DEFER_ON_FOCUSED_CODING = new Set([
+  "artifact_list", "artifact_read", "artifact_materialize", "artifact_publish",
+  "keyline_render_tool", "keyline_list_tools", "keyline_run_tool",
+  "project_wiki_list", "project_wiki_read",
+  "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
+  "action_stage", "action_stage_list", "action_stage_cancel",
+  "team_list_agents", "independent_verify",
+  "partner_list_channel_threads", "partner_search_channel_history",
+  "workspace_create_temp_file", "workspace_cleanup_temp_file",
+]);
+
 function isStandaloneChatGreeting(grant: McpRunGrant, ctx: McpToolContext): boolean {
   const hot = grant.hotContext;
   const source = grant.externalLink?.sourceKind;
@@ -56,6 +70,24 @@ function isStandaloneChatGreeting(grant: McpRunGrant, ctx: McpToolContext): bool
     && !grant.externalInboundInThread && !grant.relayContext
     && !grant.piHostMode && !grant.piAttachmentIds && !grant.nativeToolAllowlist && !ctx.callbacks.allowsNativeTool
     && (source ? source === "group" || source === "owner_dm" || source === "peer_dm" : grant.privateChatTaskRouting));
+}
+
+function isFocusedCodingCatalog(grant: McpRunGrant, ctx: McpToolContext): boolean {
+  const hot = grant.hotContext;
+  return Boolean(
+    hot?.focusedCoding
+    && !hot.standaloneGreeting
+    && !hot.browser
+    && !hot.feishu
+    && !hot.github
+    && !hot.unlockedToolsets?.length
+    && !grant.externalLink
+    && !grant.relayContext
+    && !grant.privateChatTaskRouting
+    && !grant.piHostMode
+    && !grant.nativeToolAllowlist
+    && !ctx.callbacks.allowsNativeTool,
+  );
 }
 
 export interface ResolvedMcpCatalog {
@@ -191,7 +223,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     raw: McpToolDescriptor,
     opts: { expose: boolean; toolset?: McpToolsetId },
   ) => {
-    if (isReadonlyMode && (READONLY_HIDDEN_TOOLS.has(raw.name) || providers.some(p => p.hiddenInReadOnly?.includes(raw.name)))) return;
+    if (isReadonlyMode && (READONLY_HIDDEN_TOOLS.has(raw.name) || getDeclaredHiddenInReadOnly().includes(raw.name))) return;
     if (isReadonlyMode && opts.toolset === "browser" && browserToolAccess(raw.name) !== "read") return;
     const tool = annotateKeylineMcpTool(raw);
     if (grant.privateChatTaskRouting && !isToolReadOnlyDescriptor(tool) && !PRIVATE_CHAT_ROUTING_TOOLS.has(tool.name)) return;
@@ -221,8 +253,8 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       {
         name: "boss_ask_decision",
         description: inMatter
-          ? "Escalate a blocked Matter or irreversible trade-off with 1 Decision Card (prefer judgment Yes/No, then choice with 1 recommended). After calling, summarize briefly and end your turn; Keyline wakes you once the Boss clicks."
-          : "Pop 1 Decision Card above the composer for an irreversible action or real trade-off (prefer judgment Yes/No, then choice with 1 recommended; skip for reversible defaults). Blocking: await directly without yield_time_ms or 1s polling.",
+          ? "Escalate a blocked Matter or irreversible trade-off with 1 Decision Card (2–3 clear options, at most 1 recommended; UI always appends an 'Other' freeform option). After calling, summarize briefly and end your turn; Keyline wakes you once the Boss responds."
+          : "Pop 1 Decision Card above the composer for an irreversible action or real trade-off (2–3 clear options, at most 1 recommended; UI always appends an 'Other' freeform option; skip for reversible defaults). Blocking: await directly without yield_time_ms or 1s polling.",
         inputSchema: {
           type: "object",
           properties: {
@@ -575,7 +607,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           additionalProperties: false,
         },
       },
-      { expose: Boolean(hot.project || unlocked.has("project_admin")), toolset: "project_admin" },
+      { expose: Boolean((hot.project && !hot.focusedCoding) || unlocked.has("project_admin")), toolset: "project_admin" },
     );
   }
 
@@ -2705,7 +2737,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
           additionalProperties: false,
         },
       },
-      { expose: Boolean(hot.project || unlocked.has("project_admin")), toolset: "project_admin" },
+      { expose: Boolean((hot.project && !hot.focusedCoding) || unlocked.has("project_admin")), toolset: "project_admin" },
     );
 
     register(
@@ -2889,8 +2921,13 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   // Partition only after the normal policy checks. Never add a gateway for
   // this optimization or defer a tool whose dispatch mode is unavailable.
   // Keep help repeatable after the first lookup unlocks the direct catalog.
-  if (isStandaloneChatGreeting(grant, ctx)) {
-    const deferred = exposed.filter(tool => DEFER_ON_GREETING.has(tool.name)
+  const deferSet = isStandaloneChatGreeting(grant, ctx)
+    ? DEFER_ON_GREETING
+    : isFocusedCodingCatalog(grant, ctx)
+      ? DEFER_ON_FOCUSED_CODING
+      : undefined;
+  if (deferSet) {
+    const deferred = exposed.filter(tool => deferSet.has(tool.name)
       && (isToolReadOnlyDescriptor(tool) ? hasOnDemandRead : hasOnDemandExec && !isReadonlyMode));
     if (deferred.length) {
       toolsets.set("chat_tools", deferred);

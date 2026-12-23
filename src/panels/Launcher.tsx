@@ -22,27 +22,59 @@ import remend from "remend";
 
 const LAUNCHER_REMARK_PLUGINS = [remarkGfm];
 
-const QuickPeekMarkdown = memo(function QuickPeekMarkdown({
+const LauncherChatMarkdown = memo(function LauncherChatMarkdown({
   output,
   streaming,
+  onOpenLink,
 }: {
   output: string;
   streaming: boolean;
+  onOpenLink: (href: string) => void;
 }) {
   return (
-    <Markdown remarkPlugins={LAUNCHER_REMARK_PLUGINS}>
+    <Markdown
+      remarkPlugins={LAUNCHER_REMARK_PLUGINS}
+      components={{
+        a({ href, children }) {
+          return (
+            <a
+              href={href ?? "#"}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.preventDefault();
+                if (href) onOpenLink(href);
+              }}
+            >
+              {children}
+            </a>
+          );
+        },
+      }}
+    >
       {streaming ? remend(output) : output}
     </Markdown>
   );
 });
 import { stageFileViaTauriChunks } from "./workspace-window-helpers";
 import { DraftAttachmentPreview, FileTypeIcon } from "./AgentArtifactPreview";
-import { detectArtifactPreviewKind } from "./artifact-preview-model";
+import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import type {
-  AgentProfile, ApprovalRequest, Channel, MatterSummary, Organization, QuickAction, RuntimeProviderRecord, TaskProject, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, Channel, LiveRunSummary, MatterSummary, Organization, QuickAction, RuntimeProviderRecord, Snapshot, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { reconcileValue } from "../shared/structural-share";
-import { completedQuickPeek, launcherShortcutMode, resolveTaskDestination, taskDispatchRequest, unfilledShortcutFields, type TaskDestination } from "../shared/task-dispatch";
+import { resolveTaskDestination, taskDispatchRequest, unfilledShortcutFields } from "../shared/task-dispatch";
+import { findCanonicalDirectChannel } from "./chat-channel-model";
+import {
+  computeChannelViewedWatermark,
+  extractLauncherChatTurns,
+  findActiveChatRunForChannel,
+  hasUnreadChannelReply,
+  parseKeylineDeepLinkTarget,
+  replyHasTaskLink,
+  resolveLauncherConversationTarget,
+  shouldMarkChannelReadOnDismiss,
+  type LauncherChatTurn,
+} from "../shared/launcher-chat";
 import {
   filterPlaybooksForProject,
   matchProjectFromDesktopContext,
@@ -50,7 +82,6 @@ import {
   selectToolsForLauncher,
 } from "../shared/capability-scope";
 import {
-  extractMentionTokens,
   findTrailingMentionQuery,
   matchAgentMentionQuery,
   resolveMentionToken,
@@ -61,7 +92,12 @@ import {
   matchPlaybookQuery,
   playbookSlashLabel,
 } from "../../packages/agent/composer-commands.ts";
-import { getClipboardImage } from "../shared/clipboard-image";
+import {
+  getClipboardFiles,
+  insertPlainTextIntoEditable,
+  resolvePastedContent,
+  type ClipboardFilesResult,
+} from "../shared/clipboard-files";
 import {
   inspectClipboardPreview,
   type ClipboardPreview,
@@ -95,8 +131,6 @@ import { useI18n } from "../shared/i18n";
 import { shouldHandleLauncherKey } from "./launcher-keys";
 import "./launcher.css";
 
-type DispatchMode = "task" | "peek" | "chat";
-
 interface DispatchOverview {
   organizations?: Organization[];
   activeOrgId?: string | null;
@@ -109,18 +143,19 @@ interface DispatchOverview {
   matters?: MatterSummary[];
   quickActions?: QuickAction[];
   tools?: ToolRegistryRecord[];
+  liveRuns?: LiveRunSummary[];
   activeRunCounts: { total: number; byAgent: Record<string, number> };
 }
 
 interface MentionOption {
-  kind: "auto" | "agent" | "channel";
+  kind: "agent";
   id: string;
   title: string;
   subtitle: string;
   badge: string;
-  agent?: AgentProfile;
-  agentId?: string;
-  channelId?: string;
+  agent: AgentProfile;
+  agentId: string;
+  unread?: boolean;
 }
 
 interface LauncherAttachment {
@@ -151,43 +186,20 @@ interface DroppedFilePayload {
   truncated?: boolean;
 }
 
-interface QuickStreamEvent {
-  streamId: string;
-  actionId?: string;
+interface OptimisticChatTurn {
+  requestId: string;
+  channelId: string;
   agentId?: string;
-  agentName?: string;
-  type: "delta" | "done" | "error" | "aborted";
-  delta?: string;
-  text?: string;
+  userText: string;
+  createdAt: number;
   error?: string;
 }
-
-interface QuickPeekState {
-  streamId: string;
-  title: string;
-  actionId: string;
-  agentId?: string;
-  agentName?: string;
-  prompt: string;
-  displayPrompt: string;
-  status: "running" | "streaming" | "done" | "error";
-  output: string;
-  history: Array<{ role: "user" | "assistant"; content: string }>;
-  copied?: boolean;
-}
-
-const LAUNCHER_PEEK_TWEAK_CHIPS = [
-  { id: "concise", zh: "更精简", en: "More concise" },
-  { id: "details", zh: "展开细节", en: "Expand details" },
-  { id: "checklist", zh: "转成清单", en: "Turn into checklist" },
-  { id: "translate-en", zh: "翻译成英文", en: "Translate to English" },
-] as const;
 
 interface QuickChipSpec {
   id: string;
   label: string;
   actionId: string;
-  kind: "peek" | "tool_qr_decode" | "material";
+  kind: "chat" | "tool_qr_decode" | "material";
 }
 
 type DrawerKind = "partners" | "playbooks" | "local";
@@ -248,9 +260,9 @@ function renderSystemActionIcon(kind: LauncherSystemIconKind) {
       );
     case "desk":
       return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="2.5" y="2.8" width="11" height="10.4" rx="2" />
-          <path d="M6.2 2.8v10.4" />
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
+          <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
         </svg>
       );
     case "preferences":
@@ -274,7 +286,8 @@ interface HighlightMetrics {
 
 const MAX_ATTACHMENTS = 6;
 const MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
-const COMPACT_HEIGHT = 110;
+const COMPACT_HEIGHT = 64;
+const FOOTER_HEIGHT = 42;
 const SINGLE_IMAGE_EXTRA_HEIGHT = 40;
 const MULTI_FILES_EXTRA_HEIGHT = 76;
 const PLAYBOOK_VARS_EXTRA_HEIGHT = 162;
@@ -297,7 +310,7 @@ function formatBytesCompact(bytes: number): string {
 }
 
 async function fileToAttachment(file: File, source: "paste" | "drop"): Promise<LauncherAttachment> {
-  const mime = file.type || (/\.(png|jpe?g|gif|webp)$/i.test(file.name) ? "image/png" : "application/octet-stream");
+  const mime = inferPreviewMimeType({ name: file.name, mimeType: file.type });
   const isImage = /^image\/(png|jpeg|gif|webp)$/i.test(mime);
   let contextId: string | undefined;
   let nativeId: string | undefined;
@@ -392,6 +405,7 @@ export function Launcher() {
   const [materialPicker, setMaterialPicker] = useState<{ toolId?: string; pending?: MaterialItem[] }>();
   const [referenceHeight, setReferenceHeight] = useState(0);
   const [referenceSession, setReferenceSession] = useState(0);
+  const [referencesOpen, setReferencesOpen] = useState(false);
   const [suggestionHeight, setSuggestionHeight] = useState(0);
   const [searchHistory,setSearchHistory] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -400,15 +414,21 @@ export function Launcher() {
   const attachmentState = useRef({ attachments, materialPicker });
   attachmentState.current = { attachments, materialPicker };
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string | null>(null);
-  const [mode, setMode] = useState<DispatchMode>("task");
-  const [modeChosen, setModeChosen] = useState(false);
-  const chooseMode = (value: DispatchMode) => {
-    setMode(value);
-    setModeChosen(true);
-  };
   const [overview, setOverview] = useState<DispatchOverview | null>(null);
-  const [selectedTarget, setSelectedTarget] = useState<{ agentId?: string; channelId?: string; label?: string }>({});
-  const [destination, setDestination] = useState<TaskDestination>({});
+  const overviewRef = useRef<DispatchOverview | null>(null);
+  overviewRef.current = overview;
+  const openEpochRef = useRef(0);
+  const [openEpoch, setOpenEpoch] = useState(0);
+  const [overviewSyncedEpoch, setOverviewSyncedEpoch] = useState(0);
+  const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(undefined);
+  const [ensuredChannel, setEnsuredChannel] = useState<Channel | null>(null);
+  const [channelSnapshot, setChannelSnapshot] = useState<Snapshot | null>(null);
+  const [optimisticTurn, setOptimisticTurn] = useState<OptimisticChatTurn | null>(null);
+  const [pinnedRunIds, setPinnedRunIds] = useState<Set<string>>(() => new Set());
+  const [conversationDismissed, setConversationDismissed] = useState(false);
+  const [conversationOpenedExplicitly, setConversationOpenedExplicitly] = useState(false);
+  const [revealedChannelId, setRevealedChannelId] = useState<string | null>(null);
+  const [copiedRunId, setCopiedRunId] = useState<string | null>(null);
   const [draftOrgId, setDraftOrgId] = useState<string>();
   const [manualPickerOpen, setManualPickerOpen] = useState(false);
   const [mentionIdx, setMentionIdx] = useState(0);
@@ -423,7 +443,6 @@ export function Launcher() {
     text: string;
     permissionKind?: SystemPermissionKind;
   } | null>(null);
-  const [quickPeek, setQuickPeek] = useState<QuickPeekState | null>(null);
   const [peekContentHeight, setPeekContentHeight] = useState(0);
   const [clipboardPreview, setClipboardPreview] = useState<ClipboardPreview | null>(null);
   const [frontmostCtx, setFrontmostCtx] = useState<{
@@ -435,7 +454,6 @@ export function Launcher() {
   } | null>(null);
   const [dismissedClipboardSeq, setDismissedClipboardSeq] = useState<number | null>(null);
   const [instantCopied, setInstantCopied] = useState(false);
-  const [footerRevealedByTab, setFooterRevealedByTab] = useState(false);
   const [resumeSyncNonce, setResumeSyncNonce] = useState(0);
   const [pendingPlaybookVars, setPendingPlaybookVars] = useState<{
     playbook: QuickAction;
@@ -457,7 +475,27 @@ export function Launcher() {
   const textRef = useRef(text);
   textRef.current = text;
   const hasDraftRef = useRef(false);
-  const activeStreamIdRef = useRef<string | null>(null);
+  const activeChannelIdRef = useRef<string | undefined>(undefined);
+  const optimisticTurnRef = useRef<OptimisticChatTurn | null>(null);
+  optimisticTurnRef.current = optimisticTurn;
+  const unreadBaselineByChannelRef = useRef<Map<string, number>>(new Map());
+  const pendingChannelCreatesRef = useRef<Map<string, Promise<Channel>>>(new Map());
+  const snapshotSeqRef = useRef(0);
+  const lastMarkedKeyRef = useRef("");
+  const shownReplyKeyRef = useRef("");
+  const shownAtRef = useRef(0);
+  const readContextRef = useRef<{
+    channelId?: string;
+    hasDisplayedCanvas: boolean;
+    isRunning: boolean;
+    coveredByLocalDrawer: boolean;
+    watermark: number | null;
+  }>({
+    hasDisplayedCanvas: false,
+    isRunning: false,
+    coveredByLocalDrawer: false,
+    watermark: null,
+  });
   const rowRefs = useRef<(HTMLElement | null)[]>([]);
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const keyboardNavRef = useRef(false);
@@ -472,15 +510,69 @@ export function Launcher() {
   const mac = navigator.platform.startsWith("Mac");
   const windows = document.documentElement.dataset.desktopPlatform === "windows";
 
-  const abortQuickPeekStream = useCallback(() => {
-    const sid = activeStreamIdRef.current;
-    if (!sid) return;
-    activeStreamIdRef.current = null;
-    void invoke("agent_workspace_rpc", {
-      method: "context_quick_abort",
-      args: { streamId: sid },
-    }).catch(() => {});
+  const loadChannelSnapshot = useCallback(async (targetChannelId: string) => {
+    if (!isTauri() || !targetChannelId) return;
+    const seq = ++snapshotSeqRef.current;
+    try {
+      const snap = await invoke<Snapshot>("agent_snapshot", { channelId: targetChannelId });
+      if (snapshotSeqRef.current !== seq) return;
+      if (activeChannelIdRef.current && activeChannelIdRef.current !== targetChannelId) return;
+      setChannelSnapshot((prev) => (prev ? reconcileValue(prev, snap) : snap));
+    } catch { /* non-fatal */ }
   }, []);
+
+  const markChannelViewed = useCallback((targetChannelId: string, upTo?: number) => {
+    if (!isTauri() || !targetChannelId) return;
+    const markAt = upTo && upTo > 0 ? upTo : Date.now();
+    const dedupeKey = `${targetChannelId}:${markAt}`;
+    if (lastMarkedKeyRef.current === dedupeKey) return;
+    lastMarkedKeyRef.current = dedupeKey;
+    setOverview((prev) => {
+      if (!prev?.channels?.length) return prev;
+      return {
+        ...prev,
+        channels: prev.channels.map((ch) => (
+          ch.id === targetChannelId
+            ? { ...ch, lastViewedAt: Math.max(ch.lastViewedAt ?? 0, markAt) }
+            : ch
+        )),
+      };
+    });
+    void invoke<Channel | null>("agent_workspace_rpc", {
+      method: "channel_mark_viewed",
+      args: { channelId: targetChannelId, ...(upTo ? { upTo } : {}) },
+    })
+      .then((updated) => {
+        if (!updated?.lastViewedAt) return;
+        setOverview((prev) => {
+          if (!prev?.channels?.length) return prev;
+          return {
+            ...prev,
+            channels: prev.channels.map((ch) => (
+              ch.id === updated.id
+                ? { ...ch, lastViewedAt: Math.max(ch.lastViewedAt ?? 0, updated.lastViewedAt ?? 0) }
+                : ch
+            )),
+          };
+        });
+      })
+      .catch(() => {});
+  }, []);
+
+  const maybeMarkViewedOnHide = useCallback((explicitDismiss: boolean) => {
+    const ctx = readContextRef.current;
+    if (!ctx.channelId) return;
+    const visibleDurationMs = shownAtRef.current > 0 ? Date.now() - shownAtRef.current : 0;
+    if (shouldMarkChannelReadOnDismiss({
+      hasDisplayedCanvas: ctx.hasDisplayedCanvas,
+      isRunning: ctx.isRunning,
+      coveredByLocalDrawer: ctx.coveredByLocalDrawer,
+      explicitDismiss,
+      visibleDurationMs,
+    })) {
+      markChannelViewed(ctx.channelId, ctx.watermark ?? Date.now());
+    }
+  }, [markChannelViewed]);
 
   const voice = useVoiceDictation({
     getCurrentText: () => textRef.current,
@@ -494,23 +586,23 @@ export function Launcher() {
   voiceRef.current = voice;
 
   useEffect(() => {
-    const stopVoiceOnHide = () => {
-      if (document.hidden && voiceRef.current.listening) {
-        voiceRef.current.stop();
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (voiceRef.current.listening) voiceRef.current.stop();
+        maybeMarkViewedOnHide(false);
       }
     };
-    const stopVoiceOnBlur = () => {
-      if (voiceRef.current.listening) {
-        voiceRef.current.stop();
-      }
+    const onBlur = () => {
+      if (voiceRef.current.listening) voiceRef.current.stop();
+      maybeMarkViewedOnHide(false);
     };
-    document.addEventListener("visibilitychange", stopVoiceOnHide);
-    window.addEventListener("blur", stopVoiceOnBlur);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("blur", onBlur);
     return () => {
-      document.removeEventListener("visibilitychange", stopVoiceOnHide);
-      window.removeEventListener("blur", stopVoiceOnBlur);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("blur", onBlur);
     };
-  }, []);
+  }, [maybeMarkViewedOnHide]);
 
   useEffect(() => {
     if (voice.error) {
@@ -532,6 +624,7 @@ export function Launcher() {
       return overviewInFlightRef.current;
     }
     let task: Promise<void> | null = null;
+    const requestedEpoch = openEpochRef.current;
     task = (async () => {
       try {
         const next = await invoke<DispatchOverview>("agent_workspace_rpc", {
@@ -539,6 +632,7 @@ export function Launcher() {
           args: {},
         });
         setOverview((prev) => (prev ? reconcileValue(prev, next) : next));
+        setOverviewSyncedEpoch((prev) => Math.max(prev, requestedEpoch));
       } catch { /* non-fatal */ } finally {
         if (overviewInFlightRef.current === task) {
           overviewInFlightRef.current = null;
@@ -663,8 +757,8 @@ export function Launcher() {
           if (!mounted || !shot?.base64) return;
           setMaterialPicker(undefined);
           setAttachments([shotToAttachment(shot)]);
-          setFooterRevealedByTab(false);
-          setQuickPeek(null);
+          setConversationDismissed(true);
+          setRevealedChannelId(null);
           setFeedback(null);
           requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
         })
@@ -681,29 +775,39 @@ export function Launcher() {
     };
     const resetBar = () => {
       if (!mounted) return;
-      abortQuickPeekStream();
       if (voiceRef.current.listening) {
         voiceRef.current.stop();
       }
+      openEpochRef.current += 1;
+      setOpenEpoch(openEpochRef.current);
       animateResizeReadyRef.current = false;
       lastTargetHeightRef.current = null;
       lastPointerRef.current = null;
       keyboardNavRef.current = false;
+      unreadBaselineByChannelRef.current.clear();
+      shownReplyKeyRef.current = "";
+      shownAtRef.current = 0;
+      lastMarkedKeyRef.current = "";
       setText("");
       setMaterialPicker(undefined);
       setSearchHistory(false);
       setAttachments([]);
       setRenderedDrawer(null);
-      setSelectedTarget({});
-      setDestination({});
+      setSelectedAgentId(undefined);
+      setEnsuredChannel(null);
+      setChannelSnapshot(null);
+      setOptimisticTurn(null);
+      setPinnedRunIds(new Set());
+      setConversationDismissed(false);
+      setConversationOpenedExplicitly(false);
+      setRevealedChannelId(null);
+      setCopiedRunId(null);
       setDraftOrgId(undefined);
-      setModeChosen(false);
       setFrontmostCtx(null);
+      setReferencesOpen(false);
       setReferenceSession(n => n + 1);
       setManualPickerOpen(false);
       setPendingPlaybookVars(null);
-      setQuickPeek(null);
-      setFooterRevealedByTab(false);
       setDragActive(false);
       setMentionIdx(0);
       setPlaybookIdx(0);
@@ -732,6 +836,49 @@ export function Launcher() {
     let overviewTimer: number | null = null;
     let hiddenWarmupTimer: number | null = null;
     let lastOverviewSyncAt = 0;
+    let deltaRafId = 0;
+    const pendingDeltas = new Map<string, { channelId?: string; runId: string; assistantId: string; text: string }>();
+    const flushDeltas = () => {
+      deltaRafId = 0;
+      if (!mounted || pendingDeltas.size === 0) return;
+      const batch = [...pendingDeltas.values()];
+      pendingDeltas.clear();
+      setChannelSnapshot((prev) => {
+        if (!prev) return prev;
+        let messages = prev.messages;
+        let changed = false;
+        for (const delta of batch) {
+          if (delta.channelId && delta.channelId !== prev.channelId) continue;
+          const idx = messages.findIndex((m) => m.id === delta.assistantId);
+          if (idx >= 0) {
+            if (messages[idx]!.text === delta.text) continue;
+            if (!changed) messages = [...messages];
+            messages[idx] = { ...messages[idx]!, text: delta.text };
+            changed = true;
+          } else {
+            if (!changed) messages = [...messages];
+            messages.push({
+              id: delta.assistantId,
+              runId: delta.runId,
+              role: "assistant",
+              text: delta.text,
+              attachments: [],
+              createdAt: Date.now(),
+              channelId: prev.channelId,
+              senderType: "agent",
+            });
+            changed = true;
+          }
+        }
+        return changed ? { ...prev, messages } : prev;
+      });
+      requestAnimationFrame(() => {
+        const el = peekBodyRef.current;
+        if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 96) {
+          el.scrollTop = el.scrollHeight;
+        }
+      });
+    };
     const scheduleOverviewRefresh = () => {
       if (document.hidden) return;
       const now = Date.now();
@@ -769,6 +916,9 @@ export function Launcher() {
         lastTargetHeightRef.current = null;
         setResumeSyncNonce((n) => n + 1);
         void refreshOverview();
+        if (activeChannelIdRef.current) {
+          void loadChannelSnapshot(activeChannelIdRef.current);
+        }
         // A resumed draft still belongs to the app/document it was captured from.
         if (!hasDraftRef.current) refreshFrontmostContext();
         if (!catalogLoadedRef.current) {
@@ -783,48 +933,45 @@ export function Launcher() {
       listen<{ name: string; mimeType: string; base64: string }>("launcher-screenshot-captured", ({ payload }) => {
         if (!mounted || !payload?.base64) return;
         void invoke("take_pending_screenshot").catch(() => {});
-        abortQuickPeekStream();
         setMaterialPicker(undefined);
         setAttachments([shotToAttachment(payload)]);
-        setFooterRevealedByTab(false);
-        setQuickPeek(null);
+        setConversationDismissed(true);
+        setRevealedChannelId(null);
         setFeedback(null);
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
       }).then(keep),
-      listen("agent-event", scheduleOverviewRefresh).then(keep),
-      listen<QuickStreamEvent>("quick-stream", ({ payload }) => {
-        if (!mounted || !payload?.streamId || payload.streamId !== activeStreamIdRef.current) return;
-        const agentPatch = {
-          ...(payload.agentId ? { agentId: payload.agentId } : {}),
-          ...(payload.agentName ? { agentName: payload.agentName } : {}),
-        };
-        if (payload.type === "delta" && typeof payload.text === "string") {
-          setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "streaming", output: payload.text!, copied: false }
-            : prev));
-          requestAnimationFrame(() => {
-            const el = peekBodyRef.current;
-            if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 96) {
-              el.scrollTop = el.scrollHeight;
+      listen<Snapshot>("agent-event", ({ payload }) => {
+        if (!mounted) return;
+        scheduleOverviewRefresh();
+        if (payload?.channelId && activeChannelIdRef.current && payload.channelId === activeChannelIdRef.current) {
+          setChannelSnapshot((prev) => (prev ? reconcileValue(prev, payload) : payload));
+          const opt = optimisticTurnRef.current;
+          if (opt && opt.channelId === payload.channelId) {
+            const matchedRun = payload.runs.find((r) => (
+              r.createdAt >= opt.createdAt - 1_000
+              && (
+                r.status === "running"
+                || payload.messages.some((m) => m.runId === r.id && m.role === "user" && m.text === opt.userText)
+              )
+            ));
+            if (matchedRun) {
+              setPinnedRunIds((prev) => {
+                if (prev.has(matchedRun.id)) return prev;
+                const next = new Set(prev);
+                next.add(matchedRun.id);
+                return next;
+              });
+              setOptimisticTurn(null);
             }
-          });
-        } else if (payload.type === "done" && typeof payload.text === "string") {
-          activeStreamIdRef.current = null;
-          setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, ...completedQuickPeek(payload.text, prev) }
-            : prev));
-        } else if (payload.type === "aborted") {
-          activeStreamIdRef.current = null;
-          setQuickPeek((prev) => {
-            if (!prev || prev.streamId !== payload.streamId) return prev;
-            const partial = payload.text?.trim() || prev.output;
-            return partial ? { ...prev, ...agentPatch, status: "done", output: partial } : null;
-          });
-        } else if (payload.type === "error") {
-          activeStreamIdRef.current = null;
-          setQuickPeek((prev) => (prev && prev.streamId === payload.streamId
-            ? { ...prev, ...agentPatch, status: "error", output: payload.error || trRef.current("快答失败，请重试。", "Quick peek failed. Please try again.") }
-            : prev));
+          }
+        }
+      }).then(keep),
+      listen<{ channelId?: string; runId: string; assistantId: string; text: string }>("agent-delta", ({ payload }) => {
+        if (!mounted || !payload?.assistantId) return;
+        if (payload.channelId && activeChannelIdRef.current && payload.channelId !== activeChannelIdRef.current) return;
+        pendingDeltas.set(payload.assistantId, payload);
+        if (deltaRafId === 0) {
+          deltaRafId = requestAnimationFrame(flushDeltas);
         }
       }).then(keep),
     ]).then(() => {
@@ -849,6 +996,10 @@ export function Launcher() {
     return () => {
       mounted = false;
       cancelHiddenWarmup();
+      if (deltaRafId !== 0) {
+        cancelAnimationFrame(deltaRafId);
+        deltaRafId = 0;
+      }
       if (overviewTimer !== null) {
         window.clearTimeout(overviewTimer);
         overviewTimer = null;
@@ -857,10 +1008,9 @@ export function Launcher() {
         window.clearTimeout(catalogRetryTimerRef.current);
         catalogRetryTimerRef.current = null;
       }
-      abortQuickPeekStream();
       listeners.forEach((fn) => fn());
     };
-  }, [abortQuickPeekStream, refreshAppCatalog, refreshOverview]);
+  }, [loadChannelSnapshot, refreshAppCatalog, refreshOverview]);
 
   const activeAgents = useMemo(
     () => (overview?.agents ?? []).filter((a) => !a.archived),
@@ -872,10 +1022,106 @@ export function Launcher() {
     [activeAgents, overview?.secretaryAgentId],
   );
 
-  const selectedAgent = useMemo(
-    () => (selectedTarget.agentId ? activeAgents.find((a) => a.id === selectedTarget.agentId) ?? null : null),
-    [activeAgents, selectedTarget.agentId],
+  const conversationTarget = useMemo(
+    () => resolveLauncherConversationTarget({
+      activeAgents,
+      channels: overview?.channels ?? [],
+      defaultAgent,
+      liveRuns: overview?.liveRuns,
+      selectedAgentId,
+    }),
+    [activeAgents, defaultAgent, overview?.channels, overview?.liveRuns, selectedAgentId],
   );
+
+  const activeAgent = conversationTarget.agent ?? defaultAgent;
+  const activeChannel = useMemo(() => {
+    if (conversationTarget.channel) return conversationTarget.channel;
+    if (ensuredChannel && activeAgent && ensuredChannel.primaryAgentId === activeAgent.id) {
+      return ensuredChannel;
+    }
+    return null;
+  }, [activeAgent, conversationTarget.channel, ensuredChannel]);
+  const activeChannelId = activeChannel?.id;
+  activeChannelIdRef.current = activeChannelId;
+
+  const isCustomPartnerSelected = Boolean(
+    selectedAgentId && activeAgent && defaultAgent && activeAgent.id !== defaultAgent.id,
+  );
+
+  const isOverviewFreshForOpen = overviewSyncedEpoch >= openEpoch && Boolean(overview);
+  const autoExpandReady = isOverviewFreshForOpen && conversationTarget.shouldAutoExpand;
+
+  // Capture each channel's initial lastViewedAt baseline once per Launcher open (after fresh overview
+  // arrives) so marking read while the user is reading doesn't yank the reply off screen.
+  if (isOverviewFreshForOpen && activeChannel && !unreadBaselineByChannelRef.current.has(activeChannel.id)) {
+    unreadBaselineByChannelRef.current.set(activeChannel.id, activeChannel.lastViewedAt ?? 0);
+  }
+  const activeUnreadBaseline = activeChannel
+    ? (unreadBaselineByChannelRef.current.get(activeChannel.id) ?? activeChannel.lastViewedAt ?? 0)
+    : 0;
+
+  // Keep revealedChannelId sticky once an unread/running reply auto-opens during this session.
+  useEffect(() => {
+    if (!conversationDismissed && autoExpandReady && activeChannelId && revealedChannelId !== activeChannelId) {
+      setRevealedChannelId(activeChannelId);
+    }
+  }, [activeChannelId, autoExpandReady, conversationDismissed, revealedChannelId]);
+
+  const hasSessionChat = Boolean(optimisticTurn || pinnedRunIds.size > 0);
+  const activeChannelLiveRun = useMemo(
+    () => findActiveChatRunForChannel(overview?.liveRuns, activeChannelId),
+    [activeChannelId, overview?.liveRuns],
+  );
+  const shouldShowConversation = Boolean(
+    !conversationDismissed
+    && (hasSessionChat || conversationOpenedExplicitly || autoExpandReady || (activeChannelId && revealedChannelId === activeChannelId)),
+  );
+
+  // Load channel snapshot whenever the active conversation needs to be shown or switches channel.
+  useEffect(() => {
+    if (!activeChannelId || !shouldShowConversation) return;
+    if (channelSnapshot?.channelId !== activeChannelId) {
+      setChannelSnapshot(null);
+    }
+    void loadChannelSnapshot(activeChannelId);
+  }, [activeChannelId, shouldShowConversation, loadChannelSnapshot]);
+
+  const displayTurns = useMemo<LauncherChatTurn[]>(() => {
+    if (!activeChannelId || !channelSnapshot || channelSnapshot.channelId !== activeChannelId) return [];
+    const includeLatestFallback = Boolean(
+      conversationTarget.shouldAutoExpand
+      || conversationOpenedExplicitly
+      || (activeChannelId && revealedChannelId === activeChannelId)
+      || activeChannelLiveRun,
+    );
+    return extractLauncherChatTurns(channelSnapshot, {
+      unreadBaselineAt: activeUnreadBaseline,
+      pinnedRunIds,
+      includeLatestFallback,
+      maxTurns: 3,
+    });
+  }, [
+    activeChannelId,
+    activeChannelLiveRun,
+    activeUnreadBaseline,
+    channelSnapshot,
+    conversationOpenedExplicitly,
+    conversationTarget.shouldAutoExpand,
+    pinnedRunIds,
+    revealedChannelId,
+  ]);
+
+  const runningTurn = useMemo(
+    () => [...displayTurns].reverse().find((t) => t.status === "running"),
+    [displayTurns],
+  );
+  const isChatRunning = Boolean(
+    (optimisticTurn && !optimisticTurn.error)
+    || runningTurn
+    || activeChannelLiveRun,
+  );
+  const latestTurn = displayTurns.length > 0 ? displayTurns[displayTurns.length - 1] : undefined;
+  const latestAssistantText = latestTurn?.assistantMessage?.text?.trim() ?? "";
 
   // Parse trailing @mention token (Chinese name or pinyin) for interactive picker
   const trailingMention = useMemo(() => findTrailingMentionQuery(text), [text]);
@@ -889,38 +1135,38 @@ export function Launcher() {
   const mentionOptions = useMemo<MentionOption[]>(() => {
     const query = mentionQuery !== null ? mentionQuery : manualPickerOpen ? "" : null;
     if (query === null || !overview) return [];
-    const ranked: { option: MentionOption; rank: number }[] = [];
+    const ranked: { option: MentionOption; rank: number; isDefault: boolean; unread: boolean }[] = [];
     for (const ag of activeAgents) {
       const rank = matchAgentMentionQuery(ag, query);
       if (rank < Infinity) {
         const p = providersById.get(ag.runtimeProviderId);
+        const ch = findCanonicalDirectChannel(overview.channels ?? [], ag.id);
+        const unread = hasUnreadChannelReply(ch) || Boolean(findActiveChatRunForChannel(overview.liveRuns, ch?.id));
+        const isDefault = Boolean(defaultAgent && ag.id === defaultAgent.id);
         ranked.push({
           rank,
+          isDefault,
+          unread,
           option: {
             kind: "agent",
             id: `ag:${ag.id}`,
             title: ag.name,
             subtitle: ag.roleTitle || ag.description,
-            badge: p ? (p.preset?.toUpperCase() ?? "CLI") : tr("未绑定", "Unbound"),
+            badge: unread
+              ? tr("未读", "Unread")
+              : isDefault
+                ? tr("默认伙伴", "Default")
+                : (p ? (p.preset?.toUpperCase() ?? "CLI") : tr("未绑定", "Unbound")),
             agent: ag,
             agentId: ag.id,
+            unread,
           },
         });
       }
     }
-    ranked.sort((a, b) => a.rank - b.rank);
-    const results = ranked.slice(0, 6).map((item) => item.option);
-    if (manualPickerOpen && mentionQuery === null && selectedTarget.agentId) {
-      results.unshift({
-        kind: "auto",
-        id: "auto:route",
-        title: tr("自动指派伙伴", "Auto-assign partner"),
-        subtitle: tr("由系统按任务内容匹配最合适的负责人", "Automatically match the best partner for this task"),
-        badge: "AUTO",
-      });
-    }
-    return results;
-  }, [activeAgents, manualPickerOpen, mentionQuery, overview, providersById, selectedTarget.agentId, tr]);
+    ranked.sort((a, b) => a.rank - b.rank || Number(b.unread) - Number(a.unread) || Number(b.isDefault) - Number(a.isDefault));
+    return ranked.slice(0, 6).map((item) => item.option);
+  }, [activeAgents, defaultAgent, manualPickerOpen, mentionQuery, overview, providersById, tr]);
 
   const pickerOpen = (mentionQuery !== null || manualPickerOpen) && mentionOptions.length > 0;
 
@@ -942,7 +1188,7 @@ export function Launcher() {
     [frontmostCtx, overview?.projects],
   );
 
-  const activeDesktopProjectId = destination.projectId ?? matchedDesktopProject?.project.id ?? null;
+  const activeDesktopProjectId = matchedDesktopProject?.project.id ?? null;
 
   const playbookMatches = useMemo<QuickAction[]>(() => {
     if (!slashMatch) return [];
@@ -975,29 +1221,9 @@ export function Launcher() {
   const shortcutToRun = pendingPlaybookVars?.playbook ?? (
     playbooksDrawerOpen ? playbookMatches[playbookIdx] ?? playbookMatches[0] : slashMatch?.trailing ? playbookMatches[0] : undefined
   );
-  const mentionedAgentId = useMemo(() => {
-    if (!text.includes("@") || quickPeek || shortcutToRun) return undefined;
-    const ids = new Set(extractMentionTokens(text, activeAgents)
-      .map((token) => resolveMentionToken(activeAgents, token)?.id).filter(Boolean));
-    // Preserve multiple @mentions for the existing parallel dispatch path.
-    return ids.size === 1 ? [...ids][0] : undefined;
-  }, [activeAgents, quickPeek, shortcutToRun, text]);
-  const resolveRoute = useCallback((shortcut?: QuickAction, selectedAgentId?: string) => resolveTaskDestination({
-    orgId: overview?.activeOrgId,
-    projects: overview?.projects ?? [],
-    matters: overview?.matters,
-    agents: activeAgents,
-    matchedProjectId: activeDesktopProjectId,
-    selection: destination,
-    shortcut,
-    selectedAgentId: selectedAgentId ?? (shortcut ? undefined : mentionedAgentId),
-  }), [activeAgents, activeDesktopProjectId, destination, mentionedAgentId, overview]);
-  const taskRoute = resolveRoute(shortcutToRun, selectedTarget.agentId ?? quickPeek?.agentId);
-  const effectiveMode = shortcutToRun ? launcherShortcutMode(mode, shortcutToRun, destination, modeChosen) : mode;
-  const taskMode = effectiveMode === "task";
-  const displayAgent = selectedAgent ?? (taskMode || shortcutToRun ? taskRoute.agent : undefined) ?? defaultAgent;
+  const displayAgent = activeAgent;
   const missingVars = pendingPlaybookVars ? unfilledShortcutFields(pendingPlaybookVars.vars, pendingPlaybookVars.values) : [];
-  const hasDraft = Boolean(text.trim() || attachments.length || materialPicker || pendingPlaybookVars || quickPeek);
+  const hasDraft = Boolean(text.trim() || attachments.length || materialPicker || pendingPlaybookVars || hasSessionChat);
   hasDraftRef.current = hasDraft;
   useEffect(() => {
     if (hasDraft && overview?.activeOrgId) {
@@ -1010,7 +1236,7 @@ export function Launcher() {
 
   // Match installed tools by keyword and usage.
   const toolMatches = useMemo<ToolRegistryRecord[]>(() => {
-    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || selectedTarget.agentId || selectedTarget.channelId || attachments.length > 0) {
+    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || hasSessionChat || isCustomPartnerSelected || attachments.length > 0) {
       return [];
     }
     const q = text.trim().toLowerCase();
@@ -1039,7 +1265,7 @@ export function Launcher() {
       return a.rank - b.rank || (b.tool.humanRunCount + b.tool.agentRunCount) - (a.tool.humanRunCount + a.tool.agentRunCount);
     });
     return scored.slice(0, 4).map((item) => item.tool);
-  }, [frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, quickPeek, selectedTarget.agentId, selectedTarget.channelId, attachments.length, text, overview?.tools]);
+  }, [frontmostCtx?.appId, frontmostCtx?.appName, frontmostCtx?.pageUrl, pickerOpen, playbooksDrawerOpen, pendingPlaybookVars, hasSessionChat, isCustomPartnerSelected, attachments.length, text, overview?.tools]);
 
   const jsonTriggerTool = useMemo(() => findToolForTrigger(overview?.tools, "json"), [overview?.tools]);
   const qrGenTriggerTool = useMemo(
@@ -1050,7 +1276,7 @@ export function Launcher() {
 
   // 0-Token Instant Local Layer: instant math / timestamp / color / JSON / URL on typed input OR clipboard preview when empty
   const instantLocalResult = useMemo<{ source: "typed" | "clipboard"; rawText: string; item: ClipboardQuickSuggestion } | null>(() => {
-    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek || attachments.length > 0) {
+    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || attachments.length > 0) {
       return null;
     }
     const matchesInstant = (hit: ClipboardQuickSuggestion | null): hit is ClipboardQuickSuggestion => {
@@ -1065,13 +1291,14 @@ export function Launcher() {
     };
     const clean = text.trim();
     if (clean) {
-      if (clean.startsWith("@") || clean.startsWith("/")) return null;
+      if (clean.startsWith("@") || clean.startsWith("/") || hasSessionChat) return null;
       const hit = inspectClipboardPreview({ sequence: 0, kind: "text", text: clean });
       if (matchesInstant(hit)) {
         return { source: "typed", rawText: clean, item: hit };
       }
       return null;
     }
+    if (shouldShowConversation) return null;
     if (clipboardPreview && clipboardPreview.sequence !== dismissedClipboardSeq) {
       const hit = inspectClipboardPreview(clipboardPreview);
       if (matchesInstant(hit)) {
@@ -1083,11 +1310,12 @@ export function Launcher() {
     attachments.length,
     clipboardPreview,
     dismissedClipboardSeq,
+    hasSessionChat,
     qrGenTriggerTool,
     pendingPlaybookVars,
     pickerOpen,
     playbooksDrawerOpen,
-    quickPeek,
+    shouldShowConversation,
     text,
   ]);
 
@@ -1099,7 +1327,7 @@ export function Launcher() {
       || pickerOpen
       || playbooksDrawerOpen
       || pendingPlaybookVars
-      || quickPeek
+      || shouldShowConversation
       || attachments.length > 0
       || instantLocalResult
     ) {
@@ -1124,7 +1352,7 @@ export function Launcher() {
     pendingPlaybookVars,
     pickerOpen,
     playbooksDrawerOpen,
-    quickPeek,
+    shouldShowConversation,
     text,
   ]);
 
@@ -1134,20 +1362,19 @@ export function Launcher() {
       hasAttachments: attachments.length > 0,
       pickerOpen,
       playbooksDrawerOpen,
-      quickPeekOpen: Boolean(quickPeek),
-      hasSelectedTarget: Boolean(selectedTarget.agentId || selectedTarget.channelId),
+      quickPeekOpen: hasSessionChat,
+      hasSelectedTarget: isCustomPartnerSelected,
       pendingPlaybookVars: Boolean(pendingPlaybookVars),
       hasInstantLocalResult: Boolean(instantLocalResult && instantLocalResult.source === "typed"),
     }),
     [
       attachments.length,
+      hasSessionChat,
       instantLocalResult,
+      isCustomPartnerSelected,
       pendingPlaybookVars,
       pickerOpen,
       playbooksDrawerOpen,
-      quickPeek,
-      selectedTarget.agentId,
-      selectedTarget.channelId,
       text,
     ],
   );
@@ -1193,7 +1420,7 @@ export function Launcher() {
   }, [appCatalog, localFiles, localQueryEligible, mac, text]);
 
   const localDrawerEntries = useMemo<LocalDrawerEntry[]>(() => {
-    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || quickPeek) {
+    if (pickerOpen || playbooksDrawerOpen || pendingPlaybookVars || hasSessionChat) {
       return [];
     }
     const strongDesktop: LocalDrawerEntry[] = [];
@@ -1225,17 +1452,17 @@ export function Launcher() {
     }
     return merged;
   }, [
+    hasSessionChat,
     pendingPlaybookVars,
     pickerOpen,
     playbooksDrawerOpen,
-    quickPeek,
     rankedLocal.hits,
     text,
     toolMatches,
   ]);
 
   const hasDesktopHits = rankedLocal.hits.length > 0;
-  const localDrawerOpen = !pickerOpen && !playbooksDrawerOpen && !pendingPlaybookVars && !quickPeek && localDrawerEntries.length > 0;
+  const localDrawerOpen = !pickerOpen && !playbooksDrawerOpen && !pendingPlaybookVars && !hasSessionChat && localDrawerEntries.length > 0;
 
   const handleCopyInstantResult = useCallback(async () => {
     const copyText = instantLocalResult?.item.copyText;
@@ -1263,7 +1490,7 @@ export function Launcher() {
 
   // Zero-typing chips for screenshot / image / dropped files
   const attachmentChips = useMemo<QuickChipSpec[]>(() => {
-    if (attachments.length === 0 || quickPeek || pendingPlaybookVars) return [];
+    if (attachments.length === 0 || pendingPlaybookVars) return [];
     const tool = materialTools[0];
     const materialChips: QuickChipSpec[] = tool && !suggesting ? [{
       id: "tool-materials", kind: "material", actionId: materialTools.length === 1 ? tool.id : "",
@@ -1276,17 +1503,17 @@ export function Launcher() {
         ...(qrDecodeTriggerTool && attachments.length === 1
           ? [{ id: "qr-decode", label: tr("识别二维码", "Scan QR code"), actionId: "qr_decode", kind: "tool_qr_decode" as const }]
           : []),
-        { id: "ocr", label: tr("提取文字", "Extract text"), actionId: "ocr_image", kind: "peek" },
-        { id: "translate-img", label: tr("翻译图文", "Translate image"), actionId: "translate_image", kind: "peek" },
-        { id: "explain-img", label: tr("解释界面", "Explain screen"), actionId: "explain_image", kind: "peek" },
+        { id: "ocr", label: tr("提取文字", "Extract text"), actionId: "ocr_image", kind: "chat" },
+        { id: "translate-img", label: tr("翻译图文", "Translate image"), actionId: "translate_image", kind: "chat" },
+        { id: "explain-img", label: tr("解释界面", "Explain screen"), actionId: "explain_image", kind: "chat" },
       ];
     }
     return [
       ...materialChips,
-      { id: "sum-file", label: tr("总结文件", "Summarize file"), actionId: "summarize_file", kind: "peek" },
-      { id: "explain-file", label: tr("解释问题", "Explain issue"), actionId: "explain_error", kind: "peek" },
+      { id: "sum-file", label: tr("总结文件", "Summarize file"), actionId: "summarize_file", kind: "chat" },
+      { id: "explain-file", label: tr("解释问题", "Explain issue"), actionId: "explain_error", kind: "chat" },
     ];
-  }, [attachments, materialTools, suggesting, qrDecodeTriggerTool, pendingPlaybookVars, quickPeek, tr]);
+  }, [attachments, materialTools, suggesting, qrDecodeTriggerTool, pendingPlaybookVars, tr]);
 
   useEffect(() => {
     setMentionIdx(0);
@@ -1392,34 +1619,66 @@ export function Launcher() {
     && singleImageAttachment.source === "screenshot"
     && !text.trim()
     && !previewAttachment
-    && !quickPeek
+    && !hasSessionChat
     && !renderedDrawer
     && !pendingPlaybookVars
     && !feedback
-    && !footerRevealedByTab
     && !manualPickerOpen
-    && !selectedTarget.label,
+    && !isCustomPartnerSelected,
   );
-  const showDestination = Boolean(
-    !materialPicker && (quickPeek ? quickPeek.status === "done" : taskMode)
-    && !isCleanScreenshotMode && !previewAttachment && !instantLocalResult
-    && (taskRoute.projects.length || taskRoute.matters.length || taskRoute.error || activeAgents.length || pendingPlaybookVars)
-    && (text.trim() || pendingPlaybookVars || attachments.length || quickPeek || destination.taskId),
+  const conversationOpen = Boolean(
+    shouldShowConversation
+    && !materialPicker
+    && !pendingPlaybookVars
+    && !previewAttachment
+    && !pickerOpen
+    && !playbooksDrawerOpen
+    && !localDrawerOpen
+    && !instantLocalResult
+    && !isCleanScreenshotMode
+    && (Boolean(optimisticTurn) || displayTurns.length > 0 || Boolean(activeChannelLiveRun)),
   );
-  const routeError = showDestination && taskRoute.error;
-  const continuingTask = showDestination && Boolean(taskRoute.matter);
-  const onDestinationChanged = () => {
-    setFeedback(null);
-    if (pendingPlaybookVars) {
-      const index = pendingPlaybookVars.vars.indexOf(missingVars[0] ?? "");
-      variableInputs.current[index]?.focus();
-    } else {
-      inputRef.current?.focus({ preventScroll: true });
-    }
+  const viewedWatermark = useMemo(
+    () => computeChannelViewedWatermark({ channel: activeChannel, turns: displayTurns }),
+    [activeChannel, displayTurns],
+  );
+  readContextRef.current = {
+    channelId: activeChannelId,
+    hasDisplayedCanvas: conversationOpen && displayTurns.length > 0,
+    isRunning: isChatRunning,
+    coveredByLocalDrawer: localDrawerOpen || pickerOpen || playbooksDrawerOpen,
+    watermark: viewedWatermark,
   };
-  // Measure live Quick Peek reading content height so the window hugs short & long answers seamlessly.
-  // Keep ResizeObserver alive across streaming chunks instead of tearing down on every token.
-  const peekOpen = Boolean(quickPeek);
+
+  // Track how long the latest completed partner reply has been visibly displayed, and auto-ack
+  // unread state after a brief read dwell so next open starts fresh without swallowing app launches.
+  const visibleCompletedKey = conversationOpen && !isChatRunning && activeChannelId && latestTurn
+    ? `${activeChannelId}:${latestTurn.runId}:${latestTurn.updatedAt}`
+    : "";
+  useEffect(() => {
+    if (!visibleCompletedKey || !activeChannelId) {
+      shownReplyKeyRef.current = "";
+      shownAtRef.current = 0;
+      return;
+    }
+    if (shownReplyKeyRef.current !== visibleCompletedKey) {
+      shownReplyKeyRef.current = visibleCompletedKey;
+      shownAtRef.current = Date.now();
+    }
+    if (!hasUnreadChannelReply(activeChannel)) return;
+    const watermark = viewedWatermark ?? Date.now();
+    const timer = window.setTimeout(() => {
+      if (document.hidden) return;
+      const ctx = readContextRef.current;
+      if (ctx.channelId === activeChannelId && ctx.hasDisplayedCanvas && !ctx.isRunning && !ctx.coveredByLocalDrawer) {
+        markChannelViewed(activeChannelId, watermark);
+      }
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [activeChannel, activeChannelId, markChannelViewed, viewedWatermark, visibleCompletedKey]);
+
+  // Measure live partner conversation height so the window hugs short & multi-turn replies seamlessly.
+  const peekOpen = conversationOpen;
   useLayoutEffect(() => {
     if (!peekOpen) {
       setPeekContentHeight(0);
@@ -1442,7 +1701,24 @@ export function Launcher() {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [peekOpen, quickPeek?.streamId]);
+  }, [peekOpen, activeChannelId]);
+
+  const activeRuns = overview?.activeRunCounts.total ?? 0;
+  const pendingApprovals = overview?.approvals.length ?? 0;
+  const isEmptyInput = !pendingPlaybookVars && !text.trim() && attachments.length === 0;
+  const unreadShortcut = useMemo(() => {
+    if (conversationDismissed && activeAgent && activeChannel && (hasUnreadChannelReply(activeChannel) || Boolean(activeChannelLiveRun))) {
+      return { agent: activeAgent };
+    }
+    return conversationTarget.otherUnreadPartners[0] ?? null;
+  }, [activeAgent, activeChannel, activeChannelLiveRun, conversationDismissed, conversationTarget.otherUnreadPartners]);
+  const hasNoAgents = Boolean(overview && overview.agents.length === 0);
+  const showFooter = Boolean(
+    !isCleanScreenshotMode
+    && !materialPicker
+    && !pendingPlaybookVars
+    && (conversationOpen || Boolean(feedback) || Boolean(unreadShortcut) || hasNoAgents),
+  );
 
   const lastResumeSyncNonceRef = useRef(resumeSyncNonce);
   useEffect(() => {
@@ -1456,7 +1732,8 @@ export function Launcher() {
         : (peekOpen || previewAttachment ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
     const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
-    const baseHeight = COMPACT_HEIGHT + referenceHeight + suggestionHeight + attachExtra + instantExtra + projectStripExtra + (showDestination ? 32 : 0) + (routeError ? 24 : 0);
+    const footerExtra = showFooter ? FOOTER_HEIGHT : 0;
+    const baseHeight = COMPACT_HEIGHT + footerExtra + referenceHeight + suggestionHeight + attachExtra + instantExtra + projectStripExtra;
     let targetHeight = baseHeight;
     if (previewAttachment) {
       targetHeight = MAX_EXPANDED_HEIGHT;
@@ -1533,8 +1810,7 @@ export function Launcher() {
     playbooksDrawerOpen,
     previewAttachment,
     resumeSyncNonce,
-    routeError,
-    showDestination,
+    showFooter,
     singleImageAttachment,
   ]);
 
@@ -1614,22 +1890,21 @@ export function Launcher() {
   );
 
   const openDesk = useCallback(async (target: Record<string, unknown> = {}) => {
-    abortQuickPeekStream();
     try {
       await invoke("agent_workspace_open", { target });
     } catch (failure) {
       setFeedback({ tone: "error", text: typeof failure === "string" ? failure : tr("无法打开指挥台。", "Unable to open Workspace.") });
     }
-  }, [abortQuickPeekStream, tr]);
+  }, [tr]);
 
   const dismiss = useCallback(() => {
-    abortQuickPeekStream();
+    maybeMarkViewedOnHide(false);
     setPreviewAttachmentId(null);
     if (voiceRef.current.listening) {
       voiceRef.current.stop();
     }
     void invoke("dismiss_launcher").catch(() => {});
-  }, [abortQuickPeekStream]);
+  }, [maybeMarkViewedOnHide]);
 
   const handleOpenInstantTool = useCallback(async () => {
     if (!instantLocalResult) return;
@@ -1690,140 +1965,255 @@ export function Launcher() {
     }
   }, [dismiss, launchToolInCenter, tr]);
 
+  const ensureDirectChannelForAgent = useCallback(async (agent: AgentProfile): Promise<Channel> => {
+    const existing = findCanonicalDirectChannel(overviewRef.current?.channels ?? [], agent.id);
+    if (existing) return existing;
+    const orgId = overviewRef.current?.activeOrgId ?? agent.orgId ?? undefined;
+    const key = JSON.stringify([orgId ?? "", agent.id]);
+    const inflight = pendingChannelCreatesRef.current.get(key);
+    if (inflight) return inflight;
+    const req = invoke<Channel>("agent_workspace_rpc", {
+      method: "channel_create",
+      args: {
+        ...(orgId ? { orgId } : {}),
+        kind: "direct",
+        title: agent.name,
+        description: agent.description,
+        primaryAgentId: agent.id,
+        defaultCwd: agent.defaultCwd,
+      },
+    }).then((created) => {
+      setEnsuredChannel(created);
+      setOverview((prev) => {
+        if (!prev) return prev;
+        if (prev.channels.some((c) => c.id === created.id)) return prev;
+        return { ...prev, channels: [...prev.channels, created] };
+      });
+      return created;
+    }).finally(() => {
+      pendingChannelCreatesRef.current.delete(key);
+    });
+    pendingChannelCreatesRef.current.set(key, req);
+    return req;
+  }, []);
+
+  const collapseConversation = useCallback((markRead = true) => {
+    if (markRead && activeChannelId && !isChatRunning) {
+      markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
+    }
+    setConversationDismissed(true);
+    setConversationOpenedExplicitly(false);
+    setRevealedChannelId(null);
+    setPinnedRunIds(new Set());
+    setOptimisticTurn(null);
+    setSelectedAgentId(undefined);
+    requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+  }, [activeChannelId, isChatRunning, markChannelViewed, viewedWatermark]);
+
   const pickMention = (opt: MentionOption) => {
     if (trailingMention) {
       const cleaned = `${text.slice(0, trailingMention.start)}${text.slice(trailingMention.end)}`.trim();
       setText(cleaned ? `${cleaned} ` : "");
     }
     setManualPickerOpen(false);
-    if (opt.kind === "auto") {
-      setSelectedTarget({});
-    } else {
-      setSelectedTarget({ agentId: opt.agentId, channelId: opt.channelId, label: opt.title });
+    setSelectedAgentId(opt.agentId);
+    setConversationDismissed(false);
+    if (opt.unread) {
+      setConversationOpenedExplicitly(true);
     }
     requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
   };
 
   const resolveRecipient = (rawText: string) => {
     let body = rawText.trim();
-    let agentId = selectedTarget.agentId;
-    let channelId = selectedTarget.channelId;
-    let label = selectedTarget.label;
-    let explicit = Boolean(agentId || channelId);
+    let targetAgent: AgentProfile | null = activeAgent;
 
     const leading = body.match(/^@([^\s@,，。！？!?:：;；()（）[\]【】]+)(?:\s+([\s\S]*))?$/u);
-    if (leading && overview && (mode !== "task" || quickPeek)) {
+    if (leading && overview) {
       const token = leading[1];
       const matchedAgent = resolveMentionToken(activeAgents, token);
       if (matchedAgent) {
-        agentId = matchedAgent.id;
-        channelId = undefined;
-        label = matchedAgent.name;
+        targetAgent = matchedAgent;
         body = (leading[2] ?? "").trim();
-        explicit = true;
       }
     }
-    if (!agentId && !channelId) {
-      agentId = defaultAgent?.id;
-      channelId = undefined;
-      label = defaultAgent?.name ?? tr("伙伴", "Partner");
+    if (!targetAgent) {
+      targetAgent = defaultAgent;
     }
-    return { body, agentId, channelId, label: label ?? tr("伙伴", "Partner"), explicit };
+    return { body, agent: targetAgent };
   };
 
-  const runQuickPeek = useCallback(async (opts: {
-    title: string;
-    actionId: string;
-    prompt: string;
-    customPrompt?: string;
-    agentId?: string;
-    isFollowUp?: boolean;
+  const sendToPartner = useCallback(async (opts: {
+    body: string;
+    agent?: AgentProfile | null;
+    forceOpenDesk?: boolean;
   }) => {
-    abortQuickPeekStream();
-    const streamId = crypto.randomUUID();
-    const images = attachments
-      .filter((a) => a.isImage && a.base64)
-      .slice(0, 4)
-      .map((a) => ({ name: a.name, mime: a.mime, base64: a.base64! }));
-    const files = attachments
-      .filter((a) => !a.isImage)
-      .slice(0, 4)
-      .map((a) => ({
-        name: a.name,
-        mime: a.mime,
-        sizeBytes: a.size,
-        ...(a.textExcerpt ? { textExcerpt: a.textExcerpt, truncated: a.truncated } : { binary: true }),
-      }));
+    if (draftOrgChanged) {
+      setFeedback({ tone: "error", text: tr("工作区已切换，请返回原工作区或清空草稿。", "Workspace changed. Return to the original workspace or clear the draft.") });
+      return;
+    }
+    const targetAgent = opts.agent ?? activeAgent ?? defaultAgent;
+    if (!targetAgent) {
+      await openDesk({ section: "chat" });
+      return;
+    }
+    const textBody = opts.body.trim();
+    if (!textBody && attachments.length === 0) return;
 
-    const prevPeek = opts.isFollowUp ? quickPeek : null;
-    const nextHistory = prevPeek && prevPeek.output.trim()
-      ? [...prevPeek.history, { role: "assistant" as const, content: prevPeek.output.trim() }]
-      : [];
-
-    activeStreamIdRef.current = streamId;
+    setBusy(true);
     setFeedback(null);
-    setQuickPeek({
-      streamId,
-      title: opts.title,
-      actionId: opts.actionId,
-      prompt: prevPeek ? prevPeek.prompt : opts.prompt,
-      displayPrompt: opts.prompt.trim() || opts.title,
-      status: "running",
-      output: "",
-      history: nextHistory,
-    });
-    setText("");
-
+    setManualPickerOpen(false);
     try {
-      const res = await invoke<{ result: string; aborted?: boolean; agentId?: string; agentName?: string }>("agent_workspace_rpc", {
-        method: "context_quick_run",
-        args: {
-          streamId,
-          actionId: opts.actionId,
-          ...(opts.agentId ?? prevPeek?.agentId ? { agentId: opts.agentId ?? prevPeek?.agentId } : {}),
-          ...(prevPeek
-            ? {
-                text: prevPeek.prompt || tr("请处理附带内容。", "Please process the attached content."),
-                followUp: {
-                  previousOutput: prevPeek.output,
-                  instruction: opts.prompt,
-                  history: nextHistory,
-                },
-              }
-            : {
-                ...(opts.prompt ? { text: opts.prompt } : {}),
-              }),
-          ...(opts.customPrompt ? { customPrompt: opts.customPrompt } : {}),
-          ...(images.length > 0 ? { images } : {}),
-          ...(files.length > 0 ? { files } : {}),
+      const channel = await ensureDirectChannelForAgent(targetAgent);
+      if (findActiveChatRunForChannel(overviewRef.current?.liveRuns, channel.id)) {
+        setSelectedAgentId(targetAgent.id === defaultAgent?.id ? undefined : targetAgent.id);
+        setConversationDismissed(false);
+        setConversationOpenedExplicitly(true);
+        setFeedback({ tone: "error", text: tr("{name} 正在回复上一条消息，请稍候或先停止。", "{name} is still replying to the previous message.", { name: targetAgent.name }) });
+        return;
+      }
+
+      if (hasUnreadChannelReply(channel)) {
+        markChannelViewed(channel.id, channel.lastReplyAt);
+      }
+
+      const sendAttachments = attachments.map((att) => (
+        att.contextId && att.nativeId
+          ? { contextId: att.contextId, id: att.nativeId }
+          : { name: att.name, mime: att.mime, base64: att.base64 ?? "" }
+      ));
+      const requestId = crypto.randomUUID();
+      const sentAt = Date.now();
+      const effectiveText = textBody || tr("请帮我看一下附带的内容。", "Please review the attached content.");
+
+      setPendingPlaybookVars(null);
+      setPreviewAttachmentId(null);
+      setReferencesOpen(false);
+      setText("");
+      setAttachments([]);
+
+      if (opts.forceOpenDesk) {
+        await invoke("agent_send", {
+          request: {
+            requestId,
+            text: effectiveText,
+            attachments: sendAttachments,
+            channelId: channel.id,
+            agentId: targetAgent.id,
+          },
+        });
+        await openDesk({ section: "chat", channelId: channel.id, agentId: targetAgent.id });
+        return;
+      }
+
+      setSelectedAgentId(targetAgent.id === defaultAgent?.id ? undefined : targetAgent.id);
+      setConversationDismissed(false);
+      setConversationOpenedExplicitly(true);
+      setRevealedChannelId(channel.id);
+      setCopiedRunId(null);
+      setOptimisticTurn({
+        requestId,
+        channelId: channel.id,
+        agentId: targetAgent.id,
+        userText: effectiveText,
+        createdAt: sentAt,
+      });
+
+      const snapshot = await invoke<Snapshot>("agent_send", {
+        request: {
+          requestId,
+          text: effectiveText,
+          attachments: sendAttachments,
+          channelId: channel.id,
+          agentId: targetAgent.id,
         },
       });
-      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
-      if (res?.aborted) return;
-      setQuickPeek((prev) => (prev && prev.streamId === streamId
-        ? {
-            ...prev,
-            ...(res?.agentId ? { agentId: res.agentId } : {}),
-            ...(res?.agentName ? { agentName: res.agentName } : {}),
-            ...completedQuickPeek(res?.result, prev),
-            history: opts.isFollowUp
-              ? [...nextHistory, { role: "user", content: opts.prompt }]
-              : prev.history,
-          }
-        : prev));
+      if (snapshot && snapshot.channelId === channel.id) {
+        const latestRun = snapshot.runs[snapshot.runs.length - 1];
+        if (latestRun) {
+          setPinnedRunIds((prev) => {
+            const next = new Set(prev);
+            next.add(latestRun.id);
+            return next;
+          });
+        }
+        setChannelSnapshot((prev) => (prev ? reconcileValue(prev, snapshot) : snapshot));
+        setOptimisticTurn(null);
+      }
+      void refreshOverview();
     } catch (failure) {
-      if (activeStreamIdRef.current === streamId) activeStreamIdRef.current = null;
-      setQuickPeek((prev) => (prev && prev.streamId === streamId
-        ? {
-            ...prev,
-            status: "error",
-            output: typeof failure === "string"
-              ? failure
-              : tr("快答失败，请检查伙伴绑定的本地 CLI / ACP 执行引擎是否已安装并完成登录。", "Quick peek failed. Check that the partner's local CLI / ACP runtime is installed and signed in."),
-          }
-        : prev));
+      const message = failure instanceof Error
+        ? failure.message
+        : typeof failure === "string"
+          ? failure
+          : tr("发送失败，请检查伙伴绑定的执行引擎状态后重试。", "Send failed. Please check the partner's runtime and retry.");
+      setOptimisticTurn((prev) => (prev ? { ...prev, error: message } : null));
+      setFeedback({ tone: "error", text: message });
+    } finally {
+      setBusy(false);
     }
-  }, [abortQuickPeekStream, attachments, quickPeek, tr]);
+  }, [activeAgent, attachments, defaultAgent, draftOrgChanged, ensureDirectChannelForAgent, markChannelViewed, openDesk, refreshOverview, tr]);
+
+  const dispatchTaskPlaybook = useCallback(async (opts: {
+    body: string;
+    shortcut?: QuickAction;
+    agentId?: string;
+    forceOpenDesk: boolean;
+  }) => {
+    if (draftOrgChanged) {
+      setFeedback({ tone: "error", text: tr("工作区已切换，请返回原工作区或清空草稿。", "Workspace changed. Return to the original workspace or clear the draft.") });
+      return;
+    }
+    setBusy(true);
+    setFeedback(null);
+    setManualPickerOpen(false);
+    try {
+      const rpcAttachments = attachments.map((att) => (
+        att.contextId && att.nativeId
+          ? { contextId: att.contextId, id: att.nativeId }
+          : { name: att.name, mime: att.mime, base64: att.base64 ?? "" }
+      ));
+      const route = resolveTaskDestination({
+        orgId: overview?.activeOrgId,
+        projects: overview?.projects ?? [],
+        matters: overview?.matters,
+        agents: activeAgents,
+        matchedProjectId: activeDesktopProjectId,
+        selection: {},
+        shortcut: opts.shortcut,
+        selectedAgentId: opts.agentId,
+        defaultAgentId: defaultAgent?.id,
+      });
+      const rpc = taskDispatchRequest(route, {
+        orgId: overview?.activeOrgId,
+        channelId: activeChannelId,
+        title: opts.body.slice(0, 48) || (attachments[0] ? tr("处理：{name}", "Process: {name}", { name: attachments[0].name }) : tr("快捷任务", "Quick Task")),
+        text: opts.body || tr("请处理附带的文件或图片内容并交付结论。", "Please process the attached files or images and deliver the results."),
+        attachments: rpcAttachments,
+      });
+      const created = await invoke<{ task?: { id: string }; ownerAgentId?: string }>("agent_workspace_rpc", rpc);
+      const taskId = route.matter?.task.id ?? created.task?.id;
+      setPendingPlaybookVars(null);
+      setText("");
+      setAttachments([]);
+      if (opts.forceOpenDesk) {
+        await openDesk({ section: "tasks", taskId });
+        return;
+      }
+      const assignedName = route.agent?.name ?? overview?.agents.find((a) => a.id === created.ownerAgentId)?.name ?? defaultAgent?.name ?? tr("伙伴", "Partner");
+      setFeedback({
+        tone: "ok",
+        text: tr("已交由「{name}」作为后台任务推进", 'Started background task with "{name}"', { name: assignedName }),
+      });
+      window.setTimeout(() => {
+        if (!hasDraftRef.current) dismiss();
+      }, 650);
+    } catch (failure) {
+      setFeedback({ tone: "error", text: failure instanceof Error ? failure.message : typeof failure === "string" ? failure : tr("派发失败，请重试。", "Dispatch failed. Please try again.") });
+    } finally {
+      setBusy(false);
+    }
+  }, [activeAgents, activeChannelId, activeDesktopProjectId, attachments, defaultAgent, dismiss, draftOrgChanged, openDesk, overview, tr]);
 
   const triggerAttachmentChip = useCallback(async (chip: QuickChipSpec) => {
     if (busy || attachments.length === 0) return;
@@ -1854,134 +2244,35 @@ export function Launcher() {
       }
       return;
     }
-    await runQuickPeek({
-      title: chip.label,
-      actionId: chip.actionId,
-      prompt: text.trim(),
-    });
-  }, [attachments, busy, dismiss, qrDecodeTriggerTool, runQuickPeek, text, tr]);
-
-  const dispatchPayload = useCallback(async (opts: {
-    body: string;
-    targetMode: DispatchMode;
-    agentId?: string;
-    channelId?: string;
-    shortcut?: QuickAction;
-    convertPeek?: boolean;
-    label: string;
-    explicit: boolean;
-    forceOpenDesk: boolean;
-  }) => {
-    if (draftOrgChanged) {
-      setFeedback({ tone: "error", text: tr("工作区已切换，请返回原工作区或清空草稿。", "Workspace changed. Return to the original workspace or clear the draft.") });
-      return;
-    }
-    if ((opts.targetMode === "peek" || (quickPeek && !opts.convertPeek)) && !opts.forceOpenDesk) {
-      const isFollowUp = Boolean(quickPeek && quickPeek.status === "done" && opts.body);
-      if (opts.shortcut?.projectId && !opts.shortcut.isBuiltin && destination.projectId === undefined) {
-        setDestination({ projectId: opts.shortcut.projectId });
-      }
-      setPendingPlaybookVars(null);
-      await runQuickPeek({
-        title: isFollowUp ? quickPeek!.title : tr("原地快答", "Quick Peek"),
-        actionId: isFollowUp ? quickPeek!.actionId : "quick_peek",
-        prompt: opts.body,
-        ...(opts.explicit && opts.agentId ? { agentId: opts.agentId } : {}),
-        isFollowUp,
-      });
-      return;
-    }
-
-    setBusy(true);
-    setFeedback(null);
-    setManualPickerOpen(false);
-    try {
-      const deskAttachments = attachments.map((att, idx) => (
-        att.contextId && att.nativeId
-          ? {
-              id: att.nativeId,
-              name: att.name,
-              type: att.mime,
-              contextId: att.contextId,
-            }
-          : {
-              id: `dispatch-${Date.now()}-${idx}`,
-              name: att.name,
-              type: att.mime,
-              base64: att.base64 ?? "",
-            }
-      ));
-      const rpcAttachments = attachments.map((att) => (
-        att.contextId && att.nativeId
-          ? { contextId: att.contextId, id: att.nativeId }
-          : { name: att.name, mime: att.mime, base64: att.base64 ?? "" }
-      ));
-
-      if (opts.targetMode === "chat" || (opts.forceOpenDesk && opts.targetMode !== "task")) {
-        await openDesk({
-          section: "chat",
-          ...(opts.agentId ? { agentId: opts.agentId } : {}),
-          ...(opts.channelId ? { channelId: opts.channelId } : {}),
-          draftText: opts.body,
-          sendImmediately: true,
-          ...(deskAttachments.length > 0 ? { attachments: deskAttachments } : {}),
-        });
-        setPendingPlaybookVars(null);
-        return;
-      }
-
-      const route = resolveRoute(opts.shortcut, opts.explicit ? opts.agentId : undefined);
-      const rpc = taskDispatchRequest(route, {
-        orgId: overview?.activeOrgId,
-        channelId: opts.channelId,
-        title: opts.body.slice(0, 48) || (attachments[0] ? tr("处理：{name}", "Process: {name}", { name: attachments[0].name }) : tr("快捷任务", "Quick Task")),
-        text: opts.body || tr("请处理附带的文件或图片内容并交付结论。", "Please process the attached files or images and deliver the results."),
-        attachments: rpcAttachments,
-      });
-      const created = await invoke<{ task?: { id: string }; ownerAgentId?: string }>("agent_workspace_rpc", rpc);
-      const taskId = route.matter?.task.id ?? created.task?.id;
-      setPendingPlaybookVars(null);
-      setQuickPeek(null);
-      setDestination({});
-      setSelectedTarget({});
-      setText("");
-      setAttachments([]);
-      if (opts.forceOpenDesk) {
-        await openDesk({ section: "tasks", taskId });
-        return;
-      }
-      const assignedName = route.agent?.name ?? overview?.agents.find((a) => a.id === created.ownerAgentId)?.name ?? opts.label;
-      setFeedback({
-        tone: "ok",
-        text: route.matter
-          ? tr("已排队交给{owner} · {title}", "Queued for {owner} · {title}", { owner: assignedName, title: route.matter.task.title })
-          : route.agent
-          ? tr("已交由「{name}」执行", 'Assigned to "{name}"', { name: assignedName })
-          : tr("已自动指派「{name}」执行", 'Auto-assigned to "{name}"', { name: assignedName }),
-      });
-      window.setTimeout(() => {
-        if (!hasDraftRef.current) dismiss();
-      }, 650);
-    } catch (failure) {
-      setFeedback({ tone: "error", text: failure instanceof Error ? failure.message : typeof failure === "string" ? failure : tr("派发失败，请重试。", "Dispatch failed. Please try again.") });
-    } finally {
-      setBusy(false);
-    }
-  }, [attachments, destination.projectId, dismiss, draftOrgChanged, openDesk, overview, quickPeek, resolveRoute, runQuickPeek, tr]);
+    const chipPrompts: Record<string, string> = {
+      ocr_image: tr("请提取附带图片中的所有文字，保持清晰排版。", "Extract all text from the attached image cleanly."),
+      translate_image: tr("请识别并翻译附带图片中的文字为自然流畅的中文。", "Extract and translate the text in the attached image."),
+      explain_image: tr("请简要解释这张界面或图片的内容与关键信息。", "Briefly explain what this screen or image shows and its key points."),
+      summarize_file: tr("请提炼附带文件的核心内容、关键数据与行动要点。", "Summarize the attached file's key points and actionable takeaways."),
+      explain_error: tr("请分析附带内容中的问题原因并给出解决建议。", "Explain the issue in the attached content and suggest how to fix it."),
+    };
+    const basePrompt = chipPrompts[chip.actionId] ?? chip.label;
+    const extra = text.trim();
+    const combined = extra ? `${extra}\n\n${basePrompt}` : basePrompt;
+    await sendToPartner({ body: combined });
+  }, [attachments, busy, dismiss, qrDecodeTriggerTool, sendToPartner, text, tr]);
 
   const dispatchPlaybook = (playbook: QuickAction, body: string, forceOpenDesk: boolean) => {
-    const targetMode = launcherShortcutMode(mode, playbook, destination, modeChosen);
-    const agent = selectedAgent ?? (targetMode === "task" ? undefined :
-      activeAgents.find((a) => a.id === playbook.agentId)
-      ?? activeAgents.find((a) => a.id === projectsById.get(playbook.projectId ?? "")?.defaultAgentId));
-    void dispatchPayload({
+    const playbookAgent = activeAgents.find((a) => a.id === playbook.agentId)
+      ?? activeAgents.find((a) => a.id === projectsById.get(playbook.projectId ?? "")?.defaultAgentId);
+    const chosenAgent = isCustomPartnerSelected ? activeAgent : (playbookAgent ?? activeAgent ?? defaultAgent);
+    if (playbook.defaultMode === "task") {
+      void dispatchTaskPlaybook({
+        body,
+        shortcut: playbook,
+        agentId: chosenAgent?.id,
+        forceOpenDesk,
+      });
+      return;
+    }
+    void sendToPartner({
       body,
-      targetMode,
-      shortcut: playbook,
-      agentId: agent?.id ?? selectedTarget.agentId ?? defaultAgent?.id,
-      channelId: agent ? undefined : selectedTarget.channelId,
-      label: agent?.name ?? selectedTarget.label ?? defaultAgent?.name ?? tr("伙伴", "Partner"),
-      explicit: Boolean(agent || selectedTarget.agentId),
+      agent: chosenAgent,
       forceOpenDesk,
     });
   };
@@ -2002,17 +2293,68 @@ export function Launcher() {
     dispatchPlaybook(playbook, rendered, forceOpenDesk);
   };
 
+  const handleContinueInDesk = useCallback(async () => {
+    if (activeChannelId && !isChatRunning) {
+      markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
+    }
+    await openDesk({
+      section: "chat",
+      ...(activeChannelId ? { channelId: activeChannelId } : {}),
+      ...(activeAgent ? { agentId: activeAgent.id } : {}),
+    });
+  }, [activeAgent, activeChannelId, isChatRunning, markChannelViewed, openDesk, viewedWatermark]);
+
+  const handleStopTurn = useCallback(async () => {
+    const stopRunId = runningTurn?.runId ?? activeChannelLiveRun?.id;
+    if (!stopRunId) return;
+    try {
+      await invoke("agent_stop", { runId: stopRunId });
+      if (activeChannelId) {
+        void loadChannelSnapshot(activeChannelId);
+      }
+      void refreshOverview();
+    } catch {
+      setFeedback({ tone: "error", text: tr("无法停止当前回复。", "Unable to stop current reply.") });
+    }
+  }, [activeChannelId, activeChannelLiveRun?.id, loadChannelSnapshot, refreshOverview, runningTurn?.runId, tr]);
+
+  const handleDispatchTurnAsTask = useCallback(async () => {
+    if (!latestTurn || isChatRunning || busy) return;
+    if (activeChannelId) {
+      markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
+    }
+    const userPrompt = latestTurn.userMessage?.text?.trim();
+    const replyText = latestTurn.assistantMessage?.text?.trim();
+    const parts = [
+      userPrompt ? `${tr("原始需求：", "Original request: ")}${userPrompt}` : "",
+      replyText ? `${tr("【伙伴对话上下文】", "[Partner Chat Context]")}\n${replyText}` : "",
+      tr("请基于以上对话作为正式后台任务推进并交付完整结果。", "Please continue this as a formal background task and deliver the complete result."),
+    ].filter(Boolean);
+    await dispatchTaskPlaybook({
+      body: parts.join("\n\n"),
+      agentId: activeAgent?.id,
+      forceOpenDesk: false,
+    });
+  }, [activeAgent?.id, activeChannelId, busy, dispatchTaskPlaybook, isChatRunning, latestTurn, markChannelViewed, tr, viewedWatermark]);
+
+  const handleOpenChatLink = useCallback((href: string) => {
+    if (activeChannelId && !isChatRunning) {
+      markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
+    }
+    const target = parseKeylineDeepLinkTarget(href);
+    if (target) {
+      void openDesk(target);
+      return;
+    }
+    void invoke("agent_open_link", { url: href }).catch(() => {});
+  }, [activeChannelId, isChatRunning, markChannelViewed, openDesk, viewedWatermark]);
+
   const dispatch = async (forceOpenDesk = false) => {
     if (busy || materialPicker || reviewing) return;
     if (pendingPlaybookVars) {
       handlePlaybookVarsSubmit();
       return;
     }
-    if (quickPeek && !text.trim()) {
-      if (forceOpenDesk) await handleContinuePeekInDesk();
-      return;
-    }
-    if (!quickPeek && routeError) return;
     // Check if user typed `/slug arg` directly and pressed Enter
     if (slashMatch) {
       const exact = shortcutToRun;
@@ -2021,78 +2363,15 @@ export function Launcher() {
         return;
       }
     }
-    const { body, agentId, channelId, label, explicit } = resolveRecipient(text);
+    const { body, agent } = resolveRecipient(text);
     if (!body && attachments.length === 0) {
-      await openDesk({ section: "tasks" });
+      await handleContinueInDesk();
       return;
     }
-    await dispatchPayload({
+    await sendToPartner({
       body,
-      targetMode: mode,
-      agentId,
-      channelId,
-      label,
-      explicit,
+      agent,
       forceOpenDesk,
-    });
-  };
-
-  const handleContinuePeekInDesk = async () => {
-    if (quickPeek?.status !== "done") return;
-    const promptLine = quickPeek.prompt
-      ? `${tr("【我的提问】", "[My Question]")}\n${quickPeek.prompt}\n\n`
-      : "";
-    const handoffHeader = tr(
-      "【闪派快答结果（{title}）】",
-      "[Quick Dispatch Result ({title})]",
-      { title: quickPeek.title },
-    );
-    const handoffFooter = tr(
-      "请基于以上内容继续帮我深化或展开。",
-      "Please expand and build on the above.",
-    );
-    const handoffText = `${promptLine}${handoffHeader}\n${quickPeek.output}\n\n${handoffFooter}`;
-    await openDesk({
-      section: "chat",
-      ...(selectedTarget.agentId ?? quickPeek.agentId ? { agentId: selectedTarget.agentId ?? quickPeek.agentId } : {}),
-      draftText: handoffText,
-      sendImmediately: false,
-      ...(attachments.length > 0
-        ? {
-            attachments: attachments.map((att, idx) => (
-              att.contextId && att.nativeId
-                ? {
-                    id: att.nativeId,
-                    name: att.name,
-                    type: att.mime,
-                    contextId: att.contextId,
-                  }
-                : {
-                    id: `peek-${Date.now()}-${idx}`,
-                    name: att.name,
-                    type: att.mime,
-                    base64: att.base64 ?? "",
-                  }
-            )),
-          }
-        : {}),
-    });
-  };
-
-  const handleDispatchPeekAsTask = async () => {
-    if (quickPeek?.status !== "done" || busy) return;
-    const promptLine = quickPeek.prompt ? `${tr("原始需求：", "Original request: ")}${quickPeek.prompt}\n\n` : "";
-    const body = `${promptLine}${tr("【闪派快答草稿】", "[Quick Dispatch Draft]")}\n${quickPeek.output}\n\n${tr("请基于以上内容作为正式后台任务继续推进并交付完整结果。", "Please continue this as a background task and deliver the complete result.")}`;
-    const targetAgentId = selectedTarget.agentId ?? quickPeek.agentId;
-    await dispatchPayload({
-      body,
-      targetMode: "task",
-      convertPeek: true,
-      agentId: targetAgentId,
-      channelId: selectedTarget.channelId,
-      label: selectedTarget.label ?? quickPeek.agentName ?? tr("伙伴", "Partner"),
-      explicit: Boolean(targetAgentId),
-      forceOpenDesk: false,
     });
   };
 
@@ -2111,8 +2390,14 @@ export function Launcher() {
         method: "organization_set_active",
         args: { orgId: nextOrg.id },
       });
-      setSelectedTarget({});
-      setDestination({});
+      setSelectedAgentId(undefined);
+      setEnsuredChannel(null);
+      setChannelSnapshot(null);
+      setRevealedChannelId(null);
+      setConversationDismissed(false);
+      setConversationOpenedExplicitly(false);
+      setPinnedRunIds(new Set());
+      setOptimisticTurn(null);
       setFeedback({ tone: "ok", text: tr("已切换到「{name}」", "Switched to {name}", { name: nextOrg.name }) });
       await refreshOverview();
     } catch {
@@ -2121,22 +2406,56 @@ export function Launcher() {
   };
 
   const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
-    const pastedImg = getClipboardImage(event.clipboardData);
-    if (!pastedImg) return;
+    const domFiles = getClipboardFiles(event.clipboardData);
+    const attachDomFiles = (files: File[]) => {
+      if (files.some((file) => !file.size)) {
+        setFeedback({ tone: "error", text: tr("不能添加空文件。", "Cannot add empty files.") });
+        return;
+      }
+      if (materialPicker) return;
+      if (attachments.length + files.length > MAX_ATTACHMENTS) {
+        setFeedback({ tone: "error", text: tr("最多添加 {n} 个附件，请移除部分文件。", "Remove a file first. Limit: {n}.", { n: MAX_ATTACHMENTS }) });
+        return;
+      }
+      void Promise.all(files.map((file) => fileToAttachment(file, "paste"))).then((loaded) => {
+        appendAttachments(attachments, loaded);
+      }).catch(() => {
+        setFeedback({ tone: "error", text: tr("无法读取粘贴的文件。", "Unable to read the pasted file.") });
+      });
+    };
+
+    if (!isTauri()) {
+      if (!domFiles.length) return;
+      event.preventDefault();
+      attachDomFiles(domFiles);
+      return;
+    }
+
     event.preventDefault();
-    if (!pastedImg.size) {
-      setFeedback({ tone: "error", text: tr("粘贴的图片为空。", "The pasted image is empty.") });
-      return;
-    }
-    if (materialPicker) return;
-    if (attachments.length >= MAX_ATTACHMENTS) {
-      setFeedback({ tone: "error", text: tr("最多添加 {n} 个附件，请移除部分文件。", "Remove a file first. Limit: {n}.", { n: MAX_ATTACHMENTS }) });
-      return;
-    }
-    void fileToAttachment(pastedImg, "paste").then((att) => {
-      appendAttachments(attachments, [att]);
-    }).catch(() => {
-      setFeedback({ tone: "error", text: tr("无法读取粘贴的图片。", "Unable to read the pasted image.") });
+    const targetEl = event.currentTarget;
+    const plainText = event.clipboardData.getData("text/plain");
+    const originals = attachments;
+    const remaining = Math.max(0, MAX_ATTACHMENTS - originals.length);
+    void resolvePastedContent({
+      isTauri: true,
+      limit: remaining,
+      domFiles,
+      plainText,
+      readNativeClipboardFiles: (limit) =>
+        invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit }),
+    }).then((outcome) => {
+      if (outcome.kind === "native_files") {
+        if (materialPicker) return;
+        appendAttachments(originals, outcome.files.map((item) => ({ ...droppedToAttachment(item), source: "paste" as const })));
+      } else if (outcome.kind === "error") {
+        setFeedback({ tone: "error", text: outcome.message });
+      } else if (outcome.kind === "dom_files") {
+        attachDomFiles(outcome.files);
+      } else if (outcome.kind === "text") {
+        insertPlainTextIntoEditable(targetEl, outcome.text, (nextText) => {
+          setText(nextText);
+        });
+      }
     });
   };
 
@@ -2173,7 +2492,7 @@ export function Launcher() {
 
   const handlePlaybookVarsSubmit = (e?: FormEvent) => {
     e?.preventDefault();
-    if (!pendingPlaybookVars || busy || launcherIme.isComposing() || routeError) return;
+    if (!pendingPlaybookVars || busy || launcherIme.isComposing()) return;
     if (missingVars.length) {
       variableInputs.current[pendingPlaybookVars.vars.indexOf(missingVars[0]!)]?.focus();
       return;
@@ -2269,17 +2588,22 @@ export function Launcher() {
         requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
         return;
       }
-      if (quickPeek) {
-        if (quickPeek.status === "running" || quickPeek.status === "streaming") {
-          abortQuickPeekStream();
-        } else {
-          setQuickPeek(null);
-          requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-        }
-        return;
-      }
       if (manualPickerOpen) {
         setManualPickerOpen(false);
+        return;
+      }
+      if (referencesOpen) {
+        setReferencesOpen(false);
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        return;
+      }
+      if (conversationOpen) {
+        if (isChatRunning) {
+          // Keep the partner turn running in the background while hiding Launcher.
+          dismiss();
+        } else {
+          collapseConversation(true);
+        }
         return;
       }
       dismiss();
@@ -2308,14 +2632,16 @@ export function Launcher() {
     if (
       mod
       && event.key.toLowerCase() === "c"
-      && quickPeek?.status === "done"
-      && quickPeek.output
+      && conversationOpen
+      && !isChatRunning
+      && latestAssistantText
       && !text
       && !window.getSelection()?.toString()
     ) {
       event.preventDefault();
-      void invoke("copy_text", { text: quickPeek.output })
-        .then(() => setQuickPeek((prev) => (prev ? { ...prev, copied: true } : prev)))
+      if (activeChannelId) markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
+      void invoke("copy_text", { text: latestAssistantText })
+        .then(() => setCopiedRunId(latestTurn?.runId ?? "latest"))
         .catch(() => {});
       return;
     }
@@ -2386,7 +2712,6 @@ export function Launcher() {
         if (localIdx >= 0 && localDrawerEntries[localIdx]?.kind !== "ai_fallback") {
           event.preventDefault();
           keyboardNavRef.current = true;
-          setFooterRevealedByTab(true);
           const next = fallbackIdx >= 0 ? fallbackIdx : -1;
           selectedLocalIdRef.current = next >= 0 ? (localDrawerEntries[next]?.id ?? null) : null;
           setLocalIdx(next);
@@ -2403,20 +2728,14 @@ export function Launcher() {
         }
       }
     }
-    if (event.key === "Tab") {
-      event.preventDefault();
-      setFooterRevealedByTab(true);
-      chooseMode(effectiveMode === "task" ? "peek" : effectiveMode === "peek" ? "chat" : "task");
-      return;
-    }
     if (event.key === "Backspace" && !text && attachments.length > 0) {
       event.preventDefault();
       setAttachments((prev) => prev.slice(0, -1));
       return;
     }
-    if (event.key === "Backspace" && !text && (selectedTarget.agentId || selectedTarget.channelId)) {
+    if (event.key === "Backspace" && !text && isCustomPartnerSelected) {
       event.preventDefault();
-      setSelectedTarget({});
+      setSelectedAgentId(undefined);
       return;
     }
     if (event.key === "Enter" && !event.repeat) {
@@ -2426,31 +2745,20 @@ export function Launcher() {
     }
   };
 
-  const activeRuns = overview?.activeRunCounts.total ?? 0;
-  const pendingApprovals = overview?.approvals.length ?? 0;
-  const isEmptyInput = !pendingPlaybookVars && !text.trim() && attachments.length === 0;
-  const isPeekStreaming = quickPeek?.status === "running" || quickPeek?.status === "streaming";
   const activeLocalEntry = renderedDrawer?.kind === "local" && localIdx >= 0
     ? renderedDrawer.localEntries[localIdx] ?? null
     : null;
+  const partnerLabel = displayAgent?.name ?? tr("伙伴", "Partner");
 
-  const placeholder = quickPeek
-    ? tr("继续追问一句…", "Ask a follow-up...")
+  const placeholder = conversationOpen
+    ? tr("继续和 {name} 对话，或直接交代任务…", "Continue chatting with {name}...", { name: partnerLabel })
     : singleImageAttachment?.source === "screenshot"
       ? tr("问这张截图，或按 Esc 直接粘贴…", "Ask about this screenshot, or press Esc to paste...")
       : attachments.length > 0
-        ? tr("输入指令，或直接点击下方快捷处理…", "Enter instructions, or pick a quick action below...")
-        : selectedTarget.label
-          ? (mode === "task"
-              ? tr("给 {name} 交代任务…", "Assign a task to {name}...", { name: selectedTarget.label })
-              : mode === "peek"
-                ? tr("给 {name} 原地快问…", "Quick ask {name}...", { name: selectedTarget.label })
-                : tr("给 {name} 发消息…", "Message {name}...", { name: selectedTarget.label }))
-          : mode === "peek"
-            ? tr("搜应用、文件或快速提问，输入 / 用常用流程…", "Search apps, files, or ask quickly — type / for quick actions...")
-            : mode === "task"
-              ? tr("搜应用、文件或交代任务，输入 @ 选伙伴、/ 用流程…", "Search apps, files, or assign a task — @ partner, / quick action...")
-              : tr("搜应用、文件或给 {name} 发消息…", "Search apps, files, or message {name}...", { name: displayAgent?.name ?? tr("伙伴", "Partner") });
+        ? tr("发给 {name}，或点击下方快捷处理…", "Send to {name}, or pick a quick action below...", { name: partnerLabel })
+        : isCustomPartnerSelected
+          ? tr("和 {name} 对话…", "Chat with {name}...", { name: partnerLabel })
+          : tr("搜应用、文件，或和 {name} 对话…", "Search apps, files, or chat with {name}...", { name: partnerLabel });
 
   return (
     <main
@@ -2469,8 +2777,8 @@ export function Launcher() {
       )}
 
       {!materialPicker && !pendingPlaybookVars && <div className="dispatch-input-row search-field">
-        {selectedTarget.label && !showDestination ? (
-          <div key={`chip:${selectedTarget.agentId ?? selectedTarget.label}`} className="dispatch-target-chip">
+        {isCustomPartnerSelected && displayAgent ? (
+          <div key={`chip:${displayAgent.id}`} className="dispatch-target-chip">
             <button
               type="button"
               className="dispatch-target-chip-main"
@@ -2478,45 +2786,55 @@ export function Launcher() {
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => setManualPickerOpen((v) => !v)}
             >
-              <PartnerAvatar agent={selectedAgent} size="xs" fallbackLabel={selectedTarget.label.slice(0, 1)} />
-              <span className="dispatch-target-chip-name">{selectedTarget.label}</span>
+              <PartnerAvatar agent={displayAgent} size="xs" fallbackLabel={displayAgent.name.slice(0, 1)} />
+              <span className="dispatch-target-chip-name">{displayAgent.name}</span>
             </button>
-            <Tooltip content={tr("恢复自动指派 (Backspace)", "Reset to auto-assign (Backspace)")} placement="down" renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="dispatch-target-chip-clear"
-                aria-label={tr("清除指定伙伴", "Clear selected partner")}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setSelectedTarget({})}
-              >
-                <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                  <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
-                </svg>
-              </button>
-            )} />
+            <Tooltip
+              content={defaultAgent
+                ? tr("切回默认伙伴「{name}」(Backspace)", "Switch back to default partner {name} (Backspace)", { name: defaultAgent.name })
+                : tr("切回默认伙伴 (Backspace)", "Switch back to default partner (Backspace)")}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-target-chip-clear"
+                  aria-label={tr("切回默认伙伴", "Switch back to default partner")}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setSelectedAgentId(undefined)}
+                >
+                  <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
+                    <path d="M4.5 4.5 11.5 11.5M11.5 4.5 4.5 11.5" />
+                  </svg>
+                </button>
+              )}
+            />
           </div>
         ) : (
-          <Tooltip content={tr("当前自动指派伙伴 · 点击指定伙伴，或输入 @", "Auto-assigning partner · Click to pick, or type @")} placement="down" renderAnchor={(props) => (
-            <button
-              {...props}
-              key="avatar-auto"
-              type="button"
-              className="dispatch-partner-btn"
-              data-active={manualPickerOpen || undefined}
-              aria-label={tr("选择伙伴", "Select partner")}
-              aria-haspopup="listbox"
-              aria-expanded={manualPickerOpen}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => setManualPickerOpen((v) => !v)}
-            >
-              <PartnerAvatar
-                agent={displayAgent}
-                size="sm"
-                fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
-              />
-            </button>
-          )} />
+          <Tooltip
+            content={tr("当前对话伙伴「{name}」· 点击切换伙伴，或输入 @", 'Chatting with "{name}" · Click to switch partner, or type @', { name: partnerLabel })}
+            placement="down"
+            renderAnchor={(props) => (
+              <button
+                {...props}
+                key="avatar-partner"
+                type="button"
+                className="dispatch-partner-btn"
+                data-active={manualPickerOpen || undefined}
+                aria-label={tr("切换对话伙伴", "Switch partner")}
+                aria-haspopup="listbox"
+                aria-expanded={manualPickerOpen}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setManualPickerOpen((v) => !v)}
+              >
+                <PartnerAvatar
+                  agent={displayAgent}
+                  size="sm"
+                  fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
+                />
+              </button>
+            )}
+          />
         )}
 
         <input
@@ -2524,7 +2842,7 @@ export function Launcher() {
           className="dispatch-input"
           value={text}
           readOnly={busy || !!materialPicker}
-          aria-label={tr("向伙伴交代任务、原地快问或发消息", "Assign a task, quick ask, or message a partner")}
+          aria-label={tr("搜索应用、文件，或直接和伙伴对话", "Search apps, files, or chat with a partner")}
           placeholder={placeholder}
           autoComplete="off"
           autoCapitalize="off"
@@ -2535,16 +2853,83 @@ export function Launcher() {
           onPaste={handlePaste}
           onChange={(e) => {
             setText(e.target.value);
-            if (!e.target.value.trim() && !attachments.length && !quickPeek) {
-              setDestination({});
-              setModeChosen(false);
-            }
             if (manualPickerOpen) setManualPickerOpen(false);
             if (feedback) setFeedback(null);
           }}
         />
 
         <div className="dispatch-input-actions">
+          {isEmptyInput && !conversationOpen && (overview?.organizations?.length ?? 0) > 1 && (() => {
+            const activeOrg = overview?.organizations?.find((o) => o.id === overview?.activeOrgId) ?? overview?.organizations?.[0];
+            return activeOrg ? (
+              <button
+                type="button"
+                className="dispatch-peek-ghost-btn"
+                title={tr("当前工作区「{name}」（点击切换）", "Current workspace · {name} (click to switch)", { name: activeOrg.name })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void handleCycleOrganization(); }}
+              >
+                <span>{activeOrg.name}</span>
+              </button>
+            ) : null;
+          })()}
+          {isEmptyInput && !conversationOpen && (activeRuns > 0 || pendingApprovals > 0) && (
+            <Tooltip
+              content={[
+                pendingApprovals > 0 ? tr("{count} 项待审批", "{count} pending approval", { count: pendingApprovals }) : "",
+                activeRuns > 0 ? tr("{count} 个运行中", "{count} running", { count: activeRuns }) : "",
+                tr("点击查看", "Click to view"),
+              ].filter(Boolean).join(" · ")}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-live-pill is-compact"
+                  data-urgent={pendingApprovals > 0 || undefined}
+                  aria-label={pendingApprovals > 0
+                    ? tr("{count} 项待审批", "{count} pending approval", { count: pendingApprovals })
+                    : tr("{count} 个运行中", "{count} running", { count: activeRuns })}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    void openDesk({ section: pendingApprovals > 0 ? "inbox" : "tasks" });
+                  }}
+                >
+                  <span className="dispatch-live-dot" aria-hidden="true" />
+                  <span>{pendingApprovals > 0 ? pendingApprovals : activeRuns}</span>
+                </button>
+              )}
+            />
+          )}
+          {isTauri() && frontmostCtx && attachments.length < MAX_ATTACHMENTS && !conversationOpen && !pendingPlaybookVars && !materialPicker && (
+            <Tooltip
+              content={frontmostCtx.appName
+                ? tr("引用 {name} 内容或截图", "Reference {name} or capture screenshot", { name: frontmostCtx.appName })
+                : tr("引用当前窗口或截图", "Reference window or capture screenshot")}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-icon-btn"
+                  data-active={referencesOpen || undefined}
+                  aria-label={tr("引用当前窗口或截图", "Reference window or capture screenshot")}
+                  aria-expanded={referencesOpen}
+                  disabled={busy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setManualPickerOpen(false);
+                    setReferencesOpen((v) => !v);
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2.2" y="2.6" width="11.6" height="8.2" rx="1.9" />
+                    <path d="M5.6 13.4h4.8M8 10.8v2.6" />
+                  </svg>
+                </button>
+              )}
+            />
+          )}
           {voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
@@ -2563,66 +2948,79 @@ export function Launcher() {
               </svg>
             </button>
           )} />}
-          <Tooltip
-            content={isEmptyInput
-              ? tr("回车打开指挥台", "Enter to open Workspace")
-              : !quickPeek && continuingTask
-                ? tr("追加到原任务，当前工作不会被打断", "Queue in the existing task without interrupting work")
-              : effectiveMode === "peek"
-                ? tr("回车原地快答（不切窗）", "Enter for Quick Peek (stay in place)")
-                : taskMode
-                  ? tr("回车后台派单 · {shortcut} 派单并打开", "Enter to dispatch task · {shortcut} dispatch & open", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })
-                  : tr("回车立即进入对话", "Enter to start chat")}
-            placement="down"
-            renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="dispatch-send-btn"
-                data-ready={!isEmptyInput || undefined}
-                data-continuing={(!quickPeek && !isEmptyInput && continuingTask) || undefined}
-                disabled={busy || reviewing || !!materialPicker || Boolean(!quickPeek && routeError)}
-                aria-label={
-                  isEmptyInput
-                    ? tr("打开指挥台", "Open Workspace")
-                    : !quickPeek && continuingTask
-                      ? tr("追加到原任务", "Queue in this task")
-                    : taskMode
-                      ? tr("派发后台任务", "Dispatch background task")
-                      : effectiveMode === "peek"
-                        ? tr("原地快答", "Quick Peek")
-                        : tr("发送消息", "Send message")
-                }
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  if (voice.listening) voice.stop();
-                  void dispatch(false);
-                }}
-              >
-                {!quickPeek && !isEmptyInput && continuingTask && <span>{tr("追加", "Queue")}</span>}
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
-                </svg>
-              </button>
-            )}
-          />
+          {isEmptyInput && !conversationOpen ? (
+            <Tooltip
+              content={tr("打开指挥台 ({shortcut})", "Open Workspace ({shortcut})", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-icon-btn"
+                  aria-label={tr("打开指挥台", "Open Workspace")}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { void handleContinueInDesk(); }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
+                    <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
+                  </svg>
+                </button>
+              )}
+            />
+          ) : (
+            <Tooltip
+              content={isEmptyInput
+                ? tr("回车在指挥台打开对话", "Enter to open conversation in Workspace")
+                : tr("回车发给 {name} · {shortcut} 发送并在指挥台打开", "Enter to send to {name} · {shortcut} send & open in Workspace", { name: partnerLabel, shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-send-btn"
+                  data-ready={!isEmptyInput || undefined}
+                  disabled={busy || reviewing || !!materialPicker}
+                  aria-label={
+                    isEmptyInput
+                      ? tr("打开指挥台对话", "Open conversation in Workspace")
+                      : tr("发送给 {name}", "Send to {name}", { name: partnerLabel })
+                  }
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (voice.listening) voice.stop();
+                    void dispatch(false);
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
+                  </svg>
+                </button>
+              )}
+            />
+          )}
         </div>
       </div>}
 
-      {!materialPicker && !pendingPlaybookVars && !quickPeek && !previewAttachment && !pickerOpen && !playbooksDrawerOpen
+      {!materialPicker && !pendingPlaybookVars && !conversationOpen && !previewAttachment && !pickerOpen && !playbooksDrawerOpen
         && !isCleanScreenshotMode && !draftOrgChanged && !instantLocalResult && <>
-        {!localDrawerOpen && !reviewing && <DesktopReferences key={referenceSession} launcher context={frontmostCtx} existing={attachments}
+        {referencesOpen && !localDrawerOpen && !reviewing && <DesktopReferences key={referenceSession} launcher context={frontmostCtx} existing={attachments}
           remaining={MAX_ATTACHMENTS - attachments.length} disabled={busy} onResize={setReferenceHeight}
+          onDismiss={() => {
+            setReferencesOpen(false);
+            requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+          }}
           onAttach={async (files, native) => {
             const loaded = await Promise.all(files.map(file => fileToAttachment(file, "drop")));
             appendAttachments(attachments, [...loaded, ...native.map(droppedToAttachment)]);
+            setReferencesOpen(false);
             inputRef.current?.focus({ preventScroll: true });
           }} />}
-        {overview && !busy && !localDrawerOpen && !slashMatch && !selectedTarget.agentId && !selectedTarget.channelId
-          && !mentionedAgentId && (searchHistory || attachments.length > 0 || text.trim().length > 1) && (
+        {overview && !busy && !localDrawerOpen && !slashMatch && !isCustomPartnerSelected
+          && (searchHistory || attachments.length > 0 || text.trim().length > 1) && (
           <CapabilitySuggestion
-            key={JSON.stringify([referenceSession, overview.activeOrgId, destination.taskId, ...attachments.map(a => a.id)])}
-            origin="launcher" projectId={taskRoute.project?.id}
+            key={JSON.stringify([referenceSession, overview.activeOrgId, ...attachments.map(a => a.id)])}
+            origin="launcher" projectId={matchedDesktopProject?.project.id}
             historyMode={searchHistory ? "search":undefined}
             onHistoryClose={()=>setSearchHistory(false)}
             onReference={async (items,addition)=>{
@@ -2639,12 +3037,11 @@ export function Launcher() {
             question={text} items={attachments} tools={selectToolsForLauncher(overview.tools ?? [], {
               appId: frontmostCtx?.appId, appName: frontmostCtx?.appName, pageUrl: frontmostCtx?.pageUrl,
             })}
-            agents={activeAgents} projectAgentId={taskRoute.project?.defaultAgentId ?? undefined}
+            agents={activeAgents} projectAgentId={matchedDesktopProject?.project.defaultAgentId ?? undefined}
             appName={frontmostCtx?.appName} appId={frontmostCtx?.appId} url={frontmostCtx?.pageUrl ?? undefined}
             returnOrgId={overview.activeOrgId ?? undefined}
-            returnScope={destination.taskId ? "task:" + destination.taskId : undefined}
-            onAgent={destination.taskId ? undefined : agent => {
-              setSelectedTarget({ agentId: agent.id, label: agent.name });
+            onAgent={agent => {
+              setSelectedAgentId(agent.id);
               inputRef.current?.focus({ preventScroll: true });
             }}
             onResize={setSuggestionHeight} onVisible={setSuggesting} onReview={setReviewing}
@@ -2813,9 +3210,8 @@ export function Launcher() {
           items={materialItems}
           tools={materialTools}
           toolId={materialPicker.toolId}
-          projectId={taskRoute.project?.id}
+          projectId={matchedDesktopProject?.project.id}
           question={text}
-          returnScope={destination.taskId ? "task:" + destination.taskId : undefined}
           returnOrgId={overview?.activeOrgId ?? undefined}
           onResize={setMaterialHeight}
           onCancel={closeMaterialPicker}
@@ -3078,77 +3474,118 @@ export function Launcher() {
             <span role="status">
               {missingVars.length > 0
                 ? tr("还需填写 {n} 项", "{n} left to fill", { n: missingVars.length })
-                : !taskMode && displayAgent?.name}
+                : displayAgent?.name}
             </span>
-            <button type="submit" disabled={busy || !!missingVars.length || !!routeError} className="dispatch-peek-primary-btn">
-              {continuingTask ? tr("追加到原任务 ↵", "Queue in this task ↵")
-                : taskMode ? tr("派发任务 ↵", "Dispatch task ↵")
-                : effectiveMode === "peek" ? tr("原地快答 ↵", "Quick peek ↵") : tr("发送消息 ↵", "Send message ↵")}
+            <button type="submit" disabled={busy || !!missingVars.length} className="dispatch-peek-primary-btn">
+              {pendingPlaybookVars.playbook.defaultMode === "task"
+                ? tr("启动任务 ↵", "Start task ↵")
+                : tr("发送消息 ↵", "Send message ↵")}
             </button>
           </div>
         </form>
       )}
 
-      {/* Seamless Immersive Quick Peek Reading Canvas (Zero Box-in-Box) */}
-      {!materialPicker && quickPeek && !pendingPlaybookVars && !previewAttachment && (
-        <section ref={peekBodyRef} className="dispatch-peek-canvas" aria-label={quickPeek.title}>
+      {/* Seamless Persisted Partner Conversation Canvas */}
+      {conversationOpen && (
+        <section
+          ref={peekBodyRef}
+          className="dispatch-peek-canvas"
+          aria-label={tr("与 {name} 的对话", "Conversation with {name}", { name: partnerLabel })}
+        >
           <div ref={peekInnerRef} className="dispatch-peek-inner">
-            {(quickPeek.displayPrompt || quickPeek.agentName) && (
-              <div className="dispatch-peek-eyebrow">
-                {quickPeek.agentName ? `${quickPeek.agentName} · ` : ""}{quickPeek.displayPrompt}
-              </div>
-            )}
-            {quickPeek.status === "running" && !quickPeek.output ? (
-              <div className="dispatch-peek-loading" role="status">
-                <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
-                <span>{tr("正在思考…", "Thinking...")}</span>
-              </div>
-            ) : quickPeek.status === "error" ? (
-              <div className="dispatch-peek-error">{quickPeek.output}</div>
-            ) : (
-              <>
-                <div className="dispatch-peek-md" data-streaming={quickPeek.status === "streaming" || undefined}>
-                  <QuickPeekMarkdown
-                    output={quickPeek.output}
-                    streaming={quickPeek.status === "streaming"}
-                  />
-                  {quickPeek.status === "streaming" && <span className="dispatch-peek-cursor" aria-hidden="true" />}
+            <div className="dispatch-chat-header">
+              <span className="dispatch-chat-partner">
+                <PartnerAvatar agent={displayAgent} size="xs" fallbackLabel={partnerLabel.slice(0, 1)} />
+                <span>{partnerLabel}</span>
+              </span>
+              {isChatRunning ? (
+                <span className="dispatch-chat-badge">
+                  <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
+                  <span>
+                    {runningTurn?.activeToolLabel
+                      ? runningTurn.activeToolLabel
+                      : tr("正在回复…", "Replying...")}
+                  </span>
+                </span>
+              ) : hasUnreadChannelReply(activeChannel) ? (
+                <span className="dispatch-chat-badge">
+                  <span className="dispatch-unread-dot" aria-hidden="true" />
+                  <span>{tr("未读回复", "Unread")}</span>
+                </span>
+              ) : null}
+            </div>
+
+            {displayTurns.map((turn) => {
+              const replyText = turn.assistantMessage?.text ?? "";
+              const isTurnRunning = turn.status === "running";
+              const isStreaming = isTurnRunning && Boolean(replyText);
+              return (
+                <div key={turn.runId} className="dispatch-chat-turn">
+                  {turn.userMessage?.text?.trim() && (
+                    <div className="dispatch-chat-user">{turn.userMessage.text.trim()}</div>
+                  )}
+                  {isTurnRunning && !replyText ? (
+                    <div className="dispatch-peek-loading" role="status">
+                      <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
+                      <span>
+                        {turn.activeToolLabel
+                          ? tr("正在使用 {tool}…", "Running {tool}...", { tool: turn.activeToolLabel })
+                          : tr("正在思考…", "Thinking...")}
+                      </span>
+                    </div>
+                  ) : turn.status === "failed" && !replyText ? (
+                    <div className="dispatch-peek-error">
+                      {turn.error || tr("回复失败，请重试。", "Reply failed. Please try again.")}
+                    </div>
+                  ) : (
+                    <>
+                      {replyText && (
+                        <div className="dispatch-peek-md" data-streaming={isStreaming || undefined}>
+                          <LauncherChatMarkdown
+                            output={replyText}
+                            streaming={isStreaming}
+                            onOpenLink={handleOpenChatLink}
+                          />
+                          {isStreaming && <span className="dispatch-peek-cursor" aria-hidden="true" />}
+                        </div>
+                      )}
+                      {turn.error && replyText && (
+                        <div className="dispatch-peek-error">{turn.error}</div>
+                      )}
+                    </>
+                  )}
                 </div>
-                {quickPeek.status === "done" && (
-                  <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }} role="group" aria-label={tr("快捷微调", "Quick refine")}>
-                    {LAUNCHER_PEEK_TWEAK_CHIPS.map((chip) => {
-                      const chipLabel = tr(chip.zh, chip.en);
-                      return (
-                        <button
-                          key={chip.id}
-                          type="button"
-                          className="dispatch-peek-ghost-btn"
-                          style={{ fontSize: 11.5, padding: "2px 9px" }}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => {
-                            void runQuickPeek({
-                              title: quickPeek.title,
-                              actionId: quickPeek.actionId,
-                              agentId: quickPeek.agentId,
-                              prompt: chipLabel,
-                              isFollowUp: true,
-                            });
-                          }}
-                        >
-                          {chipLabel}
-                        </button>
-                      );
-                    })}
+              );
+            })}
+
+            {optimisticTurn && (
+              <div className="dispatch-chat-turn">
+                {optimisticTurn.userText && (
+                  <div className="dispatch-chat-user">{optimisticTurn.userText}</div>
+                )}
+                {optimisticTurn.error ? (
+                  <div className="dispatch-peek-error">{optimisticTurn.error}</div>
+                ) : (
+                  <div className="dispatch-peek-loading" role="status">
+                    <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
+                    <span>{tr("正在思考…", "Thinking...")}</span>
                   </div>
                 )}
-              </>
+              </div>
+            )}
+
+            {!optimisticTurn && displayTurns.length === 0 && activeChannelLiveRun && (
+              <div className="dispatch-peek-loading" role="status">
+                <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
+                <span>{tr("正在回复…", "Replying...")}</span>
+              </div>
             )}
           </div>
         </section>
       )}
 
       {/* Animated Popover Drawer: Partners / Playbooks / Unified Local Desktop + Tools */}
-      {!materialPicker && renderedDrawer && !quickPeek && !pendingPlaybookVars && !previewAttachment && (
+      {!materialPicker && renderedDrawer && !conversationOpen && !pendingPlaybookVars && !previewAttachment && (
         <div
           className="dispatch-popover-list"
           data-state={renderedDrawer.state}
@@ -3213,19 +3650,12 @@ export function Launcher() {
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => pickMention(opt)}
                   >
-                    {opt.kind === "auto" ? (
-                      <span className="dispatch-auto-glyph" aria-hidden="true">
-                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6Z" />
-                        </svg>
-                      </span>
-                    ) : (
-                      <PartnerAvatar agent={opt.agent} size="xs" fallbackLabel={opt.title.slice(0, 1)} />
-                    )}
+                    <PartnerAvatar agent={opt.agent} size="xs" fallbackLabel={opt.title.slice(0, 1)} />
                     <span className="dispatch-list-copy">
                       <span className="dispatch-list-title">{opt.title}</span>
                       {opt.subtitle && <span className="dispatch-list-sub">{opt.subtitle}</span>}
                     </span>
+                    {opt.unread && <span className="dispatch-list-unread-dot" aria-hidden="true" />}
                     <span className="dispatch-list-badge">{opt.badge}</span>
                   </button>
                 ))
@@ -3444,10 +3874,10 @@ export function Launcher() {
                         />
                         <span className="dispatch-list-copy">
                           <span className="dispatch-list-title">
-                            {tr("交给伙伴处理「{query}」", 'Ask partner about "{query}"', { query: entry.query })}
+                            {tr("发给 {name}：「{query}」", 'Send to {name}: "{query}"', { name: partnerLabel, query: entry.query })}
                           </span>
                           <span className="dispatch-list-sub">
-                            {displayAgent?.name ?? tr("自动指派", "Auto-assign")} · {mode === "task" ? tr("后台任务", "Background Task") : mode === "peek" ? tr("原地快答", "Quick Peek") : tr("立即对话", "Chat Now")}
+                            {tr("与伙伴对话 · 需要执行时伙伴会自动创建后台任务", "Chat with partner · creates background tasks automatically when needed")}
                           </span>
                         </span>
                         <kbd className="dispatch-kbd" aria-hidden="true">
@@ -3460,147 +3890,73 @@ export function Launcher() {
         </div>
       )}
 
-      {showDestination && (
-        <div className="dispatch-destination">
-          {(taskRoute.projects.length > 0 || taskRoute.projectId) && (
-            <select
-              aria-label={tr("任务所属项目", "Task project")}
-              disabled={busy}
-              value={taskRoute.projectId}
-              title={taskRoute.project?.name ?? tr("不归入项目", "No project")}
-              onChange={(e) => {
-                setDestination({ projectId: e.target.value });
-                onDestinationChanged();
-              }}
-            >
-              <option value="">{tr("不归入项目", "No project")}</option>
-              {taskRoute.projectId && !taskRoute.project && (
-                <option disabled value={taskRoute.projectId}>{tr("项目不可用", "Project unavailable")}</option>
-              )}
-              {taskRoute.projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          )}
-          {(taskRoute.matters.length > 0 || destination.taskId || overview?.activeOrgId) && (
-            <select
-              className="dispatch-destination-task"
-              aria-label={tr("新建任务或继续最近任务", "New task or continue a recent task")}
-              disabled={busy}
-              value={destination.taskId ?? ""}
-              title={taskRoute.matter ? tr("继续「{title}」，追加要求将排队执行", "Queue in {title}", { title: taskRoute.matter.task.title }) : tr("新任务", "New task")}
-              onChange={(e) => {
-                if (e.target.value==="__history__") {setSearchHistory(true);return;}
-                setDestination({ projectId: taskRoute.projectId, taskId: e.target.value || undefined });
-                onDestinationChanged();
-              }}
-            >
-              <option value="">{tr("新任务", "New task")}</option>
-              {destination.taskId && !taskRoute.matter && (
-                <option disabled value={destination.taskId}>{tr("任务不可用", "Task unavailable")}</option>
-              )}
-              {!selectedTarget.agentId && !selectedTarget.channelId && !mentionedAgentId && !slashMatch && !quickPeek && !pendingPlaybookVars &&
-                <option value="__history__">{tr("查找历史工作…","Search work history…")}</option>}
-              <optgroup label={tr("继续最近任务", "Continue recent task")}>
-                {taskRoute.matters.map((m) => (
-                  <option key={m.task.id} value={m.task.id}>
-                    {destination.taskId === m.task.id ? tr("继续 · {title}", "Continue · {title}", { title: m.task.title }) : m.task.title}
-                  </option>
-                ))}
-              </optgroup>
-            </select>
-          )}
-          {(activeAgents.length > 0 || selectedTarget.agentId) && (
-            <select
-              className="dispatch-destination-partner"
-              aria-label={continuingTask ? tr("选择本次处理伙伴", "Choose partner for this instruction") : tr("选择负责伙伴", "Choose partner")}
-              title={continuingTask ? tr("仅指定本次处理伙伴，不更换原负责人", "Only for this instruction. The task owner stays the same.") : tr("选择负责伙伴", "Choose partner")}
-              disabled={busy}
-              value={selectedTarget.agentId ?? ""}
-              onChange={(e) => {
-                const agent = activeAgents.find((a) => a.id === e.target.value);
-                setSelectedTarget(agent ? { agentId: agent.id, label: agent.name } : {});
-                onDestinationChanged();
-              }}
-            >
-              <option value="">{selectedTarget.agentId
-                ? tr("恢复自动指派", "Reset to auto-assign")
-                : taskRoute.agent ? tr("默认 · {name}", "Default · {name}", { name: taskRoute.agent.name })
-                : tr("自动指派", "Auto-assign")}</option>
-              {selectedTarget.agentId && !selectedAgent && <option value={selectedTarget.agentId} disabled>{tr("伙伴不可用", "Unavailable partner")}</option>}
-              {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
-          )}
-        </div>
-      )}
-      {routeError && <div className="dispatch-destination-error" role="alert">{routeError}</div>}
-      {!isCleanScreenshotMode && !materialPicker && (
+      {showFooter && (
       <footer className="dispatch-footer launcher-status-bar">
-        {quickPeek && !pendingPlaybookVars ? (
+        {conversationOpen ? (
           <>
             <div className="dispatch-footer-left dispatch-peek-bar-actions">
-              {isPeekStreaming ? (
+              {isChatRunning ? (
                 <>
                   <span className="dispatch-peek-status-label">
                     <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
-                    {tr("正在回答…", "Answering...")}
+                    {tr("回复中 · 按 Esc 可先切走", "Replying · Esc to hide")}
                   </span>
                   <button
                     type="button"
                     className="dispatch-peek-ghost-btn is-danger"
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={abortQuickPeekStream}
+                    onClick={() => { void handleStopTurn(); }}
                   >
                     {tr("停止", "Stop")}
                   </button>
                 </>
               ) : (
                 <>
-                  {quickPeek.status === "done" && (
-                    <>
-                      <button
-                        type="button"
-                        className="dispatch-peek-ghost-btn"
-                        data-done={quickPeek.copied || undefined}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => {
-                          void invoke("copy_text", { text: quickPeek.output })
-                            .then(() => setQuickPeek((prev) => (prev ? { ...prev, copied: true } : prev)))
-                            .catch(() => {});
-                        }}
-                      >
-                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          {quickPeek.copied ? (
-                            <path d="M3.5 8.5 6.5 11.5 12.5 5" />
-                          ) : (
-                            <>
-                              <rect x="5.2" y="5.2" width="7.8" height="8.2" rx="1.6" />
-                              <path d="M10.5 5.2V3.8A1.4 1.4 0 0 0 9.1 2.4H4.2A1.4 1.4 0 0 0 2.8 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1" />
-                            </>
-                          )}
-                        </svg>
-                        <span>{quickPeek.copied ? tr("已复制", "Copied") : tr("复制", "Copy")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="dispatch-peek-ghost-btn"
-                        onMouseDown={(e) => e.preventDefault()}
-                        disabled={busy || !!routeError}
-                        onClick={() => { void handleDispatchPeekAsTask(); }}
-                      >
-                        <span>{continuingTask ? tr("追加到原任务", "Queue in this task") : tr("转后台任务", "Send to Task")}</span>
-                      </button>
-                    </>
+                  {latestAssistantText && (
+                    <button
+                      type="button"
+                      className="dispatch-peek-ghost-btn"
+                      data-done={(copiedRunId && copiedRunId === (latestTurn?.runId ?? "latest")) || undefined}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        if (activeChannelId) markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
+                        void invoke("copy_text", { text: latestAssistantText })
+                          .then(() => setCopiedRunId(latestTurn?.runId ?? "latest"))
+                          .catch(() => {});
+                      }}
+                    >
+                      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        {copiedRunId && copiedRunId === (latestTurn?.runId ?? "latest") ? (
+                          <path d="M3.5 8.5 6.5 11.5 12.5 5" />
+                        ) : (
+                          <>
+                            <rect x="5.2" y="5.2" width="7.8" height="8.2" rx="1.6" />
+                            <path d="M10.5 5.2V3.8A1.4 1.4 0 0 0 9.1 2.4H4.2A1.4 1.4 0 0 0 2.8 3.8v5.4a1.4 1.4 0 0 0 1.4 1.4h1" />
+                          </>
+                        )}
+                      </svg>
+                      <span>{copiedRunId && copiedRunId === (latestTurn?.runId ?? "latest") ? tr("已复制", "Copied") : tr("复制", "Copy")}</span>
+                    </button>
+                  )}
+                  {latestTurn && !replyHasTaskLink(latestAssistantText) && (
+                    <button
+                      type="button"
+                      className="dispatch-peek-ghost-btn"
+                      onMouseDown={(e) => e.preventDefault()}
+                      disabled={busy}
+                      onClick={() => { void handleDispatchTurnAsTask(); }}
+                    >
+                      <span>{tr("转后台任务", "Send to Task")}</span>
+                    </button>
                   )}
                   <button
                     type="button"
                     className="dispatch-peek-ghost-btn"
-                    title={tr("返回 (Esc)", "Back (Esc)")}
+                    title={tr("收起并标为已读 (Esc)", "Dismiss and mark read (Esc)")}
                     onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setQuickPeek(null);
-                      requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-                    }}
+                    onClick={() => collapseConversation(true)}
                   >
-                    {tr("返回", "Back")}
+                    {tr("收起", "Dismiss")}
                   </button>
                 </>
               )}
@@ -3611,58 +3967,39 @@ export function Launcher() {
                   {feedback.text}
                 </span>
               )}
-              {quickPeek.status === "done" && (
+              {conversationTarget.otherUnreadPartners[0] && (
                 <button
                   type="button"
-                  className="dispatch-desk-btn is-peek-continue"
+                  className="dispatch-unread-pill"
                   onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => { void handleContinuePeekInDesk(); }}
+                  onClick={() => {
+                    const nextUnread = conversationTarget.otherUnreadPartners[0]!;
+                    if (activeChannelId && !isChatRunning) {
+                      markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
+                    }
+                    setSelectedAgentId(nextUnread.agent.id);
+                    setConversationDismissed(false);
+                    setConversationOpenedExplicitly(true);
+                  }}
                 >
-                  <span>{tr("继续深聊", "Continue in Chat")}</span>
-                  <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
+                  <span className="dispatch-unread-dot" aria-hidden="true" />
+                  <span>{tr("{name} 有新回复", "{name} replied", { name: conversationTarget.otherUnreadPartners[0].agent.name })}</span>
                 </button>
               )}
+              <button
+                type="button"
+                className="dispatch-desk-btn is-peek-continue"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void handleContinueInDesk(); }}
+              >
+                <span>{tr("在指挥台继续", "Open in Workspace")}</span>
+                <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
+              </button>
             </div>
           </>
         ) : (
         <>
         <div className="dispatch-footer-left">
-          <div
-            className="dispatch-mode-tabs"
-            role="tablist"
-            title={tr("按 Tab 切换模式", "Press Tab to switch mode")}
-            aria-label={tr("派发方式（按 Tab 切换）", "Dispatch mode (Tab to switch)")}
-            onMouseDown={(e) => e.preventDefault()}
-          >
-            <span className="dispatch-mode-thumb" data-mode={effectiveMode} aria-hidden="true" />
-            <button
-              type="button"
-              role="tab"
-              aria-selected={taskMode}
-              className="dispatch-mode-tab"
-              onClick={() => chooseMode("task")}
-            >
-              {tr("后台任务", "Task")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === "peek"}
-              className="dispatch-mode-tab"
-              onClick={() => chooseMode("peek")}
-            >
-              {tr("原地快答", "Quick Peek")}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveMode === "chat"}
-              className="dispatch-mode-tab"
-              onClick={() => chooseMode("chat")}
-            >
-              {tr("立即对话", "Chat")}
-            </button>
-          </div>
           {feedback && (feedback.permissionKind || detectSystemPermissionFromMessage(feedback.text)) ? (
             <PermissionPromptBanner
               variant="compact"
@@ -3677,11 +4014,25 @@ export function Launcher() {
               <span className="dispatch-feedback-dot" aria-hidden="true" />
               {feedback.text}
             </span>
+          ) : unreadShortcut ? (
+            <button
+              type="button"
+              className="dispatch-unread-pill"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setSelectedAgentId(unreadShortcut.agent.id === defaultAgent?.id ? undefined : unreadShortcut.agent.id);
+                setConversationDismissed(false);
+                setConversationOpenedExplicitly(true);
+              }}
+            >
+              <span className="dispatch-unread-dot" aria-hidden="true" />
+              <span>{tr("{name} 有新回复", "{name} replied", { name: unreadShortcut.agent.name })}</span>
+            </button>
           ) : null}
         </div>
 
         <div className="dispatch-footer-right">
-          {overview && overview.agents.length === 0 && (
+          {hasNoAgents && (
             <button
               type="button"
               className="dispatch-live-pill"
@@ -3692,47 +4043,6 @@ export function Launcher() {
               <span>{tr("尚未创建伙伴 · 点击前往引导 →", "No partners yet · Start setup →")}</span>
             </button>
           )}
-          {(overview?.organizations?.length ?? 0) > 1 && (() => {
-            const activeOrg = overview?.organizations?.find((o) => o.id === overview?.activeOrgId) ?? overview?.organizations?.[0];
-            return activeOrg ? (
-              <button
-                type="button"
-                className="dispatch-peek-ghost-btn"
-                title={tr("当前工作区「{name}」（点击切换）", "Current workspace · {name} (click to switch)", { name: activeOrg.name })}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { void handleCycleOrganization(); }}
-              >
-                <span>{activeOrg.name}</span>
-              </button>
-            ) : null;
-          })()}
-          {(activeRuns > 0 || pendingApprovals > 0) && (
-            <button
-              type="button"
-              className="dispatch-live-pill"
-              data-urgent={pendingApprovals > 0 || undefined}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                void openDesk({ section: pendingApprovals > 0 ? "inbox" : "tasks" });
-              }}
-            >
-              <span className="dispatch-live-dot" aria-hidden="true" />
-              <span>
-                {pendingApprovals > 0 ? tr("{count} 待批", "{count} pending", { count: pendingApprovals }) : ""}
-                {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
-                {activeRuns > 0 ? tr("{count} 运行中", "{count} running", { count: activeRuns }) : ""}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="dispatch-desk-btn"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => { void openDesk({ section: "chat" }); }}
-          >
-            <span>{tr("指挥台", "Workspace")}</span>
-            <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
-          </button>
         </div>
         </>
         )}

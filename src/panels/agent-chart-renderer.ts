@@ -42,7 +42,11 @@ export async function renderChart(
   const fitXAxis = prepareXAxis(compiled);
   const offline = loader();
   offline.load = offline.sanitize = async () => { throw new Error(tr("图表仅使用内联数据。", "Charts only support inline data.")); };
-  const continuous = "mark" in input && ["line", "area"].includes(typeof input.mark === "string" ? input.mark : input.mark.type);
+  const extractMarkType = (mark: unknown) => (typeof mark === "string" ? mark : (mark && typeof mark === "object" && "type" in mark ? String((mark as { type?: unknown }).type ?? "") : ""));
+  const markTypes = "layer" in input && Array.isArray(input.layer)
+    ? input.layer.map((layer) => ("mark" in layer ? extractMarkType(layer.mark) : "")).filter(Boolean)
+    : ("mark" in input ? [extractMarkType(input.mark)].filter(Boolean) : []);
+  const continuous = markTypes.length > 0 && markTypes.every((m) => m === "line" || m === "area");
   const label = caption || input.description || tr("统计图表", "Chart");
   const view = new View(parse(compiled, undefined, { ast: true }), {
     renderer: "canvas", loader: offline, expr: expressionInterpreter,

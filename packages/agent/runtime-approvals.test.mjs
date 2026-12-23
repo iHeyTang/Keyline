@@ -97,14 +97,14 @@ test("mapSafetyModeToCodexAppServerPolicy enables networkAccess by default and r
 
   const auto = mapSafetyModeToCodexAppServerPolicy("auto_approve", ["/tmp/out"], true);
   assert.equal(auto.sandbox, "workspace-write");
-  assert.equal(auto.approvalPolicy, "on-request");
-  assert.equal(auto.approvalsReviewer, "auto_review");
+  assert.equal(auto.approvalPolicy, "untrusted");
+  assert.equal(auto.approvalsReviewer, "user");
   assert.equal(auto.sandboxPolicy.type, "workspaceWrite");
   assert.equal(auto.sandboxPolicy.networkAccess, true);
   assert.deepEqual(auto.sandboxPolicy.writableRoots, ["/tmp/out"]);
 });
 
-test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, smart permission boundaries, and persists in AgentStore", (t) => {
+test("auto_approve routes Codex and Claude through Keyline unified approval brain while preserving sandboxes and AgentStore persistence", (t) => {
   const sampleVars = { prompt: "hello", promptFile: "/tmp/p.md", cwd: "/tmp", sessionId: "", model: "" };
 
   const codexArgs = buildCliProcessArgs({
@@ -115,7 +115,7 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     useResume: false,
     safetyMode: "auto_approve",
   });
-  assert.ok(codexArgs.includes('approvals_reviewer="auto_review"'));
+  assert.ok(codexArgs.includes('approvals_reviewer="user"'));
   assert.ok(codexArgs.includes("workspace-write"));
 
   const claudeArgs = buildCliProcessArgs({
@@ -127,21 +127,26 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     safetyMode: "auto_approve",
   });
   const pmIdx = claudeArgs.indexOf("--permission-mode");
-  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "auto");
+  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "acceptEdits");
 
   // Regular non-destructive command allowed under auto_approve
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "git status" }, "auto_approve").decision,
     "allow",
   );
-  // A temp path does not authorize shell removal under Auto Review.
+  // Proven safe_temp & disposable workspace_cleanup pass static classification under Auto Review
+  // (AI reviewer still reviews them semantically, while high-risk & unowned source deletion stay ask).
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf /tmp/demo" }, "auto_approve").decision,
-    "ask",
+    "allow",
   );
-  // High-risk destructive command, workspace cleanup, extension write, and external send still ask user under auto_approve
+  // High-risk destructive command, unowned source deletion, extension write, and external send still ask under auto_approve
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf ~/Documents" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -f src/App.tsx" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(
@@ -158,7 +163,7 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
   );
   assert.equal(
     classifyAcpPermissionRequest("Run rm -rf dist", { toolCall: { kind: "execute", rawInput: { command: "rm -rf dist" } } }, "auto_approve").decision,
-    "ask",
+    "allow",
   );
 
   // Store persists auto_approve cleanly on partner profile
@@ -417,14 +422,14 @@ rl.on("line", (line) => {
     const resp = msg.response?.response;
     results.decisions.push({ rid, behavior: resp?.behavior, message: resp?.message, hasUpdatedPerms: Boolean(resp?.updatedPermissions) });
     if (rid === "ctl-bash-1") {
-      // Second Bash call in same session should auto-allow via session allowlist!
+      // Second Bash call matching the same scoped command (opscli deploy) should auto-allow via Keyline session grant!
       send({
         type: "control_request",
         request_id: "ctl-bash-2",
         request: {
           subtype: "can_use_tool",
           tool_name: "Bash",
-          input: { command: "opscli app version" },
+          input: { command: "opscli deploy status" },
         },
       });
     } else if (rid === "ctl-bash-2") {
@@ -503,7 +508,8 @@ rl.on("line", (line) => {
   assert.equal(parsed.hasPermStdio, true);
   assert.equal(parsed.decisions.length, 3);
   assert.equal(parsed.decisions[0].behavior, "allow");
-  assert.equal(parsed.decisions[0].hasUpdatedPerms, true);
+  // Shell tools MUST NOT forward blanket `updatedPermissions` (e.g. `Bash`) to the child CLI so Keyline stays authoritative!
+  assert.equal(parsed.decisions[0].hasUpdatedPerms, false);
   assert.equal(parsed.decisions[1].behavior, "allow");
   assert.equal(parsed.decisions[2].behavior, "deny");
   assert.equal(parsed.decisions[2].message, "不要改这个文件");
@@ -549,13 +555,13 @@ rl.on("line", (line) => {
     });
   } else if (msg.id === "agy-perm-1") {
     chosenOptions.push(msg.result?.outcome?.optionId);
-    // Second permission of same kind should auto-approve via session allowlist!
+    // Second permission of same scoped command (opscli deploy) should auto-approve via Keyline session grant!
     send({
       jsonrpc: "2.0",
       id: "agy-perm-2",
       method: "session/request_permission",
       params: {
-        toolCall: { title: "再次执行命令", kind: "execute", rawInput: { command: "opscli app version" } },
+        toolCall: { title: "再次执行命令", kind: "execute", rawInput: { command: "opscli deploy status" } },
         options: [
           { optionId: "once_opt", kind: "allow_once" },
           { optionId: "always_opt", kind: "allow_always" },
@@ -626,7 +632,8 @@ rl.on("line", (line) => {
   assert.equal(snap.runs[0].status, "completed", snap.runs[0].error);
   const parsed = JSON.parse(snap.messages.at(-1).text);
   assert.deepEqual(parsed.args.slice(0, 2), ["acp", "--stdio"]);
-  assert.deepEqual(parsed.chosenOptions, ["always_opt", "always_opt"]);
+  // Child ACP runtime stays on `once_opt` for shell commands so Keyline's host policy remains authoritative!
+  assert.deepEqual(parsed.chosenOptions, ["once_opt", "once_opt"]);
 });
 
 test("Rejecting a live runtime permission approval inside a background Matter does not cancel the Matter", async (t) => {
@@ -887,7 +894,7 @@ test("matter executionSafetyMode persists in SQLite across restart, propagates t
   assert.equal(followups.length, 1);
   assert.equal(followups[0].executionSafetyMode, "full_auto");
 
-  // Clearing override (null) resets root + children to undefined so they inherit partner default
+  // Clearing override (null) resets root + children to undefined
   const cleared = engine.handle("matter_set_safety_mode", {
     taskId: created.task.id,
     executionSafetyMode: null,
@@ -895,6 +902,60 @@ test("matter executionSafetyMode persists in SQLite across restart, propagates t
   assert.equal(cleared.task.executionSafetyMode, undefined);
   assert.equal(store.background.findTask(subtask.id)?.executionSafetyMode, undefined);
   assert.equal(store.background.findTask(followups[0].id)?.executionSafetyMode, undefined);
+});
+
+test("new partners, tasks, and project bootstrap tasks default to auto_approve regardless of legacy partner modes", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-default-auto-approve-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const org = engine.handle("organization_upsert", { name: "默认帮我批准测试", activate: true });
+
+  // 1. Newly created partner defaults to auto_approve
+  const freshPartner = engine.handle("agent_upsert", {
+    orgId: org.id,
+    name: "新建伙伴",
+  });
+  assert.equal(freshPartner.executionSafetyMode, "auto_approve");
+
+  // 2. Legacy partner with approve_high_risk: new task still defaults to auto_approve
+  const legacyPartner = engine.handle("agent_upsert", {
+    orgId: org.id,
+    name: "旧模式伙伴",
+    executionSafetyMode: "approve_high_risk",
+  });
+  assert.equal(legacyPartner.executionSafetyMode, "approve_high_risk");
+
+  const newTask = await engine.handle("matter_create", {
+    orgId: org.id,
+    requestId: "matter-default-auto-1",
+    title: "新任务默认帮我批准",
+    text: "执行一次常规整理",
+    ownerAgentId: legacyPartner.id,
+  });
+  assert.equal(newTask.task.executionSafetyMode, "auto_approve");
+
+  // 3. Explicit task mode override is still honored (e.g., readonly)
+  const explicitReadonlyTask = await engine.handle("matter_create", {
+    orgId: org.id,
+    requestId: "matter-explicit-readonly-1",
+    title: "显式只读任务",
+    text: "只读核查",
+    ownerAgentId: freshPartner.id,
+    executionSafetyMode: "readonly",
+  });
+  assert.equal(explicitReadonlyTask.task.executionSafetyMode, "readonly");
+
+  // 4. Newly created project bootstrap task defaults to auto_approve even with legacy default partner
+  const project = engine.handle("project_upsert", {
+    orgId: org.id,
+    name: "新项目",
+    defaultAgentId: legacyPartner.id,
+  });
+  const bootstrapTask = engine.handle("project_bootstrap_task", { projectId: project.id });
+  assert.equal(bootstrapTask.task.executionSafetyMode, "auto_approve");
 });
 
 test("Codex App Server supports live mid-turn turn/steer via matter_instruct without queueing a duplicate followup", async (t) => {

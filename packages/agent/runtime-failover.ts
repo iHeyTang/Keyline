@@ -2,10 +2,13 @@ import { boundText, type RuntimeProviderRecord } from "./protocol.ts";
 import { detectRateLimitFromErrorText, type RuntimeQuickHealth } from "./runtime-quota.ts";
 
 const AUTH_OR_UNAVAILABLE_RE = /\b(?:401|403|503|529|enoent|not found|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired|overloaded|service unavailable)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用|过载/i;
+const PROVIDER_WIDE_ERROR_RE = /\b(?:401|403|enoent|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用/i;
 
 export interface FailoverSwitchInfo {
   fromProvider: RuntimeProviderRecord;
+  fromModel?: string;
   toProvider: RuntimeProviderRecord;
+  toModel?: string;
   reason: string;
   stage: "preflight" | "mid_run";
 }
@@ -21,6 +24,17 @@ export function isFailoverEligibleError(errorText?: string | null): boolean {
   if (!errorText || !errorText.trim()) return false;
   if (detectRateLimitFromErrorText(errorText)) return true;
   return AUTH_OR_UNAVAILABLE_RE.test(errorText);
+}
+
+/** True when a failure affects the entire provider slot (auth/binary missing) rather than a single model. */
+export function isProviderWideFailoverError(errorText?: string | null): boolean {
+  if (!errorText || !errorText.trim()) return false;
+  return PROVIDER_WIDE_ERROR_RE.test(errorText);
+}
+
+export function formatFailoverTargetLabel(providerName: string, model?: string): string {
+  const cleanModel = model?.trim();
+  return cleanModel ? `${providerName} (${cleanModel})` : providerName;
 }
 
 export function describeFailoverReason(errorText?: string | null, health?: RuntimeQuickHealth): string {

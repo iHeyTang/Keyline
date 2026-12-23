@@ -62,7 +62,7 @@ import {
 } from "../skills.ts";
 import { publishVibeMicroTool } from "../vibe-tool-builder.ts";
 import {
-  DEFAULT_SECRETARY_AGENT_ID, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage,
+  DEFAULT_SECRETARY_AGENT_ID, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, errorMessage, isCustomDecisionOptionId,
   type AgentMcpPolicy, type AgentProfile, type AgentProfileInput, type ApprovalActionKind, type ApprovalDecisionResult,
   type BrowserTakeoverReason, type ChannelRole,
   type ConnectorReplyMode, type ConnectorTrustScope, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
@@ -830,7 +830,7 @@ export async function handleTeamMcpTool(
         const options = normalizedOptions.length > 0 ? normalizedOptions : undefined;
         const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
         const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
-          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 600)
           : undefined;
         const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
         const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
@@ -898,7 +898,7 @@ export async function handleTeamMcpTool(
         }
         const questionKind = inferDecisionQuestionKind(options, explicitQuestionKind);
         const recommendation = typeof args.recommendation === "string" && args.recommendation.trim()
-          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 220)
+          ? boundText(args.recommendation.replace(/\s+/g, " ").trim(), 600)
           : undefined;
         const reversibility = isDecisionReversibility(args.reversibility) ? args.reversibility : undefined;
         const preferenceKey = typeof args.preferenceKey === "string" && args.preferenceKey.trim()
@@ -927,13 +927,17 @@ export async function handleTeamMcpTool(
             },
             abortSignal,
           );
-          const chosenOpt = decision.chosenOptionId
+          const isCustomInput = isCustomDecisionOptionId(decision.chosenOptionId);
+          const chosenOpt = !isCustomInput && decision.chosenOptionId
             ? options.find((o) => o.id === decision.chosenOptionId)
             : undefined;
           return {
             status: decision.status,
             ...(decision.chosenOptionId ? { chosenOptionId: decision.chosenOptionId } : {}),
-            chosenLabel: chosenOpt?.label ?? (decision.status === "approved" ? "同意继续" : "暂不采用"),
+            ...(isCustomInput ? { customInput: true } : {}),
+            chosenLabel: isCustomInput
+              ? "自定义指示"
+              : (chosenOpt?.label ?? (decision.status === "approved" ? "同意继续" : "暂不采用")),
             ...(decision.note ? { note: decision.note } : {}),
             ...(decision.rememberedPreference ? { rememberedPreference: decision.rememberedPreference } : {}),
           };

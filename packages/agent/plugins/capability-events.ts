@@ -4,19 +4,27 @@ import type { NormalizedInboundEvent, PlatformEndpoint } from "../connectors/typ
 
 export type CapabilityCloud = Pick<KeylineCloudService, "assertCapability" | "authenticatedJson" | "getStatusSnapshot">;
 const api = "/v1/plugin-webhooks";
-const protocol = "plugin_webhooks.v1";
+const protocol = "plugin_webhooks.v2";
+const MAX_SEEN_EVENTS = 512;
 
-interface Batch {
-  lease: string;
-  expiresAt: number;
-  verified: boolean;
-  events: { id: string; resourceId: string }[];
+export interface LiveWebhookEventInput {
+  subscriptionId: string;
+  provider?: string;
+  eventId: string;
+  resourceId: string;
+  receivedAt?: number;
 }
 
-/** Cloud carries signed invalidations, never connector credentials, OAuth grants or document bodies. */
+/**
+ * Zero-retention plugin webhook manager (plugin_webhooks.v2).
+ * Cloud verifies signatures and immediately pushes minimal invalidations over the
+ * live WebSocket to online desktop workstations without persisting any event queue.
+ * Offline periods are caught up by existing local polling.
+ */
 export class CapabilityWebhooks {
   private readonly inbox: ConnectorInbox;
   private readonly cloud: () => CapabilityCloud | undefined;
+  private readonly seenEvents = new Set<string>();
 
   constructor(inbox: ConnectorInbox, getCloud: () => CapabilityCloud | undefined) {
     this.inbox = inbox;
@@ -61,7 +69,7 @@ export class CapabilityWebhooks {
       }
       return;
     }
-    const { id } = await client.authenticatedJson<{id:string}>(api, {
+    const { id } = await client.authenticatedJson<{ id: string }>(api, {
       method: "POST", body: { slug, source, workspace, actor },
     });
     if (!/^[a-f0-9]{64}$/.test(id)) throw new Error("无效订阅地址。");
@@ -72,7 +80,7 @@ export class CapabilityWebhooks {
     const sub = this.inbox.webhook(endpointId, source);
     if (!sub || sub.disabling) throw new Error("请先启用云端订阅。");
     const { client } = this.current(sub);
-    const { verificationToken } = await client.authenticatedJson<{verificationToken:string}>(
+    const { verificationToken } = await client.authenticatedJson<{ verificationToken: string }>(
       `${api}/${sub.subscription_id}/verification`, { method: "POST" });
     this.assertCurrentSubscription(endpointId, sub, client);
     return { ...this.status(endpointId, source), verificationToken };
@@ -99,91 +107,59 @@ export class CapabilityWebhooks {
     this.inbox.unsubscribe(endpointId, sub.subscription_id, true);
   }
 
-  async history(endpointId: string, source: string, replayReceipt?: string) {
-    const sub = this.inbox.webhook(endpointId, source);
-    if (!sub || sub.disabling) throw new Error("订阅已停用。");
-    const { client } = this.current(sub);
-    const path = api + "/" + sub.subscription_id;
-    if (replayReceipt !== undefined) {
-      if (!/^[0-9a-f]{64}$/.test(replayReceipt)) throw new Error("无效回执。");
-      await client.authenticatedJson(path + "/replay", { method: "POST", body: { receipt: replayReceipt } });
-    }
-    const result = await client.authenticatedJson<{ events: {
-      receipt:string; receivedAt:number|string; acknowledgedAt:number|string|null; attempts:number; replays:number;
-    }[] }>(path + "/history", { method: "POST" });
-    this.assertCurrentSubscription(endpointId, sub, client);
-    return result.events.filter(event => /^[a-f0-9]{64}$/.test(event.receipt)).map(event => ({
-      receipt:event.receipt, receivedAt:Number(event.receivedAt), acknowledged: Boolean(event.acknowledgedAt),
-      attempts:Number(event.attempts), replays:Number(event.replays),
-    }));
-  }
-
   async retryRemovals() {
     for (const row of this.inbox.pendingRemovals()) {
       try { await this.revoke(row.endpoint_id, row.source); } catch { /* Keep local tombstone until confirmed. */ }
     }
   }
 
-  async receive(
-    endpoint: PlatformEndpoint,
-    current: () => boolean,
-    read: (source: string, resourceId: string) => Promise<NormalizedInboundEvent | null>,
-    principal: Pick<PlatformEndpoint, "externalAppId" | "externalActorId"> = endpoint,
-  ) {
-    const leases: {valid:()=>boolean; failed:boolean}[] = [];
-    for (const sub of this.inbox.subscriptions(endpoint.id)) {
-      const lease = await this.receiveSource(endpoint, current, read, sub.source, principal);
-      if (lease) leases.push(lease);
-    }
-    return { valid: () => leases.every(lease => lease.valid()), failed: leases.some(lease => lease.failed) };
-  }
+  /**
+   * Handles a live `plugin_webhook:event` WebSocket invalidation pushed by Cloud.
+   * Re-reads the changed resource directly from the external source under live local credentials.
+   */
+  async deliverLiveEvent(
+    event: LiveWebhookEventInput,
+    resolve: (sub: WebhookSettings) => Promise<{
+      endpoint: PlatformEndpoint;
+      principal: Pick<PlatformEndpoint, "externalAppId" | "externalActorId">;
+      active: () => boolean;
+      read: (source: string, resourceId: string) => Promise<NormalizedInboundEvent | null>;
+    } | null>,
+  ): Promise<{ endpointId: string; accepted: boolean } | null> {
+    const sub = this.inbox.webhookBySubscriptionId(event.subscriptionId);
+    if (!sub || sub.disabling) return null;
 
-  private async receiveSource(
-    endpoint: PlatformEndpoint,
-    current: () => boolean,
-    read: (source: string, resourceId: string) => Promise<NormalizedInboundEvent | null>,
-    source: string,
-    principal: Pick<PlatformEndpoint, "externalAppId" | "externalActorId">,
-  ) {
-    const sub = this.inbox.webhook(endpoint.id, source);
-    if (!sub) return;
-    if (sub.disabling) {
-      await this.revoke(endpoint.id, source);
-      return;
+    const status = this.cloud()?.getStatusSnapshot();
+    if (!status?.user) return null;
+    const origin = status.serverUrl.replace(/\/+$/, "");
+    if (sub.cloud_origin !== origin || sub.cloud_user !== status.user.id) return null;
+
+    const dedupeKey = `${sub.subscription_id}:${event.eventId}`;
+    if (this.seenEvents.has(dedupeKey)) {
+      return { endpointId: sub.endpoint_id, accepted: false };
     }
-    if (sub.workspace !== principal.externalAppId || sub.actor !== principal.externalActorId) throw new Error("工作区变更，已暂停原订阅。");
-    const { client } = this.current(sub);
-    const path = `${api}/${sub.subscription_id}`;
-    const batch = await client.authenticatedJson<Batch>(path + "/pull", { method: "POST" });
-    const valid = () => {
-      const active = this.inbox.webhook(endpoint.id, source);
-      return current() && active?.subscription_id === sub.subscription_id && !active.disabling &&
-        this.current(sub).client === client && Date.now() < batch.expiresAt - 1000;
-    };
-    const ack: string[] = [];
-    const visited = new Set<string>();
-    let failed = false;
-    for (const item of batch.events) {
-      if (!valid()) throw new Error("订阅已停用或接收租约失效。");
-      if (!visited.has(item.resourceId)) {
-        try {
-          // A changed/deleted resource is always re-read under the live account scope.
-          const event = await read(sub.source, item.resourceId);
-          if (!valid()) throw new Error("订阅已停用或接收租约失效。");
-          if (event) this.inbox.accept(endpoint, [event]);
-          visited.add(item.resourceId);
-        } catch {
-          failed = true;
-          continue;
-        }
-      }
-      ack.push(item.id);
+
+    const target = await resolve(sub);
+    if (!target || !target.active()) return null;
+    if (sub.workspace !== target.principal.externalAppId || sub.actor !== target.principal.externalActorId) {
+      return null;
     }
-    if (!valid()) throw new Error("订阅已停用或接收租约失效。");
-    if (ack.length) {
-      await client.authenticatedJson(path + "/ack", { method: "POST", body: { ids: ack, lease: batch.lease } });
+
+    const inbound = await target.read(sub.source, event.resourceId);
+    if (!target.active()) return null;
+    const latest = this.inbox.webhook(sub.endpoint_id, sub.source);
+    if (!latest || latest.disabling || latest.subscription_id !== sub.subscription_id) return null;
+
+    if (this.seenEvents.size >= MAX_SEEN_EVENTS) {
+      const oldest = this.seenEvents.values().next().value;
+      if (oldest) this.seenEvents.delete(oldest);
     }
-    if (!failed) this.inbox.synced(endpoint.id, sub.subscription_id, batch.verified);
-    return { valid, failed };
+    this.seenEvents.add(dedupeKey);
+
+    if (inbound) {
+      this.inbox.accept(target.endpoint, [inbound]);
+    }
+    this.inbox.synced(sub.endpoint_id, sub.subscription_id, true);
+    return { endpointId: sub.endpoint_id, accepted: Boolean(inbound) };
   }
 }

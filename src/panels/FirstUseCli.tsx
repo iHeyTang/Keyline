@@ -49,7 +49,6 @@ async function waitForJob<T extends RuntimeInstallJob | RuntimeLoginJob>(
       if (!next || next.jobId !== initial.jobId) throw new Error("未能获取进度，请重新检查。");
       job = next;
     }
-    if (job.status !== "succeeded") throw new Error(job.error || "操作未完成，请重试。");
     return job;
   } catch (error) {
     if (!signal.aborted && job.status === "running") cancel();
@@ -81,7 +80,9 @@ export function useFirstUseCli(
     setPhase("idle");
     setTarget(undefined);
   };
-  const connect = async (choice: Target, action: "check" | "connect" | "pick" | "configure" | "continue") => {
+  const connect = async (
+    choice: Target, action: "check" | "connect" | "pick" | "configure" | "continue",
+  ) => {
     if (active.current) return;
     const operation = new AbortController();
     active.current = operation;
@@ -100,8 +101,13 @@ export function useFirstUseCli(
         provider = await rpc<RuntimeProviderRecord>("runtime_setup_path", { preset: entry.preset, command });
       } else if (!provider && entry && action === "connect") {
         setPhase("installing");
-        const started = await rpc<RuntimeInstallJob>("runtime_install_start", { preset: entry.preset, installOnly: true });
+        const started = await rpc<RuntimeInstallJob>("runtime_install_start", {
+          preset: entry.preset, installOnly: true,
+        });
         const installed = await waitForJob(rpc, "install", started, signal, () => {});
+        if (installed.status !== "succeeded") {
+          throw new Error(installed.error || tr("操作未完成，请重试。", "The operation did not complete. Try again."));
+        }
         provider = await probeRuntimeProvider(rpc, installed.providerId);
       }
       signal.throwIfAborted();
@@ -141,13 +147,16 @@ export function useFirstUseCli(
           ...(entry.preset === "kimi" ? { kimiRegion: site === "external" ? "global" : "mainland-cn" } : {}),
         });
         let opened = "";
-        await waitForJob(rpc, "login", started, signal, job => {
+        const signedIn = await waitForJob(rpc, "login", started, signal, job => {
           setLogin(job);
           if (job.authUrl && !job.opensBrowser && job.authUrl !== opened) {
             opened = job.authUrl;
             void invoke("agent_runtime_open_url", { url: job.authUrl }).catch(() => {});
           }
         });
+        if (signedIn.status !== "succeeded") {
+          throw new Error(signedIn.error || tr("操作未完成，请重试。", "The operation did not complete. Try again."));
+        }
         signal.throwIfAborted();
         setLogin(undefined);
         status = await check();
