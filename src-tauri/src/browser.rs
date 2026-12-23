@@ -297,6 +297,13 @@ pub(crate) fn initialize(app: &AppHandle) {
                         );
                         enqueue_sidecar(event);
                     }
+                    "passkey_unsupported" => {
+                        let _ = handle.emit_to(
+                            crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+                            "browser-passkey-unsupported",
+                            event,
+                        );
+                    }
                     "new_tab" | "user_interact" | "user_edit" => {
                         enqueue_sidecar(event);
                     }

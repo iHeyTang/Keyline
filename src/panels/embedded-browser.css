@@ -651,6 +651,65 @@
   cursor: default;
 }
 
+/* Informational notice strip (e.g. macOS WKWebView Passkey restriction) */
+.eb-passkey-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--pp-hairline);
+  background: color-mix(in srgb, var(--keyline-accent, #0a84ff) 7%, var(--pp-window-bg));
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  line-height: 1.4;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.eb-passkey-icon {
+  color: var(--keyline-accent, #0a84ff);
+  flex-shrink: 0;
+}
+
+.eb-passkey-copy {
+  flex: 1 1 220px;
+  min-width: 0;
+  user-select: text;
+}
+
+.eb-passkey-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.eb-passkey-close {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--pp-glass-ink-muted);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.eb-passkey-close:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
 /* Inline subtle error notice */
 .eb-error-strip {
   display: flex;
