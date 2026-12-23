@@ -330,7 +330,7 @@ export class WorkspaceStore {
     }
   }
 
-  initialize() {
+  initialize(options?: { deferPostV11Indexes?: boolean }) {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS organizations (
         id TEXT PRIMARY KEY,
@@ -684,7 +684,6 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS quick_actions_project_idx ON quick_actions(project_id, pinned DESC, sort_order ASC, created_at ASC);
       CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
-      CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
@@ -711,6 +710,11 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
       CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
     `);
+    if (!options?.deferPostV11Indexes) {
+      this.db.exec(`
+        CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC);
+      `);
+    }
   }
 
   migrateLegacyDataToDefaultOrgIfNeeded(at = Date.now()) {

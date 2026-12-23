@@ -472,7 +472,7 @@ export class AgentStore {
         dbPath,
         dataDir: directory,
         currentAppVersion: KEYLINE_APP_VERSION,
-        ensureLatestBaseSchema: () => this.ensureLatestBaseSchema(),
+        ensureLatestBaseSchema: (options) => this.ensureLatestBaseSchema(options),
         stores: {
           workspace: this.workspace,
           memory: this.memory,
@@ -500,7 +500,7 @@ export class AgentStore {
     this.cleanupStaleStagedUploads();
   }
 
-  private ensureLatestBaseSchema(): void {
+  private ensureLatestBaseSchema(options?: { preMigration?: boolean }): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, request_id TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL, assistant_id TEXT NOT NULL,
@@ -577,7 +577,7 @@ export class AgentStore {
     this.background.initialize();
     this.db.exec(AUTOMATION_DELIVERIES_V20);
     this.db.exec(SCHEDULE_RUN_RESULTS_V22);
-    this.workspace.initialize();
+    this.workspace.initialize({ deferPostV11Indexes: options?.preMigration });
     this.connectors.initialize();
     this.fts.initialize();
     this.audit.initialize();
