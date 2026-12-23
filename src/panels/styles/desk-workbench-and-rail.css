@@ -6989,6 +6989,17 @@
  * ============================================================================ */
 .pp-approval-dock-panel[data-secret="true"] .pp-approval-dock-scroll {
   max-height: 360px;
+  padding-bottom: 0;
+}
+
+.pp-approval-dock-panel[data-secret="true"] .pp-secret-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+  margin: 2px -13px 0;
+  padding: 8px 13px 10px;
+  background: var(--pp-paper-bg);
+  border-top: 1px solid var(--pp-hairline);
 }
 
 .pp-secret-blind-form {

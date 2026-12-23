@@ -519,6 +519,23 @@ test("approval dock, blind secret form, and inbox cards enable text selection an
   assert.match(chatCss, /\.pp-decision-summary\s*\{[^}]*user-select:\s*text;/);
 });
 
+test("blind secret approval dock keeps submit and cancel actions sticky at the bottom when fields overflow", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { fileURLToPath } = await import("node:url");
+  const { dirname, join } = await import("node:path");
+  const here = dirname(fileURLToPath(import.meta.url));
+  const railCss = readFileSync(join(here, "../panels/styles/desk-workbench-and-rail.css"), "utf8");
+
+  assert.match(
+    railCss,
+    /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-approval-dock-scroll\s*\{[^}]*max-height:\s*360px;[^}]*padding-bottom:\s*0;/,
+  );
+  assert.match(
+    railCss,
+    /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-actions\s*\{[^}]*position:\s*sticky;[^}]*bottom:\s*0;[^}]*background:\s*var\(--pp-paper-bg\);/,
+  );
+});
+
 test("approval cards stack metadata badges above full-width titles so badges never squeeze the description", async () => {
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
