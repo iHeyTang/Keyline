@@ -174,10 +174,13 @@ function npmFixtureEnv(profile, path) {
 }
 
 function assertSystemTools(fixtureEnv, cwd, expectedSystemNode) {
+  const entries = expectedSystemNode ? [expectedSystemNode, systemBin] : [systemBin];
+  assert.deepEqual(fixtureEnv.PATH.split(delimiter), entries);
   for (const command of ["node.exe", "npm.cmd"]) {
-    const probe = spawnSync(where, [command], { cwd, env: fixtureEnv, encoding: "utf8" });
-    assert.equal(probe.status, expectedSystemNode ? 0 : 1, probe.stdout + probe.stderr);
-    if (expectedSystemNode) assert.equal(normalize(probe.stdout.trim()).toLowerCase(), join(expectedSystemNode, command).toLowerCase());
+    // Rely on the native lookup result without decoding the Unicode path it finds.
+    const probe = spawnSync(where, ["/q", "$PATH:" + command], { cwd, env: fixtureEnv });
+    assert.ifError(probe.error);
+    assert.equal(probe.status, expectedSystemNode ? 0 : 1, `Unexpected PATH lookup for ${command}`);
   }
 }
 
