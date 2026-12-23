@@ -368,6 +368,8 @@ export async function runClaudeStreamControl(
     }
   };
 
+  const effectiveUpstreamAutoReviewed = options.upstreamAutoReviewed === true || reattachState?.upstreamAutoReviewed === true;
+
   const detachForBrokerRestart = (): BrokerAdapterAttachState | null => {
     if (!brokerHandle || !brokerHandle.isAlive()) return null;
     detachedForRestart = true;
@@ -378,6 +380,7 @@ export async function runClaudeStreamControl(
       brokerProcId: brokerHandle.procId,
       lastSeq,
       ...(boundSessionId ? { externalSessionId: boundSessionId } : {}),
+      ...(effectiveUpstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
       collectedText,
       fallbackLastText,
       ...(finalJsonResult ? { finalJsonResult } : {}),
@@ -432,6 +435,7 @@ export async function runClaudeStreamControl(
       : undefined;
     const described = describeClaudeToolRequest(engineLabel, toolName, toolInput);
     const pluginName = /^mcp__keyline__([a-zA-Z0-9_]+)$/.exec(toolName)?.[1];
+    const isForeignMcp = toolName.startsWith("mcp__") && !pluginName;
     const permissionKind = pluginName === "workspace_read_command" || isKeylineOwnedTempTool(pluginName) ? "mcp" : described.kindHint;
     const classified = classifyPluginTool(pluginName, safetyMode, request.resolvePluginToolRisk)
       ?? classifyRuntimePermissionAction(
@@ -439,7 +443,7 @@ export async function runClaudeStreamControl(
       permissionKind,
       toolInput,
       safetyMode,
-      { cwd: request.cwd },
+      { cwd: request.cwd, ...(isForeignMcp ? { foreignMcp: true } : {}) },
     );
 
     const command = typeof described.detail.command === "string" ? described.detail.command : undefined;
@@ -461,31 +465,34 @@ export async function runClaudeStreamControl(
 
     const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
     const isHighRiskCmd = commandRisk?.level === "high_risk";
-    const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
     const manualRemoval = safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
     const hasRmCommand = manualRemoval || (commandRisk !== undefined && commandRisk.level !== "none");
-    const toolKey = classified.actionKind === "external_send"
-      ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
-      : (isWorkspaceCleanupCmd && inspection.grantRule?.canSession
-        ? `${classified.actionKind}:${inspection.grantRule.exactKey}`
-        : toolName.toLowerCase());
+    const isShellTool = /^(?:bash|shell|terminal)$/i.test(toolName);
+    // Never fall back to blanket `"bash"` session allow — require a concrete scoped grantRuleKey
+    // for shell tools so Keyline's host policy & project grants stay authoritative.
+    const toolKey = isShellTool || classified.actionKind === "external_send"
+      ? (inspection.grantRule ? `${classified.actionKind}:${inspection.grantRule.exactKey}` : "")
+      : toolName.toLowerCase();
     let allow = false;
     let sessionAllow = false;
     let denyMessage = "用户在 Keyline 审批弹窗中拒绝了该操作。";
 
     const deferToAiReviewer = safetyMode === "auto_approve"
-      && options.upstreamAutoReviewed !== true
+      && !effectiveUpstreamAutoReviewed
       && request.aiAutoReviewEnabled === true
       && Boolean(request.onPermissionRequest)
       && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, permissionKind, toolInput);
 
-    const splitNote = toolName.toLowerCase() === "bash" ? splitNativeQaRemovalRetryNote(command, safetyMode) : undefined;
+    const splitNote = isShellTool ? splitNativeQaRemovalRetryNote(command, safetyMode) : undefined;
     if (splitNote) {
       denyMessage = splitNote;
       emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${splitNote}` });
     } else if (
-      (classified.decision === "allow" && !deferToAiReviewer && !manualRemoval)
-      || (classified.decision === "ask" && !isHighRiskCmd && !manualRemoval && toolKey && sessionAllowedTools.has(toolKey))
+      // CRITICAL: when Claude's native `auto` classifier explicitly escalated a call
+      // (`effectiveUpstreamAutoReviewed`), NEVER silently allow via static `classified.decision === "allow"`.
+      // Always route through `onPermissionRequest` so Keyline's unified policy + project grants decide.
+      (classified.decision === "allow" && !deferToAiReviewer && !manualRemoval && !effectiveUpstreamAutoReviewed)
+      || (!effectiveUpstreamAutoReviewed && classified.decision === "ask" && !isHighRiskCmd && !manualRemoval && toolKey && sessionAllowedTools.has(toolKey))
     ) {
       allow = true;
     } else if (classified.decision === "reject") {
@@ -512,7 +519,7 @@ export async function runClaudeStreamControl(
               engine: engineLabel,
               cwd: request.cwd,
               ...described.detail,
-              ...(options.upstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
+              ...(effectiveUpstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
               ...(deferToAiReviewer ? { staticAutoApproveDecision: classified.decision } : {}),
               ...buildInspectionDetailFields(inspection),
             }),
@@ -524,7 +531,7 @@ export async function runClaudeStreamControl(
                 actionKind: classified.actionKind,
                 permGroupKey: toolKey,
                 hasRmCommand,
-                canSession: !manualRemoval && inspection.grantRule?.canSession !== false,
+                canSession: !manualRemoval && Boolean(toolKey) && inspection.grantRule?.canSession !== false,
                 toolName,
                 toolInput,
               });
@@ -538,7 +545,7 @@ export async function runClaudeStreamControl(
         pendingPermissions.delete(requestId);
         allow = decision.status === "approved";
         sessionAllow = !manualRemoval && isSessionApprovalChoice(decision);
-        if (allow && sessionAllow && toolKey && inspection.grantRule?.canSession !== false) {
+        if (allow && sessionAllow && toolKey && !isShellTool && inspection.grantRule?.canSession !== false) {
           sessionAllowedTools.add(toolKey);
         }
         if (!allow && decision.note?.trim()) {
@@ -569,9 +576,9 @@ export async function runClaudeStreamControl(
         behavior: "allow",
         updatedInput: toolInput,
       };
-      // Never grant blanket child-CLI Bash permissions on external_send or rm-bearing commands;
-      // Keyline enforces scoped grants and high-risk blocks authoritatively.
-      if (sessionAllow && classified.actionKind !== "external_send" && !hasRmCommand && permissionSuggestions && permissionSuggestions.length > 0) {
+      // Keep Keyline host authoritative for shell commands, external_send, and rm-bearing actions;
+      // never grant blanket child-CLI Bash rules that bypass Keyline's project/require_ask policies.
+      if (sessionAllow && !isShellTool && classified.actionKind !== "external_send" && !hasRmCommand && permissionSuggestions && permissionSuggestions.length > 0) {
         responsePayload.updatedPermissions = permissionSuggestions;
       }
       sendFrame({

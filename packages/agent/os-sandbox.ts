@@ -172,7 +172,7 @@ export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions =
     for (const dir of writeDirs) {
       lines.push(`(allow file-write* (subpath "${escapeSbplString(dir)}"))`);
     }
-  } else if (mode === "workspace_write" || mode === "approve_high_risk") {
+  } else if (mode === "workspace_write" || mode === "approve_high_risk" || mode === "auto_approve") {
     const writeDirs = new Set<string>([
       "/tmp",
       "/private/tmp",

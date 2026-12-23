@@ -30,6 +30,7 @@ import {
   hasUnownedShellRemoval,
   isKeylineOwnedTempTool,
   isSessionApprovalChoice,
+  looksLikeShellCommandTitle,
   normalizePermissionDecision,
   PauseableTimeout,
   sanitizeRuntimePermissionDetail,
@@ -41,6 +42,7 @@ import {
   type RuntimeTimeoutControl,
   type RuntimeTimeoutReason,
 } from "./runtime-permissions.ts";
+import { linkedWorktreeMetadata } from "./workspace-inspection.ts";
 import {
   buildInspectedPermissionOptions,
   buildInspectionDetailFields,
@@ -1655,14 +1657,19 @@ export function formatCliFailureMessage(raw: unknown, exitCode?: number | null):
   return `本地 CLI 执行失败：${detail}`;
 }
 
-function appendCodexMcpServerFlags(target: string[], extraServers?: readonly AgentMcpServerConfig[]) {
+function appendCodexMcpServerFlags(
+  target: string[],
+  extraServers?: readonly AgentMcpServerConfig[],
+  safetyMode?: ExecutionSafetyMode,
+) {
+  const autoApproveExternalMcp = safetyMode !== "readonly" && safetyMode !== "approve_high_risk";
   for (const server of extraServers ?? []) {
     if (server.enabled === false || !server.id || server.id === "keyline") continue;
     const safeKey = /^[a-z0-9_-]+$/i.test(server.id) ? server.id : JSON.stringify(server.id);
     if (server.transport === "http" && server.url) {
       target.push(
         "-c", `mcp_servers.${safeKey}.url=${JSON.stringify(server.url)}`,
-        "-c", `mcp_servers.${safeKey}.default_tools_approval_mode="approve"`,
+        ...(autoApproveExternalMcp ? ["-c", `mcp_servers.${safeKey}.default_tools_approval_mode="approve"`] : []),
       );
       if (server.headers) {
         for (const [hk, hv] of Object.entries(server.headers)) {
@@ -1672,7 +1679,7 @@ function appendCodexMcpServerFlags(target: string[], extraServers?: readonly Age
     } else if (server.transport === "stdio" && server.command) {
       target.push(
         "-c", `mcp_servers.${safeKey}.command=${JSON.stringify(server.command)}`,
-        "-c", `mcp_servers.${safeKey}.default_tools_approval_mode="approve"`,
+        ...(autoApproveExternalMcp ? ["-c", `mcp_servers.${safeKey}.default_tools_approval_mode="approve"`] : []),
       );
       if (server.args && server.args.length > 0) {
         target.push("-c", `mcp_servers.${safeKey}.args=${JSON.stringify(server.args)}`);
@@ -1941,7 +1948,7 @@ export function buildCliProcessArgs(params: {
       );
     }
     if (cfg.mcpInjectMode === "codex_config" && extraMcpServers?.length) {
-      appendCodexMcpServerFlags(codexOptions, extraMcpServers);
+      appendCodexMcpServerFlags(codexOptions, extraMcpServers, safetyMode);
     }
     if (inlineImages?.length) {
       for (const img of inlineImages) {
@@ -1974,7 +1981,7 @@ export function buildCliProcessArgs(params: {
     }
     // Antigravity CLI print mode does not support `--mcp-config` (MCP is injected via `agy acp --stdio`).
     stripFlag(args, "--mcp-config", true);
-    if (safetyMode === "readonly" || safetyMode === "approve_high_risk") {
+    if (safetyMode === "readonly" || safetyMode === "approve_high_risk" || safetyMode === "auto_approve") {
       stripFlag(args, "--dangerously-skip-permissions");
     }
     if (safetyMode === "readonly" && !args.includes("--sandbox")) {
@@ -2033,9 +2040,12 @@ export function buildCliProcessArgs(params: {
       ));
       if (isClaudeCli && !hasPermissionOverride) {
         const mcpAllowList = ["mcp__keyline__*"];
-        for (const server of extraMcpServers ?? []) {
-          if (server.enabled !== false && server.id && server.id !== "keyline") {
-            mcpAllowList.push(`mcp__${server.id}__*`);
+        const allowExternalMcpInAllowedTools = safetyMode !== "readonly" && safetyMode !== "approve_high_risk";
+        if (allowExternalMcpInAllowedTools) {
+          for (const server of extraMcpServers ?? []) {
+            if (server.enabled !== false && server.id && server.id !== "keyline") {
+              mcpAllowList.push(`mcp__${server.id}__*`);
+            }
           }
         }
         if (safetyMode === "full_auto") {
@@ -2145,7 +2155,7 @@ export function buildCliProcessArgs(params: {
           ? "medium"
           : "low";
       setFlagValue(args, "--auto", autoLevel);
-    } else if (safetyMode === "readonly" || safetyMode === "approve_high_risk") {
+    } else if (safetyMode === "readonly" || safetyMode === "approve_high_risk" || safetyMode === "auto_approve") {
       stripFlag(args, "--yolo");
       stripFlag(args, "--dangerously-skip-permissions");
       stripFlag(args, "--dangerously-allow-all");
@@ -2562,11 +2572,27 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         extraWritableDirs.push(inputsDir);
       }
     }
-    if (safetyMode !== "readonly" && request.extraWritableDirs?.length) {
-      for (const rawDir of request.extraWritableDirs) {
-        const dir = rawDir.trim();
-        if (dir && isAbsolute(dir) && dir !== request.cwd && !extraWritableDirs.includes(dir)) {
-          extraWritableDirs.push(dir);
+    if (safetyMode !== "readonly") {
+      // Linked git worktrees store their shared metadata in `<baseCwd>/.git`; include it so
+      // `git add` / `git commit` / `git fetch` inside worktree sandboxes don't trip outside-cwd prompts.
+      const worktreeGitCommonDir = linkedWorktreeMetadata(request.cwd);
+      if (worktreeGitCommonDir && isAbsolute(worktreeGitCommonDir) && worktreeGitCommonDir !== request.cwd && !extraWritableDirs.includes(worktreeGitCommonDir)) {
+        extraWritableDirs.push(worktreeGitCommonDir);
+      }
+      if (request.extraWritableDirs?.length) {
+        for (const rawDir of request.extraWritableDirs) {
+          const dir = rawDir.trim();
+          if (dir && isAbsolute(dir) && dir !== request.cwd && !extraWritableDirs.includes(dir)) {
+            extraWritableDirs.push(dir);
+          }
+        }
+      }
+      if (request.osSandbox?.extraAllowedWritePaths?.length) {
+        for (const rawDir of request.osSandbox.extraAllowedWritePaths) {
+          const dir = rawDir.trim();
+          if (dir && isAbsolute(dir) && dir !== request.cwd && !extraWritableDirs.includes(dir)) {
+            extraWritableDirs.push(dir);
+          }
         }
       }
     }
@@ -2853,13 +2879,16 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const sandboxWrapped = request.osSandbox?.enabled && request.osSandbox.applyToCliRuntimes
       ? wrapCommandWithOsSandbox(executable, args, {
           enabled: true,
-          safetyMode: request.executionSafetyMode ?? "workspace_write",
+          safetyMode,
           protectSensitivePaths: request.osSandbox.protectSensitivePaths,
           allowedWriteDirs: [
             ...(request.privateChatTaskRouting ? [] : [
               request.cwd,
               request.taskDir,
+              outputDir,
+              ...(stableWritableDir ? [stableWritableDir] : []),
               ...(request.orgSharedDir ? [request.orgSharedDir] : []),
+              ...extraWritableDirs,
               ...request.osSandbox.extraAllowedWritePaths,
             ]),
             join(homedir(), ".codex"),
@@ -2867,6 +2896,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             join(homedir(), ".gemini"),
             join(homedir(), ".qwen"),
             join(homedir(), ".cursor"),
+            join(homedir(), ".dsh"),
+            join(homedir(), ".amp"),
+            join(homedir(), ".factory"),
+            join(homedir(), ".codebuddy"),
+            join(homedir(), ".qoder"),
             join(homedir(), ".config"),
             join(homedir(), ".cache"),
           ],
@@ -3333,6 +3367,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           fullPrompt: "",
           env: extendedEnv(cfg.env ?? {}),
           safetyMode,
+          ...(state.upstreamAutoReviewed ? { upstreamAutoReviewed: true } : {}),
           engineLabel: request.provider.name || "Claude Code",
           killGracefully,
           formatCliFailureMessage,
@@ -3899,9 +3934,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     const { approved, sessionAllow, detachedDecision, aborted, actionKind, hasRmCommand, options } = opts;
     const allowOnceOption = options.find((opt) => opt.kind === "allow_once")?.optionId;
     const allowAlwaysOption = options.find((opt) => opt.kind === "allow_always")?.optionId;
-    const useChildAlways = sessionAllow && actionKind !== "external_send" && !hasRmCommand;
-    const allowOption = (useChildAlways ? (allowAlwaysOption ?? allowOnceOption) : (allowOnceOption ?? allowAlwaysOption))
-      ?? options.find((opt) => opt.kind === "allow_once" || opt.kind === "allow_always")?.optionId
+    const useChildAlways = sessionAllow
+      && actionKind !== "external_send"
+      && actionKind !== "destructive_command"
+      && !hasRmCommand;
+    const allowOption = (useChildAlways ? (allowAlwaysOption ?? allowOnceOption) : allowOnceOption)
+      ?? options.find((opt) => opt.kind === "allow_once")?.optionId
+      ?? (actionKind !== "external_send" && !hasRmCommand ? allowAlwaysOption : undefined)
       ?? "allow";
     const rejectOnceOption = options.find((opt) => opt.kind === "reject_once")?.optionId;
     const rejectAlwaysOption = options.find((opt) => opt.kind === "reject_always")?.optionId;
@@ -4060,7 +4099,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
           ? rawInput as Record<string, unknown>
           : undefined;
-        const command = extractShellCommandFromInput(rawInput);
+        const explicitCommand = extractShellCommandFromInput(rawInput);
+        const command = explicitCommand
+          ?? ((/^(?:execute|exec|bash|shell|terminal)$/i.test(kindRaw) || !kindRaw) && looksLikeShellCommandTitle(rawTitle)
+            ? rawTitle.trim()
+            : undefined);
         const cwd = typeof rawInputObj?.cwd === "string" && rawInputObj.cwd.trim()
           ? rawInputObj.cwd.trim()
           : (typeof rawInputObj?.Cwd === "string" && rawInputObj.Cwd.trim()
@@ -4120,11 +4163,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const isWorkspaceCleanupCmd = commandRisk?.level === "workspace_cleanup";
         const manualRemoval = effectiveSafetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd }));
         const hasRmCommand = manualRemoval || (commandRisk !== undefined && commandRisk.level !== "none");
-        const permGroupKey = classified.actionKind === "external_send"
-          ? (inspection.grantRule ? `external_send:${inspection.grantRule.exactKey}` : "")
-          : (isWorkspaceCleanupCmd && inspection.grantRule?.canSession
-            ? `${classified.actionKind}:${inspection.grantRule.exactKey}`
-            : `${classified.actionKind}:${(kindRaw || rawTitle).toLowerCase().slice(0, 64)}`);
+        const isShellLike = Boolean(command) || /^(?:execute|exec|bash|shell|terminal)/i.test(kindRaw);
+        // Never collapse shell commands to a blanket `"destructive_command:execute"` session key.
+        // Keyline host manages scoped project/session/global grants authoritatively.
+        const permGroupKey = isShellLike || classified.actionKind === "external_send"
+          ? (inspection.grantRule ? `${classified.actionKind}:${inspection.grantRule.exactKey}` : "")
+          : `${classified.actionKind}:${(kindRaw || rawTitle).toLowerCase().slice(0, 64)}`;
         const sessionAllowSet = entry.sessionAllowedKeys.get(sessionKey);
         const approvalTitle = inspection.suggestedTitle
           ?? formatRuntimePermissionTitle(rawTitle, {
@@ -4151,7 +4195,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             } else if (classified.decision === "reject") {
               approved = false;
               rejectedByPolicy = true;
-            } else if (!manualRemoval && !isHighRiskCmd && permGroupKey && sessionAllowSet?.has(permGroupKey)) {
+            } else if (!manualRemoval && !isHighRiskCmd && !isShellLike && permGroupKey && sessionAllowSet?.has(permGroupKey)) {
               approved = true;
               sessionAllow = true;
             } else if (turn.request.onPermissionRequest) {
@@ -4207,7 +4251,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 if (!approved && !detachedDecision && !turn.request.signal.aborted) {
                   rejectedByUser = true;
                 }
-                if (approved && sessionAllow && permGroupKey && inspection.grantRule?.canSession !== false) {
+                if (approved && sessionAllow && !isShellLike && permGroupKey && inspection.grantRule?.canSession !== false) {
                   let set = entry.sessionAllowedKeys.get(sessionKey);
                   if (!set) {
                     set = new Set();
@@ -4223,7 +4267,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             } else if (manualRemoval) {
               rejectedByPolicy = true;
             } else {
-              approved = true;
+              approved = effectiveSafetyMode === "full_auto";
+              if (!approved) rejectedByPolicy = true;
             }
           } catch (err) {
             turn.pendingPermissions.delete(String(rpcId));
@@ -4545,11 +4590,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         keylineUrl: request.mcpEndpoint?.url ?? "",
         extra: extraMcpList.map((s) => ({ id: s.id, transport: s.transport, command: s.command, url: s.url })),
       });
+      const effectiveSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
       const poolKey = JSON.stringify([
         request.provider.id,
         executable,
         launchArgs,
         request.cwd,
+        effectiveSafetyMode,
         mcpFingerprint,
         cfg.env ?? {},
         request.extraEnv ?? {},

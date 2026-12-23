@@ -134,14 +134,19 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     classifyRuntimePermissionAction("Run command", "execute", { command: "git status" }, "auto_approve").decision,
     "allow",
   );
-  // A temp path does not authorize shell removal under Auto Review.
+  // Proven safe_temp & disposable workspace_cleanup pass static classification under Auto Review
+  // (AI reviewer still reviews them semantically, while high-risk & unowned source deletion stay ask).
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf /tmp/demo" }, "auto_approve").decision,
-    "ask",
+    "allow",
   );
-  // High-risk destructive command, workspace cleanup, extension write, and external send still ask user under auto_approve
+  // High-risk destructive command, unowned source deletion, extension write, and external send still ask under auto_approve
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf ~/Documents" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -f src/App.tsx" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(
@@ -158,7 +163,7 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
   );
   assert.equal(
     classifyAcpPermissionRequest("Run rm -rf dist", { toolCall: { kind: "execute", rawInput: { command: "rm -rf dist" } } }, "auto_approve").decision,
-    "ask",
+    "allow",
   );
 
   // Store persists auto_approve cleanly on partner profile
@@ -417,14 +422,14 @@ rl.on("line", (line) => {
     const resp = msg.response?.response;
     results.decisions.push({ rid, behavior: resp?.behavior, message: resp?.message, hasUpdatedPerms: Boolean(resp?.updatedPermissions) });
     if (rid === "ctl-bash-1") {
-      // Second Bash call in same session should auto-allow via session allowlist!
+      // Second Bash call matching the same scoped command (opscli deploy) should auto-allow via Keyline session grant!
       send({
         type: "control_request",
         request_id: "ctl-bash-2",
         request: {
           subtype: "can_use_tool",
           tool_name: "Bash",
-          input: { command: "opscli app version" },
+          input: { command: "opscli deploy status" },
         },
       });
     } else if (rid === "ctl-bash-2") {
@@ -503,7 +508,8 @@ rl.on("line", (line) => {
   assert.equal(parsed.hasPermStdio, true);
   assert.equal(parsed.decisions.length, 3);
   assert.equal(parsed.decisions[0].behavior, "allow");
-  assert.equal(parsed.decisions[0].hasUpdatedPerms, true);
+  // Shell tools MUST NOT forward blanket `updatedPermissions` (e.g. `Bash`) to the child CLI so Keyline stays authoritative!
+  assert.equal(parsed.decisions[0].hasUpdatedPerms, false);
   assert.equal(parsed.decisions[1].behavior, "allow");
   assert.equal(parsed.decisions[2].behavior, "deny");
   assert.equal(parsed.decisions[2].message, "不要改这个文件");
@@ -549,13 +555,13 @@ rl.on("line", (line) => {
     });
   } else if (msg.id === "agy-perm-1") {
     chosenOptions.push(msg.result?.outcome?.optionId);
-    // Second permission of same kind should auto-approve via session allowlist!
+    // Second permission of same scoped command (opscli deploy) should auto-approve via Keyline session grant!
     send({
       jsonrpc: "2.0",
       id: "agy-perm-2",
       method: "session/request_permission",
       params: {
-        toolCall: { title: "再次执行命令", kind: "execute", rawInput: { command: "opscli app version" } },
+        toolCall: { title: "再次执行命令", kind: "execute", rawInput: { command: "opscli deploy status" } },
         options: [
           { optionId: "once_opt", kind: "allow_once" },
           { optionId: "always_opt", kind: "allow_always" },
@@ -626,7 +632,8 @@ rl.on("line", (line) => {
   assert.equal(snap.runs[0].status, "completed", snap.runs[0].error);
   const parsed = JSON.parse(snap.messages.at(-1).text);
   assert.deepEqual(parsed.args.slice(0, 2), ["acp", "--stdio"]);
-  assert.deepEqual(parsed.chosenOptions, ["always_opt", "always_opt"]);
+  // Child ACP runtime stays on `once_opt` for shell commands so Keyline's host policy remains authoritative!
+  assert.deepEqual(parsed.chosenOptions, ["once_opt", "once_opt"]);
 });
 
 test("Rejecting a live runtime permission approval inside a background Matter does not cancel the Matter", async (t) => {

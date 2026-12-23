@@ -46,7 +46,7 @@ test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test script
   assert.equal(analysis.hasOtherHighRisk, false);
   assert.equal(isHighRiskDestructiveCommand(realWorldTestScript), false);
 
-  // Syntactic temp classification does not grant raw removal in Auto Review.
+  // Proven safe_temp passes static classification under Auto Review so AI review can judge intent cleanly.
   assert.equal(
     classifyRuntimePermissionAction(
       "Run superun-macbuild full npm test suite",
@@ -54,7 +54,7 @@ test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test script
       { CommandLine: realWorldTestScript },
       "auto_approve",
     ).decision,
-    "ask",
+    "allow",
   );
   assert.equal(
     classifyAcpPermissionRequest(
@@ -62,7 +62,7 @@ test("classifyDestructiveCommandRisk classifies mktemp + trap + /tmp test script
       { toolCall: { kind: "execute", rawInput: { CommandLine: realWorldTestScript } } },
       "auto_approve",
     ).decision,
-    "ask",
+    "allow",
   );
 
   // Under workspace_write, it asks normally without a red high-risk warning and offers session allow
@@ -89,15 +89,19 @@ test("the split policy recognizes removal mixed with local verification", () => 
   assert.equal(shouldSplitQaAndRemoval("xcrun simctl io booted screenshot /tmp/demo.png; unlink src/Demo.swift"), true);
   assert.equal(shouldSplitQaAndRemoval(qa), false);
   assert.equal(shouldSplitQaAndRemoval(removeSource), false);
-  assert.equal(shouldSplitQaAndRemoval(`${qa}; rm -f /tmp/foo`), true);
+  // Proven safe_temp and disposable build-dir cleanup do NOT force split-retry interruption.
+  assert.equal(shouldSplitQaAndRemoval(`${qa}; rm -f /tmp/foo`), false);
+  assert.equal(shouldSplitQaAndRemoval("npm run test; unlink build/report"), false);
+  // Unowned/unguarded variable or source-file deletion mixed with QA MUST still trigger split-retry.
   assert.equal(shouldSplitQaAndRemoval('xcodegen generate; rm -rf "$OUTPUT"'), true);
-  assert.equal(shouldSplitQaAndRemoval("npm run test; unlink build/report"), true);
   assert.equal(shouldSplitQaAndRemoval(`${qa}; printf '%s\\n' '${removeSource}'`), false);
   assert.equal(shouldSplitQaAndRemoval(`${qa}\ncat <<'EXAMPLE'\n${removeSource}\nEXAMPLE`), false);
   assert.equal(shouldSplitQaAndRemoval(`printf 'fixture\n${removeSource}\n'\n${qa}`), false);
   assert.equal(hasUnownedShellRemoval("unlink tracked-note.txt"), true);
-  assert.equal(hasUnownedShellRemoval("rm /tmp/demo.swift"), true);
-  assert.equal(hasUnownedShellRemoval("rm -rf build"), true);
+  assert.equal(hasUnownedShellRemoval("rm -f DemoTests/TempSnapshotTests.swift"), true);
+  assert.equal(hasUnownedShellRemoval("rm -rf ~/Documents"), true);
+  assert.equal(hasUnownedShellRemoval("rm /tmp/demo.swift"), false);
+  assert.equal(hasUnownedShellRemoval("rm -rf build"), false);
   assert.equal(hasUnownedShellRemoval("command -v rm"), false);
   assert.equal(hasUnownedShellRemoval("git status --short"), false);
 });
@@ -150,8 +154,8 @@ test("classifyDestructiveCommandRisk classifies disposable workspace build clean
     assert.equal(isHighRiskDestructiveCommand(cmd), false);
     assert.equal(
       classifyRuntimePermissionAction("Run command", "execute", { command: cmd }, "auto_approve").decision,
-      "ask",
-      `workspace_cleanup should still prompt once under auto_approve: ${cmd}`,
+      "allow",
+      `disposable workspace_cleanup passes static classification under auto_approve (AI reviewer decides): ${cmd}`,
     );
   }
 });
@@ -373,32 +377,19 @@ rl.on("line", (line) => {
   });
   const ch = engine.handle("channel_create", { kind: "team", title: "测试频道", primaryAgentId: agent.id });
 
-  // 1. A raw command does not acquire authorization from temp-path classification.
+  // 1. Proven safe_temp cleanup in Auto Review flows smoothly without hard one-time block.
   const run1 = engine.handle("send", { requestId: "safe-temp-1", channelId: ch.id, text: "SAFE_TEMP_SCRIPT" });
-  const safeAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
-  assert.equal(safeAp.detail.command, "rm -f /tmp/keyline-output-probe.txt");
-  assert.deepEqual(safeAp.options.map(option => option.id), ["accept", "decline"]);
-  engine.handle("approval_resolve", { approvalId: safeAp.id, status: "approved", chosenOptionId: "accept" });
   const snap1 = await waitUntil(() => {
     const s = engine.handle("snapshot", { channelId: ch.id });
     const r = s.runs.find((x) => x.id === run1.runId);
     return r && r.status !== "running" ? s : null;
   });
   assert.equal(snap1.runs.find((x) => x.id === run1.runId).status, "completed");
-  assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 1);
+  assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
 
-  // 2. Each subsequent directory removal independently requests approval.
+  // 2. Disposable workspace build cleanup (`rm -rf dist` / `rm -rf build`) proceeds smoothly in Auto Review,
+  //    while high-risk deletion (`rm -rf ~/Documents`) MUST still be blocked with one-time manual approval.
   const run2 = engine.handle("send", { requestId: "ws-high-1", channelId: ch.id, text: "WORKSPACE_THEN_HIGHRISK" });
-  const distAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
-  assert.equal(distAp.detail.command, "rm -rf dist");
-  assert.deepEqual(distAp.options.map((o) => o.id), ["accept", "decline"]);
-  engine.handle("approval_resolve", { approvalId: distAp.id, status: "approved", chosenOptionId: "accept" });
-
-  const buildAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
-  assert.equal(buildAp.detail.command, "rm -rf build");
-  assert.deepEqual(buildAp.options.map((o) => o.id), ["accept", "decline"]);
-  engine.handle("approval_resolve", { approvalId: buildAp.id, status: "approved", chosenOptionId: "accept" });
-
   const highAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.equal(highAp.detail.command, "rm -rf ~/Documents");
   assert.deepEqual(highAp.options.map((o) => o.id), ["accept", "decline"]);

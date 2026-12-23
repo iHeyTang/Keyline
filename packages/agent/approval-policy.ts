@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { parseShellStatements } from "./approval-command-inspector.ts";
+import { extractBalancedJsonObject } from "./approval-explainer.ts";
 import { scrubDiagnosticText } from "./diagnostics-updater.ts";
 import {
   boundText,
@@ -153,12 +155,20 @@ const ADAPTIVE_ALLOW_FORBIDDEN_RE =
 const MEDIUM_RISK_BOUNDARY_RE =
   /(?:\bgit\s+push\b|\bgit\s+rm\b|\bgit\s+checkout\s+\S+\s+--\b|\bnpm\s+publish\b|\bdocker\s+push\b|\bgh\s+release\b|\bssh\b|\bscp\b|\brsync\b.*:|lark-cli\b[^\n]*\+(?:messages-(?:send|reply|create)|chats-create)|\bwebhook\b|service[-_ ]?account|private[-_ ]?key|GOOGLE_APPLICATION_CREDENTIALS|\.env(?:\.[a-z0-9_-]+)?|发送(?:外部)?消息|发飞书|发微信|发邮件|推送(?:到)?远端|发布到生产|读取(?:外部)?(?:私钥|凭据|密钥))/i;
 
+/**
+ * Irreversible / sensitive medium-risk patterns that MUST stay `suggested` even inside a project
+ * unless explicitly adopted by the user.
+ */
+const IRREVERSIBLE_OR_SENSITIVE_MEDIUM_RE =
+  /(?:\bnpm\s+publish\b|\bdocker\s+push\b|\bgh\s+release\b|\bssh\b|\bscp\b|\brsync\b.*:|lark-cli\b[^\n]*\+(?:messages-(?:send|reply|create)|chats-create)|\bwebhook\b|service[-_ ]?account|private[-_ ]?key|GOOGLE_APPLICATION_CREDENTIALS|\.env(?:\.[a-z0-9_-]+)?|发送(?:外部)?消息|发飞书|发微信|发邮件|发布到生产|读取(?:外部)?(?:私钥|凭据|密钥))/i;
+
 const GENERIC_GLOBAL_TOOLS = new Set([
   "git",
   "xcodebuild",
   "xcrun",
   "xcrun devicectl",
   "xcrun xctrace",
+  "xcrun simctl",
   "adb",
   "hdc",
   "gradlew",
@@ -167,6 +177,10 @@ const GENERIC_GLOBAL_TOOLS = new Set([
   "pnpm",
   "yarn",
   "bun",
+  "deno",
+  "go",
+  "make",
+  "cmake",
   "cargo",
   "pytest",
   "uv",
@@ -186,6 +200,7 @@ const GENERIC_GLOBAL_TOOLS = new Set([
 ]);
 
 const STOP_HINTS = new Set([
+  "shell",
   "bash",
   "sh",
   "zsh",
@@ -222,6 +237,9 @@ const STOP_HINTS = new Set([
   "with",
   "from",
 ]);
+
+const NON_REPO_DIR_SEGMENT_RE =
+  /^(?:node|python|ruby|java|go|swift|rust|temp|tmp|cache|build|dist|var|opt|usr|etc|lib|bin|arm64|x86_64|darwin|linux|macos|application-support|antigravity-cli|keylinetemporary|keyline-ai|v?\d+(?:-\d+)*)(?:-[\w.-]*)?$/i;
 
 export function checkAdaptivePolicyHardRedline(input: {
   scenario?: string;
@@ -351,8 +369,18 @@ export function extractApprovalActionHints(input: {
       const bin = /\bhdc\b/i.test(cmd) ? "hdc" : "adb";
       add(bin);
     }
-    for (const m of cmd.matchAll(/\b(uv\s+run\s+[a-z0-9_-]+|mvn|gradlew|xcodegen|npm\s+(?:run\s+[a-z0-9:_-]+|test|publish)|pnpm\s+(?:run\s+[a-z0-9:_-]+|test)|yarn\s+(?:[a-z0-9:_-]+)|cargo\s+[a-z0-9_-]+|docker\s+[a-z0-9_-]+|gh\s+[a-z0-9_-]+|glab\s+[a-z0-9_-]+|pytest|mypy|vitest|hvigorw?|ohpm|swift|python3|node)\b/gi)) {
+    for (const m of cmd.matchAll(/\b(uv\s+run\s+[a-z0-9_-]+|mvn|gradlew|xcodegen|npm\s+(?:run\s+[a-z0-9:_-]+|test|publish)|pnpm\s+(?:run\s+[a-z0-9:_-]+|test)|yarn\s+(?:[a-z0-9:_-]+)|bun\s+(?:run\s+[a-z0-9:_-]+|test|[a-z0-9_-]+)|deno\s+[a-z0-9_-]+|go\s+[a-z0-9_-]+|cargo\s+[a-z0-9_-]+|docker\s+[a-z0-9_-]+|kubectl\s+[a-z0-9_-]+|gh\s+[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?|glab\s+[a-z0-9_-]+(?:\s+[a-z0-9_-]+)?|make|cmake|pytest|mypy|vitest|jest|eslint|tsc|curl|ssh|hvigorw?|ohpm|swift|python3|node|ffmpeg)\b/gi)) {
       add(m[1]!);
+    }
+    // Also extract AST-parsed binary/subcommand hints so modern CLIs are never missed
+    for (const stmt of parseShellStatements(cmd).statements) {
+      const bin = stmt.binary?.toLowerCase() ?? "";
+      if (!bin || STOP_HINTS.has(bin)) continue;
+      if (stmt.subcommand) {
+        add(`${bin} ${stmt.subcommand.toLowerCase()}`);
+      } else {
+        add(bin);
+      }
     }
     // Extract Google Analytics / external API host markers if embedded in script
     for (const m of cmd.matchAll(/https?:\/\/([a-z0-9.-]+\.[a-z]{2,})(?:\/|$|["'\s])/gi)) {
@@ -366,14 +394,21 @@ export function extractApprovalActionHints(input: {
     // alongside an actual tool/action hint rather than matching unrelated commands in the same repo)
     for (const m of cmd.matchAll(/\/([a-z0-9]+(?:-[a-z0-9]+)+)(?:\/|["'\s]|$)/gi)) {
       const seg = m[1]!.toLowerCase();
-      if (seg.length >= 5 && seg.length <= 40 && !/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(seg) && seg !== "antigravity-cli" && seg !== "application") {
+      if (
+        seg.length >= 5
+        && seg.length <= 40
+        && !/^[0-9a-f]{8}-[0-9a-f]{4}-/.test(seg)
+        && !NON_REPO_DIR_SEGMENT_RE.test(seg)
+        && seg !== "application"
+      ) {
         add(`repo:${seg}`);
       }
     }
   }
 
-  // Fallback hints from title when command is empty (e.g., MCP/path requests or audit target summaries)
-  if (hints.size === 0 && input.title?.trim()) {
+  // Fallback hints from title when no non-repo hint was extracted (e.g., MCP/path requests or audit summaries)
+  const nonRepoHintCount = [...hints].filter((h) => !h.startsWith("repo:")).length;
+  if (nonRepoHintCount === 0 && input.title?.trim()) {
     const cleanTitle = input.title
       .replace(/^允许\s+[^：:]+[：:]\s*/, "")
       .replace(/（[^）]*）/g, " ");
@@ -382,7 +417,7 @@ export function extractApprovalActionHints(input: {
     }
   }
 
-  return [...hints].slice(0, 10);
+  return [...hints].slice(0, 12);
 }
 
 /**
@@ -408,6 +443,11 @@ export function resolveAdaptiveScope(input: {
 
   const hasProjectScript = /(?:^|[\s"'./])scripts\/[A-Za-z0-9_.-]+/i.test(cmd)
     || input.hints.some((h) => h.includes("/") && !h.startsWith("host:"));
+  const nonRepoHints = input.hints.filter((h) => !h.startsWith("repo:"));
+  const isPureGenericGlobalTool = nonRepoHints.length > 0 && nonRepoHints.every((h) => {
+    const first = h.split(" ")[0] ?? "";
+    return GENERIC_GLOBAL_TOOLS.has(h) || GENERIC_GLOBAL_TOOLS.has(first);
+  });
   const hasSpecificRepoHint = input.hints.some((h) => h.startsWith("repo:"));
 
   if (input.declaredScope === "project" && (hasProject || cleanCwd)) {
@@ -422,7 +462,7 @@ export function resolveAdaptiveScope(input: {
     return { scopeKind: "global" };
   }
 
-  if ((hasProjectScript || hasSpecificRepoHint) && (hasProject || cleanCwd)) {
+  if ((hasProjectScript || (hasSpecificRepoHint && !isPureGenericGlobalTool)) && (hasProject || cleanCwd)) {
     return {
       scopeKind: "project",
       ...(hasProject ? { projectId: input.projectId!.trim() } : {}),
@@ -581,8 +621,14 @@ function hintOverlapScore(a: readonly string[], b: readonly string[], actionText
     if (bSet.has(hint)) {
       // Multi-word / path / host hints are much stronger signals than single generic tokens
       score += hint.includes(" ") || hint.includes("/") || hint.startsWith("host:") ? 4 : 2;
-    } else if (hint.length >= 4 && actionTextLower.includes(hint)) {
-      score += hint.includes(" ") || hint.includes("/") ? 3 : 1;
+    } else if (hint.length >= 3 && actionTextLower.includes(hint)) {
+      if (hint.includes(" ") || hint.includes("/")) {
+        score += 3;
+      } else {
+        const escaped = hint.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const boundaryRe = new RegExp(`(?:^|[^a-z0-9_-])${escaped}(?:$|[^a-z0-9_-])`);
+        score += boundaryRe.test(actionTextLower) ? 2 : 1;
+      }
     }
   }
   return score;
@@ -600,7 +646,8 @@ function scopeMatches(
   if (rule.cwdPrefix && cwd) {
     const normRule = rule.cwdPrefix.replace(/\/+$/, "");
     const normCwd = cwd.replace(/\/+$/, "");
-    if (normCwd === normRule || normCwd.startsWith(`${normRule}/`) || normRule.startsWith(`${normCwd}/`)) {
+    // Only match cwd equal to or strictly inside the rule's project directory (never parent over-match)
+    if (normCwd === normRule || normCwd.startsWith(`${normRule}/`)) {
       return { matched: true, bonus: 2 };
     }
   }
@@ -1011,6 +1058,13 @@ export function buildAdaptiveApprovalEvidence(
     if (resolvedAt < since) continue;
     const detail = (ap.detail ?? {}) as Record<string, unknown>;
     if (detail.source !== "runtime_permission") continue;
+    // Do not double-count sibling approvals that were auto-resolved by a single grant click
+    if (
+      detail.autoResolved === true
+      || (ap.decisionNote && /^已随「(?:始终允许|本项目放行|本会话放行)」自动放行/.test(ap.decisionNote.trim()))
+    ) {
+      continue;
+    }
     if (!RUNTIME_POLICY_ACTION_KINDS.has(ap.actionKind)) continue;
 
     const command = typeof detail.command === "string" ? detail.command.trim() : "";
@@ -1130,15 +1184,8 @@ export function buildAdaptiveApprovalCurationMessages(input: {
 export function parseAdaptiveApprovalCurationOutput(raw: string): ParsedAdaptiveApprovalCuration | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
-  let candidate = trimmed
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
-  const firstBrace = candidate.indexOf("{");
-  const lastBrace = candidate.lastIndexOf("}");
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    candidate = candidate.slice(firstBrace, lastBrace + 1);
-  }
+  const candidate = extractBalancedJsonObject(trimmed);
+  if (!candidate) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(candidate);
@@ -1206,7 +1253,15 @@ export function synthesizeDeterministicProposalsFromEvidence(
     const nonRepoHints = item.hints.filter((h) => !h.startsWith("repo:"));
     const primary = nonRepoHints.find((h) => h.includes(" ") || h.includes("/") || h.startsWith("host:")) ?? nonRepoHints[0];
     if (!primary) continue;
-    const key = `${item.actionKind}\0${item.projectId ?? ""}\0${primary}`;
+    const itemScope = resolveAdaptiveScope({
+      projectId: item.projectId,
+      projectName: item.projectName,
+      cwd: item.cwd,
+      command: item.commandPreview,
+      hints: item.hints,
+    });
+    const scopeClusterKey = itemScope.scopeKind === "project" ? (itemScope.projectId ?? itemScope.cwdPrefix ?? "") : "global";
+    const key = `${item.actionKind}\0${scopeClusterKey}\0${primary}`;
     let entry = clusters.get(key);
     if (!entry) {
       entry = { approvals: [], rejections: [], primaryHint: primary };
@@ -1219,7 +1274,11 @@ export function synthesizeDeterministicProposalsFromEvidence(
   const proposals: AdaptiveApprovalCuratorProposal[] = [];
   for (const cluster of clusters.values()) {
     if (cluster.rejections.length > 0) continue;
-    if (cluster.approvals.length < MIN_AUTO_ALLOW_EVIDENCE) continue;
+    const hasExplicitProjectOrAlways = cluster.approvals.some(
+      (a) => a.chosenOptionId === "accept_project" || a.chosenOptionId === "accept_always",
+    );
+    const minRequired = hasExplicitProjectOrAlways ? 1 : MIN_AUTO_ALLOW_EVIDENCE;
+    if (cluster.approvals.length < minRequired) continue;
     const sample = cluster.approvals[0]!;
     const mergedHints = [...new Set(cluster.approvals.flatMap((a) => a.hints))].slice(0, 6);
     if (checkAdaptivePolicyHardRedline({
@@ -1400,19 +1459,35 @@ export function applyCuratedAdaptiveApprovalProposals(
         // Any rejection in recent evidence blocks auto-relaxation
         continue;
       }
-      if (supportedApprovals < MIN_AUTO_ALLOW_EVIDENCE) {
-        // Require at least 3 real approvals (unless user explicitly noted allow in a decisionNote)
-        const hasExplicitAllowNote = input.evidence.some(
-          (ev) => ev.status === "approved"
-            && Boolean(ev.decisionNote)
-            && /(?:以后|后续|下次|始终|一直|默认|不用问|直接放行|自动放行|always allow)/i.test(ev.decisionNote!)
-            && hintOverlapScore(matchHints, ev.hints, `${ev.title} ${ev.commandPreview ?? ""}`.toLowerCase()) >= 2,
-        );
-        if (!hasExplicitAllowNote) continue;
+      const hasExplicitAllowEvidence = input.evidence.some(
+        (ev) => ev.status === "approved"
+          && (
+            ev.chosenOptionId === "accept_project"
+            || ev.chosenOptionId === "accept_always"
+            || (
+              Boolean(ev.decisionNote)
+              && /(?:以后|后续|下次|始终|一直|默认|不用问|直接放行|自动放行|always allow)/i.test(ev.decisionNote!)
+            )
+          )
+          && hintOverlapScore(matchHints, ev.hints, `${ev.title} ${ev.commandPreview ?? ""}`.toLowerCase()) >= 2,
+      );
+      const isProjectScopedReversibleL1 =
+        scope.scopeKind === "project"
+        && Boolean(scope.projectId)
+        && effectiveRiskTier === "medium"
+        && !IRREVERSIBLE_OR_SENSITIVE_MEDIUM_RE.test([scenario, rationale ?? "", ...matchHints].join("\n"));
+      const minApprovalsNeeded = isProjectScopedReversibleL1 ? 2 : MIN_AUTO_ALLOW_EVIDENCE;
+      if (supportedApprovals < minApprovalsNeeded && !hasExplicitAllowEvidence) {
+        continue;
       }
       effectiveEvidence = Math.max(supportedApprovals, 1);
-      if (state.mode === "suggest_only" || effectiveRiskTier === "medium") {
+      if (state.mode === "suggest_only") {
         desiredStatus = "suggested";
+      } else if (effectiveRiskTier === "medium") {
+        // Global medium-risk rules ALWAYS land as `suggested` for explicit user confirmation;
+        // project-scoped reversible L1 rules (with >=2 same-project approvals or explicit `accept_project`)
+        // can auto-activate within that project while staying fully audit-logged and revocable.
+        desiredStatus = isProjectScopedReversibleL1 ? "active" : "suggested";
       } else {
         desiredStatus = "active";
       }

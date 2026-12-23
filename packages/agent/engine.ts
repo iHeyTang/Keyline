@@ -375,10 +375,12 @@ import {
   type OsSandboxSettings,
 } from "./os-sandbox.ts";
 import {
+  checkShellCommandHardRedline,
   formatRuntimePermissionTitle,
   hasUnownedShellRemoval,
   isAlwaysApprovalChoice,
   isHighRiskDestructiveCommand,
+  isProjectApprovalChoice,
   isSessionApprovalChoice,
   matchesRuntimeCommandGrantTargets,
   MAX_APPROVAL_SUMMARY_BYTES,
@@ -396,10 +398,17 @@ import {
   type PersistedRuntimeCommandGrant,
   type RuntimePermissionRequest,
 } from "./runtime-permissions.ts";
+import {
+  buildInspectedPermissionOptions,
+  buildInspectionDetailFields,
+  inspectRuntimePermissionRequest,
+} from "./approval-command-inspector.ts";
+import { linkedWorktreeMetadata } from "./workspace-inspection.ts";
 import { generateApprovalExplanationWithCompleter } from "./approval-explainer.ts";
 import {
   checkAutoReviewEligibility,
   extractConciseAutoReviewUserIntent,
+  parseAutoApprovalReviewOutput,
   reviewAutoApprovalWithCompleter,
 } from "./approval-auto-reviewer.ts";
 import {
@@ -586,6 +595,10 @@ interface ActiveRun {
   timeoutControl?: RuntimeTimeoutControl;
   pendingTimeoutPauses?: number;
   inputsDir?: string;
+  latestIntentText?: string;
+  latestSteerText?: string;
+  executionSafetyMode?: ExecutionSafetyMode;
+  authorizedDirs?: string[];
   pendingCapabilityGrants?: PendingCapabilityGrantNotice[];
   scheduleOutput?: { hash: string; updatedAt: number };
 }
@@ -776,7 +789,14 @@ export class AgentEngine {
   private readonly prioritizedFollowupIds = new Set<string>();
   private readonly sessionMcpElicitationGrants = new Map<string, Set<string>>();
   private readonly sessionRuntimeCommandGrants = new Map<string, Set<string>>();
-  private readonly aiAutoApproveCache = new Map<string, { expiresAt: number; reason: string; reviewerProvider: string; reviewerModel?: string }>();
+  private readonly aiAutoApproveCache = new Map<string, {
+    expiresAt: number;
+    reason: string;
+    reviewerProvider: string;
+    reviewerModel?: string;
+    riskLevel?: "low" | "medium";
+    reversible?: boolean;
+  }>();
   private adaptivePolicyCurateTimer?: ReturnType<typeof setTimeout>;
   private adaptivePolicyCurateController?: AbortController;
   private adaptivePolicyCurating = false;
@@ -1407,6 +1427,91 @@ export class AgentEngine {
         const signal = active?.externalAbort?.signal;
         return this.withRunTimeoutPaused(input.runId, async () => {
           const detail = input.detail ?? {};
+          const hasRuntimeCommand = typeof detail.command === "string" && detail.command.trim().length > 0;
+          const isExternalMcpCall = input.actionKind === "external_send" && detail.toolName === "external_mcp_call";
+          const shouldUseUnifiedRuntimeGate = Boolean(
+            active
+            && signal
+            && detail.machineInitiated !== true
+            && (detail.source === "runtime_permission" || hasRuntimeCommand || isExternalMcpCall),
+          );
+          if (shouldUseUnifiedRuntimeGate && active && signal) {
+            const agent = this.store.workspace.findAgent(input.agentId);
+            if (agent) {
+              const task = input.taskId ? this.store.background.findTask(input.taskId) : undefined;
+              const rootTaskId = task?.rootTaskId ?? active.rootTaskId ?? input.taskId;
+              const rootTask = rootTaskId && rootTaskId !== input.taskId
+                ? this.store.background.findTask(rootTaskId)
+                : task;
+              const liveSafetyMode = agent.executionSafetyMode === "readonly"
+                ? "readonly"
+                : (task?.executionSafetyMode
+                  ?? rootTask?.executionSafetyMode
+                  ?? active.executionSafetyMode
+                  ?? agent.executionSafetyMode
+                  ?? "workspace_write");
+              const wsSession = this.workspaceSessions.get(input.runId);
+              const fallbackCwd = (typeof detail.cwd === "string" && detail.cwd.trim())
+                ? detail.cwd.trim()
+                : (wsSession?.cwd ?? process.cwd());
+              const provider = this.store.workspace.findProvider(agent.runtimeProviderId);
+              const engineLabel = typeof detail.engine === "string" && detail.engine.trim()
+                ? detail.engine.trim()
+                : (provider?.name ?? "Keyline AI");
+              let permDetail: Record<string, unknown> = { ...detail };
+              let permOptions = input.options;
+              let permSummary = input.summary;
+              if (hasRuntimeCommand && typeof permDetail.grantRuleKey !== "string") {
+                const inspection = inspectRuntimePermissionRequest({
+                  actionKind: input.actionKind,
+                  engineLabel,
+                  rawTitle: input.title,
+                  command: String(detail.command),
+                  toolName: typeof detail.toolName === "string" ? detail.toolName : undefined,
+                  cwd: fallbackCwd,
+                });
+                permDetail = {
+                  ...permDetail,
+                  requestType: typeof permDetail.requestType === "string" ? permDetail.requestType : "command_execution",
+                  ...buildInspectionDetailFields(inspection),
+                };
+                if (!permSummary) permSummary = inspection.instantSummary;
+                if (!permOptions?.length) {
+                  permOptions = buildInspectedPermissionOptions(inspection, input.actionKind, {
+                    allowSession: Boolean(inspection.grantRule?.canSession),
+                    allowProject: Boolean(inspection.grantRule?.canProject),
+                  });
+                }
+              }
+              const decision = await this.executeRuntimePermissionGate({
+                perm: {
+                  actionKind: input.actionKind,
+                  title: input.title,
+                  ...(permSummary ? { summary: permSummary } : {}),
+                  ...(permOptions?.length ? { options: permOptions } : {}),
+                  detail: permDetail,
+                },
+                safetyMode: liveSafetyMode,
+                channelId: input.channelId,
+                taskId: input.taskId,
+                rootTaskId,
+                runId: input.runId,
+                agent,
+                providerId: provider?.id ?? KEYLINE_RUNTIME_ID,
+                providerName: engineLabel,
+                ...(provider?.preset ? { providerPreset: provider.preset } : {}),
+                fallbackCwd,
+                authorizedDirs: [
+                  ...(active.authorizedDirs ?? []),
+                  ...(wsSession?.baseCwd ? [wsSession.baseCwd] : []),
+                ],
+                rawIntentText: active.latestIntentText,
+                latestSteerText: active.latestSteerText,
+                signal,
+              });
+              return decision.status;
+            }
+          }
           const explained = await this.explainApprovalCommandSynchronously({
             actionKind: input.actionKind,
             title: input.title,
@@ -3606,7 +3711,7 @@ export class AgentEngine {
           this.runtimeLifecycle.invalidateAuthCache(id);
           this.runtimeQuota.purgeProviderState(id);
           this.runtimeModelCache.delete(id);
-          this.quickRuntimeHealth.delete(id);
+          this.clearQuickRuntimeHealthForProvider(id);
         }
         return res;
       }
@@ -9558,7 +9663,7 @@ export class AgentEngine {
     this.runtimeLifecycle.invalidateAuthCache(providerId);
     this.runtimeQuota.purgeProviderState(providerId);
     this.runtimeModelCache.delete(providerId);
-    this.quickRuntimeHealth.delete(providerId);
+    this.clearQuickRuntimeHealthForProvider(providerId);
     this.publish(this.snapshot());
     return result;
   }
@@ -9566,7 +9671,7 @@ export class AgentEngine {
   private clearRuntimeSlotCooldown(providerId: string) {
     this.store.workspace.getProvider(providerId);
     this.runtimeQuota.clearRateLimitAlert(providerId);
-    this.quickRuntimeHealth.delete(providerId);
+    this.clearQuickRuntimeHealthForProvider(providerId);
     return this.getRuntimePoolState();
   }
 
@@ -9730,6 +9835,15 @@ export class AgentEngine {
     };
   }
 
+  private clearQuickRuntimeHealthForProvider(providerId: string): void {
+    const prefix = `${providerId}\0`;
+    for (const key of [...this.quickRuntimeHealth.keys()]) {
+      if (key === providerId || key.startsWith(prefix)) {
+        this.quickRuntimeHealth.delete(key);
+      }
+    }
+  }
+
   private quickRuntimeCandidateKey(providerId: string, model?: string): string {
     return `${providerId}\0${model?.trim() ?? ""}`;
   }
@@ -9783,7 +9897,11 @@ export class AgentEngine {
     };
     const fallbackProviders = this.store.workspace
       .listProviders()
-      .filter((p) => p.available && p.id !== primary.provider.id && p.id !== KEYLINE_RUNTIME_ID && primary.provider.id !== KEYLINE_RUNTIME_ID)
+      .filter((p) =>
+        p.available
+        && getProviderSlotMeta(p).poolRole !== "disabled"
+        && p.id !== primary.provider.id
+        && p.id !== KEYLINE_RUNTIME_ID)
       .sort((a, b) => (fallbackOrder[a.preset ?? ""] ?? 99) - (fallbackOrder[b.preset ?? ""] ?? 99));
     for (const provider of fallbackProviders) {
       const defaultModel = typeof (provider.config as Record<string, unknown> | undefined)?.model === "string"
@@ -9798,6 +9916,9 @@ export class AgentEngine {
   private getHealthyQuickExternalRuntimes(preferredAgentId?: string, now = Date.now()) {
     const candidates = this.buildQuickExternalRuntimeCandidates(preferredAgentId);
     const healthy = candidates.filter((candidate) => {
+      if (getProviderSlotMeta(candidate.provider).poolRole === "disabled") return false;
+      const quotaHealth = this.runtimeQuota.getQuickHealth(candidate.provider, now);
+      if (quotaHealth.status === "rate_limited" || quotaHealth.status === "unavailable") return false;
       const health = this.quickRuntimeHealth.get(candidate.key);
       if (!health) return true;
       if (health.cooldownUntil > now) return false;
@@ -9840,7 +9961,7 @@ export class AgentEngine {
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
-    opts?: { timeoutMs?: number; keylineOnly?: boolean; usageToolId?: string },
+    opts?: { timeoutMs?: number; keylineOnly?: boolean; usageToolId?: string; validate?: (text: string) => boolean },
   ): Promise<{ text: string | null; providerName?: string; model?: string; allInCooldown?: boolean }> {
     // A user can explicitly choose Keyline for this single draft. Do not change global
     // system-assistant settings or retry this request through an unrequested provider.
@@ -9865,7 +9986,7 @@ export class AgentEngine {
       const picked = healthy[attempt]!;
       const { agent, provider } = picked;
       const attemptTimeoutMs = maxAttempts > 1 && attempt === 0
-        ? Math.min(remainingMs, Math.max(6_000, Math.floor(timeoutMs * 0.75)))
+        ? Math.min(remainingMs, Math.max(4_500, Math.min(12_000, Math.floor(timeoutMs * 0.55))))
         : remainingMs;
       const attemptController = new AbortController();
       const onParentAbort = () => attemptController.abort();
@@ -9918,7 +10039,18 @@ export class AgentEngine {
           ? (finalText.trim() || output.trim())
           : (!failedError ? output.trim() : "");
         if (candidate && candidate !== "本地 CLI 已完成执行。") {
-          this.recordQuickRuntimeSuccess(picked.key);
+          const valid = opts?.validate ? opts.validate(candidate) : true;
+          if (valid) {
+            this.recordQuickRuntimeSuccess(picked.key);
+            return {
+              text: candidate,
+              providerName: provider.name,
+              ...(picked.model ? { model: picked.model } : {}),
+            };
+          }
+          // Unparseable output must NOT be recorded as healthy success; retry another healthy candidate if one remains.
+          this.recordQuickRuntimeFailure(picked.key, "quick_runtime_parse_error", false);
+          if (attempt + 1 < maxAttempts) continue;
           return {
             text: candidate,
             providerName: provider.name,
@@ -10735,11 +10867,19 @@ export class AgentEngine {
     sessionScopeKey: string;
     channelId: string;
     taskId?: string;
+    rootTaskId?: string;
     runId: string;
     agent: AgentProfile;
     engineLabel: string;
     fallbackCwd: string;
+    projectMeta?: { projectId?: string; projectName?: string; defaultCwd?: string; referencePaths?: readonly string[] };
+    authorizedDirs?: readonly string[];
     userIntent?: string;
+    originalGoal?: string;
+    precomputedPolicyMatch?: {
+      state: AdaptiveApprovalPolicyState;
+      match: ReturnType<typeof selectRelevantAdaptivePolicies>;
+    };
     signal: AbortSignal;
   }): Promise<{
     decision: "approved" | "ask" | "aborted";
@@ -10771,10 +10911,45 @@ export class AgentEngine {
         detailOverrides: {
           interceptionReason: "删除目标缺少本轮独占创建的凭据。请核对将删除的文件。",
           grantCanAlways: false,
+          grantCanProject: false,
         },
         ...(onceOptions?.length === 2 ? { optionsOverride: onceOptions } : {}),
       };
     }
+
+    const now = Date.now();
+    const resolvedProj = input.projectMeta
+      ?? this.resolveProjectMetaForApproval(undefined, cwd, {
+        taskId: input.taskId,
+        rootTaskId: input.rootTaskId,
+        runId: input.runId,
+      });
+    const effectiveProjectId = resolvedProj.projectId;
+    const effectiveProjectName = resolvedProj.projectName;
+
+    const adaptivePolicyState = input.precomputedPolicyMatch?.state ?? this.readAdaptiveApprovalPolicyState();
+    const policyMatch = input.precomputedPolicyMatch?.match ?? selectRelevantAdaptivePolicies(
+      adaptivePolicyState,
+      {
+        actionKind: input.perm.actionKind,
+        projectId: effectiveProjectId,
+        cwd,
+        command: command || undefined,
+        title: input.perm.title,
+        toolName,
+        networkHost,
+      },
+      { now },
+    );
+    const matchedPolicyIds = policyMatch.matchedRules.map((r) => r.id);
+
+    const isHardRedlineCommand = Boolean(command && checkShellCommandHardRedline(command, { cwd }).blocked);
+    // When upstream (Codex auto_review / Claude auto) escalated a non-L0 action in auto_approve mode,
+    // allow Keyline's personalized second-pass review (project policies + authorizedDirs + originalGoal).
+    const allowSecondPassOverride = upstreamAutoReviewed
+      && input.safetyMode === "auto_approve"
+      && !isHardRedlineCommand
+      && !policyMatch.hasTightenMatch;
 
     const eligibility = checkAutoReviewEligibility({
       safetyMode: input.safetyMode,
@@ -10786,9 +10961,10 @@ export class AgentEngine {
       toolInput,
       title: input.perm.title,
       upstreamAutoReviewed,
+      allowSecondPassOverride,
     });
 
-    // Mode 2: Explain-only (non-auto_approve modes, or Codex/Claude upstream-escalated cards)
+    // Mode 2: Explain-only (non-auto_approve modes, or L0/human-interactive escalations)
     if (!eligibility.eligible) {
       const explained = await this.explainApprovalCommandSynchronously({
         actionKind: input.perm.actionKind,
@@ -10805,40 +10981,39 @@ export class AgentEngine {
     }
 
     // Mode 1: AI auto-review (decides allow vs ask AND produces plain-language explanation in a single call)
-    const now = Date.now();
     const rawFingerprint = command
       || (paths && paths.length > 0 ? `paths:${paths.join("|")}` : "")
       || (networkHost ? `host:${networkHost}` : "")
       || toolInput
       || input.perm.title;
     const actionFingerprint = rawFingerprint.replace(/\s+/g, " ").trim();
-    const cacheKey = `${input.sessionScopeKey}\0${cwd}\0${input.perm.actionKind}\0${actionFingerprint}`;
-    const cached = this.aiAutoApproveCache.get(cacheKey);
-    const taskProjectId = input.taskId ? this.store.background.findTask(input.taskId)?.projectId : undefined;
-    const resolvedProj = this.resolveProjectMetaForApproval(taskProjectId, cwd);
-    const effectiveProjectId = resolvedProj.projectId;
+    const baseCacheKey = [
+      input.sessionScopeKey,
+      cwd,
+      input.perm.actionKind,
+      toolName ?? "",
+      networkHost ?? "",
+      paths?.join("|") ?? "",
+      actionFingerprint,
+    ].join("\0");
+    const intentHash = input.userIntent?.trim()
+      ? createHash("sha256").update(input.userIntent.trim()).digest("base64url").slice(0, 16)
+      : "";
+    const intentCacheKey = intentHash ? `${baseCacheKey}\0intent:${intentHash}` : baseCacheKey;
+    const cachedKey = this.aiAutoApproveCache.has(baseCacheKey)
+      ? baseCacheKey
+      : (this.aiAutoApproveCache.has(intentCacheKey) ? intentCacheKey : baseCacheKey);
+    const cached = this.aiAutoApproveCache.get(cachedKey);
     const targetPreview = boundText((command || actionFingerprint).replace(/\s+/g, " ").trim(), 240);
 
-    const adaptivePolicyState = this.readAdaptiveApprovalPolicyState();
-    const policyMatch = selectRelevantAdaptivePolicies(
-      adaptivePolicyState,
-      {
-        actionKind: input.perm.actionKind,
-        projectId: effectiveProjectId,
-        cwd,
-        command: command || undefined,
-        title: input.perm.title,
-        toolName,
-        networkHost,
-      },
-      { now },
-    );
-    const matchedPolicyIds = policyMatch.matchedRules.map((r) => r.id);
-    if (matchedPolicyIds.length > 0) {
-      this.saveAdaptiveApprovalPolicyState(recordAdaptivePolicyHits(adaptivePolicyState, matchedPolicyIds, now));
-    }
+    const recordPolicyHits = () => {
+      if (matchedPolicyIds.length > 0) {
+        this.saveAdaptiveApprovalPolicyState(recordAdaptivePolicyHits(this.readAdaptiveApprovalPolicyState(), matchedPolicyIds, Date.now()));
+      }
+    };
 
-    if (cached && cached.expiresAt > now && !policyMatch.hasTightenMatch) {
+    if (cached && cached.expiresAt > now && !policyMatch.hasTightenMatch && !isHardRedlineCommand) {
+      recordPolicyHits();
       this.store.event(input.runId, "cli_log", {
         stream: "stderr",
         line: boundText(`[auto-approve] AI 安全审查缓存放行：${cached.reason}`, 600),
@@ -10853,12 +11028,13 @@ export class AgentEngine {
         ...(input.taskId ? { taskId: input.taskId } : {}),
         runId: input.runId,
         target: targetPreview,
-        riskLevel: "low",
+        riskLevel: cached.riskLevel ?? "low",
         outcome: "allowed",
         detail: {
           engine: input.engineLabel,
           cwd,
           reason: cached.reason,
+          ...(cached.reversible !== undefined ? { reversible: cached.reversible } : {}),
           reviewerProvider: cached.reviewerProvider,
           ...(cached.reviewerModel ? { reviewerModel: cached.reviewerModel } : {}),
           ...(matchedPolicyIds.length > 0 ? { matchedAdaptivePolicyIds: matchedPolicyIds } : {}),
@@ -10868,17 +11044,17 @@ export class AgentEngine {
       return { decision: "approved" };
     }
     if (cached && (cached.expiresAt <= now || policyMatch.hasTightenMatch)) {
-      this.aiAutoApproveCache.delete(cacheKey);
+      this.aiAutoApproveCache.delete(cachedKey);
     }
 
     const { candidates: quickCandidates, healthy: healthyQuickRuntimes } = this.getHealthyQuickExternalRuntimes(undefined, now);
     if (quickCandidates.length === 0) {
-      return staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch
+      return staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch && !upstreamAutoReviewed && !isHardRedlineCommand
         ? { decision: "approved" }
         : { decision: "ask" };
     }
     if (healthyQuickRuntimes.length === 0) {
-      if (staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch) {
+      if (staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch && !upstreamAutoReviewed && !isHardRedlineCommand) {
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
           line: "[auto-approve] AI 安全审查冷却中，按本地安全基线即时放行",
@@ -10908,17 +11084,27 @@ export class AgentEngine {
     let pickedProviderName = healthyQuickRuntimes[0]!.provider.name;
     let pickedModel = healthyQuickRuntimes[0]!.model;
 
+    const authorizedDirs = [...new Set([
+      ...(input.authorizedDirs ?? []),
+      ...(resolvedProj.defaultCwd ? [resolvedProj.defaultCwd] : []),
+      ...(resolvedProj.referencePaths ?? []),
+    ].map((d) => d.trim()).filter(Boolean))];
+
     const reviewTimeoutMs = 24_000;
     const controller = new AbortController();
     const onParentAbort = () => controller.abort();
     input.signal.addEventListener("abort", onParentAbort, { once: true });
-    const timer = setTimeout(() => controller.abort(), reviewTimeoutMs);
+    // Keep outer timer slightly above inner reviewTimeoutMs so inner attempt fallback completes cleanly.
+    const timer = setTimeout(() => controller.abort(), reviewTimeoutMs + 2_000);
     timer.unref?.();
 
     try {
       const review = await reviewAutoApprovalWithCompleter(
         async (sys, usr, sig) => {
-          const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, { timeoutMs: reviewTimeoutMs });
+          const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, {
+            timeoutMs: reviewTimeoutMs,
+            validate: (raw) => parseAutoApprovalReviewOutput(raw) !== null,
+          });
           if (detailed.providerName) pickedProviderName = detailed.providerName;
           if (detailed.model !== undefined) pickedModel = detailed.model;
           return detailed.text;
@@ -10927,7 +11113,10 @@ export class AgentEngine {
           actionKind: input.perm.actionKind,
           title: input.perm.title,
           engineLabel: input.engineLabel,
+          ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
+          ...(authorizedDirs.length > 0 ? { authorizedDirs } : {}),
           ...(input.userIntent?.trim() ? { userIntent: input.userIntent.trim() } : {}),
+          ...(input.originalGoal?.trim() ? { originalGoal: input.originalGoal.trim() } : {}),
           ...(command ? { command } : {}),
           cwd,
           ...(paths && paths.length > 0 ? { paths } : {}),
@@ -10942,6 +11131,7 @@ export class AgentEngine {
           safetyMode: input.safetyMode,
           requestType,
           upstreamAutoReviewed,
+          allowSecondPassOverride,
         },
       );
 
@@ -10949,21 +11139,41 @@ export class AgentEngine {
         return { decision: "aborted" };
       }
 
-      if (review.decision === "allow" && review.outcome === "ai_allowed") {
-        const reason = review.reason ?? "低风险局部操作，AI 安全审查通过";
+      // Hard code-level enforcement: a `require_ask` adaptive tighten rule or L0 hard redline
+      // can NEVER be bypassed even if the AI reviewer mistakenly outputs `decision: "allow"`.
+      const effectiveReview = review.decision === "allow" && (policyMatch.hasTightenMatch || isHardRedlineCommand)
+        ? {
+            ...review,
+            decision: "ask" as const,
+            outcome: "ai_escalated" as const,
+            riskLevel: isHardRedlineCommand ? ("high" as const) : ("medium" as const),
+            reversible: false,
+            reason: isHardRedlineCommand
+              ? (checkShellCommandHardRedline(command, { cwd }).reason ?? "命中高危安全红线，必须人工确认。")
+              : "遵循用户动态收敛偏好，该类操作必须人工确认。",
+          }
+        : review;
+
+      if (effectiveReview.decision === "allow" && effectiveReview.outcome === "ai_allowed") {
+        recordPolicyHits();
+        const reason = effectiveReview.reason ?? "安全可控操作，AI 安全审查通过";
+        const effectiveRisk: "low" | "medium" = effectiveReview.riskLevel === "medium" ? "medium" : "low";
+        const storeCacheKey = effectiveRisk === "medium" ? intentCacheKey : baseCacheKey;
         if (this.aiAutoApproveCache.size >= 256) {
           const oldestKey = this.aiAutoApproveCache.keys().next().value;
           if (oldestKey) this.aiAutoApproveCache.delete(oldestKey);
         }
-        this.aiAutoApproveCache.set(cacheKey, {
-          expiresAt: Date.now() + 15 * 60_000,
+        this.aiAutoApproveCache.set(storeCacheKey, {
+          expiresAt: Date.now() + (effectiveRisk === "medium" ? 8 * 60_000 : 15 * 60_000),
           reason,
           reviewerProvider: pickedProviderName,
           ...(pickedModel ? { reviewerModel: pickedModel } : {}),
+          riskLevel: effectiveRisk,
+          ...(effectiveReview.reversible !== undefined ? { reversible: effectiveReview.reversible } : {}),
         });
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
-          line: boundText(`[auto-approve] AI 安全审查已放行：${reason}`, 600),
+          line: boundText(`[auto-approve] AI 安全审查已放行${effectiveRisk === "medium" ? "（可逆边界）" : ""}：${reason}`, 600),
         });
         this.store.audit.record({
           category: "approval",
@@ -10975,14 +11185,16 @@ export class AgentEngine {
           ...(input.taskId ? { taskId: input.taskId } : {}),
           runId: input.runId,
           target: targetPreview,
-          riskLevel: "low",
+          riskLevel: effectiveRisk,
           outcome: "allowed",
           detail: {
             engine: input.engineLabel,
             cwd,
             reason,
-            ...(review.explanation?.whatItDoes ? { whatItDoes: review.explanation.whatItDoes } : {}),
-            ...(review.explanation?.impact ? { impact: review.explanation.impact } : {}),
+            ...(effectiveReview.reversible !== undefined ? { reversible: effectiveReview.reversible } : {}),
+            ...(upstreamAutoReviewed ? { secondPassOverride: true } : {}),
+            ...(effectiveReview.explanation?.whatItDoes ? { whatItDoes: effectiveReview.explanation.whatItDoes } : {}),
+            ...(effectiveReview.explanation?.impact ? { impact: effectiveReview.explanation.impact } : {}),
             reviewerProvider: pickedProviderName,
             ...(pickedModel ? { reviewerModel: pickedModel } : {}),
             ...(matchedPolicyIds.length > 0 ? { matchedAdaptivePolicyIds: matchedPolicyIds } : {}),
@@ -10992,11 +11204,12 @@ export class AgentEngine {
         return { decision: "approved" };
       }
 
-      if (review.outcome === "ai_escalated" || review.outcome === "nuclear_veto") {
-        const auditRisk: AuditRiskLevel = review.riskLevel === "high" ? "high" : "medium";
+      if (effectiveReview.outcome === "ai_escalated" || effectiveReview.outcome === "nuclear_veto") {
+        recordPolicyHits();
+        const auditRisk: AuditRiskLevel = effectiveReview.riskLevel === "high" ? "high" : "medium";
         this.store.audit.record({
           category: "approval",
-          action: review.outcome === "nuclear_veto" ? "auto_approve_nuclear_veto" : "auto_approve_ai_escalated",
+          action: effectiveReview.outcome === "nuclear_veto" ? "auto_approve_nuclear_veto" : "auto_approve_ai_escalated",
           actorType: "system",
           actorId: input.agent.id,
           actorName: input.agent.name,
@@ -11008,10 +11221,10 @@ export class AgentEngine {
           outcome: "denied",
           detail: {
             escalatedToUser: true,
-            outcome: review.outcome,
+            outcome: effectiveReview.outcome,
             engine: input.engineLabel,
             cwd,
-            ...(review.reason ? { reason: review.reason } : {}),
+            ...(effectiveReview.reason ? { reason: effectiveReview.reason } : {}),
             reviewerProvider: pickedProviderName,
             ...(pickedModel ? { reviewerModel: pickedModel } : {}),
             ...(matchedPolicyIds.length > 0 ? { matchedAdaptivePolicyIds: matchedPolicyIds } : {}),
@@ -11020,42 +11233,52 @@ export class AgentEngine {
         const detailOverrides: Record<string, unknown> = {
           aiAutoReview: {
             decision: "ask",
-            outcome: review.outcome,
-            ...(review.riskLevel ? { riskLevel: review.riskLevel } : {}),
-            ...(review.reason ? { reason: review.reason } : {}),
+            outcome: effectiveReview.outcome,
+            ...(effectiveReview.riskLevel ? { riskLevel: effectiveReview.riskLevel } : {}),
+            ...(effectiveReview.reversible !== undefined ? { reversible: effectiveReview.reversible } : {}),
+            ...(effectiveReview.reason ? { reason: effectiveReview.reason } : {}),
             reviewedAt: Date.now(),
             providerName: pickedProviderName,
             ...(pickedModel ? { model: pickedModel } : {}),
           },
         };
-        if (review.reason) {
-          detailOverrides.interceptionReason = review.outcome === "nuclear_veto"
-            ? review.reason
-            : `AI 安全审查建议人工确认：${review.reason}`;
+        if (effectiveReview.reason) {
+          detailOverrides.interceptionReason = effectiveReview.outcome === "nuclear_veto"
+            ? effectiveReview.reason
+            : `AI 安全审查建议人工确认：${effectiveReview.reason}`;
         }
-        if (review.explanation?.whatItDoes) {
+        if (effectiveReview.explanation?.whatItDoes) {
           detailOverrides.aiCommandExplanation = {
             status: "ready",
-            ...review.explanation,
+            ...effectiveReview.explanation,
           };
         }
         let optionsOverride: DecisionOption[] | undefined;
-        if (input.perm.options?.length && input.perm.actionKind !== "external_send") {
-          if (review.outcome === "nuclear_veto" || review.riskLevel === "high") {
+        if (effectiveReview.outcome === "nuclear_veto" || effectiveReview.riskLevel === "high" || isHardRedlineCommand) {
+          detailOverrides.grantCanAlways = false;
+          detailOverrides.grantCanProject = false;
+          if (input.perm.options?.length && input.perm.actionKind !== "external_send") {
             const clamped = input.perm.options.filter((opt) => opt.id === "accept" || opt.id === "decline");
             if (clamped.length >= 2) optionsOverride = clamped;
-          } else if (review.riskLevel === "medium") {
-            const clamped = input.perm.options.filter((opt) => opt.id !== "accept_always");
-            if (clamped.length >= 2) optionsOverride = clamped;
+          }
+        } else if (effectiveReview.riskLevel === "medium") {
+          if (input.perm.actionKind !== "external_send") {
+            detailOverrides.grantCanAlways = false;
+            if (input.perm.options?.length) {
+              const clamped = input.perm.options.filter((opt) => opt.id !== "accept_always");
+              if (clamped.length >= 2) optionsOverride = clamped;
+            }
           }
         }
         return { decision: "ask", detailOverrides, ...(optionsOverride ? { optionsOverride } : {}) };
       }
 
       if (
-        (review.outcome === "unavailable" || review.outcome === "error")
+        (effectiveReview.outcome === "unavailable" || effectiveReview.outcome === "error")
         && staticAutoApproveDecision === "allow"
         && !policyMatch.hasTightenMatch
+        && !upstreamAutoReviewed
+        && !isHardRedlineCommand
       ) {
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
@@ -11067,7 +11290,7 @@ export class AgentEngine {
           actorType: "system",
           actorId: input.agent.id,
           actorName: input.agent.name,
-          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           runId: input.runId,
           target: targetPreview,
@@ -11076,20 +11299,20 @@ export class AgentEngine {
           detail: {
             engine: input.engineLabel,
             cwd,
-            fallbackReason: review.outcome,
+            fallbackReason: effectiveReview.outcome,
           },
         });
         return { decision: "approved" };
       }
 
-      if (review.outcome === "parse_error") {
+      if (effectiveReview.outcome === "parse_error") {
         this.store.audit.record({
           category: "approval",
           action: "auto_approve_ai_parse_error",
           actorType: "system",
           actorId: input.agent.id,
           actorName: input.agent.name,
-          ...(taskProjectId ? { projectId: taskProjectId } : {}),
+          ...(effectiveProjectId ? { projectId: effectiveProjectId } : {}),
           ...(input.taskId ? { taskId: input.taskId } : {}),
           runId: input.runId,
           target: targetPreview,
@@ -11097,13 +11320,31 @@ export class AgentEngine {
           outcome: "denied",
           detail: {
             escalatedToUser: true,
-            outcome: review.outcome,
+            outcome: effectiveReview.outcome,
             engine: input.engineLabel,
             cwd,
             reviewerProvider: pickedProviderName,
             ...(pickedModel ? { reviewerModel: pickedModel } : {}),
           },
         });
+        const fallbackExplain = await this.explainApprovalCommandSynchronously({
+          actionKind: input.perm.actionKind,
+          title: input.perm.title,
+          detail,
+          engineLabel: input.engineLabel,
+          fallbackCwd: cwd,
+          signal: input.signal,
+        });
+        if (fallbackExplain.aborted) return { decision: "aborted" };
+        const clamped = input.perm.options?.filter((opt) => opt.id !== "accept_always");
+        return {
+          decision: "ask",
+          detailOverrides: {
+            grantCanAlways: false,
+            ...(fallbackExplain.explanation ? { aiCommandExplanation: fallbackExplain.explanation } : {}),
+          },
+          ...(clamped && clamped.length >= 2 ? { optionsOverride: clamped } : {}),
+        };
       }
 
       return { decision: "ask" };
@@ -12652,11 +12893,14 @@ export class AgentEngine {
     ].join("\n");
 
     for (const id of workbenchReferenceIds(cleanText)) steerRun.workbenchReferenceIds?.add(id);
+    const prevSteerText = steerRun.latestSteerText;
+    steerRun.latestSteerText = cleanText || displayBody;
     return steerRun.steer({
       text: steerPrompt,
       ...(inlineImages.length > 0 ? { inlineImages } : {}),
     }).then((steered) => {
       if (!steered) {
+        steerRun.latestSteerText = prevSteerText;
         return interruptAndEnqueue();
       }
       let steeredArtifactIds: string[] = [];
@@ -14317,13 +14561,27 @@ export class AgentEngine {
     perm: RuntimePermissionRequest,
     sessionScopeKey: string,
     safetyMode?: ExecutionSafetyMode,
+    ctx?: {
+      projectId?: string;
+      cwd?: string;
+      runId?: string;
+      agent?: AgentProfile;
+      taskId?: string;
+      engineLabel?: string;
+    },
   ): ApprovalDecisionResult | undefined {
     const detail = perm.detail ?? {};
     if (detail.requestType === "mcp_elicitation") return undefined;
     const command = typeof detail.command === "string" ? detail.command : "";
-    const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined;
-    if (command && (isHighRiskDestructiveCommand(command, { cwd })
-      || (safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd })))) {
+    const cwd = (typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined) ?? ctx?.cwd;
+    if (
+      command
+      && (
+        checkShellCommandHardRedline(command, { cwd }).blocked
+        || isHighRiskDestructiveCommand(command, { cwd })
+        || (safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd }))
+      )
+    ) {
       return undefined;
     }
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
@@ -14332,16 +14590,58 @@ export class AgentEngine {
       ? detail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
       : [];
     const canAlways = detail.grantCanAlways === true;
+    const canProject = detail.grantCanProject !== false;
 
-    if (canAlways) {
+    if (canAlways || canProject) {
       const persisted = this.listPersistedRuntimeCommandGrants();
-      if (matchesRuntimeCommandGrantTargets(persisted, {
+      const matched = matchesRuntimeCommandGrantTargets(persisted, {
         exactKey,
         actionKind: perm.actionKind,
         requiredTargets,
         canAlways,
-      })) {
-        return { status: "approved", chosenOptionId: "accept_always" };
+        canProject,
+        projectId: ctx?.projectId,
+        cwd,
+      });
+      if (matched) {
+        // Determine whether matched via project-scoped or global grant
+        const projectMatch = canProject && Boolean(ctx?.projectId || cwd) && matchesRuntimeCommandGrantTargets(
+          persisted.filter((g) => g.scopeKind === "project"),
+          { exactKey, actionKind: perm.actionKind, requiredTargets, canAlways: false, canProject: true, projectId: ctx?.projectId, cwd },
+        );
+        const choiceId = projectMatch ? "accept_project" : "accept_always";
+        if (ctx?.runId) {
+          this.store.event(ctx.runId, "cli_log", {
+            stream: "stderr",
+            line: boundText(
+              `[grant] 已命中${projectMatch ? "项目级" : "全局"}同类放行规则：${typeof detail.grantRuleLabel === "string" ? detail.grantRuleLabel : exactKey}`,
+              400,
+            ),
+          });
+        }
+        if (ctx?.agent) {
+          this.store.audit.record({
+            category: "approval",
+            action: "runtime_command_grant_hit",
+            actorType: "system",
+            actorId: ctx.agent.id,
+            actorName: ctx.agent.name,
+            ...(ctx.projectId ? { projectId: ctx.projectId } : {}),
+            ...(ctx.taskId ? { taskId: ctx.taskId } : {}),
+            ...(ctx.runId ? { runId: ctx.runId } : {}),
+            target: boundText((command || perm.title).replace(/\s+/g, " ").trim(), 240),
+            riskLevel: perm.actionKind === "external_send" ? "medium" : "low",
+            outcome: "allowed",
+            detail: {
+              scopeKind: projectMatch ? "project" : "global",
+              exactKey,
+              actionKind: perm.actionKind,
+              ...(ctx.engineLabel ? { engine: ctx.engineLabel } : {}),
+              ...(cwd ? { cwd } : {}),
+            },
+          });
+        }
+        return { status: "approved", chosenOptionId: choiceId };
       }
     }
 
@@ -14358,26 +14658,219 @@ export class AgentEngine {
     return undefined;
   }
 
+  private applyProjectScopeToPermissionOptions(
+    options: DecisionOption[] | undefined,
+    ctx: {
+      perm: RuntimePermissionRequest;
+      detailOverrides?: Record<string, unknown>;
+      projectMeta: { projectId?: string; projectName?: string };
+      cwd?: string;
+    },
+  ): DecisionOption[] | undefined {
+    if (!options || options.length === 0) return options;
+    if (!ctx.projectMeta.projectId || !ctx.projectMeta.projectName) return options;
+    const mergedDetail = { ...ctx.perm.detail, ...(ctx.detailOverrides ?? {}) };
+    if (mergedDetail.requestType === "mcp_elicitation" || mergedDetail.requestType === "user_input") return options;
+    const grantKey = typeof mergedDetail.grantRuleKey === "string" ? mergedDetail.grantRuleKey.trim() : "";
+    if (!grantKey || mergedDetail.grantCanProject === false) return options;
+    const command = typeof mergedDetail.command === "string" ? mergedDetail.command : "";
+    if (command && (checkShellCommandHardRedline(command, { cwd: ctx.cwd }).blocked || isHighRiskDestructiveCommand(command, { cwd: ctx.cwd }))) {
+      return options;
+    }
+    const aiReview = mergedDetail.aiAutoReview && typeof mergedDetail.aiAutoReview === "object"
+      ? (mergedDetail.aiAutoReview as Record<string, unknown>)
+      : undefined;
+    if (aiReview?.outcome === "nuclear_veto" || aiReview?.riskLevel === "high") {
+      return options;
+    }
+    // If options were already explicitly clamped to 2 choices [accept, decline] without accept_session,
+    // only inject accept_project when this is NOT an unowned removal / L0 clamp (grantCanProject === true).
+    const hasSession = options.some((o) => o.id === "accept_session");
+    const hasProject = options.some((o) => o.id === "accept_project");
+    if (!hasSession && !hasProject && mergedDetail.grantCanProject !== true) {
+      return options;
+    }
+    const grantLabel = typeof mergedDetail.grantRuleLabel === "string" && mergedDetail.grantRuleLabel.trim()
+      ? mergedDetail.grantRuleLabel.trim()
+      : "";
+    const projectShort = ctx.projectMeta.projectName.length > 18
+      ? `${ctx.projectMeta.projectName.slice(0, 17)}…`
+      : ctx.projectMeta.projectName;
+    const projectOption: DecisionOption = {
+      id: "accept_project",
+      label: grantLabel && grantLabel.length <= 24 ? `本项目允许 ${grantLabel}` : "本项目同类放行",
+      description: `沉淀到「${projectShort}」项目：跨任务、跨引擎自动放行同类操作，重启后仍生效，可随时在安全设置中撤销。`,
+    };
+    if (hasProject) {
+      return options.map((o) => (o.id === "accept_project" ? projectOption : o));
+    }
+    if (hasSession) {
+      return options.map((o) => (o.id === "accept_session" ? projectOption : o));
+    }
+    const acceptIdx = options.findIndex((o) => o.id === "accept");
+    const next = [...options];
+    next.splice(acceptIdx >= 0 ? acceptIdx + 1 : 0, 0, projectOption);
+    return next;
+  }
+
+  private async executeRuntimePermissionGate(input: {
+    perm: RuntimePermissionRequest;
+    safetyMode?: ExecutionSafetyMode;
+    channelId: string;
+    taskId?: string;
+    rootTaskId?: string;
+    runId: string;
+    agent: AgentProfile;
+    providerId: string;
+    providerName: string;
+    providerPreset?: string;
+    fallbackCwd: string;
+    authorizedDirs?: readonly string[];
+    rawIntentText?: string;
+    latestSteerText?: string;
+    privateChatTaskRouting?: boolean;
+    signal: AbortSignal;
+  }): Promise<ApprovalDecisionResult> {
+    if (input.privateChatTaskRouting && input.perm.detail.requestType !== "user_input") {
+      return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
+    }
+    const cwd = typeof input.perm.detail.cwd === "string" && input.perm.detail.cwd.trim()
+      ? input.perm.detail.cwd.trim()
+      : input.fallbackCwd;
+    const splitNote = splitNativeQaRemovalRetryNoteForToolInput(
+      input.perm.detail,
+      input.safetyMode ?? "workspace_write",
+      { cwd },
+    );
+    if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
+
+    const sessionScopeKey = input.rootTaskId ? `matter:${input.rootTaskId}` : `channel:${input.channelId}`;
+    const projMeta = this.resolveProjectMetaForApproval(undefined, cwd, {
+      taskId: input.taskId,
+      rootTaskId: input.rootTaskId,
+      runId: input.runId,
+    });
+
+    // Precedence step 1: Check adaptive `require_ask` tightening BEFORE persisted/project/session grants!
+    const adaptiveState = this.readAdaptiveApprovalPolicyState();
+    const command = typeof input.perm.detail.command === "string" ? input.perm.detail.command.trim() : undefined;
+    const toolName = typeof input.perm.detail.toolName === "string" ? input.perm.detail.toolName.trim() : undefined;
+    const networkHost = typeof input.perm.detail.networkHost === "string" ? input.perm.detail.networkHost.trim() : undefined;
+    const policyMatch = selectRelevantAdaptivePolicies(adaptiveState, {
+      actionKind: input.perm.actionKind,
+      projectId: projMeta.projectId,
+      cwd,
+      command: command || undefined,
+      title: input.perm.title,
+      toolName: toolName || undefined,
+      networkHost: networkHost || undefined,
+    });
+
+    if (!policyMatch.hasTightenMatch) {
+      const autoApproved = this.matchAutoApprovedMcpElicitation(input.perm, sessionScopeKey)
+        ?? this.matchAutoApprovedRuntimeCommandGrant(input.perm, sessionScopeKey, input.safetyMode, {
+          projectId: projMeta.projectId,
+          cwd,
+          runId: input.runId,
+          agent: input.agent,
+          taskId: input.taskId,
+          engineLabel: input.providerName,
+        });
+      if (autoApproved) return autoApproved;
+    }
+
+    const rootTask = input.rootTaskId
+      ? this.store.background.findTask(input.rootTaskId)
+      : (input.taskId ? this.store.background.findTask(input.taskId) : undefined);
+    const rootMatterTitle = rootTask?.title;
+    const originalGoal = rootTask?.text?.trim() ? withoutWorkbenchReference(rootTask.text) : undefined;
+    const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, input.rawIntentText, {
+      originalGoal,
+      latestSteer: input.latestSteerText,
+    });
+
+    const aiEval = await this.evaluateRuntimePermissionWithAi({
+      perm: input.perm,
+      safetyMode: input.safetyMode,
+      sessionScopeKey,
+      channelId: input.channelId,
+      taskId: input.taskId,
+      rootTaskId: input.rootTaskId,
+      runId: input.runId,
+      agent: input.agent,
+      engineLabel: input.providerName,
+      fallbackCwd: cwd,
+      projectMeta: projMeta,
+      authorizedDirs: input.authorizedDirs,
+      ...(userIntent ? { userIntent } : {}),
+      ...(originalGoal ? { originalGoal } : {}),
+      precomputedPolicyMatch: { state: adaptiveState, match: policyMatch },
+      signal: input.signal,
+    });
+    if (aiEval.decision === "approved") {
+      return { status: "approved", chosenOptionId: "accept" };
+    }
+    if (aiEval.decision === "aborted") {
+      return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
+    }
+
+    const baseOptions = aiEval.optionsOverride ?? input.perm.options;
+    const effectiveOptions = this.applyProjectScopeToPermissionOptions(baseOptions, {
+      perm: input.perm,
+      detailOverrides: aiEval.detailOverrides,
+      projectMeta: projMeta,
+      cwd,
+    });
+
+    return this.orchestrator.requestApprovalDecision({
+      channelId: input.channelId,
+      taskId: input.taskId,
+      runId: input.runId,
+      agentId: input.agent.id,
+      actionKind: input.perm.actionKind,
+      title: formatRuntimePermissionTitle(input.perm.title, {
+        engineLabel: input.providerName,
+        command: typeof input.perm.detail.command === "string" ? input.perm.detail.command : undefined,
+        fallback: "工具权限请求",
+      }),
+      ...(input.perm.summary ? { summary: boundText(input.perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
+      ...(effectiveOptions?.length ? { options: effectiveOptions } : {}),
+      detail: sanitizeRuntimePermissionDetail({
+        source: "runtime_permission",
+        runtimeProviderId: input.providerId,
+        runtimeName: input.providerName,
+        ...(input.providerPreset ? { runtimePreset: input.providerPreset } : {}),
+        ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
+        ...(projMeta.projectName ? { projectName: projMeta.projectName } : {}),
+        ...input.perm.detail,
+        ...(aiEval.detailOverrides ?? {}),
+      }),
+    }, input.signal, input.perm.onApprovalCreated ? (ap) => input.perm.onApprovalCreated!(ap.id) : undefined);
+  }
+
   private recordRuntimeCommandApprovalSideEffect(
     resolved: ApprovalRequest,
     source: "desktop" | "mobile",
-  ): void {
-    if (resolved.status !== "approved") return;
+  ): { kind: "project_grant" | "global_grant" | "session_grant"; label: string; scopeLabel?: string } | undefined {
+    if (resolved.status !== "approved") return undefined;
     const detail = resolved.detail ?? {};
-    if (detail.requestType === "mcp_elicitation") return;
+    if (detail.requestType === "mcp_elicitation") return undefined;
     const command = typeof detail.command === "string" ? detail.command : "";
     const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined;
-    if (command && isHighRiskDestructiveCommand(command, { cwd })) return;
+    if (command && (checkShellCommandHardRedline(command, { cwd }).blocked || isHighRiskDestructiveCommand(command, { cwd }))) {
+      return undefined;
+    }
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
-    if (!exactKey) return;
+    if (!exactKey) return undefined;
 
     const decision: ApprovalDecisionResult = {
       status: "approved",
       ...(resolved.chosenOptionId ? { chosenOptionId: resolved.chosenOptionId } : {}),
     };
     const isAlways = isAlwaysApprovalChoice(decision);
+    const isProject = isProjectApprovalChoice(decision);
     const isSession = isSessionApprovalChoice(decision);
-    if (!isAlways && !isSession) return;
+    if (!isAlways && !isProject && !isSession) return undefined;
 
     const requiredTargets = Array.isArray(detail.grantRequiredTargets)
       ? detail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
@@ -14393,12 +14886,97 @@ export class AgentEngine {
       : (typeof detail.networkHost === "string" && detail.networkHost.trim() ? detail.networkHost.trim() : undefined);
     const sessionScopeKey = resolved.rootTaskId ? `matter:${resolved.rootTaskId}` : `channel:${resolved.channelId}`;
 
+    if (isProject && detail.grantCanProject !== false) {
+      const detailProjectId = typeof detail.projectId === "string" && detail.projectId.trim() ? detail.projectId.trim() : undefined;
+      const projMeta = this.resolveProjectMetaForApproval(detailProjectId, cwd, {
+        taskId: resolved.taskId,
+        rootTaskId: resolved.rootTaskId,
+        runId: resolved.runId,
+      });
+      if (projMeta.projectId || cwd) {
+        const nextGrants = upsertPersistedRuntimeCommandGrant(this.listPersistedRuntimeCommandGrants(), {
+          exactKey,
+          actionKind: resolved.actionKind,
+          label,
+          requiredTargets,
+          scopeKind: "project",
+          ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
+          ...(projMeta.projectName ? { projectName: projMeta.projectName } : {}),
+          ...(projMeta.defaultCwd || cwd ? { cwdPrefix: projMeta.defaultCwd ?? cwd } : {}),
+          ...(engine ? { engine } : {}),
+          ...(commandPreview ? { commandPreview } : {}),
+        });
+        this.savePersistedRuntimeCommandGrants(nextGrants);
+        this.store.audit.record({
+          category: "approval",
+          action: "runtime_command_grant_create",
+          actorType: "user",
+          ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
+          ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
+          ...(resolved.runId ? { runId: resolved.runId } : {}),
+          target: label,
+          riskLevel: resolved.actionKind === "external_send" ? "medium" : "low",
+          outcome: "allowed",
+          detail: {
+            scopeKind: "project",
+            ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
+            ...(projMeta.projectName ? { projectName: projMeta.projectName } : {}),
+            exactKey,
+            actionKind: resolved.actionKind,
+            requiredTargets,
+            ...(engine ? { engine } : {}),
+          },
+        });
+        const pending = this.store.workspace.listApprovals({ status: "pending", limit: 100 });
+        for (const ap of pending) {
+          if (ap.id === resolved.id || ap.actionKind !== resolved.actionKind) continue;
+          const apDetail = ap.detail ?? {};
+          const apCmd = typeof apDetail.command === "string" ? apDetail.command : "";
+          const apCwd = typeof apDetail.cwd === "string" && apDetail.cwd.trim() ? apDetail.cwd.trim() : undefined;
+          if (apCmd && (checkShellCommandHardRedline(apCmd, { cwd: apCwd }).blocked || isHighRiskDestructiveCommand(apCmd, { cwd: apCwd }))) {
+            continue;
+          }
+          const apKey = typeof apDetail.grantRuleKey === "string" ? apDetail.grantRuleKey.trim() : "";
+          if (!apKey || apDetail.grantCanProject === false) continue;
+          const apTargets = Array.isArray(apDetail.grantRequiredTargets)
+            ? apDetail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
+            : [];
+          const apProj = this.resolveProjectMetaForApproval(
+            typeof apDetail.projectId === "string" ? apDetail.projectId : undefined,
+            apCwd,
+            { taskId: ap.taskId, rootTaskId: ap.rootTaskId, runId: ap.runId },
+          );
+          if (matchesRuntimeCommandGrantTargets(nextGrants, {
+            exactKey: apKey,
+            actionKind: ap.actionKind,
+            requiredTargets: apTargets,
+            canAlways: false,
+            canProject: true,
+            projectId: apProj.projectId,
+            cwd: apCwd,
+          })) {
+            try {
+              this.orchestrator.resolveApproval(ap.id, "approved", "已随「本项目放行」自动放行。", "accept_project", source);
+            } catch {
+              // Already resolved concurrently
+            }
+          }
+        }
+        return {
+          kind: "project_grant",
+          label,
+          scopeLabel: projMeta.projectName ? `项目「${projMeta.projectName}」` : "当前项目",
+        };
+      }
+    }
+
     if (isAlways && detail.grantCanAlways === true) {
       const nextGrants = upsertPersistedRuntimeCommandGrant(this.listPersistedRuntimeCommandGrants(), {
         exactKey,
         actionKind: resolved.actionKind,
         label,
         requiredTargets,
+        scopeKind: "global",
         ...(engine ? { engine } : {}),
         ...(commandPreview ? { commandPreview } : {}),
       });
@@ -14411,6 +14989,7 @@ export class AgentEngine {
         riskLevel: resolved.actionKind === "external_send" ? "medium" : "low",
         outcome: "allowed",
         detail: {
+          scopeKind: "global",
           exactKey,
           actionKind: resolved.actionKind,
           requiredTargets,
@@ -14422,7 +15001,10 @@ export class AgentEngine {
         if (ap.id === resolved.id || ap.actionKind !== resolved.actionKind) continue;
         const apDetail = ap.detail ?? {};
         const apCmd = typeof apDetail.command === "string" ? apDetail.command : "";
-        if (apCmd && isHighRiskDestructiveCommand(apCmd)) continue;
+        const apCwd = typeof apDetail.cwd === "string" && apDetail.cwd.trim() ? apDetail.cwd.trim() : undefined;
+        if (apCmd && (checkShellCommandHardRedline(apCmd, { cwd: apCwd }).blocked || isHighRiskDestructiveCommand(apCmd, { cwd: apCwd }))) {
+          continue;
+        }
         const apKey = typeof apDetail.grantRuleKey === "string" ? apDetail.grantRuleKey.trim() : "";
         if (!apKey || apDetail.grantCanAlways !== true) continue;
         const apTargets = Array.isArray(apDetail.grantRequiredTargets)
@@ -14433,6 +15015,7 @@ export class AgentEngine {
           actionKind: ap.actionKind,
           requiredTargets: apTargets,
           canAlways: true,
+          canProject: false,
         })) {
           try {
             this.orchestrator.resolveApproval(ap.id, "approved", "已随「始终允许」规则自动放行。", "accept_always", source);
@@ -14441,7 +15024,7 @@ export class AgentEngine {
           }
         }
       }
-      return;
+      return { kind: "global_grant", label, scopeLabel: "全局" };
     }
 
     if (isSession) {
@@ -14461,7 +15044,10 @@ export class AgentEngine {
         if (apScope !== sessionScopeKey) continue;
         const apDetail = ap.detail ?? {};
         const apCmd = typeof apDetail.command === "string" ? apDetail.command : "";
-        if (apCmd && isHighRiskDestructiveCommand(apCmd)) continue;
+        const apCwd = typeof apDetail.cwd === "string" && apDetail.cwd.trim() ? apDetail.cwd.trim() : undefined;
+        if (apCmd && (checkShellCommandHardRedline(apCmd, { cwd: apCwd }).blocked || isHighRiskDestructiveCommand(apCmd, { cwd: apCwd }))) {
+          continue;
+        }
         const apKey = typeof apDetail.grantRuleKey === "string" ? apDetail.grantRuleKey.trim() : "";
         const apTargets = Array.isArray(apDetail.grantRequiredTargets)
           ? apDetail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
@@ -14476,7 +15062,9 @@ export class AgentEngine {
           }
         }
       }
+      return { kind: "session_grant", label, scopeLabel: "当前会话" };
     }
+    return undefined;
   }
 
   private readAdaptiveApprovalPolicyState(): AdaptiveApprovalPolicyState {
@@ -14525,45 +15113,137 @@ export class AgentEngine {
   private resolveProjectMetaForApproval(
     projectId?: string,
     cwd?: string,
-  ): { projectId?: string; projectName?: string } {
+    opts?: { taskId?: string; rootTaskId?: string; runId?: string },
+  ): { projectId?: string; projectName?: string; defaultCwd?: string; referencePaths?: readonly string[] } {
     const projects = this.store.workspace.listProjects(true);
-    if (projectId?.trim()) {
-      const found = projects.find((p) => p.id === projectId.trim());
-      if (found) return { projectId: found.id, projectName: found.name };
-      return { projectId: projectId.trim() };
+    const activeProjects = projects.filter((p) => !p.archived);
+    const archivedProjects = projects.filter((p) => p.archived);
+
+    const resolveFromProjectId = (rawId?: string) => {
+      const id = rawId?.trim();
+      if (!id) return undefined;
+      const found = projects.find((p) => p.id === id);
+      if (found) {
+        return {
+          projectId: found.id,
+          projectName: found.name,
+          ...(found.defaultCwd ? { defaultCwd: found.defaultCwd } : {}),
+          ...(found.referencePaths?.length ? { referencePaths: found.referencePaths } : {}),
+        };
+      }
+      return { projectId: id };
+    };
+
+    const wsSession = opts?.runId ? this.workspaceSessions.get(opts.runId) : undefined;
+    const directId = projectId?.trim()
+      || (opts?.taskId ? this.store.background.findTask(opts.taskId)?.projectId : undefined)
+      || (opts?.rootTaskId ? this.store.background.findTask(opts.rootTaskId)?.projectId : undefined)
+      || wsSession?.projectId;
+    const byId = resolveFromProjectId(directId);
+    if (byId) return byId;
+
+    const normPath = (p: string): string => {
+      const trimmed = p.trim();
+      if (!trimmed) return "";
+      try {
+        return realpathSync(trimmed).replace(/\/+$/, "");
+      } catch {
+        return resolve(trimmed).replace(/\/+$/, "");
+      }
+    };
+
+    const probeDirs = new Set<string>();
+    for (const rawDir of [cwd, wsSession?.baseCwd, wsSession?.cwd]) {
+      if (!rawDir?.trim()) continue;
+      const n = normPath(rawDir);
+      if (n) probeDirs.add(n);
+      const gitCommon = linkedWorktreeMetadata(rawDir);
+      if (gitCommon) {
+        const repoRoot = normPath(dirname(gitCommon));
+        if (repoRoot) probeDirs.add(repoRoot);
+      }
     }
-    const cleanCwd = cwd?.trim().replace(/\/+$/, "");
-    if (!cleanCwd) return {};
-    let best: { id: string; name: string; len: number } | undefined;
-    for (const proj of projects) {
-      const candidates = [
-        ...(proj.defaultCwd ? [proj.defaultCwd] : []),
-        ...(proj.referencePaths ?? []),
-      ];
-      for (const rawPath of candidates) {
-        const norm = rawPath.trim().replace(/\/+$/, "");
-        if (!norm || norm === "/") continue;
-        if (cleanCwd === norm || cleanCwd.startsWith(`${norm}/`)) {
-          if (!best || norm.length > best.len) {
-            best = { id: proj.id, name: proj.name, len: norm.length };
+    if (probeDirs.size === 0) return {};
+
+    const matchGroup = (group: readonly TaskProject[]) => {
+      let best: { proj: TaskProject; len: number } | undefined;
+      for (const proj of group) {
+        const candidates = [
+          ...(proj.defaultCwd ? [proj.defaultCwd] : []),
+          ...(proj.referencePaths ?? []),
+        ];
+        for (const rawPath of candidates) {
+          const norm = normPath(rawPath);
+          if (!norm || norm === "/") continue;
+          for (const probe of probeDirs) {
+            if (probe === norm || probe.startsWith(`${norm}/`)) {
+              if (!best || norm.length > best.len) {
+                best = { proj, len: norm.length };
+              }
+            }
           }
         }
       }
-    }
-    return best ? { projectId: best.id, projectName: best.name } : {};
+      return best?.proj;
+    };
+
+    const matched = matchGroup(activeProjects) ?? matchGroup(archivedProjects);
+    return matched
+      ? {
+          projectId: matched.id,
+          projectName: matched.name,
+          ...(matched.defaultCwd ? { defaultCwd: matched.defaultCwd } : {}),
+          ...(matched.referencePaths?.length ? { referencePaths: matched.referencePaths } : {}),
+        }
+      : {};
   }
 
-  private learnFromResolvedApproval(resolved: ApprovalRequest): void {
-    const state = this.readAdaptiveApprovalPolicyState();
-    if (state.mode === "off") return;
+  private learnFromResolvedApproval(
+    resolved: ApprovalRequest,
+  ): { kind: "tightened_rule"; label: string; scopeLabel?: string } | undefined {
     const detail = (resolved.detail ?? {}) as Record<string, unknown>;
-    if (detail.source !== "runtime_permission") return;
-
-    const taskProjectId = (resolved.rootTaskId || resolved.taskId)
-      ? this.store.background.findTask(resolved.rootTaskId || resolved.taskId!)?.projectId
-      : undefined;
     const cwd = typeof detail.cwd === "string" ? detail.cwd : undefined;
-    const projMeta = this.resolveProjectMetaForApproval(taskProjectId, cwd);
+    const projMeta = this.resolveProjectMetaForApproval(
+      typeof detail.projectId === "string" ? detail.projectId : undefined,
+      cwd,
+      { taskId: resolved.taskId, rootTaskId: resolved.rootTaskId, runId: resolved.runId },
+    );
+
+    // On user rejection, ALWAYS clear AI auto-approve cache and revoke conflicting grants
+    // even if adaptive learning mode is turned off.
+    if (resolved.status === "rejected" && detail.source === "runtime_permission") {
+      this.aiAutoApproveCache.clear();
+      const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
+      const requiredTargets = Array.isArray(detail.grantRequiredTargets)
+        ? detail.grantRequiredTargets.filter((t): t is string => typeof t === "string" && Boolean(t.trim())).map((t) => t.trim())
+        : [];
+      if (exactKey) {
+        const sessionScopeKey = resolved.rootTaskId ? `matter:${resolved.rootTaskId}` : `channel:${resolved.channelId}`;
+        const sessSet = this.sessionRuntimeCommandGrants.get(sessionScopeKey);
+        if (sessSet) {
+          sessSet.delete(`${resolved.actionKind}:${exactKey}`);
+          for (const t of requiredTargets) sessSet.delete(`${resolved.actionKind}:${t}`);
+        }
+        const currentGrants = this.listPersistedRuntimeCommandGrants();
+        const filtered = currentGrants.filter((g) => {
+          if (g.actionKind !== resolved.actionKind) return true;
+          const keyMatches = g.exactKey === exactKey
+            || (requiredTargets.length > 0 && g.requiredTargets.some((t) => requiredTargets.includes(t)));
+          if (!keyMatches) return true;
+          if (g.scopeKind === "project" && projMeta.projectId && g.projectId && g.projectId !== projMeta.projectId) {
+            return true;
+          }
+          return false;
+        });
+        if (filtered.length !== currentGrants.length) {
+          this.savePersistedRuntimeCommandGrants(filtered);
+        }
+      }
+    }
+
+    const state = this.readAdaptiveApprovalPolicyState();
+    if (state.mode === "off") return undefined;
+    if (detail.source !== "runtime_permission") return undefined;
 
     if (resolved.status === "rejected") {
       const applied = applyImmediateTightenFromRejection(state, {
@@ -14592,16 +15272,24 @@ export class AgentEngine {
             matchHints: applied.rule.matchHints,
           },
         });
+        this.scheduleAdaptiveApprovalPolicyCuration({ urgent: true });
+        return {
+          kind: "tightened_rule",
+          label: applied.rule.scenario,
+          scopeLabel: projMeta.projectName ? `项目「${projMeta.projectName}」` : "全局",
+        };
       }
       this.scheduleAdaptiveApprovalPolicyCuration({ urgent: true });
-      return;
+      return undefined;
     }
 
     if (resolved.status === "approved") {
       this.adaptivePolicyPendingDecisions += 1;
       const hasNote = Boolean(resolved.decisionNote?.trim());
-      this.scheduleAdaptiveApprovalPolicyCuration({ urgent: hasNote });
+      const isExplicitGrant = resolved.chosenOptionId === "accept_project" || resolved.chosenOptionId === "accept_always";
+      this.scheduleAdaptiveApprovalPolicyCuration({ urgent: hasNote || isExplicitGrant });
     }
+    return undefined;
   }
 
   private scheduleAdaptiveApprovalPolicyCuration(opts?: { urgent?: boolean }): void {
@@ -14663,13 +15351,20 @@ export class AgentEngine {
     try {
       const projects = this.store.workspace.listProjects(true);
       const projectNameById = new Map(projects.map((p) => [p.id, p.name]));
-      const approvals = this.store.workspace.listApprovals({ limit: 100 });
+      // Query approved and rejected decisions separately so expired/pending cards never crowd out real user decisions.
+      const approvedList = this.store.workspace.listApprovals({ status: "approved", limit: 100 });
+      const rejectedList = this.store.workspace.listApprovals({ status: "rejected", limit: 100 });
+      const approvals = [...approvedList, ...rejectedList]
+        .sort((a, b) => (b.resolvedAt ?? b.createdAt) - (a.resolvedAt ?? a.createdAt));
       const evidence = buildAdaptiveApprovalEvidence(approvals, {
         resolveProject: (ap) => {
-          const tid = ap.rootTaskId || ap.taskId;
-          const pid = tid ? this.store.background.findTask(tid)?.projectId : undefined;
           const cwd = typeof ap.detail?.cwd === "string" ? ap.detail.cwd : undefined;
-          return this.resolveProjectMetaForApproval(pid, cwd);
+          const detailPid = typeof ap.detail?.projectId === "string" ? ap.detail.projectId : undefined;
+          return this.resolveProjectMetaForApproval(detailPid, cwd, {
+            taskId: ap.taskId,
+            rootTaskId: ap.rootTaskId,
+            runId: ap.runId,
+          });
         },
       });
       if (evidence.length === 0) {
@@ -14852,8 +15547,9 @@ export class AgentEngine {
           rememberedPreference ? { rememberedPreference } : undefined,
         );
         this.recordMcpElicitationApprovalSideEffect(resolved, source);
-        this.recordRuntimeCommandApprovalSideEffect(resolved, source);
-        this.learnFromResolvedApproval(resolved);
+        const grantSideEffect = this.recordRuntimeCommandApprovalSideEffect(resolved, source);
+        const tightenSideEffect = this.learnFromResolvedApproval(resolved);
+        const approvalSideEffect = grantSideEffect ?? tightenSideEffect;
         this.store.audit.record({
           category: "external_send",
           action: `${resolved.actionKind}:${params.status}`,
@@ -14873,7 +15569,12 @@ export class AgentEngine {
           },
         });
         this.publish(this.snapshot(undefined, resolved.channelId));
-        return { ...resolved, delivery, ...(rememberedPreference ? { rememberedPreference } : {}) };
+        return {
+          ...resolved,
+          delivery,
+          ...(rememberedPreference ? { rememberedPreference } : {}),
+          ...(approvalSideEffect ? { approvalSideEffect } : {}),
+        };
       }).finally(() => {
         this.inFlightExternalSendApprovals.delete(params.approvalId);
       });
@@ -14898,8 +15599,9 @@ export class AgentEngine {
       void this.browser.completeApprovalIfPending(resolved.id, approved, safeNote);
     }
     this.recordMcpElicitationApprovalSideEffect(resolved, source);
-    this.recordRuntimeCommandApprovalSideEffect(resolved, source);
-    this.learnFromResolvedApproval(resolved);
+    const grantSideEffect = this.recordRuntimeCommandApprovalSideEffect(resolved, source);
+    const tightenSideEffect = this.learnFromResolvedApproval(resolved);
+    const approvalSideEffect = grantSideEffect ?? tightenSideEffect;
     const scheduleDetachedChatResume = () => {
       if (hadLiveWaiter || resolved.rootTaskId) return;
       if (resolved.status !== "approved" || resolved.chosenOptionId === "cancel") return;
@@ -15035,9 +15737,13 @@ export class AgentEngine {
       this.tickBackground();
     }
     scheduleDetachedChatResume();
-    if (rememberedPreference) {
+    if (rememberedPreference || approvalSideEffect) {
       this.publish(this.snapshot(undefined, resolved.channelId));
-      return { ...resolved, rememberedPreference };
+      return {
+        ...resolved,
+        ...(rememberedPreference ? { rememberedPreference } : {}),
+        ...(approvalSideEffect ? { approvalSideEffect } : {}),
+      };
     }
     return resolved;
   }
@@ -16289,67 +16995,40 @@ export class AgentEngine {
         const deliveryTools = builtin
           ? this.repositoryDelivery.nativeTaskTools(backgroundTaskId, executionWorkspace.cwd)
           : undefined;
-        const requestRuntimePermission = async (
+        const runtimeExtraWritableDirs = [
+          ...(owner && supportsMcp && !readOnly
+            ? legacy.guides.flatMap(g => g.writableDirs?.(this.store.connectors) ?? [])
+            : []),
+          ...(executionWorkspace.extraWritableDirs ?? []),
+        ];
+        active.latestIntentText = intentText;
+        active.executionSafetyMode = effectiveSafetyMode;
+        const wsBaseCwd = this.workspaceSessions.get(runId)?.baseCwd;
+        active.authorizedDirs = [
+          ...runtimeExtraWritableDirs,
+          ...(wsBaseCwd ? [wsBaseCwd] : []),
+          ...(executionWorkspace.sharedDir ? [executionWorkspace.sharedDir] : []),
+        ];
+        const requestRuntimePermission = (
           perm: RuntimePermissionRequest, safetyMode: ExecutionSafetyMode | undefined,
-        ): Promise<ApprovalDecisionResult> => {
-          if (privateChatTaskRouting && perm.detail.requestType !== "user_input") {
-            return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
-          }
-          const splitNote = splitNativeQaRemovalRetryNoteForToolInput(perm.detail, safetyMode ?? "workspace_write");
-          if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
-          const elicitationSessionScope = rootTaskId ? `matter:${rootTaskId}` : `channel:${channel.id}`;
-          const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
-            ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope, safetyMode);
-          if (autoApproved) return autoApproved;
-
-          const rootMatterTitle = rootTaskId ? this.store.background.findTask(rootTaskId)?.title : undefined;
-          const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, intentText);
-          const aiEval = await this.evaluateRuntimePermissionWithAi({
-            perm,
-            safetyMode,
-            sessionScopeKey: elicitationSessionScope,
-            channelId: channel.id,
-            taskId: backgroundTaskId,
-            runId,
-            agent,
-            engineLabel: currentProvider.name,
-            fallbackCwd: executionWorkspace.cwd,
-            ...(userIntent ? { userIntent } : {}),
-            signal: active.externalAbort!.signal,
-          });
-          if (aiEval.decision === "approved") {
-            return { status: "approved", chosenOptionId: "accept" };
-          }
-          if (aiEval.decision === "aborted") {
-            return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
-          }
-          const detailOverrides = aiEval.detailOverrides;
-          const optionsOverride = aiEval.optionsOverride;
-
-          const effectiveOptions = optionsOverride ?? perm.options;
-          return this.orchestrator.requestApprovalDecision({
-            channelId: channel.id,
-            taskId: backgroundTaskId,
-            runId,
-            agentId: agent.id,
-            actionKind: perm.actionKind,
-            title: formatRuntimePermissionTitle(perm.title, {
-              engineLabel: currentProvider.name,
-              command: typeof perm.detail.command === "string" ? perm.detail.command : undefined,
-              fallback: "工具权限请求",
-            }),
-            ...(perm.summary ? { summary: boundText(perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
-            ...(effectiveOptions?.length ? { options: effectiveOptions } : {}),
-            detail: sanitizeRuntimePermissionDetail({
-              source: "runtime_permission",
-              runtimeProviderId: currentProvider.id,
-              runtimeName: currentProvider.name,
-              ...(currentProvider.preset ? { runtimePreset: currentProvider.preset } : {}),
-              ...perm.detail,
-              ...(detailOverrides ?? {}),
-            }),
-          }, active.externalAbort!.signal, perm.onApprovalCreated ? (ap) => perm.onApprovalCreated!(ap.id) : undefined);
-        };
+        ): Promise<ApprovalDecisionResult> => this.executeRuntimePermissionGate({
+          perm,
+          safetyMode,
+          channelId: channel.id,
+          taskId: backgroundTaskId,
+          rootTaskId,
+          runId,
+          agent,
+          providerId: currentProvider.id,
+          providerName: currentProvider.name,
+          ...(currentProvider.preset ? { providerPreset: currentProvider.preset } : {}),
+          fallbackCwd: executionWorkspace.cwd,
+          authorizedDirs: active.authorizedDirs,
+          rawIntentText: intentText,
+          latestSteerText: active.latestSteerText,
+          privateChatTaskRouting: Boolean(privateChatTaskRouting),
+          signal: active.externalAbort!.signal,
+        });
 
         const userFollowup = task?.taskKind === "followup" && task.parentTaskId === rootTaskId
           && !task.automationSource && !task.scheduleId && taskRequestId?.startsWith(`boss-instruct:${rootTaskId}:user:`);
@@ -16418,12 +17097,6 @@ export class AgentEngine {
         } : undefined;
         if (mcpEndpoint && !builtin) writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint, extraMcpServers);
 
-        const runtimeExtraWritableDirs = [
-          ...(owner && supportsMcp && !readOnly
-            ? legacy.guides.flatMap(g => g.writableDirs?.(this.store.connectors) ?? [])
-            : []),
-          ...(executionWorkspace.extraWritableDirs ?? []),
-        ];
         const runtimeWorkspaceEnv: Record<string, string> = {
           ...(executionWorkspace.env ?? {}),
         };
@@ -19956,6 +20629,9 @@ export class AgentEngine {
       externalAbort: abort,
       mcpToken: record.mcpGrant?.token,
       inputsDir: record.inputsDir,
+      latestIntentText: withoutWorkbenchReference(submission.text),
+      executionSafetyMode: agent.executionSafetyMode,
+      authorizedDirs: record.baseCwd ? [record.baseCwd] : undefined,
     };
     if (record.backgroundTaskId) {
       this.backgroundRuns.set(active.id, active);
@@ -20168,57 +20844,24 @@ export class AgentEngine {
             onTimeoutControlReady: (control) => {
               active.timeoutControl = control ?? undefined;
             },
-            onPermissionRequest: async (perm) => {
-              if (record.privateChatTaskRouting && perm.detail.requestType !== "user_input") {
-                return { status: "rejected", chosenOptionId: "decline", note: "请在任务中执行需要额外权限的操作。" };
-              }
-              const splitNote = splitNativeQaRemovalRetryNoteForToolInput(perm.detail, agent.executionSafetyMode ?? "workspace_write");
-              if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
-              const elicitationSessionScope = resolvedRootTaskId ? `matter:${resolvedRootTaskId}` : `channel:${channel.id}`;
-              const autoApproved = this.matchAutoApprovedMcpElicitation(perm, elicitationSessionScope)
-                ?? this.matchAutoApprovedRuntimeCommandGrant(perm, elicitationSessionScope, agent.executionSafetyMode);
-              if (autoApproved) return autoApproved;
-              const rootMatterTitle = resolvedRootTaskId ? this.store.background.findTask(resolvedRootTaskId)?.title : undefined;
-              const userIntent = extractConciseAutoReviewUserIntent(rootMatterTitle, submission.text);
-              const aiEval = await this.evaluateRuntimePermissionWithAi({
-                perm,
-                safetyMode: agent.executionSafetyMode,
-                sessionScopeKey: elicitationSessionScope,
-                channelId: channel.id,
-                taskId: backgroundTaskId,
-                runId,
-                agent,
-                engineLabel: provider.name,
-                fallbackCwd: record.cwd,
-                ...(userIntent ? { userIntent } : {}),
-                signal: active.externalAbort!.signal,
-              });
-              if (aiEval.decision === "approved") return { status: "approved", chosenOptionId: "accept" };
-              if (aiEval.decision === "aborted") return { status: "rejected", chosenOptionId: "decline", note: "运行已停止。" };
-              const effectiveOptions = aiEval.optionsOverride ?? perm.options;
-              return this.orchestrator.requestApprovalDecision({
-                channelId: channel.id,
-                taskId: backgroundTaskId,
-                runId,
-                agentId: agent.id,
-                actionKind: perm.actionKind,
-                title: formatRuntimePermissionTitle(perm.title, {
-                  engineLabel: provider.name,
-                  command: typeof perm.detail.command === "string" ? perm.detail.command : undefined,
-                  fallback: "工具权限请求",
-                }),
-                ...(perm.summary ? { summary: boundText(perm.summary, MAX_APPROVAL_SUMMARY_BYTES) } : {}),
-                ...(effectiveOptions?.length ? { options: effectiveOptions } : {}),
-                detail: sanitizeRuntimePermissionDetail({
-                  source: "runtime_permission",
-                  runtimeProviderId: provider.id,
-                  runtimeName: provider.name,
-                  ...(provider.preset ? { runtimePreset: provider.preset } : {}),
-                  ...perm.detail,
-                  ...(aiEval.detailOverrides ?? {}),
-                }),
-              }, active.externalAbort!.signal, perm.onApprovalCreated ? (ap) => perm.onApprovalCreated!(ap.id) : undefined);
-            },
+            onPermissionRequest: (perm) => this.executeRuntimePermissionGate({
+              perm,
+              safetyMode: agent.executionSafetyMode,
+              channelId: channel.id,
+              taskId: backgroundTaskId,
+              rootTaskId: resolvedRootTaskId,
+              runId,
+              agent,
+              providerId: provider.id,
+              providerName: provider.name,
+              ...(provider.preset ? { providerPreset: provider.preset } : {}),
+              fallbackCwd: record.cwd,
+              authorizedDirs: active.authorizedDirs,
+              rawIntentText: active.latestIntentText,
+              latestSteerText: active.latestSteerText,
+              privateChatTaskRouting: Boolean(record.privateChatTaskRouting),
+              signal: active.externalAbort!.signal,
+            }),
           },
           (event) => {
             if (active.detachedForRestart) return;
