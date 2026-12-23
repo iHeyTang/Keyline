@@ -23,17 +23,12 @@ static NSArray<NSString *> *keyline_extract_qr_messages(CIDetector *detector, CI
 /// Decodes one or more QR codes from raw image bytes (PNG/JPEG/WebP/TIFF/BMP/GIF).
 /// Returns a newly allocated UTF-8 JSON array string (e.g. `["https://..."]`) that the caller frees with `free()`.
 /// Returns NULL on error or if image could not be loaded.
-char *keyline_decode_qr_image(const uint8_t *bytes, size_t len, size_t max_pixels) {
+char *keyline_decode_qr_image(const uint8_t *bytes, size_t len) {
     @autoreleasepool {
         if (!bytes || len == 0) return NULL;
         NSData *data = [NSData dataWithBytes:bytes length:len];
         CIImage *image = [CIImage imageWithData:data];
         if (!image) return NULL;
-
-        if (max_pixels > 0) {
-            CGSize size = image.extent.size;
-            if (!(size.width * size.height <= max_pixels)) return strdup("[]");
-        }
 
         CIContext *context = [CIContext contextWithOptions:nil];
         NSDictionary *options = @{ CIDetectorAccuracy: CIDetectorAccuracyHigh };

@@ -5874,28 +5874,6 @@ fn resolve_artifact_target_blocking(app: &AppHandle, id: &str) -> Result<(Artifa
 }
 
 #[tauri::command]
-pub(crate) async fn agent_artifact_has_qr(window: WebviewWindow, id: String) -> Result<bool, String> {
-    let app = launcher_only(&window)?;
-    #[cfg(target_os = "macos")]
-    {
-        tauri::async_runtime::spawn_blocking(move || {
-            let (artifact, blob_path) = resolve_artifact_target_blocking(&app, &id)?;
-            if !resolve_artifact_mime(&artifact.name, &artifact.mime_type).starts_with("image/") {
-                return Ok(false);
-            }
-            crate::qr_decode::artifact_has_qr(&blob_path)
-        })
-        .await
-        .map_err(|_| worker_error().to_owned())?
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, id);
-        Ok(false)
-    }
-}
-
-#[tauri::command]
 pub(crate) async fn agent_artifact_save(
     window: WebviewWindow,
     state: State<'_, files::FileSaveState>,
