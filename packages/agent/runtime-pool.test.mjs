@@ -914,4 +914,85 @@ console.log("SLOT_OK:" + tag);
     assert.equal(targeted[0].providerId, codexIso.id);
     assert.deepEqual(events, ["probe:rt:codex", "probe:rt:codex:api", "probe:rt:codex:work"]);
   });
+
+  it("prioritizes soon-to-reset periodic quota over later-resetting primary and paid credits", () => {
+    const scheduler = new RuntimePoolScheduler();
+    const now = Date.parse("2026-12-23T06:45:00Z"); // 14:45 +08:00
+    const hour = 3_600_000;
+    const codex = makeProvider("rt:codex", "codex", { name: "Codex CLI" });
+    const agy = makeProvider("rt:agy", "agy", { name: "Antigravity CLI", config: { model: "gemini-2.5-pro" } });
+    const poolSettings = {
+      byPreset: {},
+      failoverByEngine: {
+        "preset:codex": { backupEngineKeys: ["preset:agy"], reservePercent: 5 },
+        "preset:agy": { backupEngineKeys: ["preset:codex"], reservePercent: 5 },
+      },
+    };
+
+    // Case 1: Primary Codex has 80% left resetting in 87h; backup AGY Gemini has 51% left resetting in 24h -> consume AGY first
+    const r1 = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codex.id,
+      allProviders: [codex, agy],
+      poolSettings,
+      now,
+      getHealth: (p) => (p.id === codex.id
+        ? { providerId: p.id, preset: "codex", status: "ok", maxUsedPercent: 20, quotaResetAt: now + 87 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 80 }
+        : { providerId: p.id, preset: "agy", status: "ok", maxUsedPercent: 49, quotaResetAt: now + 24 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 51 }),
+    });
+    assert.deepEqual(r1.chain.map((p) => p.id), [agy.id, codex.id]);
+    assert.match(r1.preflightSwitch?.reason ?? "", /优先消耗即将重置/);
+
+    // Case 2: Primary Codex periodic quota exhausted & spending credits; backup AGY Gemini has 51% resetting in 24h -> consume AGY first
+    const r2 = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codex.id,
+      allProviders: [codex, agy],
+      poolSettings,
+      now,
+      getHealth: (p) => (p.id === codex.id
+        ? { providerId: p.id, preset: "codex", status: "warning", usingCredits: true, maxUsedPercent: 100, quotaRoutingUsedPercent: null, quotaResetAt: now + 87 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 0 }
+        : { providerId: p.id, preset: "agy", status: "ok", maxUsedPercent: 49, quotaResetAt: now + 24 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 51 }),
+    });
+    assert.deepEqual(r2.chain.map((p) => p.id), [agy.id, codex.id]);
+    assert.match(r2.preflightSwitch?.reason ?? "", /正在消耗积分.*优先消耗即将重置/);
+
+    // Case 3: Backup resets in 24h but already down to 10% (<15% guard) while primary has 80% -> stay on primary
+    const r3 = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codex.id,
+      allProviders: [codex, agy],
+      poolSettings,
+      now,
+      getHealth: (p) => (p.id === codex.id
+        ? { providerId: p.id, preset: "codex", status: "ok", maxUsedPercent: 20, quotaResetAt: now + 87 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 80 }
+        : { providerId: p.id, preset: "agy", status: "warning", maxUsedPercent: 90, quotaResetAt: now + 24 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 10 }),
+    });
+    assert.deepEqual(r3.chain.map((p) => p.id), [codex.id, agy.id]);
+    assert.equal(r3.preflightSwitch, undefined);
+
+    // Case 4: After AGY resets (now 168h left), Codex resets sooner (40h left) -> stays on Codex
+    const r4 = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codex.id,
+      allProviders: [codex, agy],
+      poolSettings,
+      now,
+      getHealth: (p) => (p.id === codex.id
+        ? { providerId: p.id, preset: "codex", status: "ok", maxUsedPercent: 30, quotaResetAt: now + 40 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 70 }
+        : { providerId: p.id, preset: "agy", status: "ok", maxUsedPercent: 0, quotaResetAt: now + 168 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 100 }),
+    });
+    assert.deepEqual(r4.chain.map((p) => p.id), [codex.id, agy.id]);
+    assert.equal(r4.preflightSwitch, undefined);
+
+    // Case 5: Same-preset smart_balance prefers slot whose periodic window resets soonest (20h vs 120h)
+    const slotA = makeProvider("rt:codex", "codex", { name: "Codex A", config: { poolOrder: 0 } });
+    const slotB = makeProvider("rt:codex:api2", "codex", { name: "Codex B", config: { authMode: "api_key", poolRole: "active", poolOrder: 1 } });
+    const samePreset = scheduler.resolvePooledProviderChain({
+      primaryProviderId: slotA.id,
+      allProviders: [slotA, slotB],
+      poolSettings: mergeRuntimePoolPolicyPatch({ byPreset: {} }, "codex", { strategy: "smart_balance", stickySession: false }),
+      now,
+      getHealth: (p) => (p.id === slotA.id
+        ? { providerId: p.id, preset: "codex", status: "ok", maxUsedPercent: 10, quotaResetAt: now + 120 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 90 }
+        : { providerId: p.id, preset: "codex", status: "ok", maxUsedPercent: 40, quotaResetAt: now + 20 * hour, quotaWindowMinutes: 10080, quotaWindowRemainingPercent: 60 }),
+    });
+    assert.deepEqual(samePreset.chain.map((p) => p.id), [slotB.id, slotA.id]);
+  });
 });

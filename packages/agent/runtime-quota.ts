@@ -48,9 +48,17 @@ export interface RuntimeQuickHealth {
   providerName?: string;
   preset?: RuntimeProviderRecord["preset"];
   status: RuntimeQuickHealthStatus;
+  /** True when periodic subscription quota is exhausted and paid credits are being spent. */
+  usingCredits?: boolean;
   maxUsedPercent?: number;
   /** For automatic routing when a displayed window is covered by credits. */
   quotaRoutingUsedPercent?: number | null;
+  /** Reset timestamp (ms) of the governing periodic renewal window (e.g. weekly cap). */
+  quotaResetAt?: number;
+  /** Duration in minutes of the governing periodic renewal window (e.g. 10080 for 7d). */
+  quotaWindowMinutes?: number;
+  /** Remaining percent (0-100) of the governing periodic renewal window. */
+  quotaWindowRemainingPercent?: number;
   resetsAt?: number;
   detail?: string;
 }
@@ -1152,6 +1160,42 @@ function activeStreamWindows(state: PersistedProviderStreamState | undefined, no
   });
 }
 
+function selectGoverningRenewalWindow(
+  windows: readonly RuntimeQuotaWindow[],
+  now: number,
+): RuntimeQuotaWindow | undefined {
+  const candidates = windows.filter((win) =>
+    typeof win.resetsAt === "number" && Number.isFinite(win.resetsAt) && win.resetsAt > now,
+  );
+  if (candidates.length === 0) return undefined;
+  // Prefer multi-day / weekly renewal windows (>= 24h) over short rolling 5h windows,
+  // because an expiring weekly allowance is the real "use-it-or-lose-it" budget.
+  const multiDay = candidates.filter((w) => (w.windowMinutes ?? 0) >= 1440);
+  const pool = multiDay.length > 0 ? multiDay : candidates;
+  const withUsableQuota = pool.filter((w) => {
+    const rem = typeof w.remainingPercent === "number" && Number.isFinite(w.remainingPercent)
+      ? w.remainingPercent
+      : (typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent) ? 100 - w.usedPercent : 0);
+    return rem > 0;
+  });
+  const target = withUsableQuota.length > 0 ? withUsableQuota : pool;
+  return [...target].sort((a, b) => {
+    const durDiff = (b.windowMinutes ?? 0) - (a.windowMinutes ?? 0);
+    if (durDiff !== 0) return durDiff;
+    return (a.resetsAt ?? Infinity) - (b.resetsAt ?? Infinity);
+  })[0];
+}
+
+function windowRemainingPercent(win: RuntimeQuotaWindow): number | undefined {
+  if (typeof win.remainingPercent === "number" && Number.isFinite(win.remainingPercent)) {
+    return Math.max(0, Math.min(100, win.remainingPercent));
+  }
+  if (typeof win.usedPercent === "number" && Number.isFinite(win.usedPercent)) {
+    return Math.max(0, Math.min(100, 100 - win.usedPercent));
+  }
+  return undefined;
+}
+
 function activeRateLimitAlert(state: PersistedProviderStreamState | undefined, now: number): RuntimeRateLimitAlert | undefined {
   const alert = state?.rateLimitAlert;
   if (!alert) return undefined;
@@ -1385,6 +1429,16 @@ export class RuntimeQuotaService {
       };
     }
 
+    const governingWindow = selectGoverningRenewalWindow(mergedWindows, now);
+    const governingRem = governingWindow ? windowRemainingPercent(governingWindow) : undefined;
+    const renewalFields = governingWindow
+      ? {
+        quotaResetAt: governingWindow.resetsAt,
+        ...(governingWindow.windowMinutes !== undefined ? { quotaWindowMinutes: governingWindow.windowMinutes } : {}),
+        ...(governingRem !== undefined ? { quotaWindowRemainingPercent: governingRem } : {}),
+      }
+      : {};
+
     const usingCredits = creditsAvailable && Boolean(limitWindow);
     if (usingCredits || (maxUsedPercent !== undefined && maxUsedPercent >= 85)) {
       return {
@@ -1392,8 +1446,10 @@ export class RuntimeQuotaService {
         providerName: provider.name,
         preset: provider.preset,
         status: "warning",
+        ...(usingCredits ? { usingCredits: true } : {}),
         ...(maxUsedPercent !== undefined ? { maxUsedPercent } : {}),
         ...(usingCredits ? { quotaRoutingUsedPercent: otherWindowUsedPercent } : {}),
+        ...renewalFields,
         detail: usingCredits ? "套餐周期额度已用尽，可使用 Codex 积分继续执行"
           : `周期额度已使用 ${Math.round(maxUsedPercent ?? 0)}%`,
       };
@@ -1405,6 +1461,7 @@ export class RuntimeQuotaService {
       preset: provider.preset,
       status: "ok",
       ...(maxUsedPercent !== undefined ? { maxUsedPercent } : {}),
+      ...renewalFields,
     };
   }
 
@@ -1646,6 +1703,19 @@ export class RuntimeQuotaService {
     const probePromise = this.probeSingleProvider(provider, localUsageMap)
       .then((snapshot) => {
         this.snapshotCache.set(provider.id, snapshot);
+        if ((snapshot.preset === "agy" || snapshot.preset === "codex") && snapshot.coverage === "live_quota" && snapshot.windows.length > 0) {
+          const existing = this.streamStateByProvider.get(provider.id) ?? {};
+          this.streamStateByProvider.set(provider.id, {
+            ...existing,
+            windows: snapshot.windows,
+            limitReached: Boolean(snapshot.limitReached),
+            updatedAt: snapshot.checkedAt,
+            ...(snapshot.codexQuotaAccess
+              ? { codexAccess: { access: snapshot.codexQuotaAccess, checkedAt: snapshot.checkedAt } }
+              : {}),
+          });
+          this.persistStreamState();
+        }
         return snapshot;
       })
       .finally(() => {

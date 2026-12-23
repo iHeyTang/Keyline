@@ -547,6 +547,100 @@ function remainingQuotaPercent(health?: RuntimeQuickHealth): number | undefined 
   return Math.max(0, Math.min(100, 100 - used));
 }
 
+const EXPIRING_SOON_WINDOW_HOURS = 48;
+const EXPIRING_MIN_REMAINING_PCT = 15;
+const EXPIRING_EARLIER_LEAD_HOURS = 12;
+
+interface ExpiringQuotaUrgency {
+  hoursToReset: number;
+  remainingPercent: number;
+  burnRatePerHour: number;
+}
+
+function expiringQuotaUrgency(
+  health: RuntimeQuickHealth | undefined,
+  now: number,
+): ExpiringQuotaUrgency | undefined {
+  if (!health || health.usingCredits || health.status === "rate_limited" || health.status === "unavailable") {
+    return undefined;
+  }
+  const resetsAt = health.quotaResetAt;
+  if (typeof resetsAt !== "number" || !Number.isFinite(resetsAt) || resetsAt <= now) {
+    return undefined;
+  }
+  const rem = health.quotaWindowRemainingPercent ?? remainingQuotaPercent(health);
+  if (typeof rem !== "number" || !Number.isFinite(rem) || rem < EXPIRING_MIN_REMAINING_PCT) {
+    return undefined;
+  }
+  const hoursToReset = (resetsAt - now) / 3_600_000;
+  if (hoursToReset <= 0 || hoursToReset > EXPIRING_SOON_WINDOW_HOURS) {
+    return undefined;
+  }
+  return {
+    hoursToReset,
+    remainingPercent: rem,
+    burnRatePerHour: rem / Math.max(hoursToReset, 1),
+  };
+}
+
+function formatHoursUntilReset(hours: number): string {
+  if (hours < 1) return "不到 1 小时";
+  return `约 ${Math.round(hours)} 小时`;
+}
+
+function evaluateExpiringBackupPriority(
+  primaryHealth: RuntimeQuickHealth | undefined,
+  backupHealth: RuntimeQuickHealth | undefined,
+  now: number,
+  reservePercent?: number,
+): { score: number; reason: string } | undefined {
+  if (!backupHealth || backupHealth.usingCredits || backupHealth.status === "rate_limited" || backupHealth.status === "unavailable") {
+    return undefined;
+  }
+  const backupRem = backupHealth.quotaWindowRemainingPercent ?? remainingQuotaPercent(backupHealth);
+  const minSafeRem = Math.max(reservePercent ?? 5, 10);
+  if (backupRem !== undefined && backupRem < minSafeRem) {
+    return undefined;
+  }
+  const backupUrgency = expiringQuotaUrgency(backupHealth, now);
+
+  // Rule 1: Primary periodic subscription window is exhausted and spending paid credits,
+  // while backup still has free periodic subscription quota.
+  if (primaryHealth?.usingCredits) {
+    if (backupUrgency) {
+      return {
+        score: 10_000 + backupUrgency.burnRatePerHour,
+        reason: `主引擎周期额度已用尽（正在消耗积分），备用引擎周期额度剩余 ${Math.round(backupUrgency.remainingPercent)}% 且${formatHoursUntilReset(backupUrgency.hoursToReset)}后重置，优先消耗即将重置的免费额度`,
+      };
+    }
+    if (backupRem !== undefined && backupRem >= EXPIRING_MIN_REMAINING_PCT) {
+      return {
+        score: 5_000 + backupRem,
+        reason: `主引擎周期额度已用尽（正在消耗积分），备用引擎仍有 ${Math.round(backupRem)}% 周期额度，优先消耗周期额度以保留积分`,
+      };
+    }
+    return undefined;
+  }
+
+  // Rule 2: Backup has substantial periodic quota expiring soon (<= 48h, >= 15% left)
+  // and resets meaningfully earlier (>= 12h) than the primary engine.
+  if (!backupUrgency) return undefined;
+  const primaryHoursToReset = (
+    typeof primaryHealth?.quotaResetAt === "number"
+    && Number.isFinite(primaryHealth.quotaResetAt)
+    && primaryHealth.quotaResetAt > now
+  )
+    ? (primaryHealth.quotaResetAt - now) / 3_600_000
+    : Infinity;
+  if (primaryHoursToReset - backupUrgency.hoursToReset < EXPIRING_EARLIER_LEAD_HOURS) {
+    return undefined;
+  }
+  return {
+    score: 1_000 + backupUrgency.burnRatePerHour,
+    reason: `备用引擎周期额度剩余 ${Math.round(backupUrgency.remainingPercent)}% 且${formatHoursUntilReset(backupUrgency.hoursToReset)}后重置（早于主引擎），优先消耗即将重置的额度`,
+  };
+}
+
 interface RuntimeChainInput {
   primaryProviderId: string;
   pinProviderSlot?: boolean;
@@ -557,6 +651,7 @@ interface RuntimeChainInput {
   poolSettings?: RuntimePoolSettings;
   getHealth?: (provider: RuntimeProviderRecord) => RuntimeQuickHealth;
   advanceCursor?: boolean;
+  now?: number;
 }
 
 export class RuntimePoolScheduler {
@@ -606,8 +701,10 @@ export class RuntimePoolScheduler {
     policy: RuntimePresetPoolPolicy;
     healthById: ReadonlyMap<string, RuntimeQuickHealth | undefined>;
     advanceCursor: boolean;
+    now?: number;
   }): RuntimeProviderRecord[] {
     const { preset, slots, policy, healthById, advanceCursor } = params;
+    const now = params.now ?? Date.now();
     if (slots.length <= 1) return [...slots];
 
     const cursor = this.rrCursorByPreset.get(preset) ?? 0;
@@ -648,14 +745,17 @@ export class RuntimePoolScheduler {
     });
 
     const scored = slots.map((slot) => {
-      const rem = remainingQuotaPercent(healthById.get(slot.id));
+      const h = healthById.get(slot.id);
+      const rem = remainingQuotaPercent(h);
       const below = rem !== undefined && rem <= policy.lowQuotaThresholdPct ? 1 : 0;
       const inFlight = this.getInFlightCount(slot.id);
+      const urgency = expiringQuotaUrgency(h, now);
       return {
         slot,
         below,
         inFlight,
         rem,
+        urgency,
         rr: rrOffset.get(slot.id) ?? 0,
       };
     });
@@ -663,6 +763,11 @@ export class RuntimePoolScheduler {
     scored.sort((a, b) => {
       if (a.below !== b.below) return a.below - b.below;
       if (a.inFlight !== b.inFlight) return a.inFlight - b.inFlight;
+      if (a.urgency && !b.urgency) return -1;
+      if (!a.urgency && b.urgency) return 1;
+      if (a.urgency && b.urgency && Math.abs(a.urgency.hoursToReset - b.urgency.hoursToReset) >= EXPIRING_EARLIER_LEAD_HOURS) {
+        return b.urgency.burnRatePerHour - a.urgency.burnRatePerHour;
+      }
       if (a.rem !== undefined && b.rem !== undefined && Math.abs(a.rem - b.rem) >= 5) {
         return b.rem - a.rem;
       }
@@ -720,21 +825,49 @@ export class RuntimePoolScheduler {
       const remaining = remainingQuotaPercent(params.getHealth?.(provider));
       return remaining !== undefined && remaining <= policy.reservePercent;
     };
+    const now = params.now ?? Date.now();
     const primaryHealthy = primary.chain.filter(healthy);
     const reservedPrimary = primaryHealthy.filter(reservesQuota);
+    const nonReservedPrimary = primaryHealthy.filter((provider) => !reservedPrimary.includes(provider));
 
-    // Manual selection excludes the main engine. Automatic reservation only
-    // changes priority: a backup can still fail after a healthy preflight.
+    // Reset-time-aware prioritization: when the primary is burning paid credits or
+    // a healthy backup has substantial periodic quota expiring soon (earlier than primary),
+    // consume the soon-to-expire periodic quota first while keeping primary right behind it.
+    let prioritizedBackup: { provider: RuntimeProviderRecord; reason: string } | undefined;
+    if (!preferred && nonReservedPrimary.length > 0 && healthyBackup.length > 0) {
+      const primaryHealth = params.getHealth?.(nonReservedPrimary[0]!);
+      let bestScore = -1;
+      for (const candidate of healthyBackup) {
+        const candidateHealth = params.getHealth?.(candidate);
+        const match = evaluateExpiringBackupPriority(primaryHealth, candidateHealth, now, policy.reservePercent);
+        if (match && match.score > bestScore) {
+          bestScore = match.score;
+          prioritizedBackup = { provider: candidate, reason: match.reason };
+        }
+      }
+    }
+
+    // Manual selection excludes the main engine. Automatic reservation / expiring-quota
+    // prioritization only changes order: the primary remains immediately behind as fallback.
     const chain = preferred
       ? [...healthyBackup, ...backup.filter((provider) => !healthy(provider))]
-      : [
-          ...primaryHealthy.filter((provider) => !reservedPrimary.includes(provider)),
-          ...healthyBackup,
-          ...reservedPrimary,
-          ...primary.chain.filter((provider) => !healthy(provider) && !reservesQuota(provider)),
-          ...backup.filter((provider) => !healthy(provider)),
-        ];
-    if (!preferred && primaryHealthy[0] === chain[0] && primary.chain[0] === chain[0]) {
+      : prioritizedBackup
+        ? [
+            prioritizedBackup.provider,
+            ...healthyBackup.filter((provider) => provider.id !== prioritizedBackup!.provider.id),
+            ...nonReservedPrimary,
+            ...reservedPrimary,
+            ...primary.chain.filter((provider) => !healthy(provider) && !reservesQuota(provider)),
+            ...backup.filter((provider) => !healthy(provider)),
+          ]
+        : [
+            ...nonReservedPrimary,
+            ...healthyBackup,
+            ...reservedPrimary,
+            ...primary.chain.filter((provider) => !healthy(provider) && !reservesQuota(provider)),
+            ...backup.filter((provider) => !healthy(provider)),
+          ];
+    if (!preferred && !prioritizedBackup && primaryHealthy[0] === chain[0] && primary.chain[0] === chain[0]) {
       const resolved = this.resolvePooledProviderChain(params);
       return { ...resolved, chain };
     }
@@ -744,9 +877,11 @@ export class RuntimePoolScheduler {
     const fromProvider = primary.preflightSwitch?.fromProvider ?? bound;
     const reason = preferred
       ? "手动切换至备用引擎"
-      : reservedPrimary.length > 0
-        ? `主引擎剩余额度已达到 ${policy.reservePercent}% 自动切换阈值`
-        : describeFailoverReason(undefined, params.getHealth?.(fromProvider));
+      : prioritizedBackup
+        ? prioritizedBackup.reason
+        : reservedPrimary.length > 0
+          ? `主引擎剩余额度已达到 ${policy.reservePercent}% 自动切换阈值`
+          : describeFailoverReason(undefined, params.getHealth?.(fromProvider));
     return {
       chain,
       preflightSwitch: { fromProvider, toProvider: chosen, reason, stage: "preflight" },
@@ -861,6 +996,7 @@ export class RuntimePoolScheduler {
       policy,
       healthById,
       advanceCursor: advanceCursor && !(policy.stickySession && Boolean(stickyInActive)),
+      now: params.now,
     });
 
     let orderedPrimaryHealthy: RuntimeProviderRecord[];

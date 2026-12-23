@@ -706,3 +706,91 @@ test("RuntimeQuotaService classifies Hermes and OpenClaw billing modes cleanly",
   assert.equal(openclaw?.planLabel, "多模型 / Gateway");
   assert.equal(openclaw?.billingMode, "mixed");
 });
+
+test("RuntimeQuotaService exposes governing periodic renewal window and credit state across restarts", async () => {
+  const now = Date.parse("2026-12-23T06:45:00Z");
+  const weeklyReset = Date.parse("2026-12-24T07:03:00Z");
+  const codexReset = Date.parse("2026-12-26T22:00:00Z");
+  const agyProvider = {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: "agy",
+    available: true,
+    config: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+  const codexProvider = {
+    id: "rt:codex",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: "codex",
+    available: true,
+    config: {},
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  let persisted = null;
+  const makeService = () => new RuntimeQuotaService({
+    getLocalUsageByProvider: () => ({}),
+    loadPersistedState: () => persisted,
+    savePersistedState: (s) => { persisted = s; },
+    agyProbeOverride: async () => ({
+      code: 0,
+      stdout: JSON.stringify({
+        status: "SUCCESS",
+        command: {
+          name: "usage",
+          data: {
+            groups: [
+              {
+                name: "Gemini Models",
+                buckets: [
+                  { id: "gemini-5h", window: "5h", remaining_fraction: 0.98, reset_time: "2026-12-23T11:00:00Z" },
+                  { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.51, reset_time: "2026-12-24T07:03:00Z" },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+      stderr: "",
+    }),
+    codexProbeOverride: async () => ({
+      account: { account: { type: "chatgpt", planType: "pro", email: "user@example.com" } },
+      rateLimits: {
+        rateLimits: {
+          planType: "pro",
+          primary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: Math.floor(codexReset / 1000) },
+          credits: { hasCredits: true, unlimited: false, balance: "1200.00" },
+        },
+      },
+    }),
+    nowFn: () => now,
+  });
+
+  const svc = makeService();
+  await svc.getQuotaStatus(agyProvider, { force: true });
+  await svc.getQuotaStatus(codexProvider, { force: true });
+
+  // Governing window selects weekly (10080m) over rolling 5h (300m)
+  const agyHealth = svc.getQuickHealth(agyProvider, now);
+  assert.equal(agyHealth.status, "ok");
+  assert.equal(agyHealth.quotaResetAt, weeklyReset);
+  assert.equal(agyHealth.quotaWindowMinutes, 10080);
+  assert.equal(agyHealth.quotaWindowRemainingPercent, 51);
+
+  const codexHealth = svc.getQuickHealth(codexProvider, now);
+  assert.equal(codexHealth.status, "warning");
+  assert.equal(codexHealth.usingCredits, true);
+  assert.equal(codexHealth.quotaResetAt, codexReset);
+
+  // Persisted renewal & credits metadata survive service restart before next live probe
+  const restarted = makeService();
+  assert.equal(restarted.getQuickHealth(agyProvider, now).quotaResetAt, weeklyReset);
+  assert.equal(restarted.getQuickHealth(codexProvider, now).usingCredits, true);
+});
