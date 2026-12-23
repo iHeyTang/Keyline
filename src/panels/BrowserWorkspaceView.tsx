@@ -268,11 +268,14 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
 
   const openUrlInMainBrowser = useCallback((url: string) => {
     if (!url) return;
-    void invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", {
+    void invoke<BrowserWorkspaceSnapshot | { tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>("agent_workspace_rpc", {
       method: "browser_tab_create",
-      args: { url },
+      args: { url, newTab: true, activate: true },
     })
-      .then((snap) => { if (snap && "tabs" in snap) onSnapshotChange?.(snap); })
+      .then((res) => {
+        const snap = res && "tabs" in res ? res : res?.snapshot;
+        if (snap && "tabs" in snap) onSnapshotChange?.(snap);
+      })
       .catch(() => { onOpenLink?.(url); });
   }, [onSnapshotChange, onOpenLink]);
 

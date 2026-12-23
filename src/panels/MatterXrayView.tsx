@@ -4326,7 +4326,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             onRefresh(matter.task.id);
           }}
         />
-        <CapabilityDock key={matter.task.id} workspace={taskCapabilities} onOpenTab={() => taskSidebar.openExtension("browser")} />
+        <CapabilityDock key={matter.task.id} workspace={taskCapabilities} onOpenTab={(tabId) => openTaskBrowserTab(tabId)} />
         {interactionState === "awaiting_approval" && (
           <ComposerApprovalDock
             className="pp-matter-approval-dock"
@@ -5267,7 +5267,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           agentId={matter.ownerAgentId}
           agentName={owner?.name ?? matter.ownerAgentId}
           onOpenSettings={onOpenCapabilitySettings}
-          onOpenTab={() => taskSidebar.openExtension("browser")}
+          onOpenTab={(tabId) => openTaskBrowserTab(tabId)}
           onReference={(text) => {
             const merged = mergePrefillIntoDraft(instructionDraftStore.getSnapshot().text, text);
             if (!merged) return;
