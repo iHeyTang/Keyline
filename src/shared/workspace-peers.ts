@@ -28,7 +28,7 @@ const reads = new Set([
   "run_tool_image_read", "run_tool_image_resolve", "memory_list", "memory_graph", "memory_graph_versions",
   "skills_list", "tools_list", "plugins_list", "quick_actions_list", "staged_actions_list",
 ]);
-const writes = new Set(["send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed"]);
+const writes = new Set(["send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed", "channel_mark_viewed"]);
 const liveEvents = new Set(["conversation-updated", "agent-delta", "agent-runtime-error", "plugin-event", "a2ui-session-update"]);
 const uuid = /^[a-f0-9-]{36}$/i;
 const leaseMs = 65_000;

@@ -614,7 +614,11 @@ export function ensureLegacyColumnsForExistingTables(db: DatabaseSync): {
     ["sort_order", "INTEGER"],
   ]);
 
-  ensureColumnsForTable(db, "channels", [["org_id", "TEXT"]]);
+  ensureColumnsForTable(db, "channels", [
+    ["org_id", "TEXT"],
+    ["last_reply_at", "INTEGER"],
+    ["last_viewed_at", "INTEGER"],
+  ]);
   ensureColumnsForTable(db, "matter_documents", [["org_id", "TEXT"]]);
 
   ensureColumnsForTable(db, "mcp_servers", [

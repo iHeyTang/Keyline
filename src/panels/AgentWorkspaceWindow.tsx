@@ -4366,6 +4366,41 @@ export function AgentWorkspaceWindow({
       .catch(() => {});
   }, [dismissPetBubbles]);
 
+  const handleMarkChannelViewed = useCallback((targetChannelId: string, upTo?: number) => {
+    dismissPetBubbles({ channelId: targetChannelId });
+    const markAt = upTo ?? Date.now();
+    setBundle((prev) => {
+      if (!prev?.channels?.length) return prev;
+      return {
+        ...prev,
+        channels: prev.channels.map((ch) => (
+          ch.id === targetChannelId
+            ? { ...ch, lastViewedAt: Math.max(ch.lastViewedAt ?? 0, markAt) }
+            : ch
+        )),
+      };
+    });
+    void workspaceRpc<Channel | null>("channel_mark_viewed", {
+      channelId: targetChannelId,
+      ...(upTo ? { upTo } : {}),
+    })
+      .then((updated) => {
+        if (!updated) return;
+        setBundle((prev) => {
+          if (!prev?.channels?.length) return prev;
+          return {
+            ...prev,
+            channels: prev.channels.map((ch) => (
+              ch.id === updated.id
+                ? { ...ch, lastViewedAt: Math.max(ch.lastViewedAt ?? 0, updated.lastViewedAt ?? 0) }
+                : ch
+            )),
+          };
+        });
+      })
+      .catch(() => {});
+  }, [dismissPetBubbles]);
+
 
   const handleSetMatterDisposition = useCallback(async (
     rootTaskId: string,
@@ -6118,6 +6153,31 @@ export function AgentWorkspaceWindow({
     workspaceSidebarTab,
     workspaceWindowFocused,
     xrayMatterId,
+  ]);
+
+  const lastMarkedChannelViewRef = useRef<string>("");
+  useEffect(() => {
+    if (!workspaceWindowFocused) return;
+    const viewedId = toolChatId ?? (section === "chat" && !partnerConfigMode ? (currentChannel?.id ?? channelId) : undefined);
+    if (!viewedId) return;
+    if (runningRun && bundle?.snapshot.channelId === viewedId) return;
+    const viewedChannel = bundle?.channels.find((ch) => ch.id === viewedId);
+    if (!viewedChannel?.lastReplyAt || viewedChannel.lastReplyAt <= (viewedChannel.lastViewedAt ?? 0)) return;
+    const markKey = `${viewedChannel.id}:${viewedChannel.lastReplyAt}`;
+    if (lastMarkedChannelViewRef.current === markKey) return;
+    lastMarkedChannelViewRef.current = markKey;
+    handleMarkChannelViewed(viewedChannel.id, viewedChannel.lastReplyAt);
+  }, [
+    bundle?.channels,
+    bundle?.snapshot.channelId,
+    channelId,
+    currentChannel?.id,
+    handleMarkChannelViewed,
+    partnerConfigMode,
+    runningRun,
+    section,
+    toolChatId,
+    workspaceWindowFocused,
   ]);
   const inboxItems = bundle?.inbox ?? [];
   const tasksNavBadge = useMemo(

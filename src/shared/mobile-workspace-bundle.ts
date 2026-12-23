@@ -57,7 +57,7 @@ export function compactMobileBundle(raw: object): Row {
       "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description", "updatedAt", "archived",
     ])),
     channels: rows(data.channels).map(channel => pick(channel, [
-      "id", "orgId", "primaryAgentId", "title", "kind", "archived", "lastActivityAt", "description",
+      "id", "orgId", "primaryAgentId", "title", "kind", "archived", "lastActivityAt", "lastReplyAt", "lastViewedAt", "description",
     ])),
     matters: rows(data.matters).map(matter),
     // The approval prompt and its choices must be shown exactly as issued.
