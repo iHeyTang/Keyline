@@ -21,6 +21,22 @@ export type ExecutionSafetyMode =
   | "auto_approve"
   | "full_auto";
 export const DEFAULT_EXECUTION_SAFETY_MODE: ExecutionSafetyMode = "auto_approve";
+export type ReasoningEffortLevel = "off" | "low" | "medium" | "high" | "xhigh";
+export const REASONING_EFFORT_LEVELS: readonly ReasoningEffortLevel[] = [
+  "off",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+] as const;
+export function normalizeReasoningEffort(raw: unknown): ReasoningEffortLevel | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "off" || v === "none" || v === "minimal") return "off";
+  if (v === "low" || v === "medium" || v === "high" || v === "xhigh") return v;
+  if (v === "max") return "xhigh";
+  return undefined;
+}
 export type RuntimePreset =
   | "keyline"
   | "codex"
@@ -1584,6 +1600,7 @@ export interface AgentProfile {
   contextRules?: AgentContextRules;
   memoryMode: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency: number;
   isSecretary?: boolean;
   /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
@@ -1617,6 +1634,7 @@ export interface AgentProfileInput {
   contextRules?: AgentContextRules;
   memoryMode?: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency?: number;
   isSecretary?: boolean;
   /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
@@ -2311,6 +2329,8 @@ export interface BackgroundTask {
   workspacePath?: string;
   /** Task-level execution approval mode; newly created tasks default to `auto_approve`. */
   executionSafetyMode?: ExecutionSafetyMode;
+  /** Optional task-level reasoning effort override (passed to Codex, Claude, AGY, and Keyline AI). */
+  reasoningEffort?: ReasoningEffortLevel;
   /** Optional per-task runtime provider override (e.g. "换引擎重做"). */
   runtimeProviderId?: string;
   reviewRound?: number;
@@ -3250,6 +3270,7 @@ export interface Send {
   agentId?: string;
   mentions?: string[];
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   runtimeProviderId?: string;
   externalOrigin?: MessageExternalOrigin;
 }
@@ -3495,6 +3516,7 @@ export interface DetachedBrokerRunState {
   persistentWorkspace?: boolean;
   projectId?: string;
   executionSafetyMode?: ExecutionSafetyMode;
+  reasoningEffort?: ReasoningEffortLevel;
   aiAutoReviewEnabled?: boolean;
   isFreshContextTask?: boolean;
   sessionTaskScope?: string;

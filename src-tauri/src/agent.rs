@@ -2364,6 +2364,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_set_project",
     "matter_set_owner",
     "matter_set_safety_mode",
+    "matter_set_reasoning_effort",
     "matter_instruct",
     "matter_prioritize_followup",
     "matter_cancel_followup",

@@ -26,7 +26,7 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, buildInterruptedResumeTurnContext, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, buildInterruptedResumeTurnContext, errorMessage, normalizeReasoningEffort,
   type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type BrokerMcpGrantSnapshot, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult, type InterruptedRunResumeBrief,
@@ -406,6 +406,12 @@ import {
   buildInspectionDetailFields,
   inspectRuntimePermissionRequest,
 } from "./approval-command-inspector.ts";
+import {
+  detectFocusedExternalCodingRun,
+  hasGitMarkerInDir,
+  isScreenshotOrDisposableQaPrompt,
+  resolveRuntimeHostProfile,
+} from "./runtime-host-profile.ts";
 import { linkedWorktreeMetadata } from "./workspace-inspection.ts";
 import { generateApprovalExplanationWithCompleter } from "./approval-explainer.ts";
 import {
@@ -645,6 +651,7 @@ import {
   escapeHtmlText,
   inferWatchFileMime,
   EXECUTION_SAFETY_MODES,
+  parseOptionalReasoningEffort,
   parseOptionalSafetyMode,
   MATTER_DELIVERY_MODES,
   parseOptionalDeliveryMode,
@@ -2636,6 +2643,7 @@ export class AgentEngine {
     trustScope: ConnectorTrustScope = "owner",
     legacy = this.capabilities.legacyContext(),
     supportsMcp = true,
+    compact = false,
   ): Promise<string[]> {
     const sections: string[] = [];
     if (syncedSkills.length > 0) {
@@ -2649,7 +2657,8 @@ export class AgentEngine {
         "<available_skills>",
       ];
       for (const skill of syncedSkills) {
-        const desc = skill.description.trim().replace(/\s+/g, " ");
+        const rawDesc = skill.description.trim().replace(/\s+/g, " ");
+        const desc = compact ? boundText(rawDesc, 96) : rawDesc;
         const path = skillsRootDir ? relative(skillsRootDir, skill.path) : skill.path;
         lines.push(`- ${skill.name} (\`${skill.id}\`, ${path}): ${desc}`);
       }
@@ -2665,6 +2674,23 @@ export class AgentEngine {
     const enabledMcpServers = resolvedMcpServers.filter((s) => s.enabled !== false);
     const hasCustomTools = agent.mcpPolicy.extensions !== false && agent.extensionIds.length > 0;
     const toolSourcesRoot = ensureToolSourcesRoot(this.store.dataDir);
+    if (compact && trustScope === "owner") {
+      const compactToolLines: string[] = [
+        "【Keyline 宿主能力（精简模式）】",
+        "- 阻塞工具直接 await，禁止短时轮询。产物、Wiki、日程、小工具、伙伴、渠道、浏览器及协作等低频能力按需先调 keyline_toolset_help({toolset})，再用 keyline_toolset_read 或 keyline_toolset_exec。",
+      ];
+      if (enabledMcpServers.length > 0) {
+        compactToolLines.push("- 已挂载外部 MCP 服务：");
+        for (const s of enabledMcpServers) {
+          compactToolLines.push(`  - ${s.name ? `${s.name} (${s.id})` : s.id} · ${s.transport}`);
+        }
+      }
+      sections.push(compactToolLines.join("\n"));
+      sections.push(
+        `【Keyline 宿主边界】严禁桌面模拟、osascript 操作 Keyline 界面；除小工具源码目录 \`${toolSourcesRoot}/\` 外，不得直接读写 agent.sqlite、micro-tools/ 运行槽或内部运行目录。`,
+      );
+      return sections;
+    }
     if (enabledMcpServers.length > 0 || hasCustomTools || trustScope === "owner") {
       const toolLines: string[] = [
         "【已绑定的工具与 MCP 能力】",
@@ -5346,6 +5372,15 @@ export class AgentEngine {
         this.publish(this.snapshot(undefined, updated.task.channelId));
         return updated;
       }
+      case "matter_set_reasoning_effort": {
+        const taskId = validation(args.taskId, "任务标识", 64);
+        const effort = args.reasoningEffort === null || args.reasoningEffort === undefined || args.reasoningEffort === ""
+          ? null
+          : parseOptionalReasoningEffort(args.reasoningEffort) ?? null;
+        const updated = this.store.setMatterReasoningEffort(taskId, effort);
+        this.publish(this.snapshot(undefined, updated.task.channelId));
+        return updated;
+      }
       case "matter_set_workspace_path": {
         const taskId = validation(args.taskId, "任务标识", 64);
         const rawPath = args.workspacePath === null || args.workspacePath === undefined || args.workspacePath === ""
@@ -5674,6 +5709,7 @@ export class AgentEngine {
           ? args.reviewerAgentId.trim() : undefined;
         if (reviewerAgentId) this.store.workspace.getAgent(reviewerAgentId);
         const requestedSafetyMode = parseOptionalSafetyMode(args.executionSafetyMode);
+        const requestedReasoningEffort = parseOptionalReasoningEffort(args.reasoningEffort);
         const mentionedCreateIds: string[] = [];
         if (intentText.includes("@")) {
           const activeOrgAgents = agents.filter((a) => !a.archived);
@@ -5715,6 +5751,7 @@ export class AgentEngine {
             ...(sourceRunId ? { sourceRunId } : {}),
             ...(reviewerAgentId ? { reviewerAgentId } : {}),
             ...(requestedSafetyMode ? { executionSafetyMode: requestedSafetyMode } : {}),
+            ...(requestedReasoningEffort ? { reasoningEffort: requestedReasoningEffort } : {}),
           });
           this.browser.bindNewTaskReferences(text, task.id);
           this.workbenchReferences.bindNewTask(text, task);
@@ -5850,6 +5887,12 @@ export class AgentEngine {
             ? null
             : parseOptionalSafetyMode(args.executionSafetyMode) ?? null;
           this.store.setMatterSafetyMode(matterTaskId, overrideMode);
+        }
+        if (args.reasoningEffort !== undefined) {
+          const overrideEffort = args.reasoningEffort === null || args.reasoningEffort === ""
+            ? null
+            : parseOptionalReasoningEffort(args.reasoningEffort) ?? null;
+          this.store.setMatterReasoningEffort(matterTaskId, overrideEffort);
         }
         return this.handleMatterInstruct(
           matterTaskId,
@@ -14395,6 +14438,7 @@ export class AgentEngine {
     if (request.taskId !== undefined) validation(request.taskId, "话题标识", 64);
     if (request.topicAnchorId !== undefined) validation(request.topicAnchorId, "话题原消息", 64);
     if (request.executionSafetyMode !== undefined) parseOptionalSafetyMode(request.executionSafetyMode);
+    if (request.reasoningEffort !== undefined) parseOptionalReasoningEffort(request.reasoningEffort);
 
     let resolvedAgentId = request.agentId;
     if (!resolvedAgentId && Array.isArray(request.mentions) && request.mentions.length > 0) {
@@ -16773,14 +16817,20 @@ export class AgentEngine {
         const supportsMcp = !(replyRoot && task?.taskKind === "matter")
           && (providerSupportsKeylineMcp(currentProvider) || !findRuntimeCatalogEntry(currentProvider));
         const builtin = currentProvider.id === KEYLINE_RUNTIME_ID;
+        const hostProfile = resolveRuntimeHostProfile(currentProvider);
         const owner = effectiveTrustScope === "owner";
         const readOnly = effectiveSafetyMode === "readonly";
         const localOwner = supportsMcp && owner && !externalLink && !extMeta
           && (!executionWorkspace.backendId || executionWorkspace.backendId === LOCAL_EXECUTION_BACKEND_ID);
         const automated = Boolean(task?.automationSource || rootTaskEarly?.automationSource || task?.scheduleId || rootTaskEarly?.scheduleId);
         const localInteractiveWorkspace = localOwner && !automated;
-        const workspaceInspection = !builtin && localInteractiveWorkspace && isMacOsSandboxAvailable();
-        const workspaceTemporaryFiles = localInteractiveWorkspace && !readOnly && !privateChatTaskRouting;
+        const effectiveReasoningEffort = normalizeReasoningEffort(
+          request.reasoningEffort
+            ?? task?.reasoningEffort
+            ?? rootTaskEarly?.reasoningEffort
+            ?? (attemptAgent.runtimeOverride as Record<string, unknown> | undefined)?.reasoningEffort
+            ?? (currentProvider.config as Record<string, unknown> | undefined)?.reasoningEffort,
+        );
         const turnHints: string[] = [];
         let loadResumeFallbackContext: (() => string | undefined) | undefined;
         let resumedPrompt: string | undefined;
@@ -16825,6 +16875,75 @@ export class AgentEngine {
             }
           }
         }
+        const extraMcpServers = !privateChatTaskRouting && !builtin && supportsMcp
+          ? await this.resolveAgentMcpServersWithSecrets(currentAgent) : [];
+        const pluginGuidance = owner && supportsMcp
+          ? await this.capabilities.prepareAgent(pluginScope, readOnly) : [];
+        const skills = owner ? this.capabilities.listSkills(pluginScope, readOnly) : [];
+        const legacy = this.capabilities.legacyContext(owner ? pluginScope : undefined);
+        const visibleSkills = this.resolveAgentBoundSkills(currentAgent).filter(skill => !legacy.hidden.has(skill.id));
+        const runtimeSkillsDir = skills.length || legacy.hidden.size
+          ? join(executionWorkspace.taskDir, "skills")
+          : resolveAgentRuntimeSkillsDir(this.store.dataDir, currentAgent.id);
+        this.capabilities.mounts.remove(runId);
+        const syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, visibleSkills, {
+          templateVars: this.skillTemplateVars(), readOnly: true,
+        });
+        if (owner) {
+          syncedSkills.push(...this.capabilities.mounts.mount(
+            runId, join(executionWorkspace.taskDir, "skills", ".plugins"), pluginScope,
+            readOnly, skills, this.onRunPluginSkillsChanged(active, executionWorkspace.taskDir, supportsMcp),
+          ));
+        }
+        const explicitSkillIds = this.extractExplicitlyInvokedSkillIds(syncedSkills, intentText);
+        const baseHotContext = detectMcpHotContext({
+          promptText: request.text,
+          // Only a new, standalone greeting can use the reduced tools/list.
+          hasAdditionalContext: Boolean(
+            request.attachments?.length || submission.artifacts.length || request.replyTo || request.topicAnchorId
+            || request.mentions?.length || request.externalOrigin?.parentMessageId || request.externalOrigin?.rootMessageId
+            || extMeta?.referencedContextMessages?.length || extMeta?.inboundInThread || extMeta?.relayContext
+            || extMeta?.recentGroupEvents?.some(event => !event.handledAt && event.text.trim())
+            || currentAgent.skillIds?.length || backgroundTaskId || rootTaskId || resumeSession || pendingResumeBrief
+            || currentPrompt !== request.text || attemptRunCount > 1 || activeWakeupWatchesNote,
+          ),
+          externalPlatform: externalLink?.platform,
+          hasActiveBrowserTabs,
+          hasProject: Boolean(activeTaskProject),
+          projectContextUrls: activeTaskProject?.contextUrls,
+          explicitSkillIds,
+        });
+        const hasExplicitHostToolset = Boolean(
+          baseHotContext.browser
+          || baseHotContext.feishu
+          || baseHotContext.github
+          || baseHotContext.unlockedToolsets?.length
+          || unlockedNativeToolsets?.size,
+        );
+        const focusedExternalCoding = detectFocusedExternalCodingRun({
+          builtin,
+          supportsMcp,
+          localOwner,
+          automated,
+          privateChatTaskRouting: Boolean(privateChatTaskRouting),
+          isStandaloneGreeting: Boolean(baseHotContext.standaloneGreeting),
+          hasAttachments: Boolean(request.attachments?.length || submission.artifacts.length),
+          isMatterFanoutTurn,
+          isRelayTurn: Boolean(extMeta?.relayContext || relayInfoEarly || resumedRelay),
+          hasExplicitHostToolset,
+          hasProjectOrGitWorkspace: Boolean(activeTaskProject) || hasGitMarkerInDir(executionWorkspace.cwd),
+          promptText: intentText,
+        });
+        const hotContext = focusedExternalCoding
+          ? { ...baseHotContext, focusedCoding: true }
+          : baseHotContext;
+        const workspaceInspection = hostProfile.injectDetourInspectionTool
+          && localInteractiveWorkspace
+          && isMacOsSandboxAvailable();
+        const workspaceTemporaryFiles = localInteractiveWorkspace
+          && !readOnly
+          && !privateChatTaskRouting
+          && (!focusedExternalCoding || isScreenshotOrDisposableQaPrompt(intentText));
         const allMemories = this.store.listMemory();
         const unifiedMemoryGuidance = buildUnifiedMemoryPrompt({
           agent: currentAgent,
@@ -16835,7 +16954,7 @@ export class AgentEngine {
           memoryUpdatesPath,
           privateChatTaskRouting: Boolean(privateChatTaskRouting),
           onTurnFile: hint => turnHints.push(hint),
-          compact: builtin,
+          compact: builtin || focusedExternalCoding,
           stableOrder: true,
         });
         const turnRelevantMemoryHint = buildTurnRelevantMemoryHint({
@@ -16843,18 +16962,20 @@ export class AgentEngine {
           channelId: channel.id,
           trustScope: effectiveTrustScope,
           memories: allMemories,
-          compact: builtin,
-          maxExtra: builtin ? 3 : undefined,
+          compact: builtin || focusedExternalCoding,
+          maxExtra: (builtin || focusedExternalCoding) ? 3 : undefined,
           query: intentText,
         });
         const proactive = !externalLink && !isMatterFanoutTurn && !isAutonomousBatonTurn
           && !task?.scheduleId && !task?.partnerCreation && effectiveTrustScope === "owner"
+          && !focusedExternalCoding
           && this.store.proactive.canHint(this.cloudService.getStatusSnapshot().user?.id ?? "local",
             channel.orgId, taskRequestId ?? request.requestId);
         const autonomyGuidance = builtin ? piAutonomy(autonomyMode, effectiveTrustScope, Boolean(externalLink), proactive) : supportsMcp ? buildAutonomyProtocolLines({
           mode: autonomyMode,
           trustScope: effectiveTrustScope,
           proactive,
+          compact: focusedExternalCoding,
           privateChatTaskRouting: Boolean(privateChatTaskRouting),
           hasMatterTeamProtocol: task?.taskKind === "matter" || (task?.taskKind === "followup" && !resumedRelay),
           isMatterFanoutTurn,
@@ -16893,31 +17014,11 @@ export class AgentEngine {
           writeFileSync(join(executionWorkspace.taskDir, "brief.md"), briefLines.join("\n"), { encoding: "utf8", mode: 0o600 });
         } catch { /* non-fatal brief refresh */ }
 
-        const extraMcpServers = !privateChatTaskRouting && !builtin && supportsMcp
-          ? await this.resolveAgentMcpServersWithSecrets(currentAgent) : [];
-        const pluginGuidance = owner && supportsMcp
-          ? await this.capabilities.prepareAgent(pluginScope, readOnly) : [];
-        const skills = owner ? this.capabilities.listSkills(pluginScope, readOnly) : [];
-        const legacy = this.capabilities.legacyContext(owner ? pluginScope : undefined);
-        const visibleSkills = this.resolveAgentBoundSkills(currentAgent).filter(skill => !legacy.hidden.has(skill.id));
-        const runtimeSkillsDir = skills.length || legacy.hidden.size
-          ? join(executionWorkspace.taskDir, "skills")
-          : resolveAgentRuntimeSkillsDir(this.store.dataDir, currentAgent.id);
-        this.capabilities.mounts.remove(runId);
-        const syncedSkills = syncAgentRuntimeSkills(runtimeSkillsDir, visibleSkills, {
-          templateVars: this.skillTemplateVars(), readOnly: true,
-        });
-        if (owner) {
-          syncedSkills.push(...this.capabilities.mounts.mount(
-            runId, join(executionWorkspace.taskDir, "skills", ".plugins"), pluginScope,
-            readOnly, skills, this.onRunPluginSkillsChanged(active, executionWorkspace.taskDir, supportsMcp),
-          ));
-        }
         const capabilityGuidance = builtin ? [
           ...piCapabilities(syncedSkills, effectiveTrustScope),
           ...(await Promise.all(legacy.guides.map((guide) => guide.prompt(this.store.connectors, currentAgent, effectiveTrustScope)))).flat(),
         ] : await this.buildBoundCapabilitiesPrompt(
-          currentAgent, syncedSkills, extraMcpServers, runtimeSkillsDir, effectiveTrustScope, legacy, supportsMcp,
+          currentAgent, syncedSkills, extraMcpServers, runtimeSkillsDir, effectiveTrustScope, legacy, supportsMcp, focusedExternalCoding,
         );
         capabilityGuidance.push(...pluginGuidance);
         const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, intentText, supportsMcp);
@@ -16926,24 +17027,6 @@ export class AgentEngine {
           : [];
         const perTurnContext = buildPerTurnContext(currentAgent, currentProvider,
           [...turnHints, ...explicitSkillBlocks], connectorTurnGuidance, turnRelevantMemoryHint);
-        const explicitSkillIds = this.extractExplicitlyInvokedSkillIds(syncedSkills, intentText);
-        const hotContext = detectMcpHotContext({
-          promptText: request.text,
-          // Only a new, standalone greeting can use the reduced tools/list.
-          hasAdditionalContext: Boolean(
-            request.attachments?.length || submission.artifacts.length || request.replyTo || request.topicAnchorId
-            || request.mentions?.length || request.externalOrigin?.parentMessageId || request.externalOrigin?.rootMessageId
-            || extMeta?.referencedContextMessages?.length || extMeta?.inboundInThread || extMeta?.relayContext
-            || extMeta?.recentGroupEvents?.some(event => !event.handledAt && event.text.trim())
-            || currentAgent.skillIds?.length || backgroundTaskId || rootTaskId || resumeSession || pendingResumeBrief
-            || currentPrompt !== request.text || attemptRunCount > 1 || activeWakeupWatchesNote,
-          ),
-          externalPlatform: externalLink?.platform,
-          hasActiveBrowserTabs,
-          hasProject: Boolean(activeTaskProject),
-          projectContextUrls: activeTaskProject?.contextUrls,
-          explicitSkillIds,
-        });
         const piAttachmentIds = builtin && owner ? submission.artifacts.map(a => a.id) : undefined;
         const deliveryTools = builtin
           ? this.repositoryDelivery.nativeTaskTools(backgroundTaskId, executionWorkspace.cwd)
@@ -17115,7 +17198,9 @@ export class AgentEngine {
             ...(effectiveSafetyMode === "auto_approve" ? [
               "在「帮我批准」档位，先独立完成只读核对、构建、测试与其他可独立完成的本地准备。把推送远端、对外发送、发布和不可逆变更放进独立工具调用，写清实际目标，并保留前置失败即停止的依赖。",
               "同一次交付的本地准备完成后再发起远端变更。已经给出的确认只覆盖当时的目标和已审阅的变更范围。",
-              "把截图、生成工程和测试与删除拆开执行，保留原顺序和失败条件。如果混合命令被拒绝，请立即按顺序重试。删除前能完成的步骤照常做，删除后才能完成的步骤在清理成功后继续。",
+              ...(workspaceTemporaryFiles ? [
+                "把截图、生成工程和测试与删除拆开执行，保留原顺序和失败条件。如果混合命令被拒绝，请立即按顺序重试。删除前能完成的步骤照常做，删除后才能完成的步骤在清理成功后继续。",
+              ] : []),
             ] : []),
             ...(executionWorkspace.promptNotes?.length
               ? [`## Workspace Environment Notes\n${executionWorkspace.promptNotes.map((line) => `- ${line}`).join("\n")}`]
@@ -17141,6 +17226,7 @@ export class AgentEngine {
           idleTimeoutMs: channel.guardrails.taskIdleTimeoutMs ?? DEFAULT_TASK_IDLE_TIMEOUT_MS,
           signal: active.externalAbort!.signal,
           ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
+          ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
           ...(effectiveSafetyMode === "auto_approve" && this.pickQuickExternalRuntime() ? { aiAutoReviewEnabled: true } : {}),
           osSandbox: normalizeOsSandboxSettings(
             this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),

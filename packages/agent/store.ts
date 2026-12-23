@@ -35,6 +35,7 @@ import {
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
   type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
+  type ReasoningEffortLevel,
   type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
   type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
@@ -2849,6 +2850,14 @@ export class AgentStore {
     const target = this.background.task(taskOrRootId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
     const updated = this.background.setMatterSafetyMode(rootId, mode);
+    if (!updated) throw new Error("找不到这项任务。");
+    return this.buildMatterSummary(updated, true);
+  }
+
+  setMatterReasoningEffort(taskOrRootId: string, effort: ReasoningEffortLevel | null): MatterSummary {
+    const target = this.background.task(taskOrRootId);
+    const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+    const updated = this.background.setMatterReasoningEffort(rootId, effort);
     if (!updated) throw new Error("找不到这项任务。");
     return this.buildMatterSummary(updated, true);
   }
@@ -6945,7 +6954,7 @@ export class AgentStore {
         reviewer_agent_id, parent_task_id, workspace_mode, review_round, max_review_rounds,
         priority, task_kind, root_task_id, owner_agent_id, collaborator_ids_json,
         matter_phase, progress_done, progress_total, boss_summary, org_id, project_id,
-        execution_safety_mode, disposition, last_delivered_at, last_viewed_at, closed_at,
+        execution_safety_mode, reasoning_effort, disposition, last_delivered_at, last_viewed_at, closed_at,
         waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
       FROM background_tasks
       ORDER BY created_at ASC, id ASC
@@ -7274,12 +7283,12 @@ export class AgentStore {
           reviewer_agent_id, parent_task_id, workspace_mode, workspace_path,
           review_round, max_review_rounds, priority, task_kind, root_task_id,
           owner_agent_id, collaborator_ids_json, matter_phase, progress_done,
-          progress_total, boss_summary, org_id, project_id, execution_safety_mode,
+          progress_total, boss_summary, org_id, project_id, execution_safety_mode, reasoning_effort,
           disposition, last_delivered_at, last_viewed_at, closed_at,
           waiting_meta_json, handoff_brief_json, working_ledger_json, title_source
         ) VALUES (
           ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,
-          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         )
       `);
       const updateTaskStmt = this.db.prepare(`
@@ -7340,6 +7349,7 @@ export class AgentStore {
             resolveOrg(t.org_id),
             resolveProject(t.project_id),
             t.execution_safety_mode ?? null,
+            t.reasoning_effort ?? null,
             t.disposition ?? null,
             t.last_delivered_at ?? null,
             t.last_viewed_at ?? null,
@@ -7747,6 +7757,7 @@ export interface SyncThreadTaskRow {
   org_id: string | null;
   project_id: string | null;
   execution_safety_mode: string | null;
+  reasoning_effort?: string | null;
   disposition: string | null;
   last_delivered_at: number | null;
   last_viewed_at: number | null;

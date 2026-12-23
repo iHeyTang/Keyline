@@ -6,12 +6,14 @@ import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
   boundText,
   errorMessage,
+  normalizeReasoningEffort,
   type AgentMcpServerConfig,
   type ApprovalActionKind,
   type ApprovalDecisionResult,
   type BrokerAdapterAttachState,
   type BrokerPendingPermissionBinding,
   type ExecutionSafetyMode,
+  type ReasoningEffortLevel,
   type RuntimeQuotaWindow,
   type RunUsage,
 } from "./protocol.ts";
@@ -271,11 +273,19 @@ export interface CodexAppServerLaunchOptions {
   reattachState?: BrokerAdapterAttachState;
 }
 
+export function mapReasoningEffortToCodex(
+  effort?: ReasoningEffortLevel,
+): "minimal" | "low" | "medium" | "high" | "xhigh" | undefined {
+  if (!effort) return undefined;
+  return effort === "off" ? "minimal" : effort;
+}
+
 export function buildCodexAppServerSpawnArgs(params: {
   mcpEndpoint?: RuntimeLaunchRequest["mcpEndpoint"];
   mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
   extraMcpServers?: readonly AgentMcpServerConfig[];
   quickMode?: boolean;
+  reasoningEffort?: ReasoningEffortLevel;
   appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
 }): string[] {
   const args = [
@@ -285,8 +295,9 @@ export function buildCodexAppServerSpawnArgs(params: {
     "-c",
     "sandbox_workspace_write.network_access=true",
   ];
-  if (params.quickMode) {
-    args.push("-c", 'model_reasoning_effort="low"');
+  const codexEffort = params.quickMode ? "low" : mapReasoningEffortToCodex(params.reasoningEffort);
+  if (codexEffort) {
+    args.push("-c", `model_reasoning_effort=${JSON.stringify(codexEffort)}`);
   }
   if (params.mcpEndpoint && params.mcpInjectMode === "codex_config") {
     args.push(
@@ -754,6 +765,11 @@ export async function runCodexViaAppServer(
   let brokerHandle: BrokerProcessHandle | undefined;
   let replayedEvents: RuntimeBrokerEvent[] = [];
 
+  const effectiveEffort = request.quickMode
+    ? ("low" as const)
+    : normalizeReasoningEffort(request.reasoningEffort ?? cfg.reasoningEffort);
+  const codexEffort = mapReasoningEffortToCodex(effectiveEffort);
+
   if (reattachState) {
     if (!request.brokerClient?.isConnected()) {
       emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 Codex 进程。", recoverable: true });
@@ -772,6 +788,7 @@ export async function runCodexViaAppServer(
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
       quickMode: request.quickMode,
+      reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
     });
     try {
@@ -793,6 +810,7 @@ export async function runCodexViaAppServer(
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
       quickMode: request.quickMode,
+      reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
     });
     child = spawnRuntime(executable, spawnArgs, {
@@ -1909,13 +1927,13 @@ export async function runCodexViaAppServer(
       );
       const threadConfig: Record<string, unknown> = {
         "sandbox_workspace_write.network_access": true,
-        ...(request.quickMode ? { model_reasoning_effort: "low" } : {}),
+        ...(codexEffort ? { model_reasoning_effort: codexEffort } : {}),
       };
 
       activeApprovalsReviewer = policy.approvalsReviewer;
       const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
       let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
-      let useQuickEffort = Boolean(request.quickMode);
+      let useTurnEffort = Boolean(codexEffort);
       const isReviewerRejection = (err: unknown): boolean => {
         const msg = errorMessage(err).toLowerCase();
         return msg.includes("approvalsreviewer")
@@ -1935,15 +1953,15 @@ export async function runCodexViaAppServer(
           && (msg.includes("unknown field") || msg.includes("invalid") || msg.includes("unsupported") || msg.includes("unrecognized"));
       };
       const rpcWithReviewerFallback = async (
-        method: "thread/resume" | "thread/start" | "turn/start",
+        method: "thread/resume" | "thread/fork" | "thread/start" | "turn/start",
         paramsBuilder: (
           reviewer: "user" | "auto_review" | undefined,
           withDevInstructions: boolean,
-          withQuickEffort: boolean,
+          withTurnEffort: boolean,
         ) => Record<string, unknown>,
       ): Promise<Record<string, unknown> | undefined> => {
         try {
-          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useQuickEffort)));
+          return asRecord(await rpc(method, paramsBuilder(activeApprovalsReviewer, useDeveloperInstructions, useTurnEffort)));
         } catch (err) {
           if (activeApprovalsReviewer === "auto_review" && isReviewerRejection(err)) {
             activeApprovalsReviewer = "user";
@@ -1953,8 +1971,8 @@ export async function runCodexViaAppServer(
             useDeveloperInstructions = false;
             return rpcWithReviewerFallback(method, paramsBuilder);
           }
-          if (useQuickEffort && method === "turn/start" && isEffortRejection(err)) {
-            useQuickEffort = false;
+          if (useTurnEffort && method === "turn/start" && isEffortRejection(err)) {
+            useTurnEffort = false;
             return rpcWithReviewerFallback(method, paramsBuilder);
           }
           throw err;
@@ -1963,6 +1981,7 @@ export async function runCodexViaAppServer(
 
       let threadResult: Record<string, unknown> | undefined;
       let resumedExistingThread = false;
+      let forkedExistingThread = false;
       if (request.resumeSessionId) {
         const priorCachedTotal = lastKnownThreadTotals.get(request.resumeSessionId);
         if (priorCachedTotal) {
@@ -1985,6 +2004,24 @@ export async function runCodexViaAppServer(
           // Fallback to starting a fresh thread if the saved session cannot be resumed.
           threadResult = undefined;
           turnUsageState.baseline = undefined;
+        }
+      }
+      if (!threadResult && !request.resumeSessionId && request.forkSessionId?.trim()) {
+        try {
+          threadResult = await rpcWithReviewerFallback("thread/fork", (reviewer, withDevInstructions) => ({
+            threadId: request.forkSessionId!.trim(),
+            cwd: request.cwd,
+            ...(modelOverride ? { model: modelOverride } : {}),
+            sandbox: policy.sandbox,
+            approvalPolicy: policy.approvalPolicy,
+            ...(reviewer ? { approvalsReviewer: reviewer } : {}),
+            ...(withDevInstructions && trimmedSystemInstructions ? { developerInstructions: trimmedSystemInstructions } : {}),
+            config: threadConfig,
+          }));
+          forkedExistingThread = Boolean(threadResult);
+        } catch {
+          // Fallback cleanly to `thread/start` on older Codex binaries or missing parent threads.
+          threadResult = undefined;
         }
       }
       if (!threadResult) {
@@ -2031,7 +2068,7 @@ export async function runCodexViaAppServer(
       const turnText = resumedExistingThread && activeThreadId === request.resumeSessionId && options.resumedTurnPrompt
         ? options.resumedTurnPrompt
         : turnPrompt;
-      const baseTurnText = (useDeveloperInstructions || resumedExistingThread) && turnText
+      const baseTurnText = (useDeveloperInstructions || resumedExistingThread || forkedExistingThread) && turnText
         ? turnText
         : fullPrompt;
       const fallback = !resumedExistingThread && (request.resumeFallbackContext?.trim()
@@ -2046,12 +2083,12 @@ export async function runCodexViaAppServer(
         }
       }
 
-      await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withQuickEffort) => ({
+      await rpcWithReviewerFallback("turn/start", (reviewer, _withDev, withTurnEffort) => ({
         threadId: activeThreadId,
         input: turnInputs,
         cwd: request.cwd,
         ...(modelOverride ? { model: modelOverride } : {}),
-        ...(withQuickEffort ? { effort: "low" } : {}),
+        ...(withTurnEffort && codexEffort ? { effort: codexEffort } : {}),
         approvalPolicy: policy.approvalPolicy,
         ...(reviewer ? { approvalsReviewer: reviewer } : {}),
         sandboxPolicy: policy.sandboxPolicy,
