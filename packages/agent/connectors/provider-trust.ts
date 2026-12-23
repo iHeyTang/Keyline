@@ -39,8 +39,8 @@ export const providerPins: readonly ProviderPin[] = [
     "id": "dingtalk",
     "slug": "keyline-dingtalk",
     "filename": "keyline-dingtalk.kplugin",
-    "sha256": "6b6f5cec3d7dd8347f49950f07bdb27c20ef2439b11238ed215c802d5771a000",
-    "digest": "a5fc13c68ae15dd8e590940ade753bfc15d95954a010f28fa86d64536daf1370"
+    "sha256": "363450171cd749c8973a52137b8ab476ec3327bbe22de86cb8ff92f8caeffc35",
+    "digest": "c0e05e070938f1a4704e2d93be5f4e759fa2b7542e8c6459a0e1a3cacfea54c0"
   },
   {
     "id": "webhook",
@@ -54,6 +54,14 @@ export const providerPins: readonly ProviderPin[] = [
 // Reviewed releases that may keep running in existing installations only.
 // New installs, automatic migrations and updates use providerPins above.
 export const historicalProviderPins: readonly ProviderPin[] = [
+  // DingTalk 1.0.0 before Device Flow QR poll retry window and intermediate status handling.
+  {
+    "id": "dingtalk",
+    "slug": "keyline-dingtalk",
+    "filename": "keyline-dingtalk.kplugin",
+    "sha256": "6b6f5cec3d7dd8347f49950f07bdb27c20ef2439b11238ed215c802d5771a000",
+    "digest": "a5fc13c68ae15dd8e590940ade753bfc15d95954a010f28fa86d64536daf1370"
+  },
   // Unified `keyline-<id>` releases with engines.keyline >=0.4.0 before raising
   // the minimum host declaration to >=0.4.3.
   {
