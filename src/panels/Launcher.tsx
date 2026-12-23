@@ -286,7 +286,8 @@ interface HighlightMetrics {
 
 const MAX_ATTACHMENTS = 6;
 const MAX_IMAGE_PREVIEW_BYTES = 8 * 1024 * 1024;
-const COMPACT_HEIGHT = 110;
+const COMPACT_HEIGHT = 64;
+const FOOTER_HEIGHT = 42;
 const SINGLE_IMAGE_EXTRA_HEIGHT = 40;
 const MULTI_FILES_EXTRA_HEIGHT = 76;
 const PLAYBOOK_VARS_EXTRA_HEIGHT = 162;
@@ -1700,6 +1701,23 @@ export function Launcher() {
     };
   }, [peekOpen, activeChannelId]);
 
+  const activeRuns = overview?.activeRunCounts.total ?? 0;
+  const pendingApprovals = overview?.approvals.length ?? 0;
+  const isEmptyInput = !pendingPlaybookVars && !text.trim() && attachments.length === 0;
+  const unreadShortcut = useMemo(() => {
+    if (conversationDismissed && activeAgent && activeChannel && (hasUnreadChannelReply(activeChannel) || Boolean(activeChannelLiveRun))) {
+      return { agent: activeAgent };
+    }
+    return conversationTarget.otherUnreadPartners[0] ?? null;
+  }, [activeAgent, activeChannel, activeChannelLiveRun, conversationDismissed, conversationTarget.otherUnreadPartners]);
+  const hasNoAgents = Boolean(overview && overview.agents.length === 0);
+  const showFooter = Boolean(
+    !isCleanScreenshotMode
+    && !materialPicker
+    && !pendingPlaybookVars
+    && (conversationOpen || Boolean(feedback) || Boolean(unreadShortcut) || hasNoAgents),
+  );
+
   const lastResumeSyncNonceRef = useRef(resumeSyncNonce);
   useEffect(() => {
     if (!isTauri()) return;
@@ -1712,7 +1730,8 @@ export function Launcher() {
         : (peekOpen || previewAttachment ? 40 : MULTI_FILES_EXTRA_HEIGHT);
     const instantExtra = instantLocalResult ? 44 : 0;
     const projectStripExtra = matchedProjectQuickStrip ? 40 : 0;
-    const baseHeight = COMPACT_HEIGHT + referenceHeight + suggestionHeight + attachExtra + instantExtra + projectStripExtra;
+    const footerExtra = showFooter ? FOOTER_HEIGHT : 0;
+    const baseHeight = COMPACT_HEIGHT + footerExtra + referenceHeight + suggestionHeight + attachExtra + instantExtra + projectStripExtra;
     let targetHeight = baseHeight;
     if (previewAttachment) {
       targetHeight = MAX_EXPANDED_HEIGHT;
@@ -1789,6 +1808,7 @@ export function Launcher() {
     playbooksDrawerOpen,
     previewAttachment,
     resumeSyncNonce,
+    showFooter,
     singleImageAttachment,
   ]);
 
@@ -2717,9 +2737,6 @@ export function Launcher() {
     }
   };
 
-  const activeRuns = overview?.activeRunCounts.total ?? 0;
-  const pendingApprovals = overview?.approvals.length ?? 0;
-  const isEmptyInput = !pendingPlaybookVars && !text.trim() && attachments.length === 0;
   const activeLocalEntry = renderedDrawer?.kind === "local" && localIdx >= 0
     ? renderedDrawer.localEntries[localIdx] ?? null
     : null;
@@ -2733,7 +2750,7 @@ export function Launcher() {
         ? tr("发给 {name}，或点击下方快捷处理…", "Send to {name}, or pick a quick action below...", { name: partnerLabel })
         : isCustomPartnerSelected
           ? tr("和 {name} 对话…", "Chat with {name}...", { name: partnerLabel })
-          : tr("搜应用、文件，或直接和 {name} 对话…", "Search apps, files, or chat with {name}...", { name: partnerLabel });
+          : tr("搜应用、文件，或和 {name} 对话…", "Search apps, files, or chat with {name}...", { name: partnerLabel });
 
   return (
     <main
@@ -2834,6 +2851,41 @@ export function Launcher() {
         />
 
         <div className="dispatch-input-actions">
+          {isEmptyInput && !conversationOpen && (overview?.organizations?.length ?? 0) > 1 && (() => {
+            const activeOrg = overview?.organizations?.find((o) => o.id === overview?.activeOrgId) ?? overview?.organizations?.[0];
+            return activeOrg ? (
+              <button
+                type="button"
+                className="dispatch-peek-ghost-btn"
+                title={tr("当前工作区「{name}」（点击切换）", "Current workspace · {name} (click to switch)", { name: activeOrg.name })}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { void handleCycleOrganization(); }}
+              >
+                <span>{activeOrg.name}</span>
+              </button>
+            ) : null;
+          })()}
+          {isEmptyInput && !conversationOpen && (activeRuns > 0 || pendingApprovals > 0) && (
+            <button
+              type="button"
+              className="dispatch-live-pill"
+              data-urgent={pendingApprovals > 0 || undefined}
+              title={pendingApprovals > 0
+                ? tr("点击处理待审批事项", "Click to review pending approvals")
+                : tr("点击查看运行中的任务", "Click to view running tasks")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                void openDesk({ section: pendingApprovals > 0 ? "inbox" : "tasks" });
+              }}
+            >
+              <span className="dispatch-live-dot" aria-hidden="true" />
+              <span>
+                {pendingApprovals > 0 ? tr("{count} 待批", "{count} pending", { count: pendingApprovals }) : ""}
+                {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
+                {activeRuns > 0 ? tr("{count} 运行中", "{count} running", { count: activeRuns }) : ""}
+              </span>
+            </button>
+          )}
           {voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="down" renderAnchor={(props) => (
             <button
               {...props}
@@ -2852,35 +2904,48 @@ export function Launcher() {
               </svg>
             </button>
           )} />}
-          <Tooltip
-            content={isEmptyInput
-              ? tr("回车在指挥台打开对话", "Enter to open conversation in Workspace")
-              : tr("回车发给 {name} · {shortcut} 发送并在指挥台打开", "Enter to send to {name} · {shortcut} send & open in Workspace", { name: partnerLabel, shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
-            placement="down"
-            renderAnchor={(props) => (
-              <button
-                {...props}
-                type="button"
-                className="dispatch-send-btn"
-                data-ready={!isEmptyInput || undefined}
-                disabled={busy || reviewing || !!materialPicker}
-                aria-label={
-                  isEmptyInput
-                    ? tr("打开指挥台对话", "Open conversation in Workspace")
-                    : tr("发送给 {name}", "Send to {name}", { name: partnerLabel })
-                }
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => {
-                  if (voice.listening) voice.stop();
-                  void dispatch(false);
-                }}
-              >
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
-                </svg>
-              </button>
-            )}
-          />
+          {isEmptyInput && !conversationOpen ? (
+            <button
+              type="button"
+              className="dispatch-desk-btn"
+              title={tr("打开指挥台 ({shortcut})", "Open Workspace ({shortcut})", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { void handleContinueInDesk(); }}
+            >
+              <span>{tr("指挥台", "Workspace")}</span>
+              <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
+            </button>
+          ) : (
+            <Tooltip
+              content={isEmptyInput
+                ? tr("回车在指挥台打开对话", "Enter to open conversation in Workspace")
+                : tr("回车发给 {name} · {shortcut} 发送并在指挥台打开", "Enter to send to {name} · {shortcut} send & open in Workspace", { name: partnerLabel, shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-send-btn"
+                  data-ready={!isEmptyInput || undefined}
+                  disabled={busy || reviewing || !!materialPicker}
+                  aria-label={
+                    isEmptyInput
+                      ? tr("打开指挥台对话", "Open conversation in Workspace")
+                      : tr("发送给 {name}", "Send to {name}", { name: partnerLabel })
+                  }
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    if (voice.listening) voice.stop();
+                    void dispatch(false);
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <path d="M8 12.5V3.5M4.4 7.1 8 3.5l3.6 3.6" />
+                  </svg>
+                </button>
+              )}
+            />
+          )}
         </div>
       </div>}
 
@@ -3767,9 +3832,9 @@ export function Launcher() {
         </div>
       )}
 
-      {!isCleanScreenshotMode && !materialPicker && (
+      {showFooter && (
       <footer className="dispatch-footer launcher-status-bar">
-        {conversationOpen && !pendingPlaybookVars ? (
+        {conversationOpen ? (
           <>
             <div className="dispatch-footer-left dispatch-peek-bar-actions">
               {isChatRunning ? (
@@ -3891,47 +3956,25 @@ export function Launcher() {
               <span className="dispatch-feedback-dot" aria-hidden="true" />
               {feedback.text}
             </span>
-          ) : (
-            <>
-              {displayAgent && (
-                <button
-                  type="button"
-                  className="dispatch-partner-status"
-                  title={tr("点击切换伙伴，或输入 @ 选伙伴、/ 用流程", "Click to switch partner, or type @ for partners, / for quick actions")}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => setManualPickerOpen((v) => !v)}
-                >
-                  <span>{tr("与 {name} 对话", "Chatting with {name}", { name: displayAgent.name })}</span>
-                  <span className="dispatch-partner-status-hint" aria-hidden="true">· @ /</span>
-                </button>
-              )}
-              {(() => {
-                const unreadShortcut = (conversationDismissed && activeAgent && activeChannel && (hasUnreadChannelReply(activeChannel) || Boolean(activeChannelLiveRun)))
-                  ? { agent: activeAgent }
-                  : conversationTarget.otherUnreadPartners[0];
-                if (!unreadShortcut) return null;
-                return (
-                  <button
-                    type="button"
-                    className="dispatch-unread-pill"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      setSelectedAgentId(unreadShortcut.agent.id === defaultAgent?.id ? undefined : unreadShortcut.agent.id);
-                      setConversationDismissed(false);
-                      setConversationOpenedExplicitly(true);
-                    }}
-                  >
-                    <span className="dispatch-unread-dot" aria-hidden="true" />
-                    <span>{tr("{name} 有新回复", "{name} replied", { name: unreadShortcut.agent.name })}</span>
-                  </button>
-                );
-              })()}
-            </>
-          )}
+          ) : unreadShortcut ? (
+            <button
+              type="button"
+              className="dispatch-unread-pill"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setSelectedAgentId(unreadShortcut.agent.id === defaultAgent?.id ? undefined : unreadShortcut.agent.id);
+                setConversationDismissed(false);
+                setConversationOpenedExplicitly(true);
+              }}
+            >
+              <span className="dispatch-unread-dot" aria-hidden="true" />
+              <span>{tr("{name} 有新回复", "{name} replied", { name: unreadShortcut.agent.name })}</span>
+            </button>
+          ) : null}
         </div>
 
         <div className="dispatch-footer-right">
-          {overview && overview.agents.length === 0 && (
+          {hasNoAgents && (
             <button
               type="button"
               className="dispatch-live-pill"
@@ -3942,47 +3985,6 @@ export function Launcher() {
               <span>{tr("尚未创建伙伴 · 点击前往引导 →", "No partners yet · Start setup →")}</span>
             </button>
           )}
-          {(overview?.organizations?.length ?? 0) > 1 && (() => {
-            const activeOrg = overview?.organizations?.find((o) => o.id === overview?.activeOrgId) ?? overview?.organizations?.[0];
-            return activeOrg ? (
-              <button
-                type="button"
-                className="dispatch-peek-ghost-btn"
-                title={tr("当前工作区「{name}」（点击切换）", "Current workspace · {name} (click to switch)", { name: activeOrg.name })}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => { void handleCycleOrganization(); }}
-              >
-                <span>{activeOrg.name}</span>
-              </button>
-            ) : null;
-          })()}
-          {(activeRuns > 0 || pendingApprovals > 0) && (
-            <button
-              type="button"
-              className="dispatch-live-pill"
-              data-urgent={pendingApprovals > 0 || undefined}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                void openDesk({ section: pendingApprovals > 0 ? "inbox" : "tasks" });
-              }}
-            >
-              <span className="dispatch-live-dot" aria-hidden="true" />
-              <span>
-                {pendingApprovals > 0 ? tr("{count} 待批", "{count} pending", { count: pendingApprovals }) : ""}
-                {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
-                {activeRuns > 0 ? tr("{count} 运行中", "{count} running", { count: activeRuns }) : ""}
-              </span>
-            </button>
-          )}
-          <button
-            type="button"
-            className="dispatch-desk-btn"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => { void handleContinueInDesk(); }}
-          >
-            <span>{tr("指挥台", "Workspace")}</span>
-            <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
-          </button>
         </div>
         </>
         )}
