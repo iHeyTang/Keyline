@@ -31,9 +31,11 @@ export interface DeskHeaderSidePane {
 
 export interface DeskHeaderProps {
   leading?: ReactNode;
-  title: ReactNode;
+  title?: ReactNode;
   badge?: ReactNode;
   subtitle?: ReactNode;
+  /** Optional portal host replacing the default title + drag spacer inside `.pp-shell-main-head` (e.g. browser tab strip). */
+  onMainSlotChange?: (el: HTMLDivElement | null) => void;
   /** Group 1: Follows the primary content/conversation stream (pushed left when right sidebar opens). */
   actions?: ReactNode;
   /** Group 3 host: Aligned with the right sidebar; animates smoothly open/closed in sync with the drawer. */
@@ -56,6 +58,7 @@ export function DeskHeader({
   title,
   badge,
   subtitle,
+  onMainSlotChange,
   actions,
   sidePane,
   pinnedActions,
@@ -85,14 +88,24 @@ export function DeskHeader({
         aria-hidden={sideFullscreen || undefined}
       >
         {leading && <div className="pp-shell-header-leading">{leading}</div>}
-        <div className="pp-shell-title-group">
-          <div className="pp-shell-title-row">
-            <h1 className="pp-shell-title">{title}</h1>
-            {badge}
-          </div>
-          {subtitle && <p className="pp-shell-subtitle">{subtitle}</p>}
-        </div>
-        <div className="pp-shell-drag-spacer" data-tauri-drag-region aria-hidden="true" />
+        {onMainSlotChange ? (
+          <div
+            className="pp-shell-main-slot"
+            ref={onMainSlotChange}
+            data-tauri-drag-region
+          />
+        ) : (
+          <>
+            <div className="pp-shell-title-group">
+              <div className="pp-shell-title-row">
+                <h1 className="pp-shell-title">{title}</h1>
+                {badge}
+              </div>
+              {subtitle && <p className="pp-shell-subtitle">{subtitle}</p>}
+            </div>
+            <div className="pp-shell-drag-spacer" data-tauri-drag-region aria-hidden="true" />
+          </>
+        )}
         {actions && <div className="pp-shell-header-actions">{actions}</div>}
       </div>
 

@@ -63,20 +63,22 @@
 .eb-open-tab-card[data-group-color="7"],
 .eb-tab[data-group-color="7"] { --eb-group-color: #ac8e68; }
 
-/* ─── Top Tab Strip (Main Mode: inside DeskHeader 42px slot) ─── */
-.pp-shell-header:has(.eb-header-strip) {
-  padding-left: 0;
-}
-
+/* ─── Top Tab Strip (Main Mode: portaled into DeskHeader 42px main slot) ─── */
 .eb-header-strip {
   display: flex;
   align-items: center;
   gap: 4px;
   width: 100%;
   height: 100%;
-  padding: 0 10px;
+  padding: 0;
   min-width: 0;
   -webkit-app-region: drag;
+}
+
+.eb-header-empty-title {
+  flex: none;
+  padding: 0 4px 0 6px;
+  user-select: none;
 }
 
 .eb-tab-scroll {
@@ -85,8 +87,8 @@
   gap: 3px;
   min-width: 0;
   flex: 0 1 auto;
-  max-width: calc(100% - 92px);
   overflow-x: auto;
+  overflow-y: hidden;
   scrollbar-width: none;
   -webkit-app-region: no-drag;
 }
@@ -100,6 +102,26 @@
   min-width: 24px;
   height: 100%;
   -webkit-app-region: drag;
+}
+
+.pp-shell-main-head[data-side-open="true"] .eb-drag-fill {
+  min-width: 12px;
+}
+
+.eb-header-strip .eb-tab {
+  height: 27px;
+  min-width: 84px;
+  max-width: 192px;
+  border-radius: 8px;
+}
+
+.eb-header-new-tab {
+  border-radius: 999px;
+}
+
+.eb-header-strip .eb-count-btn {
+  height: 28px;
+  border-radius: 7px;
 }
 
 /* Split-mode compact tab strip */
@@ -296,6 +318,7 @@
 }
 
 .eb-tab:hover .eb-tab-close,
+.eb-tab:focus-within .eb-tab-close,
 .eb-tab[data-active="true"] .eb-tab-close {
   opacity: 0.78;
 }
@@ -436,6 +459,13 @@
   display: inline-flex;
   align-items: center;
   gap: 1px;
+  flex-shrink: 0;
+}
+
+.eb-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
   flex-shrink: 0;
 }
 

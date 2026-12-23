@@ -221,11 +221,21 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(toolSideSrc, /buildPluginSidebarExtensions\(/);
 
   // Sidebar browser runs in single-tab mode (no nested inner eb-split-tabbar) and recycles closed user tabs,
-  // while the standalone primary Browser workspace retains full inner multi-tab controls.
+  // while the standalone primary Browser workspace portals its tabs directly into DeskHeader's main slot
+  // (removing the redundant second-row eb-split-tabbar and placing library/settings controls on the toolbar).
   const ebSrc = fs.readFileSync(path.join(repoRoot, "src/panels/EmbeddedBrowserView.tsx"), "utf8");
   const browserExtSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationBrowserExtension.tsx"), "utf8");
-  assert.match(ebSrc, /\{!singleTab && \(\s*<div className="eb-split-tabbar">/);
+  const deskHeaderSrc = fs.readFileSync(path.join(repoRoot, "src/panels/DeskHeader.tsx"), "utf8");
+  assert.match(deskHeaderSrc, /onMainSlotChange\?:\s*\(el:\s*HTMLDivElement \| null\)\s*=>\s*void/);
+  assert.match(deskHeaderSrc, /className="pp-shell-main-slot"/);
+  assert.match(browserWsSrc, /onMainSlotChange=\{setHeaderMainSlotEl\}/);
+  assert.match(browserWsSrc, /headerSlot=\{headerMainSlotEl\}/);
+  assert.match(ebSrc, /const usesHeaderSlot = headerSlot !== undefined && !singleTab;/);
+  assert.match(ebSrc, /\{usesHeaderSlot && headerSlot && createPortal\(/);
+  assert.match(ebSrc, /\{!singleTab && !usesHeaderSlot && \(\s*<div className="eb-split-tabbar">/);
   assert.match(ebSrc, /data-single-tab=\{singleTab \? "true" : undefined\}/);
+  assert.match(ebSrc, /data-header-slot=\{usesHeaderSlot \? "true" : undefined\}/);
+  assert.match(ebSrc, /\{\(singleTab \|\| usesHeaderSlot\) && \(\s*<div className="eb-toolbar-actions">/);
   assert.match(browserExtSrc, /singleTab=\{useSingleTab\}/);
   assert.match(browserExtSrc, /boundTabId=\{boundTabId\}/);
   assert.match(browserExtSrc, /export function maybeCloseRecycledBrowserTab\(/);
