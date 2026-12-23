@@ -6,8 +6,8 @@ use windows::Win32::Graphics::Dxgi::{
 };
 
 // All windows that share the same WebView2 data directory need matching options.
-// Keep Wry's menu and autoplay defaults when selecting software rendering.
-const SOFTWARE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required --disable-gpu";
+// This disposable CI build keeps Wry's rendering defaults and adds a loopback trace endpoint.
+const SOFTWARE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1";
 static SOFTWARE_RENDERING: OnceLock<bool> = OnceLock::new();
 
 pub(crate) fn configure_webview_graphics<R: tauri::Runtime>(

@@ -1,10 +1,10 @@
-name: Windows first-open candidate against Keyline 0.4.4
+name: Windows first-open DOM versus presented frames
 on:
   push:
-    branches: [ci/windows-first-open-v044-candidate]
+    branches: [ci/windows-first-open-v044-dom]
 
 concurrency:
-  group: windows-first-open-candidate-044
+  group: windows-first-open-dom-044
   cancel-in-progress: true
 
 permissions:
@@ -92,10 +92,15 @@ jobs:
           if ($setup.Count -ne 1) { throw 'Expected exactly one candidate installer.' }
           $installer = $setup[0].FullName
           $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $trace = Join-Path $env:RUNNER_TEMP 'workspace-cdp-timeline.jsonl'
+          $node = (Get-Command node.exe -ErrorAction Stop).Source
+          $observer = Start-Process $node -ArgumentList @('scripts/repro-windows-webview-timing.mjs', ('"' + $trace + '"'), '9222') -PassThru -WindowStyle Hidden
           try {
             ./scripts/repro-windows-first-open.ps1 -InstallerPath $installer -ExpectedInstallerSha256 $sha -OutputDirectory $evidence
           } finally {
+            if (!$observer.WaitForExit(8500)) { Stop-Process -Id $observer.Id -ErrorAction SilentlyContinue }
             New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+            if (Test-Path -LiteralPath $trace) { Move-Item -LiteralPath $trace -Destination $evidence }
             [ordered]@{
               candidateCommit = $env:GITHUB_SHA
               releaseBaseline = $env:BASELINE_COMMIT
@@ -111,7 +116,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-candidate
+          name: keyline-v044-windows-first-open-dom
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
