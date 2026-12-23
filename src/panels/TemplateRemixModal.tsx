@@ -675,7 +675,7 @@ export function TemplateRemixModal({
     enginesKeyline:
       manifest?.engines?.keyline
       ?? primaryPluginPreview?.enginesKeyline,
-  }) ?? (kind === "plugin" ? (data?.detail?.compatibility?.connectorProvider ? "0.4.3" : "0.4.0") : undefined);
+  }) ?? (kind === "plugin" ? ((data?.detail?.compatibility?.pluginSchema ?? 1) >= 4 ? "0.4.3" : "0.4.0") : undefined);
   const isAppVersionIncompatible = Boolean(
     requiredMinAppVersion && !satisfiesVersionRequirement(KEYLINE_APP_VERSION, requiredMinAppVersion),
   );

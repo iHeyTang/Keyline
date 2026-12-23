@@ -1,22 +1,43 @@
-import { providers } from "../provider-runtime.ts";
 import type { AutomationDraftContext } from "../../automation-draft.ts";
-import type { ConnectorManager } from "../connector-manager.ts";
-import type { SignalFlowRuleInput } from "../../protocol.ts";
-export interface BundledDraftHints { [key:string]:any }
-const drafts = () => providers.flatMap(p=>p.draft?[p.draft]:[]);
-export async function inspectBundledDrafts(connectors:ConnectorManager, prompt:string):Promise<BundledDraftHints> {
-  const result:BundledDraftHints = {};
-  for (const provider of drafts()) Object.assign(result, await provider.inspect(connectors,prompt));
-  return result;
+import type { SignalFlowRuleInput, StagedActionTemplate } from "../../protocol.ts";
+import {
+  draftPluginSource,
+  draftPluginWriteBack,
+  inspectPluginDrafts,
+} from "../../plugins/plugin-extensions.ts";
+
+export interface BundledDraftHints { [key: string]: any }
+
+export async function inspectBundledDrafts(_connectors: unknown, prompt: string): Promise<BundledDraftHints> {
+  return inspectPluginDrafts(prompt);
 }
 
-export function draftBundledSource(prompt:string, ctx:AutomationDraftContext) {
-  for (const provider of drafts()) {
-    const draft = provider.source(prompt,ctx);
-    if (draft) return draft;
-  }
+export async function draftBundledSource(prompt: string, ctx: AutomationDraftContext): Promise<any> {
+  const serializableCtx: Record<string, unknown> = {
+    connectors: (ctx.connectors ?? []).map((c) => ({
+      endpoint: {
+        id: c.endpoint.id,
+        platform: c.endpoint.platform,
+        enabled: c.endpoint.enabled,
+        label: c.endpoint.label,
+        config: c.endpoint.config,
+      },
+      binding: {
+        id: c.binding.id,
+        agentId: c.binding.agentId,
+        enabled: c.binding.enabled,
+      },
+    })),
+    ...(ctx.feishuBitableSchema ? { feishuBitableSchema: ctx.feishuBitableSchema } : {}),
+    ...(ctx.repositoryAccounts ? { repositoryAccounts: ctx.repositoryAccounts } : {}),
+  };
+  return draftPluginSource(prompt, serializableCtx);
 }
 
-export function draftBundledWriteBack(source:SignalFlowRuleInput["source"], prompt:string, fields:string[]) {
-  return drafts().flatMap(p => p.writeBack?.(source,prompt,fields)??[]);
+export async function draftBundledWriteBack(
+  source: SignalFlowRuleInput["source"],
+  prompt: string,
+  fields: string[],
+): Promise<StagedActionTemplate[]> {
+  return draftPluginWriteBack(source, prompt, fields);
 }

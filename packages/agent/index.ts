@@ -9,7 +9,7 @@ import { DatabaseMigrationError, DatabaseSchemaTooNewError } from "./migrations/
 import { errorMessage, type AbnormalExitReason } from "./protocol.ts";
 import { AgentStore, type AgentStoreOptions } from "./store.ts";
 import type { KeylineCloudService } from "./keyline-cloud.ts";
-import { providers } from "./connectors/provider-runtime.ts";
+import { moduleExtensionRegistry } from "./plugins/plugin-extensions.ts";
 
 // macOS development builds only. This operation has no prompt, URL, command,
 // model, profile path or callback supplied by the caller.
@@ -42,7 +42,7 @@ function localRehearsal(engine: AgentEngine, args: Record<string,unknown>) {
   const entry = new URL("?local-issue-workspace", import.meta.url);
   rehearsal = {state:"running"};
   void import(entry.href).then(async (workspace: typeof import("./index.ts")) => {
-    if (workspace.moduleProviders === providers) throw new Error("无法隔离插件运行环境。");
+    if (workspace.moduleProviders === moduleExtensionRegistry) throw new Error("无法隔离插件运行环境。");
     rehearsal.result = await workspace.runLocalIssue(engine.cloudService,plugin.packageDir,
       progress => { rehearsal.progress = progress; });
     rehearsal.state = "completed";
@@ -52,7 +52,7 @@ function localRehearsal(engine: AgentEngine, args: Record<string,unknown>) {
   });
   return rehearsal;
 }
-export const moduleProviders = providers;
+export const moduleProviders = moduleExtensionRegistry;
 
 const STARTUP_ERROR_FILENAME = "daemon-startup-error.json";
 

@@ -298,10 +298,10 @@ test("version-compat enforces minAppVersion and schemaVersion across .kpack, .kt
     IncompatibleAppVersionError,
   );
 
-  // 2. .kplugin manifests support v1 through v3. A future schema and unsupported engine still fail closed.
+  // 2. .kplugin manifests support v1 through v4. A future schema and unsupported engine still fail closed.
   assert.throws(
     () => validateKeylinePluginManifest({
-      schemaVersion: 4,
+      schemaVersion: 5,
       kind: "plugin",
       slug: "future-plugin",
       name: "未来插件",

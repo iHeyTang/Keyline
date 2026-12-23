@@ -83,8 +83,10 @@ export async function checkPluginUpdates(plugins: KeylinePluginRecord[], rpc: Pl
 // need not match its plugin slug, and ext: connectors can have multiple IDs.
 export function connectorRecovery(platform: ConnectorPlatform, plugins?: KeylinePluginRecord[]) {
   if (!plugins) return { kind: "unknown" as const };
-  const plugin = plugins.find(item => item.manifest.contributes.provider?.id === platform
-    || item.connectorPlatforms?.some(id => id === platform));
+  const plugin = plugins.find(item =>
+    item.connectorPlatforms?.some(id => id === platform)
+    || item.manifest.contributes.connectors?.some(c => c.platformId === platform),
+  );
   if (!plugin) return { kind: "missing" as const };
   return { kind: "installed" as const, slug: plugin.slug, enabled: plugin.enabled };
 }

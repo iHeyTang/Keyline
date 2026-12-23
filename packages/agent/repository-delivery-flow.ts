@@ -1,8 +1,12 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { buildEnhancedShellEnv } from "./runtime-adapter.ts";
-import { providers } from "./connectors/provider-runtime.ts";
+import {
+  findRepositoryDeliveryExtension,
+  registerRepositoryGuard,
+  type RegisteredPluginExtension,
+} from "./plugins/plugin-extensions.ts";
 import type { PlatformEndpoint } from "./connectors/types.ts";
 import { isMacOsSandboxAvailable } from "./os-sandbox.ts";
 import { prepareIssueMaintenanceRebaseline, verifyIssueMaintenance } from "./issue-maintenance-verification.ts";
@@ -65,18 +69,21 @@ function repositorySite(endpoint: PlatformEndpoint) {
 }
 
 function resolveMaintenanceScope(
-  provider: (typeof providers)[number], endpoint: PlatformEndpoint, repo: string,
+  ext: RegisteredPluginExtension, endpoint: PlatformEndpoint, repo: string,
   site: URL, api: URL, baseBranch?: string,
 ) {
-  const resolve = provider.exports.resolveRepositoryMaintenancePolicy;
-  const scope: MaintenanceScope | undefined = typeof resolve === "function"
-    ? resolve({ repo, host: site.hostname, apiBaseUrl: api.href, baseBranch })
-    : undefined;
+  const policies = ext.manifest.contributes.repositoryDelivery?.maintenancePolicies ?? [];
+  const scope = policies.find((p) =>
+    p.repository.toLowerCase() === repo.toLowerCase()
+    && (!p.host || p.host.toLowerCase() === site.hostname.toLowerCase())
+    && (!p.apiBaseUrl || p.apiBaseUrl === api.href)
+    && (baseBranch === undefined || p.baseBranch === baseBranch),
+  ) as MaintenanceScope | undefined;
   if (!scope || !scope.id || !validRepository(scope.repository) || scope.repository.toLowerCase() !== repo.toLowerCase() ||
     !validBaseBranch(scope.baseBranch) || (baseBranch !== undefined && scope.baseBranch !== baseBranch) ||
     !/^[a-z0-9][a-z0-9/-]{0,100}-$/.test(scope.branchPrefix) || scope.branchPrefix.includes("//") ||
     !Array.isArray(scope.actions) || !scope.actions.length || new Set(scope.actions).size !== scope.actions.length) return;
-  const revision = deliveryKey(provider.meta.pluginSlug, provider.meta.pluginVersion, site.origin, api.href,
+  const revision = deliveryKey(ext.slug, ext.manifest.version, site.origin, api.href,
     endpoint.id, endpoint.createdAt, endpoint.credentialKey, endpoint.externalActorId, endpoint.config.githubLogin || endpoint.externalActorName,
     scope.id, scope.repository, scope.baseBranch, scope.branchPrefix, [...scope.actions].sort());
   return { ...scope, revision };
@@ -249,10 +256,10 @@ export class RepositoryDeliveryFlow {
     if (!orgId || orgId !== this.store.workspace.getActiveOrganizationId() || !validRepository(repo)) return null;
     const endpoint = this.store.connectors.getEndpoint(endpointId);
     if (!endpoint || endpoint.platform !== "github" || !endpoint.enabled || endpoint.status !== "connected") return null;
-    const provider = providers.find((p) => p.meta.platform === endpoint.platform);
-    if (!provider || typeof provider.exports.runRepositoryAutomation !== "function") return null;
+    const ext = findRepositoryDeliveryExtension("github");
+    if (!ext?.manifest.contributes.repositoryDelivery?.supportsAutomation || !ext.host) return null;
     const { api, site } = repositorySite(endpoint);
-    const scope = resolveMaintenanceScope(provider, endpoint, repo, site, api);
+    const scope = resolveMaintenanceScope(ext, endpoint, repo, site, api);
     if (!scope) return null;
     const { repository, baseBranch, branchPrefix, actions, approvalSummary, approvalSummaryEn, revision } = scope;
     return { repository, baseBranch, branchPrefix, actions, approvalSummary, approvalSummaryEn, revision };
@@ -312,12 +319,11 @@ export class RepositoryDeliveryFlow {
       ep && ep.platform === "github" && ep.enabled && ep.status === "connected" && login && actorId,
       "请先连接并验证 GitHub 账号。",
     );
-    const provider = providers.find((p) => p.meta.platform === ep.platform);
-    const run = provider?.exports.runRepositoryAutomation;
-    check(provider && typeof run === "function", "请安装并启用支持自动交付的 GitHub 插件。");
+    const ext = findRepositoryDeliveryExtension("github");
+    check(ext?.manifest.contributes.repositoryDelivery?.supportsAutomation && ext.host, "请安装并启用支持自动交付的 GitHub 插件。");
     const { api, site } = repositorySite(ep);
     const maintenanceScope = policy.maintenance
-      ? resolveMaintenanceScope(provider, ep, source.repo, site, api, policy.baseBranch)
+      ? resolveMaintenanceScope(ext, ep, source.repo, site, api, policy.baseBranch)
       : undefined;
     if (policy.maintenance) {
       check(maintenanceScope?.repository === source.repo,
@@ -339,11 +345,11 @@ export class RepositoryDeliveryFlow {
       login,
       site.origin,
       api.href,
-      provider.meta.pluginSlug,
+      ext.slug,
     ];
     const principal = maintenanceScope
-      ? deliveryKey(...identity, provider.meta.pluginVersion, agent.runtimeProviderId, maintenanceScope.revision)
-      : deliveryKey(...identity, provider.meta.pluginVersion);
+      ? deliveryKey(...identity, ext.manifest.version, agent.runtimeProviderId, maintenanceScope.revision)
+      : deliveryKey(...identity, ext.manifest.version);
     // Only a reviewed provider declaring an equivalent original grant can
     // recognize an existing permit. All account and rule bindings still apply.
     const legacyPrincipal = maintenanceScope?.legacyGrantPluginVersion
@@ -362,7 +368,7 @@ export class RepositoryDeliveryFlow {
       host: site.hostname,
       origin: site.origin,
       apiBaseUrl: api.href,
-      run,
+      ext,
       maintenanceScope,
       agent,
       instruction: target.promptTemplate?.trim().slice(0, 2000),
@@ -763,12 +769,12 @@ export class RepositoryDeliveryFlow {
   }
 
   private async call(job: Job, op: RepositoryOperation, sha?: string) {
-    const { repo, run, cwd, host, apiBaseUrl, login, actorId, policy } = this.current(job);
+    const { repo, ext, cwd, host, apiBaseUrl, login, actorId, policy } = this.current(job);
     const maintenanceOp = op.startsWith("maintenance_");
     const worktreeOp = maintenanceOp || op === "deliver" || op === "feedback";
     const guard = () => {
       const current = this.current(job);
-      check(current.run === run, "交付插件已变更。");
+      check(current.ext === ext, "交付插件已变更。");
       if (policy.maintenance || maintenanceOp) {
         check(current.maintenanceScope?.actions.includes(op), "此动作不在已确认的插件维护范围内。");
       }
@@ -784,45 +790,51 @@ export class RepositoryDeliveryFlow {
         "原 PR 的本机分支更新审批已变化。");
       }
     };
+    const guardId = `repo-guard:${randomUUID()}`;
+    const unregisterGuard = registerRepositoryGuard(guardId, guard);
     guard();
-    const result = await run({
-      op,
-      repo,
-      login,
-      host,
-      apiBaseUrl,
-      actorId,
-      number: job.number,
-      branch: job.branch,
-      baseBranch: policy.baseBranch,
-      guard,
-      searchPath: this.providerSearchPath ?? buildEnhancedShellEnv().PATH,
-      cwd: worktreeOp ? job.directory : cwd,
-      headSha: sha,
-      prNumber: job.prNumber,
-      labels: job.labels,
-      allowedLabels: policy.allowedLabels,
-      title: policy.maintenance ? "Keyline Issue " + job.number : "Fix #" + job.number + " in " + repo,
-      body: "Keyline 自动修复 · 本地项目测试通过。请审核变更。\n\nInitial tested commit: " + sha,
-      ...(policy.maintenance ? {
-        maintenance: true,
-        issueId: job.issueId,
-        issueCreatedAt: job.issueCreatedAt,
-        issueContentSha: job.issueContentSha,
-        baseSha: job.startSha,
-        expectedFiles: job.verifiedFiles,
-        runId: job.runId,
-        runAttempt: job.runAttempt,
-        mergeSha: job.mergeSha,
-        commentId: job.commentId,
-      } : {}),
-      ...(op === "maintenance_rebaseline" ? {
-        ...job.approvedRebaseline,
-        checkedOutHeadSha: job.candidateSha ?? job.headSha,
-      } : {}),
-    });
-    guard();
-    return result;
+    try {
+      const result = await ext.host!.request<Record<string, any>>("repository.automation", {
+        op,
+        repo,
+        login,
+        host,
+        apiBaseUrl,
+        actorId,
+        number: job.number,
+        branch: job.branch,
+        baseBranch: policy.baseBranch,
+        guardId,
+        searchPath: this.providerSearchPath ?? buildEnhancedShellEnv().PATH,
+        cwd: worktreeOp ? job.directory : cwd,
+        headSha: sha,
+        prNumber: job.prNumber,
+        labels: job.labels,
+        allowedLabels: policy.allowedLabels,
+        title: policy.maintenance ? "Keyline Issue " + job.number : "Fix #" + job.number + " in " + repo,
+        body: "Keyline 自动修复 · 本地项目测试通过。请审核变更。\n\nInitial tested commit: " + sha,
+        ...(policy.maintenance ? {
+          maintenance: true,
+          issueId: job.issueId,
+          issueCreatedAt: job.issueCreatedAt,
+          issueContentSha: job.issueContentSha,
+          baseSha: job.startSha,
+          expectedFiles: job.verifiedFiles,
+          runId: job.runId,
+          runAttempt: job.runAttempt,
+          mergeSha: job.mergeSha,
+          commentId: job.commentId,
+        } : {}),
+        ...(op === "maintenance_rebaseline" ? {
+          ...job.approvedRebaseline,
+          checkedOutHeadSha: job.candidateSha ?? job.headSha,
+        } : {}),
+      }, 120_000);
+      guard();
+      return result;
+    } finally {
+      unregisterGuard();
+    }
   }
 
   private assign(job: Job, classification = false) {
@@ -1108,8 +1120,8 @@ export class RepositoryDeliveryFlow {
     this.life.start(
       async (job) => {
         // Leave scheduled work due while the compatible plugin is being installed.
-        if (this.rule(job.flowId)?.policy.maintenance && !providers.some(p => p.meta.platform === "github" &&
-          typeof p.exports.resolveRepositoryMaintenancePolicy === "function")) return;
+        const ext = findRepositoryDeliveryExtension("github");
+        if (this.rule(job.flowId)?.policy.maintenance && (!ext?.manifest.contributes.repositoryDelivery?.maintenancePolicies?.length || !ext.host)) return;
         await this.life.lock(job, (signal) => this.advance(job, signal));
       },
       { message: LEGACY_BRANCH_REJECTION, resume: (job) => this.resumeLegacyBranchRejection(job) },

@@ -21,6 +21,7 @@ import {
   satisfiesVersionRequirement,
 } from "../../packages/agent/version-compat.ts";
 import type {
+  ConnectorPlatform,
   ExternalConnectorPlatform,
   KeylinePluginImportPreview,
   KeylinePluginPermission,
@@ -416,7 +417,7 @@ export function PluginsSettings({
   onUpdatePlugin,
   onSharePlugin,
 }: {
-  onConnectPlatform?: (platform: ExternalConnectorPlatform) => void;
+  onConnectPlatform?: (platform: ConnectorPlatform) => void;
   onOpenMarketplace?: () => void;
   focusPluginSlug?: string;
   onConsumeFocusPlugin?: () => void;

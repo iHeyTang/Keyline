@@ -1,18 +1,20 @@
-import { spawnRuntime } from "../runtime-command.ts";
+import { managedNpmNodeEntry, spawnRuntime, windowsExecutable } from "../runtime-command.ts";
 import type { ChildProcess, ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import * as net from "node:net";
 import { delimiter, dirname, extname, join, sep } from "node:path";
 import { createInterface } from "node:readline";
-import {
-  FORBIDDEN_SIDECAR_COMMANDS,
-  resolveSidecarExecutable,
-  sidecarManagedBinDir,
-} from "../connectors/external-connector-adapter.ts";
+import type {
+  ConnectorPlatform,
+  ConnectorSecretPayload,
+  ConnectorSidecarSource,
+  ConnectorSidecarStatus,
+  PlatformEndpointConfig,
+} from "../connectors/types.ts";
 import { redactSecretText } from "../micro-tool-runner.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxNetworkPolicy, type WrappedSandboxSpawn } from "../os-sandbox.ts";
-import { extendedEnv } from "../runtime-adapter.ts";
+import { extendedEnv, resolveExecutable } from "../runtime-adapter.ts";
 import type {
   KeylinePluginManifest,
   KeylinePluginPermission,
@@ -21,13 +23,20 @@ import type {
   PluginRuntimeEvent,
 } from "./types.ts";
 
-const PLUGIN_PROTOCOL_VERSION = 1;
+export const PLUGIN_PROTOCOL_VERSION = 1;
 const MAX_RPC_LINE_BYTES = 20 * 1024 * 1024;
 const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const INITIALIZE_TIMEOUT_MS = 12_000;
 const STOP_GRACE_MS = 3_000;
+const SAFE_COMMAND_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
-function safeRelativePackagePath(raw: string): boolean {
+export const FORBIDDEN_SIDECAR_COMMANDS = new Set([
+  "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh",
+  "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
+  "sudo", "su", "doas", "osascript", "eval", "exec",
+]);
+
+export function safeRelativePackagePath(raw: string): boolean {
   if (!raw || raw.length > 240 || raw.startsWith("/") || raw.includes("\\") || raw.includes("\0")) {
     return false;
   }
@@ -36,13 +45,13 @@ function safeRelativePackagePath(raw: string): boolean {
   return parts.every((seg) => seg.length > 0 && seg !== "." && seg !== ".." && /^[a-zA-Z0-9._-]+$/.test(seg));
 }
 
-function resolveNetworkPolicy(permissions: readonly KeylinePluginPermission[]): OsSandboxNetworkPolicy {
+export function resolveNetworkPolicy(permissions: readonly KeylinePluginPermission[]): OsSandboxNetworkPolicy {
   if (permissions.includes("net:all")) return "allow";
   if (permissions.includes("net:localhost")) return "localhost_only";
   return "deny";
 }
 
-function shouldBypassOsSandbox(permissions: readonly KeylinePluginPermission[]): boolean {
+export function shouldBypassOsSandbox(permissions: readonly KeylinePluginPermission[]): boolean {
   // Plugins explicitly approved for workspace hooks, execution backends (Docker/SSH/Apple Container),
   // project-wide execution, or interactive PTY spawning need unobstructed access to user projects,
   // unix sockets, and host dev toolchains; they are gated as elevated plugins on install.
@@ -73,6 +82,14 @@ export function expandPluginTemplate(
   });
 }
 
+export function sidecarManagedToolsDir(dataDir: string): string {
+  return join(dataDir, "sidecar-tools");
+}
+
+export function sidecarManagedBinDir(dataDir: string): string {
+  return join(sidecarManagedToolsDir(dataDir), "node_modules", ".bin");
+}
+
 function isExecutableFile(filePath: string): boolean {
   try {
     if (!statSync(filePath).isFile()) return false;
@@ -83,8 +100,20 @@ function isExecutableFile(filePath: string): boolean {
   }
 }
 
-function buildSanitizedPluginEnv(params: {
+export function collectSecretValues(secrets?: Record<string, unknown>): Set<string> {
+  const set = new Set<string>();
+  if (!secrets) return set;
+  for (const val of Object.values(secrets)) {
+    if (typeof val === "string" && val.trim().length >= 6) {
+      set.add(val.trim());
+    }
+  }
+  return set;
+}
+
+export function buildSanitizedPluginEnv(params: {
   slug: string;
+  platform?: ConnectorPlatform;
   packageDir: string;
   dataDir: string;
   extraEnv?: Record<string, string>;
@@ -126,6 +155,7 @@ function buildSanitizedPluginEnv(params: {
   env.PATH = [...new Set(pathParts)].join(delimiter);
 
   env.KEYLINE_PLUGIN_SLUG = params.slug;
+  if (params.platform) env.KEYLINE_PLUGIN_PLATFORM = params.platform;
   env.KEYLINE_PLUGIN_DIR = params.packageDir;
   env.KEYLINE_PLUGIN_DATA_DIR = params.dataDir;
   env.KEYLINE_PLUGIN_PROTOCOL_VERSION = String(PLUGIN_PROTOCOL_VERSION);
@@ -140,7 +170,7 @@ function buildSanitizedPluginEnv(params: {
   return env;
 }
 
-function resolveExecutableEntry(
+export function resolveExecutableEntry(
   packageDir: string,
   entryRelPath: string,
   nodePath: string,
@@ -174,7 +204,68 @@ function resolveExecutableEntry(
   return { command: resolved, args: [] };
 }
 
-async function probeUnixSocket(socketPath: string, timeoutMs = 600): Promise<boolean> {
+export interface ResolvedSidecarExecutable {
+  found: boolean;
+  command: string;
+  argsPrefix: string[];
+  source?: ConnectorSidecarSource;
+  resolvedPath?: string;
+}
+
+export function resolveSidecarExecutable(
+  packageDir: string,
+  dataDir: string,
+  rawCommand: string,
+  nodePath: string,
+): ResolvedSidecarExecutable {
+  const trimmed = rawCommand.trim();
+  if (!trimmed) {
+    throw new Error("托管 Sidecar 缺少 command 字段。");
+  }
+  if (trimmed.includes("/")) {
+    if (!safeRelativePackagePath(trimmed)) {
+      throw new Error(`托管 Sidecar 相对路径非法：${trimmed}`);
+    }
+    try {
+      const entry = resolveExecutableEntry(packageDir, trimmed, nodePath);
+      return {
+        found: true,
+        command: entry.command,
+        argsPrefix: entry.args,
+        source: "bundled",
+        resolvedPath: entry.args[0] ?? entry.command,
+      };
+    } catch {
+      return { found: false, command: trimmed, argsPrefix: [] };
+    }
+  }
+  const base = trimmed.toLowerCase().replace(/\.(cmd|bat|exe)$/i, "");
+  if (!SAFE_COMMAND_NAME_RE.test(trimmed) || FORBIDDEN_SIDECAR_COMMANDS.has(base)) {
+    throw new Error(`安全策略拒绝托管 Sidecar 命令：${trimmed}`);
+  }
+  const managedBin = sidecarManagedBinDir(dataDir);
+  const stem = join(managedBin, trimmed);
+  const candidate = process.platform === "win32"
+    ? windowsExecutable(stem, isExecutableFile)
+    : isExecutableFile(stem) ? stem : undefined;
+  if (candidate) {
+    const entry = managedNpmNodeEntry(candidate);
+    return {
+      found: true,
+      command: entry ? nodePath : candidate,
+      argsPrefix: entry ? [entry] : [],
+      source: "managed",
+      resolvedPath: candidate,
+    };
+  }
+  const onHost = resolveExecutable(trimmed);
+  if (onHost) {
+    return { found: true, command: onHost, argsPrefix: [], source: "host", resolvedPath: onHost };
+  }
+  return { found: false, command: trimmed, argsPrefix: [] };
+}
+
+export async function probeUnixSocket(socketPath: string, timeoutMs = 600): Promise<boolean> {
   if (!socketPath || !existsSync(socketPath)) return false;
   return await new Promise<boolean>((resolve) => {
     const client = net.createConnection({ path: socketPath });
@@ -198,21 +289,412 @@ async function probeUnixSocket(socketPath: string, timeoutMs = 600): Promise<boo
   });
 }
 
-async function probeHttpHealth(url: string, timeoutMs = 1_500): Promise<boolean> {
+export async function probeHttpHealth(url: string, timeoutMs = 1_500, loopbackOnly = false): Promise<boolean> {
   try {
+    if (!/^https?:\/\/\S+$/i.test(url)) return false;
     const parsed = new URL(url);
-    if (!["127.0.0.1", "localhost", "::1"].includes(parsed.hostname)) return false;
+    if (loopbackOnly && !["127.0.0.1", "localhost", "::1"].includes(parsed.hostname)) return false;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
     timer.unref?.();
     try {
-      const res = await fetch(url, { signal: ctrl.signal });
-      return res.ok || res.status === 401 || res.status === 403;
+      const res = await fetch(url, { method: "GET", signal: ctrl.signal });
+      return res.status >= 200 && res.status < 500;
     } finally {
       clearTimeout(timer);
     }
   } catch {
     return false;
+  }
+}
+
+export function resolveSidecarSocketPathFor(
+  spec: KeylinePluginSidecarSpec | undefined,
+  slug: string,
+  dataDir: string,
+  packageDir: string,
+): string | undefined {
+  const raw = spec?.socketPath;
+  if (!raw) return undefined;
+  const expanded = expandPluginTemplate(raw, { dataDir, packageDir });
+  // macOS sockaddr_un.sun_path is strictly limited to 104 bytes; fall back to a
+  // deterministic short socket path in /tmp keyed by SHA-256(slug + dataDir).
+  if (process.platform !== "win32" && Buffer.byteLength(expanded, "utf8") > 88) {
+    const hash = createHash("sha256").update(`${slug}\0${dataDir}`).digest("hex").slice(0, 14);
+    return join("/tmp", `kl-p-${hash}.sock`);
+  }
+  return expanded;
+}
+
+export interface ManagedSidecarSupervisorOptions {
+  spec: KeylinePluginSidecarSpec;
+  permissions: readonly KeylinePluginPermission[];
+  slug: string;
+  platform?: ConnectorPlatform;
+  packageDir: string;
+  dataDir: string;
+  nodePath?: string;
+  disableSandbox?: boolean;
+  locale?: PluginLocale;
+  knownSecrets?: Set<string>;
+  onLog?: (level: string, message: string) => void;
+}
+
+/**
+ * Unified supervisor for optional managed or detached sidecar processes across
+ * all Keyline plugins (both connector sidecars like `wx serve` and workspace
+ * daemons like `keyline-pty-daemon` or `ClipboardHistory`).
+ */
+export class ManagedSidecarSupervisor {
+  private readonly spec: KeylinePluginSidecarSpec;
+  private readonly permissions: readonly KeylinePluginPermission[];
+  private readonly slug: string;
+  private readonly platform?: ConnectorPlatform;
+  private readonly packageDir: string;
+  private readonly dataDir: string;
+  private readonly nodePath: string;
+  private readonly disableSandbox: boolean;
+  private readonly knownSecrets: Set<string>;
+  private locale: PluginLocale;
+  private readonly onLog?: (level: string, message: string) => void;
+
+  private child: ChildProcess | null = null;
+  private sandbox: WrappedSandboxSpawn | null = null;
+  private startingPromise: Promise<{ started: boolean; alreadyRunning: boolean; socketPath?: string; resolvedPath?: string }> | null = null;
+  private active = false;
+  private startedAt?: number;
+  private restartCount = 0;
+  private lastError?: string;
+  private restartTimer?: NodeJS.Timeout;
+  private lastConfig?: PlatformEndpointConfig;
+  private adoptedExternal = false;
+
+  constructor(options: ManagedSidecarSupervisorOptions) {
+    this.spec = options.spec;
+    this.permissions = options.permissions;
+    this.slug = options.slug;
+    this.platform = options.platform;
+    this.packageDir = options.packageDir;
+    this.dataDir = options.dataDir;
+    this.nodePath = options.nodePath ?? process.execPath;
+    this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
+    this.locale = options.locale ?? "zh-CN";
+    this.knownSecrets = options.knownSecrets ?? new Set<string>();
+    this.onLog = options.onLog;
+  }
+
+  setLocale(locale: PluginLocale): void {
+    this.locale = locale;
+  }
+
+  resolveSocketPath(): string | undefined {
+    return resolveSidecarSocketPathFor(this.spec, this.slug, this.dataDir, this.packageDir);
+  }
+
+  getPid(): number | undefined {
+    const proc = this.child;
+    return proc && !proc.killed && proc.exitCode === null && proc.signalCode === null ? proc.pid : undefined;
+  }
+
+  shouldRunForConfig(config?: PlatformEndpointConfig): boolean {
+    if (!this.permissions.includes("process:sidecar")) return false;
+    if (this.spec.toggleConfigKey) {
+      const val = config?.[this.spec.toggleConfigKey];
+      if (typeof val === "boolean") return val;
+      return this.spec.autoStart !== false;
+    }
+    return this.spec.autoStart !== false;
+  }
+
+  async isAlive(config?: PlatformEndpointConfig): Promise<boolean> {
+    const sockPath = this.resolveSocketPath();
+    if (sockPath && await probeUnixSocket(sockPath)) {
+      return true;
+    }
+    if (this.spec.healthcheckUrl) {
+      const url = expandPluginTemplate(this.spec.healthcheckUrl, {
+        dataDir: this.dataDir,
+        packageDir: this.packageDir,
+        sidecarSocket: sockPath,
+        config: config ?? this.lastConfig,
+      }).trim();
+      if (url && await probeHttpHealth(url, 1_500, !this.platform)) return true;
+    }
+    return this.getPid() !== undefined || this.adoptedExternal;
+  }
+
+  getStatus(): ConnectorSidecarStatus {
+    const probe = resolveSidecarExecutable(this.packageDir, this.dataDir, this.spec.command, this.nodePath);
+    const pid = this.getPid();
+    return {
+      configured: true,
+      running: Boolean(pid) || this.adoptedExternal,
+      installed: probe.found,
+      ...(probe.source ? { source: probe.source } : {}),
+      ...(probe.resolvedPath ? { resolvedPath: probe.resolvedPath } : {}),
+      canAutoInstall: Boolean(this.spec.install && !(process.platform === "win32" && this.spec.install.manager === "homebrew")),
+      ...(this.spec.install ? {
+        installManager: this.spec.install.manager,
+        installPackage: this.spec.install.packageName,
+        ...(this.spec.install.description ? { installDescription: this.spec.install.description } : {}),
+      } : {}),
+      ...(pid ? { pid } : {}),
+      command: this.spec.command,
+      ...(this.startedAt ? { startedAt: this.startedAt } : {}),
+      restartCount: this.restartCount,
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+    };
+  }
+
+  async ensureStarted(config?: PlatformEndpointConfig): Promise<{ started: boolean; alreadyRunning: boolean; socketPath?: string; resolvedPath?: string }> {
+    if (config !== undefined && !this.shouldRunForConfig(config)) {
+      return { started: false, alreadyRunning: false };
+    }
+    if (!this.permissions.includes("process:sidecar")) {
+      throw new Error(`插件「${this.slug}」未声明 process:sidecar 权限。`);
+    }
+    this.lastConfig = config ?? this.lastConfig;
+    const sockPath = this.resolveSocketPath();
+    if (this.getPid() !== undefined) {
+      return { started: true, alreadyRunning: true, ...(sockPath ? { socketPath: sockPath } : {}) };
+    }
+    if (this.startingPromise) {
+      return this.startingPromise;
+    }
+    this.startingPromise = (async () => {
+      mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
+
+      if (sockPath && await probeUnixSocket(sockPath)) {
+        this.active = true;
+        this.adoptedExternal = true;
+        this.startedAt = this.startedAt ?? Date.now();
+        this.lastError = undefined;
+        return { started: true, alreadyRunning: true, socketPath: sockPath };
+      }
+
+      const healthUrl = this.spec.healthcheckUrl
+        ? expandPluginTemplate(this.spec.healthcheckUrl, {
+          dataDir: this.dataDir,
+          packageDir: this.packageDir,
+          sidecarSocket: sockPath,
+          config: this.lastConfig,
+        }).trim()
+        : "";
+
+      if (healthUrl && await probeHttpHealth(healthUrl, 1_500, !this.platform)) {
+        this.active = true;
+        this.adoptedExternal = true;
+        this.startedAt = this.startedAt ?? Date.now();
+        this.lastError = undefined;
+        this.onLog?.("info", `Sidecar healthcheck already reachable at ${healthUrl}; attaching to existing service.`);
+        return { started: true, alreadyRunning: true, ...(sockPath ? { socketPath: sockPath } : {}) };
+      }
+
+      this.adoptedExternal = false;
+      this.active = true;
+      const resolvedPath = await this.spawnOnce(this.lastConfig, sockPath, healthUrl);
+      return {
+        started: true,
+        alreadyRunning: false,
+        ...(sockPath ? { socketPath: sockPath } : {}),
+        ...(resolvedPath ? { resolvedPath } : {}),
+      };
+    })().finally(() => {
+      this.startingPromise = null;
+    });
+    return this.startingPromise;
+  }
+
+  private async spawnOnce(
+    config: PlatformEndpointConfig | undefined,
+    sockPath: string | undefined,
+    healthUrl: string,
+  ): Promise<string | undefined> {
+    if (!this.active) return undefined;
+    const resolved = resolveSidecarExecutable(this.packageDir, this.dataDir, this.spec.command, this.nodePath);
+    if (!resolved.found || !resolved.resolvedPath) {
+      const installHint = this.spec.install
+        ? `请先点击「一键安装 ${this.spec.command}（${this.spec.install.packageName}）」，或关闭自动托管改用 Attach 模式连接已有服务。`
+        : "请先安装对应 CLI 后重试，或关闭自动托管改用 Attach 模式连接已有服务。";
+      const friendly = `未在本机找到托管服务命令「${this.spec.command}」，${installHint}`;
+      this.lastError = friendly;
+      throw new Error(friendly);
+    }
+    const vars = { dataDir: this.dataDir, packageDir: this.packageDir, sidecarSocket: sockPath, config };
+    const expandedArgs = [
+      ...resolved.argsPrefix,
+      ...(this.spec.args ?? []).map((arg) => expandPluginTemplate(arg, vars)),
+    ];
+    const expandedEnv: Record<string, string> = {
+      KEYLINE_LOCALE: this.locale,
+      KEYLINE_PLUGIN_HOST_PID: String(process.pid),
+      ...(sockPath ? { KEYLINE_SIDECAR_SOCKET: sockPath } : {}),
+    };
+    if (this.spec.env) {
+      for (const [k, v] of Object.entries(this.spec.env)) {
+        expandedEnv[k] = expandPluginTemplate(v, vars);
+      }
+    }
+    const env = buildSanitizedPluginEnv({
+      slug: this.slug,
+      platform: this.platform,
+      packageDir: this.packageDir,
+      dataDir: this.dataDir,
+      extraEnv: expandedEnv,
+    });
+
+    const isDetached = Boolean(this.spec.detached);
+    const bypassSandbox = this.disableSandbox || isDetached || shouldBypassOsSandbox(this.permissions);
+    const sandbox = wrapCommandWithOsSandbox(resolved.command, expandedArgs, {
+      enabled: !bypassSandbox,
+      safetyMode: this.permissions.includes("fs:data") ? "workspace_write" : "readonly",
+      protectSensitivePaths: true,
+      allowedWriteDirs: this.permissions.includes("fs:data") ? [this.dataDir] : [],
+      networkPolicy: resolveNetworkPolicy(this.permissions),
+    });
+
+    const child = spawnRuntime(sandbox.command, sandbox.args, {
+      cwd: this.dataDir,
+      env,
+      shell: false,
+      detached: isDetached,
+      stdio: isDetached ? "ignore" : ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    this.child = child;
+    this.sandbox = sandbox;
+    this.startedAt = Date.now();
+    this.lastError = undefined;
+
+    let earlyExitError: Error | null = null;
+    let lastStderrSnippet = "";
+    if (isDetached) {
+      child.unref();
+    } else {
+      child.stderr?.on("data", (chunk: Buffer) => {
+        const msg = redactSecretText(chunk.toString("utf8").trim(), this.knownSecrets);
+        if (msg) {
+          lastStderrSnippet = msg.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop()?.slice(0, 240) ?? lastStderrSnippet;
+          this.onLog?.("stderr", `[sidecar] ${msg.slice(0, 500)}`);
+        }
+      });
+      child.stdout?.on("data", (chunk: Buffer) => {
+        const msg = redactSecretText(chunk.toString("utf8").trim(), this.knownSecrets);
+        if (msg) {
+          this.onLog?.("info", `[sidecar] ${msg.slice(0, 500)}`);
+        }
+      });
+    }
+
+    child.on("error", (err) => {
+      const errCode = (err as NodeJS.ErrnoException).code;
+      const friendly = errCode === "ENOENT"
+        ? `未在本机找到托管服务命令「${this.spec.command}」，请先安装对应 CLI 后重试，或关闭自动托管改用 Attach 模式连接已有服务。`
+        : redactSecretText(err.message, this.knownSecrets);
+      this.lastError = friendly;
+      earlyExitError = new Error(friendly);
+      this.onLog?.("error", `[sidecar] spawn error: ${friendly}`);
+    });
+
+    child.on("exit", (code, signal) => {
+      if (this.child === child) this.child = null;
+      sandbox.cleanup();
+      if (this.sandbox === sandbox) this.sandbox = null;
+      if (!this.active || isDetached) return;
+      const reason = signal ? `signal ${signal}` : `exit code ${code ?? -1}`;
+      this.lastError = lastStderrSnippet
+        ? `托管服务异常退出（${reason}）：${lastStderrSnippet}`
+        : `托管服务异常退出（${reason}）`;
+      earlyExitError = new Error(this.lastError);
+      if (this.spec.restartPolicy !== "never") {
+        this.restartCount += 1;
+        const delayMs = Math.min(30_000, 1_000 * Math.pow(2, Math.min(this.restartCount - 1, 5)));
+        this.restartTimer = setTimeout(() => {
+          this.restartTimer = undefined;
+          if (!this.active) return;
+          void this.spawnOnce(this.lastConfig, sockPath, healthUrl).catch((err) => {
+            this.lastError = err instanceof Error ? err.message : String(err);
+          });
+        }, delayMs);
+        this.restartTimer.unref?.();
+      }
+    });
+
+    const startupTimeout = Math.max(1_000, Math.min(this.spec.startupTimeoutMs ?? 10_000, 30_000));
+    if (sockPath) {
+      const deadline = Date.now() + startupTimeout;
+      while (Date.now() < deadline) {
+        if (!this.active) return resolved.resolvedPath;
+        if (earlyExitError) throw earlyExitError;
+        if (await probeUnixSocket(sockPath, 250)) return resolved.resolvedPath;
+        await new Promise((r) => setTimeout(r, 120));
+      }
+      if (earlyExitError) throw earlyExitError;
+      throw new Error(`Sidecar 启动超时（>${startupTimeout}ms）。`);
+    }
+    if (healthUrl) {
+      const deadline = Date.now() + startupTimeout;
+      while (Date.now() < deadline) {
+        if (!this.active) return resolved.resolvedPath;
+        if (earlyExitError) throw earlyExitError;
+        if (await probeHttpHealth(healthUrl, 300, !this.platform)) return resolved.resolvedPath;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (earlyExitError) throw earlyExitError;
+      throw new Error(`托管服务（${this.spec.command}）在 ${Math.round(startupTimeout / 1000)}s 内未通过健康检查：${healthUrl}`);
+    }
+    await new Promise((r) => setTimeout(r, 160));
+    if (earlyExitError) throw earlyExitError;
+    if (!isDetached && (child.exitCode !== null || child.signalCode !== null)) {
+      throw new Error("Sidecar stopped before initialization.");
+    }
+    return resolved.resolvedPath;
+  }
+
+  async stop(options?: { preserveDetachedSidecar?: boolean }): Promise<void> {
+    this.active = false;
+    this.adoptedExternal = false;
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = undefined;
+    }
+    const isDetached = Boolean(this.spec.detached);
+    const child = this.child;
+    const sandbox = this.sandbox;
+    if (options?.preserveDetachedSidecar && isDetached) {
+      return;
+    }
+    this.child = null;
+    this.sandbox = null;
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      sandbox?.cleanup();
+      return;
+    }
+    await new Promise<void>((resolveStop) => {
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(killTimer);
+        clearTimeout(deadline);
+        sandbox?.cleanup();
+        resolveStop();
+      };
+      child.once("close", done);
+      child.once("exit", done);
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        done();
+        return;
+      }
+      const killTimer = setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch { /* already stopped */ }
+      }, Math.min(STOP_GRACE_MS, 1_500));
+      const deadline = setTimeout(done, STOP_GRACE_MS + 1_000);
+      killTimer.unref?.();
+      deadline.unref?.();
+    });
   }
 }
 
@@ -223,22 +705,44 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout>;
 }
 
+export type PluginProtocolMode = "unified" | "legacy-connector";
+export type PluginNotificationHandler = (method: string, params: Record<string, unknown>) => Promise<void> | void;
+
 export interface PluginProcessHostOptions {
   manifest: KeylinePluginManifest;
   packageDir: string;
   dataDir: string;
+  platform?: ConnectorPlatform;
+  protocolMode?: PluginProtocolMode;
+  cwdMode?: "dataDir" | "packageDir";
+  autoStartSidecar?: boolean;
+  idleTimeoutMs?: number;
   nodePath?: string;
   disableSandbox?: boolean;
   locale?: PluginLocale;
   onEvent?: (event: PluginRuntimeEvent) => void;
   onLog?: (slug: string, level: string, message: string) => void;
   onHostRequest?: (slug: string, method: string, params: Record<string, unknown>) => Promise<unknown>;
+  onNotification?: PluginNotificationHandler;
 }
 
+/**
+ * Unified out-of-process stdio JSON-RPC 2.0 plugin host.
+ *
+ * Powers every executable Keyline plugin (connectors, workspace extensions,
+ * execution backends, background runtimes, island widgets, legacy tool bridges)
+ * with consistent OS sandboxing, secret redaction, bidirectional Host RPC,
+ * lease-based idle reaping, and unified sidecar supervision.
+ */
 export class PluginProcessHost {
   readonly manifest: KeylinePluginManifest;
   readonly packageDir: string;
   readonly dataDir: string;
+  private readonly platform?: ConnectorPlatform;
+  private readonly protocolMode: PluginProtocolMode;
+  private readonly cwdMode: "dataDir" | "packageDir";
+  private readonly autoStartSidecar: boolean;
+  private readonly idleTimeoutMs?: number;
   private readonly nodePath: string;
   private readonly disableSandbox: boolean;
   private locale: PluginLocale;
@@ -247,7 +751,9 @@ export class PluginProcessHost {
   private readonly onHostRequest?: (slug: string, method: string, params: Record<string, unknown>) => Promise<unknown>;
 
   private proc: ChildProcessWithoutNullStreams | null = null;
-  private sidecarProc: ChildProcess | null = null;
+  private procSandbox: WrappedSandboxSpawn | null = null;
+  private procClosed: Promise<void> = Promise.resolve();
+  private sidecar?: ManagedSidecarSupervisor;
   private startPromise: Promise<void> | null = null;
   private initialized = false;
   private stopping = false;
@@ -255,17 +761,42 @@ export class PluginProcessHost {
   private lastError?: string;
   private readonly pending = new Map<number, PendingRpc>();
   private readonly knownSecrets = new Set<string>();
+  private readonly notificationListeners = new Set<PluginNotificationHandler>();
+  private readonly exitListeners = new Set<(err: Error) => void>();
+  private readonly leases = new Set<string>();
+  private idleTimer?: ReturnType<typeof setTimeout>;
 
   constructor(options: PluginProcessHostOptions) {
     this.manifest = options.manifest;
     this.packageDir = options.packageDir;
     this.dataDir = options.dataDir;
+    this.platform = options.platform;
+    this.protocolMode = options.protocolMode ?? "unified";
+    this.cwdMode = options.cwdMode ?? "dataDir";
+    this.autoStartSidecar = options.autoStartSidecar ?? true;
+    this.idleTimeoutMs = options.idleTimeoutMs;
     this.nodePath = options.nodePath ?? process.execPath;
     this.disableSandbox = options.disableSandbox ?? process.env.KEYLINE_DISABLE_OS_SANDBOX === "1";
     this.locale = options.locale ?? "zh-CN";
     this.onEvent = options.onEvent;
     this.onLog = options.onLog;
     this.onHostRequest = options.onHostRequest;
+    if (options.onNotification) this.notificationListeners.add(options.onNotification);
+    if (this.manifest.runtime.sidecar) {
+      this.sidecar = new ManagedSidecarSupervisor({
+        spec: this.manifest.runtime.sidecar,
+        permissions: this.manifest.runtime.permissions,
+        slug: this.manifest.slug,
+        platform: this.platform,
+        packageDir: this.packageDir,
+        dataDir: this.dataDir,
+        nodePath: this.nodePath,
+        disableSandbox: this.disableSandbox,
+        locale: this.locale,
+        knownSecrets: this.knownSecrets,
+        onLog: (level, message) => this.onLog?.(this.manifest.slug, level, message),
+      });
+    }
   }
 
   getLocale(): PluginLocale {
@@ -274,17 +805,77 @@ export class PluginProcessHost {
 
   setLocale(locale: PluginLocale): void {
     this.locale = locale;
+    this.sidecar?.setLocale(locale);
     if (this.isRunning()) {
-      this.writeFrame({
-        jsonrpc: "2.0",
-        method: "plugin.localeChanged",
-        params: { locale },
-      });
+      this.notify("plugin.localeChanged", { locale });
     }
+  }
+
+  registerSecrets(secrets?: ConnectorSecretPayload | Record<string, unknown>): void {
+    for (const value of collectSecretValues(secrets)) {
+      this.knownSecrets.add(value);
+    }
+  }
+
+  redact(text: string): string {
+    return redactSecretText(text, this.knownSecrets);
+  }
+
+  addNotificationListener(listener: PluginNotificationHandler): () => void {
+    this.notificationListeners.add(listener);
+    return () => { this.notificationListeners.delete(listener); };
+  }
+
+  removeNotificationListener(listener: PluginNotificationHandler): void {
+    this.notificationListeners.delete(listener);
+  }
+
+  onExit(listener: (err: Error) => void): () => void {
+    this.exitListeners.add(listener);
+    return () => { this.exitListeners.delete(listener); };
+  }
+
+  acquireLease(id: string): void {
+    this.leases.add(id);
+    this.clearIdleTimer();
+  }
+
+  releaseLease(id: string): void {
+    this.leases.delete(id);
+    this.scheduleIdleStopIfEligible();
+  }
+
+  hasActiveLeases(): boolean {
+    return this.leases.size > 0;
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = undefined;
+    }
+  }
+
+  private scheduleIdleStopIfEligible(): void {
+    this.clearIdleTimer();
+    if (!this.idleTimeoutMs || this.idleTimeoutMs <= 0) return;
+    if (this.manifest.runtime.startOnEnable) return;
+    if (this.leases.size > 0 || this.pending.size > 0 || !this.isRunning()) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = undefined;
+      if (this.leases.size === 0 && this.pending.size === 0 && this.isRunning()) {
+        void this.stop({ preserveDetachedSidecar: true }).catch(() => {});
+      }
+    }, this.idleTimeoutMs);
+    this.idleTimer.unref?.();
   }
 
   isRunning(): boolean {
     return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null && this.initialized);
+  }
+
+  isAlive(): boolean {
+    return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null);
   }
 
   getLastError(): string | undefined {
@@ -292,142 +883,29 @@ export class PluginProcessHost {
   }
 
   resolveSidecarSocketPath(): string | undefined {
-    const raw = this.manifest.runtime.sidecar?.socketPath;
-    if (!raw) return undefined;
-    const expanded = expandPluginTemplate(raw, {
-      dataDir: this.dataDir,
-      packageDir: this.packageDir,
-    });
-    // macOS sockaddr_un.sun_path is strictly limited to 104 bytes; fall back to a
-    // deterministic short socket path in /tmp keyed by SHA-256(slug + dataDir).
-    if (process.platform !== "win32" && Buffer.byteLength(expanded, "utf8") > 88) {
-      const hash = createHash("sha256").update(`${this.manifest.slug}\0${this.dataDir}`).digest("hex").slice(0, 14);
-      return join("/tmp", `kl-p-${hash}.sock`);
-    }
-    return expanded;
+    return resolveSidecarSocketPathFor(this.manifest.runtime.sidecar, this.manifest.slug, this.dataDir, this.packageDir);
   }
 
   async isSidecarAlive(): Promise<boolean> {
-    const spec = this.manifest.runtime.sidecar;
-    if (!spec) return false;
-    const sockPath = this.resolveSidecarSocketPath();
-    if (sockPath && await probeUnixSocket(sockPath)) {
-      return true;
-    }
-    if (spec.healthcheckUrl) {
-      const url = expandPluginTemplate(spec.healthcheckUrl, {
-        dataDir: this.dataDir,
-        packageDir: this.packageDir,
-      });
-      if (await probeHttpHealth(url)) return true;
-    }
-    return this.getSidecarPid() !== undefined;
+    return this.sidecar ? this.sidecar.isAlive() : false;
   }
 
   getSidecarPid(): number | undefined {
-    const proc = this.sidecarProc;
-    return proc && !proc.killed && proc.exitCode === null && proc.signalCode === null ? proc.pid : undefined;
+    return this.sidecar?.getPid();
   }
 
-  async ensureSidecarStarted(): Promise<{ started: boolean; alreadyRunning: boolean; socketPath?: string; resolvedPath?: string }> {
-    const spec = this.manifest.runtime.sidecar;
-    if (!spec) return { started: false, alreadyRunning: false };
+  getSidecarStatus(): ConnectorSidecarStatus | undefined {
+    return this.sidecar?.getStatus();
+  }
 
-    const sockPath = this.resolveSidecarSocketPath();
-    if (await this.isSidecarAlive()) {
-      return { started: true, alreadyRunning: true, ...(sockPath ? { socketPath: sockPath } : {}) };
-    }
-
-    if (!this.manifest.runtime.permissions.includes("process:sidecar")) {
-      throw new Error(`插件「${this.manifest.name}」未声明 process:sidecar 权限。`);
-    }
-
-    const probe = resolveSidecarExecutable(this.packageDir, this.dataDir, spec.command, this.nodePath);
-    if (!probe.found || !probe.resolvedPath) {
-      throw new Error(`插件「${this.manifest.name}」缺少 Sidecar 可执行文件：${spec.command}`);
-    }
-
-    const cmdBase = spec.command.split("/").pop()?.toLowerCase() ?? "";
-    if (!spec.command.includes("/") && FORBIDDEN_SIDECAR_COMMANDS.has(cmdBase)) {
-      throw new Error(`安全策略拒绝的 Sidecar 命令：${spec.command}`);
-    }
-
-    mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
-    const vars = { dataDir: this.dataDir, packageDir: this.packageDir, sidecarSocket: sockPath };
-    const args = (spec.args ?? []).map((arg) => expandPluginTemplate(arg, vars));
-    const extraEnv: Record<string, string> = {};
-    if (spec.env) {
-      for (const [k, v] of Object.entries(spec.env)) {
-        extraEnv[k] = expandPluginTemplate(v, vars);
-      }
-    }
-    if (sockPath) {
-      extraEnv.KEYLINE_SIDECAR_SOCKET = sockPath;
-    }
-    extraEnv.KEYLINE_LOCALE = this.locale;
-    extraEnv.KEYLINE_PLUGIN_HOST_PID = String(process.pid);
-    const env = buildSanitizedPluginEnv({
-      slug: this.manifest.slug,
-      packageDir: this.packageDir,
-      dataDir: this.dataDir,
-      extraEnv,
-    });
-
+  async ensureSidecarStarted(config?: PlatformEndpointConfig): Promise<{ started: boolean; alreadyRunning: boolean; socketPath?: string; resolvedPath?: string }> {
+    if (!this.sidecar) return { started: false, alreadyRunning: false };
     if (this.stopping) throw new Error("Plugin stopped while starting its sidecar.");
-    const isDetached = Boolean(spec.detached);
-    const child = spawnRuntime(probe.command, [...probe.argsPrefix, ...args], {
-      cwd: this.dataDir,
-      env,
-      detached: isDetached,
-      stdio: isDetached ? "ignore" : ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    this.sidecarProc = child;
-    let launchError: Error | undefined;
-    child.once("error", (error) => { launchError = error; });
-    child.stdout?.resume();
-
-    if (isDetached) {
-      child.unref();
-    } else {
-      child.stderr?.on("data", (buf: Buffer) => {
-        const line = redactSecretText(buf.toString("utf8").trim(), this.knownSecrets);
-        if (line) this.onLog?.(this.manifest.slug, "debug", `[sidecar] ${line.slice(0, 400)}`);
-      });
-    }
-
-    const timeoutMs = spec.startupTimeoutMs ?? 10_000;
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (launchError) throw launchError;
-      if ((child.exitCode !== null || child.signalCode !== null) && !isDetached) {
-        throw new Error(`Sidecar 启动后立即退出（code=${child.exitCode}）。`);
-      }
-      if (sockPath) {
-        if (await probeUnixSocket(sockPath, 250)) {
-          return { started: true, alreadyRunning: false, socketPath: sockPath, resolvedPath: probe.resolvedPath };
-        }
-      } else if (spec.healthcheckUrl) {
-        const url = expandPluginTemplate(spec.healthcheckUrl, vars);
-        if (await probeHttpHealth(url, 300)) {
-          return { started: true, alreadyRunning: false, resolvedPath: probe.resolvedPath };
-        }
-      } else {
-        // No explicit probe configured: wait briefly and verify process did not immediately crash.
-        await new Promise((r) => setTimeout(r, 150));
-        if (launchError) throw launchError;
-        if (child.exitCode !== null || child.signalCode !== null) {
-          throw new Error("Sidecar stopped before initialization.");
-        }
-        return { started: true, alreadyRunning: false, resolvedPath: probe.resolvedPath };
-      }
-      await new Promise((r) => setTimeout(r, 120));
-    }
-
-    throw new Error(`Sidecar 启动超时（>${timeoutMs}ms）。`);
+    return this.sidecar.ensureStarted(config);
   }
 
   async ensureStarted(): Promise<void> {
+    this.clearIdleTimer();
     if (this.isRunning()) return;
     if (this.startPromise) return this.startPromise;
     this.startPromise = this.spawnAndInitialize().catch((error) => {
@@ -445,14 +923,13 @@ export class PluginProcessHost {
     mkdirSync(this.dataDir, { recursive: true, mode: 0o700 });
 
     const sidecarSpec = this.manifest.runtime.sidecar;
-    if (sidecarSpec && sidecarSpec.autoStart !== false) {
+    if (this.autoStartSidecar && sidecarSpec && sidecarSpec.autoStart !== false) {
       try {
         await this.ensureSidecarStarted();
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         this.onLog?.(this.manifest.slug, "warn", `Sidecar 自动启动未就绪：${msg}`);
         if (this.manifest.runtime.startOnEnable) throw err;
-        // Let the plugin bridge itself report degraded/installable status rather than crashing boot.
       }
     }
 
@@ -461,6 +938,7 @@ export class PluginProcessHost {
     const sockPath = this.resolveSidecarSocketPath();
     const env = buildSanitizedPluginEnv({
       slug: this.manifest.slug,
+      platform: this.platform,
       packageDir: this.packageDir,
       dataDir: this.dataDir,
       extraEnv: {
@@ -483,29 +961,51 @@ export class PluginProcessHost {
     );
 
     const child = spawnRuntime(wrapped.command, wrapped.args, {
-      cwd: this.dataDir,
+      cwd: this.cwdMode === "packageDir" ? this.packageDir : this.dataDir,
       env,
+      shell: false,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
 
     this.proc = child;
+    this.procSandbox = wrapped;
     this.initialized = false;
+    this.procClosed = new Promise<void>((resolve) => {
+      child.once("close", () => {
+        wrapped.cleanup();
+        if (this.procSandbox === wrapped) this.procSandbox = null;
+        resolve();
+      });
+    });
 
     const rl = createInterface({ input: child.stdout, crlfDelay: Infinity });
     rl.on("line", (rawLine) => {
-      if (!rawLine || Buffer.byteLength(rawLine, "utf8") > MAX_RPC_LINE_BYTES) return;
+      if (!rawLine || !rawLine.trim()) return;
+      if (Buffer.byteLength(rawLine, "utf8") > MAX_RPC_LINE_BYTES) {
+        this.onLog?.(this.manifest.slug, "error", "插件返回的单帧消息超出 20 MiB 限制，已忽略。");
+        return;
+      }
       this.handleStdoutLine(rawLine);
     });
 
     child.stderr.on("data", (chunk: Buffer) => {
-      const msg = redactSecretText(chunk.toString("utf8").trim(), this.knownSecrets);
-      if (msg) this.onLog?.(this.manifest.slug, "debug", msg.slice(0, 600));
+      const msg = this.redact(chunk.toString("utf8").trim());
+      if (msg) this.onLog?.(this.manifest.slug, "stderr", msg.slice(0, 800));
     });
 
+    const notifyExit = (err: Error) => {
+      for (const listener of [...this.exitListeners]) {
+        try { listener(err); } catch { /* ignore */ }
+      }
+    };
+
     child.once("error", (err) => {
-      this.lastError = err.message;
-      this.failAllPending(new Error(`插件进程错误：${err.message}`));
+      const msg = `插件进程错误：${this.redact(err.message)}`;
+      this.lastError = msg;
+      const error = new Error(msg);
+      this.failAllPending(error);
+      notifyExit(error);
     });
 
     child.once("exit", (code, signal) => {
@@ -514,18 +1014,22 @@ export class PluginProcessHost {
         this.proc = null;
         this.initialized = false;
       }
-      if (!this.stopping) {
-        this.lastError = `插件进程意外退出（code=${code ?? "null"}${signal ? `, signal=${signal}` : ""}）`;
-        this.failAllPending(new Error(this.lastError));
-      } else {
-        this.failAllPending(new Error("插件已停止。"));
-      }
+      this.clearIdleTimer();
+      const err = !this.stopping
+        ? new Error(`插件进程意外退出（code=${code ?? "null"}${signal ? `, signal=${signal}` : ""}）`)
+        : new Error("插件已停止。");
+      if (!this.stopping) this.lastError = err.message;
+      this.failAllPending(err);
+      notifyExit(err);
     });
 
     try {
-      await this.sendRpcInternal("plugin.initialize", {
+      const initMethod = this.protocolMode === "legacy-connector" ? "initialize" : "plugin.initialize";
+      await this.sendRpcInternal(initMethod, {
         protocolVersion: PLUGIN_PROTOCOL_VERSION,
+        schemaVersion: this.manifest.schemaVersion,
         slug: this.manifest.slug,
+        ...(this.platform ? { platform: this.platform } : {}),
         packageDir: this.packageDir,
         dataDir: this.dataDir,
         permissions: this.manifest.runtime.permissions,
@@ -533,6 +1037,7 @@ export class PluginProcessHost {
         ...(sockPath ? { sidecarSocketPath: sockPath } : {}),
       }, INITIALIZE_TIMEOUT_MS);
       this.initialized = true;
+      this.scheduleIdleStopIfEligible();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.lastError = msg;
@@ -544,11 +1049,15 @@ export class PluginProcessHost {
   private handleStdoutLine(line: string): void {
     let msg: Record<string, unknown>;
     try {
-      msg = JSON.parse(line) as Record<string, unknown>;
+      const parsed = JSON.parse(line);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+      msg = parsed as Record<string, unknown>;
     } catch {
+      if (this.protocolMode === "legacy-connector") {
+        this.onLog?.(this.manifest.slug, "warn", `忽略扩展非 JSON stdout 输出：${this.redact(line.slice(0, 200))}`);
+      }
       return;
     }
-    if (!msg || typeof msg !== "object") return;
 
     // Response to host -> plugin request
     if (typeof msg.id === "number" && !("method" in msg)) {
@@ -559,15 +1068,16 @@ export class PluginProcessHost {
       if (msg.error && typeof msg.error === "object") {
         const errObj = msg.error as { message?: unknown; code?: unknown };
         const message = typeof errObj.message === "string" ? errObj.message : "插件调用失败";
-        pending.reject(new Error(redactSecretText(message, this.knownSecrets)));
+        pending.reject(new Error(this.redact(message)));
       } else {
         pending.resolve(msg.result);
       }
+      this.scheduleIdleStopIfEligible();
       return;
     }
 
-    // Request from plugin -> host (with id)
-    if (typeof msg.id === "number" && typeof msg.method === "string") {
+    // Request from plugin -> host (with numeric or string JSON-RPC 2.0 id)
+    if ((typeof msg.id === "number" || typeof msg.id === "string") && typeof msg.method === "string") {
       const reqId = msg.id;
       const method = msg.method;
       const params = (msg.params && typeof msg.params === "object" && !Array.isArray(msg.params))
@@ -583,7 +1093,7 @@ export class PluginProcessHost {
         })
         .catch((err) => {
           const message = err instanceof Error ? err.message : String(err);
-          this.writeFrame({ jsonrpc: "2.0", id: reqId, error: { code: -32000, message } });
+          this.writeFrame({ jsonrpc: "2.0", id: reqId, error: { code: -32000, message: this.redact(message) } });
         });
       return;
     }
@@ -593,9 +1103,9 @@ export class PluginProcessHost {
       const params = (msg.params && typeof msg.params === "object" && !Array.isArray(msg.params))
         ? (msg.params as Record<string, unknown>)
         : {};
-      if (msg.method === "plugin.log") {
+      if (msg.method === "plugin.log" || msg.method === "log") {
         const level = typeof params.level === "string" ? params.level : "info";
-        const text = typeof params.message === "string" ? redactSecretText(params.message, this.knownSecrets) : "";
+        const text = typeof params.message === "string" ? this.redact(params.message).slice(0, 1000) : "";
         if (text) this.onLog?.(this.manifest.slug, level, text);
         return;
       }
@@ -606,6 +1116,11 @@ export class PluginProcessHost {
           event: eventName,
           payload: params.payload ?? null,
           timestamp: Date.now(),
+        });
+      }
+      for (const listener of [...this.notificationListeners]) {
+        void Promise.resolve(listener(msg.method, params)).catch((err) => {
+          this.onLog?.(this.manifest.slug, "error", `处理插件通知 ${msg.method} 失败：${this.redact(err instanceof Error ? err.message : String(err))}`);
         });
       }
     }
@@ -621,15 +1136,22 @@ export class PluginProcessHost {
     }
   }
 
+  notify(method: string, params: Record<string, unknown>): void {
+    this.writeFrame({ jsonrpc: "2.0", method, params });
+  }
+
   private sendRpcInternal<T = unknown>(method: string, params: Record<string, unknown>, timeoutMs: number): Promise<T> {
     const child = this.proc;
-    if (!child || child.killed || child.exitCode !== null) {
+    if (!child || child.killed || child.exitCode !== null || !child.stdin.writable) {
       return Promise.reject(new Error(`插件「${this.manifest.slug}」未运行。`));
     }
+    this.clearIdleTimer();
     const id = this.nextId++;
+    const line = `${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`;
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this.scheduleIdleStopIfEligible();
         reject(new Error(`插件「${this.manifest.slug}」方法 ${method} 超时（>${timeoutMs}ms）。`));
       }, timeoutMs);
       timer.unref?.();
@@ -639,8 +1161,26 @@ export class PluginProcessHost {
         reject,
         timer,
       });
-      this.writeFrame({ jsonrpc: "2.0", id, method, params });
+      child.stdin.write(line, "utf8", (err) => {
+        if (err) {
+          const item = this.pending.get(id);
+          if (item) {
+            clearTimeout(item.timer);
+            this.pending.delete(id);
+          }
+          this.scheduleIdleStopIfEligible();
+          reject(new Error(`写入插件 stdin 失败：${this.redact(err.message)}`));
+        }
+      });
     });
+  }
+
+  call<T = unknown>(
+    method: string,
+    params: Record<string, unknown> = {},
+    timeoutMs = DEFAULT_RPC_TIMEOUT_MS,
+  ): Promise<T> {
+    return this.sendRpcInternal<T>(method, params, timeoutMs);
   }
 
   async request<T = unknown>(
@@ -662,60 +1202,60 @@ export class PluginProcessHost {
 
   async stop(options?: { preserveDetachedSidecar?: boolean }): Promise<void> {
     this.stopping = true;
+    this.clearIdleTimer();
     const child = this.proc;
+    const closedPromise = this.procClosed;
     this.initialized = false;
 
     if (child && !child.killed && child.exitCode === null) {
-      try {
-        this.writeFrame({ jsonrpc: "2.0", id: this.nextId++, method: "plugin.shutdown", params: { preserveDetachedSidecar: Boolean(options?.preserveDetachedSidecar) } });
-      } catch { /* ignore */ }
+      if (this.protocolMode === "unified") {
+        try {
+          this.writeFrame({
+            jsonrpc: "2.0",
+            id: this.nextId++,
+            method: "plugin.shutdown",
+            params: { preserveDetachedSidecar: Boolean(options?.preserveDetachedSidecar) },
+          });
+        } catch { /* ignore */ }
+      } else {
+        try { child.stdin.end(); } catch { /* ignore */ }
+      }
       this.proc = null;
       await new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
           if (done) return;
           done = true;
+          clearTimeout(termTimer);
+          clearTimeout(killTimer);
+          clearTimeout(hardTimer);
           resolve();
         };
-        child.once("exit", finish);
-        const timer = setTimeout(() => {
-          try { child.kill("SIGTERM"); } catch { /* ignore */ }
-          const force = setTimeout(() => {
+        void closedPromise.then(finish);
+        const termDelay = this.protocolMode === "unified" ? Math.min(STOP_GRACE_MS, 1_000) : 0;
+        const termTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
+            try { child.kill("SIGTERM"); } catch { /* ignore */ }
+          }
+        }, termDelay);
+        const killTimer = setTimeout(() => {
+          if (child.exitCode === null && child.signalCode === null) {
             try { child.kill("SIGKILL"); } catch { /* ignore */ }
-            finish();
-          }, 800);
-          force.unref?.();
-        }, Math.min(STOP_GRACE_MS, 1_000));
-        timer.unref?.();
+          }
+        }, termDelay + 1_200);
+        const hardTimer = setTimeout(finish, termDelay + 2_500);
+        termTimer.unref?.();
+        killTimer.unref?.();
+        hardTimer.unref?.();
       });
+    } else if (this.procSandbox) {
+      this.procSandbox.cleanup();
+      this.procSandbox = null;
     }
 
     this.failAllPending(new Error("插件已停止。"));
-
-    const sidecar = this.sidecarProc;
-    const isDetached = Boolean(this.manifest.runtime.sidecar?.detached);
-    if (sidecar && !(options?.preserveDetachedSidecar && isDetached)) {
-      this.sidecarProc = null;
-      if (!sidecar.killed && sidecar.exitCode === null && sidecar.signalCode === null) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            try { sidecar.kill("SIGKILL"); } catch { /* already stopped */ }
-          }, 800);
-          const deadline = setTimeout(() => finish(), 1_600);
-          const finish = () => {
-            clearTimeout(timer);
-            clearTimeout(deadline);
-            sidecar.off("close", finish);
-            resolve();
-          };
-          sidecar.once("close", finish);
-          try {
-            if (!sidecar.kill("SIGTERM")) finish();
-          } catch {
-            finish();
-          }
-        });
-      }
+    if (this.sidecar) {
+      await this.sidecar.stop({ preserveDetachedSidecar: options?.preserveDetachedSidecar });
     }
   }
 }

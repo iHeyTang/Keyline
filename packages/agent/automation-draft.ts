@@ -1791,12 +1791,12 @@ const SIGNAL_FLOW_STRONG_RE = /(?:webhook|连线流|信号流|回写状态|写�
 const SIGNAL_FLOW_EVENT_RE = /(?:盯住|实时监听|监听.*(?:群消息|群聊)|收到.*(?:群消息|反馈|消息).*(?:自动|立项|建任务|排查|回写))/i;
 const EXPLICIT_SCHEDULE_TIME_RE = /(?:每个?(?:工作日|周[一二三四五六日天]|天|晚|早)|每天|每小时|\d{1,2}\s*[:：点]\s*\d{0,2})/;
 
-export function tryDraftSignalFlowLocally(
+export async function tryDraftSignalFlowLocally(
   prompt: string,
   ctx: AutomationDraftContext,
-): AutomationDraft | null {
+): Promise<AutomationDraft | null> {
   const trimmed = prompt.trim();
-  const pluginSource = draftBundledSource(trimmed,ctx);
+  const pluginSource = await draftBundledSource(trimmed, ctx);
   const mentionedChannel = pushDirectory(ctx.connectors).resolve(trimmed).platform;
   const hasStrongSignalIntent = (Boolean(mentionedChannel) && /写回/.test(trimmed)) || Boolean(pluginSource) || SIGNAL_FLOW_STRONG_RE.test(trimmed);
   const listensToChannel = new RegExp(`监听\\s*(?:${pushDirectory(ctx.connectors).pattern})群`, "iu").test(trimmed);
@@ -1887,7 +1887,7 @@ export function tryDraftSignalFlowLocally(
       defaultSelected: true,
     });
   }
-  stagedActionTemplates.push(...draftBundledWriteBack(source,trimmed,schemaFieldNames));
+  stagedActionTemplates.push(...await draftBundledWriteBack(source, trimmed, schemaFieldNames));
   if (/回复群|通知提报人|回原群|群里回复/i.test(trimmed)) {
     stagedActionTemplates.push({
       actionType: "connector_reply",
@@ -1952,7 +1952,7 @@ export async function draftAutomationFromNaturalLanguage(
   options: DraftAutomationOptions,
 ): Promise<AutomationDraft> {
   const prompt = options.prompt.trim();
-  const signalFlowDraft = tryDraftSignalFlowLocally(prompt, options.ctx);
+  const signalFlowDraft = await tryDraftSignalFlowLocally(prompt, options.ctx);
   if (signalFlowDraft) {
     return signalFlowDraft;
   }

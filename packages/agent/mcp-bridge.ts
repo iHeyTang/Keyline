@@ -1,4 +1,3 @@
-import { connectorHooks } from "./connectors/provider-runtime.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join } from "node:path";
@@ -65,7 +64,6 @@ interface RunPluginTool {
 }
 
 export class LocalMcpBridge {
-  readonly setProviderHooks: ReturnType<typeof connectorHooks>;
   private readonly store: AgentStore;
   private readonly callbacks: McpBridgeCallbacks;
   // Only the response to a real client request marks discovery complete.
@@ -83,7 +81,6 @@ export class LocalMcpBridge {
   constructor(store: AgentStore, callbacks: McpBridgeCallbacks) {
     this.store = store;
     this.callbacks = callbacks;
-    this.setProviderHooks = connectorHooks(callbacks);
   }
 
   /**

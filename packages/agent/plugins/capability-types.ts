@@ -1,6 +1,37 @@
 /** JSON contracts shared with the desktop. Credentials never cross this interface. */
 export type CapabilityRisk = "read" | "write" | "send" | "delete" | "paid";
 export type CapabilityInput = Record<string, unknown>;
+export interface CapabilityAccountSubIdentity {
+  prefix: string;
+  authorizedConfigField: string;
+  actorConfigField?: string;
+  labelConfigField?: string;
+  principalConfigFields?: string[];
+  authorization?: {
+    kind: "qr";
+    platform: string;
+    flow: string;
+    method: string;
+    additionalScopes?: string[];
+    additionalLabel?: string;
+  };
+}
+
+export interface CapabilityAccountDynamicWebOrigin {
+  apiBaseConfigKey: string;
+  webBaseConfigKey?: string;
+  domainConfigKey?: string;
+  defaultWebBase: string;
+  defaultApiHost?: string;
+  actorConfigKey?: string;
+}
+
+export interface CapabilityAccountRegionalWebApp {
+  domainConfigKey: string;
+  defaultHomeUrl: string;
+  variants: Array<{ matchDomainContains: string; homeUrl: string }>;
+}
+
 export interface CapabilityAccount {
   id: string;
   title: string;
@@ -9,6 +40,15 @@ export interface CapabilityAccount {
   mcpDiscovery?: boolean;
   mcpTimeoutSeconds?: number;
   mcpPlan?: import("./capability-mcp-plan.ts").McpPlan;
+  /** Optional v4 identity derivation rules for connector-backed accounts. */
+  connectedConfigFields?: string[];
+  principalConfigFields?: string[];
+  requireConnectedStatus?: boolean;
+  requireExternalActorId?: boolean;
+  requireExternalAppId?: boolean;
+  subAccount?: CapabilityAccountSubIdentity;
+  dynamicWebOrigin?: CapabilityAccountDynamicWebOrigin;
+  regionalWebApp?: CapabilityAccountRegionalWebApp;
 }
 export interface CapabilityResource {
   id: string;
@@ -50,6 +90,12 @@ export interface CapabilityAction {
   followUp?: string;
   previewAction?: string;
   remoteTool?: boolean;
+  /** When true, an optional `pageToken` field is excluded from the grant revision hash. */
+  paginated?: boolean;
+  /** Optional template like `{{repo}}#{{number}}` to derive a canonical resource reference ID. */
+  referenceIdTemplate?: string;
+  /** When true, host invokes out-of-process `capability.preview` instead of a read action. */
+  customPreview?: boolean;
 }
 export interface CapabilityEventSource {
   id: string;
@@ -58,6 +104,8 @@ export interface CapabilityEventSource {
   actionId?: string;
   paramsTemplate?: Record<string,string>;
   filters?: {key:string; title:string; required?:boolean; idFormat?:"uuid"}[];
+  /** Optional v4 fixed-object poll filter keys mapped directly into the read action input. */
+  pollInputFields?: string[];
   /** The approved read action provides a semantic fingerprint and local summary. */
   changeDigest?: boolean;
   delivery: ("poll" | "webhook" | "stream")[];
@@ -97,6 +145,8 @@ export interface CapabilitySkillDeclaration {
   actionIds?:string[];
 }
 export interface CapabilityDeclarations {
+  /** Reserved official capability slug override (e.g. `builtin-feishu`, `builtin-webhook`) for persisted grant/webhook continuity. */
+  capabilitySlug?: string;
   skills?: CapabilitySkillDeclaration[];
   accounts: CapabilityAccount[];
   actions: CapabilityAction[];

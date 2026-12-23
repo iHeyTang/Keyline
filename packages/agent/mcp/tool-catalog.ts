@@ -1,4 +1,4 @@
-import { providers } from "../connectors/provider-runtime.ts";
+import { getDeclaredHiddenInReadOnly } from "../plugins/plugin-extensions.ts";
 import {
   connectorSchemas, qrDescription,
 } from "../connectors/plugins/bundled-onboarding.ts";
@@ -191,7 +191,7 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
     raw: McpToolDescriptor,
     opts: { expose: boolean; toolset?: McpToolsetId },
   ) => {
-    if (isReadonlyMode && (READONLY_HIDDEN_TOOLS.has(raw.name) || providers.some(p => p.hiddenInReadOnly?.includes(raw.name)))) return;
+    if (isReadonlyMode && (READONLY_HIDDEN_TOOLS.has(raw.name) || getDeclaredHiddenInReadOnly().includes(raw.name))) return;
     if (isReadonlyMode && opts.toolset === "browser" && browserToolAccess(raw.name) !== "read") return;
     const tool = annotateKeylineMcpTool(raw);
     if (grant.privateChatTaskRouting && !isToolReadOnlyDescriptor(tool) && !PRIVATE_CHAT_ROUTING_TOOLS.has(tool.name)) return;

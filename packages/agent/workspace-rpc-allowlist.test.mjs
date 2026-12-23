@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { bundledConnectorRpc } from "./connectors/plugins/bundled-legacy.ts";
-import { replaceProvider } from "./connectors/provider-runtime.ts";
+import { replacePluginExtension } from "./plugins/plugin-extensions.ts";
 import { inspectWorkspaceRpcContract } from "./workspace-rpc-contract-fixture.mjs";
 
 test("Rust workspace RPC allowlist covers frontend calls and critical host methods", () => {
   const { engineTs, rustList, rustSet, engineSet, frontendCalls } = inspectWorkspaceRpcContract();
 
   assert.match(engineTs, /const extension = bundledConnectorRpc\(method\)/);
-  assert.match(engineTs, /return extension\.call\(this\.connectors,\s*method,/);
-  assert.match(engineTs, /runtimeMethods\?\.includes\(method\)/);
-  assert.match(engineTs, /providerRuntimes\.get\(serviceProvider\.meta\.platform\)\?\.handle\(method,\s*args\)/);
+  assert.match(engineTs, /return extension\.call\(args\)/);
+  assert.match(engineTs, /listBackgroundRuntimeExtensions/);
 
   const duplicates = rustList.filter((name, idx) => rustList.indexOf(name) !== idx);
   assert.deepEqual(duplicates, [], `Duplicate methods in WORKSPACE_RPC_METHODS: ${duplicates.join(", ")}`);
@@ -44,17 +43,44 @@ test("Rust workspace RPC allowlist covers frontend calls and critical host metho
   }
 });
 
-test("compatibility RPC resolution follows the registered provider declarations", (t) => {
-  const platform = "test-rpc-provider";
-  const method = "test_provider_read";
-  const rpc = { slug: platform, methods: [method], setupMethods: [], call: () => ({ ok: true }) };
+test("compatibility RPC resolution follows registered out-of-process v4 plugin declarations", async (t) => {
+  const slug = "test-rpc-plugin";
+  const method = "test_plugin_read";
 
   assert.equal(bundledConnectorRpc(method), undefined);
-  t.after(() => replaceProvider(platform));
-  replaceProvider(platform, { meta: { platform }, rpc, exports: {} });
+  t.after(() => replacePluginExtension(slug));
+  replacePluginExtension(slug, {
+    slug,
+    capabilitySlug: slug,
+    manifest: {
+      schemaVersion: 4,
+      kind: "plugin",
+      slug,
+      name: "Test RPC",
+      shortName: "Test",
+      version: "1.0.0",
+      category: "test",
+      tagline: "test",
+      riskLevel: "standard",
+      runtime: { mode: "daemon", transport: "stdio", entry: "worker.mjs", permissions: [] },
+      contributes: {
+        workspaceRpc: { methods: [method], setupMethods: [] },
+      },
+    },
+    platforms: [],
+    host: {
+      request: async (rpcName, params) => ({ rpcName, params }),
+    },
+  });
 
-  assert.equal(bundledConnectorRpc(method), rpc);
-  assert.equal(bundledConnectorRpc("test_provider_write"), undefined);
-  replaceProvider(platform);
+  const resolved = bundledConnectorRpc(method);
+  assert.ok(resolved);
+  assert.equal(resolved.slug, slug);
+  assert.deepEqual(await resolved.call({ id: 1 }), {
+    rpcName: "rpc.call",
+    params: { method, args: { id: 1 } },
+  });
+  assert.equal(bundledConnectorRpc("test_plugin_write"), undefined);
+  replacePluginExtension(slug);
   assert.equal(bundledConnectorRpc(method), undefined);
 });

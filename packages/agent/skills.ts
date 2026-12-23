@@ -18,7 +18,7 @@ import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node
 import type { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { parseDocument } from "yaml";
-import { observeProviders, providers } from "./connectors/provider-runtime.ts";
+import { getDeclaredLegacySkills, observePluginExtensions } from "./plugins/plugin-extensions.ts";
 import {
   boundText,
   type LocalDiscoveredSkill,
@@ -578,12 +578,10 @@ const hostBuiltins = new Map(documents.map((text) => {
 // Installed providers can preserve old skill IDs while enabled. Overlay their
 // guides at runtime so removing a provider restores any same-named user skill.
 let builtins = hostBuiltins;
-observeProviders(() => {
+observePluginExtensions(() => {
   builtins = new Map(hostBuiltins);
-  for (const provider of providers) {
-    for (const skill of provider.legacySkills ?? []) {
-      if (!builtins.has(skill.id)) builtins.set(skill.id, skill);
-    }
+  for (const skill of getDeclaredLegacySkills()) {
+    if (!builtins.has(skill.id)) builtins.set(skill.id, skill);
   }
 });
 

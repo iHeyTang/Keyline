@@ -1,11 +1,12 @@
-import { providers as connectorProviders } from "./connectors/provider-runtime.ts";
+import { getDeclaredMicroToolHostApiSpecs, getDeclaredMicroToolRequiredArgs } from "./plugins/plugin-extensions.ts";
 
 // Pass data only. The same wrappers are used in headless tools and A2UI.
 function providerMethods() {
-  return connectorProviders.flatMap(provider =>
-    (provider.microTools?.methods ?? []).map(({method}) => ({
-      method, keys: provider.microToolArgs?.[method] ?? [],
-    })));
+  const argsByMethod = new Map(getDeclaredMicroToolRequiredArgs());
+  return getDeclaredMicroToolHostApiSpecs().map(({ method }) => ({
+    method,
+    keys: argsByMethod.get(method) ?? [],
+  }));
 }
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
