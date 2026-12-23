@@ -13,9 +13,10 @@ import {
   normalizeBudgetRoutingPolicy,
   type BudgetRoutingPolicy,
 } from "./budget-router.ts";
+import { KEYLINE_APP_VERSION } from "./app-version.ts";
 import type { AgentStore } from "./store.ts";
 
-export const KEYLINE_APP_VERSION = "0.4.3";
+export { KEYLINE_APP_VERSION };
 export const APP_UPDATE_FEED_SETTING_KEY = "app.update_feed_url";
 const OFFICIAL_UPDATE_ORIGIN = "https://keyline.iheytang.com";
 const OFFICIAL_UPDATE_FEED_URL = `${OFFICIAL_UPDATE_ORIGIN}/v1/meta/region`;

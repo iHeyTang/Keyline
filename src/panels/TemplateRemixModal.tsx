@@ -6,7 +6,7 @@ import { providerDisplayLabel } from "./runtime-provider-picker";
 import { PluginUpgradeImpact } from "./PluginUpgradeImpact";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Modal } from "../../packages/ui/index.js";
-import { KEYLINE_APP_VERSION } from "../../packages/agent/diagnostics-updater.ts";
+import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
 import {
   MICRO_TOOL_ELEVATED_PERMISSIONS,
   MICRO_TOOL_PERMISSION_LABELS,
