@@ -150,7 +150,7 @@ test("WebDAV PROPFIND XML parser handles multiple namespaces and encoded paths",
   assert.equal(items[1].etag, "abc123");
 });
 
-test("detectSyncProviderEnvironments exposes all 4 BYO channels + reserved keyline_cloud slot", () => {
+test("detectSyncProviderEnvironments exposes all 4 BYO channels without keyline_cloud", () => {
   const fakeHome = mkdtempSync(join(tmpdir(), "keyline-detect-home-"));
   try {
     mkdirSync(join(fakeHome, "Library", "Mobile Documents", "com~apple~CloudDocs"), { recursive: true });
@@ -160,8 +160,7 @@ test("detectSyncProviderEnvironments exposes all 4 BYO channels + reserved keyli
     assert.equal(detected.providers.dropbox.detected, true);
     assert.equal(detected.providers.nutstore.suggestedWebdavUrl, NUTSTORE_WEBDAV_DEFAULT_URL);
     assert.equal(detected.providers.self_hosted.available, true);
-    assert.equal(detected.providers.keyline_cloud.comingSoon, false);
-    assert.equal(detected.providers.keyline_cloud.available, true);
+    assert.equal("keyline_cloud" in detected.providers, false);
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
   }
@@ -290,12 +289,11 @@ test("Nutstore WebDAV sync: auth check, incremental SHA-256 skip, B-tier matters
     assert.ok(allDocsB.some((d) => d.title.includes("冲突副本") && d.content.includes("Mac-Office")));
     assert.ok(allDocsB.some((d) => d.docKey === "release-plan" && d.content.includes("Win-Home")));
 
-    // 6. Verify Keyline Official Cloud driver requires sign-in gracefully without crashing
+    // 6. Verify legacy keyline_cloud config coerces cleanly to none under zero-retention
     updateBackupSyncConfig(storeB, { provider: "keyline_cloud" });
     const cloudTest = await testWorkspaceSyncConnection(storeB);
     assert.equal(cloudTest.ok, false);
-    assert.equal(cloudTest.transport, "keyline_cloud");
-    assert.ok(cloudTest.message.includes("请先登录"));
+    assert.equal(cloudTest.provider, "none");
     assert.ok(files.size > 0);
   } finally {
     storeA.close();
@@ -505,8 +503,8 @@ test("AgentEngine RPCs expose provider detection, connection test, keychain secr
 
   try {
     const detected = await engine.handle("workspace_sync_detect_providers", {});
-    assert.equal(detected.providers.keyline_cloud.available, true);
-    assert.equal(detected.providers.keyline_cloud.comingSoon, false);
+    assert.equal("keyline_cloud" in detected.providers, false);
+    assert.equal(detected.providers.self_hosted.available, true);
 
     await engine.handle("workspace_sync_config_update", {
       config: { provider: "dropbox", syncFolderPath: cloudDir, autoSyncEnabled: false },

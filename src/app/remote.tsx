@@ -25,9 +25,9 @@ initThemeRuntime();
 installImePinyinSpaceFix(document);
 
 function RemoteWorkspace() {
-  const { tr, formatDateTime } = useI18n();
+  const { tr } = useI18n();
   useSyncExternalStore(session.subscribe, session.getRevision);
-  const { device, lastRecordAt } = session;
+  const { device } = session;
 
   useEffect(() => {
     // A desktop connection receives its own native events, not the web
@@ -44,11 +44,13 @@ function RemoteWorkspace() {
   }, []);
 
   const offline = !device.online;
-  const notice = offline ? [
-    tr("「{name}」离线", "{name} is offline", { name: deviceDisplayName(device) }),
-    lastRecordAt && tr("上次记录 {time}", "Saved {time}", { time: formatDateTime(lastRecordAt, { dateStyle: "short", timeStyle: "short" }) }),
-    tr("新任务和消息等待这台电脑上线，审批和文件操作暂不可用。", "Tasks and messages wait for this computer. Approvals and files require it online."),
-  ].filter(Boolean).join(" · ") : undefined;
+  const notice = offline
+    ? tr(
+        "「{name}」离线 · 请在电脑上打开 Keyline 以实时连接，服务端不留存个人业务数据。",
+        "{name} is offline · Open Keyline on your computer to connect live. No personal data is retained on the server.",
+        { name: deviceDisplayName(device) },
+      )
+    : undefined;
   return (
     <ConversationPagesContext.Provider value={session}>
       <AgentWorkspaceWindow computerMenu={session.menu} workstationOffline={offline} workstationNotice={notice} />

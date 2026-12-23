@@ -206,22 +206,10 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
   );
 }
 
-export function MobileComputerNotice({ store, tab }: { store: MobileWorkspaceStore; tab: MobileRootTab }) {
-  const { tr, formatDateTime } = useI18n();
-  const { lastRecordAt, offlineRecordsReady } = store.bridge;
-  let hint = tr("电脑离线", "Computer offline");
-  if (tab === "approvals") {
-    hint = tr("电脑离线，暂不可审批", "Computer offline · Approvals paused");
-  } else if (offlineRecordsReady && !store.loading) {
-    if (lastRecordAt) {
-      hint = tr("电脑离线 · 显示 {time} 的记录", "Computer offline · Saved {time}", {
-        time: formatDateTime(lastRecordAt, { dateStyle: "short", timeStyle: "short" }),
-      });
-    } else if (tab === "tasks" && store.matters.some(m => m.task.cloudQueued)) {
-      hint = tr("电脑离线 · 已排队的任务等待上线", "Computer offline · Queued tasks are waiting");
-    } else {
-      hint = tr("电脑离线 · 暂无保存的记录", "Computer offline · No saved records");
-    }
-  }
+export function MobileComputerNotice({ tab }: { store: MobileWorkspaceStore; tab: MobileRootTab }) {
+  const { tr } = useI18n();
+  const hint = tab === "approvals"
+    ? tr("电脑离线 · 请在电脑上打开 Keyline 后处理审批", "Computer offline · Open Keyline Desktop to handle approvals")
+    : tr("电脑离线 · 请在电脑上打开 Keyline 以实时连接", "Computer offline · Open Keyline Desktop to connect live");
   return <div className="m-workstation-notice" role="status">{hint}</div>;
 }

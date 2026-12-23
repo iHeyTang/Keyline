@@ -34,7 +34,6 @@ test("selecting a host keeps workspace reads, sends and approvals on that comput
   const status = await rpc("cloud_status_get");
   assert.equal(status.workstationId, "office");
   assert.deepEqual(status.remotePendingApprovals.map(a => a.approvalId), ["office-request"]);
-  assert.deepEqual(status.activeRemoteRuns, []);
   await session.readConversationPage("same", "older");
   await session.readRunTrace("run", { taskId: "task" });
   await session.invoke("agent_send", { request: { channelId: "same", text: "hello", requestId: "retry" } });
@@ -58,24 +57,22 @@ test("selecting a host keeps workspace reads, sends and approvals on that comput
   assert.equal(calls[4].args.args.approvalId, "office-request");
 });
 
-test("offline records and queued submissions stay scoped until the selected device comes back", async t => {
+test("offline computer rejects mutations cleanly and recovers when the selected device comes back", async t => {
   const { session, calls, rpc, props } = setup(t, ({ method }) => method === "channel_workspace_bundle"
-    ? { workspaceOffline: true, lastRecordAt: 42 } : { queued: true });
+    ? { workspaceOffline: true } : { ok: true });
   await rpc("channel_workspace_bundle");
   assert.equal(session.device.online, false);
-  assert.equal(session.lastRecordAt, 42);
   assert.equal(session.menu.options.find(d => d.deviceId === "office").online, false);
   assert.equal((await rpc("cloud_status_get")).devices[0].online, false);
   await assert.rejects(rpc("approval_resolve"));
   await assert.rejects(session.invoke("agent_artifact_read"));
-  assert.equal((await rpc("matter_create", { text: "later", requestId: "retry" })).queued, true);
+  await assert.rejects(rpc("matter_create", { text: "later", requestId: "retry" }));
   assert.deepEqual(calls.filter(c => c.method === "cloud_remote_workspace").map(c => c.args.method),
-    ["channel_workspace_bundle", "matter_create"]);
+    ["channel_workspace_bundle"]);
   const offline = { ...host, online: false };
   session.update({ ...props, device: offline, status: { ...state, devices: [offline, peer] } });
   session.update(props);
   assert.equal(session.device.online, true);
-  assert.equal(session.lastRecordAt, undefined);
 });
 
 test("a remote view receives only its own live events and releases the subscription on exit", async t => {

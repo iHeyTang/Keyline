@@ -87,7 +87,6 @@ export type CloudWsStatusView = "disconnected" | "connecting" | "connected" | "r
 
 export interface CloudStatusSnapshotView {
   workstationId?: string;
-  projectionEnabled?: boolean;
   supportsDeviceRemarks?: boolean;
   supportsPersonalSharing?: boolean;
   personalCloudEnabled?: boolean;
@@ -101,10 +100,10 @@ export interface CloudStatusSnapshotView {
   user: CloudUserView | null;
   regionRouting: CloudRegionRoutingView | null;
   wsStatus: CloudWsStatusView;
-  latestSyncSeq: number;
+  latestSyncSeq?: number;
   devices: CloudDeviceView[];
   remotePendingApprovals: CloudRemoteApprovalView[];
-  activeRemoteRuns: CloudRemoteWorkstationRunView[];
+  activeRemoteRuns?: CloudRemoteWorkstationRunView[];
   oauthProviders: Array<{ provider: "github" | "google"; configured: boolean }>;
   registrationPolicy?: CloudRegistrationPolicyView;
   lastError?: string;

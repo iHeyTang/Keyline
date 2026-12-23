@@ -474,9 +474,7 @@ import { readHumanAnswer } from "./human-verification.ts";
 import {
   KeylineCloudService,
   normalizeCloudServerUrl,
-  type CloudInboundExecutionJob,
   type CloudInboundRpcRequest,
-  type CloudInboundWorkstationDispatch,
 } from "./keyline-cloud.ts";
 
 const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
@@ -487,8 +485,6 @@ const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
   "plugin-event",
 ]);
 
-// A local or web caller cannot supply this internal key through a JSON request.
-const queuedMatterId = Symbol("queuedMatterId");
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "work_history_scope", "work_history_search", "work_history_get", "work_history_document",
   "work_history_read", "work_history_save",
@@ -506,7 +502,6 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "cloud_auth_oauth_start",
   "cloud_auth_oauth_complete",
   "cloud_server_url_set",
-  "cloud_projection_set",
   "cloud_device_remark",
   "browser_viewport_sync",
   "browser_chrome_import",
@@ -785,22 +780,7 @@ export class AgentEngine {
   readonly cloudService: KeylineCloudService;
   readonly spaceClient: SpaceCloudClient;
   readonly marketplaceClient: TemplateMarketplaceClient;
-  private readonly remoteDispatchMeta = new Map<string, { dispatchId: string; sourceDeviceId: string; channelId: string }>();
-  private readonly remoteDispatchRunIdByDispatchId = new Map<string, string>();
   private readonly mobileBundles = new MobileWorkspaceBundleCache(value => createHash("sha256").update(value).digest("base64url"));
-  private cloudProjectionTimer?: ReturnType<typeof setTimeout>;
-  private cloudProjectionFirstPendingAt = 0;
-  private cloudProjectionNeedsResync = false;
-  private cloudProjectionRetryCount = 0;
-  private cloudProjectionInFlight = false;
-  private cloudJobsDrainInFlight = false;
-  private cloudJobsDrainRequested = false;
-  private readonly cloudProjectionEntityHashes = new Map<string, string>();
-  private readonly cloudProjectionMsgHashes = new Map<string, string>();
-  private readonly cloudProjectionXrayHashes = new Map<string, string>();
-  private readonly cloudProjectionChannelSigs = new Map<string, string>();
-  private readonly cloudProjectionMatterXraySigs = new Map<string, string>();
-  private cloudProjectionLiveStateHash = "";
   private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly runtimeQuota: RuntimeQuotaService;
   private readonly runtimePool = new RuntimePoolScheduler();
@@ -903,7 +883,6 @@ export class AgentEngine {
     this.publish = (snapshot) => {
       publish(snapshot);
       this.cloudService?.publishTunnelEvent("agent-event", snapshot);
-      this.scheduleCloudWorkspaceProjectionSync(1500);
       if (this.stagedUpdate) {
         this.emitUpdateStateIfChanged();
         this.maybeTriggerDrainSwap();
@@ -2415,29 +2394,6 @@ export class AgentEngine {
           this.emitCustomEvent?.("cloud-state-update", status);
           this.syncAiAccount();
         },
-        onSyncPoke: () => {
-          if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") return;
-          const cfg = getBackupSyncConfig(this.store);
-          if (cfg.provider !== "keyline_cloud" || !cfg.autoSyncEnabled) return;
-          if (this.syncPullDebounceTimer) clearTimeout(this.syncPullDebounceTimer);
-          this.syncPullDebounceTimer = setTimeout(() => {
-            this.syncPullDebounceTimer = undefined;
-            if (this.closed || this.workspaceSyncInFlight || !this.cloudService.canUsePersonalCloud()) return;
-            this.lastAutoSyncPullAt = Date.now();
-            void this.executeWorkspaceSync("pull", { actorType: "system" }).catch(() => {});
-          }, 800);
-          this.syncPullDebounceTimer.unref();
-        },
-        onWorkstationDispatch: (dispatch) => this.handleInboundWorkstationDispatch(dispatch),
-        onWorkstationStop: (stop) => {
-          const runId = stop.runId || this.remoteDispatchRunIdByDispatchId.get(stop.dispatchId);
-          if (runId) {
-            try {
-              const active = this.activeByRunId(runId);
-              if (active) this.stopRun(active);
-            } catch { /* ignore */ }
-          }
-        },
         onRemoteApprovalResolve: (resolved) => {
           try {
             const existing = this.store.workspace.getApproval(resolved.approvalId);
@@ -2461,43 +2417,9 @@ export class AgentEngine {
             // Approval may already be resolved or belong to another workstation
           }
         },
-        onLeaseRevoked: (revoked) => {
-          if (
-            revoked.resourceKind === "schedule"
-            || revoked.resourceKind === "watcher"
-            || revoked.resourceKind === "github_watcher"
-            || revoked.resourceKind === "connector_endpoint"
-          ) {
-            const yielded = yieldSyncExecutionOwnerLocally(
-              this.store,
-              revoked.resourceKind as SyncExecutableKind,
-              revoked.resourceId,
-              revoked.newOwnerDeviceId,
-              revoked.newOwnerDeviceName,
-            );
-            if (yielded) {
-              this.folderWatchers.sync();
-              this.syncProviderRuntimes();
-              this.publish(this.snapshot());
-            }
-          }
-        },
         onRpcRequest: (req) => this.handleInboundCloudRpc(req),
         onRemoteWorkspaceEvent: event => this.emitCustomEvent?.("cloud-remote-event", event),
-        onWorkspaceConnected: () => {
-          this.cloudProjectionEntityHashes.clear();
-          this.cloudProjectionMsgHashes.clear();
-          this.cloudProjectionXrayHashes.clear();
-          this.cloudProjectionChannelSigs.clear();
-          this.cloudProjectionMatterXraySigs.clear();
-          this.cloudProjectionLiveStateHash = "";
-          this.cloudProjectionRetryCount = 0;
-          this.scheduleCloudWorkspaceProjectionSync(250, 500);
-          void this.drainCloudExecutionJobs();
-        },
-        onWorkspaceJob: () => {
-          void this.drainCloudExecutionJobs();
-        },
+        onPluginWebhookEvent: (event) => this.connectors.handleLiveWebhookEvent(event),
       },
     });
     this.keylineAI = new KeylineAiAdapter(isolated?.aiCloud ?? this.cloudService, {
@@ -5767,9 +5689,7 @@ export class AgentEngine {
             ...mentionedCreateIds,
             ...(explicitCollaborators.length === 0 ? decision.collaboratorIds : []),
           ])].filter((id) => id !== owner.id);
-          const queuedId = (args as { [queuedMatterId]?: string })[queuedMatterId];
           const task = this.store.createBackgroundTask({
-            ...(queuedId ? { queuedMatterId: queuedId } : {}),
             ...(effectiveOrgId ? { orgId: effectiveOrgId } : {}),
             ...(resolvedProject ? { projectId: resolvedProject.id } : {}),
             requestId,
@@ -7329,13 +7249,6 @@ export class AgentEngine {
         if (rawKind === "connector_endpoint" && enableLocally) {
           this.connectors.startAllEnabled();
         }
-        if (this.cloudService.canUsePersonalCloud()) {
-          void this.cloudService.acquireLease({
-            resourceKind: rawKind,
-            resourceId: claimed.title || entityId,
-            forceHandoff: true,
-          }).catch(() => {});
-        }
         this.publish(this.snapshot());
         return { claimed, ownerships: listSyncExecutionOwnerships(this.store) };
       }
@@ -7350,19 +7263,6 @@ export class AgentEngine {
       }
       case "cloud_entitlements_get":
         return this.cloudService.getEntitlements();
-      case "cloud_projection_set": {
-        if (typeof args.enabled !== "boolean") throw new Error("请选择是否启用云工作台自动上传。");
-        const status = this.cloudService.setProjectionEnabled(args.enabled, String(args.userId), String(args.serverUrl));
-        if (status.projectionEnabled) {
-          this.scheduleCloudWorkspaceProjectionSync(0, 0);
-        } else {
-          clearTimeout(this.cloudProjectionTimer);
-          this.cloudProjectionTimer = undefined;
-          this.cloudProjectionFirstPendingAt = 0;
-          this.cloudProjectionNeedsResync = false;
-        }
-        return status;
-      }
       case "cloud_status_get": {
         return (async () => {
           await this.cloudService.init();
@@ -7456,11 +7356,6 @@ export class AgentEngine {
       case "cloud_remote_watch":
         return this.cloudService.watchRemoteWorkspace(args);
       case "cloud_auth_logout": {
-        // A future login on this computer might belong to another account.
-        if (getBackupSyncConfig(this.store).provider === "keyline_cloud") {
-          updateBackupSyncConfig(this.store, { provider: "none" });
-          this.refreshLocalSyncFolderWatcher();
-        }
         this.keylineAI.reset();
         this.runtimeQuota.purgeProviderState(KEYLINE_RUNTIME_ID);
         this.saveAiAvailability(false);
@@ -7488,50 +7383,6 @@ export class AgentEngine {
           const devices = await this.cloudService.kickDevice(targetDeviceId);
           return { devices, status: this.cloudService.getStatusSnapshot() };
         })();
-      }
-      case "cloud_workstation_dispatch": {
-        const targetDeviceId = validation(args.targetDeviceId, "目标工位设备", 64);
-        const text = validation(args.text, "消息内容", MAX_TEXT_BYTES, true);
-        const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
-        const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
-        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
-        const executionSafetyMode = typeof args.executionSafetyMode === "string" && args.executionSafetyMode.trim()
-          ? args.executionSafetyMode.trim()
-          : undefined;
-        const runtimeProviderId = typeof args.runtimeProviderId === "string" && args.runtimeProviderId.trim()
-          ? args.runtimeProviderId.trim()
-          : undefined;
-        const rawAttachments = Array.isArray(args.attachments) ? args.attachments : [];
-        return (async () => {
-          const buffers: Array<{ name: string; mimeType: string; data: Buffer }> = [];
-          for (const raw of rawAttachments) {
-            if (!raw || typeof raw !== "object") continue;
-            const rec = raw as { name?: string; mimeType?: string; base64?: string; stagedPath?: string };
-            const name = String(rec.name || "attachment.bin");
-            const mimeType = String(rec.mimeType || "application/octet-stream");
-            if (typeof rec.base64 === "string" && rec.base64.length > 0) {
-              buffers.push({ name, mimeType, data: Buffer.from(rec.base64, "base64") });
-            } else if (typeof rec.stagedPath === "string" && rec.stagedPath.trim() && existsSync(rec.stagedPath)) {
-              buffers.push({ name, mimeType, data: readFileSync(rec.stagedPath) });
-            }
-          }
-          return this.cloudService.dispatchToWorkstation({
-            targetDeviceId,
-            text,
-            ...(channelId ? { channelId } : {}),
-            ...(taskId ? { taskId } : {}),
-            ...(agentId ? { agentId } : {}),
-            ...(executionSafetyMode ? { executionSafetyMode } : {}),
-            ...(runtimeProviderId ? { runtimeProviderId } : {}),
-            ...(buffers.length > 0 ? { attachments: buffers } : {}),
-          });
-        })();
-      }
-      case "cloud_workstation_stop": {
-        const dispatchId = validation(args.dispatchId, "派发标识", 128);
-        const targetDeviceId = validation(args.targetDeviceId, "目标工位设备", 64);
-        const stopped = this.cloudService.stopRemoteWorkstationRun(dispatchId, targetDeviceId);
-        return { stopped, status: this.cloudService.getStatusSnapshot() };
       }
       case "cloud_approval_resolve": {
         const approvalId = validation(args.approvalId, "审批标识", 128);
@@ -7576,20 +7427,11 @@ export class AgentEngine {
       case "team_list":
       case "team_create":
       case "team_join":
-      case "personal_files":
-      case "personal_file_upload":
-      case "personal_file_download":
-      case "personal_file_remove":
-      case "personal_file_share":
       case "personal_resources":
       case "personal_resource_download":
       case "personal_resource_remove":
       case "personal_resource_share":
       case "personal_resource_unshare":
-      case "team_files":
-      case "team_file_upload":
-      case "team_file_download":
-      case "team_file_remove":
         return (async () => {
           await this.cloudService.init();
           const account = this.cloudService.getStatusSnapshot().user?.id;
@@ -7601,22 +7443,15 @@ export class AgentEngine {
             return { space: await this.spaceClient.createSpace({ name }) };
           }
           if (method === "team_join") return this.spaceClient.acceptInvite(normalizeTeamCode(validation(args.code, "邀请码", 1024)));
-          if (method.startsWith("personal_") || method === "team_file_upload" || method === "team_file_remove") {
-            if (!this.cloudService.getServerCompatibility()?.capabilities?.includes("personal_sharing.v1")) {
-              if (method === "personal_resources") return { unsupported: true, items: [] };
-              throw new Error("当前云端尚未确认支持个人资源分享，请升级云端或刷新后重试。");
-            }
-          } else {
-            this.cloudService.assertCapability("team_relay.v1", "共享文件");
+          if (!this.cloudService.getServerCompatibility()?.capabilities?.includes("personal_sharing.v1")) {
+            if (method === "personal_resources") return { unsupported: true, items: [] };
+            throw new Error("当前云端尚未确认支持个人资源分享，请升级云端或刷新后重试。");
           }
           return teamFilesRpc(method, args, (path, init) => {
             if (this.cloudService.getStatusSnapshot().user?.id !== account || this.spaceClient.getServerUrl() !== server) {
               throw new Error("登录账号已切换，请重新选择团队。");
             }
             return this.cloudService.authenticatedJson(path, init);
-          }, () => {
-            const data = Buffer.from(validation(args.data, "文件", 45 * 1024 * 1024), "base64");
-            return new Blob([new Uint8Array(data)], { type: String(args.mimeType || "application/octet-stream") });
           });
         })();
       case "space_sync_memberships": {
@@ -13339,662 +13174,11 @@ export class AgentEngine {
   }
 
   private buildSyncRuntimeOptions(): SyncRuntimeOptions {
-    const identity = getBackupSyncConfig(this.store);
     return {
       getWebdavPassword: () => this.readSyncKeychainSecret(SYNC_KEYCHAIN_WEBDAV_PASSWORD),
       getVaultPassphrase: () => this.readSyncKeychainSecret(SYNC_KEYCHAIN_VAULT_PASSPHRASE),
       secretCallbacks: this.backupSecretCallbacks(),
-      cloudTransport: {
-        serverUrl: this.cloudService.getServerUrl(),
-        deviceId: identity.deviceId,
-        isSignedIn: () => this.cloudService.isSignedIn(),
-        authenticatedJson: <T>(path: string, init?: { method?: string; headers?: Record<string, string>; body?: unknown }) =>
-          this.cloudService.authenticatedJson<T>(path, init),
-      },
     };
-  }
-
-  private scheduleCloudWorkspaceProjectionSync(delayMs = 1500, maxWaitMs = 3500): void {
-    if (this.closed || !this.cloudService?.isSignedIn() || !this.cloudService.projectionEnabled() || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") {
-      return;
-    }
-    if (this.cloudProjectionInFlight) {
-      this.cloudProjectionNeedsResync = true;
-      return;
-    }
-    const now = Date.now();
-    if (this.cloudProjectionFirstPendingAt === 0) {
-      this.cloudProjectionFirstPendingAt = now;
-    }
-    const remainingMaxWait = Math.max(0, maxWaitMs - (now - this.cloudProjectionFirstPendingAt));
-    const effectiveDelay = Math.min(delayMs, remainingMaxWait);
-    if (this.cloudProjectionTimer) {
-      clearTimeout(this.cloudProjectionTimer);
-    }
-    this.cloudProjectionTimer = setTimeout(() => {
-      this.cloudProjectionTimer = undefined;
-      void this.pushCloudWorkspaceProjectionNow().catch((err) => {
-        process.stderr.write(`Cloud projection sync error: ${errorMessage(err)}\n`);
-      });
-    }, effectiveDelay);
-    this.cloudProjectionTimer.unref?.();
-  }
-
-  private compactMatterXrayForProjectionWithJson(xray: MatterXray): { payload: Record<string, unknown>; json: string } {
-    const raw = xray as unknown as Record<string, unknown>;
-    const rawJson = JSON.stringify(raw);
-    if (rawJson.length <= 450_000) return { payload: raw, json: rawJson };
-    const trimStr = (s: unknown, max: number) => (typeof s === "string" && s.length > max ? `${s.slice(0, max)}…` : s);
-    const compactTimeline = Array.isArray(xray.timeline)
-      ? xray.timeline.slice(-120).map((item) => ({
-          ...item,
-          ...(typeof item.body === "string" && item.body.length > 16_000 ? { body: `${item.body.slice(0, 16_000)}…` } : {}),
-        }))
-      : [];
-    const compactRunsByTask: Record<string, unknown> = {};
-    for (const [tid, run] of Object.entries(xray.runsByTask ?? {})) {
-      const isRunning = run.status === "running";
-      const tools = Array.isArray(run.tools)
-        ? (isRunning ? run.tools.slice(-40) : run.tools.slice(-24)).map((t) => ({
-            ...t,
-            ...(t.input ? { input: trimStr(t.input, isRunning ? 800 : 300) } : {}),
-            ...(t.output ? { output: trimStr(t.output, isRunning ? 1_000 : 350) } : {}),
-          }))
-        : [];
-      const thinking = Array.isArray(run.thinking)
-        ? (isRunning ? run.thinking.slice(-24) : run.thinking.slice(-12)).map((th) => ({
-            ...th,
-            ...(th.detail ? { detail: trimStr(th.detail, isRunning ? 2_000 : 800) } : {}),
-          }))
-        : undefined;
-      compactRunsByTask[tid] = {
-        ...run,
-        tools,
-        ...(thinking ? { thinking } : {}),
-      };
-    }
-    const payload = {
-      ...raw,
-      timeline: compactTimeline,
-      runsByTask: compactRunsByTask,
-    };
-    return { payload, json: JSON.stringify(payload) };
-  }
-
-  private compactMatterXrayForProjection(xray: MatterXray): Record<string, unknown> {
-    return this.compactMatterXrayForProjectionWithJson(xray).payload;
-  }
-
-  private async pushCloudWorkspaceProjectionNow(): Promise<void> {
-    if (this.closed || this.cloudProjectionInFlight || !this.cloudService?.isSignedIn() || !this.cloudService.projectionEnabled()) return;
-    this.cloudProjectionFirstPendingAt = 0;
-    this.cloudProjectionNeedsResync = false;
-    this.cloudProjectionInFlight = true;
-    let pushFailed = false;
-    try {
-      // Cooperatively yield to the event loop during collection so heavy projection scans never
-      // starve interactive local desktop RPCs (`matter_xray`, `channel_workspace_bundle`, `send`).
-      let sliceStartedAt = Date.now();
-      const maybeYield = async (): Promise<boolean> => {
-        if (this.closed) return false;
-        if (Date.now() - sliceStartedAt >= 12) {
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          sliceStartedAt = Date.now();
-        }
-        return !this.closed;
-      };
-
-      const organizations = this.store.workspace.listOrganizations(false);
-      const activeOrgId = this.store.workspace.getActiveOrganizationId();
-      const secretary = this.store.workspace.findSecretaryAgent(activeOrgId ?? undefined);
-      const liveRunsList = this.liveRunSummaries();
-      const liveChannelIds = new Set<string>();
-      const liveMatterRunSigByTaskId = new Map<string, string>();
-      for (const r of liveRunsList) {
-        if (r.channelId) liveChannelIds.add(r.channelId);
-        const taskKey = r.rootTaskId ?? r.backgroundTaskId;
-        if (taskKey) {
-          const prev = liveMatterRunSigByTaskId.get(taskKey);
-          const part = `${r.id}:${r.phase ?? ""}`;
-          liveMatterRunSigByTaskId.set(taskKey, prev ? `${prev},${part}` : part);
-        }
-      }
-
-      const entities: Array<{
-        key: string;
-        hash: string;
-        bytes: number;
-        item: {
-          entityType: string;
-          entityId: string;
-          orgId?: string | null;
-          parentId?: string | null;
-          title?: string;
-          status?: string | null;
-          payload: Record<string, unknown>;
-          updatedAt?: number;
-        };
-      }> = [];
-      const messages: Array<{
-        messageId: string;
-        hash: string;
-        bytes: number;
-        channelId: string;
-        channelSig?: string;
-        item: {
-          messageId: string;
-          channelId: string;
-          orgId?: string | null;
-          taskId?: string | null;
-          runId?: string | null;
-          role: string;
-          authorAgentId?: string | null;
-          authorName?: string | null;
-          text?: string;
-          payload: Record<string, unknown>;
-          createdAt?: number;
-          updatedAt?: number;
-        };
-      }> = [];
-      const matterXrays: Array<{
-        taskId: string;
-        hash: string;
-        bytes: number;
-        preSig?: string;
-        isActive: boolean;
-        item: {
-          taskId: string;
-          orgId?: string | null;
-          payload: Record<string, unknown>;
-          updatedAt?: number;
-        };
-      }> = [];
-      const pendingChannelMessageCounts = new Map<string, number>();
-
-      const hashStr = (input: string) => createHash("sha256").update(input, "utf8").digest("hex");
-      const clampStr = (val: string | null | undefined, max: number): string | undefined => {
-        if (typeof val !== "string") return undefined;
-        return val.length <= max ? val : val.slice(0, max);
-      };
-      const labelOf = (obj: unknown): string => {
-        if (!obj || typeof obj !== "object") return "";
-        const rec = obj as Record<string, unknown>;
-        return String(rec.title ?? rec.name ?? rec.label ?? rec.slug ?? "");
-      };
-
-      const pushIfChanged = (
-        entityType: string,
-        entityId: string,
-        payload: Record<string, unknown>,
-        meta: { orgId?: string | null; parentId?: string | null; title?: string; status?: string | null; updatedAt?: number },
-      ) => {
-        const key = `${entityType}:${entityId}`;
-        const payloadJson = JSON.stringify(payload);
-        const hash = hashStr(payloadJson);
-        if (this.cloudProjectionEntityHashes.get(key) === hash) return;
-        const item = {
-          entityType: entityType.slice(0, 64),
-          entityId: entityId.slice(0, 200),
-          orgId: meta.orgId ? meta.orgId.slice(0, 128) : null,
-          parentId: meta.parentId ? meta.parentId.slice(0, 200) : null,
-          title: clampStr(meta.title ?? "", 480) ?? "",
-          status: meta.status ? meta.status.slice(0, 64) : null,
-          payload,
-          updatedAt: meta.updatedAt ?? Date.now(),
-        };
-        entities.push({
-          key,
-          hash,
-          bytes: Buffer.byteLength(payloadJson, "utf8") + 256,
-          item,
-        });
-      };
-
-      for (const org of organizations) {
-        pushIfChanged("organization", org.id, org as unknown as Record<string, unknown>, {
-          orgId: org.id,
-          title: org.name,
-          updatedAt: org.updatedAt,
-        });
-      }
-
-      const orgScopes: Array<string | undefined> = organizations.length > 0
-        ? organizations.map((o) => o.id)
-        : [undefined];
-
-      for (const orgScope of orgScopes) {
-        if (!(await maybeYield())) return;
-        for (const proj of this.store.workspace.listProjects(true, orgScope)) {
-          const decorated = this.decorateProjectWithRuntimeMeta(proj);
-          pushIfChanged("project", proj.id, decorated as unknown as Record<string, unknown>, {
-            orgId: proj.orgId ?? orgScope ?? null,
-            title: proj.name,
-            status: proj.archived ? "archived" : "active",
-            updatedAt: proj.updatedAt,
-          });
-        }
-        for (const ag of this.store.workspace.listAgents(false, orgScope)) {
-          pushIfChanged("agent", ag.id, ag as unknown as Record<string, unknown>, {
-            orgId: ag.orgId ?? orgScope ?? null,
-            title: ag.name,
-            updatedAt: ag.updatedAt,
-          });
-        }
-        const channels = this.store.workspace.listChannels(false, orgScope);
-        for (const ch of channels) {
-          if (!(await maybeYield())) return;
-          pushIfChanged("channel", ch.id, ch as unknown as Record<string, unknown>, {
-            orgId: ch.orgId ?? orgScope ?? null,
-            title: labelOf(ch),
-            updatedAt: ch.updatedAt,
-          });
-          // Skip full channel snapshot rebuilds for dormant channels whose runs/activity haven't changed since last ACK
-          const hasLiveRunOnChannel = liveChannelIds.has(ch.id);
-          const channelPreSig = `${ch.updatedAt}|${ch.lastActivityAt}|${this.store.channelRecentRunsSignature(ch.id)}`;
-          if (!hasLiveRunOnChannel && this.cloudProjectionChannelSigs.get(ch.id) === channelPreSig) {
-            continue;
-          }
-          // Project recent messages of active/changed channels for offline web browsing
-          const snap = this.snapshot(undefined, ch.id);
-          let pushedForChannel = 0;
-          for (const msg of snap.messages.slice(-30)) {
-            const msgRec = msg as unknown as Record<string, unknown>;
-            const rawText = msg.text ?? "";
-            const boundedText = rawText.length <= 190_000 ? rawText : rawText.slice(0, 190_000);
-            const msgHash = hashStr(JSON.stringify({ t: boundedText, r: msg.role }));
-            if (this.cloudProjectionMsgHashes.get(msg.id) === msgHash) continue;
-            const authorAgentId = typeof msgRec.agentId === "string"
-              ? msgRec.agentId
-              : (typeof msgRec.authorAgentId === "string" ? msgRec.authorAgentId : null);
-            const authorName = typeof msgRec.agentName === "string"
-              ? msgRec.agentName
-              : (typeof msgRec.authorName === "string" ? msgRec.authorName : null);
-            const item = {
-              messageId: msg.id.slice(0, 200),
-              channelId: ch.id.slice(0, 200),
-              orgId: (ch.orgId ?? orgScope) ? String(ch.orgId ?? orgScope).slice(0, 128) : null,
-              role: String(msg.role || "assistant").slice(0, 32),
-              authorAgentId: authorAgentId ? authorAgentId.slice(0, 128) : null,
-              authorName: authorName ? authorName.slice(0, 160) : null,
-              text: boundedText,
-              payload: msgRec,
-              createdAt: msg.createdAt,
-              updatedAt: msg.createdAt,
-            };
-            pushedForChannel += 1;
-            messages.push({
-              messageId: msg.id,
-              hash: msgHash,
-              bytes: Buffer.byteLength(JSON.stringify(item), "utf8"),
-              channelId: ch.id,
-              ...(!hasLiveRunOnChannel ? { channelSig: channelPreSig } : {}),
-              item,
-            });
-          }
-          if (pushedForChannel > 0) {
-            pendingChannelMessageCounts.set(ch.id, (pendingChannelMessageCounts.get(ch.id) ?? 0) + pushedForChannel);
-          } else if (!hasLiveRunOnChannel) {
-            this.cloudProjectionChannelSigs.set(ch.id, channelPreSig);
-          }
-        }
-        if (!(await maybeYield())) return;
-        const orgDocs = this.store.workspace.listDocuments({ ...(orgScope ? { orgId: orgScope } : {}), limit: 60 });
-        const docSigByMatterId = new Map<string, string>();
-        for (const doc of orgDocs) {
-          pushIfChanged("document", doc.id, doc as unknown as Record<string, unknown>, {
-            orgId: doc.orgId ?? orgScope ?? null,
-            parentId: doc.rootTaskId ?? doc.channelId ?? null,
-            title: doc.title,
-            status: doc.status,
-            updatedAt: doc.updatedAt,
-          });
-          if (doc.rootTaskId) {
-            const prev = docSigByMatterId.get(doc.rootTaskId);
-            const part = `${doc.id}:${doc.currentRevision}:${doc.status}:${doc.updatedAt}`;
-            docSigByMatterId.set(doc.rootTaskId, prev ? `${prev}|${part}` : part);
-          }
-        }
-        if (!(await maybeYield())) return;
-        const matters = this.store.listMatters({ orgId: orgScope, limit: 80, scheduleList: "include-history" });
-        const isActiveMatterForProjection = (m: MatterSummary) => (
-          m.matterPhase === "triaged"
-          || m.matterPhase === "planning"
-          || m.matterPhase === "running"
-          || m.matterPhase === "recovering"
-          || m.matterPhase === "finalizing"
-          || m.task.status === "running"
-          || m.task.status === "queued"
-        );
-        const xrayCandidates = [
-          ...matters.filter(isActiveMatterForProjection),
-          ...matters.filter((m) => !isActiveMatterForProjection(m)),
-        ].slice(0, 30);
-        const xrayCandidateIds = new Set(xrayCandidates.map((m) => m.task.id));
-        for (const m of matters) {
-          if (!(await maybeYield())) return;
-          pushIfChanged("matter", m.task.id, m as unknown as Record<string, unknown>, {
-            orgId: m.task.orgId ?? orgScope ?? null,
-            parentId: m.task.projectId ?? null,
-            title: m.task.title,
-            status: m.task.matterPhase ?? m.task.status,
-            updatedAt: m.task.updatedAt,
-          });
-          if (xrayCandidateIds.has(m.task.id)) {
-            const isActive = isActiveMatterForProjection(m);
-            const hasLiveMatterRun = liveMatterRunSigByTaskId.has(m.task.id)
-              || Boolean(m.task.channelId && liveChannelIds.has(m.task.channelId));
-            const matterPreSig = [
-              m.task.updatedAt,
-              m.matterPhase,
-              m.task.status,
-              m.disposition,
-              m.interactionState ?? "",
-              m.progressDone,
-              m.progressTotal,
-              m.subtaskCount,
-              m.artifactCount,
-              m.pendingDecisionCount,
-              m.pendingStagedActionCount ?? 0,
-              m.lastDeliveredAt ?? 0,
-              m.closedAt ?? 0,
-              m.workingLedger?.version ?? 0,
-              m.workingLedger?.updatedAt ?? 0,
-              m.bossSummary?.length ?? 0,
-              (m.activeAsyncCommands ?? []).length,
-              (m.activeWakeupWatches ?? []).length,
-              this.curatingOverviewMatterIds.has(m.task.id) ? 1 : 0,
-              (m.subtasksPreview ?? []).map((s) => `${s.id}:${s.status}`).join(","),
-              docSigByMatterId.get(m.task.id) ?? "",
-              liveMatterRunSigByTaskId.get(m.task.id) ?? "",
-            ].join("|");
-            if (
-              !isActive
-              && !hasLiveMatterRun
-              && this.cloudProjectionMatterXraySigs.get(m.task.id) === matterPreSig
-              && this.cloudProjectionXrayHashes.has(m.task.id)
-            ) {
-              continue;
-            }
-            try {
-              const xray = this.getMatterXrayWithLiveState(m.task.id);
-              const { payload: compactPayload, json: xrayJson } = this.compactMatterXrayForProjectionWithJson(xray);
-              if (xrayJson.length <= 900_000) {
-                const xrayHash = hashStr(xrayJson);
-                if (this.cloudProjectionXrayHashes.get(m.task.id) !== xrayHash) {
-                  matterXrays.push({
-                    taskId: m.task.id,
-                    hash: xrayHash,
-                    bytes: Buffer.byteLength(xrayJson, "utf8") + 160,
-                    ...(!isActive && !hasLiveMatterRun ? { preSig: matterPreSig } : {}),
-                    isActive,
-                    item: {
-                      taskId: m.task.id.slice(0, 200),
-                      orgId: (m.task.orgId ?? orgScope) ? String(m.task.orgId ?? orgScope).slice(0, 128) : null,
-                      payload: compactPayload,
-                      updatedAt: m.task.updatedAt,
-                    },
-                  });
-                } else if (!isActive && !hasLiveMatterRun) {
-                  this.cloudProjectionMatterXraySigs.set(m.task.id, matterPreSig);
-                }
-              }
-            } catch {
-              // ignore individual xray projection failure
-            }
-          }
-        }
-        if (!(await maybeYield())) return;
-        for (const sched of this.store.listTaskSchedules(undefined, orgScope)) {
-          pushIfChanged("schedule", sched.id, sched as unknown as Record<string, unknown>, {
-            orgId: sched.orgId ?? orgScope ?? null,
-            title: sched.title,
-            status: sched.enabled ? "enabled" : "disabled",
-            updatedAt: sched.updatedAt,
-          });
-        }
-        for (const w of this.store.background.listWatchers(orgScope)) {
-          pushIfChanged("watcher", w.id, w as unknown as Record<string, unknown>, {
-            orgId: w.orgId ?? orgScope ?? null,
-            title: labelOf(w),
-            status: w.enabled ? "enabled" : "disabled",
-            updatedAt: w.updatedAt,
-          });
-        }
-        for (const gw of this.store.background.listGitHubWatchers(orgScope)) {
-          pushIfChanged("github_watcher", gw.id, gw as unknown as Record<string, unknown>, {
-            orgId: gw.orgId ?? orgScope ?? null,
-            title: labelOf(gw),
-            status: gw.enabled ? "enabled" : "disabled",
-            updatedAt: gw.updatedAt,
-          });
-        }
-        for (const flow of this.store.signalFlows.listFlows({ orgId: orgScope })) {
-          pushIfChanged("signal_flow", flow.id, flow as unknown as Record<string, unknown>, {
-            orgId: flow.orgId ?? orgScope ?? null,
-            title: labelOf(flow),
-            status: flow.enabled ? "enabled" : "disabled",
-            updatedAt: flow.updatedAt,
-          });
-        }
-      }
-
-      if (!(await maybeYield())) return;
-      for (const tool of this.store.workspace.listTools().slice(0, 80)) {
-        pushIfChanged("tool", tool.id, tool as unknown as Record<string, unknown>, {
-          title: labelOf(tool),
-          updatedAt: tool.updatedAt,
-        });
-      }
-      for (const qa of this.store.workspace.listQuickActions().slice(0, 60)) {
-        pushIfChanged("quick_action", qa.id, qa as unknown as Record<string, unknown>, {
-          title: labelOf(qa),
-          updatedAt: qa.updatedAt,
-        });
-      }
-
-      const liveState = {
-        activeRunCounts: this.activeCounts(),
-        liveRuns: this.liveRunSummaries() as unknown as Array<Record<string, unknown>>,
-        activeAsyncCommands: this.asyncCommands.listActiveSummaries() as unknown as Array<Record<string, unknown>>,
-        activeWakeupWatches: this.asyncWakeups.listActiveSummaries() as unknown as Array<Record<string, unknown>>,
-      };
-      const liveStateHash = hashStr(JSON.stringify(liveState));
-      const liveStateChanged = liveStateHash !== this.cloudProjectionLiveStateHash;
-
-      if (entities.length === 0 && messages.length === 0 && matterXrays.length === 0 && !liveStateChanged) {
-        this.cloudProjectionRetryCount = 0;
-        return;
-      }
-
-      // Push in size-bounded batches (<= 450KB each) so initial reconnects never hit proxy/Fastify body limits,
-      // and ONLY commit local content hashes AFTER the server acknowledges each batch.
-      const MAX_BATCH_BYTES = 450_000;
-      const providers = (this.listExternalProviders() as unknown as Array<Record<string, unknown>>).slice(0, 100);
-      const baseMeta = {
-        activeOrgId,
-        ...(secretary ? { secretaryAgentId: secretary.id } : {}),
-        providers,
-      };
-      let totalPendingJobs = 0;
-      let sentMetaAndLive = false;
-
-      // Sort active matter xrays first so running matters sync to Postgres before historical ones
-      matterXrays.sort((a, b) => Number(b.isActive) - Number(a.isActive));
-
-      const sendBatch = async (
-        batchEntities: typeof entities,
-        batchMessages: typeof messages,
-        batchXrays: typeof matterXrays,
-        includeMeta: boolean,
-        includeLive: boolean,
-      ) => {
-        const body: Record<string, unknown> = {
-          ...(includeMeta ? baseMeta : {}),
-          ...(batchEntities.length > 0 ? { entities: batchEntities.map((e) => e.item) } : {}),
-          ...(batchMessages.length > 0 ? { messages: batchMessages.map((m) => m.item) } : {}),
-          ...(batchXrays.length > 0 ? { matterXrays: batchXrays.map((x) => x.item) } : {}),
-          ...(includeLive ? { liveState } : {}),
-        };
-        const res = await this.cloudService.pushWorkspaceProjection(body);
-        for (const e of batchEntities) this.cloudProjectionEntityHashes.set(e.key, e.hash);
-        for (const m of batchMessages) {
-          this.cloudProjectionMsgHashes.set(m.messageId, m.hash);
-          const remaining = (pendingChannelMessageCounts.get(m.channelId) ?? 1) - 1;
-          pendingChannelMessageCounts.set(m.channelId, remaining);
-          if (remaining <= 0 && m.channelSig) {
-            this.cloudProjectionChannelSigs.set(m.channelId, m.channelSig);
-          }
-        }
-        for (const x of batchXrays) {
-          this.cloudProjectionXrayHashes.set(x.taskId, x.hash);
-          if (x.preSig) this.cloudProjectionMatterXraySigs.set(x.taskId, x.preSig);
-        }
-        if (includeLive) this.cloudProjectionLiveStateHash = liveStateHash;
-        if (res.pendingJobCount > 0) totalPendingJobs = Math.max(totalPendingJobs, res.pendingJobCount);
-      };
-
-      const chunkByBytes = <T extends { bytes: number }>(list: T[], maxCount: number): T[][] => {
-        const batches: T[][] = [];
-        let current: T[] = [];
-        let currentBytes = 0;
-        for (const entry of list) {
-          const itemBytes = entry.bytes;
-          if (current.length > 0 && (currentBytes + itemBytes > MAX_BATCH_BYTES || current.length >= maxCount)) {
-            batches.push(current);
-            current = [];
-            currentBytes = 0;
-          }
-          current.push(entry);
-          currentBytes += itemBytes;
-        }
-        if (current.length > 0) batches.push(current);
-        return batches;
-      };
-
-      const entityBatches = chunkByBytes(entities.slice(0, 500), 150);
-      const messageBatches = chunkByBytes(messages.slice(0, 400), 120);
-      const xrayBatches = chunkByBytes(matterXrays.slice(0, 50), 6);
-
-      if (entityBatches.length > 0) {
-        for (let i = 0; i < entityBatches.length; i += 1) {
-          if (this.closed) break;
-          await sendBatch(entityBatches[i]!, [], [], i === 0, i === 0 && liveStateChanged);
-          if (i === 0) sentMetaAndLive = true;
-        }
-      }
-
-      // Push active matter xrays right after entities so live/running matters land immediately
-      for (const batch of xrayBatches) {
-        if (this.closed) break;
-        const first = !sentMetaAndLive;
-        await sendBatch([], [], batch, first, first && liveStateChanged);
-        if (first) sentMetaAndLive = true;
-      }
-
-      for (const batch of messageBatches) {
-        if (this.closed) break;
-        const first = !sentMetaAndLive;
-        await sendBatch([], batch, [], first, first && liveStateChanged);
-        if (first) sentMetaAndLive = true;
-      }
-
-      if (!sentMetaAndLive && liveStateChanged && !this.closed) {
-        await sendBatch([], [], [], true, true);
-      }
-
-      this.cloudProjectionRetryCount = 0;
-      if (totalPendingJobs > 0) {
-        void this.drainCloudExecutionJobs();
-      }
-    } catch (err) {
-      pushFailed = true;
-      this.cloudProjectionRetryCount = Math.min(this.cloudProjectionRetryCount + 1, 5);
-      process.stderr.write(`Cloud workspace projection push failed (attempt ${this.cloudProjectionRetryCount}): ${errorMessage(err)}\n`);
-    } finally {
-      this.cloudProjectionInFlight = false;
-      if (!this.closed) {
-        if (pushFailed) {
-          const retryDelayMs = Math.min(30_000, 2_000 * Math.pow(2, this.cloudProjectionRetryCount - 1));
-          this.scheduleCloudWorkspaceProjectionSync(retryDelayMs, retryDelayMs);
-        } else if (this.cloudProjectionNeedsResync) {
-          this.cloudProjectionNeedsResync = false;
-          this.scheduleCloudWorkspaceProjectionSync(1_000, 2_500);
-        }
-      }
-    }
-  }
-
-  private async drainCloudExecutionJobs(): Promise<void> {
-    if (this.closed || !this.cloudService?.isSignedIn()) return;
-    if (this.cloudJobsDrainInFlight) {
-      this.cloudJobsDrainRequested = true;
-      return;
-    }
-    this.cloudJobsDrainInFlight = true;
-    try {
-      // Reconnect must drain the whole queue even if recent records are disabled.
-      const batchSize = 10;
-      const initial = this.cloudService.getStatusSnapshot();
-      do {
-        this.cloudJobsDrainRequested = false;
-        const jobs = await this.cloudService.claimWorkspaceExecutionJobs(batchSize);
-        for (const job of jobs) {
-          if (this.closed || !this.cloudService.isSignedIn()) return;
-          const current = this.cloudService.getStatusSnapshot();
-          if (current.user?.id !== initial.user?.id || current.serverUrl !== initial.serverUrl) return;
-          if (job.preferredDeviceId && job.preferredDeviceId !== current.deviceId) continue;
-          await this.executeClaimedCloudJob(job);
-        }
-        if (jobs.length < batchSize && !this.cloudJobsDrainRequested) break;
-      } while (!this.closed && this.cloudService.isSignedIn());
-    } catch {
-      // ignore transient network error; next reconnect or push retries
-    } finally {
-      this.cloudJobsDrainInFlight = false;
-    }
-  }
-
-  private async executeClaimedCloudJob(job: CloudInboundExecutionJob): Promise<void> {
-    try {
-      let result: unknown = null;
-      if (job.kind === "entity_mutation") {
-        const method = typeof job.requestPayload?.method === "string" ? job.requestPayload.method.trim() : "";
-        const args = job.requestPayload?.args && typeof job.requestPayload.args === "object"
-          ? (job.requestPayload.args as Record<string, unknown>)
-          : {};
-        if (method && !REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
-          result = await this.handle(method, args);
-        }
-      } else if (
-        job.kind === "matter_create"
-        || job.kind === "matter_instruct"
-        || job.kind === "send"
-        || job.kind === "background_submit"
-      ) {
-        const taskId = job.kind === "matter_create" && job.preferredDeviceId ? job.taskId : undefined;
-        const keepTaskId = taskId && /^(?:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}|matter_[a-z0-9_-]{1,48})$/i.test(taskId);
-        result = await this.handleInboundCloudRpc({
-          reqId: job.id,
-          sourceDeviceId: job.sourceDeviceId,
-          sourceDeviceName: "Keyline Cloud",
-          method: job.kind,
-          args: {
-            ...job.requestPayload,
-            ...(keepTaskId ? { [queuedMatterId]: taskId, requestId: job.requestPayload.requestId || job.id } : {}),
-          },
-        });
-      }
-      await this.cloudService.completeWorkspaceExecutionJob(job.id, {
-        ok: true,
-        ...(result && typeof result === "object" ? { result: result as Record<string, unknown> } : {}),
-      });
-      this.scheduleCloudWorkspaceProjectionSync(400);
-    } catch (err) {
-      await this.cloudService.completeWorkspaceExecutionJob(job.id, {
-        ok: false,
-        error: err instanceof Error ? err.message : String(err),
-      }).catch(() => {});
-    }
   }
 
   private async handleInboundCloudRpc(req: CloudInboundRpcRequest): Promise<unknown> {
@@ -14030,15 +13214,12 @@ export class AgentEngine {
       for (const rawAtt of args.attachments.slice(0, 6)) {
         if (!rawAtt || typeof rawAtt !== "object") continue;
         const att = rawAtt as Record<string, unknown>;
-        if (typeof att.cloudAttachmentId === "string" && att.cloudAttachmentId.trim()) {
-          const downloaded = await this.cloudService.downloadRelayAttachment(
-            att.cloudAttachmentId.trim(),
-            `web_rpc_${req.reqId}`,
-          );
+        if (typeof att.stagedAttachmentId === "string" && att.stagedAttachmentId.trim()) {
+          const staged = this.cloudService.consumeStagedAttachment(att.stagedAttachmentId.trim());
           prepared.push({
-            name: downloaded.filename,
-            mimeType: downloaded.mimeType,
-            stagedPath: downloaded.localPath,
+            name: staged.filename,
+            mimeType: staged.mimeType,
+            stagedPath: staged.localPath,
           });
         } else if (typeof att.artifactId === "string" && att.artifactId.trim()) {
           prepared.push({ artifactId: att.artifactId.trim() });
@@ -14061,84 +13242,10 @@ export class AgentEngine {
     return await this.handle(method, args);
   }
 
-  private async handleInboundWorkstationDispatch(dispatch: CloudInboundWorkstationDispatch): Promise<void> {
-    if (this.closed) return;
-    const materializedAttachments: Send["attachments"] = [];
-    for (const att of dispatch.attachments ?? []) {
-      if (att.attachmentId) {
-        const downloaded = await this.cloudService.downloadRelayAttachment(att.attachmentId, dispatch.dispatchId);
-        materializedAttachments.push({
-          name: downloaded.filename,
-          mimeType: downloaded.mimeType,
-          stagedPath: downloaded.localPath,
-        });
-      } else if (att.inlineBase64) {
-        materializedAttachments.push({
-          name: att.filename,
-          mimeType: att.mimeType,
-          base64: att.inlineBase64,
-        });
-      }
-    }
-
-    let channelId = DEFAULT_CHANNEL_ID;
-    if (dispatch.channelId) {
-      try {
-        this.store.workspace.getChannel(dispatch.channelId);
-        channelId = dispatch.channelId;
-      } catch { /* fallback */ }
-    }
-    let agentId: string | undefined;
-    if (dispatch.agentId) {
-      try {
-        agentId = this.store.workspace.getAgent(dispatch.agentId).id;
-      } catch { /* fallback */ }
-    }
-    if (!dispatch.channelId && agentId) {
-      const direct = this.store.workspace.listChannels(false).find(
-        (ch) => ch.kind === "direct" && ch.primaryAgentId === agentId,
-      );
-      if (direct) {
-        channelId = direct.id;
-      }
-    }
-
-    const receipt = this.send({
-      requestId: `cloud:${dispatch.dispatchId}`,
-      text: dispatch.text || (materializedAttachments.length > 0 ? "[附件]" : ""),
-      ...(materializedAttachments.length > 0 ? { attachments: materializedAttachments } : {}),
-      channelId,
-      ...(agentId ? { agentId } : {}),
-      ...(dispatch.executionSafetyMode ? { executionSafetyMode: dispatch.executionSafetyMode as ExecutionSafetyMode } : {}),
-      ...(dispatch.runtimeProviderId ? { runtimeProviderId: dispatch.runtimeProviderId } : {}),
-      connection: {
-        provider: "compatible",
-        model: "local-cli",
-        apiKey: null,
-        baseUrl: "",
-      },
-    });
-
-    this.remoteDispatchMeta.set(receipt.runId, {
-      dispatchId: dispatch.dispatchId,
-      sourceDeviceId: dispatch.sourceDeviceId,
-      channelId,
-    });
-    this.remoteDispatchRunIdByDispatchId.set(dispatch.dispatchId, receipt.runId);
-    this.cloudService.sendWorkstationStream({
-      dispatchId: dispatch.dispatchId,
-      targetDeviceId: dispatch.sourceDeviceId,
-      channelId,
-      runId: receipt.runId,
-      phase: "started",
-    });
-  }
-
   private markWorkspaceSyncDirty() {
     if (this.closed) return;
     const cfg = getBackupSyncConfig(this.store);
     if (cfg.provider === "none" || !cfg.autoSyncEnabled) return;
-    if (cfg.provider === "keyline_cloud" && !this.cloudService.canUsePersonalCloud()) return;
     this.workspaceSyncDirtyAt = Date.now();
     if (this.syncPushDebounceTimer) clearTimeout(this.syncPushDebounceTimer);
     this.syncPushDebounceTimer = setTimeout(() => {
@@ -14154,7 +13261,6 @@ export class AgentEngine {
     if (this.closed || process.env.KEYLINE_DISABLE_AUTO_SYNC === "1") return;
     const cfg = getBackupSyncConfig(this.store);
     if (cfg.provider === "none" || !cfg.autoSyncEnabled) return;
-    if (cfg.provider === "keyline_cloud" && !this.cloudService.canUsePersonalCloud()) return;
     this.refreshLocalSyncFolderWatcher();
     this.syncStartupTimer = setTimeout(() => {
       this.syncStartupTimer = undefined;
@@ -14374,9 +13480,7 @@ export class AgentEngine {
     }
     if (!this.workspaceSyncInFlight && process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
       const syncCfg = getBackupSyncConfig(this.store);
-      const syncReady = syncCfg.provider !== "none"
-        && syncCfg.autoSyncEnabled
-        && (syncCfg.provider !== "keyline_cloud" || this.cloudService.canUsePersonalCloud());
+      const syncReady = syncCfg.provider !== "none" && syncCfg.autoSyncEnabled;
       if (syncReady) {
         if (this.workspaceSyncDirtyAt > 0 && now - this.workspaceSyncDirtyAt >= 10_000) {
           this.workspaceSyncDirtyAt = 0;
@@ -16226,17 +15330,6 @@ export class AgentEngine {
       deltaTimer = undefined;
       if (!partialDirty) return;
       flushStreamingPartial();
-      const remoteMeta = this.remoteDispatchMeta.get(runId);
-      if (remoteMeta) {
-        this.cloudService.sendWorkstationStream({
-          dispatchId: remoteMeta.dispatchId,
-          targetDeviceId: remoteMeta.sourceDeviceId,
-          channelId: active.channelId,
-          runId,
-          phase: "delta",
-          fullText: partial,
-        });
-      }
       if (this.emitCustomEvent) {
         this.emitCustomEvent("agent-delta", {
           channelId: active.channelId,
@@ -17758,20 +16851,6 @@ export class AgentEngine {
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${activeProvider.kind}: ${status}`]));
       this.store.finish(runId, status, failure, groupContext);
-      const remoteMetaDone = this.remoteDispatchMeta.get(runId);
-      if (remoteMetaDone) {
-        this.remoteDispatchMeta.delete(runId);
-        this.remoteDispatchRunIdByDispatchId.delete(remoteMetaDone.dispatchId);
-        this.cloudService.sendWorkstationStream({
-          dispatchId: remoteMetaDone.dispatchId,
-          targetDeviceId: remoteMetaDone.sourceDeviceId,
-          channelId: active.channelId,
-          runId,
-          phase: status === "completed" ? "completed" : status === "stopped" ? "stopped" : "failed",
-          fullText: finalText,
-          ...(failure ? { error: failure } : {}),
-        });
-      }
       this.markWorkspaceSyncDirty();
       try {
         this.store.workspace.recordUsageLedger({
@@ -21726,10 +20805,6 @@ export class AgentEngine {
     if (this.syncPullDebounceTimer) {
       clearTimeout(this.syncPullDebounceTimer);
       this.syncPullDebounceTimer = undefined;
-    }
-    if (this.cloudProjectionTimer) {
-      clearTimeout(this.cloudProjectionTimer);
-      this.cloudProjectionTimer = undefined;
     }
     this.closeLocalSyncFolderWatcher();
     this.keylineAI.reset();

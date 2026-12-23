@@ -692,7 +692,6 @@ export function AgentWorkspaceWindow({
       setAccountAuthModal({ ...options, open: true });
     });
   }, []);
-  const [dispatchTarget, setDispatchTarget] = useState<{ deviceId: string; account: string } | null>(null);
   const [singleTurnRuntimeOverride, setSingleTurnRuntimeOverride] = useState<{
     channelId: string;
     providerId: string;
@@ -1040,10 +1039,6 @@ export function AgentWorkspaceWindow({
   const [teamHub, setTeamHub] = useState<{ id: string } | null>(null);
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
-  const selectedWorkstationDeviceId = dispatchTarget?.deviceId ?? null;
-  const setSelectedWorkstationDeviceId = (deviceId: string | null) => {
-    setDispatchTarget(teamAccount && deviceId ? { deviceId, account: teamAccount } : null);
-  };
   const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string } | null>(null);
   const remoteDevice = remoteAccess && !cloudInactive && remoteAccess.account === teamAccount && cloudStatus
     ? otherComputers(cloudStatus).find(d => d.deviceId === remoteAccess.deviceId)
@@ -1784,9 +1779,6 @@ export function AgentWorkspaceWindow({
     () => isTauri() && teamAccount && !cloudInactive ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
     [cloudStatus?.devices, teamAccount, cloudInactive],
   );
-  // A dropped connection or a sign-out must never turn a remote draft into a local send.
-  const unavailableTarget = !!dispatchTarget && (dispatchTarget.account !== teamAccount ||
-    !onlinePeerWorkstations.some(d => d.deviceId === dispatchTarget.deviceId));
 
   const primaryAgentEngineConsistency = useMemo(() => {
     if (!primaryAgent) return null;
@@ -1801,13 +1793,6 @@ export function AgentWorkspaceWindow({
     currentChannel && singleTurnRuntimeOverride?.channelId === currentChannel.id
       ? singleTurnRuntimeOverride
       : null;
-
-  const currentChannelRemoteRuns = useMemo(() => {
-    if (!currentChannel || !cloudStatus?.activeRemoteRuns?.length) return [];
-    return cloudStatus.activeRemoteRuns
-      .filter((r) => !r.channelId || r.channelId === currentChannel.id)
-      .slice(0, 2);
-  }, [cloudStatus?.activeRemoteRuns, currentChannel]);
 
   const runningRun = bundle?.snapshot.runs.find((r) => r.status === "running");
   const hasRuns = Boolean(bundle?.snapshot.runs.length);
@@ -2225,7 +2210,7 @@ export function AgentWorkspaceWindow({
     ? (section === "browser" ? browserMainSurface : toolSurface)
     : section === "chat" && !partnerConfigMode && docSidebarOpen ? partnerPanel : null;
   const chatContext = useWorkbenchContext(
-    currentChannel && !isExternalChannel(currentChannel) && !selectedWorkstationDeviceId ? partnerSurface : null,
+    currentChannel && !isExternalChannel(currentChannel) ? partnerSurface : null,
     activeOrgId, currentChannel ? "channel:" + currentChannel.id : undefined,
   );
 
@@ -2234,13 +2219,6 @@ export function AgentWorkspaceWindow({
   ) => {
     const text = payload.text.trim();
     if (!text && payload.attachments.length === 0) return false;
-    if (unavailableTarget) {
-      setError(cloudInactive
-        ? trNow("远程访问需开通个人云服务。草稿已保留，可切回本机发送。", "Remote access requires personal cloud. Your draft is saved. Select Local to send.")
-        : trNow("远程电脑不可用，草稿已保留。请等待它上线或重新选择执行电脑。",
-          "Remote computer unavailable. Your draft is kept. Reconnect or select a computer."));
-      return false;
-    }
     setSending(true);
     setError("");
     const knownAgents = bundle?.agents ?? [];
@@ -2258,17 +2236,6 @@ export function AgentWorkspaceWindow({
         encodeDraftAttachments(payload.attachments),
         prepare && !creatingPartner ? prepare(text) : text,
       ]);
-      if (selectedWorkstationDeviceId) {
-        await workspaceRpc("cloud_workstation_dispatch", {
-          targetDeviceId: selectedWorkstationDeviceId,
-          text,
-          channelId: targetChannelId,
-          ...(primaryAgent?.id ? { agentId: primaryAgent.id } : {}),
-          ...(attachments.length > 0 ? { attachments } : {}),
-        });
-        chatScroll.scrollToBottom("instant");
-        return true;
-      }
       if (creatingPartner) {
         const created = await workspaceRpc<MatterSummary>("matter_create", {
           text, orgId: activeOrgId, channelId: targetChannelId, replyFormat: "partner_creation",
@@ -2308,9 +2275,6 @@ export function AgentWorkspaceWindow({
     chatScroll.scrollToBottom,
     loadBundle,
     primaryAgent?.id,
-    selectedWorkstationDeviceId,
-    unavailableTarget,
-    cloudInactive,
     singleTurnRuntimeOverride,
   ]);
 
@@ -8144,7 +8108,6 @@ export function AgentWorkspaceWindow({
                 : resolveActiveDirectChannel(next.channels, "", next.agents);
               setFirstChatId(agentId ? direct?.id : undefined);
               setChannelId(direct?.id ?? "");
-              setSelectedWorkstationDeviceId(null);
               setSection("chat");
               requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
             }}
@@ -9791,53 +9754,7 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
-              {currentChannelRemoteRuns.length > 0 && (
-                <div className="pp-cloud-banner-stack">
-                  {currentChannelRemoteRuns.map((run) => (
-                    <div key={run.dispatchId} className="pp-cloud-banner is-remote-run" role="status">
-                      <div className="pp-cloud-banner-copy">
-                        <span className="pp-cloud-badge is-accent">
-                          {tr("远端工位 · {device}（{status}）", "Remote Workstation · {device} ({status})", {
-                            device: deviceNameForId(cloudStatus, run.targetDeviceId, run.targetDeviceName),
-                            status: run.phase === "completed"
-                              ? tr("已完成", "Completed")
-                              : run.phase === "failed"
-                                ? tr("失败", "Failed")
-                                : run.phase === "stopped"
-                                  ? tr("已停止", "Stopped")
-                                  : tr("执行中…", "Running…"),
-                          })}
-                        </span>
-                        <span className="pp-cloud-banner-sub">
-                          {run.error
-                            ? run.error
-                            : run.text
-                              ? run.text.slice(-260)
-                              : (run.prompt ? tr("已派发：{prompt}", "Dispatched: {prompt}", { prompt: run.prompt.slice(0, 100) }) : tr("等待工位响应…", "Waiting for workstation response…"))}
-                        </span>
-                      </div>
-                      {(run.phase === "dispatching" || run.phase === "started" || run.phase === "delta" || run.phase === "thinking" || run.phase === "tool") && (
-                        <div className="pp-cloud-banner-actions">
-                          <Button
-                            variant="capsule"
-                            size="small"
-                            onClick={() => {
-                              void workspaceRpc("cloud_workstation_stop", {
-                                dispatchId: run.dispatchId,
-                                targetDeviceId: run.targetDeviceId,
-                              });
-                            }}
-                          >
-                            {tr("停止", "Stop")}
-                          </Button>
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {!selectedWorkstationDeviceId && primaryAgentEngineConsistency?.silentDowngradeBlocked && !activeSingleTurnOverride && (
+              {primaryAgentEngineConsistency?.silentDowngradeBlocked && !activeSingleTurnOverride && (
                 <div className="pp-cloud-banner-stack">
                   <div className="pp-cloud-banner is-guardrail" role="alert">
                     <div className="pp-cloud-banner-copy">
@@ -9858,15 +9775,20 @@ export function AgentWorkspaceWindow({
                       )}
                     </div>
                     <div className="pp-cloud-banner-actions">
-                      {primaryAgentEngineConsistency.matchingRemoteDevices[0] && (
-                        <Button
-                          variant="filled"
-                          size="small"
-                          onClick={() => setSelectedWorkstationDeviceId(primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceId)}
-                        >
-                          {tr("在「{device}」上运行", "Run on \"{device}\"", { device: primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceName })}
-                        </Button>
-                      )}
+                      {primaryAgentEngineConsistency.matchingRemoteDevices[0] && (() => {
+                        const target = onlinePeerWorkstations.find(
+                          d => d.deviceId === primaryAgentEngineConsistency.matchingRemoteDevices[0]!.deviceId,
+                        );
+                        return target ? (
+                          <Button
+                            variant="filled"
+                            size="small"
+                            onClick={() => openRemoteDevice(target)}
+                          >
+                            {tr("打开「{device}」工作台", "Open \"{device}\"", { device: deviceDisplayName(target) })}
+                          </Button>
+                        ) : null;
+                      })()}
                       {primaryAgentEngineConsistency.canInstallLocally && !isKeylineRuntime(primaryProvider) && (
                         <Button
                           variant="capsule"
@@ -9894,37 +9816,19 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
-              {(onlinePeerWorkstations.length > 0 || selectedWorkstationDeviceId || activeSingleTurnOverride) && (
-                <div className="pp-cloud-workstation-bar" role="region" aria-label={tr("执行工位选择", "Execution workstation selector")}>
+              {(onlinePeerWorkstations.length > 0 || activeSingleTurnOverride) && (
+                <div className="pp-cloud-workstation-bar" role="region" aria-label={tr("在线电脑工作台", "Online computer workstations")}>
                   <span className="pp-cloud-workstation-label">
-                    {unavailableTarget
-                      ? cloudInactive
-                        ? tr("远程访问需开通个人云服务，可切回本机", "Remote access requires personal cloud. Select Local to continue.")
-                        : tr("远程电脑不可用，请等待上线或切回本机", "Remote computer unavailable. Reconnect or select Local.")
-                      : selectedWorkstationDeviceId
-                      ? tr("将在「{device}」执行", "Will run on \"{device}\"", {
-                        device: deviceNameForId(cloudStatus, selectedWorkstationDeviceId, tr("远端工位", "Remote Workstation")),
-                      })
-                      : tr("工作台：本机", "Workstation: Local")}
+                    {tr("工作台：本机", "Workstation: Local")}
                   </span>
-                  {(onlinePeerWorkstations.length > 0 || selectedWorkstationDeviceId) && (
+                  {onlinePeerWorkstations.length > 0 && (
                     <div className="pp-cloud-workstation-pills">
-                      <button
-                        type="button"
-                        className={`pp-cloud-workstation-pill${!selectedWorkstationDeviceId ? " is-active" : ""}`}
-                        onClick={() => setSelectedWorkstationDeviceId(null)}
-                      >
-                        {tr("本机", "Local")}
-                      </button>
                       {onlinePeerWorkstations.map((dev) => (
                         <button
                           key={dev.deviceId}
                           type="button"
-                          className={`pp-cloud-workstation-pill${selectedWorkstationDeviceId === dev.deviceId ? " is-active" : ""}`}
-                          onClick={() => {
-                            setSelectedWorkstationDeviceId(dev.deviceId);
-                            setSingleTurnRuntimeOverride(null);
-                          }}
+                          className="pp-cloud-workstation-pill"
+                          onClick={() => openRemoteDevice(dev)}
                         >
                           <span className="pp-cloud-online-dot" aria-hidden="true" />
                           {deviceDisplayName(dev)}
@@ -9932,7 +9836,7 @@ export function AgentWorkspaceWindow({
                       ))}
                     </div>
                   )}
-                  {activeSingleTurnOverride && !selectedWorkstationDeviceId && (
+                  {activeSingleTurnOverride && (
                     <span className="pp-cloud-override-pill">
                       {tr("仅本次临时改用：{name}", "One-turn override: {name}", { name: activeSingleTurnOverride.providerName })}
                       <button

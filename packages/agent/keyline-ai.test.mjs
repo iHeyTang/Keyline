@@ -229,8 +229,10 @@ test("weekly AI quota is available before first use and independent of personal 
   }));
   assert.equal(cloud.getStatusSnapshot().personalCloudEnabled, false);
   assert.equal(cloud.canUsePersonalCloud(), false);
-  assert.throws(() => cloud.setProjectionEnabled(true, "test-1", "https://cloud.test"), /开通个人云服务/);
-  assert.deepEqual(await cloud.claimWorkspaceExecutionJobs(), []);
+  await assert.rejects(
+    cloud.uploadRelayAttachment({ targetDeviceId: "dev-1", filename: "a.txt", mimeType: "text/plain", data: Buffer.from("hi") }),
+    /开通个人云服务/,
+  );
   const ai = new KeylineAiAdapter(cloud);
   const first = await ai.quota();
   assert.equal(first.coverage, "live_quota");
@@ -245,10 +247,8 @@ test("weekly AI quota is available before first use and independent of personal 
   assert.equal(current.windows[0].remainingPercent, 90);
   await cloud.handleWsMessage(JSON.stringify({ type: "pong", personalCloudEnabled: true }));
   assert.ok(cloud.canUsePersonalCloud());
-  cloud.setProjectionEnabled(true, "test-1", "https://cloud.test");
-  assert.ok(cloud.projectionEnabled());
   await cloud.handleWsMessage(JSON.stringify({ type: "pong", personalCloudEnabled: false }));
-  assert.equal(cloud.projectionEnabled(), false);
+  assert.equal(cloud.canUsePersonalCloud(), false);
   await cloud.handleWsMessage(JSON.stringify({ type: "pong", personalCloudEnabled: true }));
-  assert.ok(cloud.projectionEnabled());
+  assert.ok(cloud.canUsePersonalCloud());
 });

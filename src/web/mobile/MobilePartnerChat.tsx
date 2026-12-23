@@ -225,7 +225,7 @@ export function MobilePartnerChat({
         role: "user",
         text,
         attachments: attachments.map((a) => ({
-          id: a.cloudAttachmentId,
+          id: a.stagedAttachmentId,
           name: a.name,
           mimeType: a.mimeType,
           size: a.sizeBytes ?? 0,

@@ -945,15 +945,13 @@ function DeviceBackupPreferences({ location, cloudInactive, onOpenAccount, onOpe
           <div className="sync-disclosure-copy">
             <span className="settings-row-label">{tr("双向同步（高级）", "Two-way Sync (Advanced)")}</span>
             <span className="settings-row-description">
-              {cloudInactive && sync?.provider === "keyline_cloud"
-                ? tr("同步已暂停，请开通个人云服务。", "Sync paused. Activate personal cloud to resume.")
-                : syncActive ? [
+              {syncActive ? [
                 getProviderTitle(sync.provider),
                 sync.autoSyncEnabled ? tr("自动同步已开启", "Automatic sync on") : tr("手动同步", "Manual sync"),
                 sync.lastSyncStatus === "error" && tr("上次同步失败", "Last sync failed"),
               ].filter(Boolean).join(" · ") : tr(
-                "在多台电脑间合并资料。换机和远程访问都无需开启。",
-                "Merge data across computers. Migration and remote access work without sync.",
+                "通过自带云盘或自建存储服务在多台电脑间合并资料。换机和远程访问都无需开启。",
+                "Merge data across computers using your own drive or self-hosted storage. Migration and remote access work without sync.",
               )}
             </span>
           </div>

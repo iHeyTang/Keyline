@@ -173,7 +173,7 @@ export function MobileNewTaskPage({
                 <span>{tr("添加附件", "Add File")}</span>
               </button>
               {attachments.map((attachment) => (
-                <span key={attachment.cloudAttachmentId} className="m-composer-att-chip">
+                <span key={attachment.stagedAttachmentId} className="m-composer-att-chip">
                   <span>{attachment.name}</span>
                   <button
                     type="button"
@@ -181,7 +181,7 @@ export function MobileNewTaskPage({
                     aria-label={tr("移除 {name}", "Remove {name}", { name: attachment.name })}
                     disabled={submitting}
                     onClick={() => setAttachments((previous) => previous.filter(
-                      (item) => item.cloudAttachmentId !== attachment.cloudAttachmentId,
+                      (item) => item.stagedAttachmentId !== attachment.stagedAttachmentId,
                     ))}
                   >
                     ×

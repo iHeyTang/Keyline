@@ -1,6 +1,6 @@
 // Account services shared by the desktop and web workbench.
 type AiAllowance = { dailyTokens: number; packTokens?: never } | { packTokens: number; dailyTokens?: never };
-type CloudCapacity = { storageMB: number; retentionDays: number; hubItems?: number | null };
+type CloudCapacity = { storageMB?: number; retentionDays?: number; hubItems?: number | null };
 
 export type ServicePlan = {
   id: string;
@@ -31,9 +31,9 @@ export interface ServiceSummary {
   // Servers before personal sharing omit both counters. Never infer ownership from team limits.
   cloud: {
     enabled?: boolean;
-    storageMB: number | null;
-    usedBytes: number;
-    retentionDays: number;
+    storageMB?: number | null;
+    usedBytes?: number;
+    retentionDays?: number;
     hubItems?: number | null;
     usedHubItems?: number;
   };
@@ -96,8 +96,12 @@ export async function readEntitlements(
           resetPeriodDays: ai.resetPeriodDays, packRemainingPercent: ai.packRemainingPercent,
         },
         cloud: {
-          enabled: cloud.enabled, storageMB: cloud.storageMB, usedBytes: cloud.usedBytes,
-          retentionDays: cloud.retentionDays, hubItems: cloud.hubItems, usedHubItems: cloud.usedHubItems,
+          enabled: cloud.enabled,
+          ...(cloud.storageMB !== undefined ? { storageMB: cloud.storageMB } : {}),
+          ...(cloud.usedBytes !== undefined ? { usedBytes: cloud.usedBytes } : {}),
+          ...(cloud.retentionDays !== undefined ? { retentionDays: cloud.retentionDays } : {}),
+          hubItems: cloud.hubItems,
+          usedHubItems: cloud.usedHubItems,
         },
       },
     };

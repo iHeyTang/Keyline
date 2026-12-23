@@ -25,10 +25,9 @@ export type SyncProviderId =
   | "icloud"
   | "nutstore"
   | "dropbox"
-  | "self_hosted"
-  | "keyline_cloud";
+  | "self_hosted";
 
-export type SyncTransport = "folder" | "webdav" | "git" | "keyline_cloud";
+export type SyncTransport = "folder" | "webdav" | "git";
 export type SyncNutstoreTransport = "webdav" | "folder";
 export type SyncSelfHostedTransport = "webdav" | "folder" | "git";
 
@@ -847,256 +846,6 @@ export class GitSyncDriver implements SyncStorageDriver {
   }
 }
 
-export interface KeylineCloudDriverTransport {
-  readonly serverUrl: string;
-  readonly deviceId: string;
-  isSignedIn(): boolean;
-  authenticatedJson<T>(
-    path: string,
-    init?: { method?: string; headers?: Record<string, string>; body?: unknown },
-  ): Promise<T>;
-  fetchImpl?: typeof fetch;
-}
-
-const CLOUD_INLINE_PUSH_LIMIT_BYTES = 131_072;
-
-/**
- * First-class Official Keyline Cloud driver implementing the unified `SyncStorageDriver` contract.
- * Uses Keyline-Cloud incremental push/pull APIs, SHA-256 content-hash deduplication,
- * and S3-compatible presigned URLs for payloads larger than 128 KB.
- */
-export class KeylineCloudSyncDriver implements SyncStorageDriver {
-  readonly provider: SyncProviderId = "keyline_cloud";
-  readonly transport: SyncTransport = "keyline_cloud";
-  readonly locationLabel: string;
-  private readonly cloud?: KeylineCloudDriverTransport;
-  private readonly serverUrl: string;
-  private readonly fetchImpl: typeof fetch;
-
-  constructor(opts?: { serverUrl?: string; cloud?: KeylineCloudDriverTransport; fetchImpl?: typeof fetch }) {
-    this.cloud = opts?.cloud;
-    const rawUrl = (opts?.cloud?.serverUrl || opts?.serverUrl || "https://keyline.iheytang.com").trim().replace(/\/+$/, "");
-    this.serverUrl = rawUrl === "https://cloud.keyline.ai" ? "https://keyline.iheytang.com" : rawUrl;
-    this.locationLabel = this.serverUrl;
-    this.fetchImpl = opts?.cloud?.fetchImpl ?? opts?.fetchImpl ?? fetch;
-  }
-
-  private requireCloud(): KeylineCloudDriverTransport {
-    if (!this.cloud || !this.cloud.isSignedIn()) {
-      throw new Error("请先登录 Keyline 官方云账号后再使用官方云同步。");
-    }
-    return this.cloud;
-  }
-
-  async list(prefix = ""): Promise<SyncRemoteEntry[]> {
-    const cloud = this.requireCloud();
-    const norm = normalizeSyncRelPath(prefix);
-    const qs = norm ? `?prefix=${encodeURIComponent(norm)}` : "";
-    const res = await cloud.authenticatedJson<{
-      ok: boolean;
-      entries: Array<{ path: string; size: number; mtimeMs: number; etag?: string }>;
-    }>(`/v1/sync/list${qs}`, { method: "GET" });
-    return (res.entries ?? []).map((e) => ({
-      path: e.path,
-      size: Number(e.size) || 0,
-      mtimeMs: Number(e.mtimeMs) || 0,
-      ...(e.etag ? { etag: e.etag } : {}),
-      isDir: false,
-    }));
-  }
-
-  async read(relPath: string): Promise<Buffer | null> {
-    const cloud = this.requireCloud();
-    const norm = normalizeSyncRelPath(relPath);
-    try {
-      const res = await cloud.authenticatedJson<{
-        ok: boolean;
-        inlineBase64?: string;
-        downloadUrl?: string;
-      }>("/v1/sync/presign-download", {
-        method: "POST",
-        body: { path: norm },
-      });
-      if (typeof res.inlineBase64 === "string") {
-        return Buffer.from(res.inlineBase64, "base64");
-      }
-      if (res.downloadUrl) {
-        const dl = await this.fetchImpl(res.downloadUrl, { method: "GET" });
-        if (dl.status === 404) return null;
-        if (!dl.ok) {
-          throw new Error(`下载云端对象失败（HTTP ${dl.status}）：${norm}`);
-        }
-        return Buffer.from(await dl.arrayBuffer());
-      }
-      return null;
-    } catch (err) {
-      const status = (err as { statusCode?: number })?.statusCode;
-      if (status === 404) return null;
-      throw err;
-    }
-  }
-
-  async write(relPath: string, data: Buffer): Promise<void> {
-    const cloud = this.requireCloud();
-    const norm = normalizeSyncRelPath(relPath);
-    const sha256 = createHash("sha256").update(data).digest("hex");
-
-    if (data.byteLength <= CLOUD_INLINE_PUSH_LIMIT_BYTES) {
-      await cloud.authenticatedJson("/v1/sync/push", {
-        method: "POST",
-        body: {
-          deviceId: cloud.deviceId,
-          items: [
-            {
-              path: norm,
-              deviceId: cloud.deviceId,
-              entityType: norm.startsWith("devices/") && norm.includes("/threads/") ? "thread" : "blob",
-              entityId: norm,
-              op: "upsert",
-              sha256,
-              sizeBytes: data.byteLength,
-              contentBase64: data.toString("base64"),
-            },
-          ],
-        },
-      });
-      return;
-    }
-
-    const presigned = await cloud.authenticatedJson<{
-      ok: boolean;
-      alreadyExists: boolean;
-      objectKey: string;
-      uploadUrl?: string;
-      headers?: Record<string, string>;
-    }>("/v1/sync/presign-upload", {
-      method: "POST",
-      body: {
-        sha256,
-        sizeBytes: data.byteLength,
-        contentType: norm.endsWith(".json") ? "application/json" : "application/octet-stream",
-      },
-    });
-
-    if (!presigned.alreadyExists && presigned.uploadUrl) {
-      const putRes = await this.fetchImpl(presigned.uploadUrl, {
-        method: "PUT",
-        headers: {
-          "content-type": norm.endsWith(".json") ? "application/json" : "application/octet-stream",
-          ...(presigned.headers ?? {}),
-        },
-        body: new Uint8Array(data),
-      });
-      if (!putRes.ok) {
-        throw new Error(`上传云端大对象失败（HTTP ${putRes.status}）：${norm}`);
-      }
-    }
-
-    await cloud.authenticatedJson("/v1/sync/push", {
-      method: "POST",
-      body: {
-        deviceId: cloud.deviceId,
-        items: [
-          {
-            path: norm,
-            deviceId: cloud.deviceId,
-            entityType: norm.startsWith("devices/") && norm.includes("/threads/") ? "thread" : "blob",
-            entityId: norm,
-            op: "upsert",
-            sha256,
-            sizeBytes: data.byteLength,
-            objectKey: presigned.objectKey,
-          },
-        ],
-      },
-    });
-  }
-
-  async delete(relPath: string): Promise<void> {
-    const cloud = this.requireCloud();
-    const norm = normalizeSyncRelPath(relPath);
-    await cloud.authenticatedJson("/v1/sync/push", {
-      method: "POST",
-      body: {
-        deviceId: cloud.deviceId,
-        items: [{ path: norm, op: "delete" }],
-      },
-    });
-  }
-
-  async stat(relPath: string): Promise<SyncRemoteEntry | null> {
-    const cloud = this.requireCloud();
-    const norm = normalizeSyncRelPath(relPath);
-    try {
-      const res = await cloud.authenticatedJson<{
-        ok: boolean;
-        entry: { path: string; size: number; mtimeMs: number; etag?: string };
-      }>(`/v1/sync/stat?path=${encodeURIComponent(norm)}`, { method: "GET" });
-      if (!res.entry) return null;
-      return {
-        path: res.entry.path,
-        size: Number(res.entry.size) || 0,
-        mtimeMs: Number(res.entry.mtimeMs) || 0,
-        ...(res.entry.etag ? { etag: res.entry.etag } : {}),
-        isDir: false,
-      };
-    } catch (err) {
-      const status = (err as { statusCode?: number })?.statusCode;
-      if (status === 404) return null;
-      throw err;
-    }
-  }
-
-  async testConnection(): Promise<SyncConnectionTestResult> {
-    const started = Date.now();
-    if (!this.cloud || !this.cloud.isSignedIn()) {
-      return {
-        ok: false,
-        provider: "keyline_cloud",
-        transport: "keyline_cloud",
-        resolvedLocation: this.locationLabel,
-        latencyMs: Date.now() - started,
-        writable: false,
-        message: "请先登录 Keyline 官方云账号后再开启云同步。",
-      };
-    }
-    try {
-      const [me, devs] = await Promise.all([
-        this.cloud.authenticatedJson<{ ok: boolean; user: { email: string; region: string } }>("/v1/auth/me", { method: "GET" }),
-        this.cloud.authenticatedJson<{ ok: boolean; devices: Array<{ deviceId: string; online: boolean }> }>("/v1/devices", { method: "GET" }),
-      ]);
-      const count = Array.isArray(devs.devices) ? devs.devices.length : 1;
-      return {
-        ok: true,
-        provider: "keyline_cloud",
-        transport: "keyline_cloud",
-        resolvedLocation: `${this.serverUrl} (${me.user.region})`,
-        latencyMs: Date.now() - started,
-        writable: true,
-        deviceCount: count,
-        message: `Keyline 官方云连接正常（账号 ${me.user.email}，区域 ${me.user.region}，共 ${count} 台设备）。`,
-      };
-    } catch (err) {
-      return {
-        ok: false,
-        provider: "keyline_cloud",
-        transport: "keyline_cloud",
-        resolvedLocation: this.locationLabel,
-        latencyMs: Date.now() - started,
-        writable: false,
-        message: `Keyline 官方云连接检查失败：${err instanceof Error ? err.message : String(err)}`,
-      };
-    }
-  }
-}
-
-/** Backwards-compatible export alias. */
-export class KeylineCloudReservedDriver extends KeylineCloudSyncDriver {
-  constructor(serverUrl?: string) {
-    super({ serverUrl });
-  }
-}
-
 function detectDropboxRoot(home: string): string | undefined {
   // 1. Official Dropbox info.json (macOS / Linux / Windows)
   const infoCandidates = [
@@ -1211,13 +960,6 @@ export function detectSyncProviderEnvironments(
         ...(oneDriveRoot ? { suggestedFolderPath: join(oneDriveRoot, DEFAULT_SYNC_SUBDIR) } : {}),
         note: "支持群晖/威联通 NAS、Nextcloud、Alist 等通用 WebDAV、任意自定义同步目录（OneDrive / Syncthing）或私有 Git 仓库。",
       },
-      keyline_cloud: {
-        provider: "keyline_cloud",
-        available: true,
-        detected: true,
-        comingSoon: false,
-        note: "Keyline 官方云同步与加密 WebSocket 实时协同（支持自定义 Server URL、跨设备同事工位与异机审批），可从任意自带云盘无损切换。",
-      },
     },
   };
 }
@@ -1235,21 +977,12 @@ export interface CreateSyncDriverConfig {
   gitRepoDir?: string;
   gitRemoteUrl?: string;
   gitBranch?: string;
-  cloudServerUrl?: string;
-  cloudTransport?: KeylineCloudDriverTransport;
   fetchImpl?: typeof fetch;
 }
 
 export function createSyncStorageDriver(cfg: CreateSyncDriverConfig): SyncStorageDriver {
   if (cfg.provider === "none") {
     throw new Error("跨设备同步当前未开启，请先选择同步云盘。");
-  }
-  if (cfg.provider === "keyline_cloud") {
-    return new KeylineCloudSyncDriver({
-      serverUrl: cfg.cloudServerUrl,
-      cloud: cfg.cloudTransport,
-      fetchImpl: cfg.fetchImpl,
-    });
   }
   if (cfg.provider === "icloud" || cfg.provider === "dropbox") {
     const dir = cfg.syncFolderPath?.trim();

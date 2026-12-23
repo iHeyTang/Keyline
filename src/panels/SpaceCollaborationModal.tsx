@@ -267,7 +267,7 @@ export function SpaceMembersSection({
         <>
           {personalSharing && (
             <p className="kl-space-note">
-              {tr("资源和文件归分享者。管理员可管理成员、邀请和本团队的访问权限。", "Members own what they share. Admins manage members, invitations and this team’s access.")}
+              {tr("共享的伙伴、技能和小工具归分享者所有。管理员可管理成员、邀请和本团队的访问权限。", "Members own what they share. Admins manage members, invitations and this team’s access.")}
             </p>
           )}
           {latestInvite && (

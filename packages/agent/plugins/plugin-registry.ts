@@ -729,7 +729,6 @@ function parseConnectorContributions(
       ...(accountOnly ? { accountOnly: true } : {}),
       ...(typeof conn.defaultPushTarget === "string" && conn.defaultPushTarget.trim() ? { defaultPushTarget: conn.defaultPushTarget.trim().slice(0, 120) } : {}),
       ...(typeof conn.subscriptionSlug === "string" && conn.subscriptionSlug.trim() ? { subscriptionSlug: conn.subscriptionSlug.trim().slice(0, 80) } : {}),
-      ...(typeof conn.webhookHistory === "boolean" ? { webhookHistory: conn.webhookHistory } : {}),
       ...(typeof conn.webhookSigningKey === "boolean" ? { webhookSigningKey: conn.webhookSigningKey } : {}),
       ...(legacyConfigSecrets?.length ? { legacyConfigSecrets } : {}),
       ...(stripProactiveMetadataKeys?.length ? { stripProactiveMetadataKeys } : {}),

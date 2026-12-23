@@ -83,59 +83,6 @@ test("access requires a current account, explicit desktop target and a compatibl
   await assert.rejects(rpc({}), /账号已切换/);
 });
 
-test("a reconnect claims more than one batch without enabling recent records or accepting another target", async (t) => {
-  const { cloud, engine } = await setup(t);
-  assert.equal(cloud.projectionEnabled(), false);
-  const target = cloud.getStatusSnapshot().deviceId;
-  const jobs = Array.from({ length: 13 }, (_, i) => ({ id: i, preferredDeviceId: i === 3 ? "elsewhere" : target }));
-  const received = [];
-  cloud.claimWorkspaceExecutionJobs = async (limit) => jobs.splice(0, limit);
-  engine.executeClaimedCloudJob = async (job) => {
-    received.push(job.id);
-  };
-  await engine.drainCloudExecutionJobs();
-  assert.deepEqual(received, [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
-});
-
-test("queued tasks retain the cloud ID and a repeated claim does not create duplicate tasks", async (t) => {
-  const { cloud, engine, store } = await setup(t);
-  const provider = store.workspace.upsertProvider({
-    id: "rt:test-local",
-    name: "Test",
-    kind: "cli_process",
-    available: true,
-    command: "test-cli",
-  });
-  const { orgId, agentId } = engine.handle("first_use_begin", { runtimeProviderId: provider.id });
-  const taskId = randomUUID();
-  const job = {
-    id: randomUUID(),
-    taskId,
-    preferredDeviceId: cloud.getStatusSnapshot().deviceId,
-    sourceDeviceId: "other",
-    kind: "matter_create",
-    requestPayload: {
-      orgId,
-      ownerAgentId: agentId,
-      text: "test",
-      title: "test",
-      requestId: randomUUID(),
-    },
-  };
-  const completed = [];
-  cloud.completeWorkspaceExecutionJob = async (id, receipt) => {
-    completed.push(receipt);
-  };
-  await engine.executeClaimedCloudJob(job);
-  await engine.executeClaimedCloudJob(job);
-  assert.equal(completed.length, 2);
-  for (const receipt of completed) {
-    assert.equal(receipt.ok, true, receipt.error);
-    assert.equal(receipt.result.task.id, taskId);
-  }
-  assert.equal(store.background.task(taskId).text, "test");
-});
-
 test("the remote workspace reads and edits the selected engine without populating the local store", async (t) => {
   const { cloud, engine, request, store } = await setup(t);
   const host = await setup(t);
@@ -159,7 +106,6 @@ test("the remote workspace reads and edits the selected engine without populatin
   assert.equal(host.store.workspace.getDocument(doc.id).content, "Remote notes");
   assert.equal(store.workspace.findDocument(doc.id), undefined);
   assert.equal(store.workspace.listOrganizations().length, 0);
-  assert.equal(cloud.projectionEnabled(), false);
 });
 
 test("device-scoped reads preserve pages, structured fields and approval choices", async (t) => {
@@ -206,7 +152,7 @@ test("remote submissions stage only user-provided bytes, bind uploads to the sel
   cloud.uploadRelayAttachment = async (data) => {
     uploads++;
     assert.deepEqual(data, { targetDeviceId: "host", filename: upload.name, mimeType: upload.mimeType, data: large });
-    return { attachmentId: "file-1" };
+    return { stagedAttachmentId: "stg_file_1" };
   };
   for (const invalid of [{ stagedPath: "/local" }, { contextId: "local" }, { name: "a", base64: "bad" }]) {
     await assert.rejects(rpc([upload, invalid]));
@@ -221,13 +167,13 @@ test("remote submissions stage only user-provided bytes, bind uploads to the sel
     mentions: ["writer"], executionSafetyMode: "readonly",
     attachments: [
       { artifactId: "report" }, { name: "message.txt", mimeType: "text/plain", base64: "YWJj" },
-      { name: upload.name, mimeType: upload.mimeType, cloudAttachmentId: "file-1" },
+      { name: upload.name, mimeType: upload.mimeType, stagedAttachmentId: "stg_file_1" },
     ],
   });
   assert.equal(uploads, 1);
   cloud.uploadRelayAttachment = async () => {
     cloud.devices = [];
-    return { attachmentId: "file-2" };
+    return { stagedAttachmentId: "stg_file_2" };
   };
   await assert.rejects(rpc([upload]), /刷新设备列表/);
   assert.equal(calls.length, 1);
@@ -290,7 +236,6 @@ async function setupWatch(t) {
   cloud.devices[0].online = true;
   cloud.devices.push({ deviceId: "other", platform: "win32", online: true });
   cloud.ws = { readyState: 1, send: raw => frames.push(JSON.parse(raw)), close() {} };
-  cloud.claimWorkspaceExecutionJobs = async () => [];
   cloud.authenticatedJson = async () => ({ ok: true, result: { workspaceOffline: false } });
   await engine.handle("cloud_remote_workspace", request);
   const watch = changes => engine.handle("cloud_remote_watch", { ...args, ...changes });
@@ -383,15 +328,24 @@ test("device removal, access loss and sign-out release the selected watch withou
   assert.equal(frames.filter(f => f.type === "rpc:unsubscribe").length, 4);
 });
 
-test("large relay files with identical names can both be ingested by the receiving workspace", async t => {
+test("large streamed relay files with identical names can both be staged and ingested by the receiving workspace", async t => {
   const { cloud, store } = await setup(t);
-  let source = 0;
-  cloud.authenticatedJson = async () => ({
-    filename: "brief.txt", mimeType: "text/plain", downloadUrl: "https://test.invalid/download",
-  });
-  cloud.fetchImpl = async () => new Response(Buffer.alloc(80_000, ++source));
-  const first = await cloud.downloadRelayAttachment("file-a", "same-turn");
-  const second = await cloud.downloadRelayAttachment("file-b", "same-turn");
+  const replies = [];
+  cloud.ws = { readyState: 1, send: raw => replies.push(JSON.parse(raw)), close() {} };
+  const makeFrame = (uploadId, reqId, byteVal) => {
+    const body = Buffer.alloc(80_000, byteVal);
+    const header = JSON.stringify({
+      reqId, uploadId, offset: 0, total: body.byteLength, filename: "brief.txt", mimeType: "text/plain",
+    });
+    return Buffer.concat([Buffer.from("KLU1\n"), Buffer.from(header), Buffer.from("\n"), body]);
+  };
+  cloud.handleWsBinaryMessage(makeFrame(randomUUID(), "req-1", 1));
+  cloud.handleWsBinaryMessage(makeFrame(randomUUID(), "req-2", 2));
+  assert.equal(replies.length, 2);
+  assert.equal(replies[0].ok, true);
+  assert.equal(replies[1].ok, true);
+  const first = cloud.consumeStagedAttachment(replies[0].result.stagedAttachmentId);
+  const second = cloud.consumeStagedAttachment(replies[1].result.stagedAttachmentId);
   assert.notEqual(first.localPath, second.localPath);
   const saved = store.saveInputAttachments([first, second].map(file => ({
     name: file.filename, mimeType: file.mimeType, stagedPath: file.localPath,

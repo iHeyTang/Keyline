@@ -677,7 +677,7 @@ export const MobileMarkdown = memo(function MobileMarkdown({
 
 export interface MobileUploadedAttachment {
   localFile?: Blob;
-  cloudAttachmentId: string;
+  stagedAttachmentId: string;
   name: string;
   mimeType: string;
   sizeBytes?: number;
@@ -785,13 +785,13 @@ export function MobileComposer({
       {attachments.length > 0 && (
         <div className="m-composer-files">
           {attachments.map((att) => (
-            <span key={att.cloudAttachmentId} className="m-composer-att-chip">
+            <span key={att.stagedAttachmentId} className="m-composer-att-chip">
               <span>📎 {att.name}</span>
               <button
                 type="button"
                 className="m-composer-att-remove"
                 aria-label={tr("移除 {name}", "Remove {name}", { name: att.name })}
-                onClick={() => setAttachments((prev) => prev.filter((a) => a.cloudAttachmentId !== att.cloudAttachmentId))}
+                onClick={() => setAttachments((prev) => prev.filter((a) => a.stagedAttachmentId !== att.stagedAttachmentId))}
               >
                 ×
               </button>
