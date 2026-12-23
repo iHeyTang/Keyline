@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { ToolGlyph } from "./ToolGlyph";
 import type {
   AgentProfile,
+  BrowserWorkspaceSnapshot,
   KtoolImportPreview,
   MatterSummary,
   QuickAction,
@@ -147,6 +148,11 @@ export function ToolsWorkspaceView({
   workbenchSession,
   toolTask,
   toolPartner,
+  browserSnapshot,
+  onBrowserSnapshotChange,
+  browserOccluded,
+  onOpenBrowserSettings,
+  onOpenFullBrowser,
 }: ToolWorkbenchActions & {
   tools?: ToolRegistryRecord[];
   projects?: readonly TaskProject[];
@@ -179,6 +185,11 @@ export function ToolsWorkspaceView({
   workbenchSession?: ToolWorkbenchSession;
   toolTask?: ToolWorkbenchTask;
   toolPartner?: ToolWorkbenchPartner;
+  browserSnapshot?: BrowserWorkspaceSnapshot | null;
+  onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
+  browserOccluded?: boolean;
+  onOpenBrowserSettings?: () => void;
+  onOpenFullBrowser?: (tabId?: string | null) => void;
 }) {
   const { tr } = useI18n();
   const rail = useDeskListSidebar({
@@ -631,10 +642,42 @@ export function ToolsWorkspaceView({
   const captureContext = toolCaptureRef ?? localCaptureRef;
   const single = useWindowsWorkspaceLayout() === "single" || isMobileWebViewport()
     || (layoutWidth > 0 && layoutWidth < 330 + TOOL_SIDEBAR_MIN);
-  const { sidebar, extensions, quoteLabel, quoteDisabled, quoteView, returnScope } = useToolWorkbench({
-    tool: hasSidebar ? activeTool : null, viewKey, orgId: activeOrgId, agents, matters, recentMatterId,
-    task: toolTask, partner: toolPartner, captureContext, defaultOpen: !single,
-    onSelectToolMatter, onSelectToolPartner, onCreateToolTask, session: workbenchSession,
+  const {
+    sidebar,
+    extensions,
+    tabGroup,
+    onSelectTab,
+    onNewTab,
+    onCloseTab,
+    onOpenExtensionInTab,
+    onOpenUrlInTab,
+    launcherRecommendations,
+    launcherFocusNonce,
+    quoteLabel,
+    quoteDisabled,
+    quoteView,
+    returnScope,
+  } = useToolWorkbench({
+    tool: hasSidebar ? activeTool : null,
+    viewKey,
+    orgId: activeOrgId,
+    agents,
+    matters,
+    recentMatterId,
+    task: toolTask,
+    partner: toolPartner,
+    captureContext,
+    defaultOpen: !single,
+    onSelectToolMatter,
+    onSelectToolPartner,
+    onCreateToolTask,
+    session: workbenchSession,
+    browserSnapshot,
+    onBrowserSnapshotChange,
+    browserOccluded,
+    onOpenBrowserSettings,
+    onOpenFullBrowser,
+    onOpenLink,
   });
 
   // A workspace refresh may replace both the callback and the tool record.
@@ -1214,14 +1257,30 @@ export function ToolsWorkspaceView({
         </section>
         {hasSidebar && activeTool && (
           <ConversationSidebarDrawer open={sidebar.open} fullscreen={fullscreen} resizing={sidebar.resizing}>
-            <ConversationSidebar open={sidebar.open} contextLabel={activeTool.title} extensions={extensions}
-              activeExtensionId={sidebar.activeExtensionId} onActiveExtensionChange={sidebar.setActiveExtensionId}
-              headerSlot={sidebar.headerSlotEl} width={paneLayout.rightWidth}
-              minWidth={TOOL_SIDEBAR_MIN} maxWidth={paneLayout.maxRight}
+            <ConversationSidebar
+              open={sidebar.open}
+              contextLabel={activeTool.title}
+              extensions={extensions}
+              activeExtensionId={sidebar.activeExtensionId}
+              onActiveExtensionChange={sidebar.setActiveExtensionId}
+              tabGroup={tabGroup}
+              onSelectTab={onSelectTab}
+              onNewTab={onNewTab}
+              onCloseTab={onCloseTab}
+              onOpenExtensionInTab={onOpenExtensionInTab}
+              onOpenUrlInTab={onOpenUrlInTab}
+              launcherRecommendations={launcherRecommendations}
+              launcherFocusNonce={launcherFocusNonce}
+              headerSlot={sidebar.headerSlotEl}
+              width={paneLayout.rightWidth}
+              minWidth={TOOL_SIDEBAR_MIN}
+              maxWidth={paneLayout.maxRight}
               onWidthChange={width => sidebar.persistWidth(width, paneLayout.maxRight)}
               onResetWidth={() => sidebar.resetWidth(paneLayout.maxRight)}
               onResizingChange={sidebar.setResizing}
-              fullscreen={fullscreen} onToggleFullscreen={single ? undefined : sidebar.toggleFullscreen} />
+              fullscreen={fullscreen}
+              onToggleFullscreen={single ? undefined : sidebar.toggleFullscreen}
+            />
           </ConversationSidebarDrawer>
         )}
         </div>

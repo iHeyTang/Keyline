@@ -156,4 +156,13 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(browserWsSrc, /useWorkspacePluginContributions\(/);
   assert.match(browserWsSrc, /<ToolTaskChooser\b/);
   assert.match(browserWsSrc, /<ToolPartnerChooser\b/);
+
+  // Tools workspace also uses the unified dynamic tabbed sidebar with Tasks, Partners, Browser, and sidebar plugins
+  const toolsWsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ToolsWorkspaceView.tsx"), "utf8");
+  const toolSideSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ToolWorkbenchSidebar.tsx"), "utf8");
+  assert.match(toolsWsSrc, /<ConversationSidebar[\s\S]*?tabGroup=\{tabGroup\}/);
+  assert.match(toolsWsSrc, /onNewTab=\{onNewTab\}/);
+  assert.match(toolSideSrc, /useConversationBrowserExtension\(/);
+  assert.match(toolSideSrc, /useWorkspacePluginContributions\(/);
+  assert.match(toolSideSrc, /buildPluginSidebarExtensions\(/);
 });

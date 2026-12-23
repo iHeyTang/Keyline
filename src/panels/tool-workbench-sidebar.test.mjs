@@ -70,19 +70,33 @@ function workbench(props = {}) {
   return result;
 }
 
-test("independent tools show only Tasks and Partners, starting on the task list", () => {
-  const { extensions, sidebar, returnScope } = workbench();
+const tasksSession = { getSide: () => ({ tab: "tasks", open: true }), patchSide: fail, showTask: fail };
+
+test("independent tools render dynamic tabbed sidebar starting on blank launcher, and open Tasks list cleanly", () => {
+  const { extensions, sidebar, tabGroup, returnScope } = workbench();
   assert.deepEqual(extensions.map(ext => ext.id), ["tasks", "partners"]);
-  assert.equal(sidebar.activeExtensionId, "tasks");
+  assert.equal(sidebar.activeExtensionId, "blank");
+  assert.equal(tabGroup.tabs[0]?.extensionId, "blank");
   assert.equal(returnScope, undefined);
-  const html = workspace({ recentMatterId: "1" });
-  assert.match(html, /tools-ws-stage[\s\S]*pp-ws-drawer[\s\S]*tools-side-list/);
-  assert.match(html, /搜索任务|Search tasks/);
-  assert.match(html, /新建任务|New task/);
-  assert.match(html, /第二项[\s\S]*(刚才|Recent)[\s\S]*第一项[\s\S]*(已完成|Completed)[\s\S]*第三项/);
-  assert.doesNotMatch(html, /真实任务内容|伙伴私聊记录|tools-side-start/);
+  const blankHtml = workspace({ recentMatterId: "1" });
+  assert.match(blankHtml, /tools-ws-stage[\s\S]*pp-ws-drawer[\s\S]*pp-ws-launcher-search/);
+  assert.match(blankHtml, /pp-ws-launcher-tile-label">任务</);
+  assert.match(blankHtml, /pp-ws-launcher-tile-label">伙伴</);
+  assert.match(blankHtml, /第二项[\s\S]*(刚才的任务|Recent task)/);
+  assert.doesNotMatch(blankHtml, /真实任务内容|伙伴私聊记录|tools-side-start/);
+
+  const tasksHtml = workspace({ recentMatterId: "1", workbenchSession: tasksSession });
+  assert.match(tasksHtml, /tools-ws-stage[\s\S]*pp-ws-drawer[\s\S]*tools-side-list/);
+  assert.match(tasksHtml, /搜索任务|Search tasks/);
+  assert.match(tasksHtml, /新建任务|New task/);
+  assert.match(tasksHtml, /第二项[\s\S]*(刚才|Recent)[\s\S]*第一项[\s\S]*(已完成|Completed)[\s\S]*第三项/);
+  assert.doesNotMatch(tasksHtml, /真实任务内容|伙伴私聊记录|tools-side-start/);
   assert.doesNotMatch(workspace({ tools: [{ ...tool, enabled: false }] }), /pp-ws-drawer/);
   assert.doesNotMatch(workspace({ launchRequest: { toolId: tool.id, intent: "manage", nonce: 43 } }), /pp-ws-drawer/);
+
+  // When browser host callbacks are provided, Tools sidebar also exposes built-in Browser
+  const withBrowser = workbench({ onOpenFullBrowser: fail });
+  assert.deepEqual(withBrowser.extensions.map(ext => ext.id), ["tasks", "partners", "browser"]);
 });
 
 test("the Tasks tab embeds the selected task with its own back and open actions", () => {

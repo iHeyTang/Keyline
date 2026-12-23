@@ -7271,6 +7271,11 @@ export function AgentWorkspaceWindow({
       onCreateMicroTool={(brief) => openNewMicroToolTask(brief ? { brief } : undefined)}
       onToolsChanged={() => { void loadBundle(); }}
       onOpenLink={openExternalLink}
+      browserSnapshot={browserSnapshot}
+      onBrowserSnapshotChange={setBrowserSnapshot}
+      browserOccluded={browserOccluded}
+      onOpenBrowserSettings={openBrowserSettings}
+      onOpenFullBrowser={openBrowserNav}
       onCreateToolTask={activeAgents.length > 0 ? createToolTask : undefined}
       onSelectToolPartner={selectToolPartner}
       toolPartner={toolView && toolPartner ? {
