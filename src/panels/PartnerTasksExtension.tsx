@@ -8,6 +8,7 @@ import {
   getMatterCurrentStateLine,
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
+  resolveMatterStatusIconKind,
 } from "../shared/matter-disposition";
 import {
   SidebarChevronRightGlyph,
@@ -377,6 +378,16 @@ export function usePartnerTasksExtension({
     } : undefined,
     label: tr("任务", "Tasks"),
     badge: agentMatters.length,
+    resolveTabLabel: () => (
+      selectedItem && (fullscreen || inlinePreviewOpen)
+        ? selectedItem.matter.task.title
+        : tr("任务", "Tasks")
+    ),
+    renderTabIcon: () => (
+      selectedItem && (fullscreen || inlinePreviewOpen)
+        ? <MatterStatusGlyph kind={resolveMatterStatusIconKind(selectedItem.matter)} />
+        : null
+    ),
     onReselect: () => setInlinePreviewOpen(false),
     onEscape: () => {
       if (!fullscreen && inlinePreviewOpen) {

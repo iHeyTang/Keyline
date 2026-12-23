@@ -79,6 +79,8 @@ export interface ConversationSidebarExtension {
   onReselect?: () => void;
   onEscape?: () => boolean;
   resolveTabLabel?: (tab: SidebarTabInstance) => string;
+  /** Leading icon slot renderer for a tab instance (e.g. webpage favicon, file-type icon, task status, partner avatar, tool/plugin icon). Returning null/undefined falls back to `SidebarExtensionGlyph`. */
+  renderTabIcon?: (tab: SidebarTabInstance) => ReactNode;
   resolveTabStatusDot?: (tab: SidebarTabInstance) => ConversationSidebarExtension["statusDot"];
   resolveTabWorkbenchSource?: (tab: SidebarTabInstance, ctx: ConversationSidebarExtensionContext) => WorkbenchSource | null | undefined;
   onTabReselect?: (tab: SidebarTabInstance) => void;
@@ -877,6 +879,8 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                 : ext
                   ? inferExtensionIcon(ext)
                   : "plugin";
+              const customTabIcon = !blank ? ext?.renderTabIcon?.(tab) : null;
+              const hasCustomTabIcon = customTabIcon !== null && customTabIcon !== undefined && customTabIcon !== false;
               const canClose = Boolean(onCloseTab) && !(tabGroup.tabs.length === 1 && blank);
               const tabStatusDot = !blank
                 ? (ext?.resolveTabStatusDot ? ext.resolveTabStatusDot(tab) : ext?.statusDot)
@@ -905,8 +909,12 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                       onSelectTab?.(tab.id);
                     }}
                   >
-                    <span className="pp-ws-tab-pill-icon" aria-hidden="true">
-                      <SidebarExtensionGlyph kind={iconKind} size={13} />
+                    <span
+                      className="pp-ws-tab-pill-icon"
+                      data-slot-custom={hasCustomTabIcon ? "true" : undefined}
+                      aria-hidden="true"
+                    >
+                      {hasCustomTabIcon ? customTabIcon : <SidebarExtensionGlyph kind={iconKind} size={13} />}
                     </span>
                     <span className="pp-ws-tab-pill-label">{label}</span>
                     {!blank && label === ext?.label && typeof ext?.badge === "number" && ext.badge > 0 && (

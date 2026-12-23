@@ -134,6 +134,46 @@ test("ConversationSidebar tabbed mode renders blank New Tab launcher, inline '+'
     onOpenExtensionInTab: () => {},
   }));
   assert.equal((dupHtml.match(/class="pp-ws-tab-pill-label">文件<\/span>/g) ?? []).length, 2);
+
+  // 4. Tab leading icon slot: each tab instance can register its own leading icon (favicon, file icon, avatar, etc.)
+  // while returning null falls back cleanly to the default SidebarExtensionGlyph.
+  const slottedExtensions = [
+    {
+      id: "browser",
+      label: "浏览器",
+      icon: "browser",
+      resolveTabLabel: (tab) => (tab.browserTabId === "btab-1" ? "百度一下" : "浏览器"),
+      renderTabIcon: (tab) => (tab.browserTabId === "btab-1"
+        ? React.createElement("img", { className: "pp-ws-tab-favicon", src: "data:image/png;base64,AA==" })
+        : null),
+      renderContent: () => React.createElement("div", null, "Browser"),
+    },
+    {
+      id: "files",
+      label: "文件",
+      icon: "files",
+      resolveTabLabel: () => "design.pdf",
+      renderTabIcon: () => React.createElement("span", { className: "pp-ws-tab-file-icon", "data-kind": "pdf" }, "PDF"),
+      renderContent: () => React.createElement("div", null, "Files"),
+    },
+  ];
+  let slottedGroup = createInitialSidebarTabGroup("blank");
+  slottedGroup = openExtensionInSidebarTabs(slottedGroup, { extensionId: "browser", browserTabId: "btab-1" });
+  slottedGroup = openExtensionInSidebarTabs(slottedGroup, { extensionId: "browser", multiInstance: true });
+  slottedGroup = openExtensionInSidebarTabs(slottedGroup, { extensionId: "files" });
+  const slottedHtml = renderToStaticMarkup(React.createElement(ConversationSidebar, {
+    open: true,
+    contextLabel: "测试任务",
+    extensions: slottedExtensions,
+    tabGroup: slottedGroup,
+    onSelectTab: () => {},
+    onNewTab: () => {},
+    onCloseTab: () => {},
+    onOpenExtensionInTab: () => {},
+  }));
+  assert.match(slottedHtml, /pp-ws-tab-pill-icon" data-slot-custom="true"[^>]*><img class="pp-ws-tab-favicon"/);
+  assert.match(slottedHtml, /pp-ws-tab-pill-icon" data-slot-custom="true"[^>]*><span class="pp-ws-tab-file-icon" data-kind="pdf"/);
+  assert.match(slottedHtml, /class="pp-ws-tab-pill-icon" aria-hidden="true"><svg/, "Unbound browser tab falls back to default glyph");
 });
 
 test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sidebar plugin slots, and primary Browser navigation", () => {
@@ -202,4 +242,21 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(xraySrc, /<CapabilityDock[^>]*onOpenTab=\{\(tabId\) => openTaskBrowserTab\(tabId\)\}/);
   assert.match(xraySrc, /<CapabilityPanel[\s\S]*?onOpenTab=\{\(tabId\) => openTaskBrowserTab\(tabId\)\}/);
   assert.match(browserWsSrc, /const snap = res && "tabs" in res \? res : res\?\.snapshot;/);
+
+  // Every tab instance extension registers its leading icon slot (favicon / file icon / tool glyph / task status / partner avatar / plugin icon)
+  const filesExtSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationFilesExtension.tsx"), "utf8");
+  const wikiExtSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationWikiExtension.tsx"), "utf8");
+  const toolsExtSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationToolsExtension.tsx"), "utf8");
+  const partnerTasksSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PartnerTasksExtension.tsx"), "utf8");
+  const pluginExtSrc = fs.readFileSync(path.join(repoRoot, "src/panels/sidebar-plugin-extensions.tsx"), "utf8");
+  assert.match(browserExtSrc, /renderTabIcon:[\s\S]*?<BrowserFavicon\b/);
+  assert.match(filesExtSrc, /renderTabIcon:[\s\S]*?<FileTypeIcon\b/);
+  assert.match(wikiExtSrc, /renderTabIcon:[\s\S]*?<FileTypeIcon\b/);
+  assert.match(toolsExtSrc, /renderTabIcon\s*=\s*\(tabInstance[\s\S]*?<ToolGlyph\b/);
+  assert.match(toolSideSrc, /renderTabIcon:[\s\S]*?<MatterStatusGlyph\b/);
+  assert.match(toolSideSrc, /renderTabIcon:[\s\S]*?<PartnerAvatar\b/);
+  assert.match(browserWsSrc, /renderTabIcon:[\s\S]*?<MatterStatusGlyph\b/);
+  assert.match(browserWsSrc, /renderTabIcon:[\s\S]*?<PartnerAvatar\b/);
+  assert.match(partnerTasksSrc, /renderTabIcon:[\s\S]*?<MatterStatusGlyph\b/);
+  assert.match(pluginExtSrc, /renderTabIcon:\s*\(\)\s*=>\s*customIconNode/);
 });

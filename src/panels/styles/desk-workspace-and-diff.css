@@ -379,13 +379,116 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  width: 14px;
+  height: 14px;
   flex: none;
   opacity: 0.78;
+}
+
+.pp-ws-tab-pill-icon[data-slot-custom="true"] {
+  opacity: 0.92;
 }
 
 .pp-ws-tab-pill[data-active="true"] .pp-ws-tab-pill-icon {
   opacity: 1;
 }
+
+.pp-ws-tab-pill-icon > svg,
+.pp-ws-tab-file-icon > svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
+.pp-ws-tab-pill-icon > img,
+.pp-ws-tab-favicon {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  object-fit: contain;
+  display: block;
+}
+
+.pp-ws-tab-pill-icon .pp-mofli-avatar,
+.pp-ws-tab-pill-icon .pp-conv-avatar {
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
+  padding: 0;
+  font-size: 8px;
+}
+
+.pp-ws-tab-emoji-icon {
+  font-size: 12px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pp-ws-tab-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+.pp-ws-tab-file-icon[data-kind="video"] { color: #2563eb; }
+.pp-ws-tab-file-icon[data-kind="audio"] { color: #7c3aed; }
+.pp-ws-tab-file-icon[data-kind="pdf"] { color: #dc2626; }
+.pp-ws-tab-file-icon[data-kind="docx"],
+.pp-ws-tab-file-icon[data-kind="rtf"],
+.pp-ws-tab-file-icon[data-kind="legacy-doc"],
+.pp-ws-tab-file-icon[data-kind="iwork"] { color: #2563eb; }
+.pp-ws-tab-file-icon[data-kind="spreadsheet"],
+.pp-ws-tab-file-icon[data-kind="csv"] { color: #059669; }
+.pp-ws-tab-file-icon[data-kind="presentation"] { color: #ea580c; }
+.pp-ws-tab-file-icon[data-kind="epub"] { color: #0d9488; }
+.pp-ws-tab-file-icon[data-kind="email"] { color: #4f46e5; }
+.pp-ws-tab-file-icon[data-kind="font"] { color: #9333ea; }
+.pp-ws-tab-file-icon[data-kind="zip"],
+.pp-ws-tab-file-icon[data-kind="archive"] { color: #d97706; }
+.pp-ws-tab-file-icon[data-kind="code"],
+.pp-ws-tab-file-icon[data-kind="html"] { color: #0284c7; }
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="video"] { color: #60a5fa; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="audio"] { color: #a78bfa; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="pdf"] { color: #f87171; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="docx"],
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="rtf"],
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="legacy-doc"],
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="iwork"] { color: #60a5fa; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="spreadsheet"],
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="csv"] { color: #34d399; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="presentation"] { color: #fb923c; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="epub"] { color: #2dd4bf; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="email"] { color: #818cf8; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="font"] { color: #c084fc; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="zip"],
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="archive"] { color: #fbbf24; }
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="code"],
+  :root:not([data-keyline-appearance="light"]) .pp-ws-tab-file-icon[data-kind="html"] { color: #38bdf8; }
+}
+
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="video"] { color: #60a5fa; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="audio"] { color: #a78bfa; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="pdf"] { color: #f87171; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="docx"],
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="rtf"],
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="legacy-doc"],
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="iwork"] { color: #60a5fa; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="spreadsheet"],
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="csv"] { color: #34d399; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="presentation"] { color: #fb923c; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="epub"] { color: #2dd4bf; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="email"] { color: #818cf8; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="font"] { color: #c084fc; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="zip"],
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="archive"] { color: #fbbf24; }
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="code"],
+:root[data-keyline-appearance="dark"] .pp-ws-tab-file-icon[data-kind="html"] { color: #38bdf8; }
 
 .pp-ws-tab-pill-label {
   min-width: 0;

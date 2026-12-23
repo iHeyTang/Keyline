@@ -4,9 +4,48 @@ import type {
   WorkspaceContextSnapshot,
 } from "../../packages/agent/plugins/types.ts";
 import type { ToolContextCapture } from "../shared/tool-view-context";
-import type { ConversationSidebarExtension } from "./ConversationSidebar";
+import type { ConversationSidebarExtension, SidebarExtensionIconKind } from "./ConversationSidebar";
 import { PluginWebviewHost } from "./PluginWebviewHost";
 import { formatShortcutBadge } from "./WorkspaceBottomDrawer";
+
+const KNOWN_SIDEBAR_ICON_KINDS = new Set<SidebarExtensionIconKind>([
+  "overview",
+  "files",
+  "wiki",
+  "tasks",
+  "partners",
+  "memory",
+  "browser",
+  "tools",
+  "terminal",
+  "plugin",
+  "resource",
+]);
+
+function resolvePluginSidebarIconKind(panel: ResolvedWorkspacePanelContribution): SidebarExtensionIconKind {
+  const raw = panel.icon?.trim().toLowerCase();
+  if (raw === "terminal" || panel.pluginSlug === "keyline-terminal" || panel.panelId === "terminal") {
+    return "terminal";
+  }
+  if (raw && KNOWN_SIDEBAR_ICON_KINDS.has(raw as SidebarExtensionIconKind)) {
+    return raw as SidebarExtensionIconKind;
+  }
+  return "plugin";
+}
+
+function renderPluginCustomTabIcon(rawIcon?: string): ReactNode {
+  const icon = rawIcon?.trim();
+  if (!icon) return null;
+  if (/^(https?:\/\/|data:image\/)/i.test(icon)) {
+    return <img src={icon} width={14} height={14} alt="" draggable={false} className="pp-ws-tab-favicon" />;
+  }
+  // Treat short non-ASCII strings (e.g. emoji glyphs) as custom plugin tab icons,
+  // while leaving ASCII icon names (like "terminal") to SidebarExtensionGlyph.
+  if (!/^[a-z0-9_-]+$/i.test(icon) && icon.length <= 8) {
+    return <span className="pp-ws-tab-emoji-icon">{icon}</span>;
+  }
+  return null;
+}
 
 // Mount plugin webview lazily once the user actually views the tab, then keep
 // the iframe alive across tab switches or brief sidebar collapses until closed.
@@ -40,11 +79,14 @@ export function buildPluginSidebarExtensions({
   onRefreshWorkspace,
 }: BuildPluginSidebarExtensionsOptions): ConversationSidebarExtension[] {
   return panels.map((panel): ConversationSidebarExtension => {
-    const isTerminal = panel.icon === "terminal" || panel.pluginSlug === "keyline-terminal" || panel.panelId === "terminal";
+    const iconKind = resolvePluginSidebarIconKind(panel);
+    const isTerminal = iconKind === "terminal";
+    const customIconNode = renderPluginCustomTabIcon(panel.icon);
     return {
       id: `plugin:${panel.pluginSlug}:${panel.panelId}`,
       label: panel.title,
-      icon: isTerminal ? "terminal" : "plugin",
+      icon: iconKind,
+      ...(customIconNode ? { renderTabIcon: () => customIconNode } : {}),
       shortcutHint: formatShortcutBadge(panel.shortcut) || undefined,
       launcherGroup: isTerminal || (panel.priority ?? 0) >= 50 ? "primary" : "plugin",
       keepAlive: true,
