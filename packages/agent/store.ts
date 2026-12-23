@@ -341,6 +341,9 @@ function timeline(events: ActivityEvent[]) {
         ? data.toProviderId.trim()
         : undefined;
       resetProviderModel(nextProvider);
+      if (typeof data.toModel === "string" && data.toModel.trim()) {
+        runtimeModel = data.toModel.trim();
+      }
       continue;
     }
     if (kind === "run_usage") {

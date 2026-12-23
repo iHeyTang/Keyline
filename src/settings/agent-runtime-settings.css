@@ -2831,7 +2831,7 @@
 .rt-engine-failover-row {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   padding: 10px 14px;
   border-top: 1px solid var(--border-subtle);
@@ -2841,8 +2841,163 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  gap: 2px;
+  gap: 3px;
   overflow-wrap: anywhere;
+}
+
+.rt-failover-summary-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rt-failover-modal.keyline-modal {
+  --keyline-modal-width: 560px;
+}
+
+.rt-failover-rules-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.rt-failover-rule-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--keyline-surface-border, rgb(0 0 0 / 8%));
+  background: color-mix(in srgb, var(--keyline-text-primary) 2.2%, transparent);
+}
+
+.rt-failover-rule-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.rt-failover-rule-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--keyline-text-secondary);
+}
+
+.rt-failover-rule-remove {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.rt-failover-rule-remove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  color: var(--keyline-text-primary);
+}
+
+.rt-failover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rt-failover-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rt-failover-source-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rt-failover-model-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.rt-failover-model-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--keyline-surface-border, rgb(0 0 0 / 12%));
+  background: var(--keyline-surface-dialog, #fff);
+  color: var(--keyline-text-primary);
+  font-size: 12px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease, color 120ms ease;
+}
+
+.rt-failover-model-chip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--keyline-accent, #2563eb) 45%, transparent);
+}
+
+.rt-failover-model-chip[data-selected="true"] {
+  border-color: var(--keyline-accent, #2563eb);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 11%, transparent);
+  color: var(--keyline-accent, #2563eb);
+  font-weight: 500;
+}
+
+.rt-failover-model-chip:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rt-failover-model-chip-add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+}
+
+.rt-failover-chip-badge {
+  font-size: 10.5px;
+  opacity: 0.75;
+}
+
+.rt-failover-add-rule-btn {
+  align-self: flex-start;
+  padding: 5px 10px;
+  border: 1px dashed var(--keyline-surface-border, rgb(0 0 0 / 16%));
+  border-radius: 8px;
+  background: transparent;
+  color: var(--keyline-accent, #2563eb);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.rt-failover-add-rule-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 6%, transparent);
+}
+
+:root[data-keyline-appearance="dark"] .rt-failover-rule-card {
+  background: rgb(255 255 255 / 3.5%);
+  border-color: rgb(255 255 255 / 10%);
+}
+
+:root[data-keyline-appearance="dark"] .rt-failover-model-chip {
+  background: rgb(255 255 255 / 6%);
+  border-color: rgb(255 255 255 / 14%);
+}
+
+:root[data-keyline-appearance="dark"] .rt-failover-model-chip[data-selected="true"] {
+  background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 22%, transparent);
+  border-color: color-mix(in srgb, var(--keyline-accent, #3b82f6) 65%, transparent);
+  color: #93c5fd;
 }
 
 .rt-failover-entry {
