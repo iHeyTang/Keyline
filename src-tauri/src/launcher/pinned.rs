@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Mutex};
 use serde_json::Value;
 use tauri::{
     async_runtime::{channel, Receiver},
-    AppHandle, Manager, WebviewUrl, WebviewWindow,
+    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::platform;
@@ -130,7 +130,7 @@ fn build_pinned_tool_window(
     width: f64,
     height: f64,
 ) -> tauri::Result<WebviewWindow> {
-    let builder = crate::platform::webview_window(app, label, WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
         .title(title)
         .inner_size(width, height)
         .min_inner_size(520.0, 380.0)
@@ -336,7 +336,7 @@ pub(super) async fn open_pinned_screenshot(
             },
         );
 
-    let mut builder = crate::platform::webview_window(app, &label, WebviewUrl::default())
+    let mut builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::default())
         .title(crate::i18n::tr("屏幕贴图", "Pinned Screenshot"))
         .inner_size(width, height)
         .min_inner_size(80.0, 60.0)

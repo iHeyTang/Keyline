@@ -67,6 +67,14 @@
     drop-shadow(0 0 16px color-mix(in srgb, var(--keyline-accent) 18%, transparent));
 }
 
+[data-desktop-platform="windows"] .kl-workspace-mallow img {
+  filter: none;
+}
+
+[data-desktop-platform="windows"] .kl-workspace-mallow::after {
+  content: none;
+}
+
 .kl-workspace-loading-track {
   width: 112px;
   height: 3px;
