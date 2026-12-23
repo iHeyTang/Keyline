@@ -2375,6 +2375,8 @@ export interface MatterSummary {
   pendingStagedActionCount?: number;
   /** External signal origin metadata when this Matter was created/linked from a SignalFlowRule. */
   signalOrigin?: MatterSignalOrigin;
+  /** Resolved automation origin metadata for scheduled, folder/repo watcher, and signal flow runs. */
+  automationOrigin?: MatterAutomationOrigin;
   /** True when the user sent an explicit follow-up instruction on this Matter, promoting automated runs to the primary task list. */
   userIntervened?: boolean;
 }
@@ -2618,6 +2620,20 @@ export interface MatterSignalOrigin {
   sourceUrl?: string;
   title?: string;
   originRef?: Record<string, unknown>;
+}
+
+export interface MatterAutomationOrigin {
+  kind: AutomationRuleKind;
+  ruleId: string;
+  ruleTitle?: string;
+  /** Target detail when applicable (e.g. watched folder path or repository slug). */
+  ruleTarget?: string;
+  /** Schedule cadence metadata when kind === "schedule" and the rule exists. */
+  scheduleCadence?: TaskScheduleCadence;
+  scheduleStartsAt?: number;
+  scheduleEnabled?: boolean;
+  triggeredAt?: number;
+  ruleDeleted?: boolean;
 }
 
 export type SignalSourceKind =

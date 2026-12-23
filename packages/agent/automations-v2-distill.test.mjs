@@ -356,6 +356,17 @@ test("buildMatterSummary marks userIntervened only for explicit user follow-up i
     });
     const afterUserFollowup = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
     assert.equal(afterUserFollowup?.userIntervened, true);
+    assert.equal(afterUserFollowup?.automationOrigin?.kind, "schedule");
+    assert.equal(afterUserFollowup?.automationOrigin?.ruleId, schedule.id);
+    assert.equal(afterUserFollowup?.automationOrigin?.ruleTitle, "每日简报");
+    assert.equal(afterUserFollowup?.automationOrigin?.scheduleCadence, "daily");
+    assert.equal(afterUserFollowup?.automationOrigin?.ruleDeleted, undefined);
+
+    // Deleting the schedule marks automationOrigin.ruleDeleted without crashing
+    store.background.deleteSchedule(schedule.id);
+    const afterDelete = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(afterDelete?.automationOrigin?.kind, "schedule");
+    assert.equal(afterDelete?.automationOrigin?.ruleDeleted, true);
   } finally {
     await engine.close();
     store.close();
