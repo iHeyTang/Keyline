@@ -1575,6 +1575,22 @@ function hasModelFlag(args: readonly string[]): boolean {
   return args.some((arg) => arg === "-m" || arg === "--model" || arg.startsWith("--model="));
 }
 
+export function hasNativeSandboxLaunchFlag(args: readonly string[]): boolean {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--sandbox" || arg.startsWith("--sandbox=") || arg.includes("sandbox_mode=")) {
+      return true;
+    }
+    if (arg === "-s") {
+      const next = args[i + 1];
+      if (next === "read-only" || next === "workspace-write" || next === "danger-full-access") {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function unwrapCliErrorPayload(value: unknown, depth = 0): string {
   if (depth > 12 || value == null) return "";
   if (typeof value === "object") {
@@ -1977,9 +1993,9 @@ export function buildCliProcessArgs(params: {
         args.push("--add-dir", clean);
       }
     }
-    if (effectiveReasoningEffort && effectiveReasoningEffort !== "off") {
+    if (effectiveReasoningEffort) {
       if (!args.includes("--effort") && !args.some((a) => a.startsWith("--effort="))) {
-        const agyEffort = effectiveReasoningEffort === "xhigh" ? "high" : effectiveReasoningEffort;
+        const agyEffort = effectiveReasoningEffort === "off" ? "none" : effectiveReasoningEffort;
         args.push("--effort", agyEffort);
       }
     }
@@ -2865,7 +2881,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }
 
     if (isAgy) emit = withAgyCreditCheck(emit);
-    const sandboxWrapped = request.osSandbox?.enabled && request.osSandbox.applyToCliRuntimes
+    const cliHasNativeSandbox = hasNativeSandboxLaunchFlag(args);
+    const sandboxWrapped = request.osSandbox?.enabled && request.osSandbox.applyToCliRuntimes && !cliHasNativeSandbox
       ? wrapCommandWithOsSandbox(executable, args, {
           enabled: true,
           safetyMode,
@@ -4595,8 +4612,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       });
       const effectiveSafetyMode: ExecutionSafetyMode = request.executionSafetyMode ?? request.agent.executionSafetyMode ?? "workspace_write";
       const hostProfile = resolveRuntimeHostProfile(request.provider);
+      // Avoid double-nesting macOS Seatbelt when a CLI/ACP launch already enables its own `--sandbox`
+      // (e.g. `agy acp --stdio --sandbox` in readonly mode).
+      const childHasNativeSandbox = hasNativeSandboxLaunchFlag(launchArgs);
       const useHostOsSandbox = Boolean(
         hostProfile.needsHostOsSandbox
+        && !childHasNativeSandbox
         && request.osSandbox?.enabled
         && request.osSandbox.applyToCliRuntimes
         && isMacOsSandboxAvailable(),

@@ -1439,22 +1439,22 @@ function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
     return true;
   }
   if (sub === "branch") {
-    return rest.every((arg) => (
-      arg === "--show-current"
-      || arg === "-a"
+    if (rest[0] === "--show-current") return rest.length === 1;
+    const listIdx = rest.indexOf("--list");
+    return rest.every((arg, i) => (
+      /^-(?:[ar]v{0,2}|v{1,2})$/.test(arg)
       || arg === "--all"
-      || arg === "-r"
       || arg === "--remotes"
-      || arg === "-v"
-      || arg === "-vv"
+      || arg === "--verbose"
+      || arg === "--no-abbrev"
       || arg === "--list"
       || arg === "--contains"
       || arg === "--merged"
       || arg === "--no-merged"
       || arg.startsWith("--format=")
       || arg.startsWith("--sort=")
-      || (!arg.startsWith("-") && rest.includes("--list"))
-    )) && !rest.some((arg) => /^-(?:[dDmMcCf]|-[a-z-]*delete|-[a-z-]*move|-[a-z-]*copy|-[a-z-]*force|-[a-z-]*set-upstream|-[a-z-]*unset-upstream)/.test(arg));
+      || (!arg.startsWith("-") && listIdx >= 0 && i > listIdx)
+    )) && !rest.some((arg) => /^-(?:[dDmMcCf]|-[a-z-]*delete|-[a-z-]*move|-[a-z-]*copy|-[a-z-]*force|-[a-z-]*set-upstream|-[a-z-]*unset-upstream|-[a-z-]*edit-description)/.test(arg));
   }
   if (sub === "tag") {
     return rest.length === 0 || rest.every((arg) => arg === "-l" || arg === "--list" || arg.startsWith("--sort=") || (!arg.startsWith("-") && (rest.includes("-l") || rest.includes("--list"))));
@@ -1466,7 +1466,8 @@ function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
       || rest[0] === "get-url";
   }
   if (sub === "worktree") {
-    return rest[0] === "list";
+    return rest[0] === "list"
+      && rest.slice(1).every((arg) => arg === "--porcelain" || arg === "-v" || arg === "--verbose" || arg === "-z");
   }
   if (sub === "stash") {
     return rest[0] === "list" || rest[0] === "show";

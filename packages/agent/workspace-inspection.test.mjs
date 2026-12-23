@@ -57,8 +57,21 @@ test("only the local workspace inspection grammar accepts read commands and sequ
     "node report.js",
   ]) assert.equal(isWorkspaceInspectionCommand(command), false, command);
 
-  // The dedicated sandbox and the normal approval classifier have different boundaries.
-  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch -avv"), false);
+  // Safe read-only git branch/worktree listing commands are now auto-approved natively
+  // by isStrictlySafeReadOnlyShellCommand while mutating forms remain gated.
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch -avv"), true);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch -rvv --no-abbrev"), true);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch --list -v"), true);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch --list dev 'feat/*'"), true);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch --show-current"), true);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git worktree list --porcelain"), true);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch fresh"), false);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch -avv fresh"), false);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch --show-current fresh"), false);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch -D dev"), false);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git branch --list --edit-description"), false);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git worktree add checkout"), false);
+  assert.equal(isStrictlySafeReadOnlyShellCommand("git worktree prune"), false);
   assert.equal(isStrictlySafeReadOnlyShellCommand("git remote -v"), true);
   assert.equal(isWorkspaceInspectionCommand("git remote -v"), false);
 

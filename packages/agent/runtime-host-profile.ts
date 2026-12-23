@@ -13,9 +13,10 @@ export interface RuntimeHostProfile {
   preset: string;
   sandboxTier: RuntimeSandboxTier;
   /**
-   * Whether Keyline should inject the `workspace_read_command` detour MCP tool.
-   * Native-sandbox CLIs (Codex, Claude Code, Gemini CLI) and Keyline built-in Pi Harness
-   * already provide native read/grep/git inspection inside their own sandbox.
+   * Whether Keyline should inject the `workspace_read_command` detour MCP tool by default.
+   * Retired across all engines: read-only git/file inspection commands are auto-approved
+   * directly in `runtime-permissions.ts`, and non-native-sandbox external CLIs/ACPs are
+   * already contained by Keyline's host macOS Seatbelt fallback.
    */
   injectDetourInspectionTool: boolean;
   /**
@@ -79,7 +80,7 @@ export function resolveRuntimeHostProfile(
   return {
     preset,
     sandboxTier: "host_sandbox_fallback",
-    injectDetourInspectionTool: true,
+    injectDetourInspectionTool: false,
     needsHostOsSandbox: true,
     supportsReasoningEffort: REASONING_EFFORT_PRESETS.has(preset),
     supportsSessionFork: false,
