@@ -7,6 +7,7 @@ if (!outputPath || !Number.isInteger(port) || port < 1024 || port > 65535) {
   throw new Error("Usage: node keyline-v044-webview-timing.mjs <new-output-file> [loopback-port]");
 }
 const output = createWriteStream(outputPath, { flags: "wx" });
+record("started", { port });
 const source = 'http://127.0.0.1:' + port;
 const program = (() => {
   const label = document.documentElement?.dataset.window;
@@ -66,7 +67,12 @@ function record(kind, fields = {}) {
 async function fetchTargets() {
   const response = await fetch(source + "/json/list", { signal: AbortSignal.timeout(700) });
   if (!response.ok) return [];
-  return (await response.json()).filter(item => {
+  const items = await response.json();
+  const pages = items.filter(item => item.type === "page");
+  record("endpoint-ready", { pages: pages.length, schemes: [...new Set(pages.map(item => {
+    try { return new URL(item.url).protocol; } catch { return "unknown"; }
+  }))] });
+  return items.filter(item => {
     if (item.type !== "page" || !item.webSocketDebuggerUrl || !item.url) return false;
     let url; try { url = new URL(item.url); } catch { return false; }
     return url.hostname === "tauri.localhost" || (url.protocol === "tauri:" && url.hostname === "localhost");
