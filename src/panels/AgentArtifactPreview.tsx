@@ -124,7 +124,7 @@ function sampleMediaFooterTone(media: HTMLImageElement | HTMLVideoElement, { wid
   const scale = Math.min(clientWidth / width, clientHeight / height);
   const drawnWidth = width * scale;
   const drawnHeight = height * scale;
-  const stripHeight = Math.min(38, clientHeight);
+  const stripHeight = Math.min(40, clientHeight);
   const canvas = document.createElement("canvas");
   canvas.width = 24;
   canvas.height = 8;
@@ -1585,6 +1585,7 @@ function InlineMediaArtifactCard({
   const visibleSource = showPosterCover ? posterUrl : url;
   const overlayTone = stage !== "failed" && footer && (footer.source === visibleSource
     || (url && posterLoaded && !posterFailed && footer.source === posterUrl)) ? footer.tone : undefined;
+  const visualActionsClass = `agent-media-bar-actions${overlayTone ? " keyline-action-capsule" : ""}`;
 
   function mediaCrossOrigin(source: string): "anonymous" | undefined {
     return source === unsampleableSource ? undefined : "anonymous";
@@ -1679,7 +1680,7 @@ function InlineMediaArtifactCard({
                 <small>{formatArtifactDetails(artifact)}</small>
               </span>
             </button>
-            <div className="agent-media-bar-actions">
+            <div className={visualActionsClass}>
               <CopyArtifactFile file={artifact} compact />
               <SaveArtifact file={artifact} compact onError={setSaveError} />
             </div>
@@ -1769,7 +1770,7 @@ function InlineMediaArtifactCard({
               <small>{formatArtifactDetails(artifact)}</small>
             </span>
           </button>
-          <div className="agent-media-bar-actions">
+          <div className={visualActionsClass}>
             <ArtifactExtensionButton artifact={artifact} />
             <CopyArtifactFile file={artifact} compact />
             <SaveArtifact file={artifact} compact onError={setSaveError} />
