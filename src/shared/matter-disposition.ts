@@ -188,6 +188,14 @@ export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
   };
 }
 
+export function getMatterAutomationRuleKeyOrNull(
+  matter: Pick<MatterSummary, "task">,
+): string | null {
+  const src = matter.task.automationSource
+    ?? (matter.task.scheduleId ? { kind: "schedule" as const, ruleId: matter.task.scheduleId } : null);
+  return src ? `${src.kind}:${src.ruleId}` : null;
+}
+
 export function isAutomatedMatter(
   matter: Pick<MatterSummary, "task">,
 ): boolean {
@@ -195,9 +203,9 @@ export function isAutomatedMatter(
 }
 
 /**
- * Automated runs (schedules, folder/repo watchers, signal flows) stay folded into
- * the dedicated task-rail section until the user intervenes with a follow-up,
- * which promotes the matter into the primary manual task list.
+ * Automated runs (schedules, folder/repo watchers, signal flows) stay out of the
+ * primary manual task list until the user intervenes with a follow-up (which
+ * promotes the matter into the main working set).
  */
 export function isCollapsedAutomationMatter(
   matter: Pick<MatterSummary, "task" | "userIntervened">,
@@ -222,6 +230,10 @@ export interface TaskRailAutomatedSummary {
 
 export function splitTaskRailActiveMatters(
   activeOrdered: readonly MatterSummary[],
+  options?: {
+    /** When provided, only automated runs whose rule key is represented in the bottom pane are separated out of primary. */
+    collapsedRuleKeys?: ReadonlySet<string>;
+  },
 ): {
   primary: MatterSummary[];
   automated: MatterSummary[];
@@ -237,7 +249,10 @@ export function splitTaskRailActiveMatters(
   const reviewableCompletedIds: string[] = [];
 
   for (const matter of activeOrdered) {
-    if (!isCollapsedAutomationMatter(matter)) {
+    const ruleKey = getMatterAutomationRuleKeyOrNull(matter);
+    const shouldCollapse = isCollapsedAutomationMatter(matter)
+      && (!options?.collapsedRuleKeys || (ruleKey !== null && options.collapsedRuleKeys.has(ruleKey)));
+    if (!shouldCollapse) {
       primary.push(matter);
       continue;
     }
@@ -423,6 +438,46 @@ export function formatTasksAttentionCounts(
 export interface ProjectNavActivitySummary {
   tone: MatterSidebarStatusTone;
   counts: Map<MatterStatusIconKind, number>;
+}
+
+export interface AutomationRuleActivitySummary extends ProjectNavActivitySummary {
+  iconKind: MatterStatusIconKind;
+  total: number;
+  /** Canonical attention-priority rank from `partitionTaskRailMatters().activeOrdered`. */
+  priorityRank: number;
+}
+
+/**
+ * Computes per-automation-rule live status matching the exact task-rail priority and
+ * status icon/color grammar (`decision` / `interrupted` -> `unseen_reply` -> `seen_pending` -> `in_progress`).
+ */
+export function computeAutomationRuleActivityMap(
+  matters: readonly MatterSummary[],
+  options?: { excludePromoted?: boolean },
+): Map<string, AutomationRuleActivitySummary> {
+  const result = new Map<string, AutomationRuleActivitySummary>();
+  const ordered = partitionTaskRailMatters(matters).activeOrdered;
+  for (let i = 0; i < ordered.length; i += 1) {
+    const matter = ordered[i]!;
+    if (options?.excludePromoted && matter.userIntervened) continue;
+    const ruleKey = getMatterAutomationRuleKeyOrNull(matter);
+    if (!ruleKey) continue;
+    const { iconKind, statusTone } = resolveMatterSidebarStatus(matter);
+    let summary = result.get(ruleKey);
+    if (!summary) {
+      summary = {
+        iconKind,
+        tone: statusTone,
+        total: 0,
+        priorityRank: i,
+        counts: new Map(),
+      };
+      result.set(ruleKey, summary);
+    }
+    summary.total += 1;
+    summary.counts.set(iconKind, (summary.counts.get(iconKind) ?? 0) + 1);
+  }
+  return result;
 }
 
 /** The first active row per project determines the dot. Read and unread urgent rows

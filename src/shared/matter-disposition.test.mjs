@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import {
   canMarkMatterComplete,
   canShelveMatter,
+  computeAutomationRuleActivityMap,
   computeProjectNavActivityMap,
   computeTasksNavBadgeSummary,
   formatProjectNavStatusSummary,
@@ -925,4 +926,41 @@ test("splitTaskRailActiveMatters isolates un-intervened automated runs, promotes
   assert.equal(split.automatedSummary.topTone, "warn");
   // Batch clear ONLY targets completed needs_review items (never approvals, blocked, interrupted, stopped, or running).
   assert.deepEqual(split.automatedSummary.reviewableCompletedIds, ["sched-new", "watcher-seen"]);
+
+  // When scoped to known bottom-rail rule keys, deleted/orphan automated runs stay visible in primary.
+  const scopedSplit = splitTaskRailActiveMatters(partitioned.activeOrdered, {
+    collapsedRuleKeys: new Set(["schedule:sched-2", "schedule:sched-5"]),
+  });
+  assert.deepEqual(scopedSplit.automated.map((m) => m.task.id), ["sched-approval", "sched-new"]);
+  assert.ok(scopedSplit.primary.some((m) => m.task.id === "watcher-seen"));
+  assert.ok(scopedSplit.primary.some((m) => m.task.id === "sched-blocked"));
+
+  // Per-rule activity follows canonical task status priority and optionally excludes user-promoted matters.
+  const allRuleActivity = computeAutomationRuleActivityMap([
+    manual,
+    promoted,
+    schedApproval,
+    schedNew,
+    watcherSeen,
+    schedRunning,
+  ]);
+  assert.equal(allRuleActivity.get("schedule:sched-2")?.iconKind, "decision");
+  assert.equal(allRuleActivity.get("schedule:sched-2")?.tone, "warn");
+  assert.equal(allRuleActivity.get("schedule:sched-5")?.iconKind, "unseen_reply");
+  assert.equal(allRuleActivity.get("schedule:sched-5")?.tone, "ready");
+  assert.equal(allRuleActivity.get("watcher:watch-1")?.iconKind, "seen_pending");
+  assert.equal(allRuleActivity.get("watcher:watch-1")?.tone, "purple");
+  assert.equal(allRuleActivity.get("schedule:sched-7")?.iconKind, "in_progress");
+  assert.equal(allRuleActivity.get("schedule:sched-7")?.tone, "busy");
+  assert.equal(allRuleActivity.get("schedule:sched-1")?.iconKind, "unseen_reply");
+  assert.ok(
+    allRuleActivity.get("schedule:sched-2").priorityRank < allRuleActivity.get("schedule:sched-5").priorityRank
+      && allRuleActivity.get("schedule:sched-5").priorityRank < allRuleActivity.get("watcher:watch-1").priorityRank
+      && allRuleActivity.get("watcher:watch-1").priorityRank < allRuleActivity.get("schedule:sched-7").priorityRank,
+  );
+  assert.equal(formatProjectNavStatusSummary(allRuleActivity.get("schedule:sched-2")), "1 项待确认");
+
+  const unpromotedActivity = computeAutomationRuleActivityMap([promoted, schedApproval], { excludePromoted: true });
+  assert.equal(unpromotedActivity.has("schedule:sched-1"), false);
+  assert.equal(unpromotedActivity.get("schedule:sched-2")?.total, 1);
 });
