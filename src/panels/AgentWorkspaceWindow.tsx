@@ -6355,7 +6355,9 @@ export function AgentWorkspaceWindow({
     agent: primaryAgent,
   });
 
-  const openBrowserNav = useCallback(() => {
+  const openBrowserNav = useCallback((targetTabId?: string | null) => {
+    const cleanTabId = typeof targetTabId === "string" && targetTabId.trim() ? targetTabId.trim() : null;
+    setPreferredBrowserTabId(cleanTabId);
     setXrayMatterId(null);
     setPartnerConfigMode(null);
     setSection("browser");
@@ -6403,6 +6405,8 @@ export function AgentWorkspaceWindow({
   const partnerBrowserExt = useConversationBrowserExtension({
     enabled: section === "chat" && !partnerConfigMode && Boolean(currentChannel),
     visible: partnerSidebarOpen && workspaceSidebarTab === "browser",
+    sidebarOpen: partnerSidebarOpen,
+    sidebarActiveExtensionId: workspaceSidebarTab,
     onPresent: () => openPartnerBrowserTab(null),
     onBindSidebarBrowserTab: handleBindPartnerBrowserTab,
     onOpenBrowserTab: (browserTabId) => openPartnerBrowserTab(browserTabId),
@@ -7746,7 +7750,7 @@ export function AgentWorkspaceWindow({
               data-tour-target="browser"
               title={tr("浏览器 ({shortcut}4)", "Browser ({shortcut}4)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
-              onClick={openBrowserNav}
+              onClick={() => openBrowserNav()}
             >
               <NavIcon kind="browser" />
               <span className="pp-nav-label">{tr("浏览器", "Browser")}</span>
