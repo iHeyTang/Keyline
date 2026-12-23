@@ -3934,6 +3934,12 @@ export function AgentWorkspaceWindow({
         : "approval_resolve";
       const res = await workspaceRpc<ApprovalRequest & {
         delivery?: { externalMessageId?: string; chunksSent?: number; autoSendEnabled?: boolean };
+        rememberedPreference?: { scope?: string; key?: string; value?: string };
+        approvalSideEffect?: {
+          kind: "project_grant" | "global_grant" | "session_grant" | "tightened_rule";
+          label: string;
+          scopeLabel?: string;
+        };
       }>(method, {
         approvalId: cleanApprovalId,
         status,
@@ -3966,6 +3972,34 @@ export function AgentWorkspaceWindow({
       } else if (status === "approved" && (chosenOptionId === "approve_send" || Boolean(res?.delivery))) {
         showWorkspaceNotice(
           tr("已发送回复到外部会话", "Reply sent to external chat"),
+        );
+      } else if (res?.approvalSideEffect?.kind === "project_grant") {
+        showWorkspaceNotice(
+          tr(
+            "已沉淀到{scope}：后续同类操作（{label}）将跨任务、跨引擎自动放行，可在「设置 → 安全与审计」随时撤销",
+            "Saved to {scope}: similar actions ({label}) will auto-allow across tasks and engines; revoke anytime in Settings → Security & Audit.",
+            { scope: res.approvalSideEffect.scopeLabel || tr("当前项目", "this project"), label: res.approvalSideEffect.label },
+          ),
+        );
+      } else if (res?.approvalSideEffect?.kind === "global_grant") {
+        showWorkspaceNotice(
+          tr(
+            "已记住全局放行规则「{label}」，可在「设置 → 安全与审计」随时撤销",
+            "Saved global allow rule \"{label}\"; revoke anytime in Settings → Security & Audit.",
+            { label: res.approvalSideEffect.label },
+          ),
+        );
+      } else if (res?.approvalSideEffect?.kind === "tightened_rule") {
+        showWorkspaceNotice(
+          tr(
+            "已记住你的边界：后续同类操作将先弹窗确认（可在「设置 → 安全与审计」管理）",
+            "Boundary saved: similar actions will ask for confirmation next time (manage in Settings → Security & Audit).",
+          ),
+          { tone: "info" },
+        );
+      } else if (res?.rememberedPreference) {
+        showWorkspaceNotice(
+          tr("已记住你的偏好，后续同类情况将按此处理", "Preference saved for similar decisions."),
         );
       } else if (status === "rejected" && res?.actionKind === "external_send") {
         showWorkspaceNotice(

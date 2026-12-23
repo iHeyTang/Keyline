@@ -41,18 +41,23 @@ export function MobileApprovalCard({
     [resolvedOptions],
   );
   // Desktop orders secondary actions before the primary action. A radio list
-  // must never turn that order into consent to all future sends.
+  // must never turn that order into consent to all future sends or persistent project/global grants.
   const outgoing = detail.isConnectorExternalSend || (approval.actionKind === "external_send"
     && nonRejectOptions.some(opt => opt.id === "approve_and_auto_send"));
+  const hasPersistentGrantOption = nonRejectOptions.some(
+    opt => opt.id === "accept_project" || opt.id === "accept_session" || opt.id === "accept_always",
+  );
   const onceId = outgoing
     ? nonRejectOptions.find(opt => opt.id === "approve_send")?.id
       ?? nonRejectOptions.find(opt => opt.id !== "approve_and_auto_send")?.id
-    : undefined;
+    : hasPersistentGrantOption
+      ? nonRejectOptions.find(opt => opt.id === "accept")?.id
+      : undefined;
   const showChoiceList = detail.shouldRenderChoiceList || nonRejectOptions.length >= 2 || (outgoing && !onceId);
   const orderedChoices = useMemo(() => {
     if (!showChoiceList) return [];
     const baseSource = detail.supportsCustomDecision && !approval.options?.length ? [] : nonRejectOptions;
-    const base = orderDecisionChoicesForList(baseSource, outgoing ? onceId : detail.recommendedOptionId);
+    const base = orderDecisionChoicesForList(baseSource, onceId ?? detail.recommendedOptionId);
     if (!outgoing && detail.supportsCustomDecision) {
       return [
         ...base,
@@ -67,7 +72,7 @@ export function MobileApprovalCard({
     return base;
   }, [showChoiceList, outgoing, onceId, detail.recommendedOptionId, detail.supportsCustomDecision, approval.options?.length, nonRejectOptions, tr]);
   const [choice, setChoice] = useState<string>();
-  const defaultChoice = outgoing ? onceId : orderedChoices[0]?.id;
+  const defaultChoice = onceId ?? orderedChoices[0]?.id;
   const selectedOptionId = orderedChoices.find(opt => opt.id === (choice ?? defaultChoice))?.id;
   const isCustomSelected = isCustomDecisionOptionId(selectedOptionId);
   const approvalOptionId = showChoiceList ? selectedOptionId : pickRemoteApproveOptionId(resolvedOptions);

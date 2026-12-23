@@ -1,3 +1,4 @@
+import { realpathSync } from "node:fs";
 import { posix, resolve as resolvePath } from "node:path";
 
 export type ShellRmRiskLevel = "none" | "safe_temp" | "workspace_cleanup" | "high_risk";
@@ -107,6 +108,17 @@ const SAFE_WORKSPACE_CLEANUP_DIRS = new Set([
   "playwright-report",
   "test-results",
   "artifacts",
+  ".swiftpm",
+  "pods",
+  "xcuserdata",
+  ".dart_tool",
+  ".expo",
+  "htmlcov",
+  ".output",
+  ".wrangler",
+  ".vercel",
+  "cmake-build-debug",
+  "cmake-build-release",
 ]);
 
 type PrevOperator = "start" | "newline" | ";" | "&&" | "||" | "|";
@@ -595,10 +607,86 @@ function stripLeadingControlPrefixes(tokens: ShellToken[]): {
   return { tokens: tokens.slice(idx, end), inConditionPrefix };
 }
 
-function countRawDestructiveRmOccurrences(commentStrippedFull: string): number {
+const NON_EXEC_LITERAL_BINS = new Set([
+  "echo",
+  "printf",
+  "rg",
+  "grep",
+  "egrep",
+  "fgrep",
+  "ag",
+]);
+
+const NON_EXEC_GIT_SUBCOMMANDS = new Set(["commit", "tag", "log", "grep"]);
+
+function isNonExecutingLiteralSegment(tokens: readonly ShellToken[]): boolean {
+  if (tokens.length === 0) return false;
+  let idx = 0;
+  while (idx < tokens.length && !tokens[idx]!.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!.text)) {
+    idx += 1;
+  }
+  const first = tokens[idx];
+  if (!first) return false;
+  const bin = basenameBinary(first.text);
+  if (NON_EXEC_LITERAL_BINS.has(bin)) return true;
+  if (bin === "git") {
+    let j = idx + 1;
+    while (j < tokens.length && !tokens[j]!.quoted && tokens[j]!.text.startsWith("-")) {
+      if (tokens[j]!.text === "-C" || tokens[j]!.text === "-c") j += 2;
+      else j += 1;
+    }
+    const sub = tokens[j]?.text.toLowerCase();
+    return Boolean(sub && NON_EXEC_GIT_SUBCOMMANDS.has(sub));
+  }
+  return false;
+}
+
+function isContainerRmSegment(tokens: readonly ShellToken[]): boolean {
+  if (tokens.length < 2) return false;
+  let idx = 0;
+  while (idx < tokens.length && !tokens[idx]!.quoted && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[idx]!.text)) {
+    idx += 1;
+  }
+  const bin = basenameBinary(tokens[idx]?.text ?? "");
+  if (bin !== "docker" && bin !== "podman") return false;
+  const sub = tokens[idx + 1]?.text.toLowerCase();
+  return sub === "rm" || sub === "rmi";
+}
+
+function sanitizeSegmentForRawLiteralScan(seg: RawShellSegment): string {
+  const { tokens } = stripLeadingControlPrefixes(tokenizeShellSegment(seg.text));
+  if (tokens.length === 0) return seg.text;
+  if (isContainerRmSegment(tokens)) {
+    // Container removal (`docker rm -f <id>`) is not filesystem `rm`.
+    return tokens.map((t, i) => (i === 1 && t.text.toLowerCase() === "rm" ? "container_remove" : t.raw)).join(" ");
+  }
+  if (!isNonExecutingLiteralSegment(tokens)) {
+    return seg.text;
+  }
+  // Strip quoted literal arguments that contain no command substitution (`$(...)` or backticks)
+  // so `rg "rm -rf" src/`, `git commit -m "fix rm -rf"`, and `echo "drop table"` do not false-positive.
+  return tokens
+    .map((tok, i) => {
+      if (i === 0 || !tok.quoted) return tok.raw;
+      if (tok.allSingleQuoted) return "''";
+      if (!tok.text.includes("$(") && !tok.text.includes("`")) return '""';
+      return tok.raw;
+    })
+    .join(" ");
+}
+
+function buildScannableShellText(segments: readonly RawShellSegment[], heredocs: readonly PreprocessedHeredoc[]): string {
+  const parts = segments.map(sanitizeSegmentForRawLiteralScan);
+  for (const hd of heredocs) {
+    if (hd.isShell) parts.push(hd.body);
+  }
+  return parts.join("\n");
+}
+
+function countRawDestructiveRmOccurrences(scannableText: string): number {
   RAW_DESTRUCTIVE_RM_RE.lastIndex = 0;
   let count = 0;
-  while (RAW_DESTRUCTIVE_RM_RE.exec(commentStrippedFull) !== null) {
+  while (RAW_DESTRUCTIVE_RM_RE.exec(scannableText) !== null) {
     count += 1;
   }
   return count;
@@ -609,6 +697,7 @@ function isSafeLiteralTempPath(path: string, allowInnerWildcard: boolean): boole
   if (/[`$;|&?[\]{}]/.test(path)) return false;
   const match =
     path.match(/^\/(?:(?:private|var)\/)?tmp\/(.+)$/)
+    ?? path.match(/^\/(?:private\/)?var\/folders\/[^/\s]+\/[^/\s]+\/T\/(.+)$/)
     ?? path.match(/^\/(?:Users|home)\/[^/\s]+\/\.gemini\/antigravity(?:-cli)?\/brain\/[A-Za-z0-9_-]{8,}\/scratch\/(.+)$/)
     ?? path.match(/^\/Users\/[^/\s]+\/Library\/Application Support\/dev\.keyline\.launcher(?:\.dev)?\/agent\/(?:quick-runs|verify-runs|workspaces\/[^/\s]+\/(?:scratch|tmp))\/(.+)$/);
   if (!match) return false;
@@ -650,6 +739,14 @@ function normalizeCwdPath(cwd?: string): string | undefined {
   return resolved;
 }
 
+function safeRealpath(target: string): string | undefined {
+  try {
+    return realpathSync(target).replace(/\/+/g, "/").replace(/\/$/, "");
+  } catch {
+    return undefined;
+  }
+}
+
 function extractRelativeSubpathInsideCwd(absPath: string, normalizedCwd?: string): string | undefined {
   if (!normalizedCwd || !absPath.startsWith("/")) return undefined;
   if (absPath.includes("\0") || absPath.includes("\n") || absPath.includes("\r")) return undefined;
@@ -657,9 +754,18 @@ function extractRelativeSubpathInsideCwd(absPath: string, normalizedCwd?: string
   if (absPath.split("/").some((s) => s === "..")) return undefined;
   const clean = absPath.replace(/\/+/g, "/").replace(/\/$/, "");
   if (!clean || clean === normalizedCwd) return undefined;
-  if (!clean.startsWith(`${normalizedCwd}/`)) return undefined;
-  const rel = clean.slice(normalizedCwd.length + 1);
-  return rel && rel !== "." ? rel : undefined;
+  if (clean.startsWith(`${normalizedCwd}/`)) {
+    const rel = clean.slice(normalizedCwd.length + 1);
+    return rel && rel !== "." ? rel : undefined;
+  }
+  const realCwd = safeRealpath(normalizedCwd);
+  const realTarget = safeRealpath(clean)
+    ?? (clean.startsWith("/var/") ? `/private${clean}` : (clean.startsWith("/tmp/") ? `/private${clean}` : undefined));
+  if (realCwd && realTarget && realTarget !== realCwd && realTarget.startsWith(`${realCwd}/`)) {
+    const rel = realTarget.slice(realCwd.length + 1);
+    return rel && rel !== "." ? rel : undefined;
+  }
+  return undefined;
 }
 
 function isSimpleDeviceShellBinaryAssignment(rhsText: string): "adb" | "hdc" | undefined {
@@ -1257,7 +1363,10 @@ function classifyRmOperand(
             for (let k = 0; k < idx; k += 1) {
               if (segs[k]!.includes("*")) return false;
             }
-            return SAFE_WORKSPACE_CLEANUP_DIRS.has(seg.toLowerCase());
+            const segLower = seg.toLowerCase();
+            return SAFE_WORKSPACE_CLEANUP_DIRS.has(segLower)
+              || segLower.startsWith("cmake-build-")
+              || segLower.startsWith("keylinetemporary-");
           });
           if (hasKnownCleanupAncestor) {
             return "workspace_cleanup";
@@ -2077,15 +2186,26 @@ function detectNonRmHighRiskFromPreprocessed(
 ): string | undefined {
   if (depth > 3) return undefined;
 
-  if (SENSITIVE_CREDENTIAL_PATH_RE.test(commentStrippedFull)) {
+  const scannableText = buildScannableShellText(segments, heredocs);
+
+  if (SENSITIVE_CREDENTIAL_PATH_RE.test(scannableText)) {
     return "涉及 SSH 密钥或系统认证敏感文件";
   }
-  if (SQL_DESTRUCTIVE_DDL_RE.test(commentStrippedFull)) {
+  if (SQL_DESTRUCTIVE_DDL_RE.test(scannableText)) {
     return "包含破坏性数据库删除或清空语句";
+  }
+  for (const seg of segments) {
+    if (PIPE_TO_SHELL_RE.test(sanitizeSegmentForRawLiteralScan(seg))) {
+      return "包含远程下载并直接通过 shell 管道执行";
+    }
   }
   for (const line of shellLines) {
     if (PIPE_TO_SHELL_RE.test(line)) {
-      return "包含远程下载并直接通过 shell 管道执行";
+      const segsOnLine = splitLineIntoSegmentsWithOps(line, 0);
+      const sanitizedLine = segsOnLine.map(sanitizeSegmentForRawLiteralScan).join(" | ");
+      if (PIPE_TO_SHELL_RE.test(sanitizedLine)) {
+        return "包含远程下载并直接通过 shell 管道执行";
+      }
     }
   }
   for (const seg of segments) {
@@ -2145,7 +2265,8 @@ function analyzeDestructiveCommandInternal(
     0,
   );
   const hasOtherHighRisk = Boolean(nonRmHighRiskReason);
-  const rawDestructiveRmCount = countRawDestructiveRmOccurrences(commentStrippedFull);
+  const scannableForRm = buildScannableShellText(segments, heredocs);
+  const rawDestructiveRmCount = countRawDestructiveRmOccurrences(scannableForRm);
 
   if (rawDestructiveRmCount === 0) {
     return {
@@ -2275,19 +2396,84 @@ function isShellRemovalStatement(tokens: ShellToken[]): boolean {
     && collectNonFlagOperands(tokens).some(operand => Boolean(operand.text.trim()));
 }
 
+const SOURCE_CODE_OR_DOC_EXT_RE =
+  /\.(?:swift|ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rs|go|java|kt|kts|c|cc|cpp|cxx|h|hh|hpp|m|mm|cs|rb|php|vue|svelte|ets|dart|scala|clj|ex|exs|lua|sh|bash|zsh|sql|prisma|proto|graphql|gql|md|mdx|txt)$/i;
+
+function isSafeNonRecursiveWorkspaceOrTempOperand(operand: string, normalizedCwd?: string): boolean {
+  const trimmed = operand.trim();
+  if (!trimmed) return false;
+  if (isSafeLiteralTempPath(trimmed, false)) return true;
+  if (/[`$;|&?*[\]{}]/.test(trimmed)) return false;
+  if (trimmed.startsWith("~")) return false;
+  const rel = trimmed.startsWith("/")
+    ? extractRelativeSubpathInsideCwd(trimmed, normalizedCwd)
+    : trimmed.replace(/^(?:\.\/)+/, "");
+  if (!rel) return false;
+  const segs = rel.split("/").filter(Boolean);
+  if (segs.length === 0) return false;
+  if (segs.some((s) => s === ".." || s === "." || s.toLowerCase() === ".git")) return false;
+  const lastLower = segs[segs.length - 1]!.toLowerCase();
+  if (lastLower === ".env" || lastLower.startsWith(".env.")) return false;
+  // Deleting files inside disposable build/cache/tmp dirs is always safe workspace cleanup.
+  const insideDisposableDir = segs.slice(0, -1).some((seg) => {
+    const lower = seg.toLowerCase();
+    return SAFE_WORKSPACE_CLEANUP_DIRS.has(lower)
+      || lower === "tmp"
+      || lower === "temp"
+      || lower === "scratch"
+      || lower.startsWith("cmake-build-")
+      || lower.startsWith("keylinetemporary-");
+  });
+  if (insideDisposableDir) return true;
+  // Deleting source-code or documentation files directly in the workspace without a managed
+  // temp-file receipt still counts as an unowned removal (protects e.g. `rm -f DemoTests/Temp.swift`).
+  if (SOURCE_CODE_OR_DOC_EXT_RE.test(lastLower)) return false;
+  return true;
+}
+
+/**
+ * Returns `true` ONLY when a shell removal targets unverified / high-risk paths or
+ * workspace source/doc files without a managed temp-file receipt.
+ * Proven `safe_temp` (`/tmp`, `$TMPDIR`, `/var/folders`, `mktemp`, `scratch/*`, device `/data/local/tmp`),
+ * disposable build/cache directories (`dist`, `build`, `.next`, `target`, etc.), and non-source
+ * workspace artifacts (`*.json` probes, logs, lockfiles, screenshots) return `false` so AI review
+ * and project grants can handle them cleanly.
+ */
 export function hasUnownedShellRemoval(command: string, opts?: DestructiveCommandRiskOptions): boolean {
+  const analysis = classifyDestructiveCommandRisk(command, opts);
+  if (analysis.destructiveRmCount > 0) {
+    if (analysis.rmRisk === "high_risk") return true;
+    if (analysis.rmRisk === "safe_temp") return false;
+  }
+  const normalizedCwd = normalizeCwdPath(opts?.cwd);
   const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
   for (const [index, line] of shellLines.entries()) {
     for (const segment of splitLineIntoSegmentsWithOps(line, index, true)) {
-      if (isShellRemovalStatement(shellExecutableTokens(segment))) return true;
+      const tokens = shellExecutableTokens(segment);
+      if (!isShellRemovalStatement(tokens)) continue;
+      const operands = collectNonFlagOperands(tokens).map((op) => op.text.trim()).filter(Boolean);
+      if (operands.length === 0) continue;
+      const isRecursiveRm = basenameBinary(tokens[0]?.text ?? "") === "rm"
+        && tokens.slice(1).some((t) => !t.quoted && (t.text === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t.text)));
+      if (isRecursiveRm && analysis.rmRisk === "workspace_cleanup") {
+        // Recursive removal was already AST-verified by classifyDestructiveCommandRisk to target
+        // only SAFE_WORKSPACE_CLEANUP_DIRS (dist/build/.next/node_modules/target/...).
+        continue;
+      }
+      if (!operands.every((op) => isSafeNonRecursiveWorkspaceOrTempOperand(op, normalizedCwd))) {
+        return true;
+      }
     }
   }
-  return classifyDestructiveCommandRisk(command, opts).destructiveRmCount > 0;
+  return false;
 }
 
 // This is a deny-and-retry check, separate from the permission granted to
-// either command. Require actual local validation and removal statements.
-export function shouldSplitQaAndRemoval(command: string): boolean {
+// either command. Only split when an UNVERIFIED / high-risk removal is mixed
+// with local QA — never reject safe_temp or workspace_cleanup idioms like
+// `rm -rf dist && npm run build` or `rm -f /tmp/shot.png && xcrun simctl ...`.
+export function shouldSplitQaAndRemoval(command: string, opts?: DestructiveCommandRiskOptions): boolean {
+  if (!hasUnownedShellRemoval(command, opts)) return false;
   const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
   let hasLocalQa = false;
   let hasRemoval = false;
@@ -2306,7 +2492,19 @@ export function shouldSplitQaAndRemoval(command: string): boolean {
       if (binary === "xcrun" && cmd[1]?.text === "simctl" && cmd[2]?.text === "io" && cmd[4]?.text === "screenshot") {
         hasLocalQa = true;
       }
-      const action = cmd[1]?.text === "run" ? cmd[2]?.text : cmd[1]?.text;
+      // Skip leading runner flags (e.g. `pnpm --filter pkg build`, `npm --prefix dir test`)
+      const nonFlagArgs: string[] = [];
+      for (let i = 1; i < cmd.length; i += 1) {
+        const tok = cmd[i]!;
+        if (!tok.quoted && tok.text.startsWith("-")) {
+          if (tok.text === "--filter" || tok.text === "--prefix" || tok.text === "-C" || tok.text === "--manifest-path") {
+            i += 1;
+          }
+          continue;
+        }
+        nonFlagArgs.push(tok.text);
+      }
+      const action = nonFlagArgs[0] === "run" ? nonFlagArgs[1] : nonFlagArgs[0];
       if ((binary === "xcodegen" && action === "generate") || LOCAL_TEST_TOOLS.has(binary)
         || (LOCAL_BUILD_TEST_RUNNERS.has(binary) && (action === "test" || action === "build"))) {
         hasLocalQa = true;

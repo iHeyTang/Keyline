@@ -756,6 +756,18 @@ export function formatResolvedApprovalOptionLabel(
   if (chosenId === "cancel" && approval.actionKind === "secret_input") {
     return secretCopy?.cancelLabel ?? tr("暂不配置", "Skip for now");
   }
+  if (chosenId === "accept_project") {
+    return tr("本项目同类放行", "Allowed in project");
+  }
+  if (chosenId === "accept_session") {
+    return tr("本会话同类放行", "Allowed for session");
+  }
+  if (chosenId === "accept_always") {
+    return tr("始终允许", "Always allowed");
+  }
+  if (chosenId === "accept") {
+    return tr("已允许本次", "Allowed once");
+  }
   if (chosenId === "approve_and_auto_send") {
     return tr("批准并以后自动发送", "Approve & auto-send in future");
   }

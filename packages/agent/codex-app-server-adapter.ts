@@ -339,8 +339,8 @@ export function mapSafetyModeToCodexAppServerPolicy(
   if (safetyMode === "auto_approve") {
     return {
       sandbox: "workspace-write",
-      approvalPolicy: "on-request",
-      approvalsReviewer: "auto_review",
+      approvalPolicy: hasApprovalCallback ? "on-request" : "never",
+      ...(hasApprovalCallback ? { approvalsReviewer: "auto_review" as const } : {}),
       sandboxPolicy: {
         type: "workspaceWrite",
         writableRoots: stableWritableRoots,
@@ -1037,7 +1037,7 @@ export async function runCodexViaAppServer(
 
   const sessionAllowedMcpServers = new Set<string>();
   const alwaysAllowedMcpKeys = new Set<string>();
-  let activeApprovalsReviewer: "user" | "auto_review" | undefined;
+  let activeApprovalsReviewer: "user" | "auto_review" | undefined = reattachState?.approvalsReviewer;
 
   const sendCodexApprovalDecision = (
     rpcId: string | number,
@@ -1055,9 +1055,12 @@ export async function runCodexViaAppServer(
         || (safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd })));
       let codexDecision: unknown = "decline";
       if (decision.status === "approved") {
-        codexDecision = isSessionApprovalChoice(decision) && actionKind !== "external_send" && !hasRmCommand
-          ? "acceptForSession"
-          : "accept";
+        // Keep Keyline host authoritative for project/global grants (`accept_project` / `accept_always`)
+        // so `require_ask` tightening and project boundaries are never bypassed inside the child CLI.
+        const childSessionAllow = decision.chosenOptionId === "accept_session"
+          && actionKind !== "external_send"
+          && !hasRmCommand;
+        codexDecision = childSessionAllow ? "acceptForSession" : "accept";
       }
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
       return;
@@ -1090,7 +1093,11 @@ export async function runCodexViaAppServer(
     }
     if (method === "execCommandApproval" || method === "applyPatchApproval") {
       const command = method === "execCommandApproval" && Array.isArray(params.command) ? params.command.map(String).join(" ") : "";
-      const allowSession = isSessionApprovalChoice(decision)
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
+      const isHighRisk = commandRisk?.level === "high_risk";
+      const allowSession = decision.chosenOptionId === "accept_session"
+        && actionKind !== "external_send"
+        && !isHighRisk
         && !(safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
       const reviewDecision = decision.status === "approved"
         ? (allowSession ? "approved_for_session" : "approved")
@@ -1233,6 +1240,11 @@ export async function runCodexViaAppServer(
           ?? (networkHost
             ? `Codex 请求访问外部主机 ${networkHost}（协议：${String(netCtx?.protocol ?? "tcp")}）。`
             : inspection.instantSummary);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const staticAllowable = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && actionKind !== "external_send"
+          && commandRisk?.level !== "high_risk";
         const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
         const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
         const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
@@ -1251,6 +1263,7 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
             ...(networkHost ? { networkHost, networkProtocol: netCtx?.protocol } : {}),
             ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
+            ...(staticAllowable ? { staticAutoApproveDecision: "allow" } : {}),
             ...buildInspectionDetailFields(inspection),
           },
         });
@@ -1273,6 +1286,7 @@ export async function runCodexViaAppServer(
             requestType: "file_change",
             ...(grantRoot ? { cwd: grantRoot, grantRoot, paths: [grantRoot] } : {}),
             ...(reason ? { reason } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
@@ -1308,6 +1322,7 @@ export async function runCodexViaAppServer(
             ...(reason ? { reason } : {}),
             ...(writePaths.length > 0 ? { paths: writePaths } : {}),
             ...(wantsNet ? { networkAccess: true } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
             permissions: requested,
           },
         });
@@ -1321,19 +1336,40 @@ export async function runCodexViaAppServer(
         const command = cmdArr.join(" ");
         const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
+        const actionKind: ApprovalActionKind = command && isExternalSendShellCommand(command)
+          ? "external_send"
+          : "destructive_command";
+        const inspection = inspectRuntimePermissionRequest({
+          actionKind,
+          engineLabel: "Codex",
+          rawTitle: reason,
+          command: command || undefined,
+          cwd,
+          rawInput: reason ? { reason } : undefined,
+        });
+        const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
+        const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
+        const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
         const decision = await askUser({
-          actionKind: "destructive_command",
-          title: command ? `允许 Codex 执行命令：${boundText(command, 80)}` : "允许 Codex 执行受限命令",
-          summary: reason ?? "Codex 请求批准执行此命令。",
+          actionKind,
+          title: inspection.suggestedTitle
+            ?? (command ? `允许 Codex 执行命令：${boundText(command, 80)}` : "允许 Codex 执行受限命令"),
+          summary: reason ?? inspection.instantSummary ?? "Codex 请求批准执行此命令。",
+          allowSession: Boolean(sessionOpt),
+          allowAlways: Boolean(alwaysOpt),
+          ...(sessionOpt ? { sessionLabel: sessionOpt.label, sessionDescription: sessionOpt.description } : {}),
+          ...(alwaysOpt ? { alwaysLabel: alwaysOpt.label, alwaysDescription: alwaysOpt.description } : {}),
           detail: {
             requestType: "command_execution",
             ...(command ? { command } : {}),
             ...(cwd ? { cwd } : {}),
             ...(reason ? { reason } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
+            ...buildInspectionDetailFields(inspection),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
-        sendCodexApprovalDecision(rpcId, method, params, decision);
+        sendCodexApprovalDecision(rpcId, method, params, decision, actionKind);
         return;
       }
 
@@ -1353,6 +1389,7 @@ export async function runCodexViaAppServer(
             ...(grantRoot ? { cwd: grantRoot, grantRoot } : {}),
             ...(paths.length > 0 ? { paths } : {}),
             ...(reason ? { reason } : {}),
+            ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
         if (decision.detachedForRestart || detachedForRestart) return;
@@ -1790,6 +1827,7 @@ export async function runCodexViaAppServer(
         lastSeq,
         ...(activeThreadId ? { externalSessionId: activeThreadId, activeThreadId } : {}),
         ...(activeTurnId ? { activeTurnId } : {}),
+        ...(activeApprovalsReviewer ? { approvalsReviewer: activeApprovalsReviewer } : {}),
         ...(activeAgentMessageId ? { activeAgentMessageId } : {}),
         ...(activeAgentMessagePhase ? { activeAgentMessagePhase } : {}),
         nextRpcId,

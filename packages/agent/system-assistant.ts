@@ -1,4 +1,5 @@
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
+import { getProviderSlotMeta } from "./runtime-pool.ts";
 import {
   DEFAULT_AGENT_ID,
   type AgentProfile,
@@ -123,9 +124,12 @@ export function resolveSystemAssistantRuntime(params: {
   agents?: readonly AgentProfile[];
   preferredAgentId?: string;
 }): ResolvedSystemAssistantRuntimeResult {
-  // Background titles, summaries and reviews must never silently opt in to cloud usage.
-  const availableProviders = params.providers.filter((p) => p.available &&
-    (p.id !== KEYLINE_RUNTIME_ID || params.settings.providerId === p.id));
+  // Background titles, summaries and reviews must never silently opt in to cloud usage
+  // or pick runtime slots explicitly marked as disabled in the runtime pool.
+  const availableProviders = params.providers.filter((p) =>
+    p.available
+    && getProviderSlotMeta(p).poolRole !== "disabled"
+    && (p.id !== KEYLINE_RUNTIME_ID || params.settings.providerId === p.id));
   if (availableProviders.length === 0) {
     return {
       provider: null,

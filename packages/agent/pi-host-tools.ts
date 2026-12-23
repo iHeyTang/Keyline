@@ -110,7 +110,47 @@ export class PiHostTools {
 
   private async approve(actionKind: ApprovalActionKind, title: string, detail: Dict) {
     const { channelId, taskId, runId, agentId } = this.grant;
-    const verdict = await this.ctx.callbacks.requestApproval({ channelId, taskId, runId, agentId, actionKind, title, detail });
+    const command = typeof detail.command === "string" ? detail.command.trim() : "";
+    let enrichedTitle = title;
+    let summary: string | undefined;
+    let options: ReturnType<typeof buildInspectedPermissionOptions> | undefined;
+    let enrichedDetail: Dict = detail;
+    if (command && typeof detail.grantRuleKey !== "string") {
+      const inspection = inspectRuntimePermissionRequest({
+        actionKind,
+        engineLabel: "Keyline AI",
+        rawTitle: title,
+        command,
+        toolName: typeof detail.toolName === "string" ? detail.toolName : "shell",
+        cwd: typeof detail.cwd === "string" ? detail.cwd : this.grant.cwd,
+      });
+      enrichedTitle = inspection.suggestedTitle ?? title;
+      summary = inspection.instantSummary;
+      options = buildInspectedPermissionOptions(inspection, actionKind, {
+        allowSession: Boolean(inspection.grantRule?.canSession),
+        allowProject: Boolean(inspection.grantRule?.canProject),
+      });
+      enrichedDetail = {
+        ...detail,
+        requestType: "command_execution",
+        ...buildInspectionDetailFields(inspection),
+      };
+    }
+    const machineInitiated = this.grant.piHostMode === "automation" || Boolean(this.grant.piProjectEdit);
+    const verdict = await this.ctx.callbacks.requestApproval({
+      channelId,
+      taskId,
+      runId,
+      agentId,
+      actionKind,
+      title: enrichedTitle,
+      ...(summary ? { summary } : {}),
+      ...(options ? { options } : {}),
+      detail: {
+        ...enrichedDetail,
+        ...(machineInitiated ? { machineInitiated: true } : {}),
+      },
+    });
     if (verdict !== "approved") throw new Error("用户拒绝了本次操作。");
     this.active();
   }
@@ -127,9 +167,8 @@ export class PiHostTools {
     const risk = commandApproval(command, false, cwd);
     if (!risk && mode !== "approve_high_risk") return;
     const title = "允许执行命令 " + boundText(command, 100);
-    // A single repository query can go to the reviewer. This never grants
-    // permission to run it, nor does it cover additional shell statements.
-    const query = /^(?:gh|glab) (?:issue|pr|mr) (?:view|list)\b[\w .,:/@=-]*(?:2>&1 *)?(?:\| *head +-([cn] +)?\d+)?$/.test(command);
+    // Single repository read-only queries can go straight to the reviewer.
+    const query = /^(?:gh|glab) (?:issue|pr|mr) (?:view|list|status|diff|checks)\b[\w .,:/@=-]*(?:2>&1 *)?(?:\| *head +-([cn] +)?\d+)?$/.test(command);
     if ((risk === "external_send" && !query) || risk === "destructive_command" || command.length > MAX_REVIEW_COMMAND_CHARS) {
       return this.approve(risk ?? actionKind, title, detail);
     }
@@ -140,6 +179,7 @@ export class PiHostTools {
       actionKind, title: inspection.suggestedTitle ?? title, summary: inspection.instantSummary,
       options: buildInspectedPermissionOptions(inspection, actionKind, {
         allowSession: Boolean(inspection.grantRule?.canSession),
+        allowProject: Boolean(inspection.grantRule?.canProject),
       }),
       detail: { ...detail, requestType: "command_execution", ...buildInspectionDetailFields(inspection) },
     }, mode);
@@ -283,7 +323,7 @@ export class PiHostTools {
       if (this.grant.piHostMode === "automation" || this.grant.piProjectEdit || tool.annotations?.readOnlyHint !== true
           || tool.annotations.destructiveHint === true || tool.annotations.openWorldHint === true) {
         await this.approve("external_send", "允许调用外部 MCP " + id + " / " + tool.name,
-          { toolName: name, server: id, tool: tool.name, input });
+          { toolName: name, server: id, tool: tool.name, input, toolInput: boundText(JSON.stringify(input), 2_000), cwd: this.grant.cwd });
       }
       // A changed binding or descriptor invalidates the exact operation approved.
       if (!client.matches(await this.binding(id)) || (await client.list()).get(tool.name) !== tool

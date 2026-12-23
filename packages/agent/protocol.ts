@@ -3388,6 +3388,8 @@ export interface BrokerAdapterAttachState {
   activeAgentMessagePhase?: string;
   supportsSessionResume?: boolean;
   supportsHttpMcp?: boolean;
+  upstreamAutoReviewed?: boolean;
+  approvalsReviewer?: "user" | "auto_review";
   collectedText: string;
   fallbackLastText: string;
   finalJsonResult?: string;
