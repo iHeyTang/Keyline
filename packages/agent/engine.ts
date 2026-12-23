@@ -2459,7 +2459,7 @@ export class AgentEngine {
     this.keylineAI = new KeylineAiAdapter(isolated?.aiCloud ?? this.cloudService, {
       read: account => this.store.workspace.getWorkspaceSettingJson<string>(`keyline_ai_model:${account}`),
       write: (account, model) => this.store.workspace.setWorkspaceSettingJson(`keyline_ai_model:${account}`, model),
-    });
+    }, join(this.store.dataDir, "pi-sessions"));
     // The provider is addressable even on an empty workstation, but never inherits
     // another account's availability from a previous process or restored database.
     this.saveAiAvailability(false);
