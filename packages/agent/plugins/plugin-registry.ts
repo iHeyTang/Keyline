@@ -2793,10 +2793,7 @@ export class KeylinePluginRegistry {
     });
   }
 
-  async startSidecarInstall(
-    slug: string,
-    options: { retryWithMirrorFromJobId?: string } = {},
-  ): Promise<PluginSidecarInstallJob> {
+  async startSidecarInstall(slug: string): Promise<PluginSidecarInstallJob> {
     const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
     if (!manifest?.runtime.sidecar?.install) {
       throw new Error(`插件「${slug}」未声明可自动安装的 Sidecar。`);
@@ -2804,14 +2801,6 @@ export class KeylinePluginRegistry {
     const sidecarSpec = manifest.runtime.sidecar;
     const spec = sidecarSpec.install!;
     const existing = this.sidecarInstallJobs.get(slug);
-    const previous = existing?.record;
-    const retryId = options.retryWithMirrorFromJobId;
-    if (retryId && (!previous || previous.jobId !== retryId || previous.command !== sidecarSpec.command
-      || previous.packageName !== spec.packageName || spec.manager !== "npm" || previous.status !== "failed"
-      || previous.manager !== "npm" || previous.installScope !== "managed"
-      || previous.npmFailure?.kind !== "network" || !previous.npmFailure.mirrorRetry)) {
-      throw new Error("此安装任务已不能通过公开镜像重试，请重新开始安装。");
-    }
     if (existing?.record.status === "running") return existing.snapshot();
     if (this.preparingSidecarInstalls.has(slug)) throw new Error("此 Sidecar 的安装任务正在准备，请稍后重试。");
 
@@ -2828,7 +2817,6 @@ export class KeylinePluginRegistry {
         managedPrefixDir: toolsDir,
         managedPrefixLabel: "<Keyline 插件隔离目录>",
         managedPackageJsonName: `keyline-plugin-sidecar-${slug}`,
-        retryOnPublicMirror: Boolean(retryId),
       });
     } finally {
       this.preparingSidecarInstalls.delete(slug);

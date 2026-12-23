@@ -456,11 +456,6 @@ export function RuntimeInstallModal({ onRequestLogin, onRequestConnectorConnect 
             )}
           </button>
           <div className="rt-path-modal-spacer" />
-          {!isRunning && displayedJob?.status === "failed" && displayedJob.npmFailure?.mirrorRetry === true && (
-            <Button variant="text" onClick={() => { void runtimeInstallManager.retryWithMirror(displayedJob.jobId); }}>
-              {tr("用国内镜像重试", "Retry with China npm mirror")}
-            </Button>
-          )}
           {job.status === "running" ? (
             <>
               <Button

@@ -10,26 +10,24 @@ import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { resolveCliPackageInstallPlan, spawnCliInstallJob } from "./cli-package-installer.ts";
 import {
-  classifyManagedNpmFailure, findManagedNpmCli, getPublicMirrorSource,
+  canFailOverManagedNpm, classifyManagedNpmFailure, findManagedNpmCli,
   queryManagedNpmVersion, readManagedNpmSource, redactManagedNpmUrls,
 } from "./managed-npm-registry.ts";
 
-test("mirror retry requires a confirmed npmjs network failure on the default source", () => {
+test("public registry failover checks the failure host and error class", () => {
   const source = { registry: "https://registry.npmjs.org/", host: "registry.npmjs.org", allowPublicMirror: true, cacheKey: "public" };
   const classify = (code, summary, registry = source) =>
     classifyManagedNpmFailure(JSON.stringify({ error: { code, summary } }), registry);
   const timeout = "network timeout at https://registry.npmjs.org/@fixture%2fcli";
-  assert.deepEqual(classify("FETCH_ERROR", timeout), {
-    kind: "network", registryHost: "registry.npmjs.org", mirrorRetry: true,
-  });
-  assert.equal(classify("ETIMEDOUT", "request to https://cdn.example.com/binary failed").mirrorRetry, undefined);
-  assert.equal(classify("FETCH_ERROR", "Bad response at https://registry.npmjs.org/").mirrorRetry, undefined);
-  assert.equal(classify("FETCH_ERROR", timeout, { ...source, allowPublicMirror: false }).mirrorRetry, undefined);
+  assert.equal(canFailOverManagedNpm(classify("FETCH_ERROR", timeout)), true);
+  assert.equal(canFailOverManagedNpm(classify("ETIMEDOUT", "request to https://cdn.example.com/binary failed")), false);
+  assert.equal(canFailOverManagedNpm(classify("ETIMEDOUT", "lifecycle script timed out")), false);
+  assert.equal(canFailOverManagedNpm(classify("FETCH_ERROR", "Bad response at https://registry.npmjs.org/")), false);
   assert.equal(classify("E401", timeout).kind, "authentication");
   assert.equal(classify("UNABLE_TO_VERIFY_LEAF_SIGNATURE", timeout).kind, "certificate");
   assert.equal(classify("E404", timeout).kind, "package");
-  assert.equal(getPublicMirrorSource(source).registry, "https://registry.npmmirror.com/");
-  assert.throws(() => getPublicMirrorSource({ ...source, allowPublicMirror: false }), /原源重试/);
+  assert.equal(canFailOverManagedNpm(classify("E401", timeout)), false);
+  assert.equal(canFailOverManagedNpm(classify("UNABLE_TO_VERIFY_LEAF_SIGNATURE", timeout)), false);
   assert.equal(redactManagedNpmUrls("request to https://user:password@company.example/private?key=abc"), "request to https://company.example");
 });
 
@@ -141,16 +139,6 @@ test("managed lookup and install use enterprise npm config and leave project set
     assert(events.some(actual => actual.join("/") === event.join("/")), JSON.stringify(events));
   }
 
-  const retryPlan = await resolveCliPackageInstallPlan({
-    manager: "npm", packageName: scopedName, npmMode: "isolated_prefix", managedPrefixDir: directory,
-    retryOnPublicMirror: true,
-  });
-  const denied = spawnCliInstallJob({
-    record: makeJob("denied"), plan: retryPlan, onVerifyAfterExit: async () => assert.fail("enterprise registry must stay selected"),
-  });
-  await waitUntil(() => denied.record.status !== "running");
-  assert.equal(denied.record.status, "failed");
-  assert.match(denied.record.error, /原源重试/);
   assert.equal(readFileSync(lockPath, "utf8"), enterpriseLock);
   assert.equal(queuedVerification, false);
 
@@ -189,4 +177,77 @@ test("managed lookup and install use enterprise npm config and leave project set
   const projectConfig = await run(["--prefix", project, "config", "get", "registry"], "project-cache");
   assert.equal(projectConfig.exit, 0);
   assert.equal(projectConfig.stdout.trim(), origin + "project/");
+});
+
+test("managed install probes public registries and completes failover in one job", async t => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "keyline-npm-failover-")));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const requested = join(directory, "requests.jsonl");
+  const modeFile = join(directory, "mode");
+  const npm = join(directory, "npm.mjs");
+  const publicRegistry = "https://registry.npmjs.org/";
+  const mirror = "https://registry.npmmirror.com/";
+  const backup = "https://mirrors.huaweicloud.com/repository/npm/";
+  writeFileSync(npm, `
+    import { appendFileSync, readFileSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const mode = readFileSync(${JSON.stringify(modeFile)}, 'utf8');
+    const args = process.argv.slice(2);
+    const configured = mode === 'enterprise' ? 'https://packages.company.test/npm/' : ${JSON.stringify(publicRegistry)};
+    const registry = args.find(arg => arg.startsWith('--registry='))?.slice(11) ?? configured;
+    if (args.includes('config')) {
+      if (args.includes('get')) console.log(configured);
+      else if (mode === 'authenticated') console.log('//registry.npmjs.org/:_authToken = (protected)');
+    } else if (args.includes('view')) {
+      appendFileSync(${JSON.stringify(requested)}, JSON.stringify({ action: 'view', registry }) + '\\n');
+      if (mode === 'offline' && registry === ${JSON.stringify(publicRegistry)}) process.exit(1);
+      if (registry === ${JSON.stringify(backup)}) await delay(150);
+      console.log(JSON.stringify({ version: '1.2.3', 'dist.integrity': 'sha512-fixture' }));
+    } else {
+      appendFileSync(${JSON.stringify(requested)}, JSON.stringify({ action: 'install', registry, args }) + '\\n');
+      if (mode === 'failover' && registry !== ${JSON.stringify(backup)}) {
+        console.log(JSON.stringify({ error: { code: 'ETIMEDOUT', summary: 'request to ' + registry + 'fixture failed' } }));
+        process.exit(1);
+      }
+    }
+  `);
+  const plan = {
+    executable: process.execPath, args: [npm, "install", "fixture@latest"], manager: "npm",
+    installScope: "managed", commandLine: "npm install fixture@latest",
+    managedNpm: { cli: npm, prefix: directory, packageName: "fixture" },
+  };
+
+  const run = async mode => {
+    writeFileSync(modeFile, mode);
+    writeFileSync(requested, "");
+    const record = { jobId: mode, commandLine: plan.commandLine, status: "running", logs: [], startedAt: Date.now() };
+    let verifications = 0;
+    const handle = spawnCliInstallJob({
+      record, plan, onVerifyAfterExit: async () => {
+        verifications++;
+        return { ok: true };
+      },
+    });
+    const deadline = Date.now() + 10_000;
+    while (handle.record.status === "running" && Date.now() < deadline) await delay(40);
+    assert.equal(handle.record.status, "succeeded", [handle.record.error, ...handle.record.logs].join("\n"));
+    assert.equal(handle.record.jobId, mode);
+    assert.equal(handle.record.npmFailure, undefined);
+    assert.equal(verifications, 1);
+    return readFileSync(requested, "utf8").trim().split("\n").map(line => JSON.parse(line));
+  };
+  const failover = await run("failover");
+  assert.deepEqual(new Set(failover.slice(0, 3).map(event => event.registry)), new Set([publicRegistry, mirror, backup]));
+  assert(failover.slice(0, 3).every(event => event.action === "view"));
+  const attempts = failover.slice(3);
+  assert.deepEqual(attempts.map(event => event.registry), [publicRegistry, mirror, backup]);
+  assert(attempts.every(event => event.args.includes("fixture@1.2.3")));
+  assert.equal(attempts[0].args.includes("--omit-lockfile-registry-resolved"), false);
+  assert(attempts.slice(1).every(event => event.args.includes("--omit-lockfile-registry-resolved")));
+  assert.deepEqual((await run("offline")).filter(event => event.action === "install").map(event => event.registry), [mirror]);
+  assert.deepEqual((await run("restored")).filter(event => event.action === "install").map(event => event.registry), [publicRegistry]);
+  for (const [mode, registry] of [["enterprise", "https://packages.company.test/npm/"], ["authenticated", publicRegistry]]) {
+    const events = await run(mode);
+    assert.deepEqual(events.map(event => [event.action, event.registry]), [["install", registry]]);
+  }
 });

@@ -10,8 +10,8 @@ import { createInterface } from "node:readline";
 import type { ManagedNpmFailure } from "./protocol.ts";
 import { extendedEnv, resolveExecutable } from "./runtime-adapter.ts";
 import {
-  classifyManagedNpmFailure, findManagedNpmCli, getPublicMirrorSource,
-  readManagedNpmSource, redactManagedNpmUrls,
+  canFailOverManagedNpm, classifyManagedNpmFailure, findManagedNpmCli,
+  probeManagedNpmSources, readManagedNpmSource, redactManagedNpmUrls,
 } from "./managed-npm-registry.ts";
 export { findManagedNpmCli, queryManagedNpmVersion, readManagedNpmSource } from "./managed-npm-registry.ts";
 
@@ -34,7 +34,7 @@ export interface CliInstallPlan {
   installScope?: "global" | "managed";
   commandLine: string;
   cleanupPath?: string;
-  managedNpm?: { cli: string; prefix: string; packageName: string; usePublicMirror?: boolean };
+  managedNpm?: { cli: string; prefix: string; packageName: string };
   env?: Record<string, string>;
   installedExecutable?: string;
 }
@@ -121,7 +121,6 @@ export interface ResolveCliPackageInstallPlanOptions {
   managedPrefixLabel?: string;
   managedPackageJsonName?: string;
   existingCommandPath?: string;
-  retryOnPublicMirror?: boolean;
 }
 
 export async function resolveCliPackageInstallPlan(
@@ -138,7 +137,7 @@ export async function resolveCliPackageInstallPlan(
       ? relative(options.managedPrefixDir, options.existingCommandPath)
       : "..";
     const alreadyManaged = !isAbsolute(existingRelative) && existingRelative !== ".." && !existingRelative.startsWith(`..${sep}`);
-    if (options.npmMode === "auto_global_or_managed" && !alreadyManaged && !options.retryOnPublicMirror) {
+    if (options.npmMode === "auto_global_or_managed" && !alreadyManaged) {
       const npmBin = resolveExecutable("npm");
       if (npmBin) {
         const prefixProbe = await runExecFile(npmBin, ["prefix", "-g"], 5_000);
@@ -189,7 +188,6 @@ export async function resolveCliPackageInstallPlan(
         cli: managedNpmCli,
         prefix,
         packageName: options.packageName,
-        usePublicMirror: options.retryOnPublicMirror,
       },
       commandLine: `npm install --prefix ${prefixLabel} ${[...extraFlags, pkgSpec].join(" ")}`,
     };
@@ -263,6 +261,7 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
   let managedNpmBin: string | undefined;
   let timer: NodeJS.Timeout | undefined;
   let child: ChildProcess | undefined;
+  const abort = new AbortController();
 
   const appendLines = (chunk: string) => {
     const clean = stripAnsi(managedNpm ? redactManagedNpmUrls(chunk) : chunk);
@@ -284,12 +283,45 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
 
   const stopChild = () => {
     clearTimeout(timer);
+    abort.abort();
     try { child?.kill("SIGTERM"); } catch { /* process already exited */ }
+  };
+
+  const attempt = async (args: string[], env: NodeJS.ProcessEnv) => {
+    const spawned = child = spawnRuntime(plan.executable, args, {
+      cwd: managedNpm?.prefix,
+      env,
+      shell: false,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let npmOutput = "";
+    if (managedNpm) {
+      spawned.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
+        npmOutput = (npmOutput + chunk).slice(-128 * 1024);
+      });
+    }
+    for (const stream of [spawned.stdout, spawned.stderr]) {
+      if (stream) createInterface({ input: stream }).on("line", appendLines);
+    }
+    let spawnError: Error | undefined;
+    spawned.once("error", error => { spawnError = error; });
+    const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>(resolve =>
+      spawned.once("close", (exitCode, exitSignal) => resolve([exitCode, exitSignal])),
+    );
+    child = undefined;
+    if (spawnError) throw spawnError;
+    return { code, signal, npmOutput };
   };
 
   const run = async () => {
     try {
       if (record.status !== "running") return;
+      timer = setTimeout(() => {
+        if (record.status !== "running") return;
+        fail("安装超时，请检查网络连接或代理配置后重试。");
+        stopChild();
+      }, timeoutMs);
+      timer.unref?.();
       const args = [...plan.args];
       const env: NodeJS.ProcessEnv = {
         ...extendedEnv(),
@@ -299,9 +331,10 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
         HOMEBREW_NO_AUTO_UPDATE: "1",
         ...plan.env,
       };
-      const configured = managedNpm ? await readManagedNpmSource(managedNpm.prefix, managedNpm.packageName) : undefined;
+      const configured = managedNpm
+        ? await readManagedNpmSource(managedNpm.prefix, managedNpm.packageName, managedNpm.cli, abort.signal)
+        : undefined;
       if (record.status !== "running") return;
-      const source = managedNpm?.usePublicMirror ? getPublicMirrorSource(configured) : configured;
       if (managedNpm) {
         managedNpmBin = createManagedNpmBin();
         const path = env.PATH;
@@ -313,45 +346,43 @@ export function spawnCliInstallJob<TJob extends BaseCliInstallJob>(
         env.PATH = [managedNpmBin, path].filter(Boolean).join(delimiter);
         env.KEYLINE_INSTALL_NODE = plan.executable;
         env.KEYLINE_INSTALL_NPM_DIR = dirname(managedNpm.cli);
-        if (configured?.allowPublicMirror) {
-          args.push("--fetch-retries=1", "--fetch-timeout=30000");
-        }
-        if (managedNpm.usePublicMirror && source) {
-          args.push(`--registry=${source.registry}`, "--omit-lockfile-registry-resolved");
-          appendLines(`本次使用 ${source.host} 重试。`);
-        }
       }
-      const spawned = child = spawnRuntime(plan.executable, args, {
-        cwd: managedNpm?.prefix,
-        env,
-        shell: false,
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      let npmOutput = "";
-      if (managedNpm) {
-        spawned.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-          npmOutput = (npmOutput + chunk).slice(-128 * 1024);
-        });
-      }
-      for (const stream of [spawned.stdout, spawned.stderr]) {
-        if (stream) createInterface({ input: stream }).on("line", appendLines);
-      }
-      timer = setTimeout(() => {
-        if (record.status !== "running") return;
-        fail("安装超时（超过 5 分钟），请检查网络连接或代理配置后重试。");
-        stopChild();
-      }, timeoutMs);
-      timer.unref?.();
-      let spawnError: Error | undefined;
-      spawned.once("error", (error) => { spawnError = error; });
-      const [code, signal] = await new Promise<[number | null, NodeJS.Signals | null]>(resolve =>
-        spawned.once("close", (exitCode, exitSignal) => resolve([exitCode, exitSignal])),
-      );
-      clearTimeout(timer);
+      const candidates = managedNpm
+        ? await probeManagedNpmSources(managedNpm.prefix, managedNpm.packageName, configured, managedNpm.cli, abort.signal)
+        : [];
       if (record.status !== "running") return;
-      if (spawnError) throw spawnError;
+      const installCandidates = candidates.length ? candidates : [undefined];
+      let code: number | null = null;
+      let signal: NodeJS.Signals | null = null;
+      let npmFailure: ManagedNpmFailure | undefined;
+      for (const candidate of installCandidates) {
+        if (record.status !== "running") return;
+        const attemptArgs = [...args];
+        let source = candidate ?? configured;
+        if (candidate && managedNpm) {
+          const current = await readManagedNpmSource(managedNpm.prefix, managedNpm.packageName, managedNpm.cli, abort.signal);
+          if (record.status !== "running") return;
+          if (current?.allowPublicMirror) {
+            attemptArgs[attemptArgs.length - 1] = `${managedNpm.packageName}@${candidate.version}`;
+            attemptArgs.push(`--registry=${candidate.registry}`);
+            if (candidate.registry !== current.registry) attemptArgs.push("--omit-lockfile-registry-resolved");
+            appendLines(`npm 源：${candidate.host}`);
+          } else {
+            source = current;
+          }
+        }
+        if (candidate ? source === candidate : configured?.allowPublicMirror) {
+          attemptArgs.push("--fetch-retries=0", "--fetch-timeout=30000");
+        }
+        let npmOutput: string;
+        ({ code, signal, npmOutput } = await attempt(attemptArgs, env));
+        if (record.status !== "running") return;
+        if (code === 0) break;
+        npmFailure = managedNpm ? classifyManagedNpmFailure(npmOutput, source) : undefined;
+        if (!candidate || source !== candidate || !canFailOverManagedNpm(npmFailure, candidate.tarballHost)) break;
+      }
+      clearTimeout(timer);
       if (code !== 0) {
-        const npmFailure = managedNpm ? classifyManagedNpmFailure(npmOutput, source) : undefined;
         if (npmFailure) record.npmFailure = npmFailure;
         const site = npmFailure?.registryHost ? ` ${npmFailure.registryHost}` : "";
         const messages = {

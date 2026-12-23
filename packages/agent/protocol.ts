@@ -1235,7 +1235,6 @@ export interface RuntimeUpdateInfo {
 export interface ManagedNpmFailure {
   kind: "network" | "authentication" | "certificate" | "package" | "other";
   registryHost?: string;
-  mirrorRetry?: boolean;
 }
 
 export interface RuntimeInstallJob {

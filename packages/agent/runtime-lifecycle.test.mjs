@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -200,8 +200,8 @@ test("managed npm update checks follow a scoped registry change and never use th
   assert.doesNotMatch(JSON.stringify(updated), /127\.0\.0\.1|registry/);
 });
 
-test("a managed npm mirror retry belongs to one failed engine job and cannot be reused", async t => {
-  const dir = makeTempDir(t, "keyline-mirror-retry-");
+test("a managed npm engine install checks public registries and reports the original source when all are unreachable", async t => {
+  const dir = makeTempDir(t, "keyline-npm-registry-fallback-");
   const attempts = [];
   const proxy = createServer();
   proxy.on("connect", (req, socket) => {
@@ -214,14 +214,22 @@ test("a managed npm mirror retry belongs to one failed engine job and cannot be 
 
   const prefix = managedNpmPrefixDir(dir);
   mkdirSync(prefix, { recursive: true });
-  writeFileSync(join(prefix, ".npmrc"), [
+  const userConfig = join(dir, "user.npmrc");
+  const globalConfig = join(dir, "global.npmrc");
+  writeFileSync(userConfig, "");
+  writeFileSync(globalConfig, "");
+  const npmrc = [
     "registry=https://registry.npmjs.org/",
+    `userconfig=${userConfig.replaceAll("\\", "/")}`,
+    `globalconfig=${globalConfig.replaceAll("\\", "/")}`,
     `https-proxy=http://127.0.0.1:${proxy.address().port}/`,
     "noproxy=unused.invalid",
-    "fetch-retry-mintimeout=10",
+    "fetch-retries=0",
     `cache=${join(dir, "cache").replaceAll("\\", "/")}`,
     "",
-  ].join("\n"));
+  ].join("\n");
+  const npmrcPath = join(prefix, ".npmrc");
+  writeFileSync(npmrcPath, npmrc);
   const svc = new RuntimeLifecycleService({ dataDir: dir, onProviderUpsert: () => assert.fail("the proxy never installs a package") });
   t.after(() => svc.shutdown());
   const waitForFailure = async started => {
@@ -237,23 +245,21 @@ test("a managed npm mirror retry belongs to one failed engine job and cannot be 
     assert.fail("expected the job to fail through the local proxy");
   };
 
-  const initial = await waitForFailure(await svc.startInstallOrUpgrade("codebuddy"));
-  assert.equal(initial.npmFailure?.kind, "network", initial.logs.join("\n"));
-  assert.equal(initial.npmFailure.mirrorRetry, true);
-  assert.ok(attempts.length > 0);
-  assert.ok(attempts.every(host => host === "registry.npmjs.org:443"));
-  const retry = { retryWithMirrorFromJobId: initial.jobId };
-  await assert.rejects(svc.startInstallOrUpgrade("codex", undefined, retry), /不能通过公开镜像重试/);
-  const mirrored = await svc.startInstallOrUpgrade("codebuddy", undefined, retry);
-  assert.equal(svc.getInstallJob(initial.jobId).npmFailure.mirrorRetry, false);
-  await assert.rejects(svc.startInstallOrUpgrade("codebuddy", undefined, retry), /不能通过公开镜像重试/);
-  const failed = await waitForFailure(mirrored);
-  assert.equal(failed.npmFailure.registryHost, "registry.npmmirror.com");
-  assert.notEqual(failed.npmFailure.mirrorRetry, true);
-  assert.ok(attempts.includes("registry.npmmirror.com:443"));
-  await assert.rejects(svc.startInstallOrUpgrade("codebuddy", undefined, {
-    retryWithMirrorFromJobId: mirrored.jobId,
-  }), /不能通过公开镜像重试/);
+  const started = await svc.startInstallOrUpgrade("codebuddy");
+  const failed = await waitForFailure(started);
+  assert.deepEqual(failed.npmFailure, {
+    kind: "network",
+    registryHost: "registry.npmjs.org",
+  }, failed.logs.join("\n"));
+  assert.deepEqual(svc.listInstallJobs().map(job => job.jobId), [started.jobId]);
+  assert.deepEqual(new Set(attempts.slice(0, 3)), new Set([
+    "registry.npmjs.org:443",
+    "registry.npmmirror.com:443",
+    "mirrors.huaweicloud.com:443",
+  ]));
+  const installAttempts = attempts.slice(3);
+  assert.deepEqual(installAttempts, ["registry.npmjs.org:443"]);
+  assert.equal(readFileSync(npmrcPath, "utf8"), npmrc);
 });
 
 test("RuntimeLifecycleService runs terminal-free login job, captures URL/deviceCode/QR PNG, and updates auth status", async (t) => {
