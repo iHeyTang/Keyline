@@ -18,7 +18,7 @@ function sampleDraft() {
     extensionIds: ["*"],
     mcpServerIds: ["mcp:github"],
     workspacePolicy: "isolated_dir",
-    executionSafetyMode: "workspace_write",
+    executionSafetyMode: "auto_approve",
     memoryMode: "read_global_write_private",
     mcpTeam: true,
     mcpPartnerAdmin: false,
@@ -45,7 +45,7 @@ test("applyPartnerCapabilityTier applies each tier cleanly without clobbering un
   assert.deepEqual(readonly.mcpServerIds, base.mcpServerIds);
 
   const daily = applyPartnerCapabilityTier(readonly, "daily_partner");
-  assert.equal(daily.executionSafetyMode, "workspace_write");
+  assert.equal(daily.executionSafetyMode, "auto_approve");
   assert.equal(daily.workspacePolicy, "isolated_dir");
   assert.equal(daily.memoryMode, "read_global_write_private");
   assert.equal(daily.mcpTeam, true);
@@ -53,7 +53,7 @@ test("applyPartnerCapabilityTier applies each tier cleanly without clobbering un
   assert.equal(detectPartnerCapabilityTier(daily), "daily_partner");
 
   const full = applyPartnerCapabilityTier(daily, "full_engineering");
-  assert.equal(full.executionSafetyMode, "workspace_write");
+  assert.equal(full.executionSafetyMode, "auto_approve");
   assert.equal(full.workspacePolicy, "git_worktree");
   assert.equal(full.memoryMode, "shared_global");
   assert.equal(full.mcpTeam, true);

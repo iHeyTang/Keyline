@@ -20,6 +20,7 @@ export type ExecutionSafetyMode =
   | "approve_high_risk"
   | "auto_approve"
   | "full_auto";
+export const DEFAULT_EXECUTION_SAFETY_MODE: ExecutionSafetyMode = "auto_approve";
 export type RuntimePreset =
   | "keyline"
   | "codex"
@@ -2303,7 +2304,7 @@ export interface BackgroundTask {
   bossSummary?: string;
   workspaceMode?: WorkspacePolicy;
   workspacePath?: string;
-  /** Optional per-task override; when omitted, execution inherits the assignee/owner partner's executionSafetyMode. */
+  /** Task-level execution approval mode; newly created tasks default to `auto_approve`. */
   executionSafetyMode?: ExecutionSafetyMode;
   /** Optional per-task runtime provider override (e.g. "换引擎重做"). */
   runtimeProviderId?: string;

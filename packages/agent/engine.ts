@@ -19,7 +19,7 @@ import {
   type AgentSkill,
 } from "./skills.ts";
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
-import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, buildInterruptedResumeTurnContext, errorMessage,
+import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, buildInterruptedResumeTurnContext, errorMessage,
   type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
   type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type BrokerMcpGrantSnapshot, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult, type InterruptedRunResumeBrief,
@@ -1445,9 +1445,10 @@ export class AgentEngine {
                 ? "readonly"
                 : (task?.executionSafetyMode
                   ?? rootTask?.executionSafetyMode
+                  ?? (input.taskId ? DEFAULT_EXECUTION_SAFETY_MODE : undefined)
                   ?? active.executionSafetyMode
                   ?? agent.executionSafetyMode
-                  ?? "workspace_write");
+                  ?? DEFAULT_EXECUTION_SAFETY_MODE);
               const wsSession = this.workspaceSessions.get(input.runId);
               const fallbackCwd = (typeof detail.cwd === "string" && detail.cwd.trim())
                 ? detail.cwd.trim()
@@ -2930,7 +2931,7 @@ export class AgentEngine {
         const channelId = typeof args.channelId === "string" ? args.channelId : "";
         if (!agent || !channelId) return [];
         const scope = {agentId: agent.id, channelId};
-        const readOnly = (parseOptionalSafetyMode(args.executionSafetyMode) ?? agent.executionSafetyMode) === "readonly";
+        const readOnly = agent.executionSafetyMode === "readonly" || parseOptionalSafetyMode(args.executionSafetyMode) === "readonly";
         const {hidden} = this.capabilities.legacyContext(scope);
         const draftProject = typeof args.draftProjectId === "string" ? args.draftProjectId : undefined;
         const plugins = this.capabilities.listSkills(scope,readOnly,draftProject);
@@ -10285,7 +10286,9 @@ export class AgentEngine {
         prompt: userPrompt,
         systemContext: systemPrompt,
         attachments: [],
-        executionSafetyMode: strictReadOnly ? "readonly" : (reviewerAgent.executionSafetyMode ?? "workspace_write"),
+        executionSafetyMode: strictReadOnly
+          ? "readonly"
+          : (reviewerAgent.executionSafetyMode === "readonly" ? "readonly" : DEFAULT_EXECUTION_SAFETY_MODE),
         taskDir: verifyDir,
         timeoutMs: INDEPENDENT_VERIFY_DEFAULT_TIMEOUT_MS,
         signal: controller.signal,
@@ -14252,7 +14255,8 @@ export class AgentEngine {
         const overrideSafetyMode = task.executionSafetyMode
           ?? (task.rootTaskId && task.rootTaskId !== task.id
             ? this.store.background.findTask(task.rootTaskId)?.executionSafetyMode
-            : undefined);
+            : undefined)
+          ?? DEFAULT_EXECUTION_SAFETY_MODE;
         this.deliveries.begin(task);
         this.startExternalRun({
           requestId: `background:${task.id}:${crypto.randomUUID()}`,
@@ -14664,7 +14668,7 @@ export class AgentEngine {
       : input.fallbackCwd;
     const splitNote = splitNativeQaRemovalRetryNoteForToolInput(
       input.perm.detail,
-      input.safetyMode ?? "workspace_write",
+      input.safetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE,
       { cwd },
     );
     if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
@@ -16065,7 +16069,10 @@ export class AgentEngine {
           ? { executionSafetyMode: requestedSafetyMode, runtimeProviderId: request.runtimeProviderId }
           : undefined;
       const effectiveSafetyMode = privateChatTaskRouting || (replyRoot && task?.taskKind === "matter")
-        ? "readonly" : requestedSafetyMode ?? agent.executionSafetyMode;
+        ? "readonly"
+        : agent.executionSafetyMode === "readonly"
+          ? "readonly"
+          : requestedSafetyMode ?? (backgroundTaskId ? DEFAULT_EXECUTION_SAFETY_MODE : agent.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE);
 
       let currentAgent: AgentProfile = { ...agent, executionSafetyMode: effectiveSafetyMode };
 
@@ -16890,12 +16897,13 @@ export class AgentEngine {
           ...(interactivePi ? { piCommandPolicy: {
             // The picker can change between calls in a single long-running turn.
             mode: () => {
-              const fallback = this.store.workspace.getAgent(agent.id).executionSafetyMode ?? "approve_high_risk";
-              if (!backgroundTaskId) return requestedSafetyMode ?? fallback;
+              const agentMode = this.store.workspace.getAgent(agent.id).executionSafetyMode;
+              if (agentMode === "readonly") return "readonly";
+              if (!backgroundTaskId) return requestedSafetyMode ?? agentMode ?? DEFAULT_EXECUTION_SAFETY_MODE;
               const liveTask = this.store.background.task(backgroundTaskId);
               return liveTask.executionSafetyMode
                 ?? (rootTaskId && rootTaskId !== backgroundTaskId ? this.store.background.task(rootTaskId).executionSafetyMode : undefined)
-                ?? fallback;
+                ?? DEFAULT_EXECUTION_SAFETY_MODE;
             },
             request: (perm, mode) => this.withRunTimeoutPaused(runId, () => requestRuntimePermission(perm, mode)),
           } } : {}),
@@ -19098,6 +19106,7 @@ export class AgentEngine {
         connection: { provider: "compatible", model: "local-cli", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
         channelId,
         agentId: agent.id,
+        executionSafetyMode: task.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE,
       }, agent, providerChain[0]!, task.id, { providerChain, targetChain, preflightSwitch, scheduleOutput });
     } catch (error) {
       this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
@@ -20463,7 +20472,8 @@ export class AgentEngine {
     try {
       const persisted = this.store.workspace.getAgent(record.agentId);
       const mode = persisted.executionSafetyMode === "readonly"
-        ? "readonly" : (record.executionSafetyMode ?? persisted.executionSafetyMode);
+        ? "readonly"
+        : (record.executionSafetyMode ?? (record.backgroundTaskId ? DEFAULT_EXECUTION_SAFETY_MODE : persisted.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE));
       agent = { ...persisted, executionSafetyMode: mode };
       provider = this.store.workspace.getProvider(record.providerId);
     } catch {

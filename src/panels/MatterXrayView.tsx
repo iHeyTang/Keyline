@@ -560,10 +560,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onConsumeInitialDocument,
   ownerProvider,
   safetyOverrideMode,
-  savingPartnerSafetyMode = false,
   onSelectSafetyMode,
   onResetSafetyMode,
-  onSetPartnerDefaultSafetyMode,
   browserSnapshot,
   onBrowserSnapshotChange,
   onOpenBrowserSettings,
@@ -664,10 +662,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   onConsumeInitialDocument?: () => void;
   ownerProvider?: RuntimeProviderRecord | null;
   safetyOverrideMode?: ExecutionSafetyMode | null;
-  savingPartnerSafetyMode?: boolean;
   onSelectSafetyMode?: (mode: ExecutionSafetyMode) => void;
   onResetSafetyMode?: () => void;
-  onSetPartnerDefaultSafetyMode?: (agent: AgentProfile, mode: ExecutionSafetyMode) => Promise<void> | void;
   browserSnapshot?: BrowserWorkspaceSnapshot | null;
   onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
   onOpenBrowserSettings?: () => void;
@@ -4655,20 +4651,13 @@ export const MatterXrayView = memo(function MatterXrayView({
           leadingAction={onSelectSafetyMode ? (
             <div className="pp-composer-leading-group">
               <ExecutionSafetyModePicker
-                partnerName={owner?.name}
-                partnerDefaultMode={owner?.executionSafetyMode}
-                sessionOverrideMode={safetyOverrideMode}
+                mode={safetyOverrideMode}
+                lockedReadonly={owner?.executionSafetyMode === "readonly"}
                 scopeLabel={tr("当前任务", "Current task")}
                 provider={ownerProvider}
                 disabled={instructing}
-                savingDefault={savingPartnerSafetyMode}
                 onSelectMode={onSelectSafetyMode}
                 onResetToDefault={onResetSafetyMode}
-                onSetAsPartnerDefault={
-                  owner && onSetPartnerDefaultSafetyMode
-                    ? (mode) => onSetPartnerDefaultSafetyMode(owner, mode)
-                    : undefined
-                }
               />
             </div>
           ) : undefined}

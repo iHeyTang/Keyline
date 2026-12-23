@@ -29,7 +29,7 @@ function comparable(owner:AgentProfile, target:AgentProfile) {
   if (target.runtimeProviderId!==owner.runtimeProviderId || target.workspacePolicy!==owner.workspacePolicy ||
       target.defaultCwd!==owner.defaultCwd || target.runtimeOverride ||
       target.executionSafetyMode!=="readonly" && (target.executionSafetyMode!==owner.executionSafetyMode ||
-      target.executionSafetyMode==="auto_approve" || target.executionSafetyMode==="full_auto")) return false;
+      target.executionSafetyMode==="full_auto")) return false;
   return !to.servers?.length && !to.serverIds?.length && !target.extensionIds.length &&
     !(["partnerAdmin","team","artifacts","memoryRead","memoryWrite","extensions"] as const).some(k=>to[k] && !from[k]);
 }

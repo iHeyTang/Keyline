@@ -182,11 +182,6 @@ function getMemoryModeLabel(mode: AgentMemoryMode): string {
   }
 }
 
-import {
-  EXECUTION_SAFETY_MODE_META,
-  EXECUTION_SAFETY_MODE_ORDER,
-  resolveSafetyModeEngineHint,
-} from "../shared/execution-safety-modes";
 
 const ALL_RESOURCES: AgentContextResource[] = ["text", "code", "image", "file", "folder", "url"];
 
@@ -316,7 +311,7 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     cliModel: readAgentModelOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
-    executionSafetyMode: agent.executionSafetyMode ?? "workspace_write",
+    executionSafetyMode: agent.executionSafetyMode === "readonly" ? "readonly" : "auto_approve",
     memoryMode: agent.memoryMode ?? "read_global_write_private",
     defaultCwd: agent.defaultCwd ?? "",
     skillIds: [...(agent.skillIds ?? [])],
@@ -345,7 +340,7 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     cliModel: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
-    executionSafetyMode: "workspace_write",
+    executionSafetyMode: "auto_approve",
     memoryMode: "read_global_write_private",
     defaultCwd: "",
     skillIds: isFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILLS] : [],
@@ -1007,7 +1002,7 @@ export function PartnerSettingsView({
         tools: draft.mcpServerIds.length > 0 || !draft.mcpExtensions,
         connectors: false,
         permissions: (
-          draft.executionSafetyMode !== "workspace_write"
+          draft.executionSafetyMode === "readonly"
           || draft.mcpPartnerAdmin
           || !draft.mcpTeam
         ),
@@ -1962,38 +1957,6 @@ export function PartnerSettingsView({
                       />
                       {(() => {
                         const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
-                        const engineHint = resolveSafetyModeEngineHint(draft.executionSafetyMode, boundProvider);
-                        return (
-                          <div className="pp-set-row">
-                            <div className="pp-set-label-wrap">
-                              <label className="pp-set-label" htmlFor="partner-general-safety-mode">{tr("默认审批方式", "Default Approval Mode")}</label>
-                              <SettingsInfoTip content={tr("控制该伙伴执行写文件、终端命令与越界操作时的默认审批策略；对话或任务输入框底部也可针对当前会话临时切换。", "Controls the default approval policy for file writes, shell commands, and out-of-scope actions; can also be overridden per session in the chat or task composer.")} />
-                              <span className="pp-set-hint">{engineHint}</span>
-                            </div>
-                            <div className="pp-set-control">
-                              <CapsuleSelect
-                                id="partner-general-safety-mode"
-                                className="pp-set-select"
-                                variant="compact"
-                                selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
-                                value={draft.executionSafetyMode}
-                                onChange={(e) => setDraft((prev) => ({
-                                  ...prev,
-                                  executionSafetyMode: e.target.value as ExecutionSafetyMode,
-                                }))}
-                              >
-                                {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
-                                  <option key={mode} value={mode}>
-                                    {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
-                                  </option>
-                                ))}
-                              </CapsuleSelect>
-                            </div>
-                          </div>
-                        );
-                      })()}
-                      {(() => {
-                        const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
                         if (!boundProvider) return null;
                         const badges = runtimeCapabilityBadges(boundProvider);
                         return (
@@ -2529,33 +2492,23 @@ export function PartnerSettingsView({
                   <div className="pp-set-card">
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-safety-mode">{tr("默认审批方式", "Default Approval Mode")}</label>
-                        <SettingsInfoTip content={tr("统一控制 Codex / Claude Code / Antigravity / ACP 等引擎的默认沙盒与审批方式；在伙伴对话与任务输入框底部也可针对当前会话随时切换。", "Controls the default sandbox and approval mode across Codex, Claude Code, Antigravity, ACP, and other runtimes. Can also be switched per session in the chat or task composer.")} />
+                        <label className="pp-set-label" htmlFor="partner-readonly-only">{tr("严格只读限制", "Strict Read-Only Restriction")}</label>
+                        <SettingsInfoTip content={tr("伙伴私聊始终以只读顾问方式沟通，处理实际事务时通过开任务推进（新建任务默认「帮我批准」，可在任务内随时切换）。开启此项后，该伙伴在任务与外部群中也仅限只读分析。", "Partner direct chats always run as a read-only advisor; real work is handled via tasks (defaulting to Auto Review, switchable per task). When enabled, this Partner stays strictly read-only even inside tasks and external groups.")} />
                         <span className="pp-set-hint">
-                          {resolveSafetyModeEngineHint(
-                            draft.executionSafetyMode,
-                            externalProviders.find((p) => p.id === draft.providerId),
-                          )}
+                          {draft.executionSafetyMode === "readonly"
+                            ? tr("已锁定只读：在任务与外部群中也禁止写文件与执行写命令", "Locked read-only: blocks file writes and write commands even in tasks and external groups")
+                            : tr("私聊只读顾问 · 实际执行通过任务推进（新建任务默认「帮我批准」）", "Read-only advisor in chat · Executes via tasks (default: Auto Review)")}
                         </span>
                       </div>
                       <div className="pp-set-control">
-                        <CapsuleSelect
-                          id="partner-safety-mode"
-                          className="pp-set-select"
-                          variant="compact"
-                          selectedLabel={EXECUTION_SAFETY_MODE_META[draft.executionSafetyMode].optionLabel}
-                          value={draft.executionSafetyMode}
+                        <Switch
+                          id="partner-readonly-only"
+                          checked={draft.executionSafetyMode === "readonly"}
                           onChange={(e) => setDraft((prev) => ({
                             ...prev,
-                            executionSafetyMode: e.target.value as ExecutionSafetyMode,
+                            executionSafetyMode: e.target.checked ? "readonly" : "auto_approve",
                           }))}
-                        >
-                          {EXECUTION_SAFETY_MODE_ORDER.map((mode) => (
-                            <option key={mode} value={mode}>
-                              {EXECUTION_SAFETY_MODE_META[mode].optionLabel}
-                            </option>
-                          ))}
-                        </CapsuleSelect>
+                        />
                       </div>
                     </div>
                     {monthlyUsage && (
