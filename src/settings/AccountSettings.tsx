@@ -371,7 +371,7 @@ export function AccountSettings({
           <SettingsGroup title={tr("我的设备", "My Devices")}>
             {cloudInactive ? (
               <SettingsRow label={tr("个人云服务未开通", "Personal cloud inactive")}
-                description={tr("开通后可远程访问电脑、查看近期记录和同步资料。本机工作和备份不受影响。", "Activate to access computers remotely, view recent activity and sync data. Local work and backups remain available.")}>
+                description={tr("开通后可跨设备 P2P 直连或在线转发访问电脑与审批，服务端不留存个人业务数据。本机工作和备份不受影响。", "Activate for cross-device P2P or live relay access and approvals with zero server retention. Local work and backups remain available.")}>
                 {onOpenServices && (
                   <Button variant="filled" size="small" onClick={onOpenServices}>{tr("查看权益", "View benefits")}</Button>
                 )}
@@ -380,8 +380,8 @@ export function AccountSettings({
               <SettingsRow
                 label={tr("远程访问", "Remote Access")}
                 description={tr(
-                  "任务在所选电脑上运行。离线时可查看已上传的记录，新任务会等它上线后执行。",
-                  "Tasks run on the selected computer. While it is offline, view saved records and queue tasks until it reconnects.",
+                  "优先通过 P2P 直连访问在线电脑，无法直连时由服务端实时转发，服务端不留存个人对话、任务和文件。",
+                  "Connects to your online computer via P2P first or live relay. The server retains no personal chats, tasks, or files.",
                 )}
               >
                 <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
@@ -393,26 +393,6 @@ export function AccountSettings({
                     )
                     : tr("暂无其他在线电脑", "No other online computers")}
                 </span>
-              </SettingsRow>
-            )}
-            {!cloudInactive && isTauri() && typeof cloudStatus?.projectionEnabled === "boolean" && (
-              <SettingsRow label={tr("自动上传近期记录", "Upload recent activity automatically")}
-                description={tr(
-                  "将本机伙伴、任务、近期消息和执行记录上传到自己的账号，方便离线查看。关闭后保留已上传的记录。",
-                  "Upload partners, tasks, recent messages and run history to your account so you can view them while this computer is offline. Turning this off keeps previous uploads.",
-                )}>
-                <Button variant="glass" size="small" disabled={busy} onClick={async () => {
-                  setBusy(true);
-                  try {
-                    const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_projection_set", {
-                      userId: cloudStatus.user?.id, serverUrl: cloudStatus.serverUrl, enabled: !cloudStatus.projectionEnabled,
-                    });
-                    setCloudStatus(next);
-                  } catch (e) { setError(String(e)); }
-                  finally { setBusy(false); }
-                }}>
-                  {cloudStatus.projectionEnabled ? tr("关闭自动上传", "Stop uploads") : tr("开启自动上传", "Enable uploads")}
-                </Button>
               </SettingsRow>
             )}
             {onOpenBackup && (

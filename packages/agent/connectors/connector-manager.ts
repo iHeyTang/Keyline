@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ApprovalRequest, MatterDisposition, MatterSummary } from "../protocol.ts";
 import type { ConnectorEventObservation } from "../async-wakeup-manager.ts";
 import { ExternalConnectorPluginAdapter } from "./external-connector-adapter.ts";
-import { CapabilityWebhooks, type CapabilityCloud } from "../plugins/capability-events.ts";
+import { CapabilityWebhooks, type CapabilityCloud, type LiveWebhookEventInput } from "../plugins/capability-events.ts";
 import { groupContextScope } from "../group-context.ts";
 import { connectorPrincipal } from "./connector-inbox.ts";
 import { ConnectorStore } from "./connector-store.ts";
@@ -609,8 +609,7 @@ export class ConnectorManager {
       throw new Error("此账号不支持所选事件源。");
     }
     const status = () => ({ ...this.webhooks.status(endpointId, sourceId),
-      ...(plugin.webhookSigningKey ? { usesSigningKey: true } : {}),
-      ...(plugin.webhookHistory ? { supportsHistory: true } : {}) });
+      ...(plugin.webhookSigningKey ? { usesSigningKey: true } : {}) });
     if (op === "status") return status();
     if (op === "disable") {
       await this.webhooks.revoke(endpointId, sourceId);
@@ -648,13 +647,6 @@ export class ConnectorManager {
       }
       case "verify":
         return { ...status(), ...await this.webhooks.verify(endpointId, sourceId) };
-      case "history":
-      case "replay": {
-        if (!plugin.webhookHistory) throw new Error("此订阅没有重放记录。");
-        const history = await this.webhooks.history(endpointId, sourceId,
-          op === "replay" ? String(args.receipt || "") : undefined);
-        return { ...status(), history };
-      }
       case "sync":
         this.store.inbox.retryNow(endpointId);
         await this.pollEndpointOnce(endpointId);
@@ -1508,12 +1500,41 @@ export class ConnectorManager {
     }
   }
 
+  async handleLiveWebhookEvent(event: LiveWebhookEventInput): Promise<void> {
+    if (this.closed) return;
+    const delivered = await this.webhooks.deliverLiveEvent(event, async (sub) => {
+      const endpoint = this.store.getEndpoint(sub.endpoint_id);
+      if (this.closed || !endpoint?.enabled) return null;
+      const plugin = this.getPlugin(endpoint.platform);
+      const slug = plugin.subscriptionSlug ?? plugin.platform.split(":")[1];
+      if (!plugin.readWebhookEvent || !plugin.supportsWebhook?.(slug, sub.source)) return null;
+      const ctx = await this.buildPluginContext(endpoint);
+      const active = () => {
+        if (this.closed || this.plugins.get(endpoint.platform) !== plugin) return false;
+        const latest = this.store.getEndpoint(sub.endpoint_id);
+        return Boolean(latest?.enabled && latest.platform === endpoint.platform
+          && latest.externalAppId === endpoint.externalAppId && latest.externalActorId === endpoint.externalActorId
+          && (!plugin.subscriptionIdentity || JSON.stringify(latest.config) === JSON.stringify(endpoint.config)));
+      };
+      return {
+        endpoint,
+        principal: plugin.subscriptionIdentity?.(endpoint) ?? endpoint,
+        active,
+        read: (source, id) => plugin.readWebhookEvent!(ctx, source, id, () => {
+          if (active()) this.deps.onCapabilityResourceUnavailable?.(sub.endpoint_id, id);
+        }),
+      };
+    });
+    if (delivered?.accepted) {
+      void this.pollEndpointOnce(delivered.endpointId).catch(() => {});
+    }
+  }
+
   private async receiveEndpointBatch(endpointId: string, signal?: AbortSignal): Promise<number> {
     const endpoint = this.store.getEndpoint(endpointId);
     if (this.closed || !endpoint?.enabled || signal?.aborted) return 0;
     const plugin = this.getPlugin(endpoint.platform);
     if (!plugin.poll) return 0;
-    let lease: { valid(): boolean; failed: boolean } | undefined;
     const active = () => {
       if (this.closed || signal?.aborted || this.plugins.get(endpoint.platform) !== plugin) return false;
       const latest = this.store.getEndpoint(endpointId);
@@ -1526,7 +1547,7 @@ export class ConnectorManager {
     let failed = false;
     const drain = async () => {
       for (const row of inbox.pending(endpointId)) {
-        if (!active() || (lease && !lease.valid())) break;
+        if (!active()) break;
         try {
           const { _principal, _delivery, ...event } = JSON.parse(row.payload) as NormalizedInboundEvent & {
             _principal?: string; _delivery?: DeliveryCheckpoint;
@@ -1564,22 +1585,11 @@ export class ConnectorManager {
         }
       }
     };
-    // A second device must not bypass a cloud lease conflict via a local
-    // fallback poll. Unsubscribed connectors make no cloud requests.
     const ctx = await this.buildPluginContext(endpoint);
     if (!active()) return ingested;
-    if (inbox.webhook(endpointId)) {
-      const slug = plugin.subscriptionSlug ?? plugin.platform.split(":")[1];
-      lease = await this.webhooks.receive(endpoint, active, async (source, id) => {
-        if (!plugin.readWebhookEvent || !plugin.supportsWebhook?.(slug, source)) throw new Error("插件已停用事件源。");
-        return plugin.readWebhookEvent(ctx, source, id, () => {
-          if (active()) this.deps.onCapabilityResourceUnavailable?.(endpointId, id);
-        });
-      }, plugin.subscriptionIdentity?.(endpoint));
-    }
     // Recover committed events even if the next platform poll will fail.
     await drain();
-    if (!active() || (lease && !lease.valid())) return ingested;
+    if (!active()) return ingested;
     const cursors = new Map<string, string>();
     await this.checkPersonalAccount(plugin, ctx);
     if (!active()) return ingested;
@@ -1590,12 +1600,11 @@ export class ConnectorManager {
       getCursor: (key) => cursors.get(key) ?? ctx.getCursor(key),
       setCursor: (key, value) => { cursors.set(key, value); },
     }, signal ?? new AbortController().signal);
-    if (!active() || (lease && !lease.valid())) return ingested;
+    if (!active()) return ingested;
     inbox.accept(endpoint, events, () => {
       for (const [key, value] of cursors) ctx.setCursor(key, value);
     });
     await drain();
-    if (lease?.failed) throw new Error("部分订阅事件未能回读，稍后将重试。");
     if (failed) throw new Error("部分动态处理失败，已保存并安排重试。");
     if (warning) throw new Error(`部分动态同步未完成，已保存成功部分。${warning}`);
     return ingested;

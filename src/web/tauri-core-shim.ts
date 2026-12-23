@@ -182,11 +182,9 @@ export async function invoke<T = unknown>(
       const res = await fetch(`/v1/spaces/invites/${code}/preview`);
       return (await res.json()) as T;
     }
-    if (method === "team_files" || method.startsWith("team_file_") ||
-        method.startsWith("personal_file") || method.startsWith("personal_resource")) {
+    if (method.startsWith("personal_resource")) {
       const { session, meta } = cloudBridge.getSnapshot();
-      const capability = method === "team_files" || method === "team_file_download" ? "team_relay.v1" : "personal_sharing.v1";
-      if (!meta?.capabilities?.includes(capability)) {
+      if (!meta?.capabilities?.includes("personal_sharing.v1")) {
         if (method === "personal_resources") return { unsupported: true, items: [] } as T;
         throw new Error(tr("请先升级云端服务后再分享。", "Update the cloud service before sharing."));
       }
@@ -194,10 +192,7 @@ export async function invoke<T = unknown>(
         if (!session || session.user.id !== cloudBridge.getSnapshot().session?.user.id) {
           throw new Error(tr("请重新登录。", "Sign in again."));
         }
-        return cloudBridge.authedJson(path, {method: init?.method, body: JSON.stringify(init?.body)});
-      }, () => {
-        if (!(rpcArgs.file instanceof Blob)) throw new Error(tr("请选择文件。", "Choose a file."));
-        return rpcArgs.file;
+        return cloudBridge.authedJson(path, { method: init?.method, body: JSON.stringify(init?.body) });
       }) as T;
     }
     if (typeof rpcArgs.spaceId === "string") {

@@ -194,7 +194,6 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
   readonly accountOnly?: boolean;
   readonly verifySendsMessage?: boolean;
   readonly subscriptionSlug?: string;
-  readonly webhookHistory?: boolean;
   readonly webhookSigningKey?: boolean;
 
   private readonly manifest: KeylinePluginManifest;
@@ -238,7 +237,6 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
     this.accountOnly = options.connector.accountOnly;
     this.verifySendsMessage = options.connector.verifySendsMessage;
     this.subscriptionSlug = options.connector.subscriptionSlug ?? options.manifest.contributes?.capabilitySlug;
-    this.webhookHistory = options.connector.webhookHistory;
     this.webhookSigningKey = options.connector.webhookSigningKey;
 
     if (options.connector.stripProactiveMetadataKeys?.length) {
@@ -269,7 +267,7 @@ export class ExternalConnectorPluginAdapter implements ConnectorPlugin {
       };
     }
 
-    if (this.webhookHistory) {
+    if (this.webhookSigningKey) {
       this.subscriptionIdentity = (endpoint: PlatformEndpoint) => {
         const raw = typeof endpoint.config.pollUrl === "string" ? endpoint.config.pollUrl.trim() : "";
         if (!raw || !URL.canParse(raw)) throw new Error("请先配置订阅源（Polling URL）。");

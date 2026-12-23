@@ -76,7 +76,7 @@ export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string
 
 export async function remoteWorkspaceAttachments(
   raw: unknown,
-  upload?: (file: { filename: string; mimeType: string; data: Buffer }) => Promise<{ attachmentId?: string }>,
+  upload?: (file: { filename: string; mimeType: string; data: Buffer }) => Promise<{ stagedAttachmentId?: string }>,
 ) {
   if (!Array.isArray(raw) || raw.length > 6) throw new Error("请选择最多 6 个附件。");
   let remaining = MAX_UPLOAD_BYTES;
@@ -101,9 +101,9 @@ export async function remoteWorkspaceAttachments(
     } else if (!upload || file.data.length <= 64 * 1024) {
       result.push({ name: file.filename, mimeType: file.mimeType, base64: file.data.toString("base64") });
     } else {
-      const { attachmentId } = await upload(file);
-      if (!attachmentId) throw new Error("远程附件上传失败，请重试。");
-      result.push({ name: file.filename, mimeType: file.mimeType, cloudAttachmentId: attachmentId });
+      const { stagedAttachmentId } = await upload(file);
+      if (!stagedAttachmentId) throw new Error("远程附件传输失败，请重试。");
+      result.push({ name: file.filename, mimeType: file.mimeType, stagedAttachmentId });
     }
   }
   return result;

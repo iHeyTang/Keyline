@@ -61,7 +61,6 @@ import {
   DEFAULT_SYNC_SUBDIR,
   detectSyncProviderEnvironments,
   NUTSTORE_WEBDAV_DEFAULT_URL,
-  type KeylineCloudDriverTransport,
   type SyncConnectionTestResult,
   type SyncEnvironmentDetection,
   type SyncNutstoreTransport,
@@ -167,7 +166,7 @@ export interface WorkspaceBackupSyncConfig {
   includeToolData: boolean;
   /** Legacy compatibility field mirrored with `provider` / `selfHostedTransport`. */
   syncMode: WorkspaceSyncMode;
-  /** Unified multi-cloud provider slot (4 active BYO channels + reserved `keyline_cloud`). */
+  /** Unified multi-cloud provider slot (4 active BYO channels). */
   provider: SyncProviderId;
   nutstoreTransport: SyncNutstoreTransport;
   selfHostedTransport: SyncSelfHostedTransport;
@@ -179,7 +178,7 @@ export interface WorkspaceBackupSyncConfig {
   gitRepoDir?: string;
   gitRemoteUrl?: string;
   gitBranch: string;
-  /** Reserved server endpoint for future Official Keyline Cloud (`keyline_cloud`). */
+  /** Keyline Cloud server URL for remote access and account login. */
   cloudServerUrl?: string;
   conflictMode: BackupConflictMode;
   deviceId: string;
@@ -236,7 +235,6 @@ export interface SyncRuntimeOptions {
   vaultPassphrase?: string;
   getVaultPassphrase?: () => Promise<string | null>;
   secretCallbacks?: BackupSecretVaultCallbacks;
-  cloudTransport?: KeylineCloudDriverTransport;
   fetchImpl?: typeof fetch;
   forcePull?: boolean;
   driverOverride?: SyncStorageDriver;
@@ -337,9 +335,11 @@ function inferProviderFromLegacy(saved?: Partial<WorkspaceBackupSyncConfig>): Sy
     || saved?.provider === "nutstore"
     || saved?.provider === "dropbox"
     || saved?.provider === "self_hosted"
-    || saved?.provider === "keyline_cloud"
   ) {
     return saved.provider;
+  }
+  if ((saved as { provider?: string } | undefined)?.provider === "keyline_cloud") {
+    return "none";
   }
   if (saved?.syncMode === "git") return "self_hosted";
   if (saved?.syncMode === "folder") {
@@ -357,7 +357,7 @@ function deriveLegacySyncMode(
   nutstoreTransport: SyncNutstoreTransport,
   selfHostedTransport: SyncSelfHostedTransport,
 ): WorkspaceSyncMode {
-  if (provider === "none" || provider === "keyline_cloud") return "none";
+  if (provider === "none") return "none";
   if (provider === "icloud" || provider === "dropbox") return "folder";
   if (provider === "nutstore") return nutstoreTransport === "folder" ? "folder" : "folder";
   return selfHostedTransport === "git" ? "git" : "folder";
@@ -418,16 +418,17 @@ export function updateBackupSyncConfig(
     || patch.provider === "nutstore"
     || patch.provider === "dropbox"
     || patch.provider === "self_hosted"
-    || patch.provider === "keyline_cloud"
   ) {
     nextProvider = patch.provider;
+  } else if ((patch as { provider?: string }).provider === "keyline_cloud") {
+    nextProvider = "none";
   } else if (patch.syncMode === "none") {
     nextProvider = "none";
   } else if (patch.syncMode === "git") {
     nextProvider = "self_hosted";
     nextSelfHostedTransport = "git";
   } else if (patch.syncMode === "folder") {
-    if (current.provider === "none" || current.provider === "keyline_cloud" || current.selfHostedTransport === "git") {
+    if (current.provider === "none" || current.selfHostedTransport === "git") {
       nextProvider = inferProviderFromLegacy({
         syncMode: "folder",
         syncFolderPath: patch.syncFolderPath ?? current.syncFolderPath,
@@ -956,8 +957,6 @@ async function resolveDriverForConfig(
     gitRepoDir: cfg.gitRepoDir,
     gitRemoteUrl: cfg.gitRemoteUrl,
     gitBranch: cfg.gitBranch,
-    cloudServerUrl: cfg.cloudServerUrl,
-    cloudTransport: opts?.cloudTransport,
     fetchImpl: opts?.fetchImpl,
   });
 }
@@ -1571,8 +1570,7 @@ function filterShardByTombstones(
 
 /**
  * Multi-Cloud Sharded Incremental Sync Engine:
- * - Supports iCloud, Nutstore (WebDAV / folder), Dropbox, Self-Hosted (WebDAV / folder / Git),
- *   plus the reserved `keyline_cloud` driver slot.
+ * - Supports iCloud, Nutstore (WebDAV / folder), Dropbox, and Self-Hosted (WebDAV / folder / Git).
  * - Writes strictly under `devices/<deviceId>/` so concurrent devices never overwrite each other.
  * - Content-hash (SHA-256) diffing skips unchanged files, keeping Nutstore free-tier traffic minimal.
  * - Syncs B-tier matters/conversations/documents, deletion tombstones, optional E2EE secrets vault,

@@ -11,6 +11,5 @@ export function getProviderTitle(provider: SyncProviderId): string {
     case "nutstore": return tr("坚果云", "Nutstore");
     case "dropbox": return "Dropbox";
     case "self_hosted": return tr("自建云盘", "Self-Hosted");
-    case "keyline_cloud": return tr("Keyline 官方云", "Keyline Cloud");
   }
 }

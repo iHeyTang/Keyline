@@ -263,10 +263,10 @@ test("advanced sync still works with explicit configuration and survives logout 
   assert.deepEqual(bundle.agents.map((agent) => agent.name), ["大管家"]);
 });
 
-test("logout also disables legacy Keyline sync when initiated outside account settings", async t => {
+test("legacy keyline_cloud sync provider is coerced to none under zero-retention", async t => {
   const { engine } = temporaryEngine(t);
   await engine.handle("workspace_sync_config_update", { config: { provider: "keyline_cloud" } });
-  assert.equal((await engine.handle("workspace_sync_config_get", {})).provider, "keyline_cloud");
+  assert.equal((await engine.handle("workspace_sync_config_get", {})).provider, "none");
   await engine.handle("cloud_auth_logout", {});
   assert.equal((await engine.handle("workspace_sync_config_get", {})).provider, "none");
 });

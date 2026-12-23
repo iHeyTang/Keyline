@@ -764,7 +764,6 @@ export interface PluginConnectorContribution {
   accountOnly?: boolean;
   defaultPushTarget?: string;
   subscriptionSlug?: string;
-  webhookHistory?: boolean;
   webhookSigningKey?: boolean;
   legacyConfigSecrets?: readonly string[];
   stripProactiveMetadataKeys?: readonly string[];
@@ -924,7 +923,6 @@ export interface ConnectorPlugin {
   readonly verifySendsMessage?: boolean;
   /** A subscription may have its own read-only identity. Never use a send test to obtain it. */
   readonly subscriptionSlug?: string;
-  readonly webhookHistory?: boolean;
   readonly webhookSigningKey?: boolean;
   subscriptionIdentity?(endpoint: PlatformEndpoint): {externalAppId:string; externalActorId:string};
   supportsWebhook?(slug: string, sourceId: string): boolean;

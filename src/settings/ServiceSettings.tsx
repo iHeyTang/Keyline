@@ -14,8 +14,6 @@ import { SettingsGroup, SettingsRow } from "./controls";
 import { formatQuotaPercent } from "./runtime-quota-presentation";
 import "./service-settings.css";
 
-const MiB = 1024 * 1024;
-
 type ServiceNavigation = { resourceRequest?: object; view?: "usage" | "shared-resources" };
 
 function OfficialServicesLink({ serverUrl }: { serverUrl: string }) {
@@ -45,15 +43,6 @@ function serviceName(kind: Exclude<ServicePlan["kind"], "team">) {
   return tr("AI 额度 + 个人云服务", "AI allowance + personal cloud");
 }
 
-function days(value: number) {
-  return tr("{n} 天", value === 1 ? "{n} day" : "{n} days", { n: formatNumber(value) });
-}
-
-function size(bytes: number) {
-  const index = bytes >= 1024 * MiB ? 3 : bytes >= MiB ? 2 : bytes >= 1024 ? 1 : 0;
-  return formatNumber(bytes / 1024 ** index, { maximumFractionDigits: 2 }) + " " + ["B", "KiB", "MiB", "GiB"][index];
-}
-
 function capacity(value: number, limit: number | null, format: (n: number) => string = formatNumber) {
   return format(value) + " / " + (limit === null ? tr("不限", "Unlimited") : format(limit));
 }
@@ -65,9 +54,10 @@ function aiBenefit(limits: Extract<ServicePlan, { kind: "ai" }>["limits"], weekl
 
 function cloudBenefit(limits: Extract<ServicePlan, { kind: "cloud" }>["limits"]) {
   return [
-    limits.storageMB != null && size(limits.storageMB * MiB),
-    limits.hubItems != null && tr("{n} 项私有发布", limits.hubItems === 1 ? "{n} private publication" : "{n} private publications", { n: formatNumber(limits.hubItems) }),
-    limits.retentionDays != null && tr("附件保留 {duration}", "Files retained for {duration}", { duration: days(limits.retentionDays) }),
+    tr("P2P 直连 / 在线转发（服务端零留存）", "P2P direct & live relay (zero retention)"),
+    limits.hubItems != null
+      ? tr("{n} 项私有发布", limits.hubItems === 1 ? "{n} private publication" : "{n} private publications", { n: formatNumber(limits.hubItems) })
+      : tr("私有发布数不限", "Unlimited private publications"),
   ].filter(Boolean).join(" · ");
 }
 
@@ -117,31 +107,21 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
           <SettingsRow
             label={tr("个人云服务未开通", "Personal cloud is inactive")}
             description={tr(
-              "云同步、远程访问和文件中转暂不可用。仍可接收团队分享。",
-              "Cloud sync, remote access and file transfer are unavailable. You can still receive team shares.",
+              "跨设备远程访问、实时附件流式传输和团队主动分享暂不可用。仍可接收团队分享。",
+              "Remote access, live attachment streaming and team publishing are unavailable. You can still receive team shares.",
             )}
           />
         </SettingsGroup>
       ) : (
         <SettingsGroup title={serviceName("cloud")}>
           <SettingsRow
-            label={tr("多设备访问", "Access across devices")}
-            description={tr("可开启云同步，从手机、网页或另一台电脑查看已保存的记录。远程执行任务需要目标电脑在线。", "Enable cloud sync and view saved records on your phone, the web or another computer. The selected computer must be online to run tasks.")}
+            label={tr("多设备在线访问", "Live cross-device access")}
+            description={tr("优先通过 P2P 直连在线电脑，无法直连时由服务端实时转发；服务端不留存个人对话、任务和附件。多机同步请使用自带云盘。", "Connects to your online computer via P2P first or live relay. No personal chats, tasks or attachments are stored on the server. Use your own cloud drive for multi-device sync.")}
           />
-          <SettingsRow
-            label={tr("附件中转", "File transfer")}
-            description={cloud.storageMB === 0
-              ? tr("当前未开通附件中转", "File transfer is disabled")
-              : cloud.usedHubItems === undefined
-                ? tr("在自己的设备间中转附件，保留 {duration}。", "Transfer files between your devices. Kept for {duration}.", { duration: days(cloud.retentionDays) })
-                : tr("设备间中转和你分享的文件共用个人容量。新文件保留 {duration}。", "Device transfers and files you share use your storage. New files are kept for {duration}.", { duration: days(cloud.retentionDays) })}
-          >
-            {capacity(cloud.usedBytes, cloud.storageMB === null ? null : cloud.storageMB * MiB, size)}
-          </SettingsRow>
           {cloud.usedHubItems !== undefined && (
             <SettingsRow
               label={tr("私有发布", "Private publications")}
-              description={tr("同一资源分享给多个团队只计一次。", "Sharing the same resource with multiple teams counts once.")}
+              description={tr("向团队分享的伙伴、技能和小工具。同一资源分享给多个团队只计一次。", "Partners, skills and tools shared with teams. Sharing the same resource with multiple teams counts once.")}
             >
               {capacity(cloud.usedHubItems, cloud.hubItems ?? null)}
             </SettingsRow>
