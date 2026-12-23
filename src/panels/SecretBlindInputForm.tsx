@@ -139,10 +139,11 @@ export function SecretBlindInputForm({
         void handleSubmit();
       }}
     >
-      <div
-        className="pp-secret-privacy-banner"
-        data-ephemeral={copy.isEphemeral || undefined}
-      >
+      <div className="pp-secret-body">
+        <div
+          className="pp-secret-privacy-banner"
+          data-ephemeral={copy.isEphemeral || undefined}
+        >
         {copy.isEphemeral ? (
           <svg
             className="pp-secret-lock-icon"
@@ -279,37 +280,40 @@ export function SecretBlindInputForm({
             </div>
           );
         })}
+        </div>
       </div>
 
-      {errorText && (
-        <div className="pp-secret-error" role="alert">
-          {errorText}
-        </div>
-      )}
-
-      <div className="pp-secret-actions">
-        {missingRequired && requiredFields.length > 1 && (
-          <span className="pp-secret-progress">
-            {tr("还差 {count} 项必填", "{count} required left", { count: missingRequiredFields.length })}
-          </span>
+      <div className="pp-secret-footer">
+        {errorText && (
+          <div className="pp-secret-error" role="alert">
+            {errorText}
+          </div>
         )}
-        <div className="pp-secret-action-btns">
-          <Button
-            type="button"
-            variant="glass"
-            disabled={submitting}
-            data-destructive=""
-            onClick={() => { void handleCancel(); }}
-          >
-            {copy.cancelLabel}
-          </Button>
-          <button
-            type="submit"
-            className="pp-btn-primary"
-            disabled={!canSubmit}
-          >
-            {submitting ? copy.submittingLabel : copy.submitLabel}
-          </button>
+
+        <div className="pp-secret-actions">
+          {missingRequired && requiredFields.length > 1 && (
+            <span className="pp-secret-progress">
+              {tr("还差 {count} 项必填", "{count} required left", { count: missingRequiredFields.length })}
+            </span>
+          )}
+          <div className="pp-secret-action-btns">
+            <Button
+              type="button"
+              variant="glass"
+              disabled={submitting}
+              data-destructive=""
+              onClick={() => { void handleCancel(); }}
+            >
+              {copy.cancelLabel}
+            </Button>
+            <button
+              type="submit"
+              className="pp-btn-primary"
+              disabled={!canSubmit}
+            >
+              {submitting ? copy.submittingLabel : copy.submitLabel}
+            </button>
+          </div>
         </div>
       </div>
     </form>

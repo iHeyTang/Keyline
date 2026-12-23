@@ -885,7 +885,10 @@ test("owner_escalation supports freeform custom decisions, input-only cards, and
 
   assert.match(secretFormSrc, /createImeCompositionGuard/);
   assert.match(secretFormSrc, /pp-secret-progress/);
-  assert.match(railCss, /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-actions\s*\{[^}]*position:\s*sticky;/);
+  assert.match(secretFormSrc, /pp-secret-body/);
+  assert.match(secretFormSrc, /pp-secret-footer/);
+  assert.match(railCss, /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-body\s*\{[^}]*overflow-y:\s*auto;/);
+  assert.match(railCss, /\.pp-approval-dock-panel\[data-secret="true"\]\s+\.pp-secret-footer\s*\{[^}]*border-top:/);
   assert.match(railCss, /\.pp-approval-dock-choices\s*\{[^}]*overflow-y:\s*auto;/);
   assert.match(inboxSrc, /formatResolvedApprovalOptionLabel/);
   assert.match(inboxSrc, /isCustomDecisionOptionId/);
