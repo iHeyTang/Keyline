@@ -137,8 +137,9 @@ function withPath(source, path) {
   return { ...Object.fromEntries(Object.entries(source).filter(([key]) => key.toUpperCase() !== "PATH")), PATH: path };
 }
 
-async function finishInstall(status) {
-  for (let attempt = 0; attempt < 120; attempt++) {
+async function finishInstall(status, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
     const job = await status();
     if (job?.status && job.status !== "running") {
       assert.equal(job.status, "succeeded", [job.error, ...job.logs].filter(Boolean).join("\n"));
@@ -198,13 +199,14 @@ async function verifyNpmFixtures(request, dataDir, profile) {
   console.log(`Verified bundled Node/npm for WorkBuddy and sidecar installs and ran a micro-tool (${profile})`);
 }
 
-async function verifyWithoutSystemNode() {
-  const profile = "no-node-on-path";
+async function withInstalledAgent(profile, agentEnv, expectedSystemNode, verify) {
   const testData = join(scratch, profile);
-  const fixtureEnv = { ...npmFixtureEnv(profile, systemBin), KEYLINE_DISABLE_CLI_BRIDGE: "1" };
   mkdirSync(testData);
-  assertSystemTools(fixtureEnv, testData);
-  const child = spawn(bundledNode, [agentRunner, "--data-dir", testData], { cwd: testData, env: fixtureEnv });
+  assertSystemTools(agentEnv, testData, expectedSystemNode);
+  const child = spawn(bundledNode, [agentRunner, "--data-dir", testData], {
+    cwd: testData,
+    env: { ...agentEnv, KEYLINE_DISABLE_CLI_BRIDGE: "1" },
+  });
   const childExited = once(child, "exit");
   const lines = createInterface({ input: child.stdout });
   const replies = lines[Symbol.asyncIterator]();
@@ -229,13 +231,34 @@ async function verifyWithoutSystemNode() {
     }
   }
   try {
-    await verifyNpmFixtures(request, testData, profile);
+    await verify(request, testData, profile);
   } finally {
     lines.close();
     child.stdin.end();
     const deadline = setTimeout(() => child.kill(), 5000);
     try { await childExited; } finally { clearTimeout(deadline); }
   }
+}
+
+async function verifyPublicWorkBuddy(profile, path, expectedSystemNode) {
+  const publicEnv = withPath({
+    ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^NPM_CONFIG_/i.test(key))),
+    NPM_CONFIG_USERCONFIG: emptyNpmConfig,
+    NPM_CONFIG_GLOBALCONFIG: emptyNpmConfig,
+    NPM_CONFIG_CACHE: join(scratch, profile + "-npm-cache"),
+    CODEBUDDY_CONFIG_DIR: join(scratch, profile + "-codebuddy"),
+    DISABLE_AUTOUPDATER: "1",
+  }, path);
+  return withInstalledAgent(profile, publicEnv, expectedSystemNode, async (request, testData) => {
+    const { jobId } = await request("runtime_install_start", { preset: "codebuddy", installOnly: true });
+    const job = await finishInstall(() => request("runtime_install_status", { jobId }), 150_000);
+    assert.match(job.detectedVersion, /\d+\.\d+\.\d+/);
+    assert.equal(normalize(job.installedPath).toLowerCase(),
+      join(testData, "cli-tools", "npm", "node_modules", ".bin", "codebuddy.cmd").toLowerCase());
+    const sources = job.logs.filter(line => /^npm 源：(registry\.npmjs\.org|registry\.npmmirror\.com|mirrors\.huaweicloud\.com)$/.test(line));
+    assert(sources.length, `Expected automatic public npm selection for ${profile}`);
+    console.log(`Verified real WorkBuddy ${job.detectedVersion} with ${sources.at(-1)} (${profile})`);
+  });
 }
 
 const sidecarFixture = join(scratch, "sidecar-fixture");
@@ -282,7 +305,8 @@ try {
   assert.equal(execFileSync(join(node18, "node.exe"), ["--version"], { encoding: "utf8" }).trim(), "v18.20.4");
   assert.equal(execFileSync(join(node18, "node.exe"), [join(node18, "node_modules", "npm", "bin", "npm-cli.js"), "--version"],
     { encoding: "utf8" }).trim(), "10.7.0");
-  await verifyWithoutSystemNode();
+  const noNodeProfile = "no-node-on-path";
+  await withInstalledAgent(noNodeProfile, npmFixtureEnv(noNodeProfile, systemBin), undefined, verifyNpmFixtures);
   for (let i = 0; i < 120 && app.exitCode === null && !existsSync(bridge); i++) await delay(500);
   assert.equal(app.exitCode, null, "Desktop exited during startup");
   assert(existsSync(bridge) && existsSync(join(data, "agent.sqlite")), "Desktop Agent did not start");
@@ -330,6 +354,12 @@ try {
   await verifyTurn("external", provider.id, "WINDOWS_CLI_OK", "结果.md", projectDir);
   assert.equal((await cli("status")).pid, worker.pid, "Agent restarted during an engine turn");
   console.log("Verified built-in AI reply and Unicode output, and that the user project kept Node 18/npm 10.7");
+  const publicResults = await Promise.allSettled([
+    verifyPublicWorkBuddy("public-no-node-on-path", systemBin),
+    verifyPublicWorkBuddy("public-node-18-on-path", node18Path, node18),
+  ]);
+  const publicErrors = publicResults.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+  if (publicErrors.length) throw new AggregateError(publicErrors, "Public WorkBuddy installation failed");
 } finally {
   if (app.exitCode === null) {
     const closed = once(app, "exit");
