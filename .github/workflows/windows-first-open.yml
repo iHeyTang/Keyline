@@ -1,10 +1,10 @@
-name: Keyline 0.4.4 first open with sparse screenshots
+name: Keyline 0.4.4 first-open GPU CPU profile
 on:
   push:
-    branches: [ci/windows-first-open-v044-sparse]
+    branches: [ci/windows-first-open-v044-wpr]
 
 concurrency:
-  group: windows-first-open-044-sparse
+  group: windows-first-open-044-wpr
   cancel-in-progress: true
 
 permissions:
@@ -13,13 +13,15 @@ permissions:
 jobs:
   cold-open:
     runs-on: windows-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: |
             scripts/repro-windows-first-open.ps1
+            scripts/repro-windows-first-open-profile.ps1
+            scripts/windows-first-open-profile/
           sparse-checkout-cone-mode: false
       - name: Enable client-area animations on the disposable desktop
         shell: powershell
@@ -48,20 +50,20 @@ jobs:
           if (![ClientAreaMotion]::Enabled()) { [ClientAreaMotion]::Enable() }
           if (![ClientAreaMotion]::Enabled()) { throw 'Expected client area animations to be enabled' }
           Write-Host 'Client area animations verified enabled before first install'
-      - name: Open the verified public installer and capture first-open phases
+      - name: Capture Keyline GPU CPU samples during the graphical first open
         shell: powershell
-        timeout-minutes: 7
+        timeout-minutes: 11
         run: |
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
-          ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence -FrameIntervalMs 500 -CaptureDelayMs 11000
+          ./scripts/repro-windows-first-open-profile.ps1 -OutputDirectory $evidence
       - name: Upload Keyline window frames and timing evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-sparse
+          name: keyline-v044-windows-first-open-gpu-profile
           path: |
-            ${{ runner.temp }}/keyline-v044-first-open/*.json
+            ${{ runner.temp }}/keyline-v044-first-open/gpu-cpu-stacks.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
             ${{ runner.temp }}/keyline-v044-first-open/*.png
             ${{ runner.temp }}/keyline-v044-first-open/frames/*.png
