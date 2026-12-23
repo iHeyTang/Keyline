@@ -16,7 +16,6 @@ import type {
   MatterSummary,
   ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
-import { Tooltip } from "../../packages/ui/index.js";
 import type { BrowserConversationScope } from "../shared/browser-library";
 import { useI18n } from "../shared/i18n";
 import { resolveMatterStatusIconKind } from "../shared/matter-disposition";
@@ -27,7 +26,6 @@ import {
   ConversationSidebarDrawer,
   ConversationSidebarToggle,
   SidebarOpenFullGlyph,
-  SidebarSettingsGlyph,
   useConversationSidebar,
   type ConversationSidebarExtension,
   type SidebarLauncherRecommendation,
@@ -120,6 +118,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
 }: BrowserWorkspaceViewProps) {
   const { tr } = useI18n();
   const [contentRef, contentWidth] = useContainerWidth<HTMLDivElement>();
+  const [headerMainSlotEl, setHeaderMainSlotEl] = useState<HTMLDivElement | null>(null);
   const [displayedTab, setDisplayedTab] = useState<Pick<BrowserTabSnapshot, "tabId" | "url"> | null>(null);
   const [tabGroup, setTabGroup] = useState<SidebarTabGroupState>(() => createInitialSidebarTabGroup("blank"));
   const tabGroupRef = useRef(tabGroup);
@@ -589,20 +588,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
     <div className="pp-browser-ws-shell">
       <DeskHeader
         leading={headerLeading}
-        title={tr("浏览器", "Browser")}
-        actions={onOpenSettings ? (
-          <Tooltip content={tr("内置浏览器设置", "Built-in browser settings")} placement="down" renderAnchor={(props) => (
-            <button
-              {...props}
-              type="button"
-              className="pp-topbar-icon-btn"
-              aria-label={tr("内置浏览器设置", "Built-in browser settings")}
-              onClick={onOpenSettings}
-            >
-              <SidebarSettingsGlyph />
-            </button>
-          )} />
-        ) : undefined}
+        onMainSlotChange={setHeaderMainSlotEl}
         sidePane={{
           open: sidebar.open,
           width: paneLayout.rightWidth,
@@ -632,6 +618,7 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
             onDisplayedTabChange={setDisplayedTab}
             scope={browserQuoteTarget.scope}
             standalone
+            headerSlot={headerMainSlotEl}
             canQuote={browserQuoteTarget.canQuote}
             fullscreen={false}
             occluded={occluded || (sidebar.open && sidebar.fullscreen)}

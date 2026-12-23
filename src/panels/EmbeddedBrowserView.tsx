@@ -4,12 +4,14 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import type {
   BrowserTabSnapshot,
   BrowserTakeoverReason,
@@ -93,6 +95,12 @@ export interface EmbeddedBrowserViewProps {
   preferredTabId?: string | null;
   /** True when hosted as the standalone Browser main module (shows all tabs by default). */
   standalone?: boolean;
+  /**
+   * Optional portal target inside DeskHeader's top titlebar row. When supplied
+   * (and not in `singleTab` mode), browser tabs and `+` render directly in the
+   * top header row, removing the redundant second-row `.eb-split-tabbar`.
+   */
+  headerSlot?: HTMLElement | null;
   /**
    * True when hosted inside a conversation sidebar tab (1 outer sidebar tab = 1 webpage):
    * hides the redundant inner browser tab bar and binds strictly to `boundTabId`.
@@ -266,6 +274,7 @@ export function EmbeddedBrowserView({
   occluded = false,
   preferredTabId,
   standalone = false,
+  headerSlot,
   singleTab = false,
   boundTabId,
   onBoundTabIdChange,
@@ -283,7 +292,9 @@ export function EmbeddedBrowserView({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
+  const activeTabElRef = useRef<HTMLDivElement | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const usesHeaderSlot = headerSlot !== undefined && !singleTab;
   const addressFocusedRef = useRef(false);
   const lastRecordedTabRef = useRef<Map<string, string>>(new Map());
 
@@ -1357,14 +1368,21 @@ export function EmbeddedBrowserView({
     };
   }, [singleTab, onRequestCloseOuterTab, activeTab, handleNewTab, handleCloseTab]);
 
-  // Handle the same shortcuts when the browser toolbar has focus or the sidebar is fullscreen.
+  // Handle the same shortcuts when the browser toolbar/header tabs have focus or the sidebar is fullscreen.
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
       if (occluded || domModalOpen) return;
       const activeEl = document.activeElement;
-      const focusInsideBrowser = Boolean(activeEl && shellRef.current?.contains(activeEl));
-      if (!fullscreen && !focusInsideBrowser) return;
+      const focusInsideBrowser = Boolean(
+        (activeEl && shellRef.current?.contains(activeEl))
+        || (activeEl && headerSlot?.contains(activeEl)),
+      );
+      const focusNeutralInStandalone = Boolean(
+        standalone
+        && (!activeEl || activeEl === document.body || activeEl === document.documentElement),
+      );
+      if (!fullscreen && !focusInsideBrowser && !focusNeutralInStandalone) return;
       const key = e.key.toLowerCase();
       if (key === "l") {
         e.preventDefault();
@@ -1385,7 +1403,26 @@ export function EmbeddedBrowserView({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mac, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+  }, [mac, standalone, headerSlot, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+
+  // Keep the active browser tab visible inside horizontally scrollable tab strips.
+  useLayoutEffect(() => {
+    const tabEl = activeTabElRef.current;
+    const row = tabEl?.parentElement;
+    if (!tabEl || !row) return;
+    const reveal = () => {
+      const bounds = row.getBoundingClientRect();
+      const selected = tabEl.getBoundingClientRect();
+      if (!bounds.width) return;
+      if (selected.left < bounds.left) row.scrollLeft -= Math.ceil(bounds.left - selected.left);
+      else if (selected.right > bounds.right) row.scrollLeft += Math.ceil(selected.right - bounds.right);
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(reveal);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, [activeTab?.tabId, visibleTabs.length, headerSlot]);
 
   // Grouped tabs for the inline Tab Groups drawer
   const groupedTabs = useMemo(() => {
@@ -1441,6 +1478,7 @@ export function EmbeddedBrowserView({
     return (
       <div
         key={tab.tabId}
+        ref={isActive ? (el) => { activeTabElRef.current = el; } : undefined}
         role="tab"
         tabIndex={0}
         aria-selected={isActive}
@@ -1455,6 +1493,12 @@ export function EmbeddedBrowserView({
         onDoubleClick={(event) => {
           if (!tab.preview || (event.target as Element).closest("button")) return;
           void runRpc("browser_tab_keep", { tabId: tab.tabId });
+        }}
+        onAuxClick={(event) => {
+          if (event.button === 1) {
+            event.preventDefault();
+            void handleCloseTab(tab.tabId);
+          }
         }}
         onClick={() => { void handleActivateTab(tab.tabId); }}
         onKeyDown={(e) => {
@@ -1532,10 +1576,93 @@ export function EmbeddedBrowserView({
   const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
   const showScopeToggle = allTabs.length > 0 && (allTabs.length !== scopedTabs.length || !splitFilterActive);
 
+  const libraryDrawerButton = (
+    <button
+      type="button"
+      className="eb-icon-btn"
+      data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
+      title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+      aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+      onClick={() => {
+        setDrawerTab((prev) => (
+          prev === "bookmarks" || prev === "history" || prev === "actions"
+            ? null
+            : lastLibraryTab
+        ));
+      }}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2.6 3.5h3.9A1.9 1.9 0 0 1 8 5.2v7.7a1.5 1.5 0 0 0-1.5-1.3H2.6V3.5Z" />
+        <path d="M13.4 3.5H9.5A1.9 1.9 0 0 0 8 5.2v7.7a1.5 1.5 0 0 1 1.5-1.3h3.9V3.5Z" />
+      </svg>
+    </button>
+  );
+
+  const tabGroupsButton = (
+    <button
+      type="button"
+      className="eb-count-btn"
+      data-active={drawerTab === "groups" ? "true" : undefined}
+      data-warn={awaitingCount > 0 ? "true" : undefined}
+      title={tr("按任务与伙伴查看全部页签", "View all tabs by task and partner")}
+      aria-label={tr("按任务与伙伴查看全部页签 ({count})", "View all tabs by task and partner ({count})", { count: allTabs.length })}
+      onClick={() => setDrawerTab((prev) => (prev === "groups" ? null : "groups"))}
+    >
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.5" y="3" width="11" height="10" rx="2" />
+        <path d="M2.5 6.5h11" />
+      </svg>
+      <span>{allTabs.length}</span>
+    </button>
+  );
+
   return (
-    <div ref={shellRef} className="eb-shell" data-mode={isWideStage ? "main" : "split"} data-single-tab={singleTab ? "true" : undefined}>
-      {/* Unified Embedded Tab Strip + Scope Filter + Drawer Controls (omitted in singleTab sidebar mode) */}
-      {!singleTab && (
+    <div
+      ref={shellRef}
+      className="eb-shell"
+      data-mode={isWideStage ? "main" : "split"}
+      data-single-tab={singleTab ? "true" : undefined}
+      data-header-slot={usesHeaderSlot ? "true" : undefined}
+    >
+      {/* Unified Top-Row Browser Tab Strip (portaled into DeskHeader when Browser is main content) */}
+      {usesHeaderSlot && headerSlot && createPortal(
+        <div
+          className="eb-header-strip"
+          data-empty={visibleTabs.length === 0 ? "true" : undefined}
+          data-tauri-drag-region
+        >
+          {visibleTabs.length === 0 ? (
+            <h1 className="pp-shell-title eb-header-empty-title" data-tauri-drag-region>
+              {tr("浏览器", "Browser")}
+            </h1>
+          ) : (
+            <div className="eb-tab-scroll" role="tablist" aria-label={tr("浏览器页签", "Browser tabs")}>
+              {visibleTabs.map(renderTabPill)}
+            </div>
+          )}
+          <button
+            type="button"
+            className="eb-icon-btn eb-header-new-tab"
+            title={tr("新建页签 ({key}T)", "New tab ({key}T)", { key: shortcut })}
+            aria-label={tr("新建页签", "New tab")}
+            onClick={() => { void handleNewTab(""); }}
+          >
+            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+              <path d="M8 3.5v9M3.5 8h9" />
+            </svg>
+          </button>
+          <div className="eb-drag-fill" data-tauri-drag-region aria-hidden="true" />
+          {(allTabs.length > 0 || awaitingCount > 0) && (
+            <div className="eb-header-right">
+              {tabGroupsButton}
+            </div>
+          )}
+        </div>,
+        headerSlot,
+      )}
+
+      {/* Fallback Inline Tab Strip (omitted in singleTab sidebar mode and when portaled into DeskHeader) */}
+      {!singleTab && !usesHeaderSlot && (
         <div className="eb-split-tabbar">
           {tabStripContent}
           {showScopeToggle && (
@@ -1550,39 +1677,8 @@ export function EmbeddedBrowserView({
             </button>
           )}
           <div className="eb-header-right">
-            <button
-              type="button"
-              className="eb-count-btn"
-              data-active={drawerTab === "groups" ? "true" : undefined}
-              data-warn={awaitingCount > 0 ? "true" : undefined}
-              title={tr("按任务与伙伴查看全部页签", "View all tabs by task and partner")}
-              onClick={() => setDrawerTab((prev) => (prev === "groups" ? null : "groups"))}
-            >
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2.5" y="3" width="11" height="10" rx="2" />
-                <path d="M2.5 6.5h11" />
-              </svg>
-              <span>{allTabs.length}</span>
-            </button>
-            <button
-              type="button"
-              className="eb-icon-btn"
-              data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
-              title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-              aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-              onClick={() => {
-                setDrawerTab((prev) => (
-                  prev === "bookmarks" || prev === "history" || prev === "actions"
-                    ? null
-                    : lastLibraryTab
-                ));
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-                <path d="M9.75 2.75v10.5" />
-              </svg>
-            </button>
+            {tabGroupsButton}
+            {libraryDrawerButton}
           </div>
         </div>
       )}
@@ -1776,26 +1872,24 @@ export function EmbeddedBrowserView({
           </div>
         )}
 
-        {singleTab && (
-          <button
-            type="button"
-            className="eb-icon-btn"
-            data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
-            title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-            aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-            onClick={() => {
-              setDrawerTab((prev) => (
-                prev === "bookmarks" || prev === "history" || prev === "actions"
-                  ? null
-                  : lastLibraryTab
-              ));
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-              <path d="M9.75 2.75v10.5" />
-            </svg>
-          </button>
+        {(singleTab || usesHeaderSlot) && (
+          <div className="eb-toolbar-actions">
+            {libraryDrawerButton}
+            {usesHeaderSlot && onOpenSettings && (
+              <button
+                type="button"
+                className="eb-icon-btn"
+                title={tr("内置浏览器设置", "Built-in browser settings")}
+                aria-label={tr("内置浏览器设置", "Built-in browser settings")}
+                onClick={onOpenSettings}
+              >
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="8" r="2.2" />
+                  <path d="M8 2.2v1.5m0 8.6v1.5M2.2 8h1.5m8.6 0h1.5M3.9 3.9l1.1 1.1m6 6 1.1 1.1M12.1 3.9 11 5m-6 6-1.1 1.1" />
+                </svg>
+              </button>
+            )}
+          </div>
         )}
 
         {activeTab?.isLoading && (

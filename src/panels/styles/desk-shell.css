@@ -328,6 +328,18 @@
   padding-left: 12px;
 }
 
+.pp-shell-header:has(.pp-shell-main-slot) {
+  padding-left: 10px;
+}
+
+.pp-shell-main-slot {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 100%;
+  display: flex;
+  align-items: center;
+}
+
 .pp-desk[data-full-bleed="true"] .pp-shell-header {
   padding: 0;
 }
