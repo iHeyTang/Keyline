@@ -3,16 +3,21 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 const MAX_QR_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 
 #[cfg(target_os = "macos")]
+const MAX_ARTIFACT_QR_IMAGE_BYTES: u64 = 12 * 1024 * 1024;
+#[cfg(target_os = "macos")]
+const MAX_ARTIFACT_QR_IMAGE_PIXELS: usize = 24_000_000;
+
+#[cfg(target_os = "macos")]
 mod native {
     use std::ffi::{c_char, CStr};
 
     extern "C" {
-        fn keyline_decode_qr_image(bytes: *const u8, len: usize) -> *mut c_char;
+        fn keyline_decode_qr_image(bytes: *const u8, len: usize, max_pixels: usize) -> *mut c_char;
         fn free(ptr: *mut std::ffi::c_void);
     }
 
-    pub fn decode_bytes(bytes: &[u8]) -> Result<Vec<String>, String> {
-        let ptr = unsafe { keyline_decode_qr_image(bytes.as_ptr(), bytes.len()) };
+    pub fn decode_bytes(bytes: &[u8], max_pixels: usize) -> Result<Vec<String>, String> {
+        let ptr = unsafe { keyline_decode_qr_image(bytes.as_ptr(), bytes.len(), max_pixels) };
         if ptr.is_null() {
             return Err(crate::i18n::tr(
                 "无法解析该图片文件，请确认图片格式正确。",
@@ -33,13 +38,34 @@ mod native {
 
 #[cfg(not(target_os = "macos"))]
 mod native {
-    pub fn decode_bytes(_bytes: &[u8]) -> Result<Vec<String>, String> {
+    pub fn decode_bytes(_bytes: &[u8], _max_pixels: usize) -> Result<Vec<String>, String> {
         Err(crate::i18n::tr(
             "当前系统暂不支持本地图片二维码解码。",
             "Local image QR code decoding is not supported on this platform yet.",
         )
         .into())
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn artifact_has_qr(path: &std::path::Path) -> Result<bool, String> {
+    use std::{fs::File, io::Read};
+
+    // Keep scans within the size the QR tool can open without truncating the image.
+    let file = File::open(path).map_err(|error| error.to_string())?;
+    let meta = file.metadata().map_err(|error| error.to_string())?;
+    if !meta.is_file() || meta.len() > MAX_ARTIFACT_QR_IMAGE_BYTES {
+        return Ok(false);
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_ARTIFACT_QR_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.is_empty() || bytes.len() as u64 > MAX_ARTIFACT_QR_IMAGE_BYTES {
+        return Ok(false);
+    }
+    native::decode_bytes(&bytes, MAX_ARTIFACT_QR_IMAGE_PIXELS)
+        .map(|messages| !messages.is_empty())
 }
 
 #[tauri::command]
@@ -63,7 +89,7 @@ pub async fn decode_qr_image(base64: String) -> Result<Vec<String>, String> {
         )
         .into());
     }
-    tauri::async_runtime::spawn_blocking(move || native::decode_bytes(&bytes))
+    tauri::async_runtime::spawn_blocking(move || native::decode_bytes(&bytes, 0))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -74,7 +100,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_image_bytes_cleanly() {
-        assert!(native::decode_bytes(b"not-an-image").is_err());
+        assert!(native::decode_bytes(b"not-an-image", 0).is_err());
     }
 
     #[cfg(target_os = "macos")]
@@ -89,7 +115,7 @@ mod tests {
             .unwrap()
             .write_image_data(&vec![255u8; 16 * 16 * 4])
             .unwrap();
-        let decoded = native::decode_bytes(&png).unwrap();
+        let decoded = native::decode_bytes(&png, MAX_ARTIFACT_QR_IMAGE_PIXELS).unwrap();
         assert!(decoded.is_empty());
     }
 }
