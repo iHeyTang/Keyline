@@ -4,6 +4,7 @@ param(
   [Alias('EvidenceDir')][string]$OutputDirectory = (Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'),
   [ValidateRange(12, 90)][int]$CaptureSeconds = 35,
   [ValidateRange(60, 500)][int]$FrameIntervalMs = 100,
+  [ValidateRange(0, 20000)][int]$CaptureDelayMs = 0,
   [switch]$EnableWebViewCdp
 )
 Set-StrictMode -Version Latest
@@ -480,6 +481,10 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
     if (-not $windowSeen) {
       $windowSeen = $true
       Write-Trace 'workspace-window-visible' @{ title=$workspace.Title; pid=$workspace.ProcessId; afterOpenMs=$frameStart-$afterClick }
+    }
+    if ($frameStart -lt $afterClick + $CaptureDelayMs) {
+      Start-Sleep -Milliseconds $FrameIntervalMs
+      continue
     }
     $frame += 1
     $filename = if ($frame -eq 1 -or $frame % 5 -eq 0) { Join-Path $frames ('frame-{0:D4}.png' -f $frame) } else { $null }

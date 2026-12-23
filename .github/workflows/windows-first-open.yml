@@ -1,10 +1,10 @@
-name: Keyline 0.4.4 Windows first-open diagnostic
+name: Keyline 0.4.4 first open with sparse screenshots
 on:
   push:
-    branches: [ci/windows-first-open-v044]
+    branches: [ci/windows-first-open-v044-sparse]
 
 concurrency:
-  group: windows-first-open-044
+  group: windows-first-open-044-sparse
   cancel-in-progress: true
 
 permissions:
@@ -14,22 +14,13 @@ jobs:
   cold-open:
     runs-on: windows-latest
     timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        capture: [native, webview-timeline]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: |
             scripts/repro-windows-first-open.ps1
-            scripts/repro-windows-webview-timing.mjs
           sparse-checkout-cone-mode: false
-      - uses: actions/setup-node@v4
-        if: matrix.capture == 'webview-timeline'
-        with:
-          node-version: '22'
       - name: Enable client-area animations on the disposable desktop
         shell: powershell
         run: |
@@ -60,43 +51,15 @@ jobs:
       - name: Open the verified public installer and capture first-open phases
         shell: powershell
         timeout-minutes: 7
-        env:
-          CAPTURE_MODE: ${{ matrix.capture }}
         run: |
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
-          if ($env:CAPTURE_MODE -eq 'native') {
-            ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence
-            return
-          }
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
-          $policy = 'HKCU:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          $policyNames = @('keyline.exe', 'dev.keyline.launcher', '*')
-          foreach ($name in $policyNames) {
-            if (Get-ItemProperty -LiteralPath $policy -Name $name -ErrorAction SilentlyContinue) { throw 'Unexpected existing Edge WebView2 policy' }
-          }
-          $monitor = $null
-          $renderTrace = Join-Path $env:RUNNER_TEMP 'keyline-v044-render-timeline.jsonl'
-          try {
-            if (!(Test-Path -LiteralPath $policy)) { New-Item -Path $policy -Force | Out-Null }
-            foreach ($name in $policyNames) { New-ItemProperty -Path $policy -Name $name -Value '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1' | Out-Null }
-            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1'
-            $node = (Get-Command node.exe -ErrorAction Stop).Source
-            $monitor = Start-Process $node -ArgumentList @('scripts/repro-windows-webview-timing.mjs', ('"' + $renderTrace + '"'), '9222') -PassThru -WindowStyle Hidden
-            ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence
-          } finally {
-            if ($null -ne $monitor -and !$monitor.WaitForExit(6500)) { Stop-Process -Id $monitor.Id -ErrorAction SilentlyContinue }
-            foreach ($name in $policyNames) { Remove-ItemProperty -LiteralPath $policy -Name $name -ErrorAction SilentlyContinue }
-            if (Test-Path -LiteralPath $renderTrace) {
-              New-Item -ItemType Directory -Path $evidence -Force | Out-Null
-              Move-Item -LiteralPath $renderTrace -Destination $evidence
-            }
-          }
+          ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence -FrameIntervalMs 500 -CaptureDelayMs 11000
       - name: Upload Keyline window frames and timing evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-${{ matrix.capture }}
+          name: keyline-v044-windows-first-open-sparse
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
