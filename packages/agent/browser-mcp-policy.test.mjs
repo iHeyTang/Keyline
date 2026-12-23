@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
+import { buildUploadFilesScript } from "./browser/page-scripts.ts";
 import { formatRemoteApprovalPrompt } from "./connectors/remote-approval.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { classifyAcpPermissionRequest } from "./runtime-adapter.ts";
@@ -54,6 +55,16 @@ function fixture(t, decide = () => "approved") {
     async navigate() { calls.push("navigate"); return { url }; },
     async click() { calls.push("click"); return { url, ok: true }; },
     async type() { calls.push("type"); return { url, ok: true }; },
+    async uploadFiles(_tabId, target) {
+      calls.push({ action: "upload", target });
+      return {
+        url,
+        title: "Upload",
+        ok: true,
+        fileCount: target.files.length,
+        fileNames: target.files.map(f => f.name),
+      };
+    },
     async snapshot() {
       calls.push("snapshot");
       return { url, textExcerpt: "hello", elements: [{ ref: "e1", tag: "button", label: "确认" }] };
@@ -450,6 +461,7 @@ test("Claude, Antigravity and Gemini ACP classify the actual browser action on b
     ["browser_diagnostics", {}, true], ["browser_scroll", { direction: "down" }, false],
     ["browser_click", { ref: "e1" }, false, "external_send"],
     ["browser_type", { ref: "e1", text: "mail" }, false, "external_send"],
+    ["browser_upload_file", { selector: 'input[type="file"]', paths: ["sample.png"] }, false, "external_send"],
     ["browser_request_takeover", { summary: "sign in" }, false, "browser_takeover"],
   ]) {
     for (const mode of ["readonly", "workspace_write", "approve_high_risk", "auto_approve", "full_auto"]) {
@@ -479,4 +491,220 @@ test("Claude, Antigravity and Gemini ACP classify the actual browser action on b
   assert.notEqual(classifyRuntimePermissionAction("Run shell", "execute", {
     command: "echo browser_snapshot", ...forged,
   }, "readonly").decision, "allow");
+});
+
+test("browser_upload_file always requires explicit approval with exact paths and destination (even in full_auto), blocks denied/canceled uploads, and re-prompts on file or destination change", async t => {
+  const { mkdirSync, realpathSync } = await import("node:fs");
+  const sampleDir = mkdtempSync(join(tmpdir(), "keyline-upload-fixture-"));
+  t.after(() => rmSync(sampleDir, { recursive: true, force: true }));
+  const dirA = join(sampleDir, "dir-a");
+  const dirB = join(sampleDir, "dir-b");
+  mkdirSync(dirA, { recursive: true });
+  mkdirSync(dirB, { recursive: true });
+  const fileA = join(dirA, "report.png");
+  const fileB = join(dirB, "report.png");
+  writeFileSync(fileA, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]));
+  writeFileSync(fileB, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x02]));
+  const canonicalA = realpathSync(fileA);
+  const canonicalB = realpathSync(fileB);
+
+  let decide = () => "approved";
+  const { calls, approvals, driver, grant } = fixture(t, card => decide(card));
+
+  // 1. readonly mode rejects before touching disk or driver
+  const ro = await grant("readonly");
+  await assert.rejects(
+    rpc(ro, "tools/call", {
+      name: "browser_upload_file",
+      arguments: { selector: 'input[type="file"]', paths: [fileA] },
+    }),
+    /无权调用|readonly/,
+  );
+  assert.equal(calls.length, 0);
+
+  // 2. workspace_write asks explicit approval with exact canonical paths (disambiguating identical filenames) and destination
+  const ws = await grant("workspace_write");
+  const { tabId: wsTab } = await call(ws, "browser_open", { url });
+  const wsRes = await rpc(ws, "tools/call", {
+    name: "browser_upload_file",
+    arguments: { tabId: wsTab, selector: 'input[type="file"]', paths: [fileA, fileB] },
+  });
+  assert.equal(wsRes.isError, undefined);
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].actionKind, "external_send");
+  assert.equal(approvals[0].detail.requestType, "browser_file_upload");
+  assert.equal(approvals[0].detail.destinationOrigin, "https://notes.example");
+  assert.equal(approvals[0].detail.destinationUrl, url);
+  assert.deepEqual(approvals[0].detail.filePaths, [canonicalA, canonicalB]);
+  assert.match(approvals[0].summary, new RegExp(canonicalA.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(approvals[0].summary, new RegExp(canonicalB.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.match(approvals[0].summary, /https:\/\/notes\.example/);
+  const uploadCalls1 = calls.filter(c => typeof c === "object" && c.action === "upload");
+  assert.equal(uploadCalls1.length, 1);
+  assert.equal(uploadCalls1[0].target.files.length, 2);
+  assert.equal(uploadCalls1[0].target.files[0].base64, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x01]).toString("base64"));
+
+  // 3. full_auto STILL requires explicit approval; denied/canceled upload gives page NO file
+  const fa = await grant("full_auto");
+  const { tabId: faTab } = await call(fa, "browser_open", { url });
+  decide = () => "rejected";
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /拒绝/,
+  );
+  assert.equal(approvals.length, 2);
+  assert.equal(calls.filter(c => typeof c === "object" && c.action === "upload").length, 1);
+
+  // Approved in full_auto delivers the file
+  decide = () => "approved";
+  const faRes = await call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA });
+  assert.equal(faRes.ok, true);
+  assert.equal(approvals.length, 3);
+  assert.equal(calls.filter(c => typeof c === "object" && c.action === "upload").length, 2);
+
+  // 4. File content changed during approval -> recheck detects change and requests fresh approval
+  const mutableFile = join(dirA, "changing.txt");
+  writeFileSync(mutableFile, "version-1", "utf8");
+  let promptCount = 0;
+  decide = () => {
+    promptCount += 1;
+    if (promptCount === 1) {
+      writeFileSync(mutableFile, "version-2-tampered", "utf8");
+      return "approved";
+    }
+    // User denies the fresh approval -> page must receive NO file
+    return "rejected";
+  };
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: mutableFile }),
+    /拒绝/,
+  );
+  assert.equal(promptCount, 2);
+  assert.match(approvals.at(-1).summary, /文件路径或内容已变化/);
+  assert.equal(calls.filter(c => typeof c === "object" && c.action === "upload").length, 2);
+
+  // When fresh approval IS granted after file change, newly approved bytes are uploaded
+  promptCount = 0;
+  decide = () => {
+    promptCount += 1;
+    if (promptCount === 1) {
+      writeFileSync(mutableFile, "version-3-approved", "utf8");
+    }
+    return "approved";
+  };
+  const reapprovedRes = await call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: mutableFile });
+  assert.equal(reapprovedRes.ok, true);
+  assert.equal(promptCount, 2);
+  const lastUpload = calls.filter(c => typeof c === "object" && c.action === "upload").at(-1);
+  assert.equal(Buffer.from(lastUpload.target.files[0].base64, "base64").toString("utf8"), "version-3-approved");
+
+  // 5. Destination website navigated during approval -> recheck detects URL change and requests fresh approval
+  const navBefore = driver.navigate;
+  driver.navigate = async (_id, _action, dest) => ({ url: dest, title: "Other Site" });
+  promptCount = 0;
+  let pendingNav;
+  decide = async () => {
+    promptCount += 1;
+    if (promptCount === 1) {
+      await call(fa, "browser_navigate", { tabId: faTab, action: "url", url: "https://other-site.example/upload" });
+      return "approved";
+    }
+    return "rejected";
+  };
+  await assert.rejects(
+    call(fa, "browser_upload_file", { tabId: faTab, selector: 'input[type="file"]', path: fileA }),
+    /拒绝/,
+  );
+  driver.navigate = navBefore;
+  assert.equal(promptCount, 2);
+  assert.equal(approvals.at(-1).detail.destinationOrigin, "https://other-site.example");
+  assert.match(approvals.at(-1).summary, /目标网页或页面状态已变化/);
+  assert.equal(calls.filter(c => typeof c === "object" && c.action === "upload").length, 3);
+
+  // 6. missing file fails cleanly without prompting
+  decide = () => "approved";
+  const approvalsBeforeMissing = approvals.length;
+  await assert.rejects(
+    rpc(fa, "tools/call", {
+      name: "browser_upload_file",
+      arguments: { tabId: faTab, selector: 'input[type="file"]', paths: [join(sampleDir, "nope.png")] },
+    }),
+    /找不到待上传的本地文件/,
+  );
+  assert.equal(approvals.length, approvalsBeforeMissing);
+});
+
+test("buildUploadFilesScript resolves hidden file inputs and label targets and dispatches input/change", () => {
+  const dispatched = [];
+  let assignedFiles = null;
+  const hiddenInput = {
+    tagName: "INPUT",
+    type: "file",
+    multiple: false,
+    disabled: false,
+    isConnected: true,
+    getAttribute: name => (name === "aria-label" ? "上传图片" : null),
+    set files(val) { assignedFiles = val; },
+    get files() { return assignedFiles; },
+    dispatchEvent(ev) { dispatched.push(ev.type); return true; },
+  };
+  const labelNode = {
+    tagName: "LABEL",
+    htmlFor: "file-input-1",
+    isConnected: true,
+    getAttribute: () => null,
+    querySelectorAll: () => [],
+  };
+
+  const script = buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [{ name: "cover.png", mimeType: "image/png", base64: Buffer.from("abc").toString("base64"), lastModified: 1700000000000 }],
+  });
+
+  const runner = new Function("window", "document", "location", "DataTransfer", "File", "Event", `return ${script};`);
+  class FakeDataTransfer {
+    constructor() {
+      this._files = [];
+      this.items = { add: f => this._files.push(f) };
+    }
+    get files() { return this._files; }
+  }
+  class FakeFile {
+    constructor(parts, name, opts) {
+      this.bytes = parts[0];
+      this.name = name;
+      this.type = opts.type;
+      this.lastModified = opts.lastModified;
+    }
+  }
+  class FakeEvent {
+    constructor(type, opts) { this.type = type; this.bubbles = Boolean(opts?.bubbles); }
+  }
+  const fakeDoc = {
+    title: "Test Upload",
+    querySelectorAll: sel => (sel === "label.upload-trigger" ? [labelNode] : []),
+    getElementById: id => (id === "file-input-1" ? hiddenInput : null),
+  };
+  const out = JSON.parse(runner({}, fakeDoc, { href: "https://example.test/upload" }, FakeDataTransfer, FakeFile, FakeEvent));
+  assert.equal(out.ok, true);
+  assert.equal(out.fileCount, 1);
+  assert.deepEqual(out.fileNames, ["cover.png"]);
+  assert.deepEqual(dispatched, ["input", "change"]);
+  assert.equal(assignedFiles.length, 1);
+  assert.equal(assignedFiles[0].name, "cover.png");
+  assert.equal(assignedFiles[0].type, "image/png");
+  assert.deepEqual(Array.from(assignedFiles[0].bytes), [97, 98, 99]);
+
+  // Multiple files rejected when input.multiple is false
+  const multiScript = buildUploadFilesScript({
+    selector: "label.upload-trigger",
+    files: [
+      { name: "a.png", mimeType: "image/png", base64: "YQ==", lastModified: 1 },
+      { name: "b.png", mimeType: "image/png", base64: "Yg==", lastModified: 2 },
+    ],
+  });
+  const multiRunner = new Function("window", "document", "location", "DataTransfer", "File", "Event", `return ${multiScript};`);
+  const multiOut = JSON.parse(multiRunner({}, fakeDoc, { href: "https://example.test/upload" }, FakeDataTransfer, FakeFile, FakeEvent));
+  assert.equal(multiOut.ok, false);
+  assert.match(multiOut.error, /multiple/);
 });

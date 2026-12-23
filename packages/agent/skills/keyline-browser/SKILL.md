@@ -25,7 +25,7 @@ metadata:
 
 ## 1. 多步交互节奏（DOM 优先）
 
-1. **Snapshot 优先，按需截图**：每次打开、跳转或点击引起页面变化后，先调用 `browser_snapshot` 获取轻量的结构化元素树与最新 `ref` 引用，再执行 `browser_click` / `browser_type` / `browser_scroll`。仅在需要确认视觉排版、图表或向用户交付凭证时调用 `browser_screenshot`，避免每步都截图污染上下文。
+1. **Snapshot 优先，按需截图**：每次打开、跳转或点击引起页面变化后，先调用 `browser_snapshot` 获取轻量的结构化元素树与最新 `ref` 引用，再执行 `browser_click` / `browser_type` / `browser_upload_file` / `browser_scroll`。页面需要上传本地文件（`<input type="file">`）时优先调用 `browser_upload_file`（始终需用户显式审批），避免用点击触发系统文件选择框。仅在需要确认视觉排版、图表或向用户交付凭证时调用 `browser_screenshot`，避免每步都截图污染上下文。
 2. **后台查证优先复用临时页**，直接用 `browser_open({ url })` 复用本任务、本伙伴、同一浏览器配置的临时页。同址不刷新，需要刷新时用 `browser_navigate({ action: "reload", tabId })`。仅在并行对照时传 `newTab: true`，后续操作指定 `tabId`。
 3. 对照结束或任务收尾时，用 `browser_tabs({ action: "list" })` 确认页签。`temporary: true` 表示可自动回收的临时页。**只关闭已用完的临时页**，调用 `browser_tabs({ action: "close", tabId })`。保留成果页和用户操作过、接管过的页签，避免覆盖。只读模式下不切换、不关闭。
 4. 表单提交或状态变更后，必须再次用 `browser_snapshot` **核对目标结果文字或状态**，再向用户汇报完成。

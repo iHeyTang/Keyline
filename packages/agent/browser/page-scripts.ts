@@ -7,6 +7,7 @@ import type {
   BrowserScrollDirection,
   BrowserSnapshotOptions,
   BrowserTypeTarget,
+  BrowserUploadFilesTarget,
 } from "./types.ts";
 
 export const KEYLINE_BANNER_ELEMENT_ID = "__keyline_browser_banner__";
@@ -760,6 +761,106 @@ export function buildTypeScript(target: BrowserTypeTarget): string {
       valueMatched: true,
       url: String(location.href || ""),
       title: String(document.title || ""),
+    });
+  } catch (err) {
+    return JSON.stringify({
+      ok: false,
+      url: String(location.href || ""),
+      title: String(document.title || ""),
+      error: err && err.message ? String(err.message) : String(err),
+    });
+  }
+})()`;
+}
+
+export function buildUploadFilesScript(target: BrowserUploadFilesTarget): string {
+  const refJson = JSON.stringify(target.ref ?? "");
+  const selectorJson = JSON.stringify(target.selector ?? "");
+  const filesJson = JSON.stringify(target.files);
+
+  return `(() => {
+  try {
+    const ref = ${refJson};
+    const selector = ${selectorJson};
+    const files = ${filesJson};
+    if (!Array.isArray(files) || files.length === 0) {
+      throw new Error("请至少提供一个待上传文件。");
+    }
+
+    ${RESOLVE_ELEMENT}
+    ${TARGET_LABEL}
+    if (!el || el.isConnected === false) {
+      throw new Error("目标不存在，请先调用 browser_snapshot 或提供有效的 selector。");
+    }
+
+    const isFileInput = (node) => Boolean(
+      node && node.tagName && String(node.tagName).toLowerCase() === "input"
+      && String(node.type || "").toLowerCase() === "file"
+    );
+
+    let fileInput = null;
+    if (isFileInput(el)) {
+      fileInput = el;
+    } else if (String(el.tagName || "").toLowerCase() === "label" && el.htmlFor) {
+      const linked = document.getElementById(el.htmlFor);
+      if (isFileInput(linked)) fileInput = linked;
+    }
+    if (!fileInput && typeof el.querySelectorAll === "function") {
+      const nested = el.querySelectorAll('input[type="file"]');
+      if (nested.length === 1) {
+        fileInput = nested[0];
+      } else if (nested.length > 1) {
+        throw new Error("目标区域内包含多个文件上传控件，请提供唯一 selector。");
+      }
+    }
+    if (!fileInput) {
+      throw new Error('目标元素不是文件上传控件（<input type="file">），请传入文件输入框或其外层容器的 ref / selector。');
+    }
+    if (fileInput.isConnected === false) {
+      throw new Error("目标文件上传控件已从页面移除，请先调用 browser_snapshot。");
+    }
+    if (fileInput.disabled || fileInput.matches?.(":disabled")) {
+      throw new Error("目标文件上传控件当前已禁用。");
+    }
+    if (files.length > 1 && !fileInput.multiple) {
+      throw new Error("目标文件上传控件不支持多文件上传（缺少 multiple 属性）。");
+    }
+    if (typeof DataTransfer === "undefined" || typeof File === "undefined") {
+      throw new Error("当前页面环境不支持 DataTransfer 文件注入。");
+    }
+
+    const dt = new DataTransfer();
+    for (const item of files) {
+      const bin = atob(item.base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+      const file = new File([bytes], item.name, {
+        type: item.mimeType || "application/octet-stream",
+        lastModified: Number(item.lastModified) || Date.now(),
+      });
+      dt.items.add(file);
+    }
+
+    const desc = window.HTMLInputElement?.prototype
+      && Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "files");
+    if (typeof desc?.set === "function") {
+      desc.set.call(fileInput, dt.files);
+    } else {
+      fileInput.files = dt.files;
+    }
+
+    fileInput.dispatchEvent(new Event("input", { bubbles: true }));
+    fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+
+    return JSON.stringify({
+      ok: true,
+      url: String(location.href || ""),
+      title: String(document.title || ""),
+      targetLabel: label(fileInput),
+      fileCount: fileInput.files ? fileInput.files.length : files.length,
+      fileNames: files.map((f) => f.name),
     });
   } catch (err) {
     return JSON.stringify({

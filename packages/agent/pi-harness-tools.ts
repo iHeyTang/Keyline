@@ -68,6 +68,7 @@ const INTENTS = new Map<string, RegExp>([
   ["browser_scroll", /滚动|下翻|上翻|下拉|翻页/],
   ["browser_click", /点击|点选/],
   ["browser_type", /填写|输入框|填表/],
+  ["browser_upload_file", /上传|文件选择|附件上传|上传图片|上传视频/],
   ["memory_search", /记忆|还记得|偏好|之前提到/],
   ["memory_write", /记住|记下来|忘掉/],
   ["skill_read", /浏览器|网页|技能|\$[a-z]/],

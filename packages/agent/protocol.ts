@@ -324,6 +324,7 @@ export type BrowserActionKind =
   | "snapshot"
   | "click"
   | "type"
+  | "upload"
   | "scroll"
   | "screenshot"
   | "takeover_requested"
