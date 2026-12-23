@@ -7,9 +7,108 @@ export function browserScopeId(scope: BrowserConversationScope): string {
   return scope.kind === "matter" ? "task:" + scope.taskId : "channel:" + scope.channelId;
 }
 
+export function isScopedConversation(scope: BrowserConversationScope): boolean {
+  return scope.kind === "matter"
+    ? Boolean(scope.taskId && scope.taskId.trim())
+    : Boolean(scope.channelId && scope.channelId.trim());
+}
+
 export function isConversationTab(tab: Pick<BrowserTabSnapshot, "owner">, scope: BrowserConversationScope) {
   return browserTabMatchesScope(tab, scope) && (scope.kind === "matter"
     || !scope.agentId || !tab.owner.agentId || tab.owner.agentId === scope.agentId);
+}
+
+export interface AutoOpenAgentTabOptions {
+  dismissed: boolean;
+  currentTab?: Pick<BrowserTabSnapshot, "tabId" | "controlState"> | null;
+  sidebarShowingOtherPanel?: boolean;
+  previousAgentTabUrls: ReadonlyMap<string, string> | null;
+}
+
+function agentTabPriority(tab: BrowserTabSnapshot): number {
+  if (tab.controlState === "awaiting_human") return 3;
+  if (tab.controlState === "agent") return 2;
+  return 1;
+}
+
+function agentTabRecency(tab: BrowserTabSnapshot): number {
+  return tab.lastAgentActivityAt ?? tab.updatedAt ?? tab.createdAt ?? 0;
+}
+
+function pickBestAgentTab(tabs: readonly BrowserTabSnapshot[]): BrowserTabSnapshot | null {
+  let best: BrowserTabSnapshot | null = null;
+  for (const tab of tabs) {
+    if (!best) {
+      best = tab;
+      continue;
+    }
+    const prioDiff = agentTabPriority(tab) - agentTabPriority(best);
+    if (prioDiff > 0 || (prioDiff === 0 && agentTabRecency(tab) > agentTabRecency(best))) {
+      best = tab;
+    }
+  }
+  return best;
+}
+
+export function collectScopedAgentTabUrls(
+  scope: BrowserConversationScope,
+  tabs: readonly BrowserTabSnapshot[],
+): Map<string, string> {
+  const result = new Map<string, string>();
+  if (!isScopedConversation(scope)) return result;
+  for (const tab of tabs) {
+    if (tab.owner.kind === "agent" && isConversationTab(tab, scope) && /^https?:\/\//i.test(tab.url)) {
+      result.set(tab.tabId, tab.url);
+    }
+  }
+  return result;
+}
+
+/**
+ * Selects an agent-visited webpage to open automatically in the conversation
+ * sidebar:
+ * - On initial entry into a conversation (`previousAgentTabUrls === null`),
+ *   opens the latest agent-visited page unless the sidebar is already showing
+ *   another intentional panel (such as a deep-linked document or wiki).
+ * - On live updates, opens newly created or freshly navigated agent tabs.
+ * - Never overrides a manual dismissal or active human takeover on another tab.
+ */
+export function selectAutoOpenAgentBrowserTab(
+  scope: BrowserConversationScope,
+  tabs: readonly BrowserTabSnapshot[],
+  options: AutoOpenAgentTabOptions,
+): BrowserTabSnapshot | null {
+  if (!isScopedConversation(scope) || options.dismissed) return null;
+  const agentTabs = tabs.filter(
+    (tab) => tab.owner.kind === "agent" && isConversationTab(tab, scope) && /^https?:\/\//i.test(tab.url),
+  );
+  if (agentTabs.length === 0) return null;
+
+  const current = options.currentTab ?? null;
+  const humanBusyTabId = current && (current.controlState === "human" || current.controlState === "awaiting_human")
+    ? current.tabId
+    : null;
+
+  if (options.previousAgentTabUrls === null) {
+    if (options.sidebarShowingOtherPanel) return null;
+    const best = pickBestAgentTab(agentTabs);
+    if (!best) return null;
+    if (humanBusyTabId && best.tabId !== humanBusyTabId) return null;
+    if (current?.tabId === best.tabId) return null;
+    return best;
+  }
+
+  const prev = options.previousAgentTabUrls;
+  const fresh = agentTabs.filter((tab) => (
+    !prev.has(tab.tabId)
+    || ((tab.controlState === "agent" || tab.controlState === "awaiting_human") && prev.get(tab.tabId) !== tab.url)
+  ));
+  if (fresh.length === 0) return null;
+  const best = pickBestAgentTab(fresh);
+  if (!best) return null;
+  if (humanBusyTabId && best.tabId !== humanBusyTabId) return null;
+  if (current?.tabId === best.tabId) return null;
+  return best;
 }
 
 export function canPresentBrowser(

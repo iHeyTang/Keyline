@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { BrowserTabRevealPayload } from "../../packages/agent/browser/types.ts";
-import { browserScopeId, canPresentBrowser } from "../shared/browser-collaboration";
+import {
+  browserScopeId,
+  canPresentBrowser,
+  collectScopedAgentTabUrls,
+  selectAutoOpenAgentBrowserTab,
+} from "../shared/browser-collaboration";
 import { Tooltip } from "../../packages/ui/index.js";
 import type { BrowserTabSnapshot, BrowserWorkspaceSnapshot } from "../../packages/agent/protocol.ts";
 import {
@@ -106,6 +111,8 @@ export function createAndOpenSidebarBrowserUrl(opts: {
 export interface UseConversationBrowserExtensionOptions {
   enabled: boolean;
   visible: boolean;
+  sidebarOpen?: boolean;
+  sidebarActiveExtensionId?: string;
   onPresent: () => void;
   scope: BrowserConversationScope;
   snapshot?: BrowserWorkspaceSnapshot | null;
@@ -113,7 +120,7 @@ export interface UseConversationBrowserExtensionOptions {
   preferredTabId?: string | null;
   occluded?: boolean;
   onOpenSettings?: () => void;
-  onOpenFullBrowser?: () => void;
+  onOpenFullBrowser?: (tabId?: string | null) => void;
   standalone?: boolean;
   canQuote?: boolean;
   /** Binds a newly created or chosen `browserTabId` 1:1 to an outer sidebar `browser` tab. */
@@ -129,6 +136,8 @@ export interface UseConversationBrowserExtensionOptions {
 export function useConversationBrowserExtension({
   enabled,
   visible,
+  sidebarOpen,
+  sidebarActiveExtensionId,
   onPresent,
   scope,
   snapshot,
@@ -198,6 +207,51 @@ export function useConversationBrowserExtension({
     }).catch(() => undefined);
     return () => { live = false; void subscription.then((stop) => stop?.()); };
   }, [enabled]);
+
+  const seenAgentTabsRef = useRef<{ key: string; urls: Map<string, string> | null }>({
+    key: "",
+    urls: null,
+  });
+  const openTabForAgentRef = useRef<(tabId: string) => void>(() => {});
+  openTabForAgentRef.current = (tabId) => {
+    if (onOpenBrowserTab) {
+      onOpenBrowserTab(tabId);
+    } else {
+      onPresent();
+    }
+  };
+  useEffect(() => {
+    if (!enabled) {
+      seenAgentTabsRef.current = { key: "", urls: null };
+      return;
+    }
+    if (seenAgentTabsRef.current.key !== key) {
+      seenAgentTabsRef.current = { key, urls: null };
+    }
+    if (!snapshot || occluded || document.hidden) return;
+    const currentTab = visible && displayed?.scope === key
+      ? snapshot.tabs.find((t) => t.tabId === displayed.tab.tabId) ?? null
+      : null;
+    const sidebarShowingOtherPanel = Boolean(
+      sidebarOpen
+      && sidebarActiveExtensionId
+      && sidebarActiveExtensionId !== "blank"
+      && sidebarActiveExtensionId !== "browser",
+    );
+    const candidate = selectAutoOpenAgentBrowserTab(normalizedScope, snapshot.tabs, {
+      dismissed: dismissed.has(key),
+      currentTab,
+      sidebarShowingOtherPanel,
+      previousAgentTabUrls: seenAgentTabsRef.current.urls,
+    });
+    seenAgentTabsRef.current = {
+      key,
+      urls: collectScopedAgentTabUrls(normalizedScope, snapshot.tabs),
+    };
+    if (candidate) {
+      openTabForAgentRef.current(candidate.tabId);
+    }
+  }, [enabled, key, snapshot, occluded, visible, displayed, sidebarOpen, sidebarActiveExtensionId, normalizedScope]);
 
   const scopedTabs = useMemo(() => {
     const tabs = snapshot?.tabs ?? [];
@@ -269,7 +323,7 @@ export function useConversationBrowserExtension({
       }
       return undefined;
     },
-    renderHeaderActions: ({ usesExternalHeader }) => (
+    renderHeaderActions: ({ usesExternalHeader, tab }) => (
       <>
         {onOpenFullBrowser && (
           <Tooltip content={tr("在浏览器工作台打开", "Open in Browser workspace")} placement="down" renderAnchor={(props) => (
@@ -278,7 +332,7 @@ export function useConversationBrowserExtension({
               type="button"
               className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
               aria-label={tr("在浏览器工作台打开", "Open in Browser workspace")}
-              onClick={onOpenFullBrowser}
+              onClick={() => onOpenFullBrowser(tab?.browserTabId ?? null)}
             >
               <SidebarOpenFullGlyph />
             </button>

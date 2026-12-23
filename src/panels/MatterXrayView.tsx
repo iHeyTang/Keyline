@@ -674,7 +674,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   browserSnapshot?: BrowserWorkspaceSnapshot | null;
   onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
   onOpenBrowserSettings?: () => void;
-  onOpenFullBrowser?: () => void;
+  onOpenFullBrowser?: (tabId?: string | null) => void;
   onOpenCapabilitySettings?: (page: "connections" | "plugins") => void;
   preferredBrowserTabId?: string | null;
   browserRevealRequest?: { tabId?: string; nonce: number } | null;
@@ -1589,6 +1589,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   const taskBrowserExt = useConversationBrowserExtension({
     enabled: !embedded && Boolean(matterId),
     visible: taskSidebar.open && taskSidebar.activeExtensionId === "browser",
+    sidebarOpen: taskSidebar.open,
+    sidebarActiveExtensionId: taskSidebar.activeExtensionId,
     onPresent: () => openTaskBrowserTab(null),
     onBindSidebarBrowserTab: handleBindTaskBrowserTab,
     onOpenBrowserTab: (browserTabId) => openTaskBrowserTab(browserTabId),

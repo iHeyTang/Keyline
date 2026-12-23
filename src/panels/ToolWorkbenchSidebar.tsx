@@ -509,6 +509,8 @@ export function useToolWorkbench({
   const browserExt = useConversationBrowserExtension({
     enabled: browserEnabled,
     visible: sidebar.open && activeExtensionId === "browser",
+    sidebarOpen: sidebar.open,
+    sidebarActiveExtensionId: activeExtensionId,
     onPresent: () => openToolBrowserTab(null),
     onBindSidebarBrowserTab: handleBindToolBrowserTab,
     onOpenBrowserTab: (browserTabId) => openToolBrowserTab(browserTabId),
@@ -524,7 +526,7 @@ export function useToolWorkbench({
     onSnapshotChange: onBrowserSnapshotChange,
     occluded: browserOccluded,
     onOpenSettings: onOpenBrowserSettings,
-    onOpenFullBrowser: onOpenFullBrowser ? () => onOpenFullBrowser(null) : undefined,
+    onOpenFullBrowser: onOpenFullBrowser ? (tabId) => onOpenFullBrowser(tabId ?? null) : undefined,
   });
 
   const toggleSidebarPluginPanel = useCallback((pluginSlug: string, panelId: string) => {
