@@ -405,6 +405,7 @@ export function Launcher() {
   const [materialPicker, setMaterialPicker] = useState<{ toolId?: string; pending?: MaterialItem[] }>();
   const [referenceHeight, setReferenceHeight] = useState(0);
   const [referenceSession, setReferenceSession] = useState(0);
+  const [referencesOpen, setReferencesOpen] = useState(false);
   const [suggestionHeight, setSuggestionHeight] = useState(0);
   const [searchHistory,setSearchHistory] = useState(false);
   const [reviewing, setReviewing] = useState(false);
@@ -803,6 +804,7 @@ export function Launcher() {
       setCopiedRunId(null);
       setDraftOrgId(undefined);
       setFrontmostCtx(null);
+      setReferencesOpen(false);
       setReferenceSession(n => n + 1);
       setManualPickerOpen(false);
       setPendingPlaybookVars(null);
@@ -2086,6 +2088,7 @@ export function Launcher() {
 
       setPendingPlaybookVars(null);
       setPreviewAttachmentId(null);
+      setReferencesOpen(false);
       setText("");
       setAttachments([]);
 
@@ -2589,6 +2592,11 @@ export function Launcher() {
         setManualPickerOpen(false);
         return;
       }
+      if (referencesOpen) {
+        setReferencesOpen(false);
+        requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+        return;
+      }
       if (conversationOpen) {
         if (isChatRunning) {
           // Keep the partner turn running in the background while hiding Launcher.
@@ -2866,25 +2874,61 @@ export function Launcher() {
             ) : null;
           })()}
           {isEmptyInput && !conversationOpen && (activeRuns > 0 || pendingApprovals > 0) && (
-            <button
-              type="button"
-              className="dispatch-live-pill"
-              data-urgent={pendingApprovals > 0 || undefined}
-              title={pendingApprovals > 0
-                ? tr("点击处理待审批事项", "Click to review pending approvals")
-                : tr("点击查看运行中的任务", "Click to view running tasks")}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => {
-                void openDesk({ section: pendingApprovals > 0 ? "inbox" : "tasks" });
-              }}
-            >
-              <span className="dispatch-live-dot" aria-hidden="true" />
-              <span>
-                {pendingApprovals > 0 ? tr("{count} 待批", "{count} pending", { count: pendingApprovals }) : ""}
-                {pendingApprovals > 0 && activeRuns > 0 ? " · " : ""}
-                {activeRuns > 0 ? tr("{count} 运行中", "{count} running", { count: activeRuns }) : ""}
-              </span>
-            </button>
+            <Tooltip
+              content={[
+                pendingApprovals > 0 ? tr("{count} 项待审批", "{count} pending approval", { count: pendingApprovals }) : "",
+                activeRuns > 0 ? tr("{count} 个运行中", "{count} running", { count: activeRuns }) : "",
+                tr("点击查看", "Click to view"),
+              ].filter(Boolean).join(" · ")}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-live-pill is-compact"
+                  data-urgent={pendingApprovals > 0 || undefined}
+                  aria-label={pendingApprovals > 0
+                    ? tr("{count} 项待审批", "{count} pending approval", { count: pendingApprovals })
+                    : tr("{count} 个运行中", "{count} running", { count: activeRuns })}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    void openDesk({ section: pendingApprovals > 0 ? "inbox" : "tasks" });
+                  }}
+                >
+                  <span className="dispatch-live-dot" aria-hidden="true" />
+                  <span>{pendingApprovals > 0 ? pendingApprovals : activeRuns}</span>
+                </button>
+              )}
+            />
+          )}
+          {isTauri() && frontmostCtx && attachments.length < MAX_ATTACHMENTS && !conversationOpen && !pendingPlaybookVars && !materialPicker && (
+            <Tooltip
+              content={frontmostCtx.appName
+                ? tr("引用 {name} 内容或截图", "Reference {name} or capture screenshot", { name: frontmostCtx.appName })
+                : tr("引用当前窗口或截图", "Reference window or capture screenshot")}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-icon-btn"
+                  data-active={referencesOpen || undefined}
+                  aria-label={tr("引用当前窗口或截图", "Reference window or capture screenshot")}
+                  aria-expanded={referencesOpen}
+                  disabled={busy}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    setManualPickerOpen(false);
+                    setReferencesOpen((v) => !v);
+                  }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2.2" y="2.6" width="11.6" height="8.2" rx="1.9" />
+                    <path d="M5.6 13.4h4.8M8 10.8v2.6" />
+                  </svg>
+                </button>
+              )}
+            />
           )}
           {voice.supported && <Tooltip content={voice.listening ? tr("点击停止语音输入", "Click to stop voice input") : tr("语音输入", "Voice input")} placement="down" renderAnchor={(props) => (
             <button
@@ -2905,16 +2949,25 @@ export function Launcher() {
             </button>
           )} />}
           {isEmptyInput && !conversationOpen ? (
-            <button
-              type="button"
-              className="dispatch-desk-btn"
-              title={tr("打开指挥台 ({shortcut})", "Open Workspace ({shortcut})", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { void handleContinueInDesk(); }}
-            >
-              <span>{tr("指挥台", "Workspace")}</span>
-              <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
-            </button>
+            <Tooltip
+              content={tr("打开指挥台 ({shortcut})", "Open Workspace ({shortcut})", { shortcut: mac ? "⌘↵" : "Ctrl+↵" })}
+              placement="down"
+              renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="dispatch-icon-btn"
+                  aria-label={tr("打开指挥台", "Open Workspace")}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { void handleContinueInDesk(); }}
+                >
+                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.1" />
+                    <path d="M5.8 2.8v10.4" />
+                  </svg>
+                </button>
+              )}
+            />
           ) : (
             <Tooltip
               content={isEmptyInput
@@ -2951,11 +3004,16 @@ export function Launcher() {
 
       {!materialPicker && !pendingPlaybookVars && !conversationOpen && !previewAttachment && !pickerOpen && !playbooksDrawerOpen
         && !isCleanScreenshotMode && !draftOrgChanged && !instantLocalResult && <>
-        {!localDrawerOpen && !reviewing && <DesktopReferences key={referenceSession} launcher context={frontmostCtx} existing={attachments}
+        {referencesOpen && !localDrawerOpen && !reviewing && <DesktopReferences key={referenceSession} launcher context={frontmostCtx} existing={attachments}
           remaining={MAX_ATTACHMENTS - attachments.length} disabled={busy} onResize={setReferenceHeight}
+          onDismiss={() => {
+            setReferencesOpen(false);
+            requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+          }}
           onAttach={async (files, native) => {
             const loaded = await Promise.all(files.map(file => fileToAttachment(file, "drop")));
             appendAttachments(attachments, [...loaded, ...native.map(droppedToAttachment)]);
+            setReferencesOpen(false);
             inputRef.current?.focus({ preventScroll: true });
           }} />}
         {overview && !busy && !localDrawerOpen && !slashMatch && !isCustomPartnerSelected
