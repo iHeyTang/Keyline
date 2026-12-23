@@ -2,7 +2,7 @@ import { PackStartActions, type LaunchPack } from "./PackStartActions";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Button, ConfirmModal, Menu } from "../../packages/ui/index.js";
-import { KEYLINE_APP_VERSION } from "../../packages/agent/diagnostics-updater.ts";
+import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
 import type { KeylinePluginRecord } from "../../packages/agent/protocol.ts";
 import {

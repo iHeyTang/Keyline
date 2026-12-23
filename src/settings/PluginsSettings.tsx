@@ -12,7 +12,7 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from "react";
-import { KEYLINE_APP_VERSION } from "../../packages/agent/diagnostics-updater.ts";
+import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
 import type { PluginRuntimeEvent } from "../../packages/agent/plugins/types.ts";
 import {

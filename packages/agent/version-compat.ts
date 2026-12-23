@@ -1,4 +1,4 @@
-import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
+import { KEYLINE_APP_VERSION } from "./app-version.ts";
 
 export interface ParsedSemver {
   major: number;
