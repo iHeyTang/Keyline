@@ -6,8 +6,13 @@ use windows::Win32::Graphics::Dxgi::{
 };
 
 // All windows that share the same WebView2 data directory need matching options.
-// Keep Wry's menu and autoplay defaults when selecting software rendering.
-const SOFTWARE_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required --disable-gpu";
+// Retain Wry's defaults. Select the diagnostic mode at build time so the
+// installed app gets the same treatment on all of its WebView2 windows.
+const SOFTWARE_ARGS: &str = match env!("KEYLINE_QA_SHADER_MODE").as_bytes() {
+    b"graphite-off" => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-skia-graphite",
+    b"software-gl-off" => "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --disable-gpu --disable-software-rasterizer",
+    _ => panic!("Unsupported KEYLINE_QA_SHADER_MODE"),
+};
 static SOFTWARE_RENDERING: OnceLock<bool> = OnceLock::new();
 
 pub(crate) fn configure_webview_graphics<R: tauri::Runtime>(

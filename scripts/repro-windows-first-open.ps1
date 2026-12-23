@@ -486,7 +486,7 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
         $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($v.Id)" -ErrorAction SilentlyContinue
         if ($details) {
           $role = if ($details.CommandLine -match '--type=([a-z-]+)') { $Matches[1] } else { 'browser' }
-          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '(?:^| )--disable-gpu(?: |$)'; compositingOff=$details.CommandLine -match '(?:^| )--disable-gpu-compositing(?: |$)' }
+          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '(?:^| )--disable-gpu(?: |$)'; compositingOff=$details.CommandLine -match '(?:^| )--disable-gpu-compositing(?: |$)'; graphiteOff=$details.CommandLine -match '(?:^|[\s"])--disable-skia-graphite(?:[\s"]|$)'; softwareRasterizerOff=$details.CommandLine -match '(?:^|[\s"])--disable-software-rasterizer(?:[\s"]|$)' }
         }
       }
     }

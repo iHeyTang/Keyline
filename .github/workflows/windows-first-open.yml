@@ -1,10 +1,10 @@
-name: Windows first-open candidate against Keyline 0.4.4
+name: Windows first-open shader compilation diagnostics
 on:
   push:
-    branches: [ci/windows-first-open-v044-candidate]
+    branches: [ci/windows-first-open-v044-shader]
 
 concurrency:
-  group: windows-first-open-candidate-044
+  group: windows-first-open-shader-044
   cancel-in-progress: true
 
 permissions:
@@ -14,7 +14,12 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shader-mode: [graphite-off, software-gl-off]
     env:
+      KEYLINE_QA_SHADER_MODE: ${{ matrix.shader-mode }}
       BASELINE_COMMIT: 484e7d6842961acc601933d1aa6019ac6e58dc0f
       NSIS_DIR: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
     steps:
@@ -103,6 +108,7 @@ jobs:
               bytes = $setup[0].Length
               workflowRun = $env:GITHUB_RUN_ID
               productVersion = '0.4.4'
+              shaderMode = $env:KEYLINE_QA_SHADER_MODE
               installerStart = 'default graphical route'
               motion = 'client area animations enabled'
             } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'candidate-provenance.json') -Encoding UTF8
@@ -111,7 +117,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-candidate
+          name: keyline-v044-windows-first-open-shader-${{ matrix.shader-mode }}
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
