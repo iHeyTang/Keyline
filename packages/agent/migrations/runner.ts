@@ -124,7 +124,7 @@ export function runLocalMigrations(params: {
   dbPath: string;
   dataDir: string;
   currentAppVersion: string;
-  ensureLatestBaseSchema: () => void;
+  ensureLatestBaseSchema: (options?: { preMigration?: boolean }) => void;
   stores: LocalMigrationStores;
   migrations?: readonly LocalMigration[];
   targetVersion?: number;
@@ -247,13 +247,15 @@ export function runLocalMigrations(params: {
       }
     }
 
-    // 6b. Add missing legacy columns on pre-existing tables BEFORE creating missing tables & indexes.
+    // 6b. Prepare migration metadata (and pre-v11 base tables/columns when upgrading from < v11).
+    // Post-v11 upgrades MUST run pending migrations before `ensureLatestBaseSchema()` so newly added
+    // columns exist before latest-schema indexes (e.g. `channels_parent_task_idx`) are created.
     runTransactional(db, () => {
       if (needsLegacyPreV11Convergence) {
         const res = ensureLegacyColumnsForExistingTables(db);
         migratedTopicsColumn = res.migratedTopicsColumn;
+        ensureLatestBaseSchema({ preMigration: true });
       }
-      ensureLatestBaseSchema();
       ensureMigrationMetaTables(db);
       // Sync historical floor entries into schema_migrations when upgrading from pre-runner DBs
       // or when PRAGMA user_version was explicitly rewound below recorded entries.
@@ -327,6 +329,11 @@ export function runLocalMigrations(params: {
         });
       }
     }
+
+    // 6d. Converge all latest base tables, indexes, and triggers after pending migrations complete.
+    runTransactional(db, () => {
+      ensureLatestBaseSchema();
+    });
 
     return {
       isFreshDb: false,

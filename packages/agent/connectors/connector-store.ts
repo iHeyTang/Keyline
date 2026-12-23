@@ -36,6 +36,16 @@ function parseJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
+export const CONNECTOR_CHAT_ORIGINS_SQL = `
+  -- Bind each IM conversation set to its original account. Legacy rows
+  -- acquire this guard on open without changing their channel or event IDs.
+  CREATE TABLE IF NOT EXISTS connector_chat_origins (
+    endpoint_id TEXT PRIMARY KEY REFERENCES platform_endpoints(id) ON DELETE CASCADE,
+    app_id TEXT,
+    actor_id TEXT
+  ) STRICT;
+`;
+
 export class ConnectorStore {
   private readonly db: DatabaseSync;
 
@@ -99,13 +109,7 @@ export class ConnectorStore {
         UNIQUE(endpoint_id, external_chat_id, external_thread_id)
       ) STRICT;
 
-      -- Bind each IM conversation set to its original account. Legacy rows
-      -- acquire this guard on open without changing their channel or event IDs.
-      CREATE TABLE IF NOT EXISTS connector_chat_origins (
-        endpoint_id TEXT PRIMARY KEY REFERENCES platform_endpoints(id) ON DELETE CASCADE,
-        app_id TEXT,
-        actor_id TEXT
-      ) STRICT;
+      ${CONNECTOR_CHAT_ORIGINS_SQL}
 
       CREATE TABLE IF NOT EXISTS external_actor_aliases (
         id TEXT PRIMARY KEY,

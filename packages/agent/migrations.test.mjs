@@ -662,3 +662,150 @@ test("v24 unifies legacy official plugin slugs while preserving endpoint IDs, Ke
   assert.deepEqual(ledger.records[0].pluginInstallIds, { "keyline-agent-wechat": "inst-1" });
   assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
 });
+
+test("v25 upgrade adds parent_task_id, channels_parent_task_idx, last_reply_at, and last_viewed_at without failing on missing columns", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v25 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v25 伙伴" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+  const matter = before.createBackgroundTask({
+    requestId: "v25-matter-1",
+    orgId: org.id,
+    title: "存量任务",
+    text: "测试 v25 升级",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+  });
+
+  // Simulate a genuine v25 database where channels lacked parent_task_id, last_reply_at, and last_viewed_at.
+  before.db.exec(`
+    DROP INDEX IF EXISTS channels_parent_task_idx;
+    ALTER TABLE channels DROP COLUMN parent_task_id;
+    ALTER TABLE channels DROP COLUMN last_reply_at;
+    ALTER TABLE channels DROP COLUMN last_viewed_at;
+    DELETE FROM schema_migrations WHERE version > 25;
+    UPDATE schema_meta SET value = '25' WHERE key = 'schema_version';
+    PRAGMA user_version = 25;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 26).map((m) => m.version),
+    );
+    assert.ok(upgraded.migrationReport.backupPath);
+
+    const cols = new Set(upgraded.db.prepare("PRAGMA table_info(channels)").all().map((c) => c.name));
+    assert.ok(cols.has("parent_task_id"));
+    assert.ok(cols.has("last_reply_at"));
+    assert.ok(cols.has("last_viewed_at"));
+
+    const idx = upgraded.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'channels_parent_task_idx'",
+    ).get();
+    assert.equal(idx?.name, "channels_parent_task_idx");
+
+    // Existing direct channel and new channel operations (side-chat + reply/view tracking) all work.
+    assert.equal(upgraded.workspace.ensureAgentDirectChannel(agent).id, direct.id);
+    const sideChat = upgraded.workspace.createChannel({
+      orgId: org.id,
+      parentTaskId: matter.id,
+      kind: "direct",
+      title: "任务侧栏讨论",
+      primaryAgentId: agent.id,
+    });
+    assert.equal(sideChat.parentTaskId, matter.id);
+    assert.deepEqual(upgraded.workspace.listChannels(false, org.id, matter.id).map((c) => c.id), [sideChat.id]);
+
+    const replyAt = Date.now() + 1000;
+    upgraded.workspace.recordChannelReply(direct.id, replyAt);
+    const viewed = upgraded.workspace.markChannelViewed(direct.id, replyAt);
+    assert.equal(viewed?.lastReplyAt, replyAt);
+    assert.equal(viewed?.lastViewedAt, replyAt);
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("v26 upgrade backfills missing last_reply_at and last_viewed_at columns on channels", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v26 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v26 伙伴" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+
+  before.db.exec(`
+    ALTER TABLE channels DROP COLUMN last_reply_at;
+    ALTER TABLE channels DROP COLUMN last_viewed_at;
+    DELETE FROM schema_migrations WHERE version > 26;
+    UPDATE schema_meta SET value = '26' WHERE key = 'schema_version';
+    PRAGMA user_version = 26;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 27).map((m) => m.version),
+    );
+    const replyAt = Date.now() + 2000;
+    upgraded.workspace.recordChannelReply(direct.id, replyAt);
+    const viewed = upgraded.workspace.markChannelViewed(direct.id, replyAt);
+    assert.equal(viewed?.lastReplyAt, replyAt);
+    assert.equal(viewed?.lastViewedAt, replyAt);
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
+
+test("pre-v11 upgrade succeeds even when legacy channels table lacks post-v11 parent_task_id column", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "真实 v10 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v10 伙伴" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+
+  before.db.exec(`
+    DROP INDEX IF EXISTS channels_parent_task_idx;
+    ALTER TABLE channels DROP COLUMN parent_task_id;
+    ALTER TABLE channels DROP COLUMN last_reply_at;
+    ALTER TABLE channels DROP COLUMN last_viewed_at;
+    DROP TABLE IF EXISTS schema_migrations;
+    DROP TABLE IF EXISTS schema_meta;
+    PRAGMA user_version = 10;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.equal(upgraded.migrationReport.isFreshDb, false);
+    assert.ok(upgraded.migrationReport.appliedVersions.includes(26));
+    assert.ok(upgraded.migrationReport.appliedVersions.includes(27));
+    assert.equal(upgraded.workspace.ensureAgentDirectChannel(agent).id, direct.id);
+    const idx = upgraded.db.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'channels_parent_task_idx'",
+    ).get();
+    assert.equal(idx?.name, "channels_parent_task_idx");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});

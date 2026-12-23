@@ -1,6 +1,7 @@
 import { indexWorkFiles, WORK_HISTORY_V21, WORK_HISTORY_TRIGGERS, WORK_HISTORY_BACKFILL } from "../work-history-schema.ts";
 import { AUTOMATION_DELIVERIES_V20, SCHEDULE_RUN_RESULTS_V22 } from "../automation-deliveries.ts";
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
+import { CONNECTOR_CHAT_ORIGINS_SQL } from "../connectors/connector-store.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { migrateOfficialSlugsInSqlite } from "../plugins/official-slug-migration.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
@@ -241,6 +242,7 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
     mode: "transactional",
     up({ db }) {
       migrateLegacyEndpointIdentities(db);
+      db.exec(CONNECTOR_CHAT_ORIGINS_SQL);
       db.exec(`
         INSERT OR IGNORE INTO connector_chat_origins(endpoint_id, app_id, actor_id)
           SELECT e.id, e.external_app_id, e.external_actor_id FROM platform_endpoints e
@@ -344,6 +346,20 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
         db.exec("ALTER TABLE channels ADD COLUMN parent_task_id TEXT");
       }
       db.exec("CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC)");
+    },
+  },
+  {
+    version: 27,
+    name: "0027_channel_read_state_columns",
+    mode: "transactional",
+    up({ db }) {
+      const columns = db.prepare("PRAGMA table_info(channels)").all();
+      if (!columns.some((c) => c.name === "last_reply_at")) {
+        db.exec("ALTER TABLE channels ADD COLUMN last_reply_at INTEGER");
+      }
+      if (!columns.some((c) => c.name === "last_viewed_at")) {
+        db.exec("ALTER TABLE channels ADD COLUMN last_viewed_at INTEGER");
+      }
     },
   },
 ];
