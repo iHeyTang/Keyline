@@ -1,9 +1,16 @@
 import {
-  Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState,
+  Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode, type RefObject,
 } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
-import type { AgentProfile, MatterSummary, ToolRegistryRecord } from "../../packages/agent/protocol.ts";
+import type {
+  AgentProfile,
+  BrowserWorkspaceSnapshot,
+  MatterSummary,
+  ToolRegistryRecord,
+} from "../../packages/agent/protocol.ts";
+import type { BrowserConversationScope } from "../shared/browser-library";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -14,10 +21,26 @@ import {
 import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
 import type { ToolContextCapture, ToolViewContext } from "../shared/tool-view-context";
 import {
-  SidebarChevronRightGlyph, useConversationSidebar, type ConversationSidebarExtension,
+  SidebarChevronRightGlyph,
+  useConversationSidebar,
+  type ConversationSidebarExtension,
+  type SidebarLauncherRecommendation,
 } from "./ConversationSidebar";
+import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import {
+  activateSidebarTab,
+  closeSidebarTab,
+  createInitialSidebarTabGroup,
+  getActiveSidebarExtensionId,
+  openExtensionInSidebarTabs,
+  openNewBlankSidebarTab,
+  reconcileSidebarTabs,
+  type SidebarTabGroupState,
+} from "./conversation-sidebar-tabs";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { ToolConversationContext } from "./ToolConversationContext";
+import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
 import { WorkHistoryIcon } from "./WorkHistoryIcon";
 import "./tool-workbench-sidebar.css";
 
@@ -187,10 +210,11 @@ export function ToolPartnerChooser({ agents, onChoose }: {
 
 interface ToolSideState {
   open?: boolean;
-  tab?: "tasks" | "partners";
+  tab?: string;
+  tabGroup?: SidebarTabGroupState;
 }
 
-// Only the selected tab and drawer visibility belong to the tool. Task and
+// Only the selected tab group and drawer visibility belong to the tool. Task and
 // direct-chat drafts live in their normal workspace composers.
 export function useToolWorkbenchSession(orgId?: string | null) {
   const [states, setStates] = useState<Record<string, ToolSideState>>({});
@@ -204,18 +228,68 @@ export function useToolWorkbenchSession(orgId?: string | null) {
     states[JSON.stringify([orgId, toolId])], [orgId, states]);
   const patchSide = useCallback((toolId: string, patch: ToolSideState) => {
     const key = JSON.stringify([orgId, toolId]);
-    setStates(all => ({ ...all, [key]: { ...all[key], ...patch } }));
+    setStates(all => {
+      const prev = all[key];
+      const next: ToolSideState = { ...prev, ...patch };
+      if (patch.tabGroup && patch.tab === undefined) {
+        next.tab = getActiveSidebarExtensionId(patch.tabGroup);
+      }
+      return { ...all, [key]: next };
+    });
   }, [orgId]);
-  const showTask = useCallback((toolId: string) => patchSide(toolId, { open: true, tab: "tasks" }), [patchSide]);
-  return { getSide, patchSide, showTask };
+  const updateTabGroup = useCallback((
+    toolId: string,
+    updater: (prev: SidebarTabGroupState) => SidebarTabGroupState,
+    fallbackGroup?: SidebarTabGroupState,
+  ) => {
+    const key = JSON.stringify([orgId, toolId]);
+    setStates((all) => {
+      const prev = all[key];
+      const base = prev?.tabGroup ?? fallbackGroup ?? createInitialSidebarTabGroup("blank");
+      const nextGroup = updater(base);
+      if (nextGroup === prev?.tabGroup) return all;
+      return {
+        ...all,
+        [key]: {
+          ...prev,
+          tabGroup: nextGroup,
+          tab: getActiveSidebarExtensionId(nextGroup),
+        },
+      };
+    });
+  }, [orgId]);
+  const showTask = useCallback((toolId: string) => {
+    const key = JSON.stringify([orgId, toolId]);
+    setStates((all) => {
+      const prev = all[key];
+      const base = prev?.tabGroup ?? createInitialSidebarTabGroup("blank");
+      const nextGroup = openExtensionInSidebarTabs(base, { extensionId: "tasks" });
+      return {
+        ...all,
+        [key]: { ...prev, open: true, tab: "tasks", tabGroup: nextGroup },
+      };
+    });
+  }, [orgId]);
+  return { getSide, patchSide, updateTabGroup, showTask };
 }
 
-export type ToolWorkbenchSession = ReturnType<typeof useToolWorkbenchSession>;
+export type ToolWorkbenchSession = {
+  getSide: (toolId: string) => ToolSideState | undefined;
+  patchSide: (toolId: string, patch: ToolSideState) => void;
+  updateTabGroup?: (
+    toolId: string,
+    updater: (prev: SidebarTabGroupState) => SidebarTabGroupState,
+    fallbackGroup?: SidebarTabGroupState,
+  ) => void;
+  showTask: (toolId: string) => void;
+};
 export const TOOL_SIDEBAR_MIN = 285;
 
 export function useToolWorkbench({
   tool, viewKey, orgId, agents, matters, recentMatterId, task, partner, captureContext, defaultOpen,
   onSelectToolMatter, onSelectToolPartner, onCreateToolTask, session,
+  browserSnapshot, onBrowserSnapshotChange, browserOccluded = false,
+  onOpenBrowserSettings, onOpenFullBrowser, onOpenLink,
 }: ToolWorkbenchActions & {
   session?: ToolWorkbenchSession;
   tool: ToolRegistryRecord | null;
@@ -228,38 +302,175 @@ export function useToolWorkbench({
   partner?: ToolWorkbenchPartner;
   captureContext: RefObject<ToolContextCapture | null>;
   defaultOpen: boolean;
+  browserSnapshot?: BrowserWorkspaceSnapshot | null;
+  onBrowserSnapshotChange?: (next: BrowserWorkspaceSnapshot) => void;
+  browserOccluded?: boolean;
+  onOpenBrowserSettings?: () => void;
+  onOpenFullBrowser?: (tabId?: string | null) => void;
+  onOpenLink?: (url: string) => void;
 }) {
   const { tr } = useI18n();
   const notice = useNotice();
   const localSession = useToolWorkbenchSession(orgId);
-  const { getSide, patchSide } = session ?? localSession;
+  const { getSide, patchSide, updateTabGroup } = session ?? localSession;
   const toolId = tool?.id;
   const state = toolId ? getSide(toolId) : undefined;
-  const sidebar = useConversationSidebar({
-    widthStorageKey: "keyline.paperclip.toolWorkbenchWidth",
-    minWidth: TOOL_SIDEBAR_MIN,
-    defaultWidth: 368,
-    defaultExtensionId: "tasks",
-    open: Boolean(tool && (state?.open ?? defaultOpen)),
-    onOpenChange: useCallback((open: boolean) => {
-      if (toolId) patchSide(toolId, { open });
-    }, [toolId, patchSide]),
-    activeExtensionId: state?.tab ?? "tasks",
-    onActiveExtensionChange: useCallback((tab: string) => {
-      if (toolId && (tab === "tasks" || tab === "partners")) patchSide(toolId, { tab });
-    }, [toolId, patchSide]),
-  });
-  useLayoutEffect(() => sidebar.setFullscreen(false), [viewKey, sidebar.setFullscreen]);
+  const [launcherFocusNonce, setLauncherFocusNonce] = useState(0);
+  const pluginCapture = useRef<ToolContextCapture>(null);
 
   const roster = useMemo(() => agents.filter(a => !orgId || !a.orgId || a.orgId === orgId), [orgId, agents]);
   const workspaceTasks = useMemo(() => matters.filter(m => !orgId || !m.task.orgId || m.task.orgId === orgId), [orgId, matters]);
   const current = task?.viewKey === viewKey ? workspaceTasks.find(m => m.task.id === task.matterId) : undefined;
   const agent = partner?.viewKey === viewKey ? roster.find(a => !a.archived && a.id === partner.agentId) : undefined;
+
+  const resolvedTabGroup = useMemo<SidebarTabGroupState>(() => {
+    if (state?.tabGroup) return state.tabGroup;
+    if (state?.tab) return createInitialSidebarTabGroup(state.tab);
+    if (current) return createInitialSidebarTabGroup("tasks");
+    return createInitialSidebarTabGroup("blank");
+  }, [state?.tabGroup, state?.tab, current]);
+  const resolvedTabGroupRef = useRef(resolvedTabGroup);
+  resolvedTabGroupRef.current = resolvedTabGroup;
+  const activeExtensionId = getActiveSidebarExtensionId(resolvedTabGroup);
+
+  const commitTabGroup = useCallback((updater: (prev: SidebarTabGroupState) => SidebarTabGroupState) => {
+    if (!toolId) return;
+    if (updateTabGroup) {
+      updateTabGroup(toolId, updater, resolvedTabGroupRef.current);
+      return;
+    }
+    const prev = resolvedTabGroupRef.current;
+    const next = updater(prev);
+    if (next === prev) return;
+    resolvedTabGroupRef.current = next;
+    patchSide(toolId, { tabGroup: next, tab: getActiveSidebarExtensionId(next) });
+  }, [toolId, updateTabGroup, patchSide]);
+
+  const handleOpenExtensionChange = useCallback((extId: string) => {
+    commitTabGroup((prev) => openExtensionInSidebarTabs(prev, { extensionId: extId }));
+  }, [commitTabGroup]);
+
+  const sidebar = useConversationSidebar({
+    widthStorageKey: "keyline.paperclip.toolWorkbenchWidth",
+    minWidth: TOOL_SIDEBAR_MIN,
+    defaultWidth: 368,
+    defaultExtensionId: "blank",
+    open: Boolean(tool && (state?.open ?? defaultOpen)),
+    onOpenChange: useCallback((open: boolean) => {
+      if (toolId) patchSide(toolId, { open });
+    }, [toolId, patchSide]),
+    activeExtensionId,
+    onActiveExtensionChange: handleOpenExtensionChange,
+  });
+  useLayoutEffect(() => sidebar.setFullscreen(false), [viewKey, sidebar.setFullscreen]);
+
+  const openSidebarTab = useCallback((extId: string) => {
+    commitTabGroup((prev) => openExtensionInSidebarTabs(prev, { extensionId: extId }));
+    sidebar.setOpen(true);
+  }, [commitTabGroup, sidebar]);
+
+  const handleSelectTab = useCallback((tabId: string) => {
+    commitTabGroup((prev) => activateSidebarTab(prev, tabId));
+  }, [commitTabGroup]);
+
+  const handleNewTab = useCallback(() => {
+    commitTabGroup((prev) => openNewBlankSidebarTab(prev));
+    setLauncherFocusNonce((n) => n + 1);
+  }, [commitTabGroup]);
+
+  const handleCloseTab = useCallback((tabId: string) => {
+    let shouldCollapse = false;
+    commitTabGroup((prev) => {
+      const res = closeSidebarTab(prev, tabId);
+      shouldCollapse = res.shouldCollapseSidebar;
+      return res.next;
+    });
+    if (shouldCollapse) {
+      sidebar.setOpen(false);
+    }
+  }, [commitTabGroup, sidebar]);
+
   const closed = current && resolveMatterInteractionState(current) === "closed";
-  const inPartners = sidebar.activeExtensionId === "partners";
+  const inTasks = activeExtensionId === "tasks";
+  const inPartners = activeExtensionId === "partners";
   const channelId = inPartners && agent ? partner?.channelId : undefined;
-  const matterId = !inPartners ? current?.task.id : undefined;
+  const matterId = inTasks ? current?.task.id : undefined;
   const returnScope = channelId ? "channel:" + channelId : matterId ? "task:" + matterId : undefined;
+
+  const browserEnabled = Boolean(
+    tool && (onBrowserSnapshotChange || onOpenBrowserSettings || onOpenFullBrowser || browserSnapshot !== undefined),
+  );
+  const browserScope = useMemo<BrowserConversationScope>(() => {
+    if (current) return { kind: "matter", taskId: current.task.id };
+    if (agent && partner?.channelId) return { kind: "agent", channelId: partner.channelId, agentId: agent.id };
+    return { kind: "agent" };
+  }, [current, agent, partner?.channelId]);
+
+  const browserExt = useConversationBrowserExtension({
+    enabled: browserEnabled,
+    visible: sidebar.open && activeExtensionId === "browser",
+    onPresent: () => openSidebarTab("browser"),
+    scope: browserScope,
+    standalone: !current && !(agent && partner?.channelId),
+    canQuote: Boolean(current || (agent && partner?.channelId)),
+    snapshot: browserSnapshot,
+    onSnapshotChange: onBrowserSnapshotChange,
+    occluded: browserOccluded,
+    onOpenSettings: onOpenBrowserSettings,
+    onOpenFullBrowser: onOpenFullBrowser ? () => onOpenFullBrowser(null) : undefined,
+  });
+
+  const openUrlInSidebarBrowser = useCallback((url: string) => {
+    if (!url) return;
+    if (!browserEnabled) {
+      onOpenLink?.(url);
+      return;
+    }
+    openSidebarTab("browser");
+    void invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", {
+      method: "browser_tab_create",
+      args: { url },
+    })
+      .then((snap) => { if (snap && "tabs" in snap) onBrowserSnapshotChange?.(snap); })
+      .catch(() => { onOpenLink?.(url); });
+  }, [browserEnabled, openSidebarTab, onBrowserSnapshotChange, onOpenLink]);
+
+  const toggleSidebarPluginPanel = useCallback((pluginSlug: string, panelId: string) => {
+    const extId = `plugin:${pluginSlug}:${panelId}`;
+    if (sidebar.open && activeExtensionId === extId) {
+      sidebar.setOpen(false);
+      return;
+    }
+    openSidebarTab(extId);
+  }, [sidebar, activeExtensionId, openSidebarTab]);
+
+  const openSidebarPluginPanel = useCallback((pluginSlug: string, panelId: string) => {
+    openSidebarTab(`plugin:${pluginSlug}:${panelId}`);
+  }, [openSidebarTab]);
+
+  const pluginsEnabled = Boolean(tool && isTauri());
+  const workspacePlugins = useWorkspacePluginContributions({
+    enabled: pluginsEnabled,
+    taskId: current?.task.id,
+    rootTaskId: current?.task.id,
+    projectId: current?.task.projectId ?? undefined,
+    channelId: agent ? (partner?.channelId ?? undefined) : undefined,
+    onOpenSidebarPanel: openSidebarPluginPanel,
+    onToggleSidebarPanel: toggleSidebarPluginPanel,
+  });
+
+  const pluginExtensions = useMemo(
+    () => (pluginsEnabled ? buildPluginSidebarExtensions({
+      panels: workspacePlugins.sidebarPanels,
+      context: workspacePlugins.context,
+      captureRef: pluginCapture,
+      onOpenBrowserUrl: openUrlInSidebarBrowser,
+      onCloseDrawer: () => sidebar.setOpen(false),
+      onOpenPanel: workspacePlugins.openPanel,
+      onRefreshWorkspace: () => { void workspacePlugins.reload(); },
+    }) : []),
+    [pluginsEnabled, workspacePlugins, openUrlInSidebarBrowser, sidebar],
+  );
 
   // The other tab may also have an open detail. An asynchronous capture must
   // only go to the destination visible when the user clicked.
@@ -268,11 +479,11 @@ export function useToolWorkbench({
   useLayoutEffect(() => {
     captureTarget.current = {};
     return () => { captureTarget.current = null; };
-  }, [viewKey, inPartners, returnScope, closed, agent?.id]);
+  }, [viewKey, inTasks, inPartners, returnScope, closed, agent?.id]);
 
   const quoteLabel = inPartners
     ? agent ? tr("引用到伙伴对话", "Reference in partner chat") : undefined
-    : current && !closed ? tr("引用到任务", "Reference in task") : tr("引用并新建任务", "New task with reference");
+    : inTasks && current && !closed ? tr("引用到任务", "Reference in task") : tr("引用并新建任务", "New task with reference");
   const quoteDisabled = capturing || (inPartners && !channelId);
   const quoteView = async () => {
     if (!tool || quoteDisabled) return;
@@ -285,14 +496,19 @@ export function useToolWorkbench({
       notice(tr("当前视图没有可引用的内容。", "There is no content to reference in this view."));
       return;
     }
-    if (!inPartners && (!current || closed)) {
-      onCreateToolTask?.(tool, viewKey, undefined, result);
+    if (inPartners && agent && channelId) {
+      sidebar.setOpen(true);
+      sidebar.setFullscreen(false);
+      partner?.onReference(result);
       return;
     }
-    sidebar.setOpen(true);
-    sidebar.setFullscreen(false);
-    if (inPartners) partner?.onReference(result);
-    else task?.onReference(result);
+    if (inTasks && current && !closed) {
+      sidebar.setOpen(true);
+      sidebar.setFullscreen(false);
+      task?.onReference(result);
+      return;
+    }
+    onCreateToolTask?.(tool, viewKey, undefined, result);
   };
 
   const createTask = (ownerId?: string) => {
@@ -304,7 +520,10 @@ export function useToolWorkbench({
   const openPartner = tr("在伙伴页打开", "Open in Partners");
   const extensions: ConversationSidebarExtension[] = [
     {
-      id: "tasks", label: tr("任务", "Tasks"),
+      id: "tasks",
+      label: tr("任务", "Tasks"),
+      icon: "tasks",
+      resolveTabLabel: () => current?.task.title ?? tr("任务", "Tasks"),
       onReselect: current ? task?.onClose : undefined,
       renderContent: ({ open }) => open && (task && current ? (
         <div className="tools-side">
@@ -339,7 +558,10 @@ export function useToolWorkbench({
       )),
     },
     {
-      id: "partners", label: tr("伙伴", "Partners"),
+      id: "partners",
+      label: tr("伙伴", "Partners"),
+      icon: "partners",
+      resolveTabLabel: () => agent?.name ?? tr("伙伴", "Partners"),
       onReselect: agent ? partner?.onClose : undefined,
       renderContent: ({ open }) => open && (partner && agent ? (
         <div className="tools-side tools-side-chat">
@@ -361,6 +583,92 @@ export function useToolWorkbench({
         <ToolPartnerChooser agents={roster} onChoose={agent => { if (tool) onSelectToolPartner?.(tool, viewKey, agent); }} />
       )),
     },
+    ...(browserEnabled ? [browserExt.extension] : []),
+    ...pluginExtensions,
   ];
-  return { sidebar, extensions, quoteDisabled, quoteLabel, quoteView, returnScope };
+
+  const availableIdsKey = extensions.map((ext) => ext.id).join("|");
+  useEffect(() => {
+    if (!toolId || !state?.tabGroup) return;
+    const availableIds = new Set(availableIdsKey ? availableIdsKey.split("|") : []);
+    const next = reconcileSidebarTabs(
+      state.tabGroup,
+      availableIds,
+      undefined,
+      !pluginsEnabled || workspacePlugins.isSettled ? undefined : { keepPendingPrefixes: ["plugin:"] },
+    );
+    if (next !== state.tabGroup) {
+      commitTabGroup(() => next);
+    }
+  }, [toolId, state?.tabGroup, availableIdsKey, pluginsEnabled, workspacePlugins.isSettled, commitTabGroup]);
+
+  const launcherRecommendations = useMemo<SidebarLauncherRecommendation[]>(() => {
+    const items: SidebarLauncherRecommendation[] = [];
+    const recentTasks = [...selectTaskRailMatters(workspaceTasks)]
+      .sort((a, b) => b.task.updatedAt - a.task.updatedAt)
+      .slice(0, 3);
+    for (const m of recentTasks) {
+      items.push({
+        id: `rec:task:${m.task.id}`,
+        title: m.task.title,
+        subtitle: m.task.id === recentMatterId ? tr("刚才的任务", "Recent task") : tr("任务", "Task"),
+        icon: "tasks",
+        onSelect: () => {
+          if (tool) onSelectToolMatter?.(tool, viewKey, m);
+          openSidebarTab("tasks");
+        },
+      });
+    }
+    for (const a of roster.filter((item) => !item.archived).slice(0, 2)) {
+      items.push({
+        id: `rec:partner:${a.id}`,
+        title: a.name,
+        subtitle: a.roleTitle || tr("伙伴对话", "Partner Chat"),
+        icon: "partners",
+        onSelect: () => {
+          if (tool) onSelectToolPartner?.(tool, viewKey, a);
+          openSidebarTab("partners");
+        },
+      });
+    }
+    if (browserEnabled && browserExt.hasAwaitingTakeover) {
+      items.push({
+        id: "rec:browser:takeover",
+        title: tr("网页等待人工接管", "Browser page awaits attention"),
+        subtitle: tr("内置浏览器", "Built-in Browser"),
+        icon: "browser",
+        onSelect: () => openSidebarTab("browser"),
+      });
+    }
+    return items;
+  }, [
+    workspaceTasks,
+    recentMatterId,
+    roster,
+    tool,
+    viewKey,
+    onSelectToolMatter,
+    onSelectToolPartner,
+    openSidebarTab,
+    browserEnabled,
+    browserExt.hasAwaitingTakeover,
+    tr,
+  ]);
+
+  return {
+    sidebar,
+    extensions,
+    tabGroup: resolvedTabGroup,
+    onSelectTab: handleSelectTab,
+    onNewTab: handleNewTab,
+    onCloseTab: handleCloseTab,
+    onOpenExtensionInTab: openSidebarTab,
+    onOpenUrlInTab: browserEnabled ? openUrlInSidebarBrowser : onOpenLink,
+    launcherRecommendations,
+    launcherFocusNonce,
+    quoteDisabled,
+    quoteLabel,
+    quoteView,
+    returnScope,
+  };
 }

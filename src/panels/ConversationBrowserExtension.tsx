@@ -47,6 +47,8 @@ export interface UseConversationBrowserExtensionOptions {
   occluded?: boolean;
   onOpenSettings?: () => void;
   onOpenFullBrowser?: () => void;
+  standalone?: boolean;
+  canQuote?: boolean;
 }
 
 export function useConversationBrowserExtension({
@@ -60,6 +62,8 @@ export function useConversationBrowserExtension({
   occluded = false,
   onOpenSettings,
   onOpenFullBrowser,
+  standalone = false,
+  canQuote = true,
 }: UseConversationBrowserExtensionOptions): {
   extension: ConversationSidebarExtension;
   scopedTabCount: number;
@@ -167,6 +171,8 @@ export function useConversationBrowserExtension({
             onSnapshotChange={onSnapshotChange}
             onDisplayedTabChange={onDisplayedTabChange}
             scope={normalizedScope}
+            standalone={standalone}
+            canQuote={canQuote}
             fullscreen={fullscreen}
             occluded={occluded}
             preferredTabId={preferredTabId}
@@ -186,6 +192,8 @@ export function useConversationBrowserExtension({
     onDisplayedTabChange,
     workbenchSource,
     normalizedScope,
+    standalone,
+    canQuote,
     occluded,
     preferredTabId,
   ]);
