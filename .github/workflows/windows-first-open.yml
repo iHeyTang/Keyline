@@ -1,10 +1,10 @@
 name: Keyline 0.4.4 Windows first-open diagnostic
 on:
   push:
-    branches: [ci/windows-first-open-v044-pet]
+    branches: [ci/windows-first-open-v044-renderer]
 
 concurrency:
-  group: windows-first-open-pet-044
+  group: windows-first-open-renderer-044
   cancel-in-progress: true
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        capture: [desktop-pet-off]
+        capture: [gpu-default, gpu-compositing-off, gpu-off]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,7 +27,6 @@ jobs:
             scripts/repro-windows-webview-timing.mjs
           sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
-        if: matrix.capture == 'webview-timeline'
         with:
           node-version: '22'
       - name: Enable client-area animations on the disposable desktop
@@ -65,29 +64,23 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
-          if ($env:CAPTURE_MODE -eq 'desktop-pet-off') {
-            $env:KEYLINE_QA_DISABLE_STARTUP_PET = '1'
-            ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence
-            return
-          }
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
-          $policy = 'HKCU:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-          $policyNames = @('keyline.exe', 'dev.keyline.launcher', '*')
-          foreach ($name in $policyNames) {
-            if (Get-ItemProperty -LiteralPath $policy -Name $name -ErrorAction SilentlyContinue) { throw 'Unexpected existing Edge WebView2 policy' }
+          $flags = '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1'
+          switch ($env:CAPTURE_MODE) {
+            'gpu-default' { }
+            'gpu-compositing-off' { $flags += ' --disable-gpu-compositing' }
+            'gpu-off' { $flags += ' --disable-gpu' }
+            default { throw 'Unexpected renderer mode' }
           }
-          $monitor = $null
+          $env:KEYLINE_QA_MANUAL_FIRST_LAUNCH = '1'
+          $env:KEYLINE_QA_BROWSER_ARGS = $flags
           $renderTrace = Join-Path $env:RUNNER_TEMP 'keyline-v044-render-timeline.jsonl'
+          $node = (Get-Command node.exe -ErrorAction Stop).Source
+          $monitor = Start-Process $node -ArgumentList @('scripts/repro-windows-webview-timing.mjs', ('"' + $renderTrace + '"'), '9222') -PassThru -WindowStyle Hidden
           try {
-            if (!(Test-Path -LiteralPath $policy)) { New-Item -Path $policy -Force | Out-Null }
-            foreach ($name in $policyNames) { New-ItemProperty -Path $policy -Name $name -Value '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1' | Out-Null }
-            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1'
-            $node = (Get-Command node.exe -ErrorAction Stop).Source
-            $monitor = Start-Process $node -ArgumentList @('scripts/repro-windows-webview-timing.mjs', ('"' + $renderTrace + '"'), '9222') -PassThru -WindowStyle Hidden
             ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence
           } finally {
-            if ($null -ne $monitor -and !$monitor.WaitForExit(6500)) { Stop-Process -Id $monitor.Id -ErrorAction SilentlyContinue }
-            foreach ($name in $policyNames) { Remove-ItemProperty -LiteralPath $policy -Name $name -ErrorAction SilentlyContinue }
+            if (!$monitor.WaitForExit(6500)) { Stop-Process -Id $monitor.Id -ErrorAction SilentlyContinue }
             if (Test-Path -LiteralPath $renderTrace) {
               New-Item -ItemType Directory -Path $evidence -Force | Out-Null
               Move-Item -LiteralPath $renderTrace -Destination $evidence

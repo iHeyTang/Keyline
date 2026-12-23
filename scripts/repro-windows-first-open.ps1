@@ -308,16 +308,18 @@ function Run-NsisWizard([int]$InstallerPid) {
       $run = Find-NativeControl $win.Hwnd $checkboxType $runNames
       if ($null -eq $run) { throw 'Finish page did not expose the known Run Keyline checkbox.' }
       $before = Get-RunCheckboxState $run
-      Write-Trace 'native-run-checkbox' @{ initial=$before; name=$run.Name }
-      if ($before -eq 'Off') {
+      $desired = if ($env:KEYLINE_QA_MANUAL_FIRST_LAUNCH -eq '1') { 'Off' } else { 'On' }
+      Write-Trace 'native-run-checkbox' @{ initial=$before; name=$run.Name; requested=$desired }
+      if ($before -in @('Off','On') -and $before -ne $desired) {
         Click-VisibleControl $win $run 'native-run-checkbox-click'
         Start-Sleep -Milliseconds 170
         $run = Find-NativeControl $win.Hwnd $checkboxType $runNames
       }
-      if ($null -eq $run -or (Get-RunCheckboxState $run) -ne 'On') { throw 'Could not confirm Run Keyline is selected.' }
-      Write-Trace 'native-run-checkbox-confirmed' @{ selected=$true }
+      if ($null -eq $run -or (Get-RunCheckboxState $run) -ne $desired) { throw 'Could not confirm the Run Keyline checkbox state.' }
+      Write-Trace 'native-run-checkbox-confirmed' @{ selected=$desired -eq 'On' }
       Set-StartupPetControl
-      Click-VisibleControl $win $finish 'clicked-open-native-finish'
+      $eventName = if ($desired -eq 'On') { 'clicked-open-native-finish' } else { 'clicked-finish-for-manual-control' }
+      Click-VisibleControl $win $finish $eventName
       return
     }
     $button = Find-NativeControl $win.Hwnd $buttonType $installNames
@@ -407,6 +409,8 @@ function Write-WebViewVersion([string]$Phase) {
   Write-Trace 'webview2-runtime' @{ phase=$Phase; registeredVersions=$versions }
 }
 Write-WebViewVersion 'before-installer'
+$devices = @(Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion)
+Write-Trace 'display-adapters' @{ devices=$devices }
 
 $downloadUri = 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.4/Keyline-Setup-x86_64-pc-windows-msvc.exe'
 $expected = '1c81d91ec78bc8b97d3d1ce6086f66d9ee220447397f29c62671a21bb24201eb'
@@ -437,6 +441,15 @@ if ($installerMode -eq 'custom-guide') {
 } else {
   Run-NsisWizard $setup.Id
 }
+if ($env:KEYLINE_QA_MANUAL_FIRST_LAUNCH -eq '1') {
+  if ($installerMode -ne 'native-nsis') { throw 'The renderer comparison requires the standard Finish page.' }
+  if (!$setup.WaitForExit(15000)) { throw 'Installer did not exit after the Finish click' }
+  if (Get-Process -Name keyline -ErrorAction SilentlyContinue) { throw 'Expected the app to have never started before this comparison' }
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $env:KEYLINE_QA_BROWSER_ARGS
+  Write-Trace 'manual-first-launch' @{ flags=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS }
+  $keyline = Start-Process -FilePath $appPath -WorkingDirectory (Split-Path -Parent $appPath) -PassThru
+  Write-Trace 'manual-first-launch-process' @{ pid=$keyline.Id }
+}
 $afterClick = $clock.ElapsedMilliseconds
 Write-WebViewVersion 'installer-launched-app'
 $deadline = $afterClick + 1000 * $CaptureSeconds
@@ -465,7 +478,7 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
         $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($v.Id)" -ErrorAction SilentlyContinue
         if ($details) {
           $role = if ($details.CommandLine -match '--type=([a-z-]+)') { $Matches[1] } else { 'browser' }
-          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick }
+          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '(?:^| )--disable-gpu(?: |$)'; compositingOff=$details.CommandLine -match '(?:^| )--disable-gpu-compositing(?: |$)' }
         }
       }
     }
