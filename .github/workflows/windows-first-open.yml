@@ -1,10 +1,10 @@
-name: Windows first-open candidate against Keyline 0.4.4
+name: Windows first-open screenshot overlay A/B
 on:
   push:
-    branches: [ci/windows-first-open-v044-candidate]
+    branches: [ci/windows-first-open-v044-overlay]
 
 concurrency:
-  group: windows-first-open-candidate-044
+  group: windows-first-open-overlay-044
   cancel-in-progress: true
 
 permissions:
@@ -14,7 +14,13 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        overlay: [default, no-eager-screenshot]
     env:
+      OVERLAY_MODE: ${{ matrix.overlay }}
+      PRODUCT_BASE: ab84d37ebaa6b0ce3d53dd4a68c8f5764afe1c3f
       BASELINE_COMMIT: 484e7d6842961acc601933d1aa6019ac6e58dc0f
       NSIS_DIR: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
     steps:
@@ -32,6 +38,8 @@ jobs:
           git merge-base --is-ancestor $env:BASELINE_COMMIT HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Candidate must descend from the published v0.4.4 commit.' }
           $commit = (git rev-parse HEAD).Trim()
+          git diff --exit-code $env:PRODUCT_BASE HEAD -- src-tauri
+          if ($LASTEXITCODE -ne 0) { throw 'Expected the original product host before the overlay-only experiment.' }
           if ($commit -cne $env:GITHUB_SHA) { throw 'Built checkout differs from workflow commit.' }
           if ((Get-Content package.json -Raw | ConvertFrom-Json).version -cne '0.4.4') { throw 'Expected v0.4.4 candidate version.' }
           rustup target add x86_64-pc-windows-msvc
@@ -47,6 +55,8 @@ jobs:
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run prepare:runtime -- --target=x86_64-pc-windows-msvc
       - run: npm run build
+      - name: Select whether to construct the unused screenshot overlay at startup
+        run: node scripts/repro-windows-overlay-variant.mjs
       - run: node scripts/release-preflight.mjs --seal x86_64-pc-windows-msvc
       - name: Package the Windows x64 NSIS candidate
         run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
@@ -102,6 +112,7 @@ jobs:
               sha256 = $sha
               bytes = $setup[0].Length
               workflowRun = $env:GITHUB_RUN_ID
+              overlay = $env:OVERLAY_MODE
               productVersion = '0.4.4'
               installerStart = 'default graphical route'
               motion = 'client area animations enabled'
@@ -111,7 +122,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-candidate
+          name: keyline-v044-windows-first-open-overlay-${{ matrix.overlay }}
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
