@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 
 import { readDeskCss } from "./read-desk-css.mjs";
 import {
+  isAutomationMatterNeedsAttention,
+  summarizeAutomationsNavActivity,
+} from "./automation-view-model.ts";
+import {
   buildTaskRailFilterChips,
   computeTaskFilterPopoverPosition,
   countActiveTaskRailFilters,
@@ -24,12 +28,15 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../..");
 
-test("countActiveTaskRailFilters tracks active project and agent dimensions accurately", () => {
+test("countActiveTaskRailFilters tracks active project, agent, and source dimensions accurately", () => {
   assert.equal(countActiveTaskRailFilters("all", "all"), 0);
   assert.equal(countActiveTaskRailFilters("unassigned", "all"), 1);
   assert.equal(countActiveTaskRailFilters("proj-1", "all"), 1);
   assert.equal(countActiveTaskRailFilters("all", "agent-1"), 1);
   assert.equal(countActiveTaskRailFilters("proj-1", "agent-1"), 2);
+  assert.equal(countActiveTaskRailFilters("all", "all", { sourceFilter: "manual" }), 1);
+  assert.equal(countActiveTaskRailFilters("proj-1", "agent-1", { sourceFilter: "automated" }), 3);
+  assert.equal(countActiveTaskRailFilters("proj-1", "all", { ignoreProject: true, sourceFilter: "manual" }), 1);
 });
 
 test("toggleTaskRailFilterValue selects new option and toggles active non-all option back to all", () => {
@@ -71,6 +78,28 @@ test("buildTaskRailFilterChips emits removable chips only for active filters", (
       { id: "project", label: "superun", color: "#2563eb", title: "项目 · superun" },
       { id: "agent", label: "开发工程师", title: "伙伴 · 开发工程师" },
     ],
+  );
+
+  assert.deepEqual(
+    buildTaskRailFilterChips({
+      projectFilter: "all",
+      agentFilter: "all",
+      sourceFilter: "manual",
+      selectedProject: null,
+      activeFilterAgent: null,
+    }),
+    [{ id: "source", label: "手动任务", title: "仅显示手动发起与已接管的任务" }],
+  );
+
+  assert.deepEqual(
+    buildTaskRailFilterChips({
+      projectFilter: "all",
+      agentFilter: "all",
+      sourceFilter: "automated",
+      selectedProject: null,
+      activeFilterAgent: null,
+    }),
+    [{ id: "source", label: "定时与自动化", title: "仅显示定时与自动化触发的任务" }],
   );
 });
 
@@ -189,15 +218,34 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 
-  // Active open rail tasks render above separate collapsible 已搁置 and 已完成 groups using unified DeskRailSectionHeader
+  // Active open rail tasks split automated runs into a collapsible top section above primary manual tasks,
+  // with separate collapsible 已搁置 and 已完成 groups below using unified DeskRailSectionHeader
   assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
-  assert.match(viewsSrc, /railPartition\.activeOrdered\.map\(renderSidebarMatterItem\)/);
+  assert.match(viewsSrc, /splitTaskRailActiveMatters\(railPartition\.activeOrdered\)/);
+  assert.match(viewsSrc, /pp-task-rail-automated-group/);
+  assert.match(viewsSrc, /pp-task-rail-automated-toggle/);
+  assert.match(viewsSrc, /pp-task-rail-automated-clear-btn/);
+  assert.match(viewsSrc, /automatedActiveMatters\.map\(renderSidebarMatterItem\)/);
+  assert.match(viewsSrc, /primaryActiveMatters\.map\(renderSidebarMatterItem\)/);
   assert.match(viewsSrc, /pp-task-rail-waiting-group/);
   assert.match(viewsSrc, /pp-task-rail-waiting-toggle/);
+  assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"定时与自动化"|\{tr\("定时与自动化",)/);
   assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"已搁置"|\{tr\("已搁置",)/);
   assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"已完成"|\{tr\("已完成",)/);
   assert.match(viewsSrc, /waitingMatters\.map\(renderSidebarMatterItem\)/);
   assert.match(viewsSrc, /canShelve && onSetMatterDisposition &&[\s\S]*?confirmAction\("shelve"\)/);
+  assert.match(cssSrc, /\.pp-task-rail-automated-group\[data-separated-below="true"\]/);
+  assert.match(cssSrc, /\.pp-task-preview-actions\s*\{/);
+
+  const popoverSrc = fs.readFileSync(path.join(repoRoot, "src/panels/TaskRailFilterPopover.tsx"), "utf8");
+  assert.match(popoverSrc, /onSourceFilterChange/);
+  assert.match(popoverSrc, /全部来源/);
+  assert.match(popoverSrc, /手动任务/);
+  assert.match(popoverSrc, /定时与自动化/);
+
+  const previewSrc = fs.readFileSync(path.join(repoRoot, "src/panels/TaskRailPreview.tsx"), "utf8");
+  assert.match(previewSrc, /pp-task-preview-actions/);
+  assert.match(previewSrc, /quickAction/);
   assert.match(viewsSrc, /canResume && onSetMatterDisposition &&[\s\S]*?confirmAction\("resume"\)/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">(?:修改搁置条件|\{tr\("修改搁置条件",[^}]*\})<\/span>/);
 
@@ -302,4 +350,69 @@ test("all primary workspaces share unified resizable DeskListSidebar shell and l
     railPad >= 28 && railOpaqueStop > 0 && railOpaqueStop < railPad,
     `Expected rail item opaque fade stop (${railOpaqueStop}px) strictly inside padding-left (${railPad}px)`,
   );
+});
+
+test("summarizeAutomationsNavActivity and isAutomationMatterNeedsAttention track approvals, unseen reviews, and failures", () => {
+  const autoMatter = (id, overrides = {}) => {
+    const { task: taskOverrides, ...rest } = overrides;
+    return {
+      task: {
+        id,
+        title: `定时 ${id}`,
+        text: "body",
+        status: "completed",
+        createdAt: 1000,
+        updatedAt: 2000,
+        finishedAt: 2000,
+        scheduleId: "sched-1",
+        automationSource: { kind: "schedule", ruleId: "sched-1" },
+        ...(taskOverrides ?? {}),
+      },
+      ownerAgentId: "agent:coder",
+      collaboratorIds: [],
+      matterPhase: "completed",
+      disposition: "needs_action",
+      lastDeliveredAt: 2000,
+      progressDone: 1,
+      progressTotal: 1,
+      bossSummary: "完成",
+      pendingDecisionCount: 0,
+      subtaskCount: 0,
+      artifactCount: 0,
+      ...rest,
+    };
+  };
+
+  const unseen = autoMatter("unseen");
+  const seen = autoMatter("seen", { lastViewedAt: 2500 });
+  const running = autoMatter("running", { matterPhase: "running", disposition: "in_progress", task: { status: "running" } });
+  const closed = autoMatter("closed", { disposition: "closed", closedAt: 3000 });
+  const approval = autoMatter("approval", { pendingDecisionCount: 1, matterPhase: "running" });
+  const deliveryFailed = autoMatter("delivery-failed", {
+    disposition: "closed",
+    closedAt: 3000,
+    automationDelivery: { taskId: "delivery-failed", status: "failed", attempts: 1, updatedAt: 3000, canRetry: true },
+  });
+
+  assert.equal(isAutomationMatterNeedsAttention(unseen), true);
+  assert.equal(isAutomationMatterNeedsAttention(seen), true);
+  assert.equal(isAutomationMatterNeedsAttention(approval), true);
+  assert.equal(isAutomationMatterNeedsAttention(deliveryFailed), true);
+  assert.equal(isAutomationMatterNeedsAttention(running), false);
+  assert.equal(isAutomationMatterNeedsAttention(closed), false);
+
+  const reviewOnly = summarizeAutomationsNavActivity([unseen, seen, running, closed]);
+  assert.equal(reviewOnly.status, "review");
+  assert.equal(reviewOnly.attentionCount, 0);
+  assert.equal(reviewOnly.reviewCount, 2);
+  assert.equal(reviewOnly.unseenReviewCount, 1);
+  assert.equal(reviewOnly.runningCount, 1);
+  assert.match(reviewOnly.tooltipSuffix, /1 项新结果/);
+  assert.match(reviewOnly.tooltipSuffix, /1 项运行中/);
+
+  const withApproval = summarizeAutomationsNavActivity([unseen, approval, running]);
+  assert.equal(withApproval.status, "attention");
+  assert.equal(withApproval.attentionCount, 1);
+  assert.equal(withApproval.unseenReviewCount, 1);
+  assert.match(withApproval.tooltipSuffix, /1 项待确认/);
 });

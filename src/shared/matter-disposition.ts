@@ -188,6 +188,101 @@ export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
   };
 }
 
+export function isAutomatedMatter(
+  matter: Pick<MatterSummary, "task">,
+): boolean {
+  return Boolean(matter.task.automationSource || matter.task.scheduleId);
+}
+
+/**
+ * Automated runs (schedules, folder/repo watchers, signal flows) stay folded into
+ * the dedicated task-rail section until the user intervenes with a follow-up,
+ * which promotes the matter into the primary manual task list.
+ */
+export function isCollapsedAutomationMatter(
+  matter: Pick<MatterSummary, "task" | "userIntervened">,
+): boolean {
+  if (matter.userIntervened) return false;
+  return isAutomatedMatter(matter);
+}
+
+export interface TaskRailAutomatedSummary {
+  total: number;
+  decisionCount: number;
+  interruptedCount: number;
+  urgentCount: number;
+  newReplyCount: number;
+  viewedPendingCount: number;
+  inProgressCount: number;
+  /** Completed `needs_review` automated matters safe for one-click batch confirmation. */
+  reviewableCompletedIds: string[];
+  hasUrgent: boolean;
+  topTone: MatterSidebarStatusTone | null;
+}
+
+export function splitTaskRailActiveMatters(
+  activeOrdered: readonly MatterSummary[],
+): {
+  primary: MatterSummary[];
+  automated: MatterSummary[];
+  automatedSummary: TaskRailAutomatedSummary;
+} {
+  const primary: MatterSummary[] = [];
+  const automated: MatterSummary[] = [];
+  let decisionCount = 0;
+  let interruptedCount = 0;
+  let newReplyCount = 0;
+  let viewedPendingCount = 0;
+  let inProgressCount = 0;
+  const reviewableCompletedIds: string[] = [];
+
+  for (const matter of activeOrdered) {
+    if (!isCollapsedAutomationMatter(matter)) {
+      primary.push(matter);
+      continue;
+    }
+    automated.push(matter);
+    const state = resolveMatterInteractionState(matter);
+    if (state === "awaiting_approval") {
+      decisionCount += 1;
+    } else if (state === "in_progress") {
+      inProgressCount += 1;
+    } else if (state === "needs_review") {
+      if (matter.matterPhase === "needs_boss") {
+        decisionCount += 1;
+      } else if (matter.matterPhase === "interrupted") {
+        interruptedCount += 1;
+      } else {
+        if (isMatterUnseen(matter)) newReplyCount += 1;
+        else viewedPendingCount += 1;
+        if (matter.matterPhase === "completed" && !isPartnerSetupPending(matter)) {
+          reviewableCompletedIds.push(matter.task.id);
+        }
+      }
+    }
+  }
+
+  const urgentCount = decisionCount + interruptedCount;
+  const topTone = automated.length > 0 ? resolveMatterSidebarStatus(automated[0]!).statusTone : null;
+
+  return {
+    primary,
+    automated,
+    automatedSummary: {
+      total: automated.length,
+      decisionCount,
+      interruptedCount,
+      urgentCount,
+      newReplyCount,
+      viewedPendingCount,
+      inProgressCount,
+      reviewableCompletedIds,
+      hasUrgent: urgentCount > 0,
+      topTone,
+    },
+  };
+}
+
 /**
  * Partitions and sorts matters for the Tasks left rail by user-attention priority:
  * 1. `awaiting_approval` (mid-run permission/input/decision pauses, always pinned first)

@@ -27,6 +27,8 @@ import { MatterStatusGlyph, PauseCircleGlyph } from "../shared/MatterStatusGlyph
 export { MatterStatusGlyph };
 import {
   canMarkMatterComplete,
+  isAutomatedMatter,
+  isCollapsedAutomationMatter,
   isPartnerSetupPending,
   canShelveMatter,
   formatWaitingSummary,
@@ -36,6 +38,7 @@ import {
   resolveMatterInteractionState,
   resolveMatterSidebarStatus,
   selectExternalPendingInboxItems,
+  splitTaskRailActiveMatters,
 } from "../shared/matter-disposition";
 import { matterAttention, pendingByMatter } from "../shared/matter-attention";
 import { NotificationsPreferences } from "../settings/NotificationsPreferences";
@@ -64,7 +67,7 @@ import {
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { TaskProjectLabel } from "./TaskProjectLabel";
-import { TaskRailPreview } from "./TaskRailPreview";
+import { TaskRailPreview, type TaskRailPreviewAction } from "./TaskRailPreview";
 import { readAgentModelOverride } from "./runtime-provider-picker";
 import { ApprovalDetailBlock, ApprovalMessageDraft, ApprovalReviewReason } from "./ComposerApprovalDock";
 import { ApprovalRichText } from "./ApprovalRichText";
@@ -91,7 +94,7 @@ import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
 import { matterOwnerCandidates } from "./MatterOwnerChangeModal";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
-import { buildTaskRailFilterChips } from "./task-rail-filter-model";
+import { buildTaskRailFilterChips, type TaskRailSourceFilter } from "./task-rail-filter-model";
 import type { DraggingTaskPayload } from "./useTaskProjectDrag";
 import { ProjectWikiView, type ProjectWikiRevealRequest } from "./ProjectWikiView";
 import { GeneralPreferences, type LocalWorkspaceSettings } from "../settings/GeneralPreferences";
@@ -678,6 +681,7 @@ export const TasksView = memo(function TasksView({
   onOpenMatterXray,
   onOpenChannel,
   onSetMatterDisposition,
+  onCompleteMatters,
   onRequestWaitMatter,
   onMoveMatterToProject,
   onRequestOwnerChange,
@@ -766,6 +770,7 @@ export const TasksView = memo(function TasksView({
   onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[] }) => void;
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
+  onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
   onRequestWaitMatter?: (matter: MatterSummary) => void;
   onMoveMatterToProject?: (matterId: string, projectId: string | null) => Promise<void> | void;
   onRequestOwnerChange?: (matter: MatterSummary) => void;
@@ -915,6 +920,8 @@ export const TasksView = memo(function TasksView({
   }, []);
 
   const [selectedExternalItemId, setSelectedExternalItemId] = useState<string | null>(null);
+  const [automatedOpenOverride, setAutomatedOpenOverride] = useState<boolean | null>(null);
+  const [confirmingBatchClear, setConfirmingBatchClear] = useState(false);
   const [waitingOpenOverride, setWaitingOpenOverride] = useState<boolean | null>(null);
   const [closedOpenOverride, setClosedOpenOverride] = useState<boolean | null>(null);
 
@@ -967,6 +974,7 @@ export const TasksView = memo(function TasksView({
   }, [onRenameMatter]);
   const [localAgentFilter, setLocalAgentFilter] = useState<string>("all");
   const [localProjectFilter, setLocalProjectFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<TaskRailSourceFilter>("all");
   const taskSearchRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [createAutoMenuOpen, setCreateAutoMenuOpen] = useState(false);
@@ -1074,6 +1082,11 @@ export const TasksView = memo(function TasksView({
         (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
       );
     }
+    if (sourceFilter === "manual") {
+      list = list.filter((m) => !isCollapsedAutomationMatter(m));
+    } else if (sourceFilter === "automated") {
+      list = list.filter((m) => isAutomatedMatter(m));
+    }
     if (normalizedQuery) {
       list = list.filter((m) => {
         const projName = m.task.projectId ? (projectsById.get(m.task.projectId)?.name ?? "") : "";
@@ -1090,12 +1103,23 @@ export const TasksView = memo(function TasksView({
       });
     }
     return list;
-  }, [projectScopedMatters, effectiveAgentFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
+  }, [projectScopedMatters, effectiveAgentFilter, sourceFilter, normalizedQuery, projectsById, agentsById, pendingApprovalsByMatter, locale]);
 
   const railPartition = useMemo(
     () => partitionTaskRailMatters(agentScopedMatters),
     [agentScopedMatters],
   );
+  const activeRailSplit = useMemo(
+    () => splitTaskRailActiveMatters(railPartition.activeOrdered),
+    [railPartition.activeOrdered],
+  );
+  const primaryActiveMatters = sourceFilter === "automated"
+    ? railPartition.activeOrdered
+    : activeRailSplit.primary;
+  const automatedActiveMatters = sourceFilter === "automated"
+    ? []
+    : activeRailSplit.automated;
+  const automatedSummary = activeRailSplit.automatedSummary;
   const waitingMatters = railPartition.waiting;
   const closedMatters = railPartition.closed;
 
@@ -1402,10 +1426,12 @@ export const TasksView = memo(function TasksView({
     pollRepositoryWatcherInAutomation,
     tr,
   ]);
-  const openTasksCount = scopedExternalPending.length + railPartition.activeOrdered.length;
+  const primaryOpenTasksCount = scopedExternalPending.length + primaryActiveMatters.length;
+  const openTasksCount = primaryOpenTasksCount + automatedActiveMatters.length;
   const totalVisibleTasks = openTasksCount + waitingMatters.length + closedMatters.length;
 
-  const firstMatterId = railPartition.activeOrdered[0]?.task.id
+  const firstMatterId = primaryActiveMatters[0]?.task.id
+    ?? automatedActiveMatters[0]?.task.id
     ?? waitingMatters[0]?.task.id
     ?? closedMatters[0]?.task.id
     ?? null;
@@ -1517,13 +1543,13 @@ export const TasksView = memo(function TasksView({
       setSelectedExternalItemId(null);
     }
     if (
-      searchQuery
-      && projectScopedMatterIds.has(selectedMatterId)
+      projectScopedMatterIds.has(selectedMatterId)
       && !agentScopedMatters.some((m) => m.task.id === selectedMatterId)
     ) {
-      setSearchQuery("");
+      if (searchQuery) setSearchQuery("");
+      if (sourceFilter !== "all") setSourceFilter("all");
     }
-  }, [selectedMatterId, automationDetailMatterId, selectedExternalItemId, searchQuery, projectScopedMatterIds, agentScopedMatters]);
+  }, [selectedMatterId, automationDetailMatterId, selectedExternalItemId, searchQuery, sourceFilter, projectScopedMatterIds, agentScopedMatters]);
 
   useEffect(() => {
     if (effectiveMatterId && effectiveMatterId !== selectedMatterId && onSelectMatter) {
@@ -1541,8 +1567,10 @@ export const TasksView = memo(function TasksView({
     const m = mattersById.get(effectiveMatterId);
     if (m && resolveMatterInteractionState(m) === "closed") {
       setClosedOpenOverride(true);
+    } else if (m && automatedActiveMatters.some((item) => item.task.id === effectiveMatterId)) {
+      setAutomatedOpenOverride(true);
     }
-  }, [effectiveMatterId, mattersById]);
+  }, [effectiveMatterId, mattersById, automatedActiveMatters]);
 
   const handleSelectMatterItem = (matterId: string) => {
     if (single) taskListRail.setOpen(false);
@@ -1572,6 +1600,24 @@ export const TasksView = memo(function TasksView({
     setBusyActionKey(key);
     try {
       await onSetMatterDisposition(matterId, disp);
+    } finally {
+      setBusyActionKey((curr) => (curr === key ? null : curr));
+    }
+  };
+
+  const runCompleteAutomatedMatters = async (matterIds: readonly string[]) => {
+    if ((!onCompleteMatters && !onSetMatterDisposition) || busyActionKey || matterIds.length === 0) return;
+    const key = matterIds.length === 1 ? `auto:${matterIds[0]}:closed` : "batch:automated:closed";
+    setBusyActionKey(key);
+    setConfirmingBatchClear(false);
+    try {
+      if (onCompleteMatters) {
+        await onCompleteMatters(matterIds);
+      } else if (onSetMatterDisposition) {
+        for (const id of matterIds) {
+          await onSetMatterDisposition(id, "closed");
+        }
+      }
     } finally {
       setBusyActionKey((curr) => (curr === key ? null : curr));
     }
@@ -1660,6 +1706,31 @@ export const TasksView = memo(function TasksView({
     const isRenamingRow = renamingMatter?.matterId === matter.task.id;
     const previewId = railPopup || draggingMatterId || isRenamingRow ? undefined : `${previewIdPrefix}-${matter.task.id}`;
     const timestamp = <span className="pp-task-rail-time">{formatShortTime(matter.lastDeliveredAt ?? matter.task.updatedAt)}</span>;
+    const isCollapsedAutomatedRow = isCollapsedAutomationMatter(matter);
+    const previewQuickAction: TaskRailPreviewAction | undefined = (() => {
+      if (!isCollapsedAutomatedRow) return undefined;
+      if (state === "needs_review" && canMarkMatterComplete(state) && !isPartnerSetupPending(matter) && (onCompleteMatters || onSetMatterDisposition)) {
+        return {
+          label: tr("确认完成", "Mark complete"),
+          busy: Boolean(busyActionKey),
+          onClick: () => { void runCompleteAutomatedMatters([matter.task.id]); },
+        };
+      }
+      if (state === "awaiting_approval" && !isSelected) {
+        return {
+          label: tr("前往确认", "Review decision"),
+          tone: "warn",
+          onClick: () => handleSelectMatterItem(matter.task.id),
+        };
+      }
+      return undefined;
+    })();
+    const previewSecondaryAction: TaskRailPreviewAction | undefined = (
+      isCollapsedAutomatedRow && previewQuickAction && state === "needs_review" && !isSelected
+    ) ? {
+      label: tr("打开查看", "Open"),
+      onClick: () => handleSelectMatterItem(matter.task.id),
+    } : undefined;
 
     return (
       <div
@@ -1789,6 +1860,8 @@ export const TasksView = memo(function TasksView({
             matter={matter}
             project={project}
             subtitle={subtitleText}
+            quickAction={previewQuickAction}
+            secondaryAction={previewSecondaryAction}
             agentsById={agentsById}
             providersById={providersById}
           />
@@ -1813,18 +1886,47 @@ export const TasksView = memo(function TasksView({
     />
   ) : null;
 
+  const hasSelectedAutomatedMatter = Boolean(
+    effectiveMatterId && automatedActiveMatters.some((m) => m.task.id === effectiveMatterId),
+  );
+  const automatedGroupExpanded = automatedOpenOverride ?? (primaryOpenTasksCount === 0 || Boolean(normalizedQuery));
+  useEffect(() => {
+    if (!automatedGroupExpanded || automatedSummary.reviewableCompletedIds.length === 0) {
+      setConfirmingBatchClear(false);
+    }
+  }, [automatedGroupExpanded, automatedSummary.reviewableCompletedIds.length, effectiveProjectFilter, effectiveAgentFilter, sourceFilter]);
   const waitingGroupExpanded = waitingOpenOverride ?? (openTasksCount === 0 || Boolean(normalizedQuery));
   const closedGroupExpanded = closedOpenOverride ?? ((openTasksCount === 0 && waitingMatters.length === 0) || Boolean(normalizedQuery));
+  const automatedSectionTooltip = useMemo(() => {
+    const parts: string[] = [];
+    if (automatedSummary.decisionCount > 0) {
+      parts.push(tr("{count} 项待确认", "{count} to confirm", { count: automatedSummary.decisionCount }));
+    }
+    if (automatedSummary.interruptedCount > 0) {
+      parts.push(tr("{count} 项已中断", "{count} interrupted", { count: automatedSummary.interruptedCount }));
+    }
+    if (automatedSummary.newReplyCount > 0) {
+      parts.push(tr("{count} 项新结果", "{count} new", { count: automatedSummary.newReplyCount }));
+    }
+    if (automatedSummary.viewedPendingCount > 0) {
+      parts.push(tr("{count} 项已看未处理", "{count} pending", { count: automatedSummary.viewedPendingCount }));
+    }
+    if (automatedSummary.inProgressCount > 0) {
+      parts.push(tr("{count} 项推进中", "{count} in progress", { count: automatedSummary.inProgressCount }));
+    }
+    return parts.join(" · ") || tr("定时与自动化触发的待处理任务", "Scheduled and automated tasks");
+  }, [automatedSummary, tr]);
   const hideProjectFilterChrome = Boolean(projectScopedBySidebar && selectedProject);
   const activeFilterChips = useMemo(
     () => buildTaskRailFilterChips({
       projectFilter: effectiveProjectFilter,
       agentFilter: effectiveAgentFilter,
+      sourceFilter,
       selectedProject,
       activeFilterAgent,
       hideProjectChip: hideProjectFilterChrome,
     }),
-    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, locale],
+    [activeFilterAgent, effectiveAgentFilter, effectiveProjectFilter, hideProjectFilterChrome, selectedProject, sourceFilter, locale],
   );
 
   return (
@@ -2028,12 +2130,14 @@ export const TasksView = memo(function TasksView({
                 <TaskRailFilterPopover
                   projectFilter={effectiveProjectFilter}
                   agentFilter={effectiveAgentFilter}
+                  sourceFilter={sourceFilter}
                   activeProjects={activeProjects}
                   archivedProjects={archivedProjects}
                   activeAgents={activeAgents}
                   hideProjectSection={hideProjectFilterChrome}
                   onProjectFilterChange={setCurrentProjectFilter}
                   onAgentFilterChange={setCurrentAgentFilter}
+                  onSourceFilterChange={setSourceFilter}
                   onCreateProject={onCreateProject}
                   onEditProject={onEditProject}
                 />
@@ -2080,6 +2184,8 @@ export const TasksView = memo(function TasksView({
                         onClick={() => {
                           if (chip.id === "project") {
                             setCurrentProjectFilter("all");
+                          } else if (chip.id === "source") {
+                            setSourceFilter("all");
                           } else {
                             setCurrentAgentFilter("all");
                           }
@@ -2121,7 +2227,7 @@ export const TasksView = memo(function TasksView({
             >
               {totalVisibleTasks === 0 ? (
                 <div className="pp-task-rail-empty">
-                  {normalizedQuery || effectiveAgentFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
+                  {normalizedQuery || effectiveAgentFilter !== "all" || sourceFilter !== "all" || (!hideProjectFilterChrome && effectiveProjectFilter !== "all") ? (
                     <>
                       <span>{tr("没有匹配的任务", "No matching tasks")}</span>
                       <button
@@ -2130,6 +2236,7 @@ export const TasksView = memo(function TasksView({
                         onClick={() => {
                           setSearchQuery("");
                           setCurrentAgentFilter("all");
+                          setSourceFilter("all");
                           if (!hideProjectFilterChrome) setCurrentProjectFilter("all");
                         }}
                       >
@@ -2151,7 +2258,101 @@ export const TasksView = memo(function TasksView({
                 </div>
               ) : (
                 <div className="pp-task-rail-groups">
-                  {openTasksCount > 0 && (
+                  {automatedActiveMatters.length > 0 && (
+                    <div
+                      className="pp-rail-group pp-task-rail-group pp-task-rail-automated-group"
+                      data-expanded={automatedGroupExpanded || undefined}
+                      data-tone={automatedSummary.topTone ?? undefined}
+                      data-separated-below={primaryOpenTasksCount > 0 || undefined}
+                    >
+                      <div className="pp-task-rail-automated-head">
+                        <DeskRailSectionHeader
+                          title={tr("定时与自动化", "Scheduled")}
+                          count={
+                            automatedGroupExpanded || (automatedSummary.urgentCount === 0 && automatedSummary.newReplyCount === 0)
+                              ? automatedSummary.total
+                              : undefined
+                          }
+                          collapsible
+                          expanded={automatedGroupExpanded}
+                          hasActiveChild={hasSelectedAutomatedMatter}
+                          className="pp-task-rail-closed-toggle pp-task-rail-automated-toggle"
+                          titleClassName="pp-task-rail-group-title"
+                          titleAttr={automatedSectionTooltip}
+                          leading={(
+                            <span
+                              className="pp-task-rail-automated-dot"
+                              data-tone={automatedSummary.topTone ?? "muted"}
+                              aria-hidden="true"
+                            />
+                          )}
+                          trailing={!automatedGroupExpanded && (automatedSummary.urgentCount > 0 || automatedSummary.newReplyCount > 0) ? (
+                            <span className="pp-task-rail-automated-badges">
+                              {automatedSummary.decisionCount > 0 ? (
+                                <span className="pp-task-rail-automated-pill" data-tone="warn">
+                                  {tr("{count} 待确认", "{count} to confirm", { count: automatedSummary.decisionCount })}
+                                </span>
+                              ) : automatedSummary.interruptedCount > 0 ? (
+                                <span className="pp-task-rail-automated-pill" data-tone="warn">
+                                  {tr("{count} 已中断", "{count} interrupted", { count: automatedSummary.interruptedCount })}
+                                </span>
+                              ) : null}
+                              {automatedSummary.newReplyCount > 0 && (
+                                <span className="pp-task-rail-automated-pill" data-tone="ready">
+                                  {tr("{count} 新", "{count} new", { count: automatedSummary.newReplyCount })}
+                                </span>
+                              )}
+                            </span>
+                          ) : undefined}
+                          onToggle={() => setAutomatedOpenOverride(!automatedGroupExpanded)}
+                        />
+                        {automatedGroupExpanded && automatedSummary.reviewableCompletedIds.length > 0 && (onCompleteMatters || onSetMatterDisposition) && (
+                          <Tooltip
+                            content={tr(
+                              "将 {count} 项已完成的定时结果标记为已完成（不影响待确认与推进中的任务）",
+                              "Mark {count} completed scheduled results as done (keeps approvals and active runs)",
+                              { count: automatedSummary.reviewableCompletedIds.length },
+                            )}
+                            placement="down"
+                            renderAnchor={(props) => (
+                              <button
+                                {...props}
+                                type="button"
+                                className="pp-task-rail-automated-clear-btn"
+                                data-confirming={confirmingBatchClear || undefined}
+                                disabled={Boolean(busyActionKey)}
+                                onBlur={() => setConfirmingBatchClear(false)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape" && confirmingBatchClear) {
+                                    e.preventDefault();
+                                    setConfirmingBatchClear(false);
+                                  }
+                                }}
+                                onClick={() => {
+                                  if (!confirmingBatchClear) {
+                                    setConfirmingBatchClear(true);
+                                    return;
+                                  }
+                                  void runCompleteAutomatedMatters(automatedSummary.reviewableCompletedIds);
+                                }}
+                              >
+                                {confirmingBatchClear
+                                  ? tr("确认完成 {count} 项", "Confirm {count}", { count: automatedSummary.reviewableCompletedIds.length })
+                                  : tr("全部确认", "Clear all")}
+                              </button>
+                            )}
+                          />
+                        )}
+                      </div>
+                      {automatedGroupExpanded && (
+                        <div className="pp-task-rail-group-list">
+                          {automatedActiveMatters.map(renderSidebarMatterItem)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {primaryOpenTasksCount > 0 && (
                     <div className="pp-task-rail-group-list">
                       {scopedExternalPending.map((item) => {
                         const isSelected = activeStage.kind === "external" && activeStage.item.id === item.id;
@@ -2197,7 +2398,7 @@ export const TasksView = memo(function TasksView({
                           </div>
                         );
                       })}
-                      {railPartition.activeOrdered.map(renderSidebarMatterItem)}
+                      {primaryActiveMatters.map(renderSidebarMatterItem)}
                     </div>
                   )}
 

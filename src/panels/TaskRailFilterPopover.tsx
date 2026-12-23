@@ -8,18 +8,21 @@ import {
   countActiveTaskRailFilters,
   toggleTaskRailFilterValue,
   type PopoverPositionStyle,
+  type TaskRailSourceFilter,
 } from "./task-rail-filter-model";
 import { useI18n } from "../shared/i18n";
 
 export interface TaskRailFilterPopoverProps {
   projectFilter: string;
   agentFilter: string;
+  sourceFilter?: TaskRailSourceFilter;
   activeProjects: TaskProject[];
   archivedProjects: TaskProject[];
   activeAgents: AgentProfile[];
   hideProjectSection?: boolean;
   onProjectFilterChange: (value: string) => void;
   onAgentFilterChange: (value: string) => void;
+  onSourceFilterChange?: (value: TaskRailSourceFilter) => void;
   onCreateProject?: () => void;
   onEditProject?: (project: TaskProject) => void;
 }
@@ -64,12 +67,14 @@ function EditPencilIcon() {
 export function TaskRailFilterPopover({
   projectFilter,
   agentFilter,
+  sourceFilter = "all",
   activeProjects,
   archivedProjects,
   activeAgents,
   hideProjectSection = false,
   onProjectFilterChange,
   onAgentFilterChange,
+  onSourceFilterChange,
   onCreateProject,
   onEditProject,
 }: TaskRailFilterPopoverProps) {
@@ -85,6 +90,7 @@ export function TaskRailFilterPopover({
 
   const activeCount = countActiveTaskRailFilters(projectFilter, agentFilter, {
     ignoreProject: hideProjectSection,
+    sourceFilter,
   });
   const hasAnyProjects = !hideProjectSection
     && (activeProjects.length > 0 || archivedProjects.length > 0 || projectFilter !== "all");
@@ -142,6 +148,7 @@ export function TaskRailFilterPopover({
       onProjectFilterChange("all");
     }
     onAgentFilterChange("all");
+    onSourceFilterChange?.("all");
   };
 
   const tooltipLabel = activeCount > 0
@@ -318,6 +325,35 @@ export function TaskRailFilterPopover({
                     >
                       <PartnerAvatar agent={ag} size="xs" />
                       <span className="pp-task-filter-label" title={ag.name}>{ag.name}</span>
+                      {isSelected && <CheckMark />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {onSourceFilterChange && (
+              <div className="pp-task-filter-section" data-divided={(hasAnyProjects || activeAgents.length > 0) || undefined}>
+                <div className="pp-task-filter-section-label">{tr("来源", "Source")}</div>
+                {([
+                  { value: "all", label: tr("全部来源", "All Sources") },
+                  { value: "manual", label: tr("手动任务", "Manual Tasks") },
+                  { value: "automated", label: tr("定时与自动化", "Scheduled & Automated") },
+                ] as const).map((option) => {
+                  const isSelected = sourceFilter === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      className="pp-task-filter-item"
+                      role="menuitemradio"
+                      aria-checked={isSelected}
+                      data-active={isSelected || undefined}
+                      onClick={() => onSourceFilterChange(
+                        toggleTaskRailFilterValue(sourceFilter, option.value) as TaskRailSourceFilter,
+                      )}
+                    >
+                      <span className="pp-task-filter-label">{option.label}</span>
                       {isSelected && <CheckMark />}
                     </button>
                   );

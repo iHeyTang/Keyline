@@ -12,6 +12,8 @@ import {
   formatProjectNavStatusSummary,
   formatWaitingSummary,
   isActionableUrgentInboxItem,
+  isAutomatedMatter,
+  isCollapsedAutomationMatter,
   isMatterUnseen,
   isMatterViewedPending,
   partitionMyTurnMatters,
@@ -22,6 +24,7 @@ import {
   resolveMatterStatusIconKind,
   selectTaskRailMatters,
   selectExternalPendingInboxItems,
+  splitTaskRailActiveMatters,
 } from "./matter-disposition.ts";
 
 function makeMatter(id, overrides = {}) {
@@ -836,4 +839,90 @@ test("a cloud queue receipt is not presented as an active local task", () => {
   assert.equal(pending.iconKind, "waiting");
   assert.equal(pending.statusLabel, "等待电脑上线");
   assert.equal(pending.statusTone, "muted");
+});
+
+test("splitTaskRailActiveMatters isolates un-intervened automated runs, promotes user-intervened runs, and protects urgent runs from batch clear", () => {
+  const manual = makeMatter("manual", { lastDeliveredAt: 1000 });
+  const promoted = makeMatter("sched-promoted", {
+    lastDeliveredAt: 5000,
+    userIntervened: true,
+    task: { scheduleId: "sched-1", automationSource: { kind: "schedule", ruleId: "sched-1" } },
+  });
+  const schedApproval = makeMatter("sched-approval", {
+    pendingDecisionCount: 1,
+    matterPhase: "running",
+    lastDeliveredAt: 6000,
+    task: { scheduleId: "sched-2", automationSource: { kind: "schedule", ruleId: "sched-2" } },
+  });
+  const schedBlocked = makeMatter("sched-blocked", {
+    matterPhase: "needs_boss",
+    lastDeliveredAt: 5500,
+    task: { scheduleId: "sched-3", automationSource: { kind: "schedule", ruleId: "sched-3" } },
+  });
+  const schedInterrupted = makeMatter("sched-interrupted", {
+    matterPhase: "interrupted",
+    lastDeliveredAt: 5200,
+    task: { scheduleId: "sched-4", automationSource: { kind: "schedule", ruleId: "sched-4" } },
+  });
+  const schedNew = makeMatter("sched-new", {
+    lastDeliveredAt: 4000,
+    task: { scheduleId: "sched-5", automationSource: { kind: "schedule", ruleId: "sched-5" } },
+  });
+  const watcherSeen = makeMatter("watcher-seen", {
+    lastDeliveredAt: 3000,
+    lastViewedAt: 3500,
+    task: { automationSource: { kind: "watcher", ruleId: "watch-1" } },
+  });
+  const schedStopped = makeMatter("sched-stopped", {
+    matterPhase: "stopped",
+    lastDeliveredAt: 2500,
+    lastViewedAt: 2600,
+    task: { status: "stopped", scheduleId: "sched-6", automationSource: { kind: "schedule", ruleId: "sched-6" } },
+  });
+  const schedRunning = makeMatter("sched-running", {
+    matterPhase: "running",
+    disposition: "in_progress",
+    task: { status: "running", scheduleId: "sched-7", automationSource: { kind: "schedule", ruleId: "sched-7" } },
+  });
+
+  assert.equal(isAutomatedMatter(manual), false);
+  assert.equal(isAutomatedMatter(promoted), true);
+  assert.equal(isCollapsedAutomationMatter(promoted), false);
+  assert.equal(isCollapsedAutomationMatter(schedNew), true);
+  assert.equal(isCollapsedAutomationMatter(watcherSeen), true);
+
+  const partitioned = partitionTaskRailMatters([
+    manual,
+    promoted,
+    schedApproval,
+    schedBlocked,
+    schedInterrupted,
+    schedNew,
+    watcherSeen,
+    schedStopped,
+    schedRunning,
+  ]);
+  const split = splitTaskRailActiveMatters(partitioned.activeOrdered);
+
+  assert.deepEqual(split.primary.map((m) => m.task.id), ["sched-promoted", "manual"]);
+  assert.deepEqual(split.automated.map((m) => m.task.id), [
+    "sched-approval",
+    "sched-blocked",
+    "sched-interrupted",
+    "sched-new",
+    "watcher-seen",
+    "sched-stopped",
+    "sched-running",
+  ]);
+  assert.equal(split.automatedSummary.total, 7);
+  assert.equal(split.automatedSummary.decisionCount, 2);
+  assert.equal(split.automatedSummary.interruptedCount, 1);
+  assert.equal(split.automatedSummary.urgentCount, 3);
+  assert.equal(split.automatedSummary.newReplyCount, 1);
+  assert.equal(split.automatedSummary.viewedPendingCount, 2);
+  assert.equal(split.automatedSummary.inProgressCount, 1);
+  assert.equal(split.automatedSummary.hasUrgent, true);
+  assert.equal(split.automatedSummary.topTone, "warn");
+  // Batch clear ONLY targets completed needs_review items (never approvals, blocked, interrupted, stopped, or running).
+  assert.deepEqual(split.automatedSummary.reviewableCompletedIds, ["sched-new", "watcher-seen"]);
 });
