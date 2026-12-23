@@ -15,15 +15,14 @@ export function packageDigest(entries: readonly File[]): string {
 }
 export function verifyProviderPackage(slug:string, id:string|undefined, entries: readonly File[], installedDigest?:string) {
   const pin = providerPins.find(p=>p.slug===slug);
-  if (!pin && !id) return;
-  if (pin && pin.id === id) {
-    const digest = packageDigest(entries);
-    if (pin.digest === digest) return;
-    // A registry record alone cannot authorize code. Require the same reviewed
-    // package (including its manifest/version) that was installed previously.
-    if (installedDigest === digest && historicalProviderPins.some(previous =>
-      previous.slug === slug && previous.id === id && previous.digest === digest)) return;
-  }
+  const historical = historicalProviderPins.some(p=>p.slug===slug);
+  if (!pin && !historical && !id) return;
+  const digest = packageDigest(entries);
+  if (pin && pin.id === id && pin.digest === digest) return;
+  // A registry record alone cannot authorize code. Require the same reviewed
+  // package (including its manifest/version) that was installed previously.
+  if (installedDigest === digest && historicalProviderPins.some(previous =>
+    previous.slug === slug && previous.id === id && previous.digest === digest)) return;
   throw new Error("无法验证连接器插件来源或版本，旧账号不会转交给该包。");
 }
 
@@ -35,7 +34,9 @@ export function readProvider(dir:string, entries:readonly File[], installedDiges
   const manifest = JSON.parse(file("manifest.json")!.toString());
   const {id,entry}=manifest.contributes.provider;
   verifyProviderPackage(manifest.slug,id,entries,installedDigest);
-  if (!id || !providerPins.some(p=>p.id===id && p.slug===manifest.slug)) throw new Error("未受信的连接器");
+  const trusted = providerPins.some(p=>p.id===id && p.slug===manifest.slug)
+    || (Boolean(installedDigest) && historicalProviderPins.some(p=>p.id===id && p.slug===manifest.slug && p.digest===installedDigest));
+  if (!id || !trusted) throw new Error("未受信的连接器");
   const localRequire = createRequire(import.meta.url);
   const module = {exports:{} as {default:ConnectorProvider}};
   const fn = compileFunction(file(entry)!.toString("utf8"), ["module","exports","require","__dirname","__filename"], {filename:join(dir,entry)});

@@ -33,7 +33,7 @@ let rehearsal: { state: string; progress?: object; result?: unknown; error?: str
 function localRehearsal(engine: AgentEngine, args: Record<string,unknown>) {
   if (Object.keys(args).length !== 1 || (args.action !== "start" && args.action !== "status")) throw new Error("参数无效。");
   if (args.action === "status" || rehearsal.state === "running") return rehearsal;
-  const plugin = engine.plugins.listPlugins().find(p => p.slug === "keyline-provider-github" && p.enabled);
+  const plugin = engine.plugins.listPlugins().find(p => (p.slug === "keyline-github" || p.slug === "keyline-provider-github") && p.enabled);
   if (!plugin) throw new Error("请先启用已核验的 GitHub 插件。");
   if (!engine.cloudService.getAiAccountId()) throw new Error("请先登录 Keyline。");
   // The shipped runner is a single, unsplit ESM bundle. A separate module

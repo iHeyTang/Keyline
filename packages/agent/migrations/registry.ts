@@ -2,6 +2,7 @@ import { indexWorkFiles, WORK_HISTORY_V21, WORK_HISTORY_TRIGGERS, WORK_HISTORY_B
 import { AUTOMATION_DELIVERIES_V20, SCHEDULE_RUN_RESULTS_V22 } from "../automation-deliveries.ts";
 import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-inbox.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
+import { migrateOfficialSlugsInSqlite } from "../plugins/official-slug-migration.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
 
@@ -313,6 +314,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       if (!columns.some(c => c.name === "cache_write_tokens")) {
         db.exec("ALTER TABLE usage_ledger ADD COLUMN cache_write_tokens INTEGER");
       }
+    },
+  },
+  {
+    version: 24,
+    name: "0024_unify_official_plugin_slugs",
+    mode: "transactional",
+    up({ db }) {
+      migrateOfficialSlugsInSqlite(db);
     },
   },
 ];

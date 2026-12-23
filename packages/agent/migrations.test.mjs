@@ -537,3 +537,128 @@ test("v21 indexes legacy task originals without reading blobs, retains inputs an
   assert.equal(migrated.db.prepare("SELECT COUNT(*) AS n FROM work_history_inputs").get().n, 0);
   assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
 });
+
+test("v24 unifies legacy official plugin slugs while preserving endpoint IDs, Keychain keys and channels", async (t) => {
+  const { handleCapabilityFlow } = await import("./plugins/capability-flows.ts");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const old = new AgentStore(dir);
+  const unregisterOldCleanup = onCleanup(() => old.close());
+  const org = old.workspace.upsertOrganization({ name: "v23 工作区", activate: true });
+  const agent = old.workspace.upsertAgent({ orgId: org.id, name: "协作伙伴" });
+  const direct = old.workspace.ensureAgentDirectChannel(agent);
+
+  const wxEp = old.connectors.upsertEndpoint({
+    endpointId: "ep:ext:agent-wechat:cd45b243",
+    platform: "ext:agent-wechat",
+    label: "微信（Agent WeChat）",
+    enabled: true,
+  });
+  const notionEp = old.connectors.upsertEndpoint({
+    endpointId: "ep:ext:keyline-connector-notion:11223344",
+    platform: "ext:keyline-connector-notion",
+    label: "Notion",
+    enabled: true,
+  });
+
+  const legacyChannelId = "ext:ext:agent-wechat:175e3b0d6d6b98";
+  old.workspace.createChannel({
+    id: legacyChannelId,
+    orgId: org.id,
+    title: "[微信插件] 余闲",
+    kind: "direct",
+    primaryAgentId: agent.id,
+  });
+  old.connectors.upsertChannelLink({
+    channelId: legacyChannelId,
+    agentId: agent.id,
+    endpointId: wxEp.id,
+    platform: "ext:agent-wechat",
+    externalChatId: "wxid_7156541565211",
+    sourceKind: "peer_dm",
+    trustScope: "trusted_external",
+    externalTitle: "[微信插件] 余闲",
+  });
+  old.connectors.upsertActorAlias({
+    platform: "ext:agent-wechat",
+    endpointId: wxEp.id,
+    externalOpenId: "wxid_7156541565211",
+    canonicalUserId: "wxid_7156541565211",
+    displayName: "余闲",
+  });
+  const oldFlow = handleCapabilityFlow(old.signalFlows, "plugin_capability_flow_upsert", {
+    agentId: agent.id,
+    channelId: direct.id,
+    endpointId: notionEp.id,
+    slug: "keyline-connector-notion",
+    actionId: "page.read",
+    sourceId: "page.changed",
+    enabled: true,
+    paramsTemplate: { pageId: "{{payload.externalMessageId}}" },
+  }, () => {}, direct.orgId);
+
+  old.workspace.setWorkspaceSettingJson("template_remix_ledger_v1", {
+    version: 1,
+    records: [
+      {
+        id: "rec-wx",
+        source: "cloud",
+        templateSlug: "agent-wechat",
+        templateTitle: "微信（Agent WeChat）",
+        templateKind: "plugin",
+        version: "0.2.7",
+        installedAt: 1,
+        entityIds: { partners: [], playbooks: [], tools: [], skills: [], automations: [], plugins: ["agent-wechat"] },
+        pluginInstallIds: { "agent-wechat": "inst-1" },
+      },
+    ],
+  });
+
+  old.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 23;
+    UPDATE schema_meta SET value = '23' WHERE key = 'schema_version';
+    PRAGMA user_version = 23;
+  `);
+  old.close();
+  unregisterOldCleanup();
+
+  const migrated = new AgentStore(dir);
+  onCleanup(() => migrated.close());
+  assert.deepEqual(migrated.migrationReport.appliedVersions, LOCAL_MIGRATIONS.filter(m => m.version >= 24).map(m => m.version));
+  assert.ok(migrated.migrationReport.backupPath);
+
+  const migratedWx = migrated.connectors.getEndpoint(wxEp.id);
+  assert.equal(migratedWx.platform, "ext:keyline-agent-wechat");
+  assert.equal(migratedWx.id, "ep:ext:agent-wechat:cd45b243");
+  assert.equal(migratedWx.credentialKey, "connector:ep:ext:agent-wechat:cd45b243");
+
+  const migratedNotion = migrated.connectors.getEndpoint(notionEp.id);
+  assert.equal(migratedNotion.platform, "ext:keyline-notion");
+  assert.equal(migratedNotion.credentialKey, notionEp.credentialKey);
+
+  const link = migrated.connectors.findChannelLinkByExternal(wxEp.id, "wxid_7156541565211", "");
+  assert.equal(link.channelId, legacyChannelId);
+  assert.equal(link.platform, "ext:keyline-agent-wechat");
+
+  const aliasRow = migrated.db.prepare("SELECT platform FROM external_actor_aliases WHERE endpoint_id = ?").get(wxEp.id);
+  assert.equal(aliasRow.platform, "ext:keyline-agent-wechat");
+
+  const flowStatus = handleCapabilityFlow(migrated.signalFlows, "plugin_capability_flow_status", {
+    agentId: agent.id,
+    channelId: direct.id,
+    endpointId: notionEp.id,
+    slug: "keyline-notion",
+    actionId: "page.read",
+    sourceId: "page.changed",
+  }, () => {}, direct.orgId);
+  assert.equal(flowStatus.enabled, true);
+  assert.notEqual(flowStatus.id, oldFlow.id);
+  const migratedFlow = migrated.signalFlows.getFlow(flowStatus.id);
+  assert.equal(migratedFlow.source.platform, "ext:keyline-notion");
+  assert.equal(migratedFlow.target.plugin.slug, "keyline-notion");
+
+  const ledger = migrated.workspace.getWorkspaceSettingJson("template_remix_ledger_v1");
+  assert.equal(ledger.records[0].templateSlug, "keyline-agent-wechat");
+  assert.deepEqual(ledger.records[0].entityIds.plugins, ["keyline-agent-wechat"]);
+  assert.deepEqual(ledger.records[0].pluginInstallIds, { "keyline-agent-wechat": "inst-1" });
+  assert.deepEqual(migrated.db.prepare("PRAGMA foreign_key_check").all(), []);
+});

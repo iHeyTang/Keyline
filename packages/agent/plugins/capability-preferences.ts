@@ -1,3 +1,4 @@
+import { migrateOfficialConnectorSlug } from "./official-slug-migration.ts";
 import type { AgentStore } from "../store.ts";
 import type { CapabilityRuntime } from "./capability-runtime.ts";
 
@@ -36,7 +37,7 @@ export function importPluginPreferences(store:AgentStore, data:PluginPreferences
     for (const row of rows.slice(0,10000)) {
       const agentId = agents.get(row?.agentId);
       if (!agentId || !valid(row.slug)) continue;
-      const slug = row.slug;
+      const slug = migrateOfficialConnectorSlug(row.slug);
       if (kind === "disabled" && "id" in row && valid(row.id)) mapped.disabled.push({slug,agentId,id:row.id});
       if (kind === "managed") mapped.managed.push({slug,agentId});
       if (kind === "access" && "actionId" in row && valid(row.actionId) && "accountKey" in row && typeof row.accountKey === "string" && /^[0-9a-f]{64}$/.test(row.accountKey)) {
