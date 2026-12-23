@@ -8,25 +8,29 @@ if (args.Length != 3)
 
 var opened = DateTimeOffset.Parse(args[1], CultureInfo.InvariantCulture).UtcDateTime;
 using var trace = TraceLog.OpenOrConvert(args[0], new TraceLogOptions { ConversionLog = TextWriter.Null });
-var targets = trace.Processes.Where(IsKeylineGpu).ToArray();
+var targets = trace.Processes.Where(IsKeylineWebView).ToArray();
 var targetPids = targets.Select(p => p.ProcessID).ToHashSet();
-var targetIndices = targets.Select(p => p.ProcessIndex).ToHashSet();
+var targetRoles = targets.ToDictionary(p => p.ProcessIndex, WebViewRole);
 var threads = new Dictionary<(int Pid, int Tid, int WindowMs), Samples>();
 
 using var source = trace.Events.GetSource();
 source.Kernel.PerfInfoSample += sample =>
 {
-    if (!targetPids.Contains(sample.ProcessID) || !targetIndices.Contains(sample.Process().ProcessIndex))
+    if (!targetPids.Contains(sample.ProcessID) || !targetRoles.TryGetValue(sample.Process().ProcessIndex, out var role))
         return;
     var offsetMs = (sample.TimeStamp.ToUniversalTime() - opened).TotalMilliseconds;
-    if (offsetMs < 0 || offsetMs >= 36_000)
+    if (offsetMs < 0 || offsetMs >= 56_000)
         return;
 
     var key = (sample.ProcessID, sample.ThreadID, 2_000 * (int)(offsetMs / 2_000));
     if (!threads.TryGetValue(key, out var bucket))
     {
         var name = sample.Thread()?.ThreadInfo;
-        bucket = new Samples { ThreadName = name is not null && Regex.IsMatch(name, "^[A-Za-z][A-Za-z0-9_. -]{0,79}$") ? name : null };
+        bucket = new Samples
+        {
+            Role = role,
+            ThreadName = name is not null && Regex.IsMatch(name, "^[A-Za-z][A-Za-z0-9_. -]{0,79}$") ? name : null,
+        };
         threads.Add(key, bucket);
     }
     bucket.Total++;
@@ -56,12 +60,14 @@ var report = new
     windowMs = 2_000,
     cpuSampleIntervalMs = trace.SampleProfileInterval.TotalMilliseconds,
     traceEventsLost = trace.EventsLost,
-    matchingGpuPids = targetPids.Order(),
+    matchingGpuPids = targets.Where(p => targetRoles[p.ProcessIndex] == "gpu-process").Select(p => p.ProcessID).Distinct().Order(),
+    matchingWebViewProcesses = targets.Select(p => new { pid = p.ProcessID, parentPid = p.ParentID, role = targetRoles[p.ProcessIndex] }),
     threads = threads.GroupBy(x => (x.Key.Pid, x.Key.Tid))
         .OrderByDescending(g => g.Sum(x => x.Value.Total)).Take(8).Select(g => new
         {
             pid = g.Key.Pid,
             tid = g.Key.Tid,
+            role = g.First().Value.Role,
             name = g.Select(x => x.Value.ThreadName).FirstOrDefault(name => name is not null),
             totalSamples = g.Sum(x => x.Value.Total),
             windows = g.OrderBy(x => x.Key.WindowMs).Select(x => new
@@ -75,13 +81,21 @@ var report = new
         }),
 };
 File.WriteAllText(args[2], JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
-Console.WriteLine($"Filtered {targetPids.Count} Keyline GPU processes, {threads.Values.Sum(t => t.Total)} CPU samples and {threads.Values.Sum(t => t.StacksAvailable)} stacks.");
+Console.WriteLine($"Filtered {targetPids.Count} Keyline WebView2 processes, {threads.Values.Sum(t => t.Total)} CPU samples and {threads.Values.Sum(t => t.StacksAvailable)} stacks.");
 return threads.Count > 0 && threads.Values.Any(x => x.StacksAvailable > 0) ? 0 : 2;
 
-static bool IsKeylineGpu(TraceProcess process)
+static string WebViewRole(TraceProcess process)
 {
-    if (!process.Name.Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase) ||
-        process.CommandLine?.Contains("--type=gpu-process", StringComparison.OrdinalIgnoreCase) != true)
+    var commandLine = process.CommandLine ?? "";
+    foreach (var role in new[] { "gpu-process", "renderer", "utility", "crashpad-handler" })
+        if (commandLine.Contains("--type=" + role, StringComparison.OrdinalIgnoreCase))
+            return role;
+    return commandLine.Contains("--type=", StringComparison.OrdinalIgnoreCase) ? "other" : "browser";
+}
+
+static bool IsKeylineWebView(TraceProcess process)
+{
+    if (!process.Name.Equals("msedgewebview2", StringComparison.OrdinalIgnoreCase))
         return false;
     for (var candidate = process; candidate is not null; candidate = candidate.Parent)
     {
@@ -99,6 +113,7 @@ static object Top(Dictionary<string, int> counts, int limit) => counts.OrderByDe
 
 sealed class Samples
 {
+    public required string Role { get; init; }
     public string? ThreadName { get; init; }
     public int Total;
     public int StacksAvailable;

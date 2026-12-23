@@ -1,10 +1,10 @@
-name: Keyline 0.4.4 first-open GPU CPU profile
+name: Keyline 0.4.4 first-open WebView2 profile with desktop pet off
 on:
   push:
-    branches: [ci/windows-first-open-v044-wpr]
+    branches: [ci/windows-first-open-v044-wpr-pet-off]
 
 concurrency:
-  group: windows-first-open-044-wpr
+  group: windows-first-open-044-wpr-pet-off
   cancel-in-progress: true
 
 permissions:
@@ -50,7 +50,7 @@ jobs:
           if (![ClientAreaMotion]::Enabled()) { [ClientAreaMotion]::Enable() }
           if (![ClientAreaMotion]::Enabled()) { throw 'Expected client area animations to be enabled' }
           Write-Host 'Client area animations verified enabled before first install'
-      - name: Capture Keyline GPU CPU samples during the graphical first open
+      - name: Capture Keyline WebView2 CPU samples with desktop pet off
         shell: powershell
         timeout-minutes: 11
         run: |
@@ -61,7 +61,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-gpu-profile
+          name: keyline-v044-windows-first-open-wpr-pet-off
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/gpu-cpu-stacks.json
             ${{ runner.temp }}/keyline-v044-first-open/wpr-timing.json

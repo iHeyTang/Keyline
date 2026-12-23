@@ -5,6 +5,7 @@ param(
   [ValidateRange(12, 90)][int]$CaptureSeconds = 35,
   [ValidateRange(60, 500)][int]$FrameIntervalMs = 100,
   [ValidateRange(0, 20000)][int]$CaptureDelayMs = 0,
+  [switch]$DisableStartupPet,
   [switch]$EnableWebViewCdp
 )
 Set-StrictMode -Version Latest
@@ -284,6 +285,19 @@ function Find-NsisWindow([int]$InstallerPid) {
     $_.ProcessId -eq $InstallerPid -and $_.Title -match '^(Keyline (Setup|Installer)|Keyline 安装|安装 Keyline)'
   } | Select-Object -First 1
 }
+function Prepare-AppStartupPet {
+  if (!$DisableStartupPet) {
+    Write-Trace 'startup-pet-config' @{ mode='default' }
+    return
+  }
+  $settings = Join-Path $appProfile 'desktop-pet.json'
+  if (Test-Path -LiteralPath $settings) { throw 'Expected a fresh Keyline desktop-pet config.' }
+  [void](New-Item -ItemType Directory -Path $appProfile -Force)
+  [IO.File]::WriteAllText($settings, '{"showOnStartup":false}')
+  $saved = Get-Content -LiteralPath $settings -Raw | ConvertFrom-Json
+  if ($saved.showOnStartup -ne $false) { throw 'Desktop pet startup override verification failed.' }
+  Write-Trace 'startup-pet-config' @{ mode='disabled'; target='Keyline roaming app config'; showOnStartup=$saved.showOnStartup }
+}
 function Run-NsisWizard([int]$InstallerPid) {
   $buttonType = [System.Windows.Automation.ControlType]::Button
   $checkboxType = [System.Windows.Automation.ControlType]::CheckBox
@@ -320,6 +334,7 @@ function Run-NsisWizard([int]$InstallerPid) {
       }
       if ($null -eq $run -or (Get-RunCheckboxState $run) -ne 'On') { throw 'Could not confirm Run Keyline is selected.' }
       Write-Trace 'native-run-checkbox-confirmed' @{ selected=$true }
+      Prepare-AppStartupPet
       Click-VisibleControl $win $finish 'clicked-open-native-finish'
       return
     }
@@ -436,6 +451,7 @@ $installerMode = Wait-InstallerMode $setup.Id
 Write-Trace 'installer-mode' @{ choice=$installerMode; pid=$setup.Id }
 if ($installerMode -eq 'custom-guide') {
   Click-GuideButton @('立即安装', 'Install Now', 'Install') 'clicked-install' 40 'guide-before-install.png'
+  Prepare-AppStartupPet
   Click-GuideButton @('打开 Keyline', 'Open Keyline') 'clicked-open' 180 'guide-installed-before-open.png'
 } else {
   Run-NsisWizard $setup.Id
@@ -449,6 +465,7 @@ $nodeSeen = $false
 $dbSeen = $false
 $bridgeSeen = $false
 $windowSeen = $false
+$reportedPet = $false
 $previousBlue = $false
 $frame = 0
 $db = Join-Path $appProfile 'agent\agent.sqlite'
@@ -485,6 +502,15 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
       @{ name=$_.ProcessName; pid=$_.Id; cpuMs=$cpuMs }
     })
     Write-Trace 'process-cpu' @{ process=$processVitals; afterOpenMs=$frameStart-$afterClick }
+    if (!$reportedPet -and $app.Count) {
+      $appIds = @($app | Select-Object -ExpandProperty Id)
+      $visiblePet = [KeylineFirstOpen]::Windows() | Where-Object { $_.ProcessId -in $appIds -and $_.Title -match '(Desktop Pet|桌面宠物)$' } | Select-Object -First 1
+      if ($null -ne $visiblePet) {
+        $reportedPet = $true
+        Write-Trace 'desktop-pet-window-visible' @{ title=$visiblePet.Title; afterOpenMs=$frameStart-$afterClick }
+        if ($DisableStartupPet) { throw 'A desktop-pet window appeared with its startup setting disabled.' }
+      }
+    }
     $nextPoll = $frameStart + 333
   }
   $workspace = Find-AppWindow 'keyline' $workspaceTitle
@@ -519,5 +545,5 @@ if (-not $windowSeen) {
 }
 $installed = Get-Item -LiteralPath $appPath
 if ($installed.VersionInfo.ProductVersion -ne '0.4.4') { throw "Unexpected installed ProductVersion $($installed.VersionInfo.ProductVersion)." }
-Write-Trace 'finished' @{ route=$installerMode; version=$installed.VersionInfo.ProductVersion; frames=$frame; agentProcessSeen=$nodeSeen; dbSeen=$dbSeen; cliBridgeSeen=$bridgeSeen }
+Write-Trace 'finished' @{ route=$installerMode; version=$installed.VersionInfo.ProductVersion; frames=$frame; desktopPetWindowSeen=$reportedPet; agentProcessSeen=$nodeSeen; dbSeen=$dbSeen; cliBridgeSeen=$bridgeSeen }
 Write-Host "Saved graphical Windows installer and first-open evidence in $OutputDirectory"

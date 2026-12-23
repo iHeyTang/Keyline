@@ -63,7 +63,7 @@ try {
     }
   }
   try {
-    & (Join-Path $PSScriptRoot 'repro-windows-first-open.ps1') -InstallerPath $exe -OutputDirectory $OutputDirectory -FrameIntervalMs 500 -CaptureDelayMs 11000
+    & (Join-Path $PSScriptRoot 'repro-windows-first-open.ps1') -InstallerPath $exe -OutputDirectory $OutputDirectory -FrameIntervalMs 500 -CaptureSeconds 55 -DisableStartupPet
   } finally {
     [IO.File]::WriteAllText($stop, '')
     if (-not (Wait-Job $profiler -Timeout 65)) {
@@ -84,7 +84,7 @@ try {
 
   $openUtc = if ($open.utc -is [DateTime]) { $open.utc.ToUniversalTime().ToString('o') } else { [string]$open.utc }
   & dotnet $helper $etl $openUtc (Join-Path $OutputDirectory 'gpu-cpu-stacks.json')
-  if ($LASTEXITCODE) { throw 'The CPU trace did not yield a stack for a Keyline GPU process. See the filtered summary.' }
+  if ($LASTEXITCODE) { throw 'The CPU trace did not yield a stack for a Keyline WebView2 process. See the filtered summary.' }
 } finally {
   if ($null -ne $profiler) { Remove-Job $profiler -Force -ErrorAction SilentlyContinue }
   # Whole-runner ETL and ETLX stay in this transient directory and are never uploaded.
