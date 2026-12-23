@@ -668,7 +668,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  height: 46px;
+  height: 42px;
   padding: 0 14px;
   border-top: 1px solid var(--dl-hairline);
   background: var(--dl-footer-bg);
@@ -680,37 +680,6 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-}
-
-.dispatch-partner-status {
-  appearance: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  height: 26px;
-  padding: 0 8px 0 6px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--dl-ink-secondary);
-  font-size: 12px;
-  font-weight: var(--keyline-font-weight-medium);
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.dispatch-partner-status:hover {
-  background: var(--dl-hover-bg);
-  color: var(--dl-ink);
-}
-
-.dispatch-partner-status-hint {
-  color: var(--dl-ink-faint);
-  font-weight: var(--keyline-font-weight-regular, 400);
 }
 
 .dispatch-unread-pill {
@@ -1560,7 +1529,6 @@
   .dispatch-popover-list,
   .dispatch-feedback,
   .dispatch-list-highlight,
-  .dispatch-partner-status,
   .dispatch-unread-pill,
   .dispatch-send-btn,
   .dispatch-icon-btn {
