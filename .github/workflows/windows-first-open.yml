@@ -1,10 +1,10 @@
-name: Keyline 0.4.4 first open with sparse screenshots
+name: Keyline 0.4.4 first-open window resize diagnostic
 on:
   push:
-    branches: [ci/windows-first-open-v044-sparse]
+    branches: [ci/windows-first-open-v044-repaint]
 
 concurrency:
-  group: windows-first-open-044-sparse
+  group: windows-first-open-044-repaint
   cancel-in-progress: true
 
 permissions:
@@ -54,12 +54,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
-          ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence -FrameIntervalMs 500 -CaptureDelayMs 11000
+          ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence -FrameIntervalMs 200 -NativeResizeAtMs 8500
       - name: Upload Keyline window frames and timing evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-sparse
+          name: keyline-v044-windows-first-open-repaint
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl

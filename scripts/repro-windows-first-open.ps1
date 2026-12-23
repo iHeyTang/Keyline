@@ -5,6 +5,7 @@ param(
   [ValidateRange(12, 90)][int]$CaptureSeconds = 35,
   [ValidateRange(60, 500)][int]$FrameIntervalMs = 100,
   [ValidateRange(0, 20000)][int]$CaptureDelayMs = 0,
+  [ValidateRange(0, 20000)][int]$NativeResizeAtMs = 0,
   [switch]$EnableWebViewCdp
 )
 Set-StrictMode -Version Latest
@@ -92,6 +93,17 @@ public static class KeylineFirstOpen {
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll", CharSet=CharSet.Auto)] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+
+    [DllImport("user32.dll", SetLastError=true)]
+    static extern bool SetWindowPos(IntPtr hwnd, IntPtr order, int x, int y, int width, int height, uint flags);
+
+    public static void ResizeWindowBy(IntPtr hwnd, int delta) {
+        RECT previous;
+        if (!GetWindowRect(hwnd, out previous)
+            || !SetWindowPos(hwnd, IntPtr.Zero, 0, 0, previous.Right - previous.Left + delta,
+                previous.Bottom - previous.Top, 0x0216))
+            throw new System.ComponentModel.Win32Exception();
+    }
 
     public static int NativeCheckboxState(IntPtr hwnd) {
         return SendMessage(hwnd, 0x00f0, IntPtr.Zero, IntPtr.Zero).ToInt32();
@@ -439,6 +451,8 @@ $dbSeen = $false
 $bridgeSeen = $false
 $windowSeen = $false
 $previousBlue = $false
+$resizePhase = 0
+$resizeHwnd = [IntPtr]::Zero
 $frame = 0
 $db = Join-Path $appProfile 'agent\agent.sqlite'
 $bridge = Join-Path $appProfile 'agent\cli-bridge.json'
@@ -482,12 +496,25 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
       $windowSeen = $true
       Write-Trace 'workspace-window-visible' @{ title=$workspace.Title; pid=$workspace.ProcessId; afterOpenMs=$frameStart-$afterClick }
     }
+    if ($NativeResizeAtMs -gt 0) {
+      if ($resizePhase -eq 0 -and $frameStart -ge $afterClick + $NativeResizeAtMs) {
+        $resizeHwnd = $workspace.Hwnd
+        [KeylineFirstOpen]::ResizeWindowBy($resizeHwnd, -24)
+        Write-Trace 'native-resize' @{ afterOpenMs=$frameStart-$afterClick; direction='narrow' }
+        $resizePhase = 1
+      } elseif ($resizePhase -eq 1 -and $frameStart -ge $afterClick + $NativeResizeAtMs + 1600) {
+        if ($workspace.Hwnd -ne $resizeHwnd) { throw 'Workspace HWND changed during resize observation' }
+        [KeylineFirstOpen]::ResizeWindowBy($resizeHwnd, 24)
+        Write-Trace 'native-resize' @{ afterOpenMs=$frameStart-$afterClick; direction='restore' }
+        $resizePhase = 2
+      }
+    }
     if ($frameStart -lt $afterClick + $CaptureDelayMs) {
       Start-Sleep -Milliseconds $FrameIntervalMs
       continue
     }
     $frame += 1
-    $filename = if ($frame -eq 1 -or $frame % 5 -eq 0) { Join-Path $frames ('frame-{0:D4}.png' -f $frame) } else { $null }
+    $filename = if ($frame -eq 1 -or $frame % 3 -eq 0) { Join-Path $frames ('frame-{0:D4}.png' -f $frame) } else { $null }
     $pic = [KeylineFirstOpen]::Capture($workspace, $filename, $true)
     Write-Trace 'workspace-frame' @{ frame=$frame; afterOpenMs=$frameStart-$afterClick; width=$pic.Width; height=$pic.Height; foreground=$pic.InForeground;
       complete=$pic.CompleteClientCapture; blueX1=$pic.BlueX1; blueX2=$pic.BlueX2; blueY=$pic.BlueY; blueRun=$pic.BlueRun;
