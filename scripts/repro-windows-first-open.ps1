@@ -55,6 +55,12 @@ public static class KeylineFirstOpen {
         public string Title;
         public RECT ClientScreen;
     }
+    public sealed class NativeControl {
+        public IntPtr Hwnd;
+        public string Name, ClassName;
+        public bool IsCheckBox, Enabled;
+        public RECT Screen;
+    }
     public sealed class PaintSample {
         public bool InForeground;
         public bool CompleteClientCapture;
@@ -62,7 +68,14 @@ public static class KeylineFirstOpen {
         public string Saved;
     }
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumCallback cb, IntPtr d);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumCallback cb, IntPtr d);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongW")] static extern int GetWindowLong(IntPtr h, int index);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint message, IntPtr w,
+        StringBuilder l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
@@ -105,6 +118,27 @@ public static class KeylineFirstOpen {
             return true;
         }, IntPtr.Zero);
         return list.ToArray();
+    }
+    public static NativeControl[] Controls(IntPtr parent) {
+        var items = new List<NativeControl>();
+        EnumChildWindows(parent, delegate(IntPtr hwnd, IntPtr data) {
+            if (!IsWindowVisible(hwnd)) return true;
+            var cls = new StringBuilder(128);
+            GetClassName(hwnd, cls, cls.Capacity);
+            var kind = cls.ToString();
+            if (kind != "Button" && kind != "Static") return true;
+            RECT bounds;
+            if (!GetWindowRect(hwnd, out bounds) || bounds.Right <= bounds.Left || bounds.Bottom <= bounds.Top) return true;
+            var name = new StringBuilder(512);
+            IntPtr copied;
+            if (SendMessageTimeout(hwnd, 0x000d, new IntPtr(name.Capacity), name, 0x0002, 150, out copied) == IntPtr.Zero)
+                GetWindowText(hwnd, name, name.Capacity);
+            int style = GetWindowLong(hwnd, -16) & 0xf;
+            items.Add(new NativeControl { Hwnd=hwnd, Name=name.ToString(), ClassName=kind, Enabled=IsWindowEnabled(hwnd), Screen=bounds,
+                IsCheckBox=kind=="Button" && (style==2 || style==3 || style==5 || style==6) });
+            return true;
+        }, IntPtr.Zero);
+        return items.ToArray();
     }
     static bool Foreground(IntPtr hwnd) {
         IntPtr fg = GetForegroundWindow();
@@ -205,46 +239,30 @@ function Find-Button([IntPtr]$Hwnd, [string[]]$Names) {
   }
   return $null
 }
-function Get-VisibleControls([IntPtr]$Hwnd, $Type) {
-  $parent = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
-  if ($null -eq $parent) { return }
-  $filter = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $Type)
-  foreach ($item in $parent.FindAll([System.Windows.Automation.TreeScope]::Descendants, $filter)) {
-    if (-not $item.Current.IsOffscreen -and -not $item.Current.BoundingRectangle.IsEmpty) { $item }
-  }
-}
 function Clean-ControlName([string]$Name) {
   return ($Name -replace '\s*\(&[A-Za-z]\)', '' -replace '&','').Trim()
 }
 function Find-NativeControl([IntPtr]$Hwnd, $Type, [string[]]$Names) {
-  return Get-VisibleControls $Hwnd $Type | Where-Object {
-    $_.Current.IsEnabled -and (Clean-ControlName $_.Current.Name) -in $Names
+  $check = $Type -eq [System.Windows.Automation.ControlType]::CheckBox
+  return [KeylineFirstOpen]::Controls($Hwnd) | Where-Object {
+    $_.ClassName -eq 'Button' -and $_.Enabled -and $_.IsCheckBox -eq $check -and (Clean-ControlName $_.Name) -in $Names
   } | Select-Object -First 1
 }
 function Trace-NativeControls($Window, [string]$Kind, [int]$Step) {
-  $controls = @(foreach ($type in @([System.Windows.Automation.ControlType]::Button, [System.Windows.Automation.ControlType]::CheckBox, [System.Windows.Automation.ControlType]::Text)) {
-    foreach ($item in @(Get-VisibleControls $Window.Hwnd $type)) {
-      @{ kind=$type.ProgrammaticName; name=$item.Current.Name; enabled=$item.Current.IsEnabled }
-    }
+  $controls = @([KeylineFirstOpen]::Controls($Window.Hwnd) | ForEach-Object {
+    @{ className=$_.ClassName; name=$_.Name; enabled=$_.Enabled; checkbox=$_.IsCheckBox }
   })
   Write-Trace $Kind @{ seq=$Step; title=$Window.Title; pid=$Window.ProcessId; controls=$controls }
 }
 function Click-VisibleControl($Window, $Item, [string]$EventName) {
-  $bounds = $Item.Current.BoundingRectangle
-  if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'Expected a visible wizard control with a usable click point.' }
-  $x = [int][Math]::Round($bounds.X + $bounds.Width / 2)
-  $y = [int][Math]::Round($bounds.Y + $bounds.Height / 2)
-  Write-Trace $EventName @{ title = $Window.Title; control = $Item.Current.Name; hwnd = "$($Window.Hwnd)"; pid = $Window.ProcessId; x = $x; y = $y }
+  $bounds = $Item.Screen
+  $x = [int][Math]::Round(($bounds.Left + $bounds.Right) / 2)
+  $y = [int][Math]::Round(($bounds.Top + $bounds.Bottom) / 2)
+  Write-Trace $EventName @{ title = $Window.Title; control = $Item.Name; hwnd = "$($Window.Hwnd)"; pid = $Window.ProcessId; x = $x; y = $y }
   [KeylineFirstOpen]::Click($Window.Hwnd, $x, $y)
 }
 function Get-RunCheckboxState($Element) {
-  $pattern = $null
-  if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
-    return $pattern.Current.ToggleState.ToString()
-  }
-  $handle = $Element.Current.NativeWindowHandle
-  if ($handle -eq 0) { return 'Unknown' }
-  switch ([KeylineFirstOpen]::NativeCheckboxState([IntPtr]$handle)) {
+  switch ([KeylineFirstOpen]::NativeCheckboxState($Element.Hwnd)) {
     0 { return 'Off' }
     1 { return 'On' }
     default { return 'Unknown' }
@@ -283,7 +301,7 @@ function Run-NsisWizard([int]$InstallerPid) {
       $run = Find-NativeControl $win.Hwnd $checkboxType $runNames
       if ($null -eq $run) { throw 'Finish page did not expose the known Run Keyline checkbox.' }
       $before = Get-RunCheckboxState $run
-      Write-Trace 'native-run-checkbox' @{ initial=$before; name=$run.Current.Name }
+      Write-Trace 'native-run-checkbox' @{ initial=$before; name=$run.Name }
       if ($before -eq 'Off') {
         Click-VisibleControl $win $run 'native-run-checkbox-click'
         Start-Sleep -Milliseconds 170
