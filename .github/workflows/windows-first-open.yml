@@ -3,6 +3,10 @@ on:
   push:
     branches: [ci/windows-first-open-v044]
 
+concurrency:
+  group: windows-first-open-044
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -17,7 +21,7 @@ jobs:
           sparse-checkout: scripts/repro-windows-first-open.ps1
           sparse-checkout-cone-mode: false
       - name: Open the verified public installer and capture first-open phases
-        shell: pwsh
+        shell: powershell
         timeout-minutes: 7
         run: |
           $ErrorActionPreference = 'Stop'

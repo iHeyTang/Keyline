@@ -182,6 +182,10 @@ function Capture-Png($Window, [string]$Filename) {
   $result = [KeylineFirstOpen]::Capture($Window, (Join-Path $OutputDirectory $Filename), $false)
   Write-Trace 'milestone-screenshot' @{ file = $result.Saved; title = $Window.Title; foreground = $result.InForeground; complete = $result.CompleteClientCapture }
 }
+function Get-KeylineWindows {
+  $ids = @(Get-Process -Name 'keyline','keyline-setup','Keyline-Setup-v0.4.4' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+  return [KeylineFirstOpen]::Windows() | Where-Object { $_.ProcessId -in $ids } | ForEach-Object { @{ title = $_.Title; pid = $_.ProcessId } }
+}
 function Find-Button([IntPtr]$Hwnd, [string[]]$Names) {
   $parent = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
   if ($null -eq $parent) { return $null }
@@ -218,7 +222,7 @@ function Click-GuideButton([string[]]$Names, [string]$EventName, [int]$Timeout, 
     }
     Start-Sleep -Milliseconds 125
   }
-  $visible = @([KeylineFirstOpen]::Windows() | ForEach-Object { @{ title = $_.Title; pid = $_.ProcessId } })
+  $visible = @(Get-KeylineWindows)
   Write-Trace 'guide-button-missing' @{ expected = $Names; visible = $visible }
   throw "Could not find the graphical installer button: $($Names -join ', ')."
 }
