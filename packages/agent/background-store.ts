@@ -222,7 +222,7 @@ const SCHEDULE_TASK_LIST = `WITH routine_schedule_runs AS (
       SELECT 1 FROM agent_mailbox mail WHERE mail.root_task_id = occurrence.id
         AND mail.kind = 'boss_instruction' AND mail.from_agent_id IS NULL
         AND COALESCE(json_extract(mail.metadata_json, '$.triggerKind'), '')
-          NOT IN ('async_command_completed', 'async_wakeup_triggered')
+          NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
     )
     AND COALESCE((SELECT status FROM automation_deliveries receipt
       WHERE receipt.task_id = occurrence.id ORDER BY receipt.id DESC LIMIT 1), '')
@@ -287,7 +287,10 @@ export function deriveAutomationTaskSource(
   if (ghMatch?.[1]) {
     return { kind: "github_watcher", ruleId: ghMatch[1] };
   }
-  const sflowMatch = req.match(/^sflow:(flow:plugin:[a-f0-9]{64}|flow:[^:]+|[^:]+):/);
+  const sflowMatch =
+    req.match(/^sflow:(.+):\d{10,16}:[0-9a-f]{8}$/)
+    ?? req.match(/^sflow:(.+):[0-9a-f]{36}$/)
+    ?? req.match(/^sflow:(flow:plugin:[a-f0-9]{64}|flow:[^:]+|[^:]+):/);
   if (sflowMatch?.[1]) {
     return { kind: "signal_flow", ruleId: sflowMatch[1] };
   }
@@ -912,16 +915,21 @@ export class BackgroundStore {
         FROM ranked_schedule_runs WHERE ranked_schedule_runs.id = background_tasks.id) AS scheduleListMode` : ""}
       FROM background_tasks
       WHERE ${conditions.join(" AND ")}
-      ORDER BY CASE matter_phase
-        WHEN 'needs_boss' THEN 0
-        WHEN 'interrupted' THEN 1
-        WHEN 'recovering' THEN 2
-        WHEN 'running' THEN 3
-        WHEN 'planning' THEN 4
-        WHEN 'triaged' THEN 5
-        WHEN 'finalizing' THEN 6
-        WHEN 'stopped' THEN 7
-        WHEN 'completed' THEN 8
+      ORDER BY CASE
+        WHEN matter_phase = 'needs_boss' THEN 0
+        WHEN matter_phase = 'interrupted' THEN 1
+        WHEN matter_phase = 'recovering' THEN 2
+        WHEN matter_phase = 'running' THEN 3
+        WHEN EXISTS (
+          SELECT 1 FROM async_wakeup_watches w
+          WHERE w.status = 'active'
+            AND (w.root_task_id = background_tasks.id OR w.task_id = background_tasks.id)
+        ) THEN 3
+        WHEN matter_phase = 'planning' THEN 4
+        WHEN matter_phase = 'triaged' THEN 5
+        WHEN matter_phase = 'finalizing' THEN 6
+        WHEN matter_phase = 'stopped' THEN 7
+        WHEN matter_phase = 'completed' THEN 8
         ELSE 9
       END, updated_at DESC
       LIMIT ?`).all(...scheduleParams, ...params) as unknown as TaskRow[];

@@ -2010,11 +2010,12 @@ export class AgentEngine {
               requestId: pluginOrigin.requestId, deliveryMode: "queue", assigneeAgentId: pluginOrigin.agentId,
               executionSafetyMode: "readonly", promptLead: "已订阅的资料发生变化。请只读分析以下外部内容。",
               titlePrefix: "订阅更新", bossSummary: "已收到订阅更新，正在核对变化。",
+              triggerMeta: { triggerKind: "signal_flow_wake" },
             });
           }
           return;
         }
-        await this.handleMatterInstruct(matterId, instruction, [], "queue");
+        await this.handleMatterInstruct(matterId, instruction, [], "queue", { triggerKind: "signal_flow_wake" });
       },
       writeKnowledge: async ({ orgId, destination, projectId, wikiPath, agentId, prompt, stageForReview, flow, signal }) => {
         if (destination === "project_wiki" && projectId && stageForReview) {

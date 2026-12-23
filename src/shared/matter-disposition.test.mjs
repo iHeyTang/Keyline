@@ -963,4 +963,18 @@ test("splitTaskRailActiveMatters isolates un-intervened automated runs, promotes
   const unpromotedActivity = computeAutomationRuleActivityMap([promoted, schedApproval], { excludePromoted: true });
   assert.equal(unpromotedActivity.has("schedule:sched-1"), false);
   assert.equal(unpromotedActivity.get("schedule:sched-2")?.total, 1);
+
+  // Signal-flow tasks in `等待唤醒中` (activeWakeupWatches) — including promoted ones or signalOrigin-only links — map to blue `in_progress`.
+  const wakeupSignalTask = makeMatter("sflow-wakeup", {
+    matterPhase: "completed",
+    disposition: "needs_action",
+    userIntervened: true,
+    activeWakeupWatches: [{ watchId: "w-1", label: "等待 GitHub 回复", status: "active" }],
+    signalOrigin: { flowId: "flow:keyline:issue-confirm", sourceId: "flow:keyline:issue-confirm", entityKey: "issue:42" },
+    task: { status: "completed", updatedAt: 400 },
+  });
+  const wakeupMap = computeAutomationRuleActivityMap([wakeupSignalTask]);
+  assert.equal(wakeupMap.get("signal_flow:flow:keyline:issue-confirm")?.iconKind, "in_progress");
+  assert.equal(wakeupMap.get("signal_flow:flow:keyline:issue-confirm")?.tone, "busy");
+  assert.equal(wakeupMap.get("signal_flow:flow:keyline:issue-confirm")?.total, 1);
 });
