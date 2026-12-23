@@ -154,16 +154,31 @@ import {
 import { isExecutionSafetyMode } from "../shared/execution-safety-modes";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import { CommandPaletteModal } from "./CommandPaletteModal";
-import { QuickStartGuideCard, QuickStartGuideModal } from "./QuickStartGuideCard";
+import {
+  QuickStartGuideCard,
+  QuickStartGuideModal,
+  SidebarExploreStrip,
+  useLiveLauncherCombo,
+} from "./QuickStartGuideCard";
+import { WorkspaceSpotlightTour } from "./WorkspaceSpotlightTour";
 import {
   computeQuickStartProgress,
+  dismissWorkspaceExploreStrip,
   loadQuickStartState,
+  loadWorkspaceExploreState,
   markQuickStartStepDone,
+  markWorkspaceExploreStepDone,
+  markWorkspaceTourCompleted,
   reopenQuickStartGuide,
+  reopenWorkspaceExploreStrip,
+  resolveWorkspaceExploreProgress,
   saveQuickStartState,
+  saveWorkspaceExploreState,
   type GuideModalTab,
   type QuickStartGuideState,
   type QuickStartStepId,
+  type WorkspaceExploreState,
+  type WorkspaceExploreStepId,
 } from "../shared/quick-start-guide";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import {
@@ -681,15 +696,28 @@ export function AgentWorkspaceWindow({
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [guideModalTab, setGuideModalTab] = useState<GuideModalTab | null>(null);
   const [guideInitialStep, setGuideInitialStep] = useState<QuickStartStepId>("flash_launcher");
+  const [spotlightTourOpen, setSpotlightTourOpen] = useState(false);
   const [quickStartState, setQuickStartState] = useState<QuickStartGuideState>(() =>
     loadQuickStartState(typeof window !== "undefined" ? window.localStorage : null),
   );
+  const [workspaceExploreState, setWorkspaceExploreState] = useState<WorkspaceExploreState>(() =>
+    loadWorkspaceExploreState(typeof window !== "undefined" ? window.localStorage : null),
+  );
   const quickStartProgress = useMemo(() => computeQuickStartProgress(quickStartState), [quickStartState]);
+  const liveLauncherCombo = useLiveLauncherCombo(spotlightTourOpen);
 
   const updateQuickStartState = useCallback((updater: (prev: QuickStartGuideState) => QuickStartGuideState) => {
     setQuickStartState((prev) => {
       const next = updater(prev);
       saveQuickStartState(typeof window !== "undefined" ? window.localStorage : null, next);
+      return next;
+    });
+  }, []);
+
+  const updateWorkspaceExploreState = useCallback((updater: (prev: WorkspaceExploreState) => WorkspaceExploreState) => {
+    setWorkspaceExploreState((prev) => {
+      const next = updater(prev);
+      saveWorkspaceExploreState(typeof window !== "undefined" ? window.localStorage : null, next);
       return next;
     });
   }, []);
@@ -728,17 +756,20 @@ export function AgentWorkspaceWindow({
       if (!active) return;
       if (payload === "launcher") {
         updateQuickStartState((prev) => markQuickStartStepDone(prev, "flash_launcher"));
+        updateWorkspaceExploreState((prev) => markWorkspaceExploreStepDone(prev, "desktop_entry"));
       } else if (payload === "screenshot") {
         updateQuickStartState((prev) => markQuickStartStepDone(prev, "screenshot_ask"));
+        updateWorkspaceExploreState((prev) => markWorkspaceExploreStepDone(prev, "desktop_entry"));
       } else if (payload === "context") {
         updateQuickStartState((prev) => markQuickStartStepDone(prev, "context_menu"));
+        updateWorkspaceExploreState((prev) => markWorkspaceExploreStepDone(prev, "desktop_entry"));
       }
     });
     return () => {
       active = false;
       void sub.then((fn) => fn()).catch(() => {});
     };
-  }, [updateQuickStartState]);
+  }, [updateQuickStartState, updateWorkspaceExploreState]);
   const [playbookEditorDraft, setPlaybookEditorDraft] = useState<PlaybookInitialDraft | null>(null);
   const [pendingPlaybookRun, setPendingPlaybookRun] = useState<{ playbook: QuickAction; trailingBody: string; destination?: { orgId: string; agent: string; project?: string } } | null>(null);
   const [activeMicroToolId, setActiveMicroToolId] = useState<string | null>(null);
@@ -2850,6 +2881,7 @@ export function AgentWorkspaceWindow({
 
   const handleComposerSubmit = async (submission: AgentDraft) => {
     if (sending || !currentChannel) return;
+    updateWorkspaceExploreState((prev) => markWorkspaceExploreStepDone(prev, "partner_chat"));
     const targetChannelId = currentChannel.id;
 
     let activeCommand = submission.command ?? null;
@@ -6740,6 +6772,40 @@ export function AgentWorkspaceWindow({
   const hideSidebar = isOnboardingCard
     || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
+  const exploreProgress = useMemo(() => resolveWorkspaceExploreProgress(workspaceExploreState, {
+    hasChatTurn: hasRuns,
+    hasToolOrPlaybook: (bundle?.tools?.length ?? 0) > 0 || agentPlaybooks.length > 0,
+    hasProject: projects.length > 0,
+    hasTask: matters.length > 0,
+    hasDesktopEntry: quickStartState.completedIds.some((id) => id !== "composer_syntax"),
+  }), [agentPlaybooks.length, bundle?.tools?.length, hasRuns, matters.length, projects.length, quickStartState.completedIds, workspaceExploreState]);
+
+  const startWorkspaceTour = () => {
+    if (hideSidebar) return;
+    if (winNav.compact && !winNav.open) winNav.setExpanded(true);
+    setSpotlightTourOpen(true);
+  };
+
+  const handleExploreAction = (stepId: WorkspaceExploreStepId) => {
+    if (stepId === "partner_chat") {
+      setPartnerConfigMode(null);
+      setSection("chat");
+      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+    } else if (stepId === "tools_try") {
+      setXrayMatterId(null);
+      setPartnerConfigMode(null);
+      setToolsRailRevealSeq((n) => n + 1);
+      setSection("tools");
+    } else if (stepId === "project_create") {
+      setProjectModal({ mode: "create" });
+    } else if (stepId === "task_create") {
+      openNewTaskModal();
+    } else if (stepId === "desktop_entry") {
+      setGuideInitialStep("flash_launcher");
+      setGuideModalTab("quickstart");
+    }
+  };
+
   const sidebarComputerMenu = useMemo(() => {
     if (isTauri() && !hideSidebar) return nativeComputerMenu(cloudStatus, openRemoteDevice);
     return computerMenu;
@@ -6966,7 +7032,7 @@ export function AgentWorkspaceWindow({
       onConsumeManageRequest={() => setToolsLaunchRequest(null)}
       openShortcuts={pendingToolsShortcuts}
       onConsumeOpenShortcuts={() => setPendingToolsShortcuts(false)}
-      onCreateMicroTool={() => openNewMicroToolTask()}
+      onCreateMicroTool={(brief) => openNewMicroToolTask(brief ? { brief } : undefined)}
       onToolsChanged={() => { void loadBundle(); }}
       onOpenLink={openExternalLink}
       onCreateToolTask={activeAgents.length > 0 ? createToolTask : undefined}
@@ -7169,6 +7235,7 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
+              data-tour-target="tasks"
               data-split-counts={tasksNavBadge.decisionCount > 0 && tasksNavBadge.newReplyCount > 0 || undefined}
               title={attentionCounts
                 ? tr("任务 · {counts} ({shortcut}1)", "Tasks · {counts} ({shortcut}1)", { counts: attentionCounts, shortcut: macShortcut })
@@ -7208,6 +7275,7 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
+              data-tour-target="partners"
               title={partnersNavActivity.tooltipSuffix
                 ? tr("伙伴 · {suffix} ({shortcut}2)", "Partners · {suffix} ({shortcut}2)", { suffix: partnersNavActivity.tooltipSuffix, shortcut: macShortcut })
                 : tr("伙伴 ({shortcut}2)", "Partners ({shortcut}2)", { shortcut: macShortcut })}
@@ -7233,6 +7301,7 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
+              data-tour-target="tools"
               title={tr("工具 ({shortcut}3)", "Tools ({shortcut}3)", { shortcut: macShortcut })}
               aria-current={section === "tools" ? "page" : undefined}
               onClick={() => {
@@ -7284,7 +7353,7 @@ export function AgentWorkspaceWindow({
           </div>
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
-            <div className="pp-sidebar-projects" aria-label={tr("项目空间", "Project Spaces")}>
+            <div className="pp-sidebar-projects" data-tour-target="projects" aria-label={tr("项目空间", "Project Spaces")}>
               <div className="pp-sidebar-section-head">
                 <span className="pp-sidebar-section-title">{tr("项目", "Projects")}</span>
                 <Tooltip content={tr("新建项目（隔离目录、AGENTS.md 与 Wiki）", "New Project (isolated directory, AGENTS.md & Wiki)")} placement="down" renderAnchor={(props) => (
@@ -7301,14 +7370,19 @@ export function AgentWorkspaceWindow({
               </div>
 
               {activeProjects.length === 0 ? (
-                <button
-                  type="button"
-                  className="pp-sidebar-project-empty"
-                  onClick={() => setProjectModal({ mode: "create" })}
-                >
-                  <span aria-hidden="true">+</span>
-                  <span>{tr("新建项目", "New Project")}</span>
-                </button>
+                <>
+                  <button
+                    type="button"
+                    className="pp-sidebar-project-empty"
+                    onClick={() => setProjectModal({ mode: "create" })}
+                  >
+                    <span aria-hidden="true">+</span>
+                    <span>{tr("新建项目", "New Project")}</span>
+                  </button>
+                  <p className="pp-sidebar-project-hint">
+                    {tr("独立目录 · 资料库 Wiki · 共享规则", "Dedicated folder · Wiki · Shared rules")}
+                  </p>
+                </>
               ) : (
                 <div
                   ref={projectDrag.listRef}
@@ -7477,6 +7551,14 @@ export function AgentWorkspaceWindow({
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
           />
+          {!showFirstAgentOnboarding && activeAgents.length > 0 && !workspaceExploreState.stripDismissed && !exploreProgress.allDone && (
+            <SidebarExploreStrip
+              done={exploreProgress.done}
+              total={exploreProgress.total}
+              onOpen={() => setGuideModalTab("concepts")}
+              onDismiss={() => updateWorkspaceExploreState((prev) => dismissWorkspaceExploreStrip(prev))}
+            />
+          )}
           <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
             <Tooltip
               content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
@@ -7486,10 +7568,10 @@ export function AgentWorkspaceWindow({
                   {...anchorProps}
                   type="button"
                   className="pp-foot-util-btn"
+                  data-tour-target="guide"
                   onClick={() => {
-                    const showQuickStartFirst = !quickStartState.dismissed && !quickStartProgress.allDone;
                     setGuideInitialStep("flash_launcher");
-                    setGuideModalTab(showQuickStartFirst ? "quickstart" : "shortcuts");
+                    setGuideModalTab(!exploreProgress.allDone ? "concepts" : !quickStartState.dismissed && !quickStartProgress.allDone ? "quickstart" : "shortcuts");
                   }}
                 >
                   <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -7498,8 +7580,8 @@ export function AgentWorkspaceWindow({
                   </svg>
                   <span className="pp-foot-util-label">
                     <span>{tr("指南", "Guide")}</span>
-                    {!showFirstAgentOnboarding && activeAgents.length > 0 && !quickStartState.dismissed && !quickStartProgress.allDone && matters.length > 0 && (
-                      <span className="qs-sidebar-dot" aria-label={tr("快速上手 {done}/{total}", "Quick Start {done}/{total}", { done: quickStartProgress.done, total: quickStartProgress.total })} />
+                    {!showFirstAgentOnboarding && activeAgents.length > 0 && workspaceExploreState.stripDismissed && !exploreProgress.allDone && (
+                      <span className="qs-sidebar-dot" aria-label={tr("上手探索 {done}/{total}", "Getting started {done}/{total}", { done: exploreProgress.done, total: exploreProgress.total })} />
                     )}
                   </span>
                 </button>
@@ -7672,11 +7754,20 @@ export function AgentWorkspaceWindow({
             emptyGuide={!quickStartState.dismissed ? (
               <QuickStartGuideCard
                 onDismiss={() => updateQuickStartState((prev) => ({ ...prev, dismissed: true }))}
+                onOpenConcepts={() => setGuideModalTab("concepts")}
                 onOpenGuide={(stepId) => {
                   setGuideInitialStep(stepId ?? "flash_launcher");
                   setGuideModalTab("quickstart");
                 }}
                 onOpenShortcuts={() => setGuideModalTab("shortcuts")}
+                onStartTour={startWorkspaceTour}
+                onCreateProject={() => setProjectModal({ mode: "create" })}
+                onOpenTools={() => {
+                  setXrayMatterId(null);
+                  setPartnerConfigMode(null);
+                  setToolsRailRevealSeq((n) => n + 1);
+                  setSection("tools");
+                }}
               />
             ) : undefined}
             projectScopedBySidebar={taskProjectFilter !== "all" && taskProjectFilter !== "unassigned"}
@@ -7924,6 +8015,15 @@ export function AgentWorkspaceWindow({
             : undefined;
           const stagePartner = stagePrimaryAgent ?? secretaryAgent;
           const stageChannelId = stageChannel?.id ?? channelId;
+          const isStageExternal = Boolean(stageChannel && externalChannels.some((ch) => ch.id === stageChannel.id));
+          const showFirstChatStarters = Boolean(
+            !embedded
+            && !isStageExternal
+            && (
+              (firstChatId && stageChannelId === firstChatId)
+              || (!hasRuns && activeAgents.length === 1 && matters.length === 0 && projects.length === 0 && (bundle?.tools?.length ?? 0) === 0)
+            ),
+          );
           const stageRailOrderIndex = (() => {
             if (stageChannel) {
               const extIdx = externalChannels.findIndex((ch) => ch.id === stageChannel.id);
@@ -8588,6 +8688,16 @@ export function AgentWorkspaceWindow({
                         })}
                       </div>
                     )}
+                    {!convQuery.trim() && activeAgents.length === 1 && (
+                      <button
+                        type="button"
+                        className="pp-partner-grow-hint"
+                        onClick={openCreatePartner}
+                      >
+                        <strong>{tr("+ 添加更多专长伙伴", "+ Add More Specialist Partners")}</strong>
+                        <small>{tr("按岗位分工，各自配引擎、技能与飞书/微信渠道", "Assign roles with dedicated runtimes, skills & channels")}</small>
+                      </button>
+                    )}
                   </div>
 
                   {unassignedExternalChannels.length > 0 && (
@@ -8825,7 +8935,19 @@ export function AgentWorkspaceWindow({
                                   ? stageChannel.title
                                   : (stagePrimaryAgent?.name ? tr("与 {name} 对话", "Chat with {name}", { name: stagePrimaryAgent.name }) : (stageChannel?.title ?? tr("你好，有什么可以帮你？", "Hi, how can I help?")))}
                               </h2>
-                              {firstChatId && stageChannelId === firstChatId ? <FirstChatStarters onPrefill={prefillChatPrompt} /> : <>
+                              {showFirstChatStarters ? (
+                                <FirstChatStarters
+                                  onPrefill={prefillChatPrompt}
+                                  onCreateMicroTool={(brief) => openNewMicroToolTask({ brief })}
+                                  onCreateProject={() => setProjectModal({ mode: "create" })}
+                                  onCreateTask={(initialText) => openNewTaskModal(stagePrimaryAgent?.id, initialText)}
+                                  onStartTour={startWorkspaceTour}
+                                  onOpenDesktopGuide={() => {
+                                    setGuideInitialStep("flash_launcher");
+                                    setGuideModalTab("quickstart");
+                                  }}
+                                />
+                              ) : <>
                                 <p>
                                   {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
                                 </p>
@@ -10307,8 +10429,9 @@ export function AgentWorkspaceWindow({
           onOpenCheatsheet={() => setGuideModalTab("shortcuts")}
           onOpenQuickStart={() => {
             updateQuickStartState((prev) => reopenQuickStartGuide(prev));
+            updateWorkspaceExploreState((prev) => reopenWorkspaceExploreStrip(prev));
             setGuideInitialStep("flash_launcher");
-            setGuideModalTab("quickstart");
+            setGuideModalTab("concepts");
           }}
           onSelectOrg={(orgId) => { void handleSelectOrg(orgId); }}
           onOpenTeams={openTeams}
@@ -10492,10 +10615,11 @@ export function AgentWorkspaceWindow({
 
       <QuickStartGuideModal
         open={guideModalTab !== null}
-        activeTab={guideModalTab ?? "quickstart"}
+        activeTab={guideModalTab ?? "concepts"}
         onTabChange={setGuideModalTab}
         initialStep={guideInitialStep}
         state={quickStartState}
+        completedExploreIds={exploreProgress.completedIds}
         onClose={() => setGuideModalTab(null)}
         onOpenShortcutSettings={() => {
           setSettingsPage("shortcuts");
@@ -10505,6 +10629,15 @@ export function AgentWorkspaceWindow({
           setSettingsPage("context");
           setSection("settings");
         }}
+        onStartTour={startWorkspaceTour}
+        onExploreAction={handleExploreAction}
+      />
+
+      <WorkspaceSpotlightTour
+        open={spotlightTourOpen && !hideSidebar}
+        launcherCombo={liveLauncherCombo}
+        onClose={() => setSpotlightTourOpen(false)}
+        onComplete={() => updateWorkspaceExploreState((prev) => markWorkspaceTourCompleted(prev))}
       />
 
       {editingOrg && (

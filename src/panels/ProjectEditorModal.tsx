@@ -406,6 +406,12 @@ export function ProjectEditorModal({
         open={open}
         className="pp-org-modal pp-project-modal"
         title={isEditing ? tr("项目设置", "Project Settings") : tr("新建项目", "New Project")}
+        description={!isEditing
+          ? tr(
+              "围绕长期事情建独立空间：可绑定本地目录，并沉淀 AGENTS.md 与项目资料库 Wiki，归属其中的任务与伙伴自动共享上下文。",
+              "Create a dedicated space for ongoing work with an optional folder, AGENTS.md, and Wiki shared automatically by its Partners and tasks.",
+            )
+          : undefined}
         onCancel={() => {
           if (!confirmAction && !saving) onClose();
         }}
@@ -434,6 +440,35 @@ export function ProjectEditorModal({
       )}
     >
       <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
+        {!isEditing && (
+          <div className="pp-project-presets" role="group" aria-label={tr("常见项目场景", "Common project templates")}>
+            <div className="pp-onboard-chip-row">
+              {[
+                { label: tr("产品研发", "Product & Dev"), color: "#2563eb" },
+                { label: tr("运营与策划", "Operations"), color: "#0f766e" },
+                { label: tr("内容创作", "Content Studio"), color: "#6d28d9" },
+                { label: tr("个人学习", "Personal Study"), color: "#b45309" },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  className="pp-onboard-chip"
+                  data-selected={name.trim() === preset.label || undefined}
+                  onClick={() => {
+                    autoFilledNameRef.current = null;
+                    setName(preset.label);
+                    setColor(preset.color);
+                    requestAnimationFrame(() => nameRef.current?.focus());
+                  }}
+                >
+                  <span className="pp-project-preset-dot" style={{ background: preset.color }} aria-hidden="true" />
+                  <span>{preset.label}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="pp-onboard-field">
           <label className="pp-onboard-label" htmlFor="pp-project-cwd">
             {tr("工作目录", "Working Directory")}

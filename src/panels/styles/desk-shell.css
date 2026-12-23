@@ -1127,6 +1127,49 @@
   color: var(--keyline-text-primary);
 }
 
+.pp-sidebar-project-hint {
+  margin: 5px 2px 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--pp-ink-faint);
+}
+
+.pp-partner-grow-hint {
+  appearance: none;
+  width: 100%;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px dashed var(--pp-hairline-strong);
+  border-radius: 9px;
+  background: transparent;
+  color: var(--keyline-text-secondary);
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.pp-partner-grow-hint:hover {
+  background: var(--pp-nav-hover-bg);
+  border-color: var(--pp-ink-faint);
+  color: var(--keyline-text-primary);
+}
+
+.pp-partner-grow-hint strong {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: inherit;
+}
+
+.pp-partner-grow-hint small {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pp-ink-faint);
+}
+
 .pp-sidebar-project-list {
   display: flex;
   flex-direction: column;

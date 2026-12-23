@@ -159,7 +159,7 @@ export function ToolsWorkspaceView({
   onDiscover?: (kind: "tool" | "playbook") => void;
   openShortcuts?: boolean;
   onConsumeOpenShortcuts?: () => void;
-  onCreateMicroTool: () => void;
+  onCreateMicroTool: (brief?: string) => void;
   onToolsChanged?: () => void;
   onOpenLink?: (url: string) => void;
   onCreatePlaybook?: () => void;
@@ -736,7 +736,7 @@ export function ToolsWorkspaceView({
                     {tr("去广场发现", "Browse Marketplace")}
                   </Button>
                 )}
-                <Button variant="glass" size="small" onClick={onCreateMicroTool}>
+                <Button variant="glass" size="small" onClick={() => onCreateMicroTool()}>
                   {tr("+ 新建小工具", "+ New Micro-Tool")}
                 </Button>
               </>
@@ -930,7 +930,7 @@ export function ToolsWorkspaceView({
                     type="button"
                     className="pp-task-rail-filter-trigger pp-task-rail-create-btn"
                     aria-label={tr("新建小工具", "New Micro-Tool")}
-                    onClick={onCreateMicroTool}
+                    onClick={() => onCreateMicroTool()}
                   >
                     <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
                       <path d="M8 3.2v9.6M3.2 8h9.6" />
@@ -1149,10 +1149,66 @@ export function ToolsWorkspaceView({
             </div>
           ) : (
             <div className="tools-ws-empty-stage">
-              <div className="tools-ws-empty-title">{tr("暂无小工具", "No Micro-Tools yet")}</div>
-              <Button variant="filled" size="small" onClick={onCreateMicroTool}>
-                {tr("+ 新建小工具", "+ New Micro-Tool")}
-              </Button>
+              <div className="tools-ws-empty-preview" aria-hidden="true">
+                <div className="tools-ws-empty-preview-head">
+                  <span className="tools-ws-empty-preview-dot" />
+                  <span className="tools-ws-empty-preview-bar" />
+                  <span className="tools-ws-empty-preview-badge">0-Token</span>
+                </div>
+                <div className="tools-ws-empty-preview-row" data-checked="true">
+                  <span className="tools-ws-empty-preview-box" />
+                  <span className="tools-ws-empty-preview-line" style={{ width: "68%" }} />
+                </div>
+                <div className="tools-ws-empty-preview-row">
+                  <span className="tools-ws-empty-preview-box" />
+                  <span className="tools-ws-empty-preview-line" style={{ width: "52%" }} />
+                </div>
+              </div>
+              <div className="tools-ws-empty-title">
+                {tr("把高频结果沉淀为 0-Token 本地小工具", "Save recurring work as 0-Token local tools")}
+              </div>
+              <p className="tools-ws-empty-desc">
+                {tr(
+                  "清单、表单、对比表或小看板都能让伙伴做成纯本地交互界面——常驻这里或钉成独立小窗，下次打开直接接着用，不重聊也不耗额度。",
+                  "Turn checklists, forms, comparison tables, or mini-boards into local interactive panels you can reopen or pin anytime without spending tokens.",
+                )}
+              </p>
+              <div className="tools-ws-empty-actions">
+                <Button variant="filled" size="small" onClick={() => onCreateMicroTool()}>
+                  {tr("+ 让伙伴做一个小工具", "+ Ask a Partner to Build One")}
+                </Button>
+                {onDiscover && (
+                  <Button variant="glass" size="small" onClick={() => onDiscover("tool")}>
+                    {tr("从广场安装现成的", "Browse Marketplace")}
+                  </Button>
+                )}
+                <Button variant="text" size="small" onClick={() => setShortcutsActive(true)}>
+                  {tr("查看快捷指令 (/)", "Quick Actions (/)")}
+                </Button>
+              </div>
+              <div className="tools-ws-empty-examples">
+                <span className="tools-ws-empty-examples-label">{tr("试试做：", "Try building:")}</span>
+                <button
+                  type="button"
+                  className="tools-ws-empty-chip"
+                  onClick={() => onCreateMicroTool(tr(
+                    "帮我做一个「周会行动项清单」小工具：支持勾选完成状态、按负责人筛选、快速新增事项并本地保存进度。",
+                    "Build a \"Weekly Action Checklist\" tool with checkable items, owner filter, quick add, and local persistence.",
+                  ))}
+                >
+                  {tr("周会行动项清单", "Weekly Action Checklist")}
+                </button>
+                <button
+                  type="button"
+                  className="tools-ws-empty-chip"
+                  onClick={() => onCreateMicroTool(tr(
+                    "帮我做一个「方案/报价对比表」小工具：支持自由增删方案列和评分维度、自动计算加权总分并一键复制结论。",
+                    "Build an \"Option & Quote Comparison\" tool with editable options, weighted criteria scores, and one-click summary copy.",
+                  ))}
+                >
+                  {tr("方案对比打分表", "Option Comparison Matrix")}
+                </button>
+              </div>
             </div>
           )}
         </section>
