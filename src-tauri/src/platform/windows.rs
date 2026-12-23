@@ -1,5 +1,6 @@
 pub(crate) mod notifications;
 pub(crate) mod screenshot;
+mod webview_graphics;
 pub(crate) mod webview_browser;
 
 use std::{
@@ -26,6 +27,8 @@ use windows_sys::Win32::{
         },
     },
 };
+
+pub(crate) use webview_graphics::{configure_webview_graphics, software_webview_arguments};
 
 pub(crate) use notifications::{
     deliver_native_notification, deliver_native_notification_verified,

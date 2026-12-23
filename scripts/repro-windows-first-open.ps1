@@ -1,6 +1,7 @@
 ﻿[CmdletBinding()]
 param(
   [string]$InstallerPath,
+  [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$ExpectedInstallerSha256,
   [Alias('EvidenceDir')][string]$OutputDirectory = (Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'),
   [ValidateRange(12, 90)][int]$CaptureSeconds = 35,
   [ValidateRange(60, 500)][int]$FrameIntervalMs = 100,
@@ -414,6 +415,11 @@ Write-Trace 'display-adapters' @{ devices=$devices }
 
 $downloadUri = 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.4/Keyline-Setup-x86_64-pc-windows-msvc.exe'
 $expected = '1c81d91ec78bc8b97d3d1ce6086f66d9ee220447397f29c62671a21bb24201eb'
+$isCandidate = [bool]$ExpectedInstallerSha256
+if ($isCandidate) {
+  if (-not $InstallerPath) { throw 'A candidate digest requires a local installer path.' }
+  $expected = $ExpectedInstallerSha256.ToLowerInvariant()
+}
 Write-Trace 'environment' @{ os = [Environment]::OSVersion.VersionString; session = [Diagnostics.Process]::GetCurrentProcess().SessionId; virtualScreen="$([System.Windows.Forms.SystemInformation]::VirtualScreen)"; optionalCdp=$EnableWebViewCdp.IsPresent }
 if ($InstallerPath) {
   $exe = (Get-Item -LiteralPath $InstallerPath).FullName
@@ -423,15 +429,17 @@ if ($InstallerPath) {
   Invoke-WebRequest -UseBasicParsing -Uri $downloadUri -OutFile $exe -TimeoutSec 120
 }
 $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash.ToLowerInvariant()
-if ($actual -cne $expected) { throw 'Official installer SHA-256 mismatch.' }
-Write-Trace 'official-installer-verified' @{ sha256=$actual; bytes=(Get-Item -LiteralPath $exe).Length }
+if ($actual -cne $expected) { throw 'Installer SHA-256 mismatch.' }
+$kind = if ($isCandidate) { 'candidate-installer-verified' } else { 'official-installer-verified' }
+Write-Trace $kind @{ sha256=$actual; bytes=(Get-Item -LiteralPath $exe).Length }
 if ($EnableWebViewCdp) {
     # Diagnostic run only. Both original installer and installed app inherit this opt-in.
     # Use a separate fresh runner for the unmodified baseline.
     $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = '--remote-debugging-port=9222'
 }
 $setup = Start-Process -FilePath $exe -PassThru
-Write-Trace 'official-installer-launched' @{ pid=$setup.Id }
+$kind = if ($isCandidate) { 'candidate-installer-launched' } else { 'official-installer-launched' }
+Write-Trace $kind @{ pid=$setup.Id }
 $installerMode = Wait-InstallerMode $setup.Id
 Write-Trace 'installer-mode' @{ choice=$installerMode; pid=$setup.Id }
 if ($installerMode -eq 'custom-guide') {
@@ -445,13 +453,9 @@ if ($env:KEYLINE_QA_MANUAL_FIRST_LAUNCH -eq '1') {
   if ($installerMode -ne 'native-nsis') { throw 'The renderer comparison requires the standard Finish page.' }
   if (!$setup.WaitForExit(15000)) { throw 'Installer did not exit after the Finish click' }
   if (Get-Process -Name keyline -ErrorAction SilentlyContinue) { throw 'Expected the app to have never started before this comparison' }
-  $appStart = New-Object System.Diagnostics.ProcessStartInfo
-  $appStart.FileName = $appPath
-  $appStart.WorkingDirectory = Split-Path -Parent $appPath
-  $appStart.UseShellExecute = $false
-  $appStart.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = $env:KEYLINE_QA_BROWSER_ARGS
-  Write-Trace 'manual-first-launch' @{ flags=$appStart.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']; explicitEnvironment=$true }
-  $keyline = [Diagnostics.Process]::Start($appStart)
+  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $env:KEYLINE_QA_BROWSER_ARGS
+  Write-Trace 'manual-first-launch' @{ flags=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS }
+  $keyline = Start-Process -FilePath $appPath -WorkingDirectory (Split-Path -Parent $appPath) -PassThru
   Write-Trace 'manual-first-launch-process' @{ pid=$keyline.Id }
 }
 $afterClick = $clock.ElapsedMilliseconds
@@ -482,7 +486,7 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
         $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($v.Id)" -ErrorAction SilentlyContinue
         if ($details) {
           $role = if ($details.CommandLine -match '--type=([a-z-]+)') { $Matches[1] } else { 'browser' }
-          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '--disable-gpu(?=[\s"'']|$)'; compositingOff=$details.CommandLine -match '--disable-gpu-compositing(?=[\s"'']|$)'; remoteDebuggingPort=$details.CommandLine -match '--remote-debugging-port=9222'; directCompositionOff=$details.CommandLine -match '--disable-direct-composition'; edgeSwitchBundle=$details.CommandLine -match '--edge-webview-switches' }
+          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '(?:^| )--disable-gpu(?: |$)'; compositingOff=$details.CommandLine -match '(?:^| )--disable-gpu-compositing(?: |$)' }
         }
       }
     }

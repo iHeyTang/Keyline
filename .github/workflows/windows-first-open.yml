@@ -1,34 +1,55 @@
-name: Keyline 0.4.4 Windows first-open diagnostic
+name: Windows first-open candidate against Keyline 0.4.4
 on:
   push:
-    branches: [ci/windows-first-open-v044-renderer]
+    branches: [ci/windows-first-open-v044-candidate]
 
 concurrency:
-  group: windows-first-open-renderer-044
+  group: windows-first-open-candidate-044
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  cold-open:
+  windows:
     runs-on: windows-latest
-    timeout-minutes: 8
-    strategy:
-      fail-fast: false
-      matrix:
-        capture: [gpu-default, gpu-compositing-off, gpu-off, direct-composition-off]
+    timeout-minutes: 35
+    env:
+      BASELINE_COMMIT: 484e7d6842961acc601933d1aa6019ac6e58dc0f
+      NSIS_DIR: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
-          sparse-checkout: |
-            scripts/repro-windows-first-open.ps1
-            scripts/repro-windows-webview-timing.mjs
-          sparse-checkout-cone-mode: false
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+      - name: Pin the Windows candidate to the published 0.4.4 baseline
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor $env:BASELINE_COMMIT HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate must descend from the published v0.4.4 commit.' }
+          $commit = (git rev-parse HEAD).Trim()
+          if ($commit -cne $env:GITHUB_SHA) { throw 'Built checkout differs from workflow commit.' }
+          if ((Get-Content package.json -Raw | ConvertFrom-Json).version -cne '0.4.4') { throw 'Expected v0.4.4 candidate version.' }
+          rustup target add x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Windows toolchain is unavailable.' }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verify-release
+          cache-bin: false
+          save-if: false
+          workspaces: |
+            src-tauri -> target
+            installer/windows -> target
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run prepare:runtime -- --target=x86_64-pc-windows-msvc
+      - run: npm run build
+      - run: node scripts/release-preflight.mjs --seal x86_64-pc-windows-msvc
+      - name: Package the Windows x64 NSIS candidate
+        run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
       - name: Enable client-area animations on the disposable desktop
         shell: powershell
         run: |
@@ -56,42 +77,41 @@ jobs:
           if (![ClientAreaMotion]::Enabled()) { [ClientAreaMotion]::Enable() }
           if (![ClientAreaMotion]::Enabled()) { throw 'Expected client area animations to be enabled' }
           Write-Host 'Client area animations verified enabled before first install'
-      - name: Open the verified public installer and capture first-open phases
+      - name: Click the candidate installer through and capture its own first launch
         shell: powershell
         timeout-minutes: 7
-        env:
-          CAPTURE_MODE: ${{ matrix.capture }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner.' }
+          if ($env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -or $env:WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER -or
+              $env:KEYLINE_QA_MANUAL_FIRST_LAUNCH -or $env:KEYLINE_QA_BROWSER_ARGS -or $env:KEYLINE_QA_DISABLE_STARTUP_PET) {
+            throw 'Expected the default install and application environment.'
+          }
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable runner' }
-          $flags = '--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1'
-          switch ($env:CAPTURE_MODE) {
-            'gpu-default' { }
-            'gpu-compositing-off' { $flags += ' --disable-gpu-compositing' }
-            'gpu-off' { $flags += ' --disable-gpu' }
-            'direct-composition-off' { $flags += ' --disable-direct-composition' }
-            default { throw 'Unexpected renderer mode' }
-          }
-          $env:KEYLINE_QA_MANUAL_FIRST_LAUNCH = '1'
-          $env:KEYLINE_QA_BROWSER_ARGS = $flags
-          $renderTrace = Join-Path $env:RUNNER_TEMP 'keyline-v044-render-timeline.jsonl'
-          $node = (Get-Command node.exe -ErrorAction Stop).Source
-          $monitor = Start-Process $node -ArgumentList @('scripts/repro-windows-webview-timing.mjs', ('"' + $renderTrace + '"'), '9222') -PassThru -WindowStyle Hidden
+          $setup = @(Get-ChildItem -LiteralPath $env:NSIS_DIR -Filter '*-setup.exe' -File)
+          if ($setup.Count -ne 1) { throw 'Expected exactly one candidate installer.' }
+          $installer = $setup[0].FullName
+          $sha = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
           try {
-            ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence
+            ./scripts/repro-windows-first-open.ps1 -InstallerPath $installer -ExpectedInstallerSha256 $sha -OutputDirectory $evidence
           } finally {
-            if (!$monitor.WaitForExit(6500)) { Stop-Process -Id $monitor.Id -ErrorAction SilentlyContinue }
-            if (Test-Path -LiteralPath $renderTrace) {
-              New-Item -ItemType Directory -Path $evidence -Force | Out-Null
-              Move-Item -LiteralPath $renderTrace -Destination $evidence
-            }
+            New-Item -ItemType Directory -Path $evidence -Force | Out-Null
+            [ordered]@{
+              candidateCommit = $env:GITHUB_SHA
+              releaseBaseline = $env:BASELINE_COMMIT
+              sha256 = $sha
+              bytes = $setup[0].Length
+              workflowRun = $env:GITHUB_RUN_ID
+              productVersion = '0.4.4'
+              installerStart = 'default graphical route'
+              motion = 'client area animations enabled'
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'candidate-provenance.json') -Encoding UTF8
           }
-      - name: Upload Keyline window frames and timing evidence
+      - name: Upload graphical first-open evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-${{ matrix.capture }}
+          name: keyline-v044-windows-first-open-candidate
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
