@@ -16,7 +16,9 @@ $project = Join-Path $PSScriptRoot 'windows-first-open-profile\GpuStacks.csproj'
 $helper = Join-Path $work 'exporter\GpuStacks.dll'
 $wpr = (Get-Command wpr.exe -ErrorAction Stop).Source
 $instance = 'KeylineFirstOpen' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
-$recording = $false
+$timeline = Join-Path $OutputDirectory 'timeline.jsonl'
+$stop = Join-Path $work 'stop'
+$profiler = $null
 
 try {
   & dotnet build $project --configuration Release --output (Split-Path $helper) --nologo
@@ -24,18 +26,57 @@ try {
   $url = 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.4/Keyline-Setup-x86_64-pc-windows-msvc.exe'
   Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $exe -TimeoutSec 90
 
-  & $wpr -start CPU -filemode -recordtempto $work -instancename $instance
-  if ($LASTEXITCODE) { throw 'Windows Performance Recorder could not start CPU stack samples.' }
-  $recording = $true
+  # WPR starts only after the real installer launch produces a visible workspace window.
+  $profiler = Start-Job -ArgumentList $wpr, $instance, $work, $etl, $timeline, $stop -ScriptBlock {
+    param($Wpr, $Instance, $Work, $Etl, $Timeline, $Stop)
+    $visible = $null
+    while (-not (Test-Path -LiteralPath $Stop)) {
+      if (Test-Path -LiteralPath $Timeline) {
+        $visible = Select-String -LiteralPath $Timeline -Pattern '"kind":"workspace-window-visible"' -SimpleMatch -List -ErrorAction SilentlyContinue
+        if ($null -ne $visible) { break }
+      }
+      Start-Sleep -Milliseconds 125
+    }
+    if ($null -eq $visible -or (Test-Path -LiteralPath $Stop)) { return }
+
+    $marker = $visible.Line | ConvertFrom-Json
+    $requestedUtc = [DateTime]::UtcNow.ToString('o')
+    $startOutput = & $Wpr -start CPU -filemode -recordtempto $Work -instancename $Instance 2>&1
+    if ($LASTEXITCODE) { throw "Windows Performance Recorder could not start CPU samples: $startOutput" }
+    $startedUtc = [DateTime]::UtcNow.ToString('o')
+    try {
+      while (-not (Test-Path -LiteralPath $Stop)) { Start-Sleep -Milliseconds 125 }
+    } finally {
+      $stopOutput = & $Wpr -stop $Etl -instancename $Instance 2>&1
+      if ($LASTEXITCODE) {
+        & $Wpr -cancel -instancename $Instance 2>&1 | Out-Null
+        throw "Windows Performance Recorder could not save the trace: $stopOutput"
+      }
+      $stopOutput | ForEach-Object { Write-Host $_ }
+    }
+    [pscustomobject]@{
+      trigger = 'workspace-window-visible'
+      workspaceVisibleUtc = $marker.utc
+      startRequestedUtc = $requestedUtc
+      recordingStartedUtc = $startedUtc
+      recordingSavedUtc = [DateTime]::UtcNow.ToString('o')
+    }
+  }
   try {
     & (Join-Path $PSScriptRoot 'repro-windows-first-open.ps1') -InstallerPath $exe -OutputDirectory $OutputDirectory -FrameIntervalMs 500 -CaptureDelayMs 11000
   } finally {
-    & $wpr -stop $etl -instancename $instance
-    if ($LASTEXITCODE -eq 0) { $recording = $false }
+    [IO.File]::WriteAllText($stop, '')
+    if (-not (Wait-Job $profiler -Timeout 65)) {
+      Stop-Job $profiler
+      & $wpr -cancel -instancename $instance 2>&1 | Out-Null
+    }
   }
-  if ($recording -or -not (Test-Path -LiteralPath $etl)) { throw 'Windows Performance Recorder did not write its trace.' }
+  $timing = Receive-Job $profiler -ErrorAction Stop
+  if ($null -eq $timing -or -not (Test-Path -LiteralPath $etl)) { throw 'WPR did not write a trace after the workspace became visible.' }
+  $timing | Select-Object trigger, workspaceVisibleUtc, startRequestedUtc, recordingStartedUtc, recordingSavedUtc |
+    ConvertTo-Json | Set-Content -Encoding UTF8 (Join-Path $OutputDirectory 'wpr-timing.json')
 
-  $open = Get-Content -LiteralPath (Join-Path $OutputDirectory 'timeline.jsonl') |
+  $open = Get-Content -LiteralPath $timeline |
     ForEach-Object { $_ | ConvertFrom-Json } |
     Where-Object { $_.kind -in 'clicked-open', 'clicked-open-native-finish' } |
     Select-Object -First 1
@@ -45,7 +86,7 @@ try {
   & dotnet $helper $etl $openUtc (Join-Path $OutputDirectory 'gpu-cpu-stacks.json')
   if ($LASTEXITCODE) { throw 'The CPU trace did not yield a stack for a Keyline GPU process. See the filtered summary.' }
 } finally {
-  if ($recording) { & $wpr -cancel -instancename $instance }
+  if ($null -ne $profiler) { Remove-Job $profiler -Force -ErrorAction SilentlyContinue }
   # Whole-runner ETL and ETLX stay in this transient directory and are never uploaded.
   Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -64,6 +64,7 @@ jobs:
           name: keyline-v044-windows-first-open-gpu-profile
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/gpu-cpu-stacks.json
+            ${{ runner.temp }}/keyline-v044-first-open/wpr-timing.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl
             ${{ runner.temp }}/keyline-v044-first-open/*.png
             ${{ runner.temp }}/keyline-v044-first-open/frames/*.png

@@ -55,6 +55,7 @@ var report = new
 {
     windowMs = 2_000,
     cpuSampleIntervalMs = trace.SampleProfileInterval.TotalMilliseconds,
+    traceEventsLost = trace.EventsLost,
     matchingGpuPids = targetPids.Order(),
     threads = threads.GroupBy(x => (x.Key.Pid, x.Key.Tid))
         .OrderByDescending(g => g.Sum(x => x.Value.Total)).Take(8).Select(g => new

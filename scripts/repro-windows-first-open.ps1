@@ -146,14 +146,24 @@ public static class KeylineFirstOpen {
         return fg == hwnd || GetAncestor(fg, 2) == hwnd;
     }
     public static void Click(IntPtr hwnd, int x, int y) {
-        SetForegroundWindow(hwnd);
         POINT pt; pt.X=x; pt.Y=y;
+        for (int attempt=0; attempt<24; ++attempt) {
+            if (!Foreground(hwnd)) SetForegroundWindow(hwnd);
+            if (CanClick(hwnd, pt)) {
+                if (!SetCursorPos(x, y)) throw new InvalidOperationException("Cannot position cursor on runner desktop.");
+                if (CanClick(hwnd, pt)) {
+                    mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+                    mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+                    return;
+                }
+            }
+            System.Threading.Thread.Sleep(75);
+        }
+        throw new InvalidOperationException("Named installer button did not become safe to click in the foreground.");
+    }
+    static bool CanClick(IntPtr hwnd, POINT pt) {
         IntPtr target = WindowFromPoint(pt);
-        if (!Foreground(hwnd) || (target != hwnd && GetAncestor(target, 2) != hwnd))
-            throw new InvalidOperationException("Named installer button is not on the visible foreground window.");
-        if (!SetCursorPos(x, y)) throw new InvalidOperationException("Cannot position cursor on runner desktop.");
-        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        return Foreground(hwnd) && (target == hwnd || GetAncestor(target, 2) == hwnd);
     }
     public static PaintSample Capture(WindowInfo w, string path, bool accent) {
         RECT c=w.ClientScreen;
@@ -259,8 +269,8 @@ function Click-VisibleControl($Window, $Item, [string]$EventName) {
   $bounds = $Item.Screen
   $x = [int][Math]::Round(($bounds.Left + $bounds.Right) / 2)
   $y = [int][Math]::Round(($bounds.Top + $bounds.Bottom) / 2)
-  Write-Trace $EventName @{ title = $Window.Title; control = $Item.Name; hwnd = "$($Window.Hwnd)"; pid = $Window.ProcessId; x = $x; y = $y }
   [KeylineFirstOpen]::Click($Window.Hwnd, $x, $y)
+  Write-Trace $EventName @{ title = $Window.Title; control = $Item.Name; hwnd = "$($Window.Hwnd)"; pid = $Window.ProcessId; x = $x; y = $y }
 }
 function Get-RunCheckboxState($Element) {
   switch ([KeylineFirstOpen]::NativeCheckboxState($Element.Hwnd)) {
@@ -376,8 +386,9 @@ function Click-GuideButton([string[]]$Names, [string]$EventName, [int]$Timeout, 
         if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'Named installer button has no visible bounds.' }
         $x = [int][Math]::Round($bounds.X + $bounds.Width / 2)
         $y = [int][Math]::Round($bounds.Y + $bounds.Height / 2)
-        Write-Trace $EventName @{ title = $win.Title; button = $button.Current.Name; hwnd = "$($win.Hwnd)"; pid = $win.ProcessId; x = $x; y = $y }
+        $buttonName = $button.Current.Name
         [KeylineFirstOpen]::Click($win.Hwnd, $x, $y)
+        Write-Trace $EventName @{ title = $win.Title; button = $buttonName; hwnd = "$($win.Hwnd)"; pid = $win.ProcessId; x = $x; y = $y }
         return
       }
     }
