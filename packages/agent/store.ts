@@ -2595,7 +2595,7 @@ export class AgentStore {
       CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
       CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
         AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
-          NOT IN ('async_command_completed', 'async_wakeup_triggered')
+          NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
         THEN 1 ELSE 0 END AS isUserFollowup
       FROM agent_mailbox
       WHERE root_task_id = ?`).all(task.id) as {
@@ -2653,8 +2653,13 @@ export class AgentStore {
     });
     const linkedSignalEntity = this.signalFlows.findEntityByLinkedTarget("matter", task.id, true);
     const linkedFlow = linkedSignalEntity?.flowId ? this.signalFlows.getFlow(linkedSignalEntity.flowId) : undefined;
-    const rawAutomationSource = enriched.automationSource
-      ?? (enriched.scheduleId ? { kind: "schedule" as const, ruleId: enriched.scheduleId } : undefined);
+    const resolvedTask = linkedSignalEntity?.flowId
+      && (!enriched.automationSource
+        || (enriched.automationSource.kind === "signal_flow" && enriched.automationSource.ruleId !== linkedSignalEntity.flowId))
+      ? { ...enriched, automationSource: { kind: "signal_flow" as const, ruleId: linkedSignalEntity.flowId } }
+      : enriched;
+    const rawAutomationSource = resolvedTask.automationSource
+      ?? (resolvedTask.scheduleId ? { kind: "schedule" as const, ruleId: resolvedTask.scheduleId } : undefined);
     let automationOrigin: MatterAutomationOrigin | undefined;
     if (rawAutomationSource && !linkedSignalEntity) {
       if (rawAutomationSource.kind === "schedule") {
@@ -2711,7 +2716,7 @@ export class AgentStore {
     }
 
     return {
-      task: enriched,
+      task: resolvedTask,
       ownerAgentId,
       collaboratorIds: [...collaboratorSet],
       matterPhase: effectiveMatterPhase,

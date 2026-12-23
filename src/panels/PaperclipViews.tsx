@@ -1253,7 +1253,7 @@ export const TasksView = memo(function TasksView({
       : projectScopedMatters.filter(
         (m) => m.ownerAgentId === effectiveAgentFilter || m.collaboratorIds.includes(effectiveAgentFilter),
       );
-    return computeAutomationRuleActivityMap(scope, { excludePromoted: true });
+    return computeAutomationRuleActivityMap(scope);
   }, [projectScopedMatters, effectiveAgentFilter]);
 
   const activeRailSplit = useMemo(

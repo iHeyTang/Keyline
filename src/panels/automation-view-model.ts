@@ -190,8 +190,11 @@ export function formatSignalTargetKindLabel(kind: SignalTargetConfig["kind"]): s
 }
 
 export function getMatterAutomationSource(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): AutomationTaskSource | null {
+  if (matter.signalOrigin?.flowId) {
+    return { kind: "signal_flow", ruleId: matter.signalOrigin.flowId };
+  }
   if (matter.task.automationSource) return matter.task.automationSource;
   if (matter.task.scheduleId) {
     return { kind: "schedule", ruleId: matter.task.scheduleId };
@@ -200,7 +203,7 @@ export function getMatterAutomationSource(
 }
 
 export function getMatterAutomationRuleKey(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): string | null {
   const source = getMatterAutomationSource(matter);
   return source ? formatAutomationRuleKey(source.kind, source.ruleId) : null;

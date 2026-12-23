@@ -189,17 +189,20 @@ export function partitionMyTurnMatters(matters: readonly MatterSummary[]): {
 }
 
 export function getMatterAutomationRuleKeyOrNull(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): string | null {
+  if (matter.signalOrigin?.flowId) {
+    return `signal_flow:${matter.signalOrigin.flowId}`;
+  }
   const src = matter.task.automationSource
     ?? (matter.task.scheduleId ? { kind: "schedule" as const, ruleId: matter.task.scheduleId } : null);
   return src ? `${src.kind}:${src.ruleId}` : null;
 }
 
 export function isAutomatedMatter(
-  matter: Pick<MatterSummary, "task">,
+  matter: Pick<MatterSummary, "task"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): boolean {
-  return Boolean(matter.task.automationSource || matter.task.scheduleId);
+  return Boolean(matter.signalOrigin?.flowId || matter.task.automationSource || matter.task.scheduleId);
 }
 
 /**
@@ -208,7 +211,7 @@ export function isAutomatedMatter(
  * promotes the matter into the main working set).
  */
 export function isCollapsedAutomationMatter(
-  matter: Pick<MatterSummary, "task" | "userIntervened">,
+  matter: Pick<MatterSummary, "task" | "userIntervened"> & Partial<Pick<MatterSummary, "signalOrigin">>,
 ): boolean {
   if (matter.userIntervened) return false;
   return isAutomatedMatter(matter);
