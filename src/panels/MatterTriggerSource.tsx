@@ -5,6 +5,7 @@ import { Popover } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
 import { describeScheduleRule } from "../shared/schedule-helpers";
 import { formatAutomationTriggerTime, formatWatcherFolderLabel } from "./automation-view-model";
+import { browserLinkHref } from "./browser-links";
 
 interface MatterTriggerSourceProps {
   origin?: MatterSignalOrigin;
@@ -148,6 +149,7 @@ export function MatterTriggerSource({
               <button
                 type="button"
                 className="pp-text-link"
+                data-browser-link-href={browserLinkHref(recordUrl)}
                 onClick={() => onOpenLink ? onOpenLink(recordUrl) : window.open(recordUrl, "_blank")}
               >
                 {tr("查看原记录 ↗", "View original ↗")}

@@ -23,6 +23,7 @@ import {
 } from "../shared/approval-presentation";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { browserLinkHref } from "./browser-links";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ApprovalRichText } from "./ApprovalRichText";
 import { ApprovalDetailBlock } from "./ComposerApprovalDock";
@@ -985,6 +986,7 @@ export function InboxView({
                         <button
                           type="button"
                           className="pp-auto-inline-link"
+                          data-browser-link-href={browserLinkHref(act.originUrl)}
                           onClick={() => onOpenLink ? onOpenLink(act.originUrl!) : window.open(act.originUrl, "_blank")}
                         >
                           {t("查看原记录 ↗", "View Source Record ↗")}

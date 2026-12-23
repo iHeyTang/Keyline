@@ -319,3 +319,137 @@ test("Component polish: Select searchable/multiple, Button menu/icon, Table acti
   assert.match(streamHtml, /class="a2ui-stream-badge"/);
   assert.match(streamHtml, /流式内容/);
 });
+
+test("InlineA2UICard exposes data-browser-link-href on web link buttons, callouts, empty states, tables, markdown, and loop items", async () => {
+  const { InlineA2UICard } = await loadModules();
+  const surface = {
+    surfaceId: "link-buttons-surface",
+    rootId: "root",
+    components: {
+      root: {
+        id: "root",
+        type: "Column",
+        children: ["actions", "callout", "empty", "md", "tbl", "loop_row"],
+      },
+      actions: {
+        id: "actions",
+        type: "Row",
+        children: ["btn_prefill", "btn_send", "btn_asc", "btn_browser_ref", "btn_task", "btn_disabled"],
+      },
+      btn_prefill: {
+        id: "btn_prefill",
+        type: "Button",
+        label: "填写实测反馈",
+        action: { name: "prefill_prompt", context: { prompt: "反馈：" } },
+      },
+      btn_send: {
+        id: "btn_send",
+        type: "Button",
+        label: "复核改动",
+        action: { name: "send_prompt", context: { prompt: "请复核" } },
+      },
+      btn_asc: {
+        id: "btn_asc",
+        type: "Button",
+        label: "打开 App Store Connect",
+        action: { name: "open_link", context: { href: "https://appstoreconnect.apple.com/apps" } },
+      },
+      btn_browser_ref: {
+        id: "btn_browser_ref",
+        type: "Button",
+        label: "查看控制台",
+        action: { name: "open_url", context: { url: "keyline://browser/open?url=https%3A%2F%2Fconsole.example.com" } },
+      },
+      btn_task: {
+        id: "btn_task",
+        type: "Button",
+        label: "打开关联任务",
+        action: { name: "open_link", context: { href: "keyline://task/task-42" } },
+      },
+      btn_disabled: {
+        id: "btn_disabled",
+        type: "Button",
+        label: "已禁用链接",
+        disabled: true,
+        action: { name: "open_link", context: { href: "https://disabled.example.com" } },
+      },
+      callout: {
+        id: "callout",
+        type: "Callout",
+        tone: "info",
+        message: "构建已上传",
+        actionLabel: "查看构建",
+        action: { name: "open_link", context: { href: "https://builds.example.com/3" } },
+      },
+      empty: {
+        id: "empty",
+        type: "EmptyState",
+        title: "暂无记录",
+        actionLabel: "前往文档",
+        action: { name: "open_url", context: { url: "https://docs.example.com/guide" } },
+      },
+      md: {
+        id: "md",
+        type: "Markdown",
+        content: "详情见 [发布说明](https://notes.example.com/v3)",
+      },
+      tbl: {
+        id: "tbl",
+        type: "Table",
+        columns: [
+          { key: "doc", label: "文档" },
+          { key: "ops", label: "操作" },
+        ],
+        rows: [
+          {
+            id: "r1",
+            doc: { text: "测试报告", href: "https://qa.example.com/report" },
+            ops: {
+              actions: [
+                { label: "打开日志", action: { name: "open_url", context: { url: "https://logs.example.com/run/1" } } },
+              ],
+            },
+          },
+        ],
+      },
+      loop_row: {
+        id: "loop_row",
+        type: "Row",
+        children: { template: { componentId: "loop_btn", dataBinding: "/links" } },
+      },
+      loop_btn: {
+        id: "loop_btn",
+        type: "Button",
+        label: { path: "title" },
+        action: { name: "open_link", context: { href: { path: "url" } } },
+      },
+    },
+    dataModel: {
+      links: [
+        { title: "动态站点", url: "https://dynamic.example.com/item-1" },
+      ],
+    },
+  };
+
+  const html = renderToStaticMarkup(
+    React.createElement(InlineA2UICard, {
+      surface,
+      superseded: true,
+      onOpenLink: () => {},
+      renderToolEmbed: () => null,
+    }),
+  );
+
+  assert.match(html, /data-browser-link-href="https:\/\/appstoreconnect\.apple\.com\/apps"[^>]*>[\s\S]*?打开 App Store Connect<\/span><\/button>/);
+  assert.match(html, /打开网页链接（右键可选择浏览器）/);
+  assert.match(html, /data-browser-link-href="keyline:\/\/browser\/open\?url=https%3A%2F%2Fconsole\.example\.com"/);
+  assert.doesNotMatch(html, /data-browser-link-href="keyline:\/\/task\/task-42"/);
+  assert.match(html, /在 Keyline 内打开/);
+  assert.doesNotMatch(html, /data-browser-link-href="https:\/\/disabled\.example\.com"/);
+  assert.match(html, /data-browser-link-href="https:\/\/builds\.example\.com\/3"/);
+  assert.match(html, /data-browser-link-href="https:\/\/docs\.example\.com\/guide"/);
+  assert.match(html, /<a href="https:\/\/notes\.example\.com\/v3" data-browser-link-href="https:\/\/notes\.example\.com\/v3">发布说明<\/a>/);
+  assert.match(html, /class="a2ui-table-link" data-browser-link-href="https:\/\/qa\.example\.com\/report"/);
+  assert.match(html, /data-browser-link-href="https:\/\/logs\.example\.com\/run\/1"/);
+  assert.match(html, /data-browser-link-href="https:\/\/dynamic\.example\.com\/item-1"/);
+});

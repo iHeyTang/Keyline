@@ -73,6 +73,7 @@ import {
 import { computeTextDiff } from "../../packages/agent/text-diff.ts";
 import { AgentChartTooltip, type ChartHover } from "../panels/AgentChartTooltip";
 import { normalizeChartHeight, visualKind } from "../panels/agent-visual-source";
+import { browserLinkHref } from "../panels/browser-links";
 import { splitMarkdownDisclosures } from "../panels/markdown-disclosure";
 import { renderHighlightedCode } from "../shared/code-highlight";
 import { useI18n } from "../shared/i18n";
@@ -95,6 +96,7 @@ export interface A2UIResolvedActionState {
   tooltip?: A2UIActionTooltipSpec;
   labelOverride?: string;
   actionKind?: A2UIInlineActionKind;
+  href?: string;
 }
 
 export interface KeylineA2UIRendererProps {
@@ -104,7 +106,11 @@ export interface KeylineA2UIRendererProps {
   onDataChange: (nextDataModel: Record<string, unknown>) => void;
   onUserAction: (action: A2UIUserAction) => void;
   onOpenLink?: (href: string) => void;
-  resolveActionState?: (spec: A2UIActionSpec, dataModel: Record<string, unknown>) => A2UIResolvedActionState | undefined;
+  resolveActionState?: (
+    spec: A2UIActionSpec,
+    dataModel: Record<string, unknown>,
+    scopePath?: string,
+  ) => A2UIResolvedActionState | undefined;
   /** Optional host renderer for embedded A2UI Tool mini-windows (provided by chat hosts, omitted inside tool panels to prevent nesting). */
   renderToolEmbed?: (spec: A2UIToolEmbedSpec) => ReactNode;
   busy?: boolean;
@@ -118,6 +124,24 @@ function resolveA2UIText(
   scopePath?: string,
 ): string | undefined {
   return coerceA2UIText(resolveA2UIValue(spec, dataModel, scopePath));
+}
+
+function resolveA2UIActionBrowserHref(
+  spec: A2UIActionSpec,
+  dataModel: Record<string, unknown>,
+  scopePath?: string,
+  resolvedHref?: string,
+  extraContext?: Record<string, unknown>,
+): string | undefined {
+  if (resolvedHref) {
+    return browserLinkHref(isSafeA2UIHref(resolvedHref));
+  }
+  if (classifyInlineA2UIAction(spec.name) !== "link") return undefined;
+  const ctx = {
+    ...resolveActionContext(spec.context, dataModel, scopePath),
+    ...(extraContext ?? {}),
+  };
+  return browserLinkHref(isSafeA2UIHref(ctx.href ?? ctx.url));
 }
 
 function resolveA2UIBadge(
@@ -1097,7 +1121,7 @@ const A2UIMarkdownContext = createContext<{
   onOpenLink?: (href: string) => void;
 }>({});
 
-const A2UIMarkdownAnchor: Components["a"] = ({ href, children, ...rest }) => {
+const A2UIMarkdownAnchor: Components["a"] = ({ node: _, href, children, ...rest }) => {
   const { onOpenLink } = useContext(A2UIMarkdownContext);
   const safeHref = isSafeA2UIHref(href);
   if (!safeHref) return <span>{children}</span>;
@@ -1105,10 +1129,15 @@ const A2UIMarkdownAnchor: Components["a"] = ({ href, children, ...rest }) => {
     <a
       {...rest}
       href={safeHref}
+      data-browser-link-href={onOpenLink ? browserLinkHref(safeHref) : undefined}
       onClick={(e) => {
         if (!onOpenLink) return;
         e.preventDefault();
         onOpenLink(safeHref);
+      }}
+      onAuxClick={(e) => {
+        if (!onOpenLink) return;
+        e.preventDefault();
       }}
     >
       {children}
@@ -2684,10 +2713,13 @@ export function KeylineA2UIRenderer({
               <div>{message}</div>
             </div>
             {actionLabel && comp.action && (() => {
-              const resolvedState = resolveActionState?.(comp.action, dm);
+              const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
               const disabled = busy || Boolean(resolvedState?.disabled);
               const label = resolvedState?.labelOverride ?? actionLabel;
               const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
+              const linkHref = !disabled
+                ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
+                : undefined;
               const glyph = resolveButtonGlyph(effectiveKind, label, inline);
               const tooltipContent = !disabled && resolvedState?.tooltip
                 ? renderActionTooltipContent(resolvedState.tooltip)
@@ -2700,6 +2732,7 @@ export function KeylineA2UIRenderer({
                   disabled={disabled}
                   title={tooltipContent ? undefined : resolvedState?.title}
                   data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
+                  data-browser-link-href={linkHref}
                   onClick={() => fire(comp.action!)}
                 >
                   {glyph}
@@ -2730,10 +2763,13 @@ export function KeylineA2UIRenderer({
             <div className="a2ui-empty-title">{title}</div>
             {desc && <div className="a2ui-empty-desc">{desc}</div>}
             {actionLabel && comp.action && (() => {
-              const resolvedState = resolveActionState?.(comp.action, dm);
+              const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
               const disabled = busy || Boolean(resolvedState?.disabled);
               const label = resolvedState?.labelOverride ?? actionLabel;
               const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
+              const linkHref = !disabled
+                ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
+                : undefined;
               const glyph = resolveButtonGlyph(effectiveKind, label, inline);
               const tooltipContent = !disabled && resolvedState?.tooltip
                 ? renderActionTooltipContent(resolvedState.tooltip)
@@ -2746,6 +2782,7 @@ export function KeylineA2UIRenderer({
                   disabled={disabled}
                   title={tooltipContent ? undefined : resolvedState?.title}
                   data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
+                  data-browser-link-href={linkHref}
                   onClick={() => fire(comp.action!)}
                 >
                   {glyph}
@@ -3259,10 +3296,13 @@ export function KeylineA2UIRenderer({
         }
 
         if (!comp.action || typeof comp.action.name !== "string") return null;
-        const resolvedState = resolveActionState?.(comp.action, dm);
+        const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
         const label = resolvedState?.labelOverride ?? rawLabel;
         const disabled = disabledBase || Boolean(resolvedState?.disabled);
         const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
+        const linkHref = !disabled
+          ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
+          : undefined;
         const glyph = comp.icon ? renderGlyph(comp.icon, 13) : resolveButtonGlyph(effectiveKind, label, inline);
         const tooltipContent = !disabled && resolvedState?.tooltip
           ? renderActionTooltipContent(resolvedState.tooltip)
@@ -3276,6 +3316,7 @@ export function KeylineA2UIRenderer({
             disabled={disabled}
             title={tooltipContent ? undefined : resolvedState?.title}
             data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
+            data-browser-link-href={linkHref}
             className={comp.tone === "danger" ? "a2ui-btn-danger" : undefined}
             onClick={() => fire(comp.action!)}
           >
@@ -3388,6 +3429,13 @@ export function KeylineA2UIRenderer({
             onCellAction={(spec, row, index, column) => {
               fire(spec, dm, { row, index, column });
             }}
+            resolveCellActionHref={(spec, row) => resolveA2UIActionBrowserHref(
+              spec,
+              dm,
+              scopePath,
+              resolveActionState?.(spec, dm, scopePath)?.href,
+              { row },
+            )}
           />
         );
       }
@@ -3646,6 +3694,7 @@ function A2UITableView({
   onRowClick,
   onSelectionChange,
   onCellAction,
+  resolveCellActionHref,
 }: {
   columns: A2UITableColumn[];
   rows: Record<string, unknown>[];
@@ -3665,6 +3714,7 @@ function A2UITableView({
   onRowClick?: (row: Record<string, unknown>, index: number) => void;
   onSelectionChange?: (nextSelectedIds: string[], selectedRows: Record<string, unknown>[]) => void;
   onCellAction?: (spec: A2UIActionSpec, row: Record<string, unknown>, index: number, column: string) => void;
+  resolveCellActionHref?: (spec: A2UIActionSpec, row: Record<string, unknown>) => string | undefined;
 }) {
   const { tr } = useI18n();
   const [filter, setFilter] = useState("");
@@ -3877,12 +3927,17 @@ function A2UITableView({
                     const content = hasCellActions && onCellAction ? (
                       <span className="a2ui-table-cell-actions" onClick={(e) => e.stopPropagation()}>
                         {parsedActions.inlineActions.map((act, aIdx) => {
+                          const cellActionDisabled = busy || Boolean(act.disabled);
+                          const cellActionHref = !cellActionDisabled
+                            ? resolveCellActionHref?.(act.action, row)
+                            : undefined;
                           const btnNode = (
                             <Button
                               key={`${act.action.name}-${aIdx}`}
                               variant={act.variant ?? "text"}
                               size="small"
-                              disabled={busy || Boolean(act.disabled)}
+                              disabled={cellActionDisabled}
+                              data-browser-link-href={cellActionHref}
                               className={act.tone === "danger" ? "a2ui-btn-danger" : undefined}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -3925,10 +3980,15 @@ function A2UITableView({
                       <a
                         href={cellHref}
                         className="a2ui-table-link"
+                        data-browser-link-href={browserLinkHref(cellHref)}
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
                           onOpenLink(cellHref);
+                        }}
+                        onAuxClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
                         }}
                       >
                         {cellText || cellHref}
