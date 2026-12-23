@@ -160,7 +160,9 @@ function assertInstallRuntime(prefix) {
 }
 
 const emptyNpmConfig = join(scratch, "empty.npmrc");
+const emptyGlobalNpmConfig = join(scratch, "empty-global.npmrc");
 writeFileSync(emptyNpmConfig, "");
+writeFileSync(emptyGlobalNpmConfig, "");
 function npmFixtureEnv(profile, path) {
   return withPath({
     ...env,
@@ -244,7 +246,7 @@ async function verifyPublicWorkBuddy(profile, path, expectedSystemNode) {
   const publicEnv = withPath({
     ...Object.fromEntries(Object.entries(env).filter(([key]) => !/^NPM_CONFIG_/i.test(key))),
     NPM_CONFIG_USERCONFIG: emptyNpmConfig,
-    NPM_CONFIG_GLOBALCONFIG: emptyNpmConfig,
+    NPM_CONFIG_GLOBALCONFIG: emptyGlobalNpmConfig,
     NPM_CONFIG_CACHE: join(scratch, profile + "-npm-cache"),
     CODEBUDDY_CONFIG_DIR: join(scratch, profile + "-codebuddy"),
     DISABLE_AUTOUPDATER: "1",
