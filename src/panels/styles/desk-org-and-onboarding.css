@@ -588,6 +588,14 @@
   user-select: text;
 }
 
+.pp-trigger-source-meta {
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--keyline-text-secondary);
+  overflow-wrap: anywhere;
+}
+
 .pp-trigger-source-actions {
   display: flex;
   flex-wrap: wrap;

@@ -2950,19 +2950,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             loadEarlier={onLoadEarlier}
             historyLimited={xray.historyLimited}
           />}
-          {!matter.signalOrigin && matter.task.orgId && isTauri() && matter.task.automationSource && !matter.task.scheduleId &&
-            <div className="sr-origin"><button type="button" className="pp-text-link" onClick={()=>{
-              const source=matter.task.automationSource!;
-              if (source.kind==="github_watcher") scheduleActions?.editTrigger?.(source.kind,source.ruleId);
-              else setTriggerReview({taskId:matter.task.id});
-            }}>{matter.task.automationSource.kind==="watcher"?tr("来自文件夹监听 · 查看规则","Folder watcher · View rule"):
-              matter.task.automationSource.kind==="github_watcher"?tr("来自仓库监听 · 查看规则","Repository watcher · View rule"):
-              tr("来自事件触发 · 查看规则","Event trigger · View rule")}</button></div>}
-          {matter.task.scheduleId && scheduleActions?.editSchedule && <div className="sr-origin">
-            <button type="button" className="pp-text-link" onClick={()=>scheduleActions.editSchedule?.(matter.task.scheduleId!)}>
-              {tr("来自定时任务 · 查看规则","Scheduled run · View schedule")}
-            </button>
-          </div>}
           <VirtualThread key={`thread:${matter.task.id}`} rows={threadRows} scroll={threadScroll} focusKey={focusKey}>
           {({ item: threadItem }) => {
             if (threadItem.kind === "initial") {
@@ -4267,19 +4254,63 @@ export const MatterXrayView = memo(function MatterXrayView({
               ownerName={ownerLabel}
             />
           );
+          const automationSource = matter.task.automationSource
+            ?? (matter.task.scheduleId ? { kind: "schedule" as const, ruleId: matter.task.scheduleId } : undefined);
+          const automationOrigin = !matter.signalOrigin && automationSource
+            ? (matter.automationOrigin ?? {
+              kind: automationSource.kind,
+              ruleId: automationSource.ruleId,
+              triggeredAt: matter.task.scheduledAt ?? matter.task.createdAt,
+            })
+            : undefined;
+          const hasTriggerSource = Boolean(matter.signalOrigin || automationOrigin);
+          const openTriggerRule = (() => {
+            if (matter.signalOrigin) {
+              return automationSource?.kind === "signal_flow" && matter.task.orgId && isTauri()
+                ? () => setTriggerReview({ taskId: matter.task.id })
+                : undefined;
+            }
+            if (!automationOrigin || automationOrigin.ruleDeleted) return undefined;
+            if (automationOrigin.kind === "schedule") {
+              return scheduleActions?.editSchedule
+                ? () => scheduleActions.editSchedule?.(automationOrigin.ruleId)
+                : undefined;
+            }
+            if (automationOrigin.kind === "github_watcher") {
+              return scheduleActions?.editTrigger
+                ? () => scheduleActions.editTrigger?.("github_watcher", automationOrigin.ruleId)
+                : undefined;
+            }
+            if (matter.task.orgId && isTauri()) {
+              return () => setTriggerReview({ taskId: matter.task.id });
+            }
+            const triggerKind = automationOrigin.kind;
+            const triggerRuleId = automationOrigin.ruleId;
+            return scheduleActions?.editTrigger
+              ? () => scheduleActions.editTrigger?.(triggerKind, triggerRuleId)
+              : undefined;
+          })();
+          const openTriggerHistory = (() => {
+            if (matter.signalOrigin || !automationOrigin || automationOrigin.ruleDeleted || !scheduleActions?.open) return undefined;
+            if (automationOrigin.kind === "schedule" || automationOrigin.kind === "watcher") {
+              return () => scheduleActions.open(automationOrigin.kind as "schedule" | "watcher", automationOrigin.ruleId);
+            }
+            return undefined;
+          })();
           return (
         <>
-          {hasComposerLifecycleActions || matter.signalOrigin ? (
-            <div className="pp-composer-top-rail" data-has-source={Boolean(matter.signalOrigin) || undefined}>
-              {matter.signalOrigin && (
+          {hasComposerLifecycleActions || hasTriggerSource ? (
+            <div className="pp-composer-top-rail" data-has-source={hasTriggerSource || undefined}>
+              {hasTriggerSource && (
                 <MatterTriggerSource
                   key={matter.task.id}
                   origin={matter.signalOrigin}
+                  automation={automationOrigin}
+                  fallbackTitle={matter.task.title}
                   placement="up"
                   onOpenLink={onOpenLink}
-                  onOpenRule={matter.task.automationSource?.kind === "signal_flow" && matter.task.orgId && isTauri()
-                    ? () => setTriggerReview({ taskId: matter.task.id })
-                    : undefined}
+                  onOpenRule={openTriggerRule}
+                  onOpenHistory={openTriggerHistory}
                   onChanged={() => {
                     setWorkspaceRefreshSeq((n) => n + 1);
                     onRefresh(matter.task.id);

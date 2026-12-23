@@ -927,10 +927,12 @@ export function InboxView({
                                 ))}
                               </div>
                             )}
-                            {matter.signalOrigin && (
+                            {(matter.signalOrigin || matter.automationOrigin) && (
                               <MatterTriggerSource
                                 key={matter.task.id}
                                 origin={matter.signalOrigin}
+                                automation={matter.automationOrigin}
+                                fallbackTitle={matter.task.title}
                                 onOpenLink={onOpenLink}
                                 onChanged={() => { void onRefresh(); }}
                               />
@@ -1349,10 +1351,12 @@ export function InboxView({
                       </section>
                     )}
 
-                    {matter.signalOrigin && (
+                    {(matter.signalOrigin || matter.automationOrigin) && (
                       <MatterTriggerSource
                         key={matter.task.id}
                         origin={matter.signalOrigin}
+                        automation={matter.automationOrigin}
+                        fallbackTitle={matter.task.title}
                         onOpenLink={onOpenLink}
                         onChanged={() => { void onRefresh(); }}
                       />

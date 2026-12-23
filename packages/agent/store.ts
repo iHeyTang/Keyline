@@ -35,9 +35,9 @@ import {
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
   type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
-  type MailboxMessage, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
+  type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
-  type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview,
+  type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
@@ -2653,6 +2653,62 @@ export class AgentStore {
     });
     const linkedSignalEntity = this.signalFlows.findEntityByLinkedTarget("matter", task.id, true);
     const linkedFlow = linkedSignalEntity?.flowId ? this.signalFlows.getFlow(linkedSignalEntity.flowId) : undefined;
+    const rawAutomationSource = enriched.automationSource
+      ?? (enriched.scheduleId ? { kind: "schedule" as const, ruleId: enriched.scheduleId } : undefined);
+    let automationOrigin: MatterAutomationOrigin | undefined;
+    if (rawAutomationSource && !linkedSignalEntity) {
+      if (rawAutomationSource.kind === "schedule") {
+        const schedRow = this.db.prepare(
+          `SELECT title, cadence, starts_at AS startsAt, enabled FROM task_schedules WHERE id = ?`,
+        ).get(rawAutomationSource.ruleId) as {
+          title: string; cadence: TaskScheduleCadence; startsAt: number; enabled: number;
+        } | undefined;
+        automationOrigin = {
+          kind: "schedule",
+          ruleId: rawAutomationSource.ruleId,
+          ...(schedRow?.title ? { ruleTitle: schedRow.title } : {}),
+          ...(schedRow ? {
+            scheduleCadence: schedRow.cadence,
+            scheduleStartsAt: schedRow.startsAt,
+            scheduleEnabled: Boolean(schedRow.enabled),
+          } : { ruleDeleted: true }),
+          triggeredAt: enriched.scheduledAt ?? enriched.createdAt,
+        };
+      } else if (rawAutomationSource.kind === "watcher") {
+        const watchRow = this.db.prepare(
+          `SELECT title, folder_path AS folderPath FROM folder_watchers WHERE id = ?`,
+        ).get(rawAutomationSource.ruleId) as { title: string; folderPath: string } | undefined;
+        automationOrigin = {
+          kind: "watcher",
+          ruleId: rawAutomationSource.ruleId,
+          ...(watchRow?.title ? { ruleTitle: watchRow.title } : {}),
+          ...(watchRow?.folderPath ? { ruleTarget: watchRow.folderPath } : {}),
+          ...(!watchRow ? { ruleDeleted: true } : {}),
+          triggeredAt: enriched.createdAt,
+        };
+      } else if (rawAutomationSource.kind === "github_watcher") {
+        const ghRow = this.db.prepare(
+          `SELECT title, repo FROM github_watchers WHERE id = ?`,
+        ).get(rawAutomationSource.ruleId) as { title: string; repo: string } | undefined;
+        automationOrigin = {
+          kind: "github_watcher",
+          ruleId: rawAutomationSource.ruleId,
+          ...(ghRow?.title ? { ruleTitle: ghRow.title } : {}),
+          ...(ghRow?.repo ? { ruleTarget: ghRow.repo } : {}),
+          ...(!ghRow ? { ruleDeleted: true } : {}),
+          triggeredAt: enriched.createdAt,
+        };
+      } else {
+        const flow = this.signalFlows.getFlow(rawAutomationSource.ruleId);
+        automationOrigin = {
+          kind: "signal_flow",
+          ruleId: rawAutomationSource.ruleId,
+          ...(flow?.title ? { ruleTitle: flow.title } : {}),
+          ...(!flow ? { ruleDeleted: true } : {}),
+          triggeredAt: enriched.createdAt,
+        };
+      }
+    }
 
     return {
       task: enriched,
@@ -2679,6 +2735,7 @@ export class AgentStore {
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
       ...(pendingStagedActions.length > 0 ? { pendingStagedActionCount: pendingStagedActions.length } : {}),
       ...(userIntervened ? { userIntervened: true } : {}),
+      ...(automationOrigin ? { automationOrigin } : {}),
       ...(linkedSignalEntity ? {
         signalOrigin: {
           ...(linkedSignalEntity.flowId ? { flowId: linkedSignalEntity.flowId } : {}),
