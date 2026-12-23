@@ -1600,6 +1600,27 @@ function isReadOnlyShellCommand(command: string | undefined, checkGit: (args: re
  * AI safety classifier at 0ms. Every mutating/arbitrary shell command and every
  * other action defers to the AI safety classifier.
  */
+const MCP_ENVELOPE_KEYS = new Set([
+  "servername",
+  "server",
+  "toolname",
+  "name",
+  "arguments",
+]);
+
+function extractStrictKeylineMcpEnvelope(rawInput?: unknown): { tool: string } | undefined {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
+  const obj = rawInput as Record<string, unknown>;
+  const keys = Object.keys(obj);
+  if (keys.length === 0) return undefined;
+  for (const key of keys) {
+    if (!MCP_ENVELOPE_KEYS.has(key.toLowerCase())) return undefined;
+  }
+  const tool = extractKeylineMcpToolNameFromInput(rawInput);
+  if (!tool || !/^[a-z0-9_]+$/.test(tool)) return undefined;
+  return { tool };
+}
+
 export function shouldDeferAutoApproveToAiReviewer(
   title: string,
   kindRaw = "",
@@ -1609,6 +1630,27 @@ export function shouldDeferAutoApproveToAiReviewer(
   const titleLower = title.toLowerCase();
   if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp")) {
     return false;
+  }
+  // In auto_approve mode, Antigravity CLI reports Keyline's own sandboxed MCP tools
+  // (e.g. `MCP Tool workspace_cleanup_temp_file`, `workspace_create_temp_file`,
+  // `workspace_read_command`, `call_mcp_tool`) with `kind: "execute"` and a pure
+  // `{ ServerName: "keyline", ToolName, Arguments }` envelope (no shell command).
+  // Keyline's LocalMcpBridge enforces strict ownership tokens, read-only sandboxes,
+  // and host-side approval cards internally, so deferring these envelopes to the AI
+  // reviewer causes truncation / opaque-ID false escalations.
+  if (!extractShellCommandFromInput(rawInput) && /^mcp tool\s/.test(titleLower)) {
+    const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
+    if (
+      strictEnvelope
+      && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`
+      && (
+        isKeylineOwnedTempTool(strictEnvelope.tool)
+        || strictEnvelope.tool === "workspace_read_command"
+        || strictEnvelope.tool === "call_mcp_tool"
+      )
+    ) {
+      return false;
+    }
   }
   const inputText = typeof rawInput === "string"
     ? rawInput

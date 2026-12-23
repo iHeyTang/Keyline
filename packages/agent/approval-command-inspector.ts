@@ -997,6 +997,41 @@ function extractConcreteScriptTarget(stmt: ParsedShellStatement): {
   };
 }
 
+const INLINE_FORMATTER_UNSAFE_RE =
+  /(?:writeFile|appendFile|unlink|rmSync|rmdir|mkdir|rename|copyFile|chmod|chown|createWriteStream|child_process|\bspawn\w*\b|\bexec\w*\b|\bsubprocess\b|\bos\.system\b|\bos\.popen\b|\bos\.remove\b|\bos\.unlink\b|\bshutil\b|\bpathlib\b[^\n]*\.write|\bopen\s*\([^)]*['"][wa+x]|\bfetch\s*\(|\bhttp\.|\bhttps\.|\burllib\b|\brequests\b|\bsocket\b|\bprocess\.env\b|\bos\.environ\b|eval\s*\(|Function\s*\(|\b__import__\b)/i;
+
+/**
+ * Recognizes strictly read-only inline stdin formatters (e.g. `| node -e "const d=JSON.parse(require('fs').readFileSync(0,'utf8')); console.log(...)"`,
+ * `| python3 -c "import sys,json; ..."`, `| awk 'NR<=27'`) used ONLY as downstream output helpers alongside real commands.
+ * Standalone inline scripts still remain opaque and never yield a grant rule.
+ */
+function isReadOnlyInlinePipeFormatter(stmt: ParsedShellStatement): boolean {
+  const bin = stmt.binary;
+  if (!bin) return false;
+  if (bin === "awk") {
+    const raw = stmt.raw;
+    if (/\bsystem\s*\(|\|\s*["']|>\s*["']|getline\s*</i.test(raw)) return false;
+    return true;
+  }
+  if (bin === "node" || bin === "python" || bin === "python3") {
+    const codeFlagIdx = stmt.tokens.findIndex((t, i) => i > 0 && !t.quoted && (t.text === "-e" || t.text === "--eval" || t.text === "-c"));
+    if (codeFlagIdx < 0) return false;
+    const code = stmt.tokens[codeFlagIdx + 1]?.text ?? "";
+    if (!code || code.length > 1_200) return false;
+    if (INLINE_FORMATTER_UNSAFE_RE.test(code)) return false;
+    // Must explicitly consume stdin (not arbitrary file/network reads)
+    const readsStdin = bin === "node"
+      ? /\breadFileSync\s*\(\s*0\b|\bprocess\.stdin\b/.test(code)
+      : /\bsys\.stdin\b|\bjson\.load\s*\(\s*sys\.stdin\b/.test(code);
+    if (!readsStdin) return false;
+    // Disallow opening arbitrary file paths in the inline formatter
+    if (bin === "node" && /\breadFileSync\s*\(\s*['"`]/.test(code)) return false;
+    if (bin !== "node" && /\bopen\s*\(/.test(code)) return false;
+    return true;
+  }
+  return false;
+}
+
 function isReadOnlyHelperStatement(stmt: ParsedShellStatement): boolean {
   const bin = stmt.binary;
   if (!bin) return true;
@@ -1004,6 +1039,41 @@ function isReadOnlyHelperStatement(stmt: ParsedShellStatement): boolean {
   if (bin === "git") {
     const sub = normalizeSubcommandToken(stmt.subcommand);
     if (sub && READONLY_GIT_SUBCOMMANDS.has(sub)) return true;
+  }
+  if (bin === "glab" || bin === "gh") {
+    const sub = normalizeSubcommandToken(stmt.subcommand);
+    const sub2 = normalizeSubcommandToken(stmt.subcommand2);
+    if (
+      (sub === "mr" || sub === "pr" || sub === "issue" || sub === "repo" || sub === "release" || sub === "run")
+      && (sub2 === "view" || sub2 === "list" || sub2 === "status" || sub2 === "diff" || sub2 === "checks")
+    ) {
+      return true;
+    }
+    if (sub === "api") {
+      const mutatingApi = stmt.tokens.some((t, idx) => {
+        if (t.quoted) return false;
+        if (t.text === "-f" || t.text === "-F" || t.text === "--field" || t.text === "--raw-field" || t.text === "--input") {
+          return true;
+        }
+        if ((t.text === "-X" || t.text === "--method") && /^(?:post|put|patch|delete)$/i.test(stmt.tokens[idx + 1]?.text ?? "")) {
+          return true;
+        }
+        return false;
+      });
+      if (!mutatingApi) return true;
+    }
+  }
+  if (bin === "opscli") {
+    const sub = normalizeSubcommandToken(stmt.subcommand);
+    const sub2 = normalizeSubcommandToken(stmt.subcommand2);
+    if (
+      (sub === "deploy" && (sub2 === "status" || sub2 === "list" || sub2 === "records"))
+      || (sub === "app" && (sub2 === "version" || sub2 === "list" || sub2 === "get"))
+      || (sub === "project" && (sub2 === "get" || sub2 === "list"))
+      || stmt.tokens.some((t) => !t.quoted && t.text === "--help")
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -1048,12 +1118,21 @@ function extractCommandPatternTargets(
     return false;
   };
 
+  let hasReadOnlyInlineFormatter = false;
+  let nonFormatterCount = 0;
+
   for (const stmt of statements) {
     if (!stmt.binary || stmt.isPlumbing) continue;
     const bin = stmt.binary;
     if (bin === "rm" && addScopedRmTarget()) {
+      nonFormatterCount += 1;
       continue;
     }
+    if (isReadOnlyInlinePipeFormatter(stmt)) {
+      hasReadOnlyInlineFormatter = true;
+      continue;
+    }
+    nonFormatterCount += 1;
     if (SCRIPT_RUNNER_BINS.has(bin)) {
       const scriptTarget = extractConcreteScriptTarget(stmt);
       if (scriptTarget) {
@@ -1078,6 +1157,11 @@ function extractCommandPatternTargets(
     } else if (!mutatingByKey.has(key)) {
       mutatingByKey.set(key, targetEntry);
     }
+  }
+
+  // Standalone inline formatters without any real primary command stay opaque.
+  if (hasReadOnlyInlineFormatter && nonFormatterCount === 0) {
+    hasOpaqueOrUnsafeBin = true;
   }
 
   // If destructive rm only appeared inside `trap`, ensure the scoped target is still required.
