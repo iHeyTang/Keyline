@@ -104,6 +104,79 @@ test("Revoked devices and stale accounts cannot continue Pi turns or refresh the
   assert.equal(calls, 1);
 });
 
+test("Media uses a fixed Cloud route and retains its request ID only within the authenticated login", async t => {
+  const attempts = [];
+  const user = { id: "test-1", email: "user@example.invalid" };
+  const auth = (accessToken) => Response.json({
+    user, device: { deviceId: "device" }, regionRouting: {},
+    tokens: { accessToken, refreshToken: "rotated", expiresAt: Date.now() + 3600000 },
+  });
+  const cloud = await signedIn(t, async (url, init) => {
+    const path = new URL(url).pathname;
+    if (path === "/v1/meta/region") return Response.json({ ok: true, capabilities: ["seedream-image-v1"] });
+    if (path === "/v1/auth/oauth/providers") return Response.json({ providers: [] });
+    if (path === "/v1/auth/refresh") return auth("test-2");
+    if (path === "/v1/auth/email/verify") return auth("test-3");
+    if (path === "/v1/auth/logout") {
+      assert.equal(cloud.getMediaAccountId(), undefined);
+      return Response.json({ ok: true });
+    }
+    assert.equal(url, "https://cloud.test/v1/media/images");
+    assert.equal(init.redirect, "error");
+    attempts.push(init.headers);
+    return Response.json({}, { status: attempts.length === 1 ? 401 : 200 });
+  });
+  cloud.refreshDevices = async () => {};
+  cloud.connectRealtime = async () => {};
+  const signal = new AbortController().signal;
+  const submit = { kind: "generate", key: "test-key", body: "{}", source: "codex" };
+  assert.equal(cloud.getMediaAccountId(), undefined);
+  await cloud.fetchServerMeta();
+  const account = cloud.getMediaAccountId();
+  assert.ok(account);
+  assert.equal((await cloud.requestMedia(account, signal, submit)).status, 200);
+  assert.equal(cloud.getMediaAccountId(), account);
+  assert.deepEqual(attempts.map(h => [h.authorization, h["idempotency-key"], h["x-keyline-media-source"]]), [
+    ["Bearer test-1", "test-key", "codex"], ["Bearer test-2", "test-key", "codex"],
+  ]);
+  await assert.rejects(cloud.requestMedia(account, signal, { kind: "result", id: "../auth/me" }), /编号无效/);
+  await cloud.logout();
+  await cloud.verifyEmailCode({ email: user.email, code: "000000" });
+  await cloud.fetchServerMeta();
+  assert.ok(cloud.getMediaAccountId());
+  assert.notEqual(cloud.getMediaAccountId(), account);
+  await assert.rejects(cloud.requestMedia(account, signal, submit), /登录已变更/);
+  assert.equal(attempts.length, 2);
+});
+
+for (const revoked of [false, true]) {
+  test(`An old refresh ${revoked ? "failure" : "success"} cannot replace a new Keyline login`, async t => {
+    const pending = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const oldUser = { id: "test-1", email: "user@example.invalid" };
+    const newUser = { id: "test-2", email: "second@example.invalid" };
+    const session = (user) => Response.json({ user, device: { deviceId: "device" }, regionRouting: {},
+      tokens: { accessToken: user.id, refreshToken: "renewed", expiresAt: Date.now() + 3_600_000 } });
+    const cloud = await signedIn(t, async url => {
+      if (url.endsWith("/auth/refresh")) {
+        started.resolve();
+        return pending.promise;
+      }
+      if (url.endsWith("/auth/email/verify")) return session(newUser);
+      throw new Error(`Unexpected fixture request ${url}`);
+    });
+    cloud.refreshDevices = async () => {};
+    cloud.connectRealtime = async () => {};
+    const oldRefresh = assert.rejects(cloud.refreshTokens());
+    await started.promise;
+    await cloud.verifyEmailCode({ email: newUser.email, code: "000000" });
+    pending.resolve(revoked ? Response.json({ code: "DEVICE_REVOKED" }, { status: 401 }) : session(oldUser));
+    await oldRefresh;
+    assert.equal(cloud.getStatusSnapshot().user.id, newUser.id);
+    assert.equal(await cloud.getValidAccessToken(), "test-2");
+  });
+}
+
 test("Legacy request counts do not trigger quota exhaustion or a backup switch", async t => {
   let enabled = false, checks = 0;
   const cloud = await signedIn(t, async url => {
