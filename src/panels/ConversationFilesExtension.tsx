@@ -1220,6 +1220,7 @@ export function useConversationFilesExtension({
   } : null;
   return {
     id: "files",
+    icon: "files",
     workbenchSource: inlineDocCreate ? null : file ? { kind: "files", key: file.locator, ...file } : {
       kind: "files", key: JSON.stringify([fileFilter, effectiveRootKey, listing?.subpath]), label: tr("文件", "Files"),
     },

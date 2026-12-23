@@ -21303,7 +21303,14 @@ export class AgentEngine {
     const rootTaskRecord = resolvedRootTaskId && resolvedRootTaskId !== taskRecord?.id
       ? this.store.background.findTask(resolvedRootTaskId)
       : taskRecord;
-    const cwd = session?.cwd ?? taskRecord?.workspacePath ?? rootTaskRecord?.workspacePath ?? project?.defaultCwd ?? undefined;
+    const channelAgentCwd = (!taskRecord && !rootTaskRecord && query.channelId)
+      ? (() => {
+        const ch = this.store.workspace.listChannels().find((item) => item.id === query.channelId);
+        const primaryAgent = ch?.primaryAgentId ? this.store.workspace.findAgent(ch.primaryAgentId) : undefined;
+        return primaryAgent?.defaultCwd?.trim() || undefined;
+      })()
+      : undefined;
+    const cwd = session?.cwd ?? taskRecord?.workspacePath ?? rootTaskRecord?.workspacePath ?? project?.defaultCwd ?? channelAgentCwd ?? undefined;
     const baseCwd = session?.baseCwd ?? project?.defaultCwd ?? undefined;
     const usedWorktree = Boolean(
       session?.usedWorktree

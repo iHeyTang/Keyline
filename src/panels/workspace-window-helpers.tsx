@@ -43,7 +43,7 @@ import type { AgentDraft, AgentDraftAttachment } from "./agent-draft";
 import type { SettingsPageId } from "./PaperclipViews";
 import { PLATFORM_LOGOS } from "../plugins/connector-catalog";
 
-export type DeskSection = "chat" | "tasks" | "tools" | "automations" | "marketplace" | "settings";
+export type DeskSection = "chat" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings";
 
 export interface AgentWorkspaceProps {
   computerMenu?: WorkspaceComputerMenu;
@@ -229,10 +229,10 @@ export function normalizeSection(raw?: string | null): DeskSection {
   if (raw === "inbox" || raw === "tasks") return "tasks";
   if (raw === "automations" || raw === "automation" || raw === "schedules") return "automations";
   if (raw === "marketplace" || raw === "market" || raw === "templates" || raw === "discover") return "marketplace";
-  if (raw === "chat" || raw === "tools" || raw === "settings") {
+  if (raw === "chat" || raw === "tools" || raw === "browser" || raw === "settings") {
     return raw;
   }
-  if (raw === "team" || raw === "browser") return "chat";
+  if (raw === "team") return "chat";
   return "tasks";
 }
 
@@ -371,6 +371,13 @@ export function NavIcon({ kind }: { kind: Exclude<DeskSection, "settings"> }) {
           <rect x="11.2" y="3" width="5.8" height="5.8" rx="1.4" />
           <rect x="3" y="11.2" width="5.8" height="5.8" rx="1.4" />
           <path d="M14.1 11.4v5.2M11.5 14h5.2" />
+        </svg>
+      );
+    case "browser":
+      return (
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="10" cy="10" r="6.8" />
+          <path d="M3.4 10h13.2M10 3.2c1.85 1.85 2.85 4.2 2.85 6.8S11.85 14.95 10 16.8C8.15 14.95 7.15 12.6 7.15 10S8.15 5.05 10 3.2Z" />
         </svg>
       );
     case "automations":

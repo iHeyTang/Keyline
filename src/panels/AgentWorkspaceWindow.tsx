@@ -199,7 +199,22 @@ import {
   ConversationSidebarDrawer,
   ConversationSidebarToggle,
   type ConversationSidebarExtension,
+  type SidebarLauncherRecommendation,
 } from "./ConversationSidebar";
+import {
+  activateSidebarTab,
+  bindToolToSidebarTab,
+  closeSidebarTab,
+  createInitialSidebarTabGroup,
+  getActiveSidebarExtensionId,
+  openExtensionInSidebarTabs,
+  openNewBlankSidebarTab,
+  reconcileSidebarTabs,
+  type SidebarTabGroupState,
+} from "./conversation-sidebar-tabs";
+import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
+import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
+import { BrowserWorkspaceView } from "./BrowserWorkspaceView";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
 import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
 import { CapabilityPanel } from "./CapabilityPanel";
@@ -530,8 +545,18 @@ export function AgentWorkspaceWindow({
   const toolPartner = toolPartnerId ? bundle?.agents.find(agent => agent.id === toolPartnerId
     && !agent.archived && (!agent.orgId || agent.orgId === activeOrgId)) : undefined;
   const partnerInTool = toolSide?.tab === "partners" && toolSide.open !== false ? toolPartner : undefined;
-  const embeddedChannel = partnerInTool
-    ? findCanonicalDirectChannel(bundle?.channels ?? [], partnerInTool.id) : undefined;
+  const [browserSidebarMatterId, setBrowserSidebarMatterId] = useState<string | null>(null);
+  const [browserSidebarPartnerId, setBrowserSidebarPartnerId] = useState<string | null>(null);
+  const [browserSidebarPartnerVisible, setBrowserSidebarPartnerVisible] = useState(false);
+  const [browserMainSurface, setBrowserMainSurface] = useState<WorkbenchSource | null>(null);
+  const browserPartner = section === "browser" && browserSidebarPartnerId
+    ? bundle?.agents.find(agent => agent.id === browserSidebarPartnerId
+      && !agent.archived && (!agent.orgId || agent.orgId === activeOrgId))
+    : undefined;
+  const partnerInBrowser = browserSidebarPartnerVisible ? browserPartner : undefined;
+  const embeddedPartner = partnerInTool ?? partnerInBrowser;
+  const embeddedChannel = embeddedPartner
+    ? findCanonicalDirectChannel(bundle?.channels ?? [], embeddedPartner.id) : undefined;
   // The tool uses the normal channel store, history and composer without changing
   // which channel the main Partners page opens until explicitly promoted.
   const channelId = embeddedChannel?.id ?? selectedChannelId;
@@ -980,7 +1005,32 @@ export function AgentWorkspaceWindow({
   const [workspaceSidebarFullscreen, setWorkspaceSidebarFullscreen] = useState(false);
   const [workspaceSidebarResizing, setWorkspaceSidebarResizing] = useState(false);
   const [wsHeaderSlotEl, setWsHeaderSlotEl] = useState<HTMLDivElement | null>(null);
-  const [workspaceSidebarTab, setWorkspaceSidebarTab] = useState<string>("files");
+  const [partnerSidebarTabsByChannel, setPartnerSidebarTabsByChannel] = useState<Record<string, SidebarTabGroupState>>({});
+  const [partnerLauncherFocusNonce, setPartnerLauncherFocusNonce] = useState(0);
+  const partnerPluginCapture = useRef<ToolContextCapture>(null);
+  const partnerTabChannelKey = channelId || DEFAULT_SECRETARY_CHANNEL_ID;
+  const partnerSidebarTabGroup = useMemo<SidebarTabGroupState>(
+    () => partnerSidebarTabsByChannel[partnerTabChannelKey] ?? createInitialSidebarTabGroup("blank"),
+    [partnerSidebarTabsByChannel, partnerTabChannelKey],
+  );
+  const workspaceSidebarTab = getActiveSidebarExtensionId(partnerSidebarTabGroup);
+  const partnerTabChannelKeyRef = useRef(partnerTabChannelKey);
+  partnerTabChannelKeyRef.current = partnerTabChannelKey;
+  const commitPartnerSidebarTabGroup = useCallback((
+    updater: (prev: SidebarTabGroupState) => SidebarTabGroupState,
+    explicitChannelKey?: string,
+  ) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setPartnerSidebarTabsByChannel((all) => {
+      const prev = all[key] ?? createInitialSidebarTabGroup("blank");
+      const next = updater(prev);
+      if (next === prev) return all;
+      return { ...all, [key]: next };
+    });
+  }, []);
+  const setWorkspaceSidebarTab = useCallback((extId: string) => {
+    commitPartnerSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, { extensionId: extId }));
+  }, [commitPartnerSidebarTabGroup]);
   const [sidebarTaskId, setSidebarTaskId] = useState<string | null>(null);
   const [sidebarTaskOpenSeq, setSidebarTaskOpenSeq] = useState(0);
   const [partnerSidebarToolId, setPartnerSidebarToolId] = useState<string | null>(null);
@@ -1894,8 +1944,12 @@ export function AgentWorkspaceWindow({
         setToolsRailRevealSeq((n) => n + 1);
         setSection("tools");
       } else if (key === "4") {
-        openAutomationsNavRef.current();
+        setXrayMatterId(null);
+        setPartnerConfigMode(null);
+        setSection("browser");
       } else if (key === "5") {
+        openAutomationsNavRef.current();
+      } else if (key === "6") {
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("marketplace");
@@ -2157,27 +2211,34 @@ export function AgentWorkspaceWindow({
 
   const [toolChannelError, setToolChannelError] = useState("");
   useEffect(() => {
-    setToolChannelError("");
-  }, [activeOrgId, partnerInTool?.id]);
+    setBrowserSidebarMatterId(null);
+    setBrowserSidebarPartnerId(null);
+    setBrowserSidebarPartnerVisible(false);
+    setPartnerSidebarTabsByChannel({});
+  }, [activeOrgId]);
   useEffect(() => {
-    if (!partnerInTool || embeddedChannel || toolChannelError) return;
+    setToolChannelError("");
+  }, [activeOrgId, embeddedPartner?.id]);
+  useEffect(() => {
+    if (!embeddedPartner || embeddedChannel || toolChannelError) return;
     let cancelled = false;
-    void createDirectChannel(partnerInTool).then(created => {
+    void createDirectChannel(embeddedPartner).then(created => {
       // Remember a provisioned channel even if the user has already gone back.
       // The selection alone decides which channel supplies the visible chat.
       if (!workspaceMountedRef.current || continuationOrg.current !== activeOrgId) return;
       setBundle(prev => {
-        if (!prev || prev.activeOrgId !== activeOrgId || findCanonicalDirectChannel(prev.channels, partnerInTool.id)) return prev;
+        if (!prev || prev.activeOrgId !== activeOrgId || findCanonicalDirectChannel(prev.channels, embeddedPartner.id)) return prev;
         return { ...prev, channels: [...prev.channels, created] };
       });
     }).catch(failure => {
       if (!cancelled) setToolChannelError(errorText(failure));
     });
     return () => { cancelled = true; };
-  }, [activeOrgId, partnerInTool, embeddedChannel, createDirectChannel, toolChannelError]);
+  }, [activeOrgId, embeddedPartner, embeddedChannel, createDirectChannel, toolChannelError]);
 
   const [partnerPanel, setPartnerPanel] = useState<WorkbenchSource | null>(null);
-  const partnerSurface = toolChatId ? toolSurface
+  const partnerSurface = toolChatId
+    ? (section === "browser" ? browserMainSurface : toolSurface)
     : section === "chat" && !partnerConfigMode && docSidebarOpen ? partnerPanel : null;
   const chatContext = useWorkbenchContext(
     currentChannel && !isExternalChannel(currentChannel) && !selectedWorkstationDeviceId ? partnerSurface : null,
@@ -3339,21 +3400,23 @@ export function AgentWorkspaceWindow({
   ) => {
     setPartnerSidebarToolId(toolId);
     const hasInitialInput = Boolean(opts?.initialInput && Object.keys(opts.initialInput).length > 0);
-    setPartnerSidebarToolHandoff(
-      hasInitialInput
-        ? {
-            toolId,
-            ...(hasInitialInput ? { initialInput: opts?.initialInput } : {}),
-            returnScope: opts?.returnScope,
-            returnOrgId: opts?.returnOrgId,
-            nonce: opts?.nonce ?? Date.now(),
-          }
-        : null,
-    );
+    const nextHandoff: ConversationSidebarToolHandoff = {
+      toolId,
+      ...(hasInitialInput ? { initialInput: opts?.initialInput } : {}),
+      returnScope: opts?.returnScope,
+      returnOrgId: opts?.returnOrgId,
+      nonce: opts?.nonce ?? Date.now(),
+    };
+    setPartnerSidebarToolHandoff(hasInitialInput ? nextHandoff : null);
     setPartnerSidebarToolReloadSeq((n) => n + 1);
-    setWorkspaceSidebarTab("tools");
+    const matchedTitle = (bundle?.tools ?? []).find((t) => t.id === toolId || t.slug === toolId)?.title;
+    commitPartnerSidebarTabGroup((prev) => openExtensionInSidebarTabs(prev, {
+      extensionId: "tools",
+      tool: nextHandoff,
+      title: matchedTitle,
+    }));
     setDocSidebarVisible(true);
-  }, [setDocSidebarVisible]);
+  }, [bundle?.tools, commitPartnerSidebarTabGroup, setDocSidebarVisible]);
 
   const handleSelectPartnerSidebarTool = useCallback((
     toolId: string,
@@ -3374,6 +3437,16 @@ export function AgentWorkspaceWindow({
       setPartnerSidebarToolReloadSeq((n) => n + 1);
     }
   }, []);
+
+  const handleBindPartnerToolTab = useCallback((
+    tabId: string,
+    tool: ConversationSidebarToolHandoff,
+    title?: string,
+  ) => {
+    setPartnerSidebarToolId(tool.toolId);
+    setPartnerSidebarToolHandoff(tool);
+    commitPartnerSidebarTabGroup((prev) => bindToolToSidebarTab(prev, tabId, tool, title));
+  }, [commitPartnerSidebarTabGroup]);
 
   const openEmbeddedBrowser = useCallback((opts?: {
     tabId?: string;
@@ -3415,6 +3488,9 @@ export function AgentWorkspaceWindow({
       setDocSidebarVisible(true);
       return;
     }
+    if (section === "browser") {
+      return;
+    }
     if (section === "tasks" && xrayMatterId) {
       setMatterBrowserReveal({
         matterId: xrayMatterId,
@@ -3425,9 +3501,7 @@ export function AgentWorkspaceWindow({
     }
     setXrayMatterId(null);
     setPartnerConfigMode(null);
-    setSection("chat");
-    setWorkspaceSidebarTab("browser");
-    setDocSidebarVisible(true);
+    setSection("browser");
   }, [
     agentsById,
     browserSnapshot?.tabs,
@@ -3437,6 +3511,7 @@ export function AgentWorkspaceWindow({
     setChannelId,
     setDocSidebarVisible,
     setSection,
+    setWorkspaceSidebarTab,
     xrayMatterId,
   ]);
   openEmbeddedBrowserRef.current = openEmbeddedBrowser;
@@ -3478,12 +3553,24 @@ export function AgentWorkspaceWindow({
     void loadMatterXray(activeTasksMatterId, { silent: true });
   }, [section, activeTasksMatterId, activeTasksMatterSig, loadMatterXray]);
 
+  const browserLiveMatter = useMemo(
+    () => (section === "browser" && browserSidebarMatterId
+      ? matters.find((m) => m.task.id === browserSidebarMatterId && (!activeOrgId || !m.task.orgId || m.task.orgId === activeOrgId))
+      : undefined),
+    [section, browserSidebarMatterId, matters, activeOrgId],
+  );
   const viewedLiveMatterId = (section === "tasks" || section === "automations")
     ? activeTasksMatterId
-    : section === "tools" ? visibleToolTask?.matter.task.id : sidebarTaskId;
-  const toolMatterUpdatedAt = toolMatter?.task.updatedAt;
+    : section === "tools"
+      ? visibleToolTask?.matter.task.id
+      : section === "browser"
+        ? browserLiveMatter?.task.id
+        : sidebarTaskId;
+  const toolMatterUpdatedAt = toolMatter?.task.updatedAt ?? browserLiveMatter?.task.updatedAt;
   useEffect(() => {
-    if (section === "tools" && viewedLiveMatterId) void loadMatterXray(viewedLiveMatterId, { silent: true });
+    if ((section === "tools" || section === "browser") && viewedLiveMatterId) {
+      void loadMatterXray(viewedLiveMatterId, { silent: true });
+    }
   }, [section, viewedLiveMatterId, toolMatterUpdatedAt, loadMatterXray]);
 
   const viewedLiveMatter = viewedLiveMatterId
@@ -6251,6 +6338,12 @@ export function AgentWorkspaceWindow({
     agent: primaryAgent,
   });
 
+  const openBrowserNav = useCallback(() => {
+    setXrayMatterId(null);
+    setPartnerConfigMode(null);
+    setSection("browser");
+  }, [setSection]);
+
   const partnerBrowserExt = useConversationBrowserExtension({
     enabled: section === "chat" && !partnerConfigMode && Boolean(currentChannel),
     visible: partnerSidebarOpen && workspaceSidebarTab === "browser",
@@ -6268,7 +6361,59 @@ export function AgentWorkspaceWindow({
     preferredTabId: preferredBrowserTabId,
     occluded: browserOccluded,
     onOpenSettings: openBrowserSettings,
+    onOpenFullBrowser: openBrowserNav,
   });
+
+  const openPartnerPluginUrl = useCallback((url: string, _title?: string) => {
+    if (!url) return;
+    setWorkspaceSidebarTab("browser");
+    setDocSidebarVisible(true);
+    void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_create", {
+      url,
+      ...(currentChannel?.id ? { channelId: currentChannel.id } : {}),
+      ...(primaryAgent?.id ? { agentId: primaryAgent.id } : {}),
+    })
+      .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
+      .catch(() => { openExternalLink(url); });
+  }, [currentChannel?.id, primaryAgent?.id, setWorkspaceSidebarTab, setDocSidebarVisible, openExternalLink]);
+
+  const partnerWorkspacePlugins = useWorkspacePluginContributions({
+    enabled: section === "chat" && !partnerConfigMode && Boolean(currentChannel),
+    channelId: currentChannel?.id,
+    onOpenSidebarPanel: (pluginSlug, panelId) => {
+      setWorkspaceSidebarTab(`plugin:${pluginSlug}:${panelId}`);
+      setDocSidebarVisible(true);
+    },
+    onToggleSidebarPanel: (pluginSlug, panelId) => {
+      const extId = `plugin:${pluginSlug}:${panelId}`;
+      if (docSidebarOpen && workspaceSidebarTab === extId) {
+        setDocSidebarVisible(false);
+        return;
+      }
+      setWorkspaceSidebarTab(extId);
+      setDocSidebarVisible(true);
+    },
+  });
+
+  const partnerPluginSidebarExtensions = useMemo(
+    () => buildPluginSidebarExtensions({
+      panels: partnerWorkspacePlugins.sidebarPanels,
+      context: partnerWorkspacePlugins.context,
+      captureRef: partnerPluginCapture,
+      onOpenBrowserUrl: openPartnerPluginUrl,
+      onCloseDrawer: () => setDocSidebarVisible(false),
+      onOpenPanel: partnerWorkspacePlugins.openPanel,
+      onRefreshWorkspace: () => { void partnerWorkspacePlugins.reload(); },
+    }),
+    [
+      partnerWorkspacePlugins.sidebarPanels,
+      partnerWorkspacePlugins.context,
+      partnerWorkspacePlugins.openPanel,
+      partnerWorkspacePlugins.reload,
+      openPartnerPluginUrl,
+      setDocSidebarVisible,
+    ],
+  );
 
   const openProjectNav = useCallback((
     projectId: string,
@@ -6307,20 +6452,16 @@ export function AgentWorkspaceWindow({
 
   const partnerToolsExt = useConversationToolsExtension({
     tools: bundle?.tools ?? [],
-    selectedToolId: directPartnerChat ? null : partnerSidebarToolId,
+    taskPickerScope: currentChannel ? `channel:${currentChannel.id}` : undefined,
+    selectedToolId: partnerSidebarToolId,
     toolHandoff: partnerSidebarToolHandoff,
     reloadNonce: partnerSidebarToolReloadSeq,
     onSelectToolId: handleSelectPartnerSidebarTool,
+    onBindTabTool: handleBindPartnerToolTab,
     onOpenGlobalTools: openGlobalToolsPage,
     onToolsChanged: () => { void loadBundle(); },
     onOpenLink: openExternalLink,
   });
-
-  useEffect(() => {
-    if (!partnerToolsExt.extension && workspaceSidebarTab === "tools") {
-      setWorkspaceSidebarTab("files");
-    }
-  }, [partnerToolsExt.extension, workspaceSidebarTab]);
 
   const partnerCapabilities = useCapabilityWorkspace(
     Boolean(isTauri() && currentChannel && primaryAgent && !isExternalChannel(currentChannel)),
@@ -6330,9 +6471,12 @@ export function AgentWorkspaceWindow({
     partnerTasksExtension,
     ...(partnerMemoryExtension ? [partnerMemoryExtension] : []),
     partnerBrowserExt.extension,
+    ...(partnerToolsExt.extension ? [partnerToolsExt.extension] : []),
     ...(currentChannel && primaryAgent ? partnerCapabilities.views.map(view => ({
       id: "resource:" + view.slug + ":" + view.id,
       label: view.title,
+      icon: "resource" as const,
+      launcherGroup: "plugin" as const,
       renderContent: ({ open, active }) => open && active && (
         <CapabilityPanel view={view}
           key={JSON.stringify([currentChannel.id, primaryAgent.id])}
@@ -6350,7 +6494,7 @@ export function AgentWorkspaceWindow({
         />
       ),
     } satisfies ConversationSidebarExtension)) : []),
-    ...(partnerToolsExt.extension ? [partnerToolsExt.extension] : []),
+    ...partnerPluginSidebarExtensions,
   ], [
     currentChannel, primaryAgent, partnerCapabilities.views, openCapabilitySettings, chatDraftStore, updateDraft,
     partnerFilesExtension,
@@ -6358,7 +6502,107 @@ export function AgentWorkspaceWindow({
     partnerMemoryExtension,
     partnerBrowserExt.extension,
     partnerToolsExt.extension,
+    partnerPluginSidebarExtensions,
   ]);
+
+  const availablePartnerSidebarIdsKey = useMemo(
+    () => partnerSidebarExtensions.map((ext) => ext.id).join("|"),
+    [partnerSidebarExtensions],
+  );
+  useEffect(() => {
+    if (section !== "chat") return;
+    const availableIds = new Set(availablePartnerSidebarIdsKey ? availablePartnerSidebarIdsKey.split("|") : []);
+    commitPartnerSidebarTabGroup((prev) => reconcileSidebarTabs(
+      prev,
+      availableIds,
+      undefined,
+      partnerWorkspacePlugins.isSettled ? undefined : { keepPendingPrefixes: ["plugin:"] },
+    ));
+  }, [section, availablePartnerSidebarIdsKey, partnerWorkspacePlugins.isSettled, commitPartnerSidebarTabGroup]);
+
+  const partnerLauncherRecommendations = useMemo<SidebarLauncherRecommendation[]>(() => {
+    const recs: SidebarLauncherRecommendation[] = [];
+    for (const doc of channelDocs.slice(0, 3)) {
+      recs.push({
+        id: `rec:pdoc:${doc.id}`,
+        title: doc.title,
+        subtitle: tr("文档", "Document"),
+        icon: "doc",
+        onSelect: () => {
+          setActiveDocId(doc.id);
+          setActiveSidebarArtifact(null);
+          setSidebarDocOpenSeq((n) => n + 1);
+          setWorkspaceSidebarTab("files");
+          setDocSidebarVisible(true);
+        },
+      });
+    }
+    for (const item of channelSharedArtifacts.slice(0, 2)) {
+      recs.push({
+        id: `rec:part:${item.artifact.id}`,
+        title: item.artifact.name,
+        subtitle: tr("产物", "Artifact"),
+        icon: "file",
+        onSelect: () => {
+          setActiveSidebarArtifact(item.artifact);
+          setActiveDocId(null);
+          setSidebarArtifactOpenSeq((n) => n + 1);
+          setWorkspaceSidebarTab("files");
+          setDocSidebarVisible(true);
+        },
+      });
+    }
+    if (partnerBrowserExt.hasAwaitingTakeover) {
+      recs.push({
+        id: "rec:pbrowser:takeover",
+        title: tr("待处理的网页标签", "Browser tab needs attention"),
+        subtitle: tr("内置浏览器", "Browser"),
+        icon: "globe",
+        tone: "warn",
+        onSelect: () => {
+          setWorkspaceSidebarTab("browser");
+          setDocSidebarVisible(true);
+        },
+      });
+    }
+    for (const tool of partnerToolsExt.enabledTools.slice(0, 2)) {
+      recs.push({
+        id: `rec:ptool:${tool.id}`,
+        title: tool.title,
+        subtitle: tr("小工具", "Tool"),
+        icon: "tools",
+        keywords: `${tool.slug} ${tool.description ?? ""}`,
+        onSelect: () => openToolInPartnerSidebar(tool.id),
+      });
+    }
+    return recs;
+  }, [
+    channelDocs,
+    channelSharedArtifacts,
+    partnerBrowserExt.hasAwaitingTakeover,
+    partnerToolsExt.enabledTools,
+    setWorkspaceSidebarTab,
+    setDocSidebarVisible,
+    openToolInPartnerSidebar,
+    tr,
+  ]);
+
+  const handlePartnerSidebarNewTab = useCallback(() => {
+    commitPartnerSidebarTabGroup((prev) => openNewBlankSidebarTab(prev));
+    setPartnerLauncherFocusNonce((n) => n + 1);
+  }, [commitPartnerSidebarTabGroup]);
+
+  const handlePartnerSidebarCloseTab = useCallback((tabId: string) => {
+    let shouldCollapse = false;
+    commitPartnerSidebarTabGroup((prev) => {
+      const res = closeSidebarTab(prev, tabId);
+      shouldCollapse = res.shouldCollapseSidebar;
+      return res.next;
+    });
+    if (shouldCollapse) {
+      setDocSidebarVisible(false);
+    }
+  }, [commitPartnerSidebarTabGroup, setDocSidebarVisible]);
 
   const prevDocsBySourceRunRef = useRef<Map<string, MatterDocument[]>>(new Map());
   const docsBySourceRun = useMemo(() => {
@@ -6827,8 +7071,11 @@ export function AgentWorkspaceWindow({
         setSection("tools");
       } else if (key === "4") {
         event.preventDefault();
-        openAutomationsNav();
+        openBrowserNav();
       } else if (key === "5") {
+        event.preventDefault();
+        openAutomationsNav();
+      } else if (key === "6") {
         event.preventDefault();
         setXrayMatterId(null);
         setPartnerConfigMode(null);
@@ -6843,7 +7090,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTeams, openTasksNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
   const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
@@ -6948,6 +7195,8 @@ export function AgentWorkspaceWindow({
         onSidebarOpenChange={open => navigate({ type: "sidebar", matterId, patch: { open } })}
         sidebarExtensionId={taskSidebar.extensionId}
         onSidebarExtensionChange={extensionId => navigate({ type: "sidebar", matterId, patch: { extensionId } })}
+        sidebarTabGroup={taskSidebar.tabGroup}
+        onSidebarTabGroupChange={tabGroup => navigate({ type: "sidebar", matterId, patch: { tabGroup } })}
         wikiRevealRequest={!embedded && taskWikiRevealRequest?.matterId === matterId ? taskWikiRevealRequest : null}
         onConsumeWikiRevealRequest={() => setTaskWikiRevealRequest(null)}
         onBootstrapProject={handleBootstrapProject}
@@ -7036,6 +7285,7 @@ export function AgentWorkspaceWindow({
         browserSnapshot={browserSnapshot}
         onBrowserSnapshotChange={setBrowserSnapshot}
         onOpenBrowserSettings={openBrowserSettings}
+        onOpenFullBrowser={openBrowserNav}
         onOpenCapabilitySettings={openCapabilitySettings}
         preferredBrowserTabId={
           matterBrowserReveal?.matterId === matterId
@@ -7071,7 +7321,7 @@ export function AgentWorkspaceWindow({
     );
   };
 
-  const canOpenToolInSidebar = (section === "chat" && !partnerConfigMode && !directPartnerChat)
+  const canOpenToolInSidebar = (section === "chat" && !partnerConfigMode)
     || ((section === "tasks" || section === "automations") && Boolean(mountedMatterId));
 
   const partnerCardActions = useMemo(() => ({
@@ -7191,6 +7441,71 @@ export function AgentWorkspaceWindow({
       }}
       onShareTool={(tool) => openTemplateShareModal({ toolIds: [tool.id] })}
       onSharePlaybook={(playbook) => openTemplateShareModal({ playbookIds: [playbook.id] })}
+    />
+  );
+
+  const browserAwaitingTakeoverCount = useMemo(
+    () => (browserSnapshot?.tabs ?? []).filter((tab) => tab.controlState === "awaiting_human").length,
+    [browserSnapshot?.tabs],
+  );
+
+  const renderBrowserWorkspace = (partnerContent?: ReactNode) => (
+    <BrowserWorkspaceView
+      orgId={activeOrgId ?? undefined}
+      snapshot={browserSnapshot}
+      onSnapshotChange={setBrowserSnapshot}
+      preferredTabId={preferredBrowserTabId}
+      occluded={browserOccluded}
+      agents={bundle?.agents ?? []}
+      matters={toolMatters}
+      recentMatterId={workbench.recentMatterId}
+      tools={bundle?.tools ?? []}
+      onSelectBrowserMatter={(matter) => {
+        setBrowserSidebarMatterId(matter.task.id);
+        void loadMatterXray(matter.task.id, { silent: true });
+      }}
+      onSelectBrowserPartner={(agent) => {
+        setBrowserSidebarPartnerId(agent.id);
+      }}
+      onCreateBrowserTask={activeAgents.length > 0 ? (ownerId) => openNewTaskModal(ownerId) : undefined}
+      onOpenGlobalTools={openGlobalToolsPage}
+      onToolsChanged={() => { void loadBundle(); }}
+      onOpenLink={openExternalLink}
+      onOpenSettings={openBrowserSettings}
+      onSidebarPartnerVisibleChange={setBrowserSidebarPartnerVisible}
+      onWorkbenchSourceChange={setBrowserMainSurface}
+      browserTask={browserLiveMatter ? {
+        matterId: browserLiveMatter.task.id,
+        viewKey: `browser:${browserLiveMatter.task.id}`,
+        content: renderMatterDetailView(browserLiveMatter.task.id, {
+          fallbackMatter: browserLiveMatter,
+          embedded: true,
+        }),
+        onOpen: () => {
+          openMatterXray(browserLiveMatter.task.id);
+        },
+        onClose: () => {
+          setBrowserSidebarMatterId(null);
+        },
+        onReference: () => {},
+      } : undefined}
+      browserPartner={browserPartner ? {
+        agentId: browserPartner.id,
+        viewKey: `browser:${browserPartner.id}`,
+        channelId: toolChatId,
+        content: partnerContent ?? (toolChannelError || (embeddedChannel && bundleErrorRef.current) ? (
+          <div className="agent-empty">
+            <p>{toolChannelError || tr("无法读取对话记录。", "Could not load conversation history.")}</p>
+            <Button variant="glass" onClick={() => {
+              if (embeddedChannel) void loadBundle(embeddedChannel.id);
+              else setToolChannelError("");
+            }}>{tr("重试", "Retry")}</Button>
+          </div>
+        ) : <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />),
+        onOpen: () => { if (toolChatId) openChannelTarget({ channelId: toolChatId }); },
+        onClose: () => { setBrowserSidebarPartnerId(null); },
+        onReference: () => {},
+      } : undefined}
     />
   );
 
@@ -7396,9 +7711,26 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
+              data-tour-target="browser"
+              title={tr("浏览器 ({shortcut}4)", "Browser ({shortcut}4)", { shortcut: macShortcut })}
+              aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
+              onClick={openBrowserNav}
+            >
+              <NavIcon kind="browser" />
+              <span className="pp-nav-label">{tr("浏览器", "Browser")}</span>
+              {browserAwaitingTakeoverCount > 0 && (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {browserAwaitingTakeoverCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
               title={automationsNavActivity.tooltipSuffix
-                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
-                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
+                ? tr("自动化 · {suffix} ({shortcut}5)", "Automations · {suffix} ({shortcut}5)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
+                : tr("自动化 ({shortcut}5)", "Automations ({shortcut}5)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
               disabled={activeAgents.length === 0 && !canReviewSchedules}
               onClick={() => openAutomationsNav()}
@@ -7425,7 +7757,7 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              title={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
+              title={tr("模板广场 ({shortcut}6)", "Template Marketplace ({shortcut}6)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
               onClick={() => openMarketplace()}
             >
@@ -8087,10 +8419,13 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!showOrgOnboarding && (section === "tools" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
-          const embedded = section === "tools";
-          if (embedded && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== toolPartner?.id)) {
+        {!showOrgOnboarding && (section === "tools" || section === "browser" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
+          const embedded = section === "tools" || section === "browser";
+          if (section === "tools" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== toolPartner?.id)) {
             return renderToolsWorkspace();
+          }
+          if (section === "browser" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== browserPartner?.id)) {
+            return renderBrowserWorkspace();
           }
           if (!bundle) return null;
           const editingPartner = partnerConfigMode?.mode === "edit"
@@ -8967,6 +9302,17 @@ export function AgentWorkspaceWindow({
                   onWorkbenchSourceChange={setPartnerPanel}
                   activeExtensionId={workspaceSidebarTab}
                   onActiveExtensionChange={setWorkspaceSidebarTab}
+                  tabGroup={partnerSidebarTabGroup}
+                  onSelectTab={(tabId) => commitPartnerSidebarTabGroup((prev) => activateSidebarTab(prev, tabId))}
+                  onNewTab={handlePartnerSidebarNewTab}
+                  onCloseTab={handlePartnerSidebarCloseTab}
+                  onOpenExtensionInTab={(extId) => {
+                    setWorkspaceSidebarTab(extId);
+                    setDocSidebarVisible(true);
+                  }}
+                  onOpenUrlInTab={(url) => openPartnerPluginUrl(url)}
+                  launcherRecommendations={partnerLauncherRecommendations}
+                  launcherFocusNonce={partnerLauncherFocusNonce}
                   headerSlot={wsHeaderSlotEl}
                   width={chatPaneLayout.rightWidth}
                   minWidth={280}
@@ -9633,7 +9979,11 @@ export function AgentWorkspaceWindow({
               />
               </div>
           );
-          return embedded ? renderToolsWorkspace(chat) : renderPartnersPage(chat);
+          return section === "tools"
+            ? renderToolsWorkspace(chat)
+            : section === "browser"
+              ? renderBrowserWorkspace(chat)
+              : renderPartnersPage(chat);
         })()}
               </ToolWorkbenchProvider>
             </DeskHeaderProvider>

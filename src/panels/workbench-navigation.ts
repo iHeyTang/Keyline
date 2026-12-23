@@ -1,9 +1,11 @@
 import type { ConversationSidebarToolHandoff } from "./ConversationToolsExtension";
+import type { SidebarTabGroupState } from "./conversation-sidebar-tabs";
 
 export interface TaskSidebarState {
   open: boolean;
   extensionId: string;
   tool: ConversationSidebarToolHandoff | null;
+  tabGroup?: SidebarTabGroupState | null;
 }
 
 export const defaultTaskSidebar: TaskSidebarState = { open: false, extensionId: "overview", tool: null };
@@ -46,7 +48,12 @@ export function navigateWorkbench(state: WorkbenchNavigation, action: WorkbenchA
     case "sidebar": {
       const prior = state.taskSidebars.get(action.matterId) ?? defaultTaskSidebar;
       const next = { ...prior, ...action.patch };
-      if (next.tool === prior.tool && next.open === prior.open && next.extensionId === prior.extensionId) return state;
+      if (
+        next.tool === prior.tool
+        && next.open === prior.open
+        && next.extensionId === prior.extensionId
+        && next.tabGroup === prior.tabGroup
+      ) return state;
       if (next.tool?.returnOrgId && next.tool.returnOrgId !== state.orgId) return state;
       if (next.tool?.returnScope && next.tool.returnScope !== "task:" + action.matterId) return state;
       return { ...state, taskSidebars: new Map(state.taskSidebars).set(action.matterId, next) };

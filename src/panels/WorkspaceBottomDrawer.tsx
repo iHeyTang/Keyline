@@ -23,7 +23,7 @@ const panelGlyphs = new Map([
   ["grid", "M2 2h4v4H2z M10 2h4v4h-4z M2 10h4v4H2z M10 10h4v4h-4z"],
 ]);
 
-function formatShortcutBadge(shortcut?: string): string {
+export function formatShortcutBadge(shortcut?: string): string {
   if (!shortcut) return "";
   return shortcut
     .replace(/Mod\+/gi, macShortcuts ? "⌘" : "Ctrl+")
@@ -36,6 +36,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 }
 
 export interface UseWorkspacePluginContributionsOptions {
+  enabled?: boolean;
   taskId?: string;
   rootTaskId?: string;
   projectId?: string;
@@ -43,9 +44,11 @@ export interface UseWorkspacePluginContributionsOptions {
   hasDiffConflicts?: boolean;
   refreshSeq?: number;
   onOpenSidebarPanel?: (pluginSlug: string, panelId: string) => void;
+  onToggleSidebarPanel?: (pluginSlug: string, panelId: string) => void;
 }
 
 export function useWorkspacePluginContributions({
+  enabled = true,
   taskId,
   rootTaskId,
   projectId,
@@ -53,9 +56,12 @@ export function useWorkspacePluginContributions({
   hasDiffConflicts = false,
   refreshSeq = 0,
   onOpenSidebarPanel,
+  onToggleSidebarPanel,
 }: UseWorkspacePluginContributionsOptions) {
   const locale = useLocale();
-  const contextKey = `${taskId ?? ""}|${rootTaskId ?? ""}|${projectId ?? ""}|${channelId ?? ""}`;
+  const contextKey = enabled
+    ? `${taskId ?? ""}|${rootTaskId ?? ""}|${projectId ?? ""}|${channelId ?? ""}`
+    : "__disabled__";
   const [state, setState] = useState<{
     key: string;
     data: WorkspacePluginContributionsResponse | null;
@@ -66,6 +72,7 @@ export function useWorkspacePluginContributions({
   const [activeBottomPanelKey, setActiveBottomPanelKey] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
+    if (!enabled) return;
     const seq = ++reqSeqRef.current;
     const reqKey = contextKey;
     try {
@@ -82,17 +89,19 @@ export function useWorkspacePluginContributions({
       if (reqSeqRef.current !== seq) return;
       setState({ key: reqKey, data: null });
     }
-  }, [contextKey, taskId, rootTaskId, projectId, channelId, hasDiffConflicts]);
+  }, [enabled, contextKey, taskId, rootTaskId, projectId, channelId, hasDiffConflicts]);
 
   const isSettled = state.key === contextKey;
-  const data = isSettled ? state.data : null;
+  const data = enabled && isSettled ? state.data : null;
 
   useEffect(() => {
+    if (!enabled) return;
     void reload();
-  }, [reload, refreshSeq, locale]);
+  }, [enabled, reload, refreshSeq, locale]);
 
   // Immediately refresh workspace badges / env / panels when a run prepares/tears down or host locale changes
   useEffect(() => {
+    if (!enabled) return;
     let active = true;
     let unlisten: UnlistenFn | undefined;
     void listen<PluginRuntimeEvent>("plugin-event", ({ payload }) => {
@@ -120,7 +129,7 @@ export function useWorkspacePluginContributions({
       active = false;
       unlisten?.();
     };
-  }, [reload, taskId, rootTaskId, channelId, projectId]);
+  }, [enabled, reload, taskId, rootTaskId, channelId, projectId]);
 
   const bottomPanels = useMemo(
     () => (data?.panels ?? []).filter((p) => p.slot === "conversation.bottom_drawer"),
@@ -133,12 +142,24 @@ export function useWorkspacePluginContributions({
 
   // The first visible declaration wins if two panels request a shortcut.
   useEffect(() => {
-    if (!isSettled) return;
+    if (!enabled || !isSettled) return;
     if (bottomPanels.length === 0) {
       setDrawerOpen(false);
+    }
+    if (bottomPanels.length === 0 && sidebarPanels.length === 0) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
+      const sidebarTarget = sidebarPanels.find((panel) => matchesPanelShortcut(panel.shortcut, e, macShortcuts));
+      if (sidebarTarget) {
+        e.preventDefault();
+        if (onToggleSidebarPanel) {
+          onToggleSidebarPanel(sidebarTarget.pluginSlug, sidebarTarget.panelId);
+        } else if (onOpenSidebarPanel) {
+          onOpenSidebarPanel(sidebarTarget.pluginSlug, sidebarTarget.panelId);
+        }
+        return;
+      }
       const target = bottomPanels.find(panel => matchesPanelShortcut(panel.shortcut, e, macShortcuts));
       if (!target) return;
       e.preventDefault();
@@ -149,7 +170,7 @@ export function useWorkspacePluginContributions({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bottomPanels, activeBottomPanelKey, isSettled]);
+  }, [enabled, bottomPanels, sidebarPanels, activeBottomPanelKey, isSettled, onOpenSidebarPanel, onToggleSidebarPanel]);
 
   const openPanel = useCallback((pluginSlug: string, panelId: string) => {
     const isSidebar = sidebarPanels.some((p) => p.pluginSlug === pluginSlug && p.panelId === panelId);

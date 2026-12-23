@@ -1,0 +1,159 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import test from "node:test";
+import { build } from "esbuild";
+import React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: [
+      'export { ConversationSidebar } from "./ConversationSidebar.tsx";',
+      'export { createInitialSidebarTabGroup, openExtensionInSidebarTabs } from "./conversation-sidebar-tabs.ts";',
+    ].join("\n"),
+    resolveDir: import.meta.dirname,
+  },
+  bundle: true,
+  write: false,
+  format: "cjs",
+  platform: "node",
+  jsx: "automatic",
+  external: ["react", "react-dom"],
+  loader: { ".css": "empty", ".png": "empty", ".svg": "empty", ".woff2": "empty" },
+  logLevel: "silent",
+  define: { "import.meta.env.DEV": "false" },
+});
+
+const mod = { exports: {} };
+const require = createRequire(import.meta.url);
+new Function("require", "module", "exports", outputFiles[0].text)(require, mod, mod.exports);
+const { ConversationSidebar, createInitialSidebarTabGroup, openExtensionInSidebarTabs } = mod.exports;
+
+test("ConversationSidebar tabbed mode renders blank New Tab launcher, inline '+' button, and keep-alive background panes", () => {
+  const extensions = [
+    {
+      id: "overview",
+      label: "概览",
+      icon: "overview",
+      renderContent: () => React.createElement("div", { "data-pane": "overview" }, "Overview Body"),
+    },
+    {
+      id: "files",
+      label: "文件",
+      icon: "files",
+      renderContent: () => React.createElement("div", { "data-pane": "files" }, "Files Body"),
+    },
+    {
+      id: "browser",
+      label: "浏览器",
+      icon: "browser",
+      keepAlive: false,
+      renderContent: () => React.createElement("div", { "data-pane": "browser" }, "Browser Body"),
+    },
+    {
+      id: "plugin:keyline-terminal:terminal",
+      label: "终端",
+      icon: "terminal",
+      shortcutHint: "⌘J",
+      launcherGroup: "primary",
+      keepAlive: true,
+      renderContent: ({ active }) => React.createElement("div", { "data-pane": "terminal", "data-active": String(active) }, "Terminal Body"),
+    },
+    {
+      id: "resource:feishu:docs",
+      label: "飞书文档",
+      icon: "resource",
+      launcherGroup: "plugin",
+      renderContent: () => React.createElement("div", { "data-pane": "feishu" }, "Feishu Body"),
+    },
+  ];
+
+  // 1. Default empty state renders blank tab + inline '+' button + Codex/Antigravity launcher
+  const blankGroup = createInitialSidebarTabGroup("blank");
+  const blankHtml = renderToStaticMarkup(React.createElement(ConversationSidebar, {
+    open: true,
+    contextLabel: "测试任务",
+    extensions,
+    tabGroup: blankGroup,
+    onSelectTab: () => {},
+    onNewTab: () => {},
+    onCloseTab: () => {},
+    onOpenExtensionInTab: () => {},
+    onOpenUrlInTab: () => {},
+    launcherRecommendations: [
+      { id: "rec-1", title: "需求方案.md", subtitle: "文档", icon: "doc", onSelect: () => {} },
+    ],
+  }));
+
+  assert.match(blankHtml, /pp-ws-tabs-group/);
+  assert.match(blankHtml, /pp-ws-tab-pill[^>]*data-active="true"[^>]*data-blank="true"/);
+  assert.match(blankHtml, /新标签页|New Tab/);
+  assert.match(blankHtml, /pp-ws-tab-add/);
+  assert.match(blankHtml, /pp-ws-launcher-search/);
+  assert.match(blankHtml, /终端[\s\S]*⌘J|⌘J[\s\S]*终端/);
+  assert.match(blankHtml, /更多插件与扩展|Plugins &amp; Extensions/);
+  assert.match(blankHtml, /需求方案\.md/);
+  // Sole blank tab hides close button; '+' sits right next to the tab strip
+  assert.doesNotMatch(blankHtml, /pp-ws-tab-close/);
+
+  // 2. Multiple open tabs: keepAlive terminal stays mounted (hidden), non-keepAlive browser unmounts when inactive
+  let multi = openExtensionInSidebarTabs(blankGroup, { extensionId: "plugin:keyline-terminal:terminal" });
+  multi = openExtensionInSidebarTabs(multi, { extensionId: "browser" });
+  multi = openExtensionInSidebarTabs(multi, { extensionId: "files" });
+
+  const multiHtml = renderToStaticMarkup(React.createElement(ConversationSidebar, {
+    open: true,
+    contextLabel: "测试任务",
+    extensions,
+    tabGroup: multi,
+    onSelectTab: () => {},
+    onNewTab: () => {},
+    onCloseTab: () => {},
+    onOpenExtensionInTab: () => {},
+  }));
+
+  assert.match(multiHtml, /pp-ws-tab-close/);
+  assert.match(multiHtml, /data-pane="files"/);
+  assert.match(multiHtml, /data-pane="terminal"[^>]*data-active="false"/);
+  assert.doesNotMatch(multiHtml, /data-pane="browser"/, "Inactive non-keepAlive browser tab must not mount WKWebView host");
+});
+
+test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sidebar plugin slots, and primary Browser navigation", () => {
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const browserWsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/BrowserWorkspaceView.tsx"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WorkspaceBottomDrawer.tsx"), "utf8");
+  const helpersSrc = fs.readFileSync(path.join(repoRoot, "src/panels/workspace-window-helpers.tsx"), "utf8");
+
+  // Bottom drawer slot remains intact in Keyline core while sidebarPanels also honor panel shortcuts (e.g. Mod+J)
+  assert.match(drawerSrc, /slot === "conversation\.bottom_drawer"/);
+  assert.match(drawerSrc, /slot === "conversation\.sidebar"/);
+  assert.match(drawerSrc, /sidebarPanels\.find\(\(panel\) => matchesPanelShortcut\(/);
+  assert.match(drawerSrc, /onToggleSidebarPanel\?/);
+
+  // Task detail wires dynamic tabs + plugin sidebar extensions + launcher recommendations
+  assert.match(xraySrc, /tabGroup=\{resolvedTabGroup\}/);
+  assert.match(xraySrc, /buildPluginSidebarExtensions\(/);
+  assert.match(xraySrc, /onToggleSidebarPanel:\s*handleTogglePluginSidebarPanel/);
+  assert.match(xraySrc, /launcherRecommendations=\{taskLauncherRecommendations\}/);
+
+  // Partner chat wires dynamic tabs + workspace plugin sidebar panels + launcher recommendations
+  assert.match(workspaceSrc, /partnerWorkspacePlugins\s*=\s*useWorkspacePluginContributions\(/);
+  assert.match(workspaceSrc, /tabGroup=\{partnerSidebarTabGroup\}/);
+  assert.match(workspaceSrc, /launcherRecommendations=\{partnerLauncherRecommendations\}/);
+
+  // Browser promoted to primary navigation alongside Tasks, Partners, and Tools, with its own dynamic right sidebar
+  assert.match(helpersSrc, /export type DeskSection =[^;]*"browser"/);
+  assert.match(helpersSrc, /case "browser":/);
+  assert.match(workspaceSrc, /<NavIcon kind="browser" \/>/);
+  assert.match(workspaceSrc, /<BrowserWorkspaceView\b/);
+  assert.match(browserWsSrc, /<EmbeddedBrowserView[\s\S]*?standalone/);
+  assert.match(browserWsSrc, /<ConversationSidebar[\s\S]*?tabGroup=\{tabGroup\}/);
+  assert.match(browserWsSrc, /useWorkspacePluginContributions\(/);
+  assert.match(browserWsSrc, /<ToolTaskChooser\b/);
+  assert.match(browserWsSrc, /<ToolPartnerChooser\b/);
+});

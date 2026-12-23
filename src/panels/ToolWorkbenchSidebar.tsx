@@ -93,7 +93,7 @@ function ListSearch({ label, query, onChange, onEnter, children }: {
   );
 }
 
-function ToolTaskChooser({
+export function ToolTaskChooser({
   matters, agents, recentId, onSelect, onCreate,
 }: {
   matters: readonly MatterSummary[];
@@ -153,7 +153,7 @@ function ToolTaskChooser({
   );
 }
 
-function ToolPartnerChooser({ agents, onChoose }: {
+export function ToolPartnerChooser({ agents, onChoose }: {
   agents: readonly AgentProfile[];
   onChoose: (agent: AgentProfile) => void;
 }) {

@@ -150,7 +150,7 @@ export function CommandPaletteModal({
   onNewSchedule: () => void;
   onNewPlaybook: () => void;
   onNewMicroTool?: () => void;
-  onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "automations" | "marketplace" | "settings", settingsPage?: SettingsPageId) => void;
+  onNavigate: (section: "chat" | "inbox" | "tasks" | "tools" | "browser" | "automations" | "marketplace" | "settings", settingsPage?: SettingsPageId) => void;
   onTogglePet: () => void;
   onOpenCheatsheet?: () => void;
   onOpenQuickStart?: () => void;
@@ -316,11 +316,20 @@ export function CommandPaletteModal({
         onSelect: () => onNavigate("tools"),
       },
       {
+        id: "cmd:browser",
+        group: quickCommandsGroup,
+        title: tr("打开浏览器工作台", "Open Browser Workspace"),
+        subtitle: tr("直接浏览网页、管理页签并在侧边栏呼出任务、伙伴或终端", "Browse pages directly, manage tabs, and open tasks, Partners, or Terminal in the sidebar"),
+        shortcut: `${modKey}4`,
+        keywords: ["browser", "web", "url", "tab", "liulanqi", "浏览器", "网页", "标签页"],
+        onSelect: () => onNavigate("browser"),
+      },
+      {
         id: "cmd:automations",
         group: quickCommandsGroup,
         title: tr("打开自动化工作台", "Open Automations Workspace"),
         subtitle: tr("查看定时执行、文件夹与仓库监听规则及自动拉起的任务", "View scheduled runs, folder & repository watchers, and auto-triggered tasks"),
-        shortcut: `${modKey}4`,
+        shortcut: `${modKey}5`,
         keywords: ["automation", "automations", "schedule", "watcher", "cron", "zidonghua", "自动化", "定时", "监听"],
         onSelect: () => onNavigate("automations"),
       },
@@ -329,7 +338,7 @@ export function CommandPaletteModal({
         group: quickCommandsGroup,
         title: tr("打开模板广场与 Remix", "Open Marketplace & Remix"),
         subtitle: tr("浏览官方与社区模板、导入 .kpack 或一键打包分享伙伴与工具", "Browse official & community templates, import .kpack, or package and share Partners & tools"),
-        shortcut: `${modKey}5`,
+        shortcut: `${modKey}6`,
         keywords: ["marketplace", "market", "template", "remix", "kpack", "share", "广场", "模板", "分享"],
         onSelect: () => onNavigate("marketplace"),
       },

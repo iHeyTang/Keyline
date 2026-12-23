@@ -137,8 +137,8 @@ test("task and chat conversation views share unified collapsed-by-default Conver
   assert.doesNotMatch(workspaceSource, /keyline\.paperclip\.docSidebar/);
   assert.match(workspaceSource, /<ConversationSidebar\b/);
   assert.match(workspaceSource, /useConversationBrowserExtension\(/);
-  assert.doesNotMatch(workspaceSource, /(?<!\.)section === "browser"/);
-  assert.doesNotMatch(workspaceSource, /<NavIcon kind="browser"/);
+  assert.match(workspaceSource, /section === "browser"/);
+  assert.match(workspaceSource, /<NavIcon kind="browser"/);
   assert.match(workspaceSource, /useConversationStreamScroll\(/);
   assert.match(workspaceSource, /<ScrollToBottomButton\s+onClick=/);
   assert.match(matterSource, /<ScrollToBottomButton\s+onClick=/);
