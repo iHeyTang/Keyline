@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
 import { parseCapabilities } from "./plugins/capability-manifest.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 const slug = "review-example";
 const origin = "https://work.example";
@@ -34,7 +34,7 @@ const manifest = {
 };
 
 async function fixture(t) {
-  const dir = mkdtempSync(join(tmpdir(),"kl-receipt-"));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-receipt-");
   const store = new AgentStore(dir);
   const pages = new Map();
   const engine = new AgentEngine(store,async (method,args)=>{
@@ -42,7 +42,7 @@ async function fixture(t) {
     if (method==="browser_tab_eval") return {result:JSON.stringify({title:"Test",url:pages.get(args.tabId),elements:[]})};
     return {};
   },()=>{});
-  t.after(async()=>{await engine.close();store.close();rmSync(dir,{recursive:true,force:true});});
+  onCleanup(async()=>{await engine.close();store.close();});
   const cap = engine.capabilities;
   const source = {directoryPath:mkdtempSync(join(dir,"plugin-"))};
   writeFileSync(join(source.directoryPath,"manifest.json"),JSON.stringify(manifest));

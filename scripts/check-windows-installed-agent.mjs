@@ -51,9 +51,24 @@ writeFileSync(join(packageDir, "record.cjs"), `
     userAgent: process.env.npm_config_user_agent,
   }));
 `);
-const archivePath = join(npmFixtureDir, "codebuddy.tgz");
-execFileSync(join(systemBin, "tar.exe"), ["-czf", archivePath, "-C", npmFixtureDir, "package"]);
-const archive = readFileSync(archivePath);
+const emptyNpmConfig = join(scratch, "empty.npmrc");
+writeFileSync(emptyNpmConfig, "");
+const packedName = execFileSync(
+  bundledNode,
+  [bundledNpm, "pack", "--silent", "--pack-destination", npmFixtureDir],
+  {
+    cwd: packageDir,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      NPM_CONFIG_USERCONFIG: emptyNpmConfig,
+      NPM_CONFIG_CACHE: join(scratch, "pack-npm-cache"),
+      NPM_CONFIG_UPDATE_NOTIFIER: "false",
+    },
+  },
+).trim().split(/\r?\n/).at(-1);
+assert(packedName, "Bundled npm pack did not produce a fixture archive");
+const archive = readFileSync(join(npmFixtureDir, packedName));
 const integrity = "sha512-" + createHash("sha512").update(archive).digest("base64");
 const projectDir = join(scratch, "user-project");
 mkdirSync(projectDir);
@@ -158,8 +173,6 @@ function assertInstallRuntime(prefix) {
   assert(marker.userAgent.startsWith(`npm/${npmVersion} `), "npm lifecycle must report the bundled npm version");
 }
 
-const emptyNpmConfig = join(scratch, "empty.npmrc");
-writeFileSync(emptyNpmConfig, "");
 function npmFixtureEnv(profile, path) {
   return withPath({
     ...env,
