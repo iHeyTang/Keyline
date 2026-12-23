@@ -23,6 +23,13 @@ import { getLinkPreferences, linkHostname, setSiteDispatchEnabled, subscribeLink
 import { BrowserCapture, type BrowserCaptureSource } from "./BrowserCapture";
 import { browserScopeId, isConversationTab, quoteBrowserView } from "../shared/browser-collaboration";
 import { createBrowserReference } from "../shared/browser-reference";
+import {
+  canOpenPasskeyUrlExternally,
+  parseBrowserPasskeyEvent,
+  reconcilePasskeyNotice,
+  type BrowserPasskeyNotice,
+  type NativePasskeyUnsupportedEvent,
+} from "../shared/browser-passkey";
 import "./review-queue.css";
 import {
   addQuickSiteItem,
@@ -318,6 +325,7 @@ export function EmbeddedBrowserView({
   const [historyQuery, setHistoryQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [passkeyNotice, setPasskeyNotice] = useState<BrowserPasskeyNotice | null>(null);
   const [domModalOpen, setDomModalOpen] = useState(false);
   const [designModeTabId, setDesignModeTabId] = useState<string | null>(null);
   const [capture, setCapture] = useState<BrowserCaptureSource | null>(null);
@@ -754,6 +762,15 @@ export function EmbeddedBrowserView({
     }
   };
 
+  const visiblePasskeyNotice = passkeyNotice && activeTab && passkeyNotice.tabId === activeTab.tabId
+    ? passkeyNotice
+    : null;
+  const hasPasskeyNotice = Boolean(visiblePasskeyNotice);
+
+  useEffect(() => {
+    setPasskeyNotice((prev) => reconcilePasskeyNotice(prev, activeTab, Date.now()));
+  }, [activeTab?.tabId, activeTab?.url]);
+
   // Native viewport geometry and visibility sync
   const drawerOccludesWebView = Boolean(drawerTab && drawerUsesOverlay);
   const shouldShowNativeWebView = Boolean(
@@ -835,7 +852,7 @@ export function EmbeddedBrowserView({
     };
   }, [shouldShowNativeWebView, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
     selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
-    activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen]);
+    activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen, hasPasskeyNotice]);
 
   useEffect(() => () => onDisplayedTabChange?.(null), [onDisplayedTabChange]);
 
@@ -1335,6 +1352,20 @@ export function EmbeddedBrowserView({
     let live = true;
     const subscription = listen<BrowserDispatchEvent>("browser-quick-dispatch", ({ payload }) => {
       if (live) dispatchBrowserAction(payload);
+    }).catch(() => undefined);
+    return () => { live = false; void subscription.then((stop) => stop?.()); };
+  }, []);
+
+  const handlePasskeyUnsupported = useEffectEvent((payload: NativePasskeyUnsupportedEvent) => {
+    if (!activeTab || !shouldShowNativeWebView || !ownsBrowserViewport(ownerTokenRef.current)) return;
+    const next = parseBrowserPasskeyEvent(payload, activeTab, Date.now());
+    if (next) setPasskeyNotice(next);
+  });
+
+  useEffect(() => {
+    let live = true;
+    const subscription = listen<NativePasskeyUnsupportedEvent>("browser-passkey-unsupported", ({ payload }) => {
+      if (live && payload) handlePasskeyUnsupported(payload);
     }).catch(() => undefined);
     return () => { live = false; void subscription.then((stop) => stop?.()); };
   }, []);
@@ -2055,6 +2086,61 @@ export function EmbeddedBrowserView({
               onClick={() => { void runRpc("browser_takeover_resume", { tabId: activeTab.tabId, cancel: true }); }}
             >
               {tr("停止", "Stop")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {visiblePasskeyNotice && activeTab && (
+        <div className="eb-passkey-strip" role="status">
+          <svg
+            className="eb-passkey-icon"
+            width="14"
+            height="14"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.45"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <circle cx="5.5" cy="8" r="2.75" />
+            <path d="M8.25 8H14m-2.25 0v2.25M13.5 8v1.75" />
+          </svg>
+          <span className="eb-passkey-copy">
+            {visiblePasskeyNotice.action === "create"
+              ? tr(
+                  "受 macOS 系统限制，内置浏览器暂不支持创建通行密钥（Passkey），请在系统浏览器中完成设置。",
+                  "Creating passkeys isn’t supported in the built-in browser due to macOS restrictions. Open this page in your system browser to finish setup.",
+                )
+              : tr(
+                  "受 macOS 系统限制，内置浏览器暂不支持通行密钥（Passkey），可改用密码或验证码登录，或在系统浏览器中打开。",
+                  "Passkeys aren’t supported in the built-in browser due to macOS restrictions. Use a password or code instead, or open this page in your system browser.",
+                )}
+          </span>
+          <div className="eb-passkey-actions">
+            {canOpenPasskeyUrlExternally(activeTab.url) && (
+              <button
+                type="button"
+                className="eb-strip-btn"
+                data-tone="ghost"
+                onClick={() => {
+                  void invoke("agent_runtime_open_url", { url: activeTab.url }).catch((err) => {
+                    setError(errorText(err));
+                  });
+                }}
+              >
+                {tr("在系统浏览器中打开", "Open in System Browser")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="eb-passkey-close"
+              onClick={() => setPasskeyNotice(null)}
+              aria-label={tr("关闭提示", "Dismiss notice")}
+            >
+              ×
             </button>
           </div>
         </div>
