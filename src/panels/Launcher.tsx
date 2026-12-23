@@ -260,9 +260,9 @@ function renderSystemActionIcon(kind: LauncherSystemIconKind) {
       );
     case "desk":
       return (
-        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-          <rect x="2.5" y="2.8" width="11" height="10.4" rx="2" />
-          <path d="M6.2 2.8v10.4" />
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
+          <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
         </svg>
       );
     case "preferences":
@@ -2962,8 +2962,8 @@ export function Launcher() {
                   onClick={() => { void handleContinueInDesk(); }}
                 >
                   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <rect x="2.2" y="2.8" width="11.6" height="10.4" rx="2.1" />
-                    <path d="M5.8 2.8v10.4" />
+                    <path d="M6.8 3.2H4a1.2 1.2 0 0 0-1.2 1.2V12A1.2 1.2 0 0 0 4 13.2h7.6a1.2 1.2 0 0 0 1.2-1.2V9.2" />
+                    <path d="M9.5 2.8h3.7v3.7M13.2 2.8 7.6 8.4" />
                   </svg>
                 </button>
               )}
