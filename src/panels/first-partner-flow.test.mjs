@@ -336,6 +336,52 @@ test("WorkBuddy installs, signs in once and offers a model before confirming cre
   }
 });
 
+test("first use retries with the mirror only from an eligible failed install receipt", async () => {
+  const entry = catalog.RUNTIME_CATALOG_BY_PRESET.get("codebuddy");
+  const runtimes = [];
+  const { click, find, calls } = mount({ runtimes, auth: "unauthenticated", override: {
+    runtime_install_start: (args) => {
+      if (!args.retryWithMirrorFromJobId) return { jobId: "install-original", status: "running" };
+      runtimes.push({ ...entry, available: true });
+      return { jobId: "install-mirror", providerId: entry.id, status: "succeeded" };
+    },
+    runtime_install_status: () => ({
+      jobId: "install-original", preset: "codebuddy", status: "failed", error: "连接超时",
+      npmFailure: { kind: "network", registryHost: "registry.npmjs.org", mirrorRetry: true },
+    }),
+  } });
+
+  await click("WorkBuddy");
+  assert.equal(find("用国内镜像重试"), undefined);
+  await click("安装并登录");
+  assert.equal(find(p => p.role === "alert")?.children, "连接超时");
+  assert.equal(calls.filter(c => c.method === "runtime_install_start").length, 1);
+  assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
+  await click("用国内镜像重试");
+  assert.deepEqual(structuredClone(calls.filter(c => c.method === "runtime_install_start").map(c => c.args)), [
+    { preset: "codebuddy", installOnly: true },
+    { preset: "codebuddy", installOnly: true, retryWithMirrorFromJobId: "install-original" },
+  ]);
+  assert.equal(calls.filter(c => c.method === "runtime_login_start").length, 1);
+  assert.ok(find("确认创建"));
+});
+
+test("first use keeps ordinary retry for enterprise and legacy install failures", async () => {
+  for (const npmFailure of [{ kind: "authentication", registryHost: "registry.corp.invalid" }, undefined]) {
+    const { click, find, calls } = mount({ runtimes: [], override: {
+      runtime_install_start: () => ({
+        jobId: "install-failed", preset: "codebuddy", status: "failed", error: "安装失败", npmFailure,
+      }),
+    } });
+    await click("WorkBuddy");
+    await click("安装并登录");
+    assert.equal(find("用国内镜像重试"), undefined);
+    assert.ok(find("已安装，选择文件位置"));
+    await click("安装并登录");
+    assert(calls.filter(c => c.method === "runtime_install_start").every(c => !c.args.retryWithMirrorFromJobId));
+  }
+});
+
 test("each other recommended tool uses the in-wizard install and login path and reuses a signed-in installation", async () => {
   for (const entry of catalog.FIRST_USE_TOOLS.filter(tool => tool.preset !== "codebuddy")) {
     const label = picker.providerDisplayLabel(entry);

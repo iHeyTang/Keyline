@@ -823,6 +823,13 @@ export function SidecarInstallerBanner({
             </>
           ) : (
             <>
+              {job?.status === "failed" && job.npmFailure?.mirrorRetry === true && snapshot.activeJob?.status !== "running" && (
+                <Button variant="text" size="small" onClick={() => {
+                  void runtimeInstallManager.retryWithMirror(job.jobId, { inlineHosted: true });
+                }}>
+                  {tr("用国内镜像重试", "Retry with China npm mirror")}
+                </Button>
+              )}
               <Button
                 variant="filled"
                 size="small"

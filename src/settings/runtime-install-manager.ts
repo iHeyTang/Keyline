@@ -31,6 +31,7 @@ export interface RuntimeInstallRequestItem {
   fromVersion?: string;
   targetVersion?: string;
   action?: "install" | "upgrade";
+  retryWithMirrorFromJobId?: string;
 }
 
 export interface RuntimeInstallResultItem {
@@ -109,6 +110,7 @@ export interface RuntimeInstallManager {
   dismissBackgroundSummary: () => void;
   cancelCurrent: () => Promise<void>;
   retryFailed: () => Promise<void>;
+  retryWithMirror: (jobId: string, options?: RuntimeInstallStartOptions) => Promise<void>;
   hydrateFromBackend: () => Promise<void>;
   dispose: () => void;
 }
@@ -170,6 +172,7 @@ function normalizeSidecarInstallJob(
     startedAt: job.startedAt,
     ...(job.finishedAt ? { finishedAt: job.finishedAt } : {}),
     ...(job.error ? { error: job.error } : {}),
+    ...(job.npmFailure ? { npmFailure: job.npmFailure } : {}),
     ...(job.installedPath ? { installedPath: job.installedPath } : {}),
     ...(job.detectedVersion ? { detectedVersion: job.detectedVersion } : {}),
   };
@@ -614,6 +617,8 @@ export function createRuntimeInstallManager(
   const launchItem = async (item: RuntimeInstallRequestItem) => {
     const token = ++startToken;
     const startedAt = now();
+    const retryWithMirrorFromJobId = item.retryWithMirrorFromJobId;
+    const retryArgs = retryWithMirrorFromJobId ? { retryWithMirrorFromJobId } : {};
 
     if (item.sidecar) {
       const sidecar = item.sidecar;
@@ -645,6 +650,7 @@ export function createRuntimeInstallManager(
       try {
         const startedRaw = await rpc<PluginSidecarInstallJob>("plugin_sidecar_install", {
           slug: sidecar.slug,
+          ...retryArgs,
         });
         const started = normalizeSidecarInstallJob(startedRaw, sidecar);
 
@@ -706,6 +712,7 @@ export function createRuntimeInstallManager(
     try {
       const started = await rpc<RuntimeInstallJob>("runtime_install_start", {
         preset: entry.preset,
+        ...retryArgs,
       });
 
       if (cancelledStartToken === token || startToken !== token) {
@@ -950,6 +957,32 @@ export function createRuntimeInstallManager(
     }
   };
 
+  const retryWithMirror = async (jobId: string, options?: RuntimeInstallStartOptions) => {
+    if (state.activeJob?.status === "running") return;
+    const item = state.results.find(({ job }) => job.jobId === jobId);
+    if (!item || item.job.status !== "failed" || item.job.npmFailure?.mirrorRetry !== true) return;
+
+    const inlineHosted = options?.inlineHosted ?? state.inlineHosted;
+    const modalOpen = !inlineHosted && (options?.openModal ?? true);
+    setState((prev) => ({
+      ...prev,
+      results: prev.results.filter(({ job }) => job.jobId !== jobId),
+      batchIndex: 1,
+      batchTotal: 1,
+      modalOpen,
+      backgrounded: !modalOpen && !inlineHosted,
+      inlineHosted,
+    }));
+    await launchItem({
+      entry: item.entry,
+      sidecar: item.sidecar,
+      fromVersion: item.fromVersion,
+      targetVersion: item.targetVersion,
+      action: item.job.action,
+      retryWithMirrorFromJobId: jobId,
+    });
+  };
+
   const getSnapshot = () => state;
 
   const hydrateFromBackend = async () => {
@@ -1039,6 +1072,7 @@ export function createRuntimeInstallManager(
     dismissBackgroundSummary,
     cancelCurrent,
     retryFailed,
+    retryWithMirror,
     hydrateFromBackend,
     dispose,
   };

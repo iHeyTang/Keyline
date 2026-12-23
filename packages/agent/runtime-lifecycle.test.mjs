@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   RuntimeLifecycleService,
   compareSemver,
   extractSemver,
   managedNpmBinDir,
+  managedNpmPrefixDir,
   parseAuthStatusOutput,
   parseLoginLineSignals,
   stripAnsi,
@@ -32,7 +36,7 @@ test("a managed npm install runs the agent's Node with its paired npm CLI", asyn
   });
   assert.equal(plan.executable, process.execPath);
   assert.match(plan.args[0], /[/\\]npm[/\\]bin[/\\]npm-cli\.js$/);
-  assert.deepEqual(plan.args.slice(1, 4), ["install", "--prefix", managedPrefixDir]);
+  assert.deepEqual(plan.args.slice(1, 4), ["install", "--prefix", realpathSync(managedPrefixDir)]);
 });
 
 test("extractSemver and compareSemver handle real CLI version banners and prereleases", () => {
@@ -152,6 +156,104 @@ test("RuntimeLifecycleService checks npm, PyPI, and Homebrew versions with cachi
   assert.equal(forced.length, 1);
   assert.equal(forced[0].latestVersion, "0.181.0");
   assert.equal(requestedUrls.length, useBrew ? 5 : 4);
+});
+
+test("managed npm update checks follow a scoped registry change and never use the external lookup", async t => {
+  const dir = makeTempDir(t, "keyline-managed-updates-");
+  const requested = [];
+  const name = "@tencent-ai/codebuddy-code";
+  const registry = createServer((req, res) => {
+    const path = decodeURIComponent(req.url);
+    requested.push(path);
+    const version = path.startsWith("/first/") ? "2.10.1" : "2.10.2";
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ name, "dist-tags": { latest: version }, versions: { [version]: { name, version } } }));
+  });
+  registry.listen(0, "127.0.0.1");
+  await once(registry, "listening");
+  t.after(() => { registry.close(); registry.closeAllConnections(); });
+
+  const prefix = managedNpmPrefixDir(dir);
+  mkdirSync(prefix, { recursive: true });
+  writeFileSync(join(prefix, "package.json"), '{"private":true}');
+  const setSource = path => writeFileSync(join(prefix, ".npmrc"),
+    `@tencent-ai:registry=http://127.0.0.1:${registry.address().port}/${path}/\ncache=${join(dir, "cache")}\n`);
+  setSource("first");
+  const svc = new RuntimeLifecycleService({
+    dataDir: dir,
+    fetchImpl: () => assert.fail("managed providers should use the bundled npm client"),
+    onProviderUpsert: () => assert.fail("version checks should never mutate the provider"),
+  });
+  t.after(() => svc.shutdown());
+  const provider = { id: "rt:codebuddy", name: "WorkBuddy CLI", kind: "cli_process", preset: "codebuddy",
+    command: join(managedNpmBinDir(dir), process.platform === "win32" ? "codebuddy.cmd" : "codebuddy"),
+    config: {}, available: true, detectedVersion: "2.10.0", createdAt: 1, updatedAt: 1 };
+
+  assert.equal((await svc.checkUpdates([provider]))[0].latestVersion, "2.10.1");
+  assert.equal((await svc.checkUpdates([provider]))[0].latestVersion, "2.10.1");
+  assert.deepEqual(requested, [`/first/${name}`]);
+  setSource("second");
+  const [updated] = await svc.checkUpdates([provider]);
+  assert.equal(updated.latestVersion, "2.10.2");
+  assert.equal(updated.updateAvailable, true);
+  assert.deepEqual(requested, [`/first/${name}`, `/second/${name}`]);
+  assert.doesNotMatch(JSON.stringify(updated), /127\.0\.0\.1|registry/);
+});
+
+test("a managed npm mirror retry belongs to one failed engine job and cannot be reused", async t => {
+  const dir = makeTempDir(t, "keyline-mirror-retry-");
+  const attempts = [];
+  const proxy = createServer();
+  proxy.on("connect", (req, socket) => {
+    attempts.push(req.url);
+    socket.destroy();
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => { proxy.close(); proxy.closeAllConnections(); });
+
+  const prefix = managedNpmPrefixDir(dir);
+  mkdirSync(prefix, { recursive: true });
+  writeFileSync(join(prefix, ".npmrc"), [
+    "registry=https://registry.npmjs.org/",
+    `https-proxy=http://127.0.0.1:${proxy.address().port}/`,
+    "noproxy=unused.invalid",
+    "fetch-retry-mintimeout=10",
+    `cache=${join(dir, "cache").replaceAll("\\", "/")}`,
+    "",
+  ].join("\n"));
+  const svc = new RuntimeLifecycleService({ dataDir: dir, onProviderUpsert: () => assert.fail("the proxy never installs a package") });
+  t.after(() => svc.shutdown());
+  const waitForFailure = async started => {
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const job = svc.getInstallJob(started.jobId);
+      if (job.status !== "running") {
+        assert.equal(job.status, "failed");
+        return job;
+      }
+      await delay(50);
+    }
+    assert.fail("expected the job to fail through the local proxy");
+  };
+
+  const initial = await waitForFailure(await svc.startInstallOrUpgrade("codebuddy"));
+  assert.equal(initial.npmFailure?.kind, "network", initial.logs.join("\n"));
+  assert.equal(initial.npmFailure.mirrorRetry, true);
+  assert.ok(attempts.length > 0);
+  assert.ok(attempts.every(host => host === "registry.npmjs.org:443"));
+  const retry = { retryWithMirrorFromJobId: initial.jobId };
+  await assert.rejects(svc.startInstallOrUpgrade("codex", undefined, retry), /不能通过公开镜像重试/);
+  const mirrored = await svc.startInstallOrUpgrade("codebuddy", undefined, retry);
+  assert.equal(svc.getInstallJob(initial.jobId).npmFailure.mirrorRetry, false);
+  await assert.rejects(svc.startInstallOrUpgrade("codebuddy", undefined, retry), /不能通过公开镜像重试/);
+  const failed = await waitForFailure(mirrored);
+  assert.equal(failed.npmFailure.registryHost, "registry.npmmirror.com");
+  assert.notEqual(failed.npmFailure.mirrorRetry, true);
+  assert.ok(attempts.includes("registry.npmmirror.com:443"));
+  await assert.rejects(svc.startInstallOrUpgrade("codebuddy", undefined, {
+    retryWithMirrorFromJobId: mirrored.jobId,
+  }), /不能通过公开镜像重试/);
 });
 
 test("RuntimeLifecycleService runs terminal-free login job, captures URL/deviceCode/QR PNG, and updates auth status", async (t) => {
