@@ -1232,6 +1232,12 @@ export interface RuntimeUpdateInfo {
   error?: string;
 }
 
+export interface ManagedNpmFailure {
+  kind: "network" | "authentication" | "certificate" | "package" | "other";
+  registryHost?: string;
+  mirrorRetry?: boolean;
+}
+
 export interface RuntimeInstallJob {
   jobId: string;
   preset: RuntimePreset;
@@ -1248,6 +1254,7 @@ export interface RuntimeInstallJob {
   installedPath?: string;
   detectedVersion?: string;
   error?: string;
+  npmFailure?: ManagedNpmFailure;
 }
 
 export interface RuntimeLoginJob {

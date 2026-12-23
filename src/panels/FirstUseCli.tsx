@@ -49,7 +49,6 @@ async function waitForJob<T extends RuntimeInstallJob | RuntimeLoginJob>(
       if (!next || next.jobId !== initial.jobId) throw new Error("未能获取进度，请重新检查。");
       job = next;
     }
-    if (job.status !== "succeeded") throw new Error(job.error || "操作未完成，请重试。");
     return job;
   } catch (error) {
     if (!signal.aborted && job.status === "running") cancel();
@@ -68,6 +67,7 @@ export function useFirstUseCli(
   const [target, setTarget] = useState<Target>();
   const [phase, setPhase] = useState<Phase>("idle");
   const [error, setError] = useState("");
+  const [failedInstall, setFailedInstall] = useState<RuntimeInstallJob>();
   const [login, setLogin] = useState<RuntimeLoginJob>();
   const [site, setSite] = useState(locale === "en-US" ? "external" : "internal");
   const active = useRef<AbortController | null>(null);
@@ -77,11 +77,14 @@ export function useFirstUseCli(
     active.current?.abort();
     active.current = null;
     setError("");
+    setFailedInstall(undefined);
     setLogin(undefined);
     setPhase("idle");
     setTarget(undefined);
   };
-  const connect = async (choice: Target, action: "check" | "connect" | "pick" | "configure" | "continue") => {
+  const connect = async (
+    choice: Target, action: "check" | "connect" | "pick" | "configure" | "continue", retryWithMirrorFromJobId?: string,
+  ) => {
     if (active.current) return;
     const operation = new AbortController();
     active.current = operation;
@@ -99,14 +102,23 @@ export function useFirstUseCli(
         if (!command) return;
         provider = await rpc<RuntimeProviderRecord>("runtime_setup_path", { preset: entry.preset, command });
       } else if (!provider && entry && action === "connect") {
+        setFailedInstall(undefined);
         setPhase("installing");
-        const started = await rpc<RuntimeInstallJob>("runtime_install_start", { preset: entry.preset, installOnly: true });
+        const started = await rpc<RuntimeInstallJob>("runtime_install_start", {
+          preset: entry.preset, installOnly: true,
+          ...(retryWithMirrorFromJobId ? { retryWithMirrorFromJobId } : {}),
+        });
         const installed = await waitForJob(rpc, "install", started, signal, () => {});
+        if (installed.status !== "succeeded") {
+          if (installed.status === "failed") setFailedInstall(installed);
+          throw new Error(installed.error || tr("操作未完成，请重试。", "The operation did not complete. Try again."));
+        }
         provider = await probeRuntimeProvider(rpc, installed.providerId);
       }
       signal.throwIfAborted();
       if (!provider?.available) throw new Error(tr("未找到这个工具，请重新检测或选择安装位置。", "Tool not found. Scan again or locate it manually."));
       if (provider !== choice.provider) {
+        setFailedInstall(undefined);
         setTarget({ entry, provider });
         onDetected(provider);
       }
@@ -141,13 +153,16 @@ export function useFirstUseCli(
           ...(entry.preset === "kimi" ? { kimiRegion: site === "external" ? "global" : "mainland-cn" } : {}),
         });
         let opened = "";
-        await waitForJob(rpc, "login", started, signal, job => {
+        const signedIn = await waitForJob(rpc, "login", started, signal, job => {
           setLogin(job);
           if (job.authUrl && !job.opensBrowser && job.authUrl !== opened) {
             opened = job.authUrl;
             void invoke("agent_runtime_open_url", { url: job.authUrl }).catch(() => {});
           }
         });
+        if (signedIn.status !== "succeeded") {
+          throw new Error(signedIn.error || tr("操作未完成，请重试。", "The operation did not complete. Try again."));
+        }
         signal.throwIfAborted();
         setLogin(undefined);
         status = await check();
@@ -183,12 +198,15 @@ export function useFirstUseCli(
   const choose = (choice: Target) => {
     setTarget(choice);
     setError("");
+    setFailedInstall(undefined);
     if (choice.provider) void connect(choice, "check");
   };
   const { entry, provider } = target ?? {};
   const name = entry ? nameOf(entry) : provider ? providerDisplayLabel(provider) : "";
   const windows = typeof navigator !== "undefined" && /^win/i.test(navigator.platform);
   const autoInstall = entry && canAutoInstallRuntime(entry, windows);
+  const mirrorRetryJob = !provider && failedInstall?.preset === entry?.preset && failedInstall?.npmFailure?.mirrorRetry === true
+    ? failedInstall : undefined;
   const guide = entry && !autoInstall && !provider && installGuides[entry.preset];
   const canLogin = entry?.authSpec?.mode === "browser_oauth" || entry?.authSpec?.mode === "device_or_qr";
   const manualSetup = provider && entry?.authSpec?.mode === "tui_fallback";
@@ -236,6 +254,9 @@ export function useFirstUseCli(
           {provider ? canLogin ? tr("登录 {name}", "Sign in to {name}", { name }) : tr("重新检查", "Check again")
             : canLogin ? tr("安装并登录", "Install and sign in") : entry?.authSpec?.mode === "tui_fallback"
               ? tr("安装并配置", "Install and configure") : tr("安装并继续", "Install and continue")}
+        </button>}
+        {mirrorRetryJob && <button type="button" className="kl-start-link" onClick={() => void connect(target, "connect", mirrorRetryJob.jobId)}>
+          {tr("用国内镜像重试", "Retry with China npm mirror")}
         </button>}
         {manualSetup && !optionalSetup && <button type="button" className="kl-start-link" onClick={() => void connect(target, "continue")}>
           {tr("已配置，继续", "Already set up, continue")}
