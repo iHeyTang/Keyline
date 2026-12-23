@@ -193,4 +193,13 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(workspaceSrc, /maybeCloseRecycledBrowserTab\(/);
   assert.match(toolSideSrc, /maybeCloseRecycledBrowserTab\(/);
   assert.doesNotMatch(browserWsSrc, /singleTab/);
+
+  // Conversation links, capability tabs, and main browser URL opens all bind/propagate the created tabId & snapshot
+  assert.match(workspaceSrc, /const revealBoundBrowserTab = \(targetTabId\?: string \| null\) =>/);
+  assert.match(workspaceSrc, /revealBoundBrowserTab\(action\.tabId\)/);
+  assert.match(workspaceSrc, /const createdTabId = result && "tabId" in result[\s\S]*?revealBoundBrowserTab\(createdTabId\)/);
+  assert.doesNotMatch(workspaceSrc, /setWorkspaceSidebarTab\("browser"\)/);
+  assert.match(xraySrc, /<CapabilityDock[^>]*onOpenTab=\{\(tabId\) => openTaskBrowserTab\(tabId\)\}/);
+  assert.match(xraySrc, /<CapabilityPanel[\s\S]*?onOpenTab=\{\(tabId\) => openTaskBrowserTab\(tabId\)\}/);
+  assert.match(browserWsSrc, /const snap = res && "tabs" in res \? res : res\?\.snapshot;/);
 });

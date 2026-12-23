@@ -1845,6 +1845,7 @@ export function AgentWorkspaceWindow({
   }, []);
   const [browserSnapshot, setBrowserSnapshot] = useState<BrowserWorkspaceSnapshot | null>(null);
   const [preferredBrowserTabId, setPreferredBrowserTabId] = useState<string | null>(null);
+  const browserRevealNonceRef = useRef(0);
   const [matterBrowserReveal, setMatterBrowserReveal] = useState<{
     matterId: string;
     tabId?: string;
@@ -3444,10 +3445,11 @@ export function AgentWorkspaceWindow({
     const target = resolveBrowserTabConversationTarget(opts ?? {}, browserSnapshot?.tabs ?? []);
     if (target?.kind === "matter") {
       setPartnerConfigMode(null);
+      browserRevealNonceRef.current += 1;
       setMatterBrowserReveal({
         matterId: target.taskId,
         ...(targetTabId ? { tabId: targetTabId } : {}),
-        nonce: Date.now(),
+        nonce: browserRevealNonceRef.current,
       });
       openMatterXray(target.taskId);
       return;
@@ -3476,10 +3478,11 @@ export function AgentWorkspaceWindow({
       return;
     }
     if (section === "tasks" && xrayMatterId) {
+      browserRevealNonceRef.current += 1;
       setMatterBrowserReveal({
         matterId: xrayMatterId,
         ...(targetTabId ? { tabId: targetTabId } : {}),
-        nonce: Date.now(),
+        nonce: browserRevealNonceRef.current,
       });
       return;
     }
@@ -3489,13 +3492,13 @@ export function AgentWorkspaceWindow({
   }, [
     agentsById,
     browserSnapshot?.tabs,
+    commitPartnerSidebarTabGroup,
     ensureDirectChannel,
     openMatterXray,
     section,
     setChannelId,
     setDocSidebarVisible,
     setSection,
-    setWorkspaceSidebarTab,
     xrayMatterId,
   ]);
   openEmbeddedBrowserRef.current = openEmbeddedBrowser;
@@ -3684,21 +3687,52 @@ export function AgentWorkspaceWindow({
           void invoke("agent_open_link", { url: page.url.href }).catch((failure) => setError(errorText(failure)));
           return;
         }
-        const tabId = action.kind === "activate" ? action.tabId : undefined;
-        if (linkScope.kind === "matter") {
-          setMatterBrowserReveal({ matterId: linkScope.taskId, tabId, nonce: Date.now() });
-        } else {
-          setWorkspaceSidebarTab("browser");
-          setDocSidebarVisible(true);
+        const revealBoundBrowserTab = (targetTabId?: string | null) => {
+          const normalizedTabId = targetTabId?.trim() || undefined;
+          if (linkScope.kind === "matter") {
+            browserRevealNonceRef.current += 1;
+            setMatterBrowserReveal({
+              matterId: linkScope.taskId,
+              ...(normalizedTabId ? { tabId: normalizedTabId } : {}),
+              nonce: browserRevealNonceRef.current,
+            });
+          } else {
+            commitPartnerSidebarTabGroup(
+              (prev) => openExtensionInSidebarTabs(prev, {
+                extensionId: "browser",
+                ...(normalizedTabId ? { browserTabId: normalizedTabId } : {}),
+              }),
+              linkScope.channelId,
+            );
+            setDocSidebarVisible(true);
+          }
+        };
+        if (action.kind === "activate") {
+          revealBoundBrowserTab(action.tabId);
+          void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: action.tabId })
+            .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
+            .catch((failure) => setError(errorText(failure)));
+          return;
         }
-        const open = action.kind === "activate"
-          ? workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: action.tabId })
-          : workspaceRpc<{ snapshot: BrowserWorkspaceSnapshot }>("browser_tab_create", {
-              url: page.url.href, preview: action.preview,
-              ...(linkScope.kind === "matter" ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
-                : { channelId: linkScope.channelId, agentId: linkScope.agentId }),
-            }).then((result) => result.snapshot);
-        void open.then(setBrowserSnapshot).catch((failure) => setError(errorText(failure)));
+        void workspaceRpc<BrowserWorkspaceSnapshot | { tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>(
+          "browser_tab_create",
+          {
+            url: page.url.href,
+            preview: action.preview,
+            ...(linkScope.kind === "matter"
+              ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
+              : { channelId: linkScope.channelId, agentId: linkScope.agentId }),
+          },
+        )
+          .then((result) => {
+            const snap = result && "tabs" in result ? result : result?.snapshot;
+            if (snap && "tabs" in snap) setBrowserSnapshot(snap);
+            const createdTabId = result && "tabId" in result && typeof result.tabId === "string" && result.tabId.trim()
+              ? result.tabId.trim()
+              : snap?.activeTabId;
+            revealBoundBrowserTab(createdTabId);
+          })
+          .catch((failure) => setError(errorText(failure)));
         return;
       }
       if (internal) {
