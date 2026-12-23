@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isCustomDecisionOptionId } from "./protocol.ts";
 import type {
   ApprovalRequest,
   Artifact,
@@ -1290,19 +1291,24 @@ export function buildLedgerDecisionFromApproval(approval: ApprovalRequest): NonN
   if (approval.chosenOptionId && TRANSIENT_APPROVAL_OPTION_RE.test(approval.chosenOptionId.trim())) {
     return null;
   }
-  const chosen = approval.chosenOptionId
+  const isCustom = isCustomDecisionOptionId(approval.chosenOptionId);
+  const chosen = !isCustom && approval.chosenOptionId
     ? approval.options?.find((o) => o.id === approval.chosenOptionId)
     : undefined;
-  const verdict = approval.status === "approved"
-    ? (chosen?.label ? `已选「${chosen.label}」` : "已批准")
-    : "已拒绝";
+  const verdict = isCustom
+    ? "自定义拍板"
+    : approval.status === "approved"
+      ? (chosen?.label ? `已选「${chosen.label}」` : "已批准")
+      : "已拒绝";
   if (TRANSIENT_DECISION_TEXT_RE.test(`${approval.title} ${verdict}`)) {
     return null;
   }
-  const detailParts = [
-    verdict,
-    approval.decisionNote?.trim() ? `备注：${approval.decisionNote.trim()}` : "",
-  ].filter(Boolean);
+  const detailParts = isCustom && approval.decisionNote?.trim()
+    ? [`自定义拍板：${approval.decisionNote.trim()}`]
+    : [
+        verdict,
+        approval.decisionNote?.trim() ? `备注：${approval.decisionNote.trim()}` : "",
+      ].filter(Boolean);
   return {
     id: `dec-ap-${approval.id}`,
     title: clipLedgerText(approval.title, 96),

@@ -716,12 +716,26 @@
   flex-direction: column;
   gap: 8px;
   padding: 11px 13px 10px;
-  max-height: 260px;
+  max-height: min(40vh, 300px);
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: var(--pp-hairline-strong) transparent;
   -webkit-user-select: text;
   user-select: text;
+}
+
+.pp-approval-dock-panel[data-has-choices="true"] .pp-approval-dock-scroll {
+  max-height: min(26vh, 195px);
+}
+
+.pp-approval-dock-choices {
+  padding: 8px 13px;
+  max-height: min(30vh, 240px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--pp-hairline-strong) transparent;
+  border-top: 1px solid var(--pp-hairline);
+  background: var(--pp-paper-bg);
 }
 
 .pp-approval-dock-heading {
@@ -4187,6 +4201,53 @@
   line-height: 1.45;
 }
 
+.pp-decision-card-error {
+  margin: 0;
+}
+
+.pp-decision-custom-row {
+  display: flex;
+  align-items: stretch;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+}
+
+.pp-decision-custom-row .pp-decision-note-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pp-decision-custom-submit {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid var(--pp-hairline-strong);
+  background: var(--pp-surface-control, transparent);
+  color: var(--keyline-text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium, 500);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease, opacity 110ms ease;
+}
+
+.pp-decision-custom-submit:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+.pp-decision-custom-submit.pp-btn-primary {
+  border-color: transparent;
+  background: var(--pp-primary-bg);
+  color: var(--pp-accent-fg);
+}
+
 .pp-decision-remember-row {
   display: inline-flex;
   align-items: center;
@@ -6988,7 +7049,7 @@
  * Blind Secret Input Card (ApprovalDock & Inbox)
  * ============================================================================ */
 .pp-approval-dock-panel[data-secret="true"] .pp-approval-dock-scroll {
-  max-height: 360px;
+  max-height: min(48vh, 400px);
 }
 
 .pp-secret-blind-form {
@@ -7177,9 +7238,33 @@
 .pp-secret-actions {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  flex-wrap: wrap;
+}
+
+.pp-secret-progress {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.pp-secret-action-btns {
+  display: inline-flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  padding-top: 2px;
+  margin-left: auto;
+}
+
+.pp-approval-dock-panel[data-secret="true"] .pp-secret-actions {
+  position: sticky;
+  bottom: -10px;
+  margin: 2px -13px -10px;
+  padding: 8px 13px 10px;
+  background: var(--pp-paper-bg);
+  border-top: 1px solid var(--pp-hairline);
+  z-index: 1;
 }
 
 /* ============================================================================

@@ -380,6 +380,13 @@ export interface BrowserWorkspaceSnapshot {
 export type DecisionQuestionKind = "judgment" | "choice" | "input";
 export type DecisionReversibility = "two_way" | "one_way";
 
+/** Reserved option ID when the user bypasses preset options and submits a freeform decision instruction. */
+export const CUSTOM_DECISION_OPTION_ID = "custom_input" as const;
+
+export function isCustomDecisionOptionId(id?: string | null): boolean {
+  return typeof id === "string" && id.trim() === CUSTOM_DECISION_OPTION_ID;
+}
+
 export interface DecisionOption {
   id: string;
   label: string;

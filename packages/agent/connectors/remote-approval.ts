@@ -1,4 +1,9 @@
-import type { ApprovalRequest, DecisionOption } from "../protocol.ts";
+import {
+  CUSTOM_DECISION_OPTION_ID,
+  isCustomDecisionOptionId,
+  type ApprovalRequest,
+  type DecisionOption,
+} from "../protocol.ts";
 
 export interface PendingRemoteApprovalRef {
   shortCode: string;
@@ -12,7 +17,7 @@ export interface ParsedOwnerApprovalReply {
   chosenOptionId?: string;
   chosenLabel?: string;
   note?: string;
-  matchedBy: "option_index" | "approve_and_auto_send" | "approve_keyword" | "reject_keyword";
+  matchedBy: "option_index" | "approve_and_auto_send" | "approve_keyword" | "reject_keyword" | "custom_input";
 }
 
 export function truncateLine(text: string, maxChars: number): string {
@@ -189,27 +194,44 @@ export function formatRemoteApprovalPrompt(params: {
     lines.push(...details);
   }
 
-  const options = approval.options?.length
-    ? approval.options
-    : [
-        { id: "approve", label: "批准执行", tone: "primary" as const },
-        { id: "reject", label: "驳回取消", tone: "destructive" as const },
-      ];
+  const isFreeformInputOnly = approval.actionKind === "owner_escalation"
+    && approval.detail?.questionKind === "input"
+    && !approval.options?.length;
+  const options = isFreeformInputOnly
+    ? []
+    : (approval.options?.length
+      ? approval.options
+      : [
+          { id: "approve", label: "批准执行", tone: "primary" as const },
+          { id: "reject", label: "驳回取消", tone: "destructive" as const },
+        ]);
   const hasRecommended = options.some((o) => o.recommended === true);
-  lines.push("");
-  options.forEach((opt, idx) => {
-    const recPrefix = opt.recommended ? "[推荐] " : "";
-    const desc = opt.description?.trim() ? ` — ${truncateLine(opt.description, 80)}` : "";
-    lines.push(`${idx + 1}. ${recPrefix}${opt.label}${desc}`);
-  });
+  if (options.length > 0) {
+    lines.push("");
+    options.forEach((opt, idx) => {
+      const recPrefix = opt.recommended ? "[推荐] " : "";
+      const desc = opt.description?.trim() ? ` — ${truncateLine(opt.description, 80)}` : "";
+      lines.push(`${idx + 1}. ${recPrefix}${opt.label}${desc}`);
+    });
+  }
 
   lines.push("");
   if (approval.actionKind === "browser_takeover") {
     lines.push(`在电脑端的 Keyline 内置浏览器完成操作后，直接回复「已完成」「继续」「批准」或序号「1」，也可回复「停止」终止（多条可加编号如「${shortCode} 已完成」）`);
+  } else if (isFreeformInputOnly) {
+    lines.push(`直接回复「自定义：你的指示」完成确认，或回复「驳回」取消（多条可加编号如「${shortCode} 自定义：你的指示」）`);
   } else if (hasRecommended) {
-    lines.push(`直接回复「推荐」「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 推荐 备注」`);
+    lines.push(
+      approval.actionKind === "owner_escalation"
+        ? `直接回复「推荐」「批准」「驳回」「序号 1」或「自定义：你的指示」，多条可加编号如「${shortCode} 推荐 备注」`
+        : `直接回复「推荐」「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 推荐 备注」`,
+    );
   } else {
-    lines.push(`直接回复「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 批准 备注」`);
+    lines.push(
+      approval.actionKind === "owner_escalation"
+        ? `直接回复「批准」「驳回」「序号 1」或「自定义：你的指示」，多条可加编号如「${shortCode} 批准 备注」`
+        : `直接回复「批准」「驳回」或序号「1」，多条可加编号如「${shortCode} 批准 备注」`,
+    );
   }
   return lines.join("\n");
 }
@@ -222,6 +244,7 @@ export function formatRemoteApprovalResolutionNotice(params: {
 }): string {
   const { shortCode, approval, source, chosenLabel } = params;
   const optionLabel = chosenLabel?.trim()
+    || (isCustomDecisionOptionId(approval.chosenOptionId) ? "自定义指示" : undefined)
     || approval.options?.find((o) => o.id === approval.chosenOptionId)?.label
     || (approval.status === "approved"
       ? "已批准"
@@ -298,6 +321,8 @@ const SOFT_APPROVE_RE = /^(?:okay|ok|好的)(?:[。！!.~～]*$|(?:\s*[:：,，�
 const STRONG_ZH_REJECT_RE = /^(?:驳回|拒绝|不同意|不通过|不批准|不允许|取消|终止|打回)(?:吧|了|啦|发送|执行|任务|事项)?(?:[。！!~～]*$|(?:\s*[:：,，、。！!；;\-]\s*|\s+)(.*))$/is;
 const STRONG_EN_REJECT_RE = /^(?:reject(?:ed)?|den(?:y|ied)|cancel(?:led|ed)?|no|n)(?:[.!~]*$|(?:\s*[:：,，、！!；;\-]\s*|\s+)(.*))$/is;
 
+const CUSTOM_DECISION_REPLY_RE = /^(?:自定义拍板|自定义指示|自定义|拍板|custom)(?:\s*[:：]\s*|\s+)(.+)$/is;
+
 export function parseOwnerApprovalReply(
   text: string,
   pending: ReadonlyArray<PendingRemoteApprovalRef>,
@@ -345,6 +370,25 @@ export function parseOwnerApprovalReply(
       return null;
     }
     return resolveOptionIndexMatch(shortCode, approval, idx, note);
+  }
+
+  // 2.5. Custom freeform decision reply for owner_escalation ("自定义：不要隔离，直接上预发测", "#A1 自定义 ...")
+  if (approval.actionKind === "owner_escalation") {
+    const customMatch = rest.match(CUSTOM_DECISION_REPLY_RE);
+    if (customMatch) {
+      const note = cleanOptionalNote(customMatch[1]);
+      if (note) {
+        return {
+          shortCode,
+          approvalId: approval.id,
+          status: "approved",
+          chosenOptionId: CUSTOM_DECISION_OPTION_ID,
+          chosenLabel: "自定义指示",
+          note,
+          matchedBy: "custom_input",
+        };
+      }
+    }
   }
 
   // 3. Special phrase: 批准并自动发送

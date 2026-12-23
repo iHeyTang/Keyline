@@ -15038,7 +15038,7 @@ export class AgentEngine {
       scheduleDetachedChatResume();
       return resolved;
     }
-    if (resolved.actionKind === "owner_escalation" && resolved.status === "approved") {
+    if (resolved.actionKind === "owner_escalation" && (resolved.status === "approved" || resolved.chosenOptionId !== "cancel")) {
       this.tickBackground();
     }
     scheduleDetachedChatResume();

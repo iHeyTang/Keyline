@@ -1,6 +1,7 @@
 import type { ApprovalRequest, DecisionOption, MatterSummary } from "../../packages/agent/protocol.ts";
 import {
   formatApprovalDisplayTitle,
+  isFreeformDecisionInputApproval,
   isRejectApprovalOption,
   requiresFullApprovalDetails,
 } from "../shared/approval-presentation.ts";
@@ -665,7 +666,11 @@ export function resolvePetBubbleWindowSize(params: {
 
 export function resolveApprovalDisplayOptions(approval: ApprovalRequest): DecisionOption[] {
   // These requests need the workspace card rather than a clipped notification preview.
-  if (approval.actionKind === "secret_input" || requiresFullApprovalDetails(approval)) {
+  if (
+    approval.actionKind === "secret_input"
+    || isFreeformDecisionInputApproval(approval)
+    || requiresFullApprovalDetails(approval)
+  ) {
     return [];
   }
   const rawOpts: DecisionOption[] = Array.isArray(approval.options) && approval.options.length > 0
