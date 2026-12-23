@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { createPortal } from "react-dom";
 import { Button } from "../../packages/ui/index.js";
 import type { HumanAnswer, HumanChallenge } from "../../packages/agent/human-verification.ts";
+import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline";
 import { HumanVerification } from "./HumanVerification";
 import type { CloudStatusSnapshotView } from "./cloud-presentation";
 import { useI18n } from "./i18n";
@@ -464,9 +465,7 @@ export function AccountAuthModal({
 
         <div className="kl-auth-head">
           <div className="kl-auth-emblem" aria-hidden="true">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M6.8 18.2h10.8a4.2 4.2 0 0 0 .5-8.36A5.6 5.6 0 0 0 7.2 8.2a3.9 3.9 0 0 0-.4 10Z" />
-            </svg>
+            <img src={mallow} alt="" draggable={false} />
           </div>
           <h2 id="kl-auth-title" className="kl-auth-title">{tr("登录 Keyline 账号", "Sign In to Keyline")}</h2>
           <p className="kl-auth-subtitle">
