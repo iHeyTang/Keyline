@@ -93,6 +93,21 @@ export interface EmbeddedBrowserViewProps {
   preferredTabId?: string | null;
   /** True when hosted as the standalone Browser main module (shows all tabs by default). */
   standalone?: boolean;
+  /**
+   * True when hosted inside a conversation sidebar tab (1 outer sidebar tab = 1 webpage):
+   * hides the redundant inner browser tab bar and binds strictly to `boundTabId`.
+   */
+  singleTab?: boolean;
+  /** Exact underlying browser tabId bound to this view in `singleTab` mode (null = Start Page). */
+  boundTabId?: string | null;
+  /** Notifies the outer sidebar when this single-tab view binds to a newly created or chosen browser tabId. */
+  onBoundTabIdChange?: (tabId: string | null) => void;
+  /** Asks the outer sidebar to focus or open a sidebar browser tab bound to `tabId` (e.g. target="_blank" or Start Page pick). */
+  onRequestOpenOuterTab?: (tabId: string) => void;
+  /** Asks the outer sidebar to open a new outer tab (blank when url omitted, or browser tab for url). */
+  onRequestNewOuterTab?: (url?: string) => void;
+  /** Asks the outer sidebar to close this outer browser tab (⌘W in single-tab mode). */
+  onRequestCloseOuterTab?: () => void;
   /** True when an active conversation composer is available to receive browser quotes. */
   canQuote?: boolean;
   /** Opens Keyline Settings -> 浏览器. */
@@ -251,6 +266,12 @@ export function EmbeddedBrowserView({
   occluded = false,
   preferredTabId,
   standalone = false,
+  singleTab = false,
+  boundTabId,
+  onBoundTabIdChange,
+  onRequestOpenOuterTab,
+  onRequestNewOuterTab,
+  onRequestCloseOuterTab,
   canQuote = true,
   onOpenSettings,
 }: EmbeddedBrowserViewProps) {
@@ -585,6 +606,10 @@ export function EmbeddedBrowserView({
   );
 
   const activeTab = useMemo<BrowserTabSnapshot | null>(() => {
+    if (singleTab) {
+      if (!boundTabId) return null;
+      return allTabs.find((t) => t.tabId === boundTabId) ?? null;
+    }
     if (visibleTabs.length === 0) return null;
     if (preferredTabId) {
       const preferred = visibleTabs.find((t) => t.tabId === preferredTabId);
@@ -594,7 +619,23 @@ export function EmbeddedBrowserView({
       ? visibleTabs.find((t) => t.tabId === localSnapshot.activeTabId)
       : undefined;
     return globalActive ?? visibleTabs[0] ?? null;
-  }, [visibleTabs, preferredTabId, localSnapshot?.activeTabId]);
+  }, [singleTab, boundTabId, allTabs, visibleTabs, preferredTabId, localSnapshot?.activeTabId]);
+
+  // Detect native popup / target="_blank" user tabs created while viewing a bound singleTab page
+  const prevKnownTabIdsRef = useRef<Set<string> | null>(null);
+  const selfCreatingTabRef = useRef(false);
+  useEffect(() => {
+    const currentIds = new Set(allTabs.map((t) => t.tabId));
+    const prevIds = prevKnownTabIdsRef.current;
+    prevKnownTabIdsRef.current = currentIds;
+    if (!singleTab || !prevIds || selfCreatingTabRef.current || occluded || !activeTab) return;
+    const newestActiveId = localSnapshot?.activeTabId;
+    if (!newestActiveId || newestActiveId === activeTab.tabId || prevIds.has(newestActiveId)) return;
+    const newestTab = allTabs.find((t) => t.tabId === newestActiveId);
+    if (newestTab && newestTab.owner.kind === "user" && ownsBrowserViewport(ownerTokenRef.current)) {
+      onRequestOpenOuterTab?.(newestActiveId);
+    }
+  }, [singleTab, allTabs, localSnapshot?.activeTabId, occluded, activeTab, onRequestOpenOuterTab]);
 
   // Sync address bar text with active tab URL when user isn't typing in it
   useEffect(() => {
@@ -800,7 +841,7 @@ export function EmbeddedBrowserView({
     setBusy(true);
     setError("");
     try {
-      const res = await invoke<BrowserWorkspaceSnapshot | { snapshot?: BrowserWorkspaceSnapshot }>("agent_workspace_rpc", {
+      const res = await invoke<BrowserWorkspaceSnapshot | { tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>("agent_workspace_rpc", {
         method,
         args,
       });
@@ -811,12 +852,24 @@ export function EmbeddedBrowserView({
       } else {
         await refreshStatus();
       }
+      return res;
     } catch (err) {
       setError(errorText(err));
+      return undefined;
     } finally {
       setBusy(false);
     }
   }, [applySnapshot, refreshStatus]);
+
+  const extractCreatedTabId = (
+    res: BrowserWorkspaceSnapshot | { tabId?: string; snapshot?: BrowserWorkspaceSnapshot } | undefined,
+  ): string | null => {
+    if (!res) return null;
+    if ("tabId" in res && typeof res.tabId === "string" && res.tabId.trim()) return res.tabId.trim();
+    if ("snapshot" in res && res.snapshot?.activeTabId) return res.snapshot.activeTabId;
+    if ("activeTabId" in res && res.activeTabId) return res.activeTabId;
+    return null;
+  };
 
   const scopeCreateArgs = useMemo(() => {
     if (scope.kind === "matter" && scope.taskId) {
@@ -831,6 +884,30 @@ export function EmbeddedBrowserView({
   const handleNewTab = useCallback(async (rawUrl = "") => {
     const trimmed = rawUrl.trim();
     const resolved = trimmed ? resolveBrowserAddressInput(trimmed, library.prefs.searchEngine) : "";
+    if (singleTab) {
+      if (!trimmed) {
+        onRequestNewOuterTab?.();
+        return;
+      }
+      if (activeTab && onRequestNewOuterTab) {
+        onRequestNewOuterTab(resolved);
+        return;
+      }
+      selfCreatingTabRef.current = true;
+      try {
+        const res = await runRpc("browser_tab_create", {
+          url: resolved,
+          newTab: true,
+          activate: true,
+          ...scopeCreateArgs,
+        });
+        const createdId = extractCreatedTabId(res);
+        if (createdId) onBoundTabIdChange?.(createdId);
+      } finally {
+        selfCreatingTabRef.current = false;
+      }
+      return;
+    }
     await runRpc("browser_tab_create", {
       url: resolved,
       newTab: true,
@@ -843,21 +920,34 @@ export function EmbeddedBrowserView({
         addressInputRef.current?.select();
       }, 30);
     }
-  }, [library.prefs.searchEngine, runRpc, scopeCreateArgs]);
+  }, [singleTab, activeTab, onRequestNewOuterTab, onBoundTabIdChange, library.prefs.searchEngine, runRpc, scopeCreateArgs]);
 
   const handleActivateTab = useCallback(async (tabId: string) => {
     if (drawerUsesOverlay) setDrawerTab(null);
+    if (singleTab) {
+      if (onRequestOpenOuterTab) {
+        onRequestOpenOuterTab(tabId);
+      } else {
+        onBoundTabIdChange?.(tabId);
+      }
+      await runRpc("browser_tab_activate", { tabId });
+      return;
+    }
     if (splitFilterActive && !scopedTabs.some((t) => t.tabId === tabId)) {
       setSplitFilterActive(false);
     }
     if (tabId === activeTab?.tabId && tabId === localSnapshot?.activeTabId && activeTab.owner.kind === "user") return;
     await runRpc("browser_tab_activate", { tabId });
-  }, [drawerUsesOverlay, splitFilterActive, scopedTabs, activeTab?.tabId, activeTab?.owner.kind, localSnapshot?.activeTabId, runRpc]);
+  }, [singleTab, onRequestOpenOuterTab, onBoundTabIdChange, drawerUsesOverlay, splitFilterActive, scopedTabs, activeTab?.tabId, activeTab?.owner.kind, localSnapshot?.activeTabId, runRpc]);
 
   const handleCloseTab = useCallback(async (tabId: string) => {
+    if (singleTab && onRequestCloseOuterTab) {
+      onRequestCloseOuterTab();
+      return;
+    }
     lastRecordedTabRef.current.delete(tabId);
     await runRpc("browser_tab_close", { tabId });
-  }, [runRpc]);
+  }, [singleTab, onRequestCloseOuterTab, runRpc]);
 
   const handleNavigate = useCallback(async (action: "url" | "back" | "forward" | "reload" | "stop", url?: string) => {
     if (action === "url") {
@@ -866,12 +956,21 @@ export function EmbeddedBrowserView({
       const resolved = resolveBrowserAddressInput(trimmed, library.prefs.searchEngine);
       if (drawerUsesOverlay) setDrawerTab(null);
       if (!activeTab) {
-        await runRpc("browser_tab_create", {
-          url: resolved,
-          newTab: true,
-          activate: true,
-          ...scopeCreateArgs,
-        });
+        selfCreatingTabRef.current = true;
+        try {
+          const res = await runRpc("browser_tab_create", {
+            url: resolved,
+            newTab: true,
+            activate: true,
+            ...scopeCreateArgs,
+          });
+          if (singleTab) {
+            const createdId = extractCreatedTabId(res);
+            if (createdId) onBoundTabIdChange?.(createdId);
+          }
+        } finally {
+          selfCreatingTabRef.current = false;
+        }
         return;
       }
       await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action: "url", url: resolved });
@@ -879,7 +978,7 @@ export function EmbeddedBrowserView({
     }
     if (!activeTab) return;
     await runRpc("browser_tab_navigate", { tabId: activeTab.tabId, action });
-  }, [activeTab, drawerUsesOverlay, library.prefs.searchEngine, runRpc, scopeCreateArgs]);
+  }, [activeTab, singleTab, onBoundTabIdChange, drawerUsesOverlay, library.prefs.searchEngine, runRpc, scopeCreateArgs]);
 
   const handleSelectOmniboxSuggestion = useCallback((item: BrowserOmniboxSuggestion, openInNewTab = false) => {
     setOmniboxEdited(false);
@@ -949,20 +1048,32 @@ export function EmbeddedBrowserView({
   const handleStartNavigate = useCallback((url: string, openInNewTab = false) => {
     const trimmed = url.trim();
     if (!trimmed) return;
+    if (singleTab) {
+      if (openInNewTab && onRequestNewOuterTab) {
+        onRequestNewOuterTab(resolveBrowserAddressInput(trimmed, library.prefs.searchEngine));
+      } else {
+        void handleNavigate("url", trimmed);
+      }
+      return;
+    }
     if (!openInNewTab && activeTab && isBlankBrowserUrl(activeTab.url)) {
       void handleNavigate("url", trimmed);
     } else {
       void handleNewTab(trimmed);
     }
-  }, [activeTab, handleNavigate, handleNewTab]);
+  }, [singleTab, onRequestNewOuterTab, library.prefs.searchEngine, activeTab, handleNavigate, handleNewTab]);
 
   const handleOpenSavedUrl = useCallback((url: string, openInNewTab = false) => {
     if (openInNewTab) {
+      if (singleTab && onRequestNewOuterTab) {
+        onRequestNewOuterTab(resolveBrowserAddressInput(url.trim(), library.prefs.searchEngine));
+        return;
+      }
       void handleNewTab(url);
     } else {
       void handleNavigate("url", url);
     }
-  }, [handleNavigate, handleNewTab]);
+  }, [singleTab, onRequestNewOuterTab, library.prefs.searchEngine, handleNavigate, handleNewTab]);
 
   const openDrawerTab = useCallback((tab: BrowserDrawerTab) => {
     if (tab !== "groups") {
@@ -1225,8 +1336,12 @@ export function EmbeddedBrowserView({
       if (!mounted || !payload?.key || (payload.tabId && payload.tabId !== activeTab?.tabId)) return;
       if (payload.key === "t") {
         void handleNewTab("");
-      } else if (payload.key === "w" && activeTab) {
-        void handleCloseTab(activeTab.tabId);
+      } else if (payload.key === "w") {
+        if (singleTab && onRequestCloseOuterTab) {
+          onRequestCloseOuterTab();
+        } else if (activeTab) {
+          void handleCloseTab(activeTab.tabId);
+        }
       } else if (payload.key === "l") {
         addressInputRef.current?.focus();
         addressInputRef.current?.select();
@@ -1240,7 +1355,7 @@ export function EmbeddedBrowserView({
       mounted = false;
       unlisten?.();
     };
-  }, [activeTab, handleNewTab, handleCloseTab]);
+  }, [singleTab, onRequestCloseOuterTab, activeTab, handleNewTab, handleCloseTab]);
 
   // Handle the same shortcuts when the browser toolbar has focus or the sidebar is fullscreen.
   useEffect(() => {
@@ -1258,14 +1373,19 @@ export function EmbeddedBrowserView({
       } else if (key === "t") {
         e.preventDefault();
         void handleNewTab("");
-      } else if (key === "w" && activeTab) {
-        e.preventDefault();
-        void handleCloseTab(activeTab.tabId);
+      } else if (key === "w") {
+        if (singleTab && onRequestCloseOuterTab) {
+          e.preventDefault();
+          onRequestCloseOuterTab();
+        } else if (activeTab) {
+          e.preventDefault();
+          void handleCloseTab(activeTab.tabId);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mac, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+  }, [mac, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
 
   // Grouped tabs for the inline Tab Groups drawer
   const groupedTabs = useMemo(() => {
@@ -1413,57 +1533,59 @@ export function EmbeddedBrowserView({
   const showScopeToggle = allTabs.length > 0 && (allTabs.length !== scopedTabs.length || !splitFilterActive);
 
   return (
-    <div ref={shellRef} className="eb-shell" data-mode={isWideStage ? "main" : "split"}>
-      {/* Unified Embedded Tab Strip + Scope Filter + Drawer Controls */}
-      <div className="eb-split-tabbar">
-        {tabStripContent}
-        {showScopeToggle && (
-          <button
-            type="button"
-            className="eb-scope-toggle"
-            data-active={splitFilterActive ? "true" : undefined}
-            title={splitFilterActive ? tr("当前仅显示本对话页签，点击查看全部页签", "Showing tabs for this conversation only. Click to show all tabs") : tr("当前显示全部页签，点击仅看本对话", "Showing all tabs. Click to show only this conversation")}
-            onClick={() => setSplitFilterActive((v) => !v)}
-          >
-            {splitFilterActive ? tr("当前 {count}", "Current {count}", { count: scopedTabs.length }) : tr("全部 {count}", "All {count}", { count: allTabs.length })}
-          </button>
-        )}
-        <div className="eb-header-right">
-          <button
-            type="button"
-            className="eb-count-btn"
-            data-active={drawerTab === "groups" ? "true" : undefined}
-            data-warn={awaitingCount > 0 ? "true" : undefined}
-            title={tr("按任务与伙伴查看全部页签", "View all tabs by task and partner")}
-            onClick={() => setDrawerTab((prev) => (prev === "groups" ? null : "groups"))}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2.5" y="3" width="11" height="10" rx="2" />
-              <path d="M2.5 6.5h11" />
-            </svg>
-            <span>{allTabs.length}</span>
-          </button>
-          <button
-            type="button"
-            className="eb-icon-btn"
-            data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
-            title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-            aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
-            onClick={() => {
-              setDrawerTab((prev) => (
-                prev === "bookmarks" || prev === "history" || prev === "actions"
-                  ? null
-                  : lastLibraryTab
-              ));
-            }}
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
-              <path d="M9.75 2.75v10.5" />
-            </svg>
-          </button>
+    <div ref={shellRef} className="eb-shell" data-mode={isWideStage ? "main" : "split"} data-single-tab={singleTab ? "true" : undefined}>
+      {/* Unified Embedded Tab Strip + Scope Filter + Drawer Controls (omitted in singleTab sidebar mode) */}
+      {!singleTab && (
+        <div className="eb-split-tabbar">
+          {tabStripContent}
+          {showScopeToggle && (
+            <button
+              type="button"
+              className="eb-scope-toggle"
+              data-active={splitFilterActive ? "true" : undefined}
+              title={splitFilterActive ? tr("当前仅显示本对话页签，点击查看全部页签", "Showing tabs for this conversation only. Click to show all tabs") : tr("当前显示全部页签，点击仅看本对话", "Showing all tabs. Click to show only this conversation")}
+              onClick={() => setSplitFilterActive((v) => !v)}
+            >
+              {splitFilterActive ? tr("当前 {count}", "Current {count}", { count: scopedTabs.length }) : tr("全部 {count}", "All {count}", { count: allTabs.length })}
+            </button>
+          )}
+          <div className="eb-header-right">
+            <button
+              type="button"
+              className="eb-count-btn"
+              data-active={drawerTab === "groups" ? "true" : undefined}
+              data-warn={awaitingCount > 0 ? "true" : undefined}
+              title={tr("按任务与伙伴查看全部页签", "View all tabs by task and partner")}
+              onClick={() => setDrawerTab((prev) => (prev === "groups" ? null : "groups"))}
+            >
+              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2.5" y="3" width="11" height="10" rx="2" />
+                <path d="M2.5 6.5h11" />
+              </svg>
+              <span>{allTabs.length}</span>
+            </button>
+            <button
+              type="button"
+              className="eb-icon-btn"
+              data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
+              title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+              aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+              onClick={() => {
+                setDrawerTab((prev) => (
+                  prev === "bookmarks" || prev === "history" || prev === "actions"
+                    ? null
+                    : lastLibraryTab
+                ));
+              }}
+            >
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+                <path d="M9.75 2.75v10.5" />
+              </svg>
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Slim Single-Row Navigation Bar */}
       <div className="eb-toolbar">
@@ -1654,6 +1776,28 @@ export function EmbeddedBrowserView({
           </div>
         )}
 
+        {singleTab && (
+          <button
+            type="button"
+            className="eb-icon-btn"
+            data-active={drawerTab === "bookmarks" || drawerTab === "history" || drawerTab === "actions" ? "true" : undefined}
+            title={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+            aria-label={tr("书签、历史与操作记录", "Bookmarks, history, and activity log")}
+            onClick={() => {
+              setDrawerTab((prev) => (
+                prev === "bookmarks" || prev === "history" || prev === "actions"
+                  ? null
+                  : lastLibraryTab
+              ));
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2.25" y="2.75" width="11.5" height="10.5" rx="2.2" />
+              <path d="M9.75 2.75v10.5" />
+            </svg>
+          </button>
+        )}
+
         {activeTab?.isLoading && (
           <div
             className="eb-progress-line"
@@ -1841,7 +1985,12 @@ export function EmbeddedBrowserView({
               compact={!isWideStage}
               scope={scope}
               startTabId={activeTab?.tabId}
-              onPluginOpened={applySnapshot}
+              onPluginOpened={(snap) => {
+                applySnapshot(snap);
+                if (singleTab && snap.activeTabId) {
+                  onBoundTabIdChange?.(snap.activeTabId);
+                }
+              }}
               busy={busy}
               allTabs={allTabs}
               awaitingTabs={groupedTabs.awaiting}

@@ -79,6 +79,7 @@ export interface ConversationSidebarExtension {
   onReselect?: () => void;
   onEscape?: () => boolean;
   resolveTabLabel?: (tab: SidebarTabInstance) => string;
+  resolveTabStatusDot?: (tab: SidebarTabInstance) => ConversationSidebarExtension["statusDot"];
   resolveTabWorkbenchSource?: (tab: SidebarTabInstance, ctx: ConversationSidebarExtensionContext) => WorkbenchSource | null | undefined;
   onTabReselect?: (tab: SidebarTabInstance) => void;
   onTabEscape?: (tab: SidebarTabInstance) => boolean;
@@ -877,6 +878,9 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                   ? inferExtensionIcon(ext)
                   : "plugin";
               const canClose = Boolean(onCloseTab) && !(tabGroup.tabs.length === 1 && blank);
+              const tabStatusDot = !blank
+                ? (ext?.resolveTabStatusDot ? ext.resolveTabStatusDot(tab) : ext?.statusDot)
+                : undefined;
 
               return (
                 <div
@@ -908,11 +912,11 @@ export const ConversationSidebar = memo(function ConversationSidebar({
                     {!blank && label === ext?.label && typeof ext?.badge === "number" && ext.badge > 0 && (
                       <span className="pp-ws-tab-num">{ext.badge}</span>
                     )}
-                    {!blank && ext?.statusDot && (
+                    {!blank && tabStatusDot && (
                       <span
                         className="pp-dot"
-                        data-state={ext.statusDot.tone}
-                        aria-label={ext.statusDot.label}
+                        data-state={tabStatusDot.tone}
+                        aria-label={tabStatusDot.label}
                       />
                     )}
                   </button>

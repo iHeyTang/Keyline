@@ -2,7 +2,7 @@ import {
   Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type ReactNode, type RefObject,
 } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { isTauri } from "@tauri-apps/api/core";
 import { matchAgentMentionQuery } from "../../packages/agent/agent-mention.ts";
 import type {
   AgentProfile,
@@ -26,9 +26,14 @@ import {
   type ConversationSidebarExtension,
   type SidebarLauncherRecommendation,
 } from "./ConversationSidebar";
-import { useConversationBrowserExtension } from "./ConversationBrowserExtension";
+import {
+  createAndOpenSidebarBrowserUrl,
+  maybeCloseRecycledBrowserTab,
+  useConversationBrowserExtension,
+} from "./ConversationBrowserExtension";
 import {
   activateSidebarTab,
+  bindBrowserTabToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
   getActiveSidebarExtensionId,
@@ -443,16 +448,28 @@ export function useToolWorkbench({
   }, [commitTabGroup]);
 
   const handleCloseTab = useCallback((tabId: string) => {
-    let shouldCollapse = false;
-    commitTabGroup((prev) => {
-      const res = closeSidebarTab(prev, tabId);
-      shouldCollapse = res.shouldCollapseSidebar;
-      return res.next;
-    });
-    if (shouldCollapse) {
+    const res = closeSidebarTab(resolvedTabGroupRef.current, tabId);
+    resolvedTabGroupRef.current = res.next;
+    commitTabGroup(() => res.next);
+    maybeCloseRecycledBrowserTab(res.closedTab, res.next.tabs, browserSnapshot, onBrowserSnapshotChange);
+    if (res.shouldCollapseSidebar) {
       sidebar.setOpen(false);
     }
+  }, [commitTabGroup, browserSnapshot, onBrowserSnapshotChange, sidebar]);
+
+  const openToolBrowserTab = useCallback((browserTabId?: string | null) => {
+    const next = openExtensionInSidebarTabs(resolvedTabGroupRef.current, {
+      extensionId: "browser",
+      ...(browserTabId ? { browserTabId } : {}),
+    });
+    resolvedTabGroupRef.current = next;
+    commitTabGroup(() => next);
+    sidebar.setOpen(true);
   }, [commitTabGroup, sidebar]);
+
+  const handleBindToolBrowserTab = useCallback((sidebarTabId: string, browserTabId: string, title?: string) => {
+    commitTabGroup((prev) => bindBrowserTabToSidebarTab(prev, sidebarTabId, browserTabId, title));
+  }, [commitTabGroup]);
 
   const closed = current && resolveMatterInteractionState(current) === "closed";
   const inTasks = activeExtensionId === "tasks";
@@ -470,10 +487,36 @@ export function useToolWorkbench({
     return { kind: "agent" };
   }, [current, agent, partner?.channelId]);
 
+  const openUrlInSidebarBrowser = useCallback((url: string) => {
+    if (!url) return;
+    if (!browserEnabled) {
+      onOpenLink?.(url);
+      return;
+    }
+    createAndOpenSidebarBrowserUrl({
+      url,
+      scopeArgs: current
+        ? { taskId: current.task.id, rootTaskId: current.task.id }
+        : agent && partner?.channelId
+          ? { channelId: partner.channelId, agentId: agent.id }
+          : undefined,
+      onSnapshotChange: onBrowserSnapshotChange,
+      onOpenBrowserTab: (createdId) => openToolBrowserTab(createdId),
+      onFallbackOpenLink: onOpenLink,
+    });
+  }, [browserEnabled, current, agent, partner?.channelId, onBrowserSnapshotChange, openToolBrowserTab, onOpenLink]);
+
   const browserExt = useConversationBrowserExtension({
     enabled: browserEnabled,
     visible: sidebar.open && activeExtensionId === "browser",
-    onPresent: () => openSidebarTab("browser"),
+    onPresent: () => openToolBrowserTab(null),
+    onBindSidebarBrowserTab: handleBindToolBrowserTab,
+    onOpenBrowserTab: (browserTabId) => openToolBrowserTab(browserTabId),
+    onRequestNewBrowserTab: (url) => {
+      if (url) openUrlInSidebarBrowser(url);
+      else handleNewTab();
+    },
+    onRequestCloseSidebarTab: handleCloseTab,
     scope: browserScope,
     standalone: !current && !(agent && partner?.channelId),
     canQuote: Boolean(current || (agent && partner?.channelId)),
@@ -483,21 +526,6 @@ export function useToolWorkbench({
     onOpenSettings: onOpenBrowserSettings,
     onOpenFullBrowser: onOpenFullBrowser ? () => onOpenFullBrowser(null) : undefined,
   });
-
-  const openUrlInSidebarBrowser = useCallback((url: string) => {
-    if (!url) return;
-    if (!browserEnabled) {
-      onOpenLink?.(url);
-      return;
-    }
-    openSidebarTab("browser");
-    void invoke<BrowserWorkspaceSnapshot>("agent_workspace_rpc", {
-      method: "browser_tab_create",
-      args: { url },
-    })
-      .then((snap) => { if (snap && "tabs" in snap) onBrowserSnapshotChange?.(snap); })
-      .catch(() => { onOpenLink?.(url); });
-  }, [browserEnabled, openSidebarTab, onBrowserSnapshotChange, onOpenLink]);
 
   const toggleSidebarPluginPanel = useCallback((pluginSlug: string, panelId: string) => {
     const extId = `plugin:${pluginSlug}:${panelId}`;
@@ -757,7 +785,7 @@ export function useToolWorkbench({
         title: tr("网页等待人工接管", "Browser page awaits attention"),
         subtitle: tr("内置浏览器", "Built-in Browser"),
         icon: "browser",
-        onSelect: () => openSidebarTab("browser"),
+        onSelect: () => openToolBrowserTab(browserExt.firstAwaitingTabId),
       });
     }
     return items;
@@ -770,8 +798,10 @@ export function useToolWorkbench({
     onSelectToolMatter,
     onSelectToolPartner,
     openSidebarTab,
+    openToolBrowserTab,
     browserEnabled,
     browserExt.hasAwaitingTakeover,
+    browserExt.firstAwaitingTabId,
     tr,
   ]);
 

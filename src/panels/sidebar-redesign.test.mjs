@@ -179,4 +179,18 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(toolSideSrc, /useConversationBrowserExtension\(/);
   assert.match(toolSideSrc, /useWorkspacePluginContributions\(/);
   assert.match(toolSideSrc, /buildPluginSidebarExtensions\(/);
+
+  // Sidebar browser runs in single-tab mode (no nested inner eb-split-tabbar) and recycles closed user tabs,
+  // while the standalone primary Browser workspace retains full inner multi-tab controls.
+  const ebSrc = fs.readFileSync(path.join(repoRoot, "src/panels/EmbeddedBrowserView.tsx"), "utf8");
+  const browserExtSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationBrowserExtension.tsx"), "utf8");
+  assert.match(ebSrc, /\{!singleTab && \(\s*<div className="eb-split-tabbar">/);
+  assert.match(ebSrc, /data-single-tab=\{singleTab \? "true" : undefined\}/);
+  assert.match(browserExtSrc, /singleTab=\{useSingleTab\}/);
+  assert.match(browserExtSrc, /boundTabId=\{boundTabId\}/);
+  assert.match(browserExtSrc, /export function maybeCloseRecycledBrowserTab\(/);
+  assert.match(xraySrc, /maybeCloseRecycledBrowserTab\(/);
+  assert.match(workspaceSrc, /maybeCloseRecycledBrowserTab\(/);
+  assert.match(toolSideSrc, /maybeCloseRecycledBrowserTab\(/);
+  assert.doesNotMatch(browserWsSrc, /singleTab/);
 });

@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   BLANK_SIDEBAR_EXTENSION_ID,
   activateSidebarTab,
+  bindBrowserTabToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
@@ -180,6 +181,42 @@ test("reconcileSidebarTabs prunes unavailable extensions while respecting pendin
   // Once settled without terminal plugin, falls back cleanly to a blank tab
   const settled = reconcileSidebarTabs(pending, new Set(["overview", "files", "browser"]), nextId);
   assert.deepEqual(settled.tabs.map((t) => t.extensionId), ["blank"]);
+});
+
+test("browser sidebar tabs bind 1:1 to browserTabId, support multi-page tabs, and report closedTab on close", () => {
+  const nextId = makeSeq();
+  let state = createInitialSidebarTabGroup("blank", null, nextId);
+
+  // Open an unbound browser tab from blank launcher (Start Page)
+  state = openExtensionInSidebarTabs(state, { extensionId: "browser" }, nextId);
+  assert.deepEqual(state.tabs.map((t) => [t.id, t.extensionId, t.browserTabId]), [["blank-1", "browser", null]]);
+
+  // Binding a newly navigated webpage binds 1:1 to that outer sidebar tab
+  state = bindBrowserTabToSidebarTab(state, "blank-1", "btab-github", "GitHub");
+  assert.equal(state.tabs[0].browserTabId, "btab-github");
+  assert.equal(state.tabs[0].title, "GitHub");
+
+  // Opening a second webpage appends a second outer browser tab instead of hijacking the first
+  state = openExtensionInSidebarTabs(
+    state,
+    { extensionId: "browser", browserTabId: "btab-feishu", title: "飞书" },
+    nextId,
+  );
+  assert.deepEqual(state.tabs.map((t) => [t.extensionId, t.browserTabId]), [
+    ["browser", "btab-github"],
+    ["browser", "btab-feishu"],
+  ]);
+  assert.equal(state.activeTabId, state.tabs[1].id);
+
+  // Re-opening the same browserTabId focuses its existing outer tab rather than duplicating
+  state = openExtensionInSidebarTabs(state, { extensionId: "browser", browserTabId: "btab-github" }, nextId);
+  assert.equal(state.tabs.length, 2);
+  assert.equal(state.activeTabId, "blank-1");
+
+  // Closing an outer browser tab reports closedTab with its bound browserTabId for resource recycling
+  const closed = closeSidebarTab(state, "blank-1", nextId);
+  assert.equal(closed.closedTab?.browserTabId, "btab-github");
+  assert.deepEqual(closed.next.tabs.map((t) => t.browserTabId), ["btab-feishu"]);
 });
 
 test("detectLauncherUrlInput distinguishes web URLs from regular panel search queries", () => {
