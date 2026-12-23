@@ -312,21 +312,12 @@ export interface ApprovalDetailSummary {
   canRememberPreference: boolean;
   shouldRenderChoiceList: boolean;
   supportsCustomDecision: boolean;
-  isFreeformInputOnly: boolean;
   secretInput?: ApprovalSecretInputMeta;
   capabilityGrant?: ApprovalCapabilityGrantMeta;
 }
 
 export function isBrowserFormSubmitApproval(approval: Pick<ApprovalRequest, "actionKind" | "detail">): boolean {
   return approval.actionKind === "external_send" && approval.detail?.requestType === "browser_form_submit";
-}
-
-export function isFreeformDecisionInputApproval(
-  approval: Pick<ApprovalRequest, "actionKind" | "detail" | "options">,
-): boolean {
-  return approval.actionKind === "owner_escalation"
-    && approval.detail?.questionKind === "input"
-    && (!Array.isArray(approval.options) || approval.options.length === 0);
 }
 
 function getReviewEscalationReason(approval: Pick<ApprovalRequest, "detail">): string | undefined {
@@ -587,12 +578,8 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
       || Boolean(preferenceKey)
       || hasOptionPreferenceRule
     );
-  const hasOptionDescriptions = opts.some((o) => Boolean(o.description?.trim()));
-  const isFreeformInputOnly = isFreeformDecisionInputApproval(approval);
   const supportsCustomDecision = approval.actionKind === "owner_escalation";
-  const shouldRenderChoiceList = approval.actionKind === "owner_escalation"
-    && opts.length >= 2
-    && (hasOptionDescriptions || questionKind === "choice" || Boolean(explicitRecommended));
+  const shouldRenderChoiceList = approval.actionKind === "owner_escalation";
 
   return {
     ...(engineLabel ? { engineLabel } : {}),
@@ -633,7 +620,6 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
     canRememberPreference,
     shouldRenderChoiceList,
     supportsCustomDecision,
-    isFreeformInputOnly,
     ...(secretInput ? { secretInput } : {}),
     ...(capabilityGrant ? { capabilityGrant } : {}),
   };
@@ -717,9 +703,6 @@ export function resolveApprovalOptions(
   fallbackRejectLabel = tr("拒绝", "Deny"),
 ): DecisionOption[] {
   const meta = extractApprovalDetailSummary(approval);
-  if (meta.isFreeformInputOnly) {
-    return [];
-  }
   const baseOptions: DecisionOption[] = approval.options?.length
     ? approval.options
     : [

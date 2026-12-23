@@ -558,16 +558,6 @@ test("resolveApprovalDisplayOptions preserves reject button on 4-option approval
   assert.deepEqual(recommendedOpts.map((o) => o.id), ["opt_b", "opt_a", "cancel"]);
   assert.equal(recommendedOpts[0]?.tone, "primary");
 
-  assert.deepEqual(
-    resolveApprovalDisplayOptions(makeApproval("ap-freeform", {
-      actionKind: "owner_escalation",
-      options: [],
-      detail: { questionKind: "input" },
-    })),
-    [],
-    "freeform input-only decisions must open the workspace input rather than 1-click approve/reject buttons",
-  );
-
   assert.equal(resolvePetBubbleBackgroundAutoDismissMs({ kind: "approval" }), null);
   assert.equal(resolvePetBubbleBackgroundAutoDismissMs({ kind: "decision" }), null);
   assert.ok((resolvePetBubbleBackgroundAutoDismissMs({ kind: "task_done" }) ?? 0) >= 14000);

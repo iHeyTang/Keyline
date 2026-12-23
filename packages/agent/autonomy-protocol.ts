@@ -82,10 +82,7 @@ export function normalizeStructuredDecisionOptions(
   }
 
   if (normalized.length === 0) {
-    if (opts?.questionKind === "input") {
-      return [];
-    }
-    if (opts?.questionKind === "judgment") {
+    if (opts?.questionKind) {
       return [
         {
           id: "approve_recommended",
@@ -105,11 +102,10 @@ export function normalizeStructuredDecisionOptions(
     return [];
   }
 
-  // A judgment card with only 1 constructive option leaves the user with no way to decline
+  // A decision card with only 1 constructive option leaves the user with no way to decline
   // without cancelling the task; automatically append a non-destructive-exit reject choice.
   if (
-    opts?.questionKind === "judgment"
-    && normalized.length === 1
+    normalized.length === 1
     && !isDestructiveLikeOption(normalized[0]!)
   ) {
     normalized[0] = {
@@ -411,7 +407,7 @@ export function buildAutonomyProtocolLines(params: {
     lines.push("用户 @ 点名你时，由你直接处理。普通检查和复验沿用自己在本任务的会话，对照原件说明结论、依据与未核实项。只要求检查时不改成果、不转派返工。明确授权才修正并验证。");
   }
   if ((matter && params.canEscalateMatter !== false) || (chat && params.canAskDirectDecision)) {
-    lines.push('确需拍板时调用 boss_ask_decision，先给推荐方案和理由。questionKind 优先 judgment，其次 choice（2–3 个互斥选项，仅一项 recommended=true），最后才用 input。');
+    lines.push('确需拍板时调用 boss_ask_decision，给 2–3 个清晰选项（至多一项 recommended=true）并说明推荐理由；界面会自动附带「其他」供用户自由填写。');
   } else if (chat) {
     lines.push("需确认时先给推荐方案和理由供判断，或给 2–3 个选项并标出首选。");
   }

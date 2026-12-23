@@ -48,37 +48,36 @@ export function MobileApprovalCard({
     ? nonRejectOptions.find(opt => opt.id === "approve_send")?.id
       ?? nonRejectOptions.find(opt => opt.id !== "approve_and_auto_send")?.id
     : undefined;
-  const showChoiceList = !detail.isFreeformInputOnly && (
-    detail.shouldRenderChoiceList || nonRejectOptions.length >= 2 || (outgoing && !onceId)
-  );
+  const showChoiceList = detail.shouldRenderChoiceList || nonRejectOptions.length >= 2 || (outgoing && !onceId);
   const orderedChoices = useMemo(() => {
     if (!showChoiceList) return [];
-    const base = orderDecisionChoicesForList(nonRejectOptions, outgoing ? onceId : detail.recommendedOptionId);
+    const baseSource = detail.supportsCustomDecision && !approval.options?.length ? [] : nonRejectOptions;
+    const base = orderDecisionChoicesForList(baseSource, outgoing ? onceId : detail.recommendedOptionId);
     if (!outgoing && detail.supportsCustomDecision) {
       return [
         ...base,
         {
           id: CUSTOM_DECISION_OPTION_ID,
-          label: tr("其他 · 自行填写指示", "Other · Custom instruction"),
-          description: tr("不采用以上选项，按我输入的内容拍板", "Skip presets and decide with my own text"),
+          label: tr("其他", "Other"),
+          description: tr("按自己的想法填写", "Write your own answer"),
           tone: "default" as const,
         },
       ];
     }
     return base;
-  }, [showChoiceList, outgoing, onceId, detail.recommendedOptionId, detail.supportsCustomDecision, nonRejectOptions, tr]);
+  }, [showChoiceList, outgoing, onceId, detail.recommendedOptionId, detail.supportsCustomDecision, approval.options?.length, nonRejectOptions, tr]);
   const [choice, setChoice] = useState<string>();
   const defaultChoice = outgoing ? onceId : orderedChoices[0]?.id;
   const selectedOptionId = orderedChoices.find(opt => opt.id === (choice ?? defaultChoice))?.id;
-  const isCustomSelected = detail.isFreeformInputOnly || isCustomDecisionOptionId(selectedOptionId);
-  const approvalOptionId = detail.isFreeformInputOnly
-    ? CUSTOM_DECISION_OPTION_ID
-    : (showChoiceList ? selectedOptionId : pickRemoteApproveOptionId(resolvedOptions));
+  const isCustomSelected = isCustomDecisionOptionId(selectedOptionId);
+  const approvalOptionId = showChoiceList ? selectedOptionId : pickRemoteApproveOptionId(resolvedOptions);
   const isSecretInput = approval.actionKind === "secret_input";
   const [showNote, setShowNote] = useState(false);
   const [note, setNote] = useState("");
-  const [submitting, setSubmitting] = useState<"approved" | "rejected" | "custom" | null>(null);
-  const noteVisible = !isSecretInput && !outgoing && (showNote || isCustomSelected);
+  const [submitting, setSubmitting] = useState<"approved" | "rejected" | null>(null);
+  const noteVisible = !isSecretInput && !outgoing && (
+    detail.supportsCustomDecision ? isCustomSelected : showNote
+  );
   const canApprove = !isSecretInput
     && Boolean(approvalOptionId)
     && (!isCustomSelected || Boolean(note.trim()));
@@ -95,23 +94,22 @@ export function MobileApprovalCard({
     : typeof remote.requestDeviceName === "string" ? remote.requestDeviceName : undefined;
   const linkedMatterId = approval.rootTaskId || approval.taskId;
 
-  const handleAction = async (status: "approved" | "rejected", overrideCustom = false) => {
-    const useCustom = overrideCustom || (status === "approved" && isCustomSelected);
+  const handleAction = async (status: "approved" | "rejected") => {
+    const useCustom = status === "approved" && isCustomSelected;
     if (submitting || !store.workstationOnline) return;
-    if (status === "approved" && !useCustom && !canApprove) return;
-    if (useCustom && !note.trim()) return;
-    setSubmitting(overrideCustom ? "custom" : status);
+    if (status === "approved" && !canApprove) return;
+    setSubmitting(status);
     try {
       const chosenOptionId = useCustom
         ? CUSTOM_DECISION_OPTION_ID
         : status === "approved"
           ? approvalOptionId
-          : (detail.isFreeformInputOnly ? "reject" : pickRemoteRejectOptionId(resolvedOptions));
+          : pickRemoteRejectOptionId(resolvedOptions);
       await store.resolveApproval({
         approval,
-        status: useCustom ? "approved" : status,
+        status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
-        ...(!outgoing && note.trim() ? { note: note.trim() } : {}),
+        ...(!outgoing && (useCustom || !detail.supportsCustomDecision) && note.trim() ? { note: note.trim() } : {}),
       });
       onResolved?.();
     } catch (err) {
@@ -280,35 +278,23 @@ export function MobileApprovalCard({
       )}
 
       {noteVisible && (
-        <div className="m-approval-note-wrap">
-          <input
-            autoFocus={!detail.isFreeformInputOnly}
-            type="text"
-            className="m-approval-note-input"
-            placeholder={
-              isCustomSelected
-                ? tr("输入你的拍板指示或确认内容…", "Enter your custom decision or instructions…")
-                : tr("补充审批说明（可选）", "Optional approval note")
-            }
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            disabled={!store.workstationOnline || submitting !== null}
-          />
-          {detail.supportsCustomDecision && !isCustomSelected && note.trim() && (
-            <button
-              type="button"
-              className="m-btn m-btn-primary m-approval-custom-send"
-              disabled={!store.workstationOnline || submitting !== null}
-              onClick={() => { void handleAction("approved", true); }}
-            >
-              {submitting === "custom" ? <span className="m-spinner is-sm" /> : tr("直接按此意见拍板", "Decide with Custom Text")}
-            </button>
-          )}
-        </div>
+        <input
+          autoFocus={!detail.supportsCustomDecision || Boolean(approval.options?.length)}
+          type="text"
+          className="m-approval-note-input"
+          placeholder={
+            isCustomSelected
+              ? tr("输入你的想法或要求…", "Type your thoughts or instructions…")
+              : tr("补充审批说明（可选）", "Optional approval note")
+          }
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          disabled={!store.workstationOnline || submitting !== null}
+        />
       )}
-      {((!isSecretInput && !outgoing && !noteVisible) || (linkedMatterId && onOpenMatter)) && (
+      {((!isSecretInput && !outgoing && !detail.supportsCustomDecision && !noteVisible) || (linkedMatterId && onOpenMatter)) && (
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          {!isSecretInput && !outgoing && !noteVisible && (
+          {!isSecretInput && !outgoing && !detail.supportsCustomDecision && !noteVisible && (
             <button
               type="button"
               className="m-text-link-btn"
@@ -344,8 +330,8 @@ export function MobileApprovalCard({
             ? <span className="m-spinner is-sm" />
             : outgoing
               ? tr("取消发送", "Cancel send")
-              : detail.isFreeformInputOnly
-                ? tr("暂不处理", "Not Now")
+              : detail.supportsCustomDecision
+                ? tr("暂不采用", "Decline")
                 : tr("拒绝", "Reject")}
         </button>
 
@@ -362,11 +348,9 @@ export function MobileApprovalCard({
                 ? approvalOptionId === "approve_and_auto_send"
                   ? tr("发送并开启自动发送", "Send & enable auto-send")
                   : tr("仅发送这次", "Send once")
-                : detail.isFreeformInputOnly
-                  ? tr("提交回复", "Submit Reply")
-                  : isCustomSelected
-                    ? tr("按此意见拍板", "Use Custom Input")
-                    : orderedChoices.length > 0 ? tr("确认选择", "Confirm Choice") : tr("批准执行", "Approve")}
+                : isCustomSelected
+                  ? tr("提交", "Submit")
+                  : orderedChoices.length > 0 ? tr("确认选择", "Confirm Choice") : tr("批准执行", "Approve")}
           </button>
         )}
       </div>

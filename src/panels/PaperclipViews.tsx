@@ -234,6 +234,7 @@ export function DecisionCard({
   const [busy, setBusy] = useState(false);
   const [busyOptionId, setBusyOptionId] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState("");
+  const [otherFocused, setOtherFocused] = useState(false);
   const noteInputRef = useRef<HTMLInputElement | null>(null);
   const noteImeRef = useRef(createImeCompositionGuard());
   const meta = useMemo(() => extractApprovalDetailSummary(approval), [approval, locale]);
@@ -246,13 +247,14 @@ export function DecisionCard({
     setBusy(false);
     setBusyOptionId(null);
     setSubmitError("");
+    setOtherFocused(false);
   }, [approval.id, meta.initialDraftText]);
 
   useEffect(() => {
-    if (!compact && meta.isFreeformInputOnly) {
+    if (!compact && meta.shouldRenderChoiceList && !(approval.options?.length)) {
       noteInputRef.current?.focus();
     }
-  }, [approval.id, compact, meta.isFreeformInputOnly]);
+  }, [approval.id, approval.options?.length, compact, meta.shouldRenderChoiceList]);
 
   const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? tr("操作审批", "Action Approval");
   const displayTitle = formatApprovalDisplayTitle(approval, { contextTitle });
@@ -260,11 +262,12 @@ export function DecisionCard({
     () => resolveApprovalOptions(approval, tr("批准执行", "Approve"), tr("驳回", "Reject")),
     [approval, tr],
   );
+  const hasChoiceList = meta.shouldRenderChoiceList && !compact;
   const choiceListOptions = useMemo(
-    () => (meta.shouldRenderChoiceList && !compact
-      ? orderDecisionChoicesForList(approval.options ?? options, meta.recommendedOptionId)
+    () => (hasChoiceList
+      ? orderDecisionChoicesForList(approval.options ?? [], meta.recommendedOptionId)
       : []),
-    [approval.options, compact, meta.recommendedOptionId, meta.shouldRenderChoiceList, options],
+    [approval.options, hasChoiceList, meta.recommendedOptionId],
   );
   const externalDraftText = meta.isConnectorExternalSend && !compact && meta.initialDraftText
     ? meta.initialDraftText
@@ -279,7 +282,7 @@ export function DecisionCard({
     setBusyOptionId(opt.id);
     setSubmitError("");
     const isReject = isRejectApprovalOption(opt);
-    const resolvedNote = isReject && meta.isConnectorExternalSend ? undefined : draft.note;
+    const resolvedNote = hasChoiceList || (isReject && meta.isConnectorExternalSend) ? undefined : draft.note;
     const extra: ApprovalResolveExtra = {
       inlineError: true,
       ...(!compact && meta.canRememberPreference && rememberPreference ? { rememberPreference: true } : {}),
@@ -351,9 +354,6 @@ export function DecisionCard({
       <div className="pp-decision-head">
         <div className="pp-decision-meta">
           <StreamCardPill tone="warn">{kindLabel}</StreamCardPill>
-          {meta.questionKindLabel && approval.actionKind === "owner_escalation" && (
-            <StreamCardPill tone="accent">{meta.questionKindLabel}</StreamCardPill>
-          )}
           {meta.reversibilityLabel && !compact && (
             <StreamCardPill tone={meta.reversibility === "one_way" ? "warn" : "muted"}>
               {meta.reversibilityLabel}
@@ -441,7 +441,7 @@ export function DecisionCard({
             </details>
           )}
 
-          {choiceListOptions.length > 0 && (
+          {hasChoiceList && (
             <div className="pp-decision-choice-list" role="group" aria-label={tr("可选方案", "Available options")}>
               {choiceListOptions.map((opt) => {
                 const isRec = opt.id === meta.recommendedOptionId;
@@ -467,6 +467,65 @@ export function DecisionCard({
                   </button>
                 );
               })}
+
+              {meta.supportsCustomDecision && (
+                <div
+                  className="pp-decision-choice-item pp-decision-other-item"
+                  data-active={(otherFocused || Boolean(note.trim())) ? "true" : undefined}
+                  data-disabled={busy ? "true" : undefined}
+                  onClick={() => {
+                    if (!busy) noteInputRef.current?.focus();
+                  }}
+                >
+                  <span className="pp-decision-choice-head">
+                    <span className="pp-decision-choice-label">{tr("其他", "Other")}</span>
+                    {!otherFocused && !note.trim() && (
+                      <span className="pp-decision-other-hint">{tr("按自己的想法填写", "Write your own answer")}</span>
+                    )}
+                  </span>
+                  <div className="pp-decision-other-row">
+                    <input
+                      ref={noteInputRef}
+                      type="text"
+                      className="pp-decision-other-input"
+                      value={note}
+                      disabled={busy}
+                      placeholder={tr("输入你的想法或要求，回车即可提交…", "Type your thoughts or instructions, press Enter to submit…")}
+                      onFocus={() => setOtherFocused(true)}
+                      onBlur={() => {
+                        noteImeRef.current.onBlur();
+                        setOtherFocused(false);
+                      }}
+                      onCompositionStart={() => noteImeRef.current.onCompositionStart()}
+                      onCompositionEnd={(e) => noteImeRef.current.onCompositionEnd(e)}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter") return;
+                        if (noteImeRef.current.shouldIgnoreKeyDown(e)) return;
+                        if (!note.trim() || busy) return;
+                        e.preventDefault();
+                        void triggerCustomDecision();
+                      }}
+                      onChange={(e) => setNote(e.target.value)}
+                    />
+                    {(otherFocused || Boolean(note.trim())) && (
+                      <button
+                        type="button"
+                        className="pp-btn-primary pp-decision-other-submit"
+                        disabled={busy || !note.trim()}
+                        onMouseDown={(e) => { e.preventDefault(); }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void triggerCustomDecision();
+                        }}
+                      >
+                        {busy && busyOptionId === CUSTOM_DECISION_OPTION_ID
+                          ? tr("提交中…", "Submitting…")
+                          : tr("提交", "Submit")}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -486,73 +545,16 @@ export function DecisionCard({
 
           {!compact && !meta.isConnectorExternalSend && (
             <>
-              <div className={meta.supportsCustomDecision ? "pp-decision-custom-row" : undefined}>
+              {!hasChoiceList && (
                 <input
                   ref={noteInputRef}
                   type="text"
                   className="pp-decision-note-input"
                   value={note}
                   disabled={busy}
-                  placeholder={
-                    meta.isFreeformInputOnly
-                      ? tr("输入你的确认内容或处理指示（回车提交）…", "Enter your decision or instructions (press Enter to submit)…")
-                      : meta.supportsCustomDecision
-                        ? (choiceListOptions.length > 0
-                          ? tr("不选上方方案？直接输入你的决定并提交，或附带说明点击上方选项…", "Skip presets? Type your own decision & submit, or add a note then click an option…")
-                          : tr("输入你的自定义拍板指示并提交，或附带说明点击下方选项…", "Type a custom decision to submit directly, or add a note with an option…"))
-                        : tr("可选：补充说明或拒绝理由（会反馈给伙伴）…", "Optional: add a note or rejection reason (sent to the partner)…")
-                  }
-                  onCompositionStart={() => noteImeRef.current.onCompositionStart()}
-                  onCompositionEnd={(e) => noteImeRef.current.onCompositionEnd(e)}
-                  onBlur={() => noteImeRef.current.onBlur()}
-                  onKeyDown={(e) => {
-                    if (!meta.supportsCustomDecision || e.key !== "Enter") return;
-                    if (noteImeRef.current.shouldIgnoreKeyDown(e)) return;
-                    if (!note.trim() || busy) return;
-                    e.preventDefault();
-                    void triggerCustomDecision();
-                  }}
+                  placeholder={tr("可选：补充说明或拒绝理由（会反馈给伙伴）…", "Optional: add a note or rejection reason (sent to the partner)…")}
                   onChange={(e) => setNote(e.target.value)}
                 />
-                {meta.supportsCustomDecision && (
-                  <button
-                    type="button"
-                    className={note.trim() ? "pp-btn-primary pp-decision-custom-submit" : "pp-decision-custom-submit"}
-                    disabled={busy || !note.trim()}
-                    onClick={() => { void triggerCustomDecision(); }}
-                  >
-                    {busy && busyOptionId === CUSTOM_DECISION_OPTION_ID
-                      ? tr("提交中…", "Submitting…")
-                      : (meta.isFreeformInputOnly
-                        ? tr("提交回复", "Submit Reply")
-                        : tr("按此意见拍板", "Use Custom Input"))}
-                  </button>
-                )}
-                {meta.isFreeformInputOnly && (
-                  <Button
-                    type="button"
-                    variant="glass"
-                    disabled={busy}
-                    data-destructive=""
-                    onClick={() => {
-                      void triggerOption({
-                        id: "reject",
-                        label: tr("暂不处理", "Not Now"),
-                        tone: "destructive",
-                      });
-                    }}
-                  >
-                    {busy && busyOptionId === "reject" ? tr("提交中…", "Submitting…") : tr("暂不处理", "Not Now")}
-                  </Button>
-                )}
-              </div>
-              {meta.supportsCustomDecision && choiceListOptions.length > 0 && note.trim() && (
-                <span className="pp-decision-custom-hint">
-                  {tr(
-                    "按回车或点击「按此意见拍板」直接提交；点击上方方案则会附带此说明",
-                    "Press Enter or click Use Custom Input to submit directly; clicking an option above attaches this as a note",
-                  )}
-                </span>
               )}
               {meta.canRememberPreference && (
                 <label className="pp-decision-remember-row">
@@ -568,7 +570,7 @@ export function DecisionCard({
             </>
           )}
 
-          {choiceListOptions.length === 0 && !meta.isFreeformInputOnly && (
+          {!hasChoiceList && (
             <div className="pp-decision-options">
               {options.map((opt) => {
                 const isThisOptionBusy = busy && busyOptionId === opt.id;

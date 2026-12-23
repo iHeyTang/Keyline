@@ -35,11 +35,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import { KeylineA2UIRenderer } from "../a2ui/KeylineA2UIRenderer";
 import { copyTextToClipboard } from "../shared/clipboard-text";
-import {
-  formatApprovalDisplayTitle,
-  isFreeformDecisionInputApproval,
-  isRejectApprovalOption,
-} from "../shared/approval-presentation";
+import { formatApprovalDisplayTitle, isRejectApprovalOption } from "../shared/approval-presentation";
 import { getLocale, subscribeLocale, tr as i18nTr, useI18n } from "../shared/i18n";
 import { isActionableUrgentInboxItem } from "../shared/matter-disposition";
 import { reconcileValue } from "../shared/structural-share";
@@ -1861,9 +1857,7 @@ export function DynamicIslandWindow() {
                     >
                       {approval.actionKind === "secret_input"
                         ? tr("前往录入 →", "Enter →")
-                        : isFreeformDecisionInputApproval(approval)
-                          ? tr("前往填写 →", "Reply →")
-                          : tr("查看详情 →", "Review →")}
+                        : tr("查看详情 →", "Review →")}
                     </button>
                   )}
                 </div>
