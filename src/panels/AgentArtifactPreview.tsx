@@ -5,6 +5,7 @@ import type { Artifact } from "../../packages/agent/protocol.ts";
 import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentFileGlyph } from "./AgentGlyph";
+import { QrCodeGlyph } from "./ToolGlyph";
 import { AgentVisual } from "./AgentVisual";
 import { visualSourceLimit } from "./agent-visual-source";
 import {
@@ -115,6 +116,23 @@ interface MediaDimensions {
 }
 
 const mediaDimensionsCache = new Map<string, MediaDimensions>();
+const artifactQrCache = new Map<string, Promise<boolean>>();
+
+function probeArtifactQr(id: string): Promise<boolean> {
+  const cached = artifactQrCache.get(id);
+  if (cached) return cached;
+
+  const request = invoke<boolean>("agent_artifact_has_qr", { id }).catch(() => {
+    if (artifactQrCache.get(id) === request) artifactQrCache.delete(id);
+    return false;
+  });
+  artifactQrCache.set(id, request);
+  if (artifactQrCache.size > 120) {
+    const oldest = artifactQrCache.keys().next().value;
+    if (oldest !== undefined) artifactQrCache.delete(oldest);
+  }
+  return request;
+}
 
 function sampleMediaFooterTone(media: HTMLImageElement | HTMLVideoElement, { width, height }: MediaDimensions) {
   const { clientWidth, clientHeight } = media;
@@ -1553,6 +1571,7 @@ function InlineMediaArtifactCard({
   const [unsampleableSource, setUnsampleableSource] = useState<string>();
   const [footer, setFooter] = useState<{ source: string; tone: "light" | "dark" }>();
   const [saveError, setSaveError] = useState("");
+  const [qrArtifactId, setQrArtifactId] = useState<string | null>(null);
   const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
 
   const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
@@ -1569,6 +1588,15 @@ function InlineMediaArtifactCard({
     setFooter(undefined);
     setSaveError("");
   }, [artifact.id]);
+
+  useEffect(() => {
+    if (kind !== "image" || !isTauri()) return;
+    let active = true;
+    void probeArtifactQr(artifact.id).then((hasQr) => {
+      if (active) setQrArtifactId(hasQr ? artifact.id : null);
+    });
+    return () => { active = false; };
+  }, [artifact.id, kind]);
 
   const handleDimensions = useCallback((dims: MediaDimensions) => {
     const saved = rememberMediaDimensions(artifact.id, dims.width, dims.height);
@@ -1771,7 +1799,9 @@ function InlineMediaArtifactCard({
             </span>
           </button>
           <div className={visualActionsClass}>
-            <ArtifactExtensionButton artifact={artifact} />
+            {qrArtifactId === artifact.id && stage !== "failed" && (
+              <ArtifactExtensionButton artifact={artifact} iconOnly />
+            )}
             <CopyArtifactFile file={artifact} compact />
             <SaveArtifact file={artifact} compact onError={setSaveError} />
           </div>
@@ -1805,12 +1835,31 @@ function fileKindIconTone(kind: ArtifactPreviewKind): StreamCardIconTone {
   }
 }
 
-function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) {
+function ArtifactExtensionButton({ artifact, iconOnly = false }: { artifact: AgentArtifactFile; iconOnly?: boolean }) {
   const { tr, locale } = useI18n();
   const handoff = useMemo(() => findArtifactToolHandoff(artifact), [artifact.name, artifact.mimeType, locale]);
   const [opening, setOpening] = useState(false);
 
   if (!handoff) return null;
+
+  const open = (event: MouseEvent<HTMLButtonElement>) => {
+    event.stopPropagation();
+    if (opening) return;
+    setOpening(true);
+    void openArtifactInTool(artifact, handoff)
+      .catch(() => {})
+      .finally(() => setOpening(false));
+  };
+
+  if (iconOnly) {
+    return (
+      <Tooltip content={handoff.label} placement="up" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label={handoff.label} disabled={opening} onClick={open}>
+          <QrCodeGlyph />
+        </Button>
+      )} />
+    );
+  }
 
   return (
     <Tooltip
@@ -1823,14 +1872,7 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
           size="sm"
           className="agent-file-tool-btn"
           disabled={opening}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (opening) return;
-            setOpening(true);
-            void openArtifactInTool(artifact, handoff)
-              .catch(() => {})
-              .finally(() => setOpening(false));
-          }}
+          onClick={open}
         >
           {opening ? tr("打开中…", "Opening…") : handoff.label}
         </StreamCardAction>

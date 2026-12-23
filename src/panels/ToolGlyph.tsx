@@ -1,6 +1,17 @@
 import { findBuiltinTool } from "../../packages/agent/builtin-tools.ts";
 import type { ToolRegistryRecord } from "../../packages/agent/protocol.ts";
 
+export function QrCodeGlyph() {
+  return (
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.3" y="2.3" width="4.2" height="4.2" rx="0.8" />
+      <rect x="9.5" y="2.3" width="4.2" height="4.2" rx="0.8" />
+      <rect x="2.3" y="9.5" width="4.2" height="4.2" rx="0.8" />
+      <path d="M9.6 9.6h1.6v1.6H9.6zM12.4 12.4h1.3v1.3h-1.3zM12.4 9.6h1.3M9.6 12.6h1.5" />
+    </svg>
+  );
+}
+
 export function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
   const builtin = findBuiltinTool(tool.id);
   const triggers = tool.triggers ?? [];
@@ -33,14 +44,7 @@ export function ToolGlyph({ tool }: { tool: ToolRegistryRecord }) {
     );
   }
   if (iconKind === "qr") {
-    return (
-      <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="2.3" y="2.3" width="4.2" height="4.2" rx="0.8" />
-        <rect x="9.5" y="2.3" width="4.2" height="4.2" rx="0.8" />
-        <rect x="2.3" y="9.5" width="4.2" height="4.2" rx="0.8" />
-        <path d="M9.6 9.6h1.6v1.6H9.6zM12.4 12.4h1.3v1.3h-1.3zM12.4 9.6h1.3M9.6 12.6h1.5" />
-      </svg>
-    );
+    return <QrCodeGlyph />;
   }
   if (iconKind === "diff") {
     return (

@@ -898,18 +898,18 @@
   --agent-media-footer-offset: var(--agent-media-footer-height);
   --agent-media-center-play-offset: calc(var(--agent-media-footer-height) + 38px);
   --agent-media-footer-ink: #fff;
-  --agent-media-footer-tint: rgb(14 17 22 / 76%);
-  --agent-media-capsule-glint: rgb(255 255 255 / 18%);
-  --agent-media-capsule-fill: rgb(255 255 255 / 9%);
-  --agent-media-capsule-edge: rgb(255 255 255 / 24%);
+  --agent-media-label-shadow: rgb(0 0 0 / 85%);
+  --agent-media-capsule-glint: rgb(255 255 255 / 36%);
+  --agent-media-capsule-fill: rgb(18 22 29 / 42%);
+  --agent-media-capsule-edge: rgb(255 255 255 / 38%);
 }
 
 .agent-media-visual[data-footer-tone="light"] {
   --agent-media-footer-ink: #17191e;
-  --agent-media-footer-tint: rgb(255 255 255 / 76%);
-  --agent-media-capsule-glint: rgb(255 255 255 / 75%);
-  --agent-media-capsule-fill: rgb(255 255 255 / 30%);
-  --agent-media-capsule-edge: rgb(255 255 255 / 86%);
+  --agent-media-label-shadow: rgb(255 255 255 / 90%);
+  --agent-media-capsule-glint: rgb(255 255 255 / 92%);
+  --agent-media-capsule-fill: rgb(255 255 255 / 49%);
+  --agent-media-capsule-edge: rgb(255 255 255 / 92%);
 }
 
 .agent-media-visual[data-footer-tone] .agent-image-inline-stage {
@@ -930,8 +930,6 @@
 }
 
 .agent-media-visual .agent-media-bar {
-  opacity: var(--agent-media-footer-opacity, 1);
-  translate: 0 var(--agent-media-footer-rise, 0px);
   pointer-events: none;
 }
 
@@ -958,7 +956,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .agent-media-visual .agent-media-bar {
+  .agent-media-visual .agent-media-bar > * {
     transition: opacity 150ms ease, translate 190ms cubic-bezier(.2, .7, .2, 1);
   }
 
@@ -971,37 +969,31 @@
   }
 }
 
-.agent-media-visual[data-footer-tone] .agent-media-bar::before {
-  position: absolute;
-  z-index: -1;
-  inset: -26px 0 0;
-  content: "";
-  background: linear-gradient(to top, var(--agent-media-footer-tint) 54%, transparent);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
-  -webkit-mask-image: linear-gradient(to top, #000 54%, transparent);
-  mask-image: linear-gradient(to top, #000 54%, transparent);
-}
-
 .agent-media-visual .agent-media-bar > * {
+  opacity: var(--agent-media-footer-opacity, 1);
+  translate: 0 var(--agent-media-footer-rise, 0px);
   pointer-events: var(--agent-media-footer-hit, auto);
 }
 
-.agent-media-visual[data-footer-tone] .keyline-action-capsule {
-  --keyline-capsule-glint: var(--agent-media-capsule-glint);
-  --keyline-capsule-tint: var(--agent-media-capsule-fill);
-  --keyline-capsule-shadow: inset 0 1px 0 var(--agent-media-capsule-edge), 0 2px 7px rgb(0 0 0 / 15%);
+.agent-media-visual[data-footer-tone] .agent-media-bar .keyline-action-capsule {
   min-width: 0;
-  padding: 2px;
+  padding: 2px 3px;
+  border-radius: var(--keyline-radius-pill);
+  background:
+    radial-gradient(ellipse farthest-side at 18% 0%, var(--agent-media-capsule-glint), transparent 90%),
+    linear-gradient(0deg, rgb(255 255 255 / 15%), transparent 42%),
+    var(--agent-media-capsule-fill);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 var(--agent-media-capsule-edge),
+    inset 0 -1px 0 rgb(255 255 255 / 21%),
+    0 0 0 .5px rgb(255 255 255 / 22%),
+    0 3px 9px rgb(0 0 0 / 21%);
 }
 
-.agent-media-visual[data-footer-tone] .agent-media-bar-actions .agent-file-tool-btn {
-  display: block;
-  flex: 0 1 auto;
-  min-width: 0;
-  border-radius: var(--keyline-radius-pill);
-  overflow: hidden;
-  text-overflow: ellipsis;
+.agent-media-visual[data-footer-tone] .agent-media-bar .agent-file-meta {
+  text-shadow: 0 1px 3px var(--agent-media-label-shadow);
 }
 
 @container agent-image-card (max-width: 200px) {
@@ -1019,7 +1011,7 @@
   }
 }
 
-.agent-media-visual[data-footer-tone] .agent-media-bar :is(.agent-file-meta small, .agent-file-mark, .agent-file-tool-btn) {
+.agent-media-visual[data-footer-tone] .agent-media-bar :is(.agent-file-meta small, .agent-file-mark) {
   color: inherit;
 }
 
@@ -1043,14 +1035,13 @@
   color: #881337;
 }
 
-.agent-media-visual[data-footer-tone] .agent-media-bar :is(.agent-file-tool-btn, .keyline-button, .agent-file-mark) {
+.agent-media-visual[data-footer-tone] .agent-media-bar :is(.keyline-button, .agent-file-mark) {
   --agent-media-action-hover: color-mix(in srgb, var(--agent-media-footer-ink) 14%, transparent);
   --keyline-button-hover-fill: var(--agent-media-action-hover);
   --keyline-button-focus-fill: var(--agent-media-action-hover);
 }
 
-.agent-media-visual[data-footer-tone] .agent-media-bar .agent-file-mark,
-.agent-media-visual[data-footer-tone] .agent-media-bar .agent-file-tool-btn:hover {
+.agent-media-visual[data-footer-tone] .agent-media-bar .agent-file-mark {
   background: var(--agent-media-action-hover);
 }
 
