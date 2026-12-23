@@ -28,13 +28,14 @@ import {
 } from "./pi-code-tools.ts";
 import { piBudget } from "./pi-policy.ts";
 import { clearPiSessions, runPiHarness } from "./pi-harness.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function makeTempWorkspace(t) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "keyline-pi-code-")));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-pi-code-");
+  const root = realpathSync(dir);
   const ws = join(root, "repo");
   mkdirSync(ws, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  return { root, ws };
+  return { root, ws, onCleanup };
 }
 
 test("workspace code read tools support line ranges, safe dotfiles, glob and grep while blocking secrets and symlink escapes", t => {
@@ -209,7 +210,7 @@ test("apply_patch atomically handles add, update, move, delete and rolls back co
 });
 
 test("PiHostTools gates code tools by live safety mode and confines shell writes with macOS OS sandbox", async t => {
-  const { root, ws } = makeTempWorkspace(t);
+  const { root, ws, onCleanup } = makeTempWorkspace(t);
   const store = new AgentStore(join(root, "agent.sqlite"));
   const manager = new AsyncCommandManager({ logDir: join(root, "logs") });
   const approvals = [];
@@ -217,7 +218,7 @@ test("PiHostTools gates code tools by live safety mode and confines shell writes
     asyncCommands: manager,
     requestApproval: async input => { approvals.push(input); return "approved"; },
   });
-  t.after(async () => {
+  onCleanup(async () => {
     await bridge.close();
     manager.close();
     store.close();

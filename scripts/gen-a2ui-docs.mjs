@@ -23,7 +23,7 @@ const expected = renderA2UIComponentsMarkdown();
 const checkOnly = process.argv.includes("--check");
 
 if (checkOnly) {
-  const current = readFileSync(TARGET_PATH, "utf8");
+  const current = readFileSync(TARGET_PATH, "utf8").replace(/\r\n/g, "\n");
   if (current !== expected) {
     console.error("a2ui-components.md is out of date with packages/agent/a2ui-catalog.ts. Run `npm run gen:a2ui-docs`.");
     process.exit(1);

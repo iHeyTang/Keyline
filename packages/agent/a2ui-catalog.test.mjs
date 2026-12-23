@@ -26,7 +26,7 @@ const REPO_ROOT = path.resolve(HERE, "../..");
 test("Single Source of Truth drift guard: skill doc, renderer cases, host effects, and vibe-tool-builder stay in sync", () => {
   // 1. Built-in skill reference matches generated markdown byte-for-byte
   const docPath = path.join(REPO_ROOT, "packages/agent/skills/keyline-micro-tools/references/a2ui-components.md");
-  const onDiskDoc = readFileSync(docPath, "utf8");
+  const onDiskDoc = readFileSync(docPath, "utf8").replace(/\r\n/g, "\n");
   assert.equal(onDiskDoc, renderA2UIComponentsMarkdown());
 
   // CLI --check mode exits cleanly

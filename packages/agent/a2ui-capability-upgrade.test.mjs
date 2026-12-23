@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { parseInlineA2UIBlock } from "./a2ui.ts";
 import { filterPermittedA2UIEffects, MicroToolA2UISessionManager } from "./micro-tool-runner.ts";
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 import { renderInlineBlocksForExternalText } from "./text-sanitize.ts";
 
 test("parseInlineA2UIBlock compiles Grid, Drawer, CheckboxGroup, RadioGroup, Slider, and dynamic path-bound options/columns", () => {
@@ -129,8 +129,7 @@ test("confirm effect passes filterPermittedA2UIEffects and runs end-to-end insid
   assert.equal(filtered?.[0]?.type, "confirm");
   assert.equal(filtered?.[1]?.type, "toast");
 
-  const dir = mkdtempSync(join(tmpdir(), "keyline-a2ui-confirm-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-a2ui-confirm-");
   const pkgDir = join(dir, "pkg");
   const dataDir = join(dir, "data");
   mkdirSync(pkgDir, { recursive: true });
@@ -183,7 +182,7 @@ export function onAction(action) {
 `, "utf8");
 
   const manager = new MicroToolA2UISessionManager(process.execPath, dataDir);
-  t.after(async () => { await manager.closeAll(); });
+  onCleanup(async () => { await manager.closeAll(); });
 
   const initRes = await manager.initSession({
     id: "tool:confirm-demo",

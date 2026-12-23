@@ -10,14 +10,14 @@ use std::{
 use image::{codecs::bmp::BmpDecoder, DynamicImage, ImageDecoder};
 
 use windows_sys::Win32::{
-    Foundation::{HANDLE, HGLOBAL, POINT},
+    Foundation::{GlobalFree, HANDLE, HGLOBAL, POINT},
     Graphics::Gdi::{BITMAPV5HEADER, BI_BITFIELDS, BI_RGB},
     System::{
         DataExchange::{
             CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
             IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
         },
-        Memory::{GlobalAlloc, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
+        Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT},
         Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
     },
     UI::Shell::{DragQueryFileW, DROPFILES, HDROP},
