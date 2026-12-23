@@ -314,14 +314,7 @@ export default async function run(input) {
     assert.equal(p3.changed, true);
     assert.ok(p3.diffSummary.includes("v1.1.0"));
 
-    // 5. Budget Guardrails + OS Sandbox + Audit Trail RPC via Local CLI Bridge!
-    await engineA.handle("budget_routing_update", {
-      policy: { dailyBudgetUsd: 12.5, tieredRoutingEnabled: true },
-    });
-    const budgetCfg = await engineA.handle("budget_routing_get", {});
-    assert.equal(budgetCfg.policy.dailyBudgetUsd, 12.5);
-    assert.equal(budgetCfg.policy.tieredRoutingEnabled, true);
-
+    // 5. Audit Trail RPC via Local CLI Bridge
     storeA.audit.record({
       category: "sandbox_exec",
       action: "e2e_verify",

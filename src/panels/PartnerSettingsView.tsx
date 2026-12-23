@@ -267,6 +267,8 @@ function runtimeShortLabel(provider?: RuntimeProviderRecord): string {
   return ver ? `${base} ${ver}` : base;
 }
 
+type MonthlyUsageByAgent = Record<string, { estimatedCostUsd: number; runCount: number }>;
+
 interface PartnerDraft {
   name: string;
   roleTitle: string;
@@ -278,7 +280,6 @@ interface PartnerDraft {
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
   executionSafetyMode: ExecutionSafetyMode;
-  monthlyBudgetUsd: string;
   memoryMode: AgentMemoryMode;
   defaultCwd: string;
   skillIds: string[];
@@ -316,7 +317,6 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
     executionSafetyMode: agent.executionSafetyMode ?? "workspace_write",
-    monthlyBudgetUsd: typeof agent.monthlyBudgetUsd === "number" ? String(agent.monthlyBudgetUsd) : "",
     memoryMode: agent.memoryMode ?? "read_global_write_private",
     defaultCwd: agent.defaultCwd ?? "",
     skillIds: [...(agent.skillIds ?? [])],
@@ -346,7 +346,6 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
     executionSafetyMode: "workspace_write",
-    monthlyBudgetUsd: "",
     memoryMode: "read_global_write_private",
     defaultCwd: "",
     skillIds: isFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILLS] : [],
@@ -375,7 +374,6 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
     && a.executionSafetyMode === b.executionSafetyMode
-    && a.monthlyBudgetUsd === b.monthlyBudgetUsd
     && a.memoryMode === b.memoryMode
     && a.defaultCwd === b.defaultCwd
     && a.mcpTeam === b.mcpTeam
@@ -598,7 +596,6 @@ export interface PartnerSavePayload {
     defaultCwd?: string;
     workspacePolicy: WorkspacePolicy;
     executionSafetyMode?: ExecutionSafetyMode;
-    monthlyBudgetUsd?: number | null;
     memoryMode: AgentMemoryMode;
     systemPrompt: string;
     skillIds: string[];
@@ -763,6 +760,7 @@ export function PartnerSettingsView({
   const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
   const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
   const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
+  const [monthlyUsageByAgent, setMonthlyUsageByAgent] = useState<MonthlyUsageByAgent>({});
   const [cwdMode, setCwdMode] = useState<"isolated" | "custom">(() => (
     !startInCreateMode && initialAgent?.defaultCwd?.trim() ? "custom" : "isolated"
   ));
@@ -785,12 +783,6 @@ export function PartnerSettingsView({
     tools: { name: string; description?: string }[];
     message: string;
   } | null>(null);
-  const [monthlySpendByAgent, setMonthlySpendByAgent] = useState<Record<string, {
-    inputTokens: number;
-    outputTokens: number;
-    estimatedCostUsd: number;
-    runCount: number;
-  }>>({});
   const [editingMcpId, setEditingMcpId] = useState<string | null>(null);
   const [mcpIdInput, setMcpIdInput] = useState("");
   const [mcpNameInput, setMcpNameInput] = useState("");
@@ -847,6 +839,7 @@ export function PartnerSettingsView({
     () => (creating ? undefined : agents.find((a) => a.id === selectedId) ?? agents[0]),
     [agents, creating, selectedId],
   );
+  const monthlyUsage = selectedAgent ? monthlyUsageByAgent[selectedAgent.id] : undefined;
 
   const refreshCatalogs = useCallback(async () => {
     try {
@@ -888,9 +881,9 @@ export function PartnerSettingsView({
       .catch(() => {
         if (!cancelled) setConnectorCount(0);
       });
-    void workspaceRpc<{ byAgent?: Record<string, { inputTokens: number; outputTokens: number; estimatedCostUsd: number; runCount: number }> }>("usage_summary")
+    void workspaceRpc<{ byAgent?: MonthlyUsageByAgent }>("usage_summary")
       .then((res) => {
-        if (!cancelled && res?.byAgent) setMonthlySpendByAgent(res.byAgent);
+        if (!cancelled && res?.byAgent) setMonthlyUsageByAgent(res.byAgent);
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -1015,7 +1008,6 @@ export function PartnerSettingsView({
         connectors: false,
         permissions: (
           draft.executionSafetyMode !== "workspace_write"
-          || draft.monthlyBudgetUsd.trim().length > 0
           || draft.mcpPartnerAdmin
           || !draft.mcpTeam
         ),
@@ -1052,7 +1044,6 @@ export function PartnerSettingsView({
       connectors: false,
       permissions: (
         draft.executionSafetyMode !== baselineDraft.executionSafetyMode
-        || draft.monthlyBudgetUsd !== baselineDraft.monthlyBudgetUsd
         || draft.mcpTeam !== baselineDraft.mcpTeam
         || draft.mcpPartnerAdmin !== baselineDraft.mcpPartnerAdmin
       ),
@@ -1296,9 +1287,6 @@ export function PartnerSettingsView({
           defaultCwd: draft.defaultCwd.trim() || undefined,
           workspacePolicy: draft.workspacePolicy,
           executionSafetyMode: draft.executionSafetyMode,
-          monthlyBudgetUsd: draft.monthlyBudgetUsd.trim() !== "" && Number.isFinite(Number(draft.monthlyBudgetUsd))
-            ? Math.max(0, Number(draft.monthlyBudgetUsd))
-            : null,
           memoryMode: draft.memoryMode,
           systemPrompt: draft.systemPrompt.trim(),
           skillIds: draft.skillIds,
@@ -2108,7 +2096,7 @@ export function PartnerSettingsView({
                       </div>
                     ) : (
                       <div className="pp-tier-foot-links">
-                        <span className="pp-set-hint">{tr("需要单独微调目录、预算或沙盒策略？", "Need to fine-tune directory, budget, or sandbox policies individually?")}</span>
+                        <span className="pp-set-hint">{tr("需要单独微调目录或沙盒策略？", "Need to fine-tune directory or sandbox policies individually?")}</span>
                         <div className="pp-tier-custom-links">
                           <button
                             type="button"
@@ -2570,38 +2558,22 @@ export function PartnerSettingsView({
                         </CapsuleSelect>
                       </div>
                     </div>
-                    <div className="pp-set-row">
-                      <div className="pp-set-label-wrap">
-                        <label className="pp-set-label" htmlFor="partner-monthly-budget">{tr("月度预算上限（USD）", "Monthly Budget Limit (USD)")}</label>
-                        <SettingsInfoTip content={tr("设置后，当该伙伴本月累计成本达到上限时，系统会在运行前自动弹出审批卡征得你同意；留空表示不设上限。", "When set, Keyline prompts for your approval before running once this partner reaches the monthly cost cap. Leave blank for no limit.")} />
+                    {monthlyUsage && (
+                      <div className="pp-set-row">
+                        <span className="pp-set-label">{tr("本月用量", "This Month's Usage")}</span>
+                        <span className="pp-set-hint">
+                          {tr(
+                            "API 费用 ${cost} · {runs} 次",
+                            "API cost ${cost} · {runs} {runUnit}",
+                            {
+                              cost: monthlyUsage.estimatedCostUsd.toFixed(2),
+                              runs: monthlyUsage.runCount,
+                              runUnit: monthlyUsage.runCount === 1 ? "run" : "runs",
+                            },
+                          )}
+                        </span>
                       </div>
-                      <div className="pp-set-control" style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
-                        {selectedAgent && monthlySpendByAgent[selectedAgent.id] && (
-                          <span className="pp-set-hint">
-                            {tr(
-                              "本月已用 ${cost}（{runs} 次）",
-                              "Spent ${cost} this month ({runs} {runUnit})",
-                              {
-                                cost: monthlySpendByAgent[selectedAgent.id]!.estimatedCostUsd.toFixed(2),
-                                runs: monthlySpendByAgent[selectedAgent.id]!.runCount,
-                                runUnit: monthlySpendByAgent[selectedAgent.id]!.runCount === 1 ? "run" : "runs",
-                              },
-                            )}
-                          </span>
-                        )}
-                        <input
-                          id="partner-monthly-budget"
-                          type="number"
-                          min={0}
-                          step={0.5}
-                          className="pp-set-input pp-set-input-mono"
-                          style={{ width: 110 }}
-                          value={draft.monthlyBudgetUsd}
-                          placeholder={tr("不限", "Unlimited")}
-                          onChange={(e) => setDraft((prev) => ({ ...prev, monthlyBudgetUsd: e.target.value }))}
-                        />
-                      </div>
-                    </div>
+                    )}
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-mcp-team">{tr("允许与其他 AI 伙伴协作", "Allow collaboration with other AI partners")}</label>

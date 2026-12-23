@@ -46,7 +46,6 @@ import { tr, useI18n } from "../shared/i18n";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { errorMessage } from "./Preferences";
-import { BudgetRoutingGuardrailSection } from "./UsageBackupSettings";
 import {
   RuntimePoolPolicyModal,
   RuntimeSlotEditorModal,
@@ -1122,9 +1121,7 @@ export default function AgentRuntimeSettings({
       : resolved.model ? ` · ${resolved.model}` : tr("（默认模型）", " (default model)");
     const sourceTag = resolved.source === "configured"
       ? tr("已手动指定", "Manual")
-      : resolved.source === "economy_policy"
-        ? tr("复用经济档", "Economy tier")
-        : tr("自动选择", "Auto");
+      : tr("自动选择", "Auto");
     return tr("当前生效：{provider}{model}（{source}）", "Active: {provider}{model} ({source})", {
       provider: resolved.providerName,
       model: modelPart,
@@ -2588,8 +2585,6 @@ export default function AgentRuntimeSettings({
           )}
         </SettingsGroup>
       )}
-
-      <BudgetRoutingGuardrailSection />
 
       {status && <div className="settings-note">{status}</div>}
       {error && <div className="settings-error" role="alert">{error}</div>}

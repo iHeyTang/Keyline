@@ -324,4 +324,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       migrateOfficialSlugsInSqlite(db);
     },
   },
+  {
+    version: 25,
+    name: "0025_expire_cost_budget_approvals",
+    mode: "transactional",
+    up({ db, now }) {
+      db.prepare(`UPDATE approval_requests
+        SET status = 'expired', resolved_at = ?, decision_note = '费用预算功能已移除，此审批已失效。'
+        WHERE action_kind = 'budget_override' AND status = 'pending'`).run(now);
+    },
+  },
 ];

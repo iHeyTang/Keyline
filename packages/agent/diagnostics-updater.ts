@@ -8,11 +8,6 @@ import {
   normalizeOsSandboxSettings,
   type OsSandboxSettings,
 } from "./os-sandbox.ts";
-import {
-  BUDGET_ROUTING_SETTING_KEY,
-  normalizeBudgetRoutingPolicy,
-  type BudgetRoutingPolicy,
-} from "./budget-router.ts";
 import { KEYLINE_APP_VERSION } from "./app-version.ts";
 import type { AgentStore } from "./store.ts";
 
@@ -279,10 +274,6 @@ export function exportDiagnosticBundle(
   const sandboxSettings = normalizeOsSandboxSettings(
     store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
   );
-  const budgetSettings = normalizeBudgetRoutingPolicy(
-    store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
-  );
-
   const counts = {
     organizations: orgs.length,
     projects: projects.length,
@@ -317,11 +308,6 @@ export function exportDiagnosticBundle(
     counts,
     security: {
       osSandbox: sandboxSettings,
-      budgetGuardrails: {
-        dailyBudgetUsd: budgetSettings.dailyBudgetUsd ?? null,
-        tieredRoutingEnabled: budgetSettings.tieredRoutingEnabled,
-        onExceedAction: budgetSettings.onExceedAction,
-      },
     },
     connectors,
   };
