@@ -1103,9 +1103,10 @@ export class ConnectorManager {
         }
       }
 
-      const channelId = stableChannelId(endpoint.platform, endpoint.id, chatId, "");
+      const fallbackChannelId = stableChannelId(endpoint.platform, endpoint.id, chatId, "");
       const existingLink = this.store.findChannelLinkByExternal(endpoint.id, chatId, "")
-        ?? this.store.findChannelLinkByChannelId(channelId);
+        ?? this.store.findChannelLinkByChannelId(fallbackChannelId);
+      const channelId = existingLink?.channelId ?? fallbackChannelId;
       const existingTitle = existingLink?.externalTitle?.trim();
       const title = formattedFromEvent
         || (existingTitle && !this.isPlaceholderExternalTitle(existingTitle) ? existingTitle : undefined)
@@ -1763,10 +1764,11 @@ export class ConnectorManager {
       ((effectiveSourceKind === "group" || effectiveSourceKind === "feed") && isExternalConnectorPlatform(event.platform)
         && this.plugins.get(event.platform)?.capabilities.outbound.supportsThreads);
     const threadKey = scopedThread ? event.externalThreadId?.trim() ?? "" : "";
-    const channelId = stableChannelId(event.platform, endpoint.id, event.externalChatId, threadKey);
+    const fallbackChannelId = stableChannelId(event.platform, endpoint.id, event.externalChatId, threadKey);
     const platLabel = platformDisplayName(event.platform);
     const existingLink = this.store.findChannelLinkByExternal(endpoint.id, event.externalChatId, threadKey)
-      ?? this.store.findChannelLinkByChannelId(channelId);
+      ?? this.store.findChannelLinkByChannelId(fallbackChannelId);
+    const channelId = existingLink?.channelId ?? fallbackChannelId;
     const existingTitle = existingLink?.externalTitle?.trim();
     const existingIsPlaceholder = this.isPlaceholderExternalTitle(existingTitle);
     const resolvedGroupTitle = effectiveSourceKind === "group" && !event.externalTitle?.trim()

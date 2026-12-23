@@ -57,7 +57,7 @@ for (const mode of ["stdio", "daemon"]) {
     const packageDir = join(dir, mode === "daemon" ? "provider-upgrades" : "test-packs");
     if (mode === "stdio") env.KEYLINE_PROVIDER_PACKS = packageDir;
     mkdirSync(packageDir);
-    writeFileSync(join(packageDir, "keyline-provider-github.kplugin"), "fixture placeholder");
+    writeFileSync(join(packageDir, "keyline-github.kplugin"), "fixture placeholder");
     const probePath = join(dir, "startup-probe.mjs");
     writeFileSync(probePath, startupProbe);
     const runner = fileURLToPath(new URL("./index.ts", import.meta.url));

@@ -163,7 +163,7 @@ export async function runNativeIssue(
       directoryPath: pluginDir,
       enable: true,
     });
-    check(plugin.enabled && plugin.slug === "keyline-provider-github", "未能加载 GitHub 插件。");
+    check(plugin.enabled && (plugin.slug === "keyline-github" || plugin.slug === "keyline-provider-github"), "未能加载 GitHub 插件。");
     const auth = await rpc<Array<{ status: string; detail?: string }>>("runtime_auth_status", {
       providerId: KEYLINE_RUNTIME_ID,
       force: true,

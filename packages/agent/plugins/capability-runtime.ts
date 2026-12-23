@@ -1,4 +1,5 @@
 import { resultNavigation } from "./capability-web.ts";
+import { migrateOfficialConnectorSlug } from "./official-slug-migration.ts";
 import type { PluginPreferences } from "./capability-preferences.ts";
 import { resourceId as canonicalId } from "./resource-id.ts";
 import { McpPreflightError } from "./capability-mcp-plan.ts";
@@ -103,6 +104,20 @@ export class CapabilityRuntime {
         const data = JSON.parse(readFileSync(this.file, "utf8"));
         check(data?.version === 1 && Array.isArray(data.grants) && Array.isArray(data.receipts), "回执版本不支持");
         this.journal = data;
+        let journalMigrated = false;
+        const mapSlug = (slug: string) => {
+          const next = migrateOfficialConnectorSlug(slug);
+          if (next !== slug) journalMigrated = true;
+          return next;
+        };
+        for (const g of this.journal.grants) g.slug = mapSlug(g.slug);
+        for (const r of this.journal.receipts) r.slug = mapSlug(r.slug);
+        for (const item of this.journal.disabledSkills ?? []) item.slug = mapSlug(item.slug);
+        for (const item of this.journal.reauthorize ?? []) item.slug = mapSlug(item.slug);
+        for (const item of this.journal.review ?? []) item.slug = mapSlug(item.slug);
+        for (const item of this.journal.handoffs ?? []) {
+          if (item.slug) item.slug = mapSlug(item.slug);
+        }
         // Older journals only marked migrated writers. A previous read grant also
         // replaces the old broad connector policy, including after a later revoke.
         const managed = new Set(this.journal.managedWrites ?? []);
@@ -113,6 +128,13 @@ export class CapabilityRuntime {
             r.status = "unknown";
             r.error = "执行期间应用中断。请先在原平台核对，未自动重发。";
           }
+        }
+        if (journalMigrated) {
+          try {
+            const tmp = this.file + "." + randomUUID();
+            writeFileSync(tmp, JSON.stringify(this.journal), { mode: 0o600, flush: true });
+            renameSync(tmp, this.file);
+          } catch { /* Non-fatal; in-memory state is already migrated. */ }
         }
       } catch {
         // Refuse further side effects if we cannot establish whether they already happened.

@@ -65,6 +65,11 @@ import { localizePluginManifest, normalizePluginLocale, sanitizePluginManifestI1
 import { PluginProcessHost } from "./plugin-process.ts";
 import { signPlugin, verifyPluginPublisher } from "./plugin-publisher.ts";
 import { parseCapabilities } from "./capability-manifest.ts";
+import {
+  legacyProviderSlugFor,
+  migrateOfficialBackendId,
+  OFFICIAL_CONNECTOR_SLUG_RENAMES,
+} from "./official-slug-migration.ts";
 import { inspectPluginSkills, type PluginSkillSource } from "./plugin-skills.ts";
 import {
   KEYLINE_PLUGIN_BINDINGS_FILE,
@@ -740,7 +745,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
   }
   const rawC = raw.contributes;
   const contributes: KeylinePluginContributes = {};
-  const pin = providerPins.find(p=>p.slug===slug);
+  const pin = providerPins.find(p=>p.slug===slug) ?? historicalProviderPins.find(p=>p.slug===slug);
   if (rawC.provider !== undefined || pin) {
     if (!pin || raw.schemaVersion!==3 || !isPlainObject(rawC.provider) || pin.id!==rawC.provider.id ||
         rawC.provider.entry!==entry || mode!=="sandbox-fn" || sidecar || Object.keys(rawC).length!==1) {
@@ -1730,6 +1735,143 @@ export class KeylinePluginRegistry {
     this.resolveWorkspaceBackendHandle = options.resolveWorkspaceBackendHandle;
     this.loadRegistryFile();
     this.loadBindingsFile();
+    this.migrateOfficialExternalPluginSlugs();
+  }
+
+  /**
+   * One-time idempotent migration for pre-unification external official plugin slugs
+   * (e.g. `agent-wechat` -> `keyline-agent-wechat`, `keyline-connector-*` -> `keyline-*`).
+   * Renames package/data directories, updates unsigned `manifest.json` + `checksums.json`,
+   * recomputes registry digests, and updates `project-bindings.json`.
+   */
+  private migrateOfficialExternalPluginSlugs(): void {
+    let registryChanged = false;
+    let bindingsChanged = false;
+
+    for (const [projectId, slugMap] of Object.entries(this.bindings.projectPluginSettings)) {
+      if (!isPlainObject(slugMap)) continue;
+      for (const [oldSlug, newSlug] of Object.entries(OFFICIAL_CONNECTOR_SLUG_RENAMES)) {
+        if (!Object.hasOwn(slugMap, oldSlug)) continue;
+        if (!Object.hasOwn(slugMap, newSlug)) {
+          slugMap[newSlug] = slugMap[oldSlug];
+        }
+        delete slugMap[oldSlug];
+        this.bindings.projectPluginSettings[projectId] = slugMap;
+        bindingsChanged = true;
+      }
+    }
+    for (const binding of Object.values(this.bindings.projectExecutionBackends)) {
+      if (binding && typeof binding.backendId === "string") {
+        const mapped = migrateOfficialBackendId(binding.backendId);
+        if (mapped !== binding.backendId) {
+          binding.backendId = mapped;
+          bindingsChanged = true;
+        }
+      }
+    }
+    for (const binding of Object.values(this.bindings.partnerExecutionBackends)) {
+      if (binding && typeof binding.backendId === "string") {
+        const mapped = migrateOfficialBackendId(binding.backendId);
+        if (mapped !== binding.backendId) {
+          binding.backendId = mapped;
+          bindingsChanged = true;
+        }
+      }
+    }
+
+    for (const [oldSlug, newSlug] of Object.entries(OFFICIAL_CONNECTOR_SLUG_RENAMES)) {
+      const entry = this.state.get(oldSlug);
+      if (!entry || this.state.has(newSlug)) continue;
+      if (entry.publisherFingerprint) continue;
+
+      const oldPkgDir = this.packageDirFor(oldSlug);
+      const newPkgDir = this.packageDirFor(newSlug);
+      if (!existsSync(oldPkgDir) || existsSync(newPkgDir)) continue;
+      try {
+        if (!lstatSync(oldPkgDir).isDirectory()) continue;
+        const oldManifestPath = join(oldPkgDir, KEYLINE_PLUGIN_MANIFEST_FILE);
+        if (!existsSync(oldManifestPath)) continue;
+        const rawManifest = JSON.parse(readFileSync(oldManifestPath, "utf8")) as Record<string, unknown>;
+        if (!isPlainObject(rawManifest) || rawManifest.slug !== oldSlug) continue;
+        if (isPlainObject(rawManifest.contributes) && rawManifest.contributes.provider !== undefined) continue;
+
+        renameSync(oldPkgDir, newPkgDir);
+        try {
+          const updatedRaw = { ...rawManifest, slug: newSlug };
+          writeFileSync(
+            join(newPkgDir, KEYLINE_PLUGIN_MANIFEST_FILE),
+            `${JSON.stringify(updatedRaw, null, 2)}\n`,
+            "utf8",
+          );
+          const checksumsPath = join(newPkgDir, KTOOL_CHECKSUMS_FILE);
+          if (existsSync(checksumsPath)) {
+            const withoutChecksums = collectPluginDirectoryEntries(newPkgDir, "installed")
+              .filter((f) => f.name !== KTOOL_CHECKSUMS_FILE);
+            const checksumsDoc = buildChecksumsDocument(withoutChecksums);
+            writeFileSync(checksumsPath, `${JSON.stringify(checksumsDoc, null, 2)}\n`, "utf8");
+          }
+
+          const files = collectPluginDirectoryEntries(newPkgDir, "installed");
+          const validated = validateKeylinePluginManifest(updatedRaw);
+          const { digest: skillDigest } = inspectPluginSkills(validated, files);
+          const panelDigests = inspectPanels(validated, files);
+          const nextEntry: PersistedPluginEntry = {
+            ...entry,
+            slug: newSlug,
+            fileCount: files.length,
+            totalBytes: files.reduce((acc, f) => acc + f.data.byteLength, 0),
+          };
+          if (entry.installDigest) {
+            nextEntry.installDigest = installedPackageDigest(files);
+          }
+          if (skillDigest) {
+            nextEntry.skillDigest = skillDigest;
+          } else {
+            delete nextEntry.skillDigest;
+          }
+          if (Object.keys(panelDigests).length > 0) {
+            nextEntry.panelDigests = panelDigests;
+          } else {
+            delete nextEntry.panelDigests;
+          }
+
+          const oldDataDir = this.dataDirFor(oldSlug);
+          const newDataDir = this.dataDirFor(newSlug);
+          if (existsSync(oldDataDir) && !existsSync(newDataDir)) {
+            renameSync(oldDataDir, newDataDir);
+          }
+
+          this.pendingRestores.delete(entry);
+          this.state.delete(oldSlug);
+          this.state.set(newSlug, nextEntry);
+          registryChanged = true;
+        } catch (err) {
+          // Restore package directory if anything failed after rename.
+          if (existsSync(newPkgDir) && !existsSync(oldPkgDir)) {
+            try {
+              writeFileSync(
+                join(newPkgDir, KEYLINE_PLUGIN_MANIFEST_FILE),
+                `${JSON.stringify(rawManifest, null, 2)}\n`,
+                "utf8",
+              );
+              renameSync(newPkgDir, oldPkgDir);
+            } catch { /* ignore rollback error */ }
+          }
+          this.onLog?.(oldSlug, "warn", `迁移官方插件标识失败：${err instanceof Error ? err.message : String(err)}`);
+        }
+      } catch {
+        // Ignore broken legacy directory; normal loader handles it safely.
+      }
+    }
+
+    if (registryChanged) {
+      try { this.saveRegistryFile(); }
+      catch (err) { this.onLog?.("registry", "warn", `未能保存迁移后的插件注册表：${String(err)}`); }
+    }
+    if (bindingsChanged) {
+      try { this.saveBindingsFile(); }
+      catch (err) { this.onLog?.("registry", "warn", `未能保存迁移后的插件项目绑定：${String(err)}`); }
+    }
   }
 
   private loadRegistryFile(): void {
@@ -2333,8 +2475,14 @@ export class KeylinePluginRegistry {
     const manifest = validateKeylinePluginManifest(rawManifest);
     verifyProviderPackage(manifest.slug,manifest.contributes.provider?.id,entries);
     if (purpose === "install" && manifest.contributes.provider) {
-      const installedDigest = this.state.get(manifest.slug)?.installDigest;
-      if (historicalProviderPins.some(pin => pin.retainInstallation && pin.slug === manifest.slug && pin.digest === installedDigest)) {
+      const legacySlug = legacyProviderSlugFor(manifest.slug);
+      const candidates: Array<[string, string | undefined]> = [
+        [manifest.slug, this.state.get(manifest.slug)?.installDigest],
+        ...(legacySlug ? [[legacySlug, this.state.get(legacySlug)?.installDigest] as [string, string | undefined]] : []),
+      ];
+      if (candidates.some(([candSlug, installedDigest]) =>
+        installedDigest && historicalProviderPins.some(pin => pin.retainInstallation && pin.slug === candSlug && pin.digest === installedDigest),
+      )) {
         throw new Error("当前连接器是保留本机维护规则的版本。请保留原插件，或先卸载原插件再安装公开版。");
       }
     }
@@ -2411,7 +2559,9 @@ export class KeylinePluginRegistry {
     // Authors may prepare an archive for another OS. importPlugin always validates the local OS.
     const parsed = this.readSourceEntries(source, purpose);
     const manifest = localizePluginManifest(parsed.manifest, this.currentLocale);
-    const existing = this.readInstalledManifest(manifest.slug);
+    const legacySlug = manifest.contributes.provider ? legacyProviderSlugFor(manifest.slug) : undefined;
+    const existing = this.readInstalledManifest(manifest.slug)
+      ?? (legacySlug ? this.readInstalledManifest(legacySlug) : null);
     const upgradeImpact = existing && existing.schemaVersion >= 2 ? this.capabilityUpgradeImpact?.(manifest.slug) : undefined;
     const elevatedPermissions = manifest.runtime.permissions.filter((p) => ELEVATED_PERM_SET.has(p));
     const c = manifest.contributes;
@@ -2515,6 +2665,9 @@ export class KeylinePluginRegistry {
     const pkgDir = this.packageDirFor(manifest.slug);
     const stageDir = join(this.pluginsRoot, `.stage-${manifest.slug}-${randomUUID()}`);
     const backupDir = stageDir + ".previous";
+    const legacyProviderSlug = manifest.contributes.provider ? legacyProviderSlugFor(manifest.slug) : undefined;
+    const legacyEntry = legacyProviderSlug ? this.state.get(legacyProviderSlug) : undefined;
+    const legacyManifest = legacyProviderSlug ? this.manifests.get(legacyProviderSlug) : undefined;
     const existing = this.state.get(manifest.slug);
     let detached = false;
     let swapped = false;
@@ -2546,8 +2699,8 @@ export class KeylinePluginRegistry {
       if (existsSync(pkgDir)) renameSync(pkgDir, backupDir);
       renameSync(stageDir, pkgDir);
       swapped = true;
-      const now = Math.max(Date.now(), (existing?.updatedAt ?? 0) + 1);
-      const enabled = source.enable ?? existing?.enabled ?? true;
+      const now = Math.max(Date.now(), (existing?.updatedAt ?? legacyEntry?.updatedAt ?? 0) + 1);
+      const enabled = source.enable ?? existing?.enabled ?? legacyEntry?.enabled ?? true;
       this.state.set(manifest.slug, {
         slug: manifest.slug,
         packageInstallId: randomUUID(),
@@ -2557,16 +2710,27 @@ export class KeylinePluginRegistry {
         ...(parsed.skillDigest ? { skillDigest: parsed.skillDigest } : {}),
         ...(primaryConnector ? { primaryConnector } : {}),
         enabled,
-        installedAt: existing?.installedAt ?? now,
+        installedAt: existing?.installedAt ?? legacyEntry?.installedAt ?? now,
         updatedAt: now,
         checksumVerified: parsed.checksumVerified,
         ...(parsed.publisherFingerprint ? {publisherFingerprint:parsed.publisherFingerprint} : {}),
         fileCount: parsed.entries.length,
         totalBytes: parsed.totalBytes,
       });
+      if (legacyProviderSlug && legacyEntry) {
+        this.state.delete(legacyProviderSlug);
+        this.manifests.delete(legacyProviderSlug);
+      }
       this.saveRegistryFile();
 
       this.manifests.set(manifest.slug, manifest);
+      if (legacyProviderSlug && legacyEntry) {
+        const legacyDataDir = this.dataDirFor(legacyProviderSlug);
+        const newDataDir = this.dataDirFor(manifest.slug);
+        if (existsSync(legacyDataDir) && !existsSync(newDataDir)) {
+          try { renameSync(legacyDataDir, newDataDir); } catch { /* ignore */ }
+        }
+      }
       mkdirSync(this.dataDirFor(manifest.slug), { recursive: true, mode: 0o700 });
       if (enabled) {
         if (this.hasNonConnectorDaemonRuntime(manifest)) {
@@ -2586,14 +2750,18 @@ export class KeylinePluginRegistry {
         ? this.providerFromDisk(manifest) : undefined;
       // Retire grants by package slug before starting replacement hooks. Providers
       // with a separate legacy capability slug keep their existing authorization.
-      if (previous && (previous.schemaVersion >= 2 || manifest.schemaVersion >= 2)) {
-        await this.onCapabilityRetired?.(previous,false,false,true);
+      const retiredManifest = previous ?? legacyManifest;
+      if (retiredManifest && (retiredManifest.schemaVersion >= 2 || manifest.schemaVersion >= 2)) {
+        await this.onCapabilityRetired?.(retiredManifest,false,false,true);
       }
       if (manifest.contributes.provider && this.connectorManager) {
         const platform=manifest.contributes.provider.id as ProviderPlatform;
         if (this.connectorManager.hasPlatform(platform)) await this.connectorManager.detachProvider(platform);
         if (provider) this.connectorManager.registerProvider(provider,true);
         this.onProviderChange?.(platform,enabled);
+      }
+      if (legacyProviderSlug && legacyEntry) {
+        try { rmSync(this.packageDirFor(legacyProviderSlug), { recursive: true, force: true }); } catch { /* ignore */ }
       }
       try { rmSync(backupDir,{recursive:true,force:true}); } catch { /* Keep backup on cleanup failure. */ }
       return record;
@@ -2609,6 +2777,8 @@ export class KeylinePluginRegistry {
         else this.state.delete(manifest.slug);
         if (previous) this.manifests.set(manifest.slug,previous);
         else this.manifests.delete(manifest.slug);
+        if (legacyProviderSlug && legacyEntry) this.state.set(legacyProviderSlug, legacyEntry);
+        if (legacyProviderSlug && legacyManifest) this.manifests.set(legacyProviderSlug, legacyManifest);
         if (existing?.enabled && previous) {
           if (this.hasNonConnectorDaemonRuntime(previous)) this.createHostForPlugin(manifest.slug,previous);
           this.registerPluginConnectors(manifest.slug,previous,{restartEndpoints:true});

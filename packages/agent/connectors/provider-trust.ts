@@ -9,6 +9,55 @@ export interface ProviderPin {
 export const providerPins: readonly ProviderPin[] = [
   {
     "id": "github",
+    "slug": "keyline-github",
+    "filename": "keyline-github.kplugin",
+    "sha256": "713348315fa286541a1d6cb590093c65ed5f3065277cfa12d68aeae18572f380",
+    "digest": "00717c5a25ab3eae8872fcfa11c22d241b042984156659aedc19ddf458bb4884"
+  },
+  {
+    "id": "feishu",
+    "slug": "keyline-feishu",
+    "filename": "keyline-feishu.kplugin",
+    "sha256": "7a97d02cbe143ff2d3724e8a6e33c4cb9c77034d4ec02e178b6c2d5f8851dc28",
+    "digest": "b8024fb365aca3ec27057756cd4be8771e6ab7c5a0586e080779c98078d8fa13"
+  },
+  {
+    "id": "wechat",
+    "slug": "keyline-wechat",
+    "filename": "keyline-wechat.kplugin",
+    "sha256": "f132d06bc9cd04e6e6f1b5fc7c203d6943af80b9cd086e0a52cacf6d4d229613",
+    "digest": "f1a893ea8ff781ee31a6933ee635e88b8d64c847790282e0f2dd0509f27391cc"
+  },
+  {
+    "id": "wecom",
+    "slug": "keyline-wecom",
+    "filename": "keyline-wecom.kplugin",
+    "sha256": "02cac50e0ce06e003f75854941d92668a6db0480b7778d280da6e459ef2712c5",
+    "digest": "04f9ff2ebc662e4462b5b3d0ebdd44734458bbbd0d39f8db5be03fea37cc649a"
+  },
+  {
+    "id": "dingtalk",
+    "slug": "keyline-dingtalk",
+    "filename": "keyline-dingtalk.kplugin",
+    "sha256": "e52e31c49b7715211ce29881bbf361bd055d0095767fd082d827c0cee7b5f244",
+    "digest": "943b04faf50daa75addbcd2d6261bcf5ae72269f266b801431a8c31c1744f808"
+  },
+  {
+    "id": "webhook",
+    "slug": "keyline-webhook",
+    "filename": "keyline-webhook.kplugin",
+    "sha256": "00cdf836075fbd04fbadab4b50727057cfbc295fc542c14cef0957a04784ca43",
+    "digest": "4c3a9eacb23df7f7cff59d167ce825d76f47d95f1c7b25090d546215e5e0f9cc"
+  }
+];
+
+// Reviewed releases that may keep running in existing installations only.
+// New installs, automatic migrations and updates use providerPins above.
+export const historicalProviderPins: readonly ProviderPin[] = [
+  // Pre-unification official `keyline-provider-*` releases so existing
+  // installations keep running seamlessly until upgraded to `keyline-<id>`.
+  {
+    "id": "github",
     "slug": "keyline-provider-github",
     "filename": "keyline-provider-github.kplugin",
     "sha256": "29041787d9456c0f34f5e1c078ee10e9e8d9909a0436e4ceeb90b9648149aff4",
@@ -48,12 +97,7 @@ export const providerPins: readonly ProviderPin[] = [
     "filename": "keyline-provider-webhook.kplugin",
     "sha256": "9faa6236a9b0c4c19e32f67b1d961c0641177884738d73064e83291d8c40fd10",
     "digest": "373b9dfd355467f89fbb4d263dbc78b5c9af66de142a677307e7aa8f3b07d4d1"
-  }
-];
-
-// Reviewed releases that may keep running in existing installations only.
-// New installs, automatic migrations and updates use providerPins above.
-export const historicalProviderPins: readonly ProviderPin[] = [
+  },
   // This locally installed edition still owns its repository maintenance rules.
   {
     id: "github",
