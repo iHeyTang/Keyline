@@ -1109,14 +1109,16 @@ export function RuntimeEngineFailoverModal({
       : automaticLabel;
 
     return {
-      backupsNode: (
-        <div className="rt-fo-backups-col">
-          <div className="rt-fo-subcol-head">
-            <span>{tr("备用顺序", "Backup Order")}</span>
-            {backups.length > 0 && (
-              <span className="rt-fo-subcol-count">{tr("{n} 项", "{n}", { n: backups.length })}</span>
-            )}
-          </div>
+      backupHead: (
+        <div className="rt-fo-subcol-head rt-fo-subcol-head-backups">
+          <span>{tr("备用顺序", "Backup Order")}</span>
+          {backups.length > 0 && (
+            <span className="rt-fo-subcol-count">{tr("{n} 项", "{n}", { n: backups.length })}</span>
+          )}
+        </div>
+      ),
+      backupBody: (
+        <div className="rt-fo-backups-body">
           {backups.length > 0 && (
             <div className="rt-fo-backup-list">
               {backups.map((row, index) => {
@@ -1128,13 +1130,15 @@ export function RuntimeEngineFailoverModal({
                 return (
                   <div key={row.rowId} className="rt-fo-backup-item" role="group" aria-label={ariaLabel} inert={saving}>
                     <div className="rt-fo-backup-row">
-                      <span className="rt-fo-order-num">{index + 1}.</span>
-                      <div className="rt-fo-backup-engine">
-                        {choice && <RuntimeEngineIcon provider={choice.provider} size={14} />}
-                        <span className="rt-fo-backup-engine-name">
-                          {choice?.name ?? tr("已移除", "Removed")}
-                        </span>
-                        {isSelf && <span className="rt-fo-self-tag">{tr("当前", "Self")}</span>}
+                      <div className="rt-fo-backup-lead">
+                        <span className="rt-fo-order-num">{index + 1}.</span>
+                        <div className="rt-fo-backup-engine">
+                          {choice && <RuntimeEngineIcon provider={choice.provider} size={14} />}
+                          <span className="rt-fo-backup-engine-name">
+                            {choice?.name ?? tr("已移除", "Removed")}
+                          </span>
+                          {isSelf && <span className="rt-fo-self-tag">{tr("当前", "Self")}</span>}
+                        </div>
                       </div>
                       <div className="rt-fo-backup-model">
                         {choice && (builtin && !choice.provider.available ? (
@@ -1199,6 +1203,7 @@ export function RuntimeEngineFailoverModal({
           <button
             type="button"
             className="rt-fo-add-backup-btn"
+            data-empty={backups.length === 0 || undefined}
             aria-haspopup="dialog"
             disabled={saving || !allChoices.length}
             onClick={() => setBackupPickerTarget(ownerId)}
@@ -1207,7 +1212,7 @@ export function RuntimeEngineFailoverModal({
               <PlusSvg />
               <span>{tr("添加备用模型", "Add Backup")}</span>
             </span>
-            <span className="rt-fo-add-backup-sub">{tr("当前或其他引擎 ›", "Self or other ›")}</span>
+            <span className="rt-fo-add-backup-sub">{tr("选择引擎 ›", "Pick engine ›")}</span>
           </button>
         </div>
       ),
@@ -1233,7 +1238,6 @@ export function RuntimeEngineFailoverModal({
               ))}
             </SettingsSelect>
           </div>
-          <span className="rt-fo-policy-divider" aria-hidden="true" />
           <div className="rt-fo-policy-group">
             <label className="rt-fo-policy-label" htmlFor={`rt-failover-reserve-${ownerId}`}>
               {tr("余量 ≤", "Quota ≤")}
@@ -1242,6 +1246,7 @@ export function RuntimeEngineFailoverModal({
               <input
                 id={`rt-failover-reserve-${ownerId}`}
                 type="number"
+                inputMode="numeric"
                 min={0}
                 max={99}
                 className="rt-slot-num-input"
@@ -1297,12 +1302,12 @@ export function RuntimeEngineFailoverModal({
       open
       className="rt-sheet-modal rt-fo-board-modal"
       title={tr("{name} 的备用模型", "Backup Models for {name}", { name: engineName })}
-      description={tr("每个模型仅归属一个分组；拖入右侧分组即可独立配置备用顺序，未分组模型保留在左侧默认区。", "Each model belongs to one group. Drag models from the ungrouped pool on the left into backup groups on the right.")}
+      description={tr("拖入右侧分组即可独立配置备用顺序，未分组模型保留在左侧默认区。", "Drag models into groups to set backup chains; ungrouped models stay on the left.")}
       onCancel={() => { if (!saving) onClose(); }}
       actions={(
         <>
           <span className="rt-fo-footer-hint">
-            {tr("支持拖拽来回调整分组，也支持多选后批量拖入", "Drag models between ungrouped & groups, or multi-select to batch move")}
+            {tr("支持拖拽或点击 → 调整分组，可多选批量移动", "Drag or click → to move models; multi-select supported")}
           </span>
           <div className="rt-path-modal-spacer" />
           <Button variant="text" disabled={saving} onClick={onClose}>{tr("取消", "Cancel")}</Button>
@@ -1321,16 +1326,15 @@ export function RuntimeEngineFailoverModal({
       <form id="rt-failover-form" className="rt-fo-board-form" onSubmit={(event) => { void save(event); }}>
         <div className="rt-fo-board">
           {/* LEFT COLUMN: Dedicated Ungrouped / Default Model Pool */}
-          <aside
-            className="rt-fo-pool"
+          <div
+            className="rt-fo-pool-pane"
             data-fo-drop-zone="ungrouped"
             data-drop-active={isOverUngrouped || undefined}
-            aria-label={tr("未分组模型列表", "Ungrouped models")}
           >
             <div className="rt-fo-pane-head">
               <div className="rt-fo-pane-title-wrap">
                 {effectiveMainProvider && <RuntimeEngineIcon provider={effectiveMainProvider} size={14} />}
-                <span className="rt-fo-pane-title">{tr("未分组（默认）", "Ungrouped")}</span>
+                <span className="rt-fo-pane-title">{tr("未分组模型", "Ungrouped")}</span>
                 <span className="rt-fo-count-pill">{ungroupedModels.length}</span>
               </div>
               {effectiveMainProvider && !mainBuiltinOffline && (
@@ -1347,165 +1351,170 @@ export function RuntimeEngineFailoverModal({
               )}
             </div>
 
-            {!mainBuiltinOffline && (
-              <div className="rt-fo-pool-search">
-                <div className="rt-fo-search-wrap">
-                  <span className="rt-fo-search-icon"><SearchSvg /></span>
-                  <input
-                    type="text"
-                    className="rt-fo-search-input"
-                    value={poolQuery}
-                    placeholder={tr("筛选 {name} 模型…", "Filter {name} models…", { name: engineName })}
-                    aria-label={tr("筛选未分组模型", "Filter ungrouped models")}
-                    onChange={(e) => setPoolQuery(e.target.value)}
-                  />
-                  {poolQuery && (
-                    <button
-                      type="button"
-                      className="rt-fo-search-clear"
-                      aria-label={tr("清空搜索", "Clear search")}
-                      onClick={() => setPoolQuery("")}
-                    >
-                      <CloseSvg size={9} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {activeSelectedPoolIds.length > 0 && (
-              <div className="rt-fo-batch-bar">
-                <span className="rt-fo-batch-count">
-                  {tr("已选 {n} 个", "{n} selected", { n: activeSelectedPoolIds.length })}
-                </span>
-                <div className="rt-fo-batch-actions">
-                  <button
-                    type="button"
-                    className="rt-fo-batch-btn"
-                    onClick={() => quickAssignToActiveGroup(activeSelectedPoolIds)}
-                  >
-                    {activeGroupIndex >= 0
-                      ? tr("移入分组 {n}", "Move to #{n}", { n: activeGroupIndex + 1 })
-                      : tr("新建分组", "New group")}
-                  </button>
-                  <button
-                    type="button"
-                    className="rt-fo-text-action"
-                    onClick={() => setSelectedPoolIds([])}
-                  >
-                    {tr("取消", "Clear")}
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div className="rt-fo-pool-list" role="listbox" aria-multiselectable="true" aria-label={tr("未分组模型", "Ungrouped models")}>
-              {isOverUngrouped && (
-                <div className="rt-fo-drop-banner">
-                  {tr("松开移回「未分组」", "Drop to return to Ungrouped")}
-                </div>
-              )}
-
-              {mainBuiltinOffline ? (
-                <div className="rt-fo-list-empty">
-                  {tr("登录 Keyline 后可读取模型列表，右侧仍可配置默认备用。", "Sign in to Keyline to load models. You can still configure default backups on the right.")}
-                </div>
-              ) : mainCatalogLoading && ungroupedModels.length === 0 ? (
-                <div className="rt-fo-list-empty">
-                  {tr("正在读取 {name} 模型列表…", "Loading {name} models…", { name: engineName })}
-                </div>
-              ) : filteredUngrouped.length === 0 ? (
-                <div className="rt-fo-list-empty">
-                  {poolQuery.trim()
-                    ? tr("没有匹配的未分组模型", "No matching ungrouped models")
-                    : catalogModels.length > 0
-                      ? tr("全部模型已分配至右侧分组，拖回此处可移出分组。", "All models are assigned to groups. Drag here to ungroup.")
-                      : mainCatalogFailed
-                        ? tr("模型列表加载失败，可点击刷新或在下方输入模型 ID。", "Failed to load models. Refresh or enter a model ID below.")
-                        : tr("未检测到预设列表，可在下方输入模型 ID 添加。", "No catalog models found. Enter a model ID below.")}
-                </div>
-              ) : (
-                filteredUngrouped.map((model) => {
-                  const selected = activeSelectedPoolIds.some((id) => sameFailoverModelId(id, model.id));
-                  const draggingThis = Boolean(
-                    dragSession
-                    && dragSession.fromZone === "ungrouped"
-                    && dragSession.modelIds.some((id) => sameFailoverModelId(id, model.id)),
-                  );
-                  return (
-                    <div
-                      key={model.id}
-                      role="option"
-                      aria-selected={selected}
-                      className="rt-fo-model-row"
-                      data-selected={selected || undefined}
-                      data-dragging={draggingThis || undefined}
-                      draggable={false}
-                      onDragStart={(e) => e.preventDefault()}
-                      onPointerDown={(e) => startModelPointerDrag(e, model.id, "ungrouped")}
-                      onClick={() => {
-                        if (Date.now() < suppressClickUntilRef.current) return;
-                        setSelectedPoolIds((cur) => (
-                          cur.some((id) => sameFailoverModelId(id, model.id))
-                            ? cur.filter((id) => !sameFailoverModelId(id, model.id))
-                            : [...cur, model.id]
-                        ));
-                      }}
-                      title={model.displayName !== model.id ? `${model.displayName} (${model.id})` : model.id}
-                    >
-                      <span className="rt-fo-grip"><GripSvg /></span>
-                      <span className="rt-fo-model-row-name">{model.displayName}</span>
-                      {model.isDefault && <span className="rt-fo-mini-tag">{tr("默认", "Default")}</span>}
+            <aside
+              className="rt-fo-pool"
+              aria-label={tr("未分组模型列表", "Ungrouped models")}
+            >
+              {!mainBuiltinOffline && (
+                <div className="rt-fo-pool-search">
+                  <div className="rt-fo-search-wrap">
+                    <span className="rt-fo-search-icon"><SearchSvg /></span>
+                    <input
+                      type="text"
+                      className="rt-fo-search-input"
+                      value={poolQuery}
+                      placeholder={tr("筛选模型…", "Filter models…")}
+                      aria-label={tr("筛选未分组模型", "Filter ungrouped models")}
+                      onChange={(e) => setPoolQuery(e.target.value)}
+                    />
+                    {poolQuery && (
                       <button
                         type="button"
-                        className="rt-fo-row-quick-btn"
-                        aria-label={tr("移入右侧分组：{name}", "Move {name} to active group", { name: model.displayName })}
-                        title={activeGroupIndex >= 0
-                          ? tr("移入分组 {n}", "Move to Group {n}", { n: activeGroupIndex + 1 })
-                          : tr("新建分组并加入", "Create group with model")}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          quickAssignToActiveGroup([model.id]);
-                        }}
+                        className="rt-fo-search-clear"
+                        aria-label={tr("清空搜索", "Clear search")}
+                        onClick={() => setPoolQuery("")}
                       >
-                        <ArrowRightSvg size={11} />
+                        <CloseSvg size={9} />
                       </button>
-                    </div>
-                  );
-                })
+                    )}
+                  </div>
+                </div>
               )}
-            </div>
 
-            {effectiveMainProvider && !mainBuiltin && (
-              <div className="rt-fo-pool-custom">
-                <input
-                  type="text"
-                  className="rt-fo-pool-custom-input"
-                  value={customInput}
-                  disabled={saving}
-                  placeholder={tr("自定义模型 ID，回车添加…", "Custom model ID, Enter…")}
-                  onChange={(e) => setCustomInput(e.target.value)}
-                  onCompositionStart={customInputIme.onCompositionStart}
-                  onCompositionEnd={customInputIme.onCompositionEnd}
-                  onBlur={customInputIme.onBlur}
-                  onKeyDown={(e) => {
-                    if (customInputIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
-                    if (e.key !== "Enter") return;
-                    e.preventDefault();
-                    addCustomModel();
-                  }}
-                />
-                <button
-                  type="button"
-                  className="rt-fo-pool-custom-btn"
-                  disabled={saving || !customInput.trim()}
-                  onClick={addCustomModel}
-                >
-                  <PlusSvg />
-                </button>
+              {activeSelectedPoolIds.length > 0 && (
+                <div className="rt-fo-batch-bar">
+                  <span className="rt-fo-batch-count">
+                    {tr("已选 {n} 个", "{n} selected", { n: activeSelectedPoolIds.length })}
+                  </span>
+                  <div className="rt-fo-batch-actions">
+                    <button
+                      type="button"
+                      className="rt-fo-batch-btn"
+                      onClick={() => quickAssignToActiveGroup(activeSelectedPoolIds)}
+                    >
+                      {activeGroupIndex >= 0
+                        ? tr("移入分组 {n}", "Move to #{n}", { n: activeGroupIndex + 1 })
+                        : tr("新建分组", "New group")}
+                    </button>
+                    <button
+                      type="button"
+                      className="rt-fo-text-action"
+                      onClick={() => setSelectedPoolIds([])}
+                    >
+                      {tr("取消", "Clear")}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="rt-fo-pool-list" role="listbox" aria-multiselectable="true" aria-label={tr("未分组模型", "Ungrouped models")}>
+                {isOverUngrouped && (
+                  <div className="rt-fo-drop-banner">
+                    {tr("松开移回未分组", "Drop to ungroup")}
+                  </div>
+                )}
+
+                {mainBuiltinOffline ? (
+                  <div className="rt-fo-list-empty">
+                    {tr("登录 Keyline 后可读取模型列表，右侧仍可配置默认备用。", "Sign in to Keyline to load models. You can still configure default backups on the right.")}
+                  </div>
+                ) : mainCatalogLoading && ungroupedModels.length === 0 ? (
+                  <div className="rt-fo-list-empty">
+                    {tr("正在读取模型列表…", "Loading models…")}
+                  </div>
+                ) : filteredUngrouped.length === 0 ? (
+                  <div className="rt-fo-list-empty">
+                    {poolQuery.trim()
+                      ? tr("没有匹配的未分组模型", "No matching ungrouped models")
+                      : catalogModels.length > 0
+                        ? tr("全部模型已分配至右侧分组，拖回此处可移出。", "All models are grouped. Drag back here to ungroup.")
+                        : mainCatalogFailed
+                          ? tr("模型列表加载失败，可刷新或在下方输入模型 ID。", "Failed to load models. Refresh or add a model ID below.")
+                          : tr("未检测到预设列表，可在下方输入模型 ID 添加。", "No catalog models found. Enter a model ID below.")}
+                  </div>
+                ) : (
+                  filteredUngrouped.map((model) => {
+                    const selected = activeSelectedPoolIds.some((id) => sameFailoverModelId(id, model.id));
+                    const draggingThis = Boolean(
+                      dragSession
+                      && dragSession.fromZone === "ungrouped"
+                      && dragSession.modelIds.some((id) => sameFailoverModelId(id, model.id)),
+                    );
+                    return (
+                      <div
+                        key={model.id}
+                        role="option"
+                        aria-selected={selected}
+                        className="rt-fo-model-row"
+                        data-selected={selected || undefined}
+                        data-dragging={draggingThis || undefined}
+                        draggable={false}
+                        onDragStart={(e) => e.preventDefault()}
+                        onPointerDown={(e) => startModelPointerDrag(e, model.id, "ungrouped")}
+                        onClick={() => {
+                          if (Date.now() < suppressClickUntilRef.current) return;
+                          setSelectedPoolIds((cur) => (
+                            cur.some((id) => sameFailoverModelId(id, model.id))
+                              ? cur.filter((id) => !sameFailoverModelId(id, model.id))
+                              : [...cur, model.id]
+                          ));
+                        }}
+                        title={model.displayName !== model.id ? `${model.displayName} (${model.id})` : model.id}
+                      >
+                        <span className="rt-fo-grip"><GripSvg /></span>
+                        <span className="rt-fo-model-row-name">{model.displayName}</span>
+                        {model.isDefault && <span className="rt-fo-mini-tag">{tr("默认", "Default")}</span>}
+                        <button
+                          type="button"
+                          className="rt-fo-row-quick-btn"
+                          aria-label={tr("移入右侧分组：{name}", "Move {name} to active group", { name: model.displayName })}
+                          title={activeGroupIndex >= 0
+                            ? tr("移入分组 {n}", "Move to Group {n}", { n: activeGroupIndex + 1 })
+                            : tr("新建分组并加入", "Create group with model")}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            quickAssignToActiveGroup([model.id]);
+                          }}
+                        >
+                          <ArrowRightSvg size={11} />
+                        </button>
+                      </div>
+                    );
+                  })
+                )}
               </div>
-            )}
-          </aside>
+
+              {effectiveMainProvider && !mainBuiltin && (
+                <div className="rt-fo-pool-custom">
+                  <input
+                    type="text"
+                    className="rt-fo-pool-custom-input"
+                    value={customInput}
+                    disabled={saving}
+                    placeholder={tr("输入自定义模型 ID…", "Custom model ID…")}
+                    onChange={(e) => setCustomInput(e.target.value)}
+                    onCompositionStart={customInputIme.onCompositionStart}
+                    onCompositionEnd={customInputIme.onCompositionEnd}
+                    onBlur={customInputIme.onBlur}
+                    onKeyDown={(e) => {
+                      if (customInputIme.shouldIgnoreKeyDown(e, { stopPropagationOnGhost: true })) return;
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      addCustomModel();
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="rt-fo-pool-custom-btn"
+                    disabled={saving || !customInput.trim()}
+                    onClick={addCustomModel}
+                  >
+                    <PlusSvg />
+                  </button>
+                </div>
+              )}
+            </aside>
+          </div>
 
           {/* RIGHT COLUMN: Backup Groups + Optional Default Catch-all Area */}
           <div className="rt-fo-groups-pane">
@@ -1531,7 +1540,7 @@ export function RuntimeEngineFailoverModal({
                 const isActive = group.id === effectiveActiveGroupId;
                 const isDropOver = Boolean(dragSession && dragSession.fromZone !== dropZoneId && dragSession.overZone === dropZoneId);
                 const ruleError = validationIssues.ruleErrors.get(group.id);
-                const { backupsNode, policyBar } = renderBackupChainAndPolicy(
+                const { backupHead, backupBody, policyBar } = renderBackupChainAndPolicy(
                   group.id,
                   group.backups,
                   group.reserve,
@@ -1543,7 +1552,7 @@ export function RuntimeEngineFailoverModal({
                   <section
                     key={group.id}
                     className="rt-fo-group-card"
-                    data-active={isActive || undefined}
+                    data-active={(groups.length > 1 && isActive) || undefined}
                     data-drop-active={isDropOver || undefined}
                     data-fo-drop-zone={dropZoneId}
                     aria-label={tr("分组 {n}", "Group {n}", { n: groupIndex + 1 })}
@@ -1552,13 +1561,17 @@ export function RuntimeEngineFailoverModal({
                     <div className="rt-fo-group-head">
                       <div className="rt-fo-group-head-left">
                         <span className="rt-fo-group-title">{tr("分组 {n}", "Group {n}", { n: groupIndex + 1 })}</span>
+                        <span className="rt-fo-group-dot" aria-hidden="true">·</span>
                         <span className="rt-fo-group-meta">
                           {tr("{count} 个主模型", group.sourceModels.length === 1 ? "1 model" : "{count} models", { count: group.sourceModels.length })}
                         </span>
+                        {groups.length > 1 && isActive && (
+                          <span className="rt-fo-active-tag">{tr("当前目标", "Target")}</span>
+                        )}
                       </div>
                       <button
                         type="button"
-                        className="rt-fo-text-action"
+                        className="rt-fo-text-action rt-fo-group-remove-btn"
                         disabled={saving}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1570,19 +1583,26 @@ export function RuntimeEngineFailoverModal({
                     </div>
 
                     <div className="rt-fo-group-split">
-                      {/* Left half of group card: Assigned Source Models List */}
-                      <div className="rt-fo-sources-col">
-                        <div className="rt-fo-subcol-head">
-                          <span>{tr("主模型", "Source Models")}</span>
-                          {isDropOver && (
-                            <span className="rt-fo-drop-tag">{tr("松开放入", "Drop here")}</span>
-                          )}
-                        </div>
+                      {/* Row 1, Col 1: Source Models Header */}
+                      <div className="rt-fo-subcol-head rt-fo-subcol-head-sources">
+                        <span>{tr("主模型", "Source Models")}</span>
+                        {isDropOver && (
+                          <span className="rt-fo-drop-tag">{tr("松开放入", "Drop here")}</span>
+                        )}
+                      </div>
+
+                      {/* Row 1, Col 3: Backup Order Header */}
+                      {backupHead}
+
+                      {/* Row 2, Col 1: Assigned Source Models List */}
+                      <div className="rt-fo-sources-body">
                         {group.sourceModels.length === 0 ? (
                           <div className="rt-fo-sources-empty">
-                            {isDropOver
-                              ? tr("松开以加入分组 {n}", "Drop to add to Group {n}", { n: groupIndex + 1 })
-                              : tr("将左侧模型拖入此处，或点右侧 → 加入", "Drag models here from the left, or click →")}
+                            <span>
+                              {isDropOver
+                                ? tr("松开放入分组 {n}", "Drop into Group {n}", { n: groupIndex + 1 })
+                                : tr("拖入左侧模型", "Drop models here")}
+                            </span>
                           </div>
                         ) : (
                           <div className="rt-fo-group-model-list" role="list" aria-label={tr("分组 {n} 的主模型", "Source models in Group {n}", { n: groupIndex + 1 })}>
@@ -1626,12 +1646,13 @@ export function RuntimeEngineFailoverModal({
                         {ruleError && <span className="rt-path-modal-error" role="alert">{ruleError}</span>}
                       </div>
 
+                      {/* Row 2, Col 2: Vertically Centered Flow Arrow */}
                       <div className="rt-fo-flow-arrow" aria-hidden="true">
                         <ArrowRightSvg size={13} />
                       </div>
 
-                      {/* Right half of group card: Ordered Backup Models */}
-                      {backupsNode}
+                      {/* Row 2, Col 3: Ordered Backup Models */}
+                      {backupBody}
                     </div>
 
                     {policyBar}
@@ -1645,14 +1666,15 @@ export function RuntimeEngineFailoverModal({
                 className="rt-fo-new-group-drop"
                 data-fo-drop-zone="new-group"
                 data-drop-active={isOverNewGroup || undefined}
+                data-dragging-any={Boolean(dragSession) || undefined}
                 disabled={saving}
                 onClick={() => createGroupWithModels()}
               >
                 <PlusSvg />
                 <span>
                   {isOverNewGroup
-                    ? tr("松开以新建模型分组", "Drop to create a new group")
-                    : tr("拖入模型新建分组，或点击添加分组", "Drop models here to create a new group, or click to add")}
+                    ? tr("松开以新建分组", "Drop to create a new group")
+                    : tr("拖入模型新建分组", "Drop models here to create a new group")}
                 </span>
               </button>
 
@@ -1662,8 +1684,8 @@ export function RuntimeEngineFailoverModal({
                   <div className="rt-fo-default-collapsed">
                     <div className="rt-fo-default-copy">
                       <span className="rt-fo-group-title">{tr("未分组（默认）兜底", "Ungrouped Default")}</span>
-                      <span className="rt-fo-hint">
-                        {tr("未分组的 {count} 个模型当前不做自动切换", "{count} ungrouped models currently do not fail over", { count: ungroupedModels.length })}
+                      <span className="rt-fo-hint rt-fo-default-hint">
+                        {tr("其余 {count} 个未分组模型当前不做自动切换", "{count} ungrouped models do not fail over", { count: ungroupedModels.length })}
                       </span>
                     </div>
                     <button
@@ -1672,12 +1694,12 @@ export function RuntimeEngineFailoverModal({
                       disabled={saving}
                       onClick={() => setDefaultExpanded(true)}
                     >
-                      {tr("配置默认备用", "Configure Default")}
+                      {tr("配置默认备用", "Configure")}
                     </button>
                   </div>
                 ) : (
                   (() => {
-                    const { backupsNode, policyBar } = renderBackupChainAndPolicy(
+                    const { backupHead, backupBody, policyBar } = renderBackupChainAndPolicy(
                       DEFAULT_RULE_TARGET,
                       defaultRule.backups,
                       defaultRule.reserve,
@@ -1689,15 +1711,16 @@ export function RuntimeEngineFailoverModal({
                         <div className="rt-fo-group-head">
                           <div className="rt-fo-group-head-left">
                             <span className="rt-fo-group-title">{tr("未分组（默认）兜底", "Ungrouped Default")}</span>
+                            <span className="rt-fo-group-dot" aria-hidden="true">·</span>
                             <span className="rt-fo-group-meta">
                               {groups.length > 0
-                                ? tr("匹配左侧其余 {count} 个模型（含默认配置）", "Applies to {count} remaining ungrouped models (incl. default)", { count: ungroupedModels.length })
-                                : tr("匹配 {name} 全部模型（含默认配置）", "Applies to all {name} models (incl. default)", { name: engineName })}
+                                ? tr("覆盖左侧其余 {count} 个模型", "Applies to {count} remaining models", { count: ungroupedModels.length })
+                                : tr("覆盖 {name} 全部模型", "Applies to all {name} models", { name: engineName })}
                             </span>
                           </div>
                           <button
                             type="button"
-                            className="rt-fo-text-action"
+                            className="rt-fo-text-action rt-fo-group-remove-btn"
                             disabled={saving}
                             onClick={() => {
                               setDefaultRule({ id: defaultRule.id, backups: [], reserve: "0", preferredRowId: "" });
@@ -1708,7 +1731,8 @@ export function RuntimeEngineFailoverModal({
                           </button>
                         </div>
                         <div className="rt-fo-default-body">
-                          {backupsNode}
+                          {backupHead}
+                          {backupBody}
                         </div>
                         {policyBar}
                       </>
