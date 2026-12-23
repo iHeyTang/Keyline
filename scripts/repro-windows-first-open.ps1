@@ -445,9 +445,13 @@ if ($env:KEYLINE_QA_MANUAL_FIRST_LAUNCH -eq '1') {
   if ($installerMode -ne 'native-nsis') { throw 'The renderer comparison requires the standard Finish page.' }
   if (!$setup.WaitForExit(15000)) { throw 'Installer did not exit after the Finish click' }
   if (Get-Process -Name keyline -ErrorAction SilentlyContinue) { throw 'Expected the app to have never started before this comparison' }
-  $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $env:KEYLINE_QA_BROWSER_ARGS
-  Write-Trace 'manual-first-launch' @{ flags=$env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS }
-  $keyline = Start-Process -FilePath $appPath -WorkingDirectory (Split-Path -Parent $appPath) -PassThru
+  $appStart = New-Object System.Diagnostics.ProcessStartInfo
+  $appStart.FileName = $appPath
+  $appStart.WorkingDirectory = Split-Path -Parent $appPath
+  $appStart.UseShellExecute = $false
+  $appStart.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = $env:KEYLINE_QA_BROWSER_ARGS
+  Write-Trace 'manual-first-launch' @{ flags=$appStart.EnvironmentVariables['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS']; explicitEnvironment=$true }
+  $keyline = [Diagnostics.Process]::Start($appStart)
   Write-Trace 'manual-first-launch-process' @{ pid=$keyline.Id }
 }
 $afterClick = $clock.ElapsedMilliseconds
@@ -478,7 +482,7 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
         $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($v.Id)" -ErrorAction SilentlyContinue
         if ($details) {
           $role = if ($details.CommandLine -match '--type=([a-z-]+)') { $Matches[1] } else { 'browser' }
-          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '(?:^| )--disable-gpu(?: |$)'; compositingOff=$details.CommandLine -match '(?:^| )--disable-gpu-compositing(?: |$)' }
+          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick; gpuOff=$details.CommandLine -match '--disable-gpu(?=[\s"'']|$)'; compositingOff=$details.CommandLine -match '--disable-gpu-compositing(?=[\s"'']|$)'; remoteDebuggingPort=$details.CommandLine -match '--remote-debugging-port=9222'; directCompositionOff=$details.CommandLine -match '--disable-direct-composition'; edgeSwitchBundle=$details.CommandLine -match '--edge-webview-switches' }
         }
       }
     }
