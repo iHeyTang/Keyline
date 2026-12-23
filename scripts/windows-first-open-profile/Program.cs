@@ -12,6 +12,7 @@ var targets = trace.Processes.Where(IsKeylineGpu).ToArray();
 var targetPids = targets.Select(p => p.ProcessID).ToHashSet();
 var targetIndices = targets.Select(p => p.ProcessIndex).ToHashSet();
 var threads = new Dictionary<(int Pid, int Tid, int WindowMs), Samples>();
+var graphics = new GraphicsModuleFrames();
 
 using var source = trace.Events.GetSource();
 source.Kernel.PerfInfoSample += sample =>
@@ -38,16 +39,22 @@ source.Kernel.PerfInfoSample += sample =>
         return;
     bucket.StacksAvailable++;
     var modules = new List<string>();
-    while (stack is not null && modules.Count < 24)
+    var code = new List<string>();
+    for (int depth = 0; stack is not null && depth < 128; depth++)
     {
-        var module = stack.CodeAddress.ModuleName;
+        var address = stack.CodeAddress;
+        var module = address.ModuleName;
         if (string.IsNullOrEmpty(module))
             module = "[unknown]";
-        if (modules.Count == 0 || modules[^1] != module)
+        if (modules.Count < 24 && (modules.Count == 0 || modules[^1] != module))
             modules.Add(module);
+        if (code.Count < 20 && graphics.Describe(address) is { } frame && (code.Count == 0 || code[^1] != frame))
+            code.Add(frame);
         stack = stack.Caller;
     }
     Add(bucket.StackModules, string.Join(" <- ", modules));
+    if (code.Count != 0)
+        Add(bucket.GraphicsFrames, string.Join(" <- ", code));
 };
 source.Process();
 
@@ -57,6 +64,7 @@ var report = new
     cpuSampleIntervalMs = trace.SampleProfileInterval.TotalMilliseconds,
     traceEventsLost = trace.EventsLost,
     matchingGpuPids = targetPids.Order(),
+    graphicsBuilds = graphics.Builds,
     threads = threads.GroupBy(x => (x.Key.Pid, x.Key.Tid))
         .OrderByDescending(g => g.Sum(x => x.Value.Total)).Take(8).Select(g => new
         {
@@ -71,6 +79,7 @@ var report = new
                 stacksAvailable = x.Value.StacksAvailable,
                 leafModules = Top(x.Value.LeafModules, 8),
                 moduleStacks = Top(x.Value.StackModules, 5),
+                graphicsFrames = Top(x.Value.GraphicsFrames, 4),
             }),
         }),
 };
@@ -104,4 +113,5 @@ sealed class Samples
     public int StacksAvailable;
     public Dictionary<string, int> LeafModules { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, int> StackModules { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, int> GraphicsFrames { get; } = new(StringComparer.OrdinalIgnoreCase);
 }
