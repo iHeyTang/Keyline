@@ -983,7 +983,7 @@ export function probeCodexAppServerModels(
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "keyline", version: "0.4.3" } },
+        params: { clientInfo: { name: "keyline", version: "0.4.4" } },
       })}\n`);
     } catch {
       finish([]);
@@ -1910,7 +1910,7 @@ export function buildCliProcessArgs(params: {
             ...(isResumeExec ? ["-c", 'sandbox_mode="workspace-write"'] : ["-s", "workspace-write"]),
             ...(!hasNetworkOverride ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
             "-c", 'approval_policy="on-request"',
-            "-c", 'approvals_reviewer="auto_review"',
+            "-c", 'approvals_reviewer="user"',
           );
         } else if (safetyMode === "approve_high_risk") {
           codexOptions.push(
@@ -2057,7 +2057,7 @@ export function buildCliProcessArgs(params: {
           args.push("--permission-mode", "plan", "--allowedTools", ["Read", "Glob", "Grep", "WebFetch", "WebSearch", ...mcpAllowList].join(","));
         } else if (safetyMode === "auto_approve") {
           args.push(
-            "--permission-mode", "auto",
+            "--permission-mode", "acceptEdits",
             "--allowedTools", ["Read", "Edit", "Write", "Glob", "Grep", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", ...mcpAllowList].join(","),
           );
         } else if (safetyMode === "workspace_write") {
@@ -2106,7 +2106,7 @@ export function buildCliProcessArgs(params: {
       } else if (safetyMode === "readonly") {
         args.push("--permission-mode", "plan", "--allowedTools", "Read,Glob,Grep,WebFetch,WebSearch");
       } else if (safetyMode === "auto_approve") {
-        args.push("--permission-mode", "auto", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
+        args.push("--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
       } else if (safetyMode === "workspace_write") {
         args.push("--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
       } else if (safetyMode === "approve_high_risk") {
@@ -4939,7 +4939,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const initResult = await this.rpc(entry, "initialize", {
             protocolVersion: 1,
             clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-            clientInfo: { name: "keyline", version: "0.4.3" },
+            clientInfo: { name: "keyline", version: "0.4.4" },
           }) as Record<string, unknown> | undefined;
           const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
           const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;

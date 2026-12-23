@@ -1,6 +1,6 @@
 [package]
 name = "keyline"
-version = "0.4.3"
+version = "0.4.4"
 description = "A keyboard-first desktop application launcher"
 license = "MIT"
 edition = "2021"

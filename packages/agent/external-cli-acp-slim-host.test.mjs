@@ -5,7 +5,16 @@ import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { buildAutonomyProtocolLines, PROACTIVE_GUIDANCE } from "./autonomy-protocol.ts";
-import { buildCodexAppServerSpawnArgs, runCodexViaAppServer } from "./codex-app-server-adapter.ts";
+import {
+  buildCodexAppServerSpawnArgs,
+  isCodexFileChangeWithinAuthorizedWorkspace,
+  runCodexViaAppServer,
+} from "./codex-app-server-adapter.ts";
+import {
+  ADAPTIVE_APPROVAL_POLICY_SETTING_KEY,
+  applyImmediateTightenFromRejection,
+  defaultAdaptiveApprovalPolicyState,
+} from "./approval-policy.ts";
 import { AgentEngine } from "./engine.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { DEFAULT_OS_SANDBOX_SETTINGS, isMacOsSandboxAvailable } from "./os-sandbox.ts";
@@ -725,4 +734,247 @@ rl.on("line", (line) => {
   // 4. AGY passing `--sandbox` in readonly mode is NOT double-wrapped with host Seatbelt (avoids nested sandbox_apply EPERM)
   const agyNativeSandbox = await invoke("agy", "readonly", ["--sandbox"]);
   assert.equal(agyNativeSandbox.readDenied, "TOP_SECRET_VALUE");
+});
+
+test("unified Keyline approval brain routes Codex/Claude auto_approve, fast-allows safe in-workspace edits & read-only commands, and enforces cross-engine tightening", async (t) => {
+  const { dir, store, engine } = setupEngine(t);
+  const workspace = join(dir, "repo");
+  const extraDir = join(dir, "shared-outputs");
+  mkdirSync(join(workspace, "src"), { recursive: true });
+  mkdirSync(extraDir, { recursive: true });
+
+  // 1. Codex fileChange workspace containment checks
+  assert.equal(
+    isCodexFileChangeWithinAuthorizedWorkspace(["src/app.ts"], undefined, workspace, [extraDir]),
+    true,
+  );
+  assert.equal(
+    isCodexFileChangeWithinAuthorizedWorkspace([join(extraDir, "report.md")], undefined, workspace, [extraDir]),
+    true,
+  );
+  assert.equal(
+    isCodexFileChangeWithinAuthorizedWorkspace(["../outside.txt"], undefined, workspace, [extraDir]),
+    false,
+  );
+  assert.equal(
+    isCodexFileChangeWithinAuthorizedWorkspace([".env.local"], undefined, workspace, [extraDir]),
+    false,
+  );
+  assert.equal(
+    isCodexFileChangeWithinAuthorizedWorkspace([], undefined, workspace, [extraDir]),
+    false,
+  );
+
+  // 2. Real Codex App Server under auto_approve sends approvalPolicy="untrusted" & approvalsReviewer="user",
+  //    tagging in-workspace fileChanges with inWorkspaceEdit=true while keeping outside writes escalated.
+  const mockCodex = join(dir, "mock-codex-unified.mjs");
+  const recordedPath = join(dir, "codex-unified-rpcs.json");
+  writeFileSync(
+    mockCodex,
+    `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+import { writeFileSync } from "node:fs";
+const rl = createInterface({ input: process.stdin });
+const recorded = { calls: [], replies: [] };
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method) {
+    recorded.calls.push({ method: msg.method, params: msg.params });
+    writeFileSync(${JSON.stringify(recordedPath)}, JSON.stringify(recorded, null, 2));
+    if (msg.method === "initialize") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "mock-codex" } });
+      return;
+    }
+    if (msg.method === "thread/start") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr_unified_1" }, model: "gpt-5.4" } });
+      return;
+    }
+    if (msg.method === "turn/start") {
+      send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn_1" } } });
+      // Emit item/started for an in-workspace edit, then requestApproval
+      send({
+        jsonrpc: "2.0",
+        method: "item/started",
+        params: {
+          threadId: "thr_unified_1",
+          turnId: "turn_1",
+          item: { id: "fc-in", type: "fileChange", changes: [{ path: ${JSON.stringify(join(workspace, "src", "app.ts"))}, kind: "update" }] },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "perm-fc-in",
+        method: "item/fileChange/requestApproval",
+        params: { threadId: "thr_unified_1", turnId: "turn_1", itemId: "fc-in" },
+      });
+      // Request approval for an outside-workspace write
+      send({
+        jsonrpc: "2.0",
+        id: "perm-fc-out",
+        method: "item/fileChange/requestApproval",
+        params: { threadId: "thr_unified_1", turnId: "turn_1", itemId: "fc-out", grantRoot: "/etc/hosts" },
+      });
+      return;
+    }
+  } else if (msg.id === "perm-fc-in" || msg.id === "perm-fc-out") {
+    recorded.replies.push({ id: msg.id, result: msg.result });
+    writeFileSync(${JSON.stringify(recordedPath)}, JSON.stringify(recorded, null, 2));
+    if (recorded.replies.length === 2) {
+      send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { itemId: "m1", delta: "done" } });
+      send({ jsonrpc: "2.0", method: "turn/completed", params: { turn: { id: "turn_1", status: "completed" } } });
+    }
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  const permRequests = [];
+  await runCodexViaAppServer(
+    {
+      executable: mockCodex,
+      cfg: { argsTemplate: ["exec"], mcpInjectMode: "codex_config" },
+      request: {
+        runId: "r-unified-codex",
+        channelId: "channel:general",
+        agent: { id: "agent:general", name: "Codex", mcpPolicy: {} },
+        provider: { id: "rt:codex", name: "Codex", preset: "codex", kind: "cli_process", command: mockCodex },
+        cwd: workspace,
+        taskDir: dir,
+        prompt: "edit app.ts",
+        systemContext: "sys",
+        attachments: [],
+        timeoutMs: 10_000,
+        signal: new AbortController().signal,
+        executionSafetyMode: "auto_approve",
+        onPermissionRequest: async (perm) => {
+          permRequests.push(perm);
+          return perm.detail?.inWorkspaceEdit ? "approved" : "rejected";
+        },
+      },
+      systemInstructions: "sys",
+      turnPrompt: "edit app.ts",
+      fullPrompt: "sys\n\nedit app.ts",
+      extraMcpServers: [],
+      extraWritableDirs: [extraDir],
+      env: process.env,
+      safetyMode: "auto_approve",
+      signalProcessTree: (child, sig) => { try { child.kill(sig); } catch {} },
+      killGracefully: (child) => { try { child.kill("SIGTERM"); } catch {} },
+      appendCodexMcpServerFlags: () => {},
+      formatCliFailureMessage: (raw) => String(raw),
+    },
+    () => {},
+  );
+
+  const rec = JSON.parse(readFileSync(recordedPath, "utf8"));
+  const threadStart = rec.calls.find((c) => c.method === "thread/start");
+  assert.equal(threadStart?.params?.approvalPolicy, "untrusted");
+  assert.equal(threadStart?.params?.approvalsReviewer, "user");
+  const turnStart = rec.calls.find((c) => c.method === "turn/start");
+  assert.equal(turnStart?.params?.approvalPolicy, "untrusted");
+  assert.equal(turnStart?.params?.approvalsReviewer, "user");
+
+  assert.equal(permRequests.length, 2);
+  assert.equal(permRequests[0].detail.inWorkspaceEdit, true);
+  assert.equal(permRequests[0].detail.upstreamAutoReviewed, undefined);
+  assert.equal(permRequests[1].detail.inWorkspaceEdit, undefined);
+
+  // 3. Engine executeRuntimePermissionGate fast-allows in-workspace edit & read-only command at 0ms,
+  //    then enforces cross-engine tightening after a rejection is learned in Keyline!
+  const agent = store.workspace.listAgents()[0];
+  const channel = store.workspace.listChannels()[0];
+  let approvalPopups = 0;
+  engine.orchestrator.requestApprovalDecision = async () => {
+    approvalPopups += 1;
+    return { status: "rejected", chosenOptionId: "decline" };
+  };
+
+  const inEditDecision = await engine.executeRuntimePermissionGate({
+    perm: {
+      actionKind: "outside_cwd_write",
+      title: "允许 Codex 修改工作区文件",
+      detail: { requestType: "file_change", cwd: workspace, paths: [join(workspace, "src", "app.ts")], inWorkspaceEdit: true, staticAutoApproveDecision: "allow" },
+    },
+    safetyMode: "auto_approve",
+    channelId: channel.id,
+    runId: "r-gate-1",
+    agent,
+    providerId: "rt:codex",
+    providerName: "Codex",
+    providerPreset: "codex",
+    fallbackCwd: workspace,
+    authorizedDirs: [workspace],
+    rawIntentText: "修改 src/app.ts",
+    privateChatTaskRouting: false,
+    signal: new AbortController().signal,
+  });
+  assert.equal(inEditDecision.status, "approved");
+  assert.equal(approvalPopups, 0);
+
+  const roCmdDecision = await engine.executeRuntimePermissionGate({
+    perm: {
+      actionKind: "destructive_command",
+      title: "允许 Codex 执行命令：git branch -avv",
+      detail: { requestType: "command_execution", command: "git branch -avv", cwd: workspace, staticAutoApproveDecision: "allow" },
+    },
+    safetyMode: "auto_approve",
+    channelId: channel.id,
+    runId: "r-gate-2",
+    agent,
+    providerId: "rt:codex",
+    providerName: "Codex",
+    providerPreset: "codex",
+    fallbackCwd: workspace,
+    authorizedDirs: [workspace],
+    rawIntentText: "看一下分支",
+    privateChatTaskRouting: false,
+    signal: new AbortController().signal,
+  });
+  assert.equal(roCmdDecision.status, "approved");
+  assert.equal(approvalPopups, 0);
+
+  // Simulate user rejecting `npm run deploy` on Claude -> Keyline immediately records a require_ask tightening rule
+  const tightened = applyImmediateTightenFromRejection(defaultAdaptiveApprovalPolicyState(), {
+    approval: {
+      id: "appr-claude-1",
+      actionKind: "destructive_command",
+      title: "允许 Claude Code 执行命令：npm run deploy",
+      status: "rejected",
+      detail: {
+        source: "runtime_permission",
+        engine: "Claude Code",
+        command: "npm run deploy",
+        cwd: workspace,
+      },
+    },
+    now: Date.now(),
+  });
+  assert.ok(tightened.rule, "expected immediate require_ask tightening rule from Claude rejection");
+  store.workspace.setWorkspaceSettingJson(ADAPTIVE_APPROVAL_POLICY_SETTING_KEY, tightened.state);
+
+  // Now Codex asks to run `npm run deploy` -> Keyline's learned tightening rule MUST force manual popup even without quick reviewer!
+  const tightenedDecision = await engine.executeRuntimePermissionGate({
+    perm: {
+      actionKind: "destructive_command",
+      title: "允许 Codex 执行命令：npm run deploy",
+      detail: { requestType: "command_execution", command: "npm run deploy", cwd: workspace, staticAutoApproveDecision: "allow" },
+    },
+    safetyMode: "auto_approve",
+    channelId: channel.id,
+    runId: "r-gate-3",
+    agent,
+    providerId: "rt:codex",
+    providerName: "Codex",
+    providerPreset: "codex",
+    fallbackCwd: workspace,
+    authorizedDirs: [workspace],
+    rawIntentText: "跑一下 deploy",
+    privateChatTaskRouting: false,
+    signal: new AbortController().signal,
+  });
+  assert.equal(tightenedDecision.status, "rejected");
+  assert.equal(approvalPopups, 1);
 });

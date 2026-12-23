@@ -97,14 +97,14 @@ test("mapSafetyModeToCodexAppServerPolicy enables networkAccess by default and r
 
   const auto = mapSafetyModeToCodexAppServerPolicy("auto_approve", ["/tmp/out"], true);
   assert.equal(auto.sandbox, "workspace-write");
-  assert.equal(auto.approvalPolicy, "on-request");
-  assert.equal(auto.approvalsReviewer, "auto_review");
+  assert.equal(auto.approvalPolicy, "untrusted");
+  assert.equal(auto.approvalsReviewer, "user");
   assert.equal(auto.sandboxPolicy.type, "workspaceWrite");
   assert.equal(auto.sandboxPolicy.networkAccess, true);
   assert.deepEqual(auto.sandboxPolicy.writableRoots, ["/tmp/out"]);
 });
 
-test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, smart permission boundaries, and persists in AgentStore", (t) => {
+test("auto_approve routes Codex and Claude through Keyline unified approval brain while preserving sandboxes and AgentStore persistence", (t) => {
   const sampleVars = { prompt: "hello", promptFile: "/tmp/p.md", cwd: "/tmp", sessionId: "", model: "" };
 
   const codexArgs = buildCliProcessArgs({
@@ -115,7 +115,7 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     useResume: false,
     safetyMode: "auto_approve",
   });
-  assert.ok(codexArgs.includes('approvals_reviewer="auto_review"'));
+  assert.ok(codexArgs.includes('approvals_reviewer="user"'));
   assert.ok(codexArgs.includes("workspace-write"));
 
   const claudeArgs = buildCliProcessArgs({
@@ -127,7 +127,7 @@ test("auto_approve maps to Claude --permission-mode auto, Codex auto_review, sma
     safetyMode: "auto_approve",
   });
   const pmIdx = claudeArgs.indexOf("--permission-mode");
-  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "auto");
+  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "acceptEdits");
 
   // Regular non-destructive command allowed under auto_approve
   assert.equal(

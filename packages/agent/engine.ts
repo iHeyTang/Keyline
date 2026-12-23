@@ -385,6 +385,7 @@ import {
   isHighRiskDestructiveCommand,
   isProjectApprovalChoice,
   isSessionApprovalChoice,
+  isStrictlySafeReadOnlyShellCommand,
   buildRuntimePermissionOptions,
   matchesRuntimeCommandGrantTargets,
   MAX_APPROVAL_SUMMARY_BYTES,
@@ -14007,6 +14008,19 @@ export class AgentEngine {
           engineLabel: input.providerName,
         });
       if (autoApproved) return autoApproved;
+      if (input.safetyMode === "auto_approve" && !networkHost) {
+        if (input.perm.detail?.inWorkspaceEdit === true) {
+          return { status: "approved", chosenOptionId: "accept" };
+        }
+        if (
+          command
+          && input.perm.actionKind !== "external_send"
+          && isStrictlySafeReadOnlyShellCommand(command)
+          && !hasUnownedShellRemoval(command, { cwd })
+        ) {
+          return { status: "approved", chosenOptionId: "accept" };
+        }
+      }
     }
 
     const rootTask = input.rootTaskId
@@ -16367,7 +16381,7 @@ export class AgentEngine {
           signal: active.externalAbort!.signal,
           ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
           ...(effectiveReasoningEffort ? { reasoningEffort: effectiveReasoningEffort } : {}),
-          ...(effectiveSafetyMode === "auto_approve" && this.pickQuickExternalRuntime() ? { aiAutoReviewEnabled: true } : {}),
+          ...(effectiveSafetyMode === "auto_approve" ? { aiAutoReviewEnabled: true } : {}),
           osSandbox: normalizeOsSandboxSettings(
             this.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY),
           ),
@@ -16434,7 +16448,7 @@ export class AgentEngine {
                     ...(executionWorkspace.persistentWorkspace ? { persistentWorkspace: true } : {}),
                     ...(earlyProjectId ? { projectId: earlyProjectId } : {}),
                     ...(effectiveSafetyMode ? { executionSafetyMode: effectiveSafetyMode } : {}),
-                    ...(effectiveSafetyMode === "auto_approve" && this.pickQuickExternalRuntime() ? { aiAutoReviewEnabled: true } : {}),
+                    ...(effectiveSafetyMode === "auto_approve" ? { aiAutoReviewEnabled: true } : {}),
                     ...(isFreshContextTask ? { isFreshContextTask: true } : {}),
                     ...(sessionTaskScope ? { sessionTaskScope } : {}),
                     timeoutMs: channel.guardrails.taskTimeoutMs,
@@ -19004,7 +19018,7 @@ export class AgentEngine {
             params: {
               protocolVersion: "2024-11-05",
               capabilities: {},
-              clientInfo: { name: "keyline", version: "0.4.3" },
+              clientInfo: { name: "keyline", version: "0.4.4" },
             },
           })}\n`);
         } catch (err) {
@@ -19039,7 +19053,7 @@ export class AgentEngine {
           params: {
             protocolVersion: "2024-11-05",
             capabilities: {},
-            clientInfo: { name: "keyline", version: "0.4.3" },
+            clientInfo: { name: "keyline", version: "0.4.4" },
           },
         }),
         signal: controller.signal,
