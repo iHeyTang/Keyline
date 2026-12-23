@@ -130,8 +130,6 @@ export interface RuntimeLaunchRequest {
   includePiDeliveries?: (ids: readonly string[]) => void;
   inlineImages?: RuntimeInlineImage[];
   quickMode?: boolean;
-  /** A budget route requires the selected model to be applied before sending the prompt. */
-  requireRoutedModel?: boolean;
   resumeSessionId?: string;
   mcpEndpoint?: RuntimeMcpEndpoint;
   resolvePluginToolRisk?: PluginToolRiskResolver;
@@ -1568,33 +1566,6 @@ function hasModelFlag(args: readonly string[]): boolean {
   return args.some((arg) => arg === "-m" || arg === "--model" || arg.startsWith("--model="));
 }
 
-// A custom template can pin a different model or omit model selection entirely.
-// Check the rendered arguments, including the distinct resume template.
-function cliUsesRoutedModel(
-  args: readonly string[], template: readonly string[], vars: Record<string, string>, dshPatchPath?: string,
-): boolean {
-  if (!vars.model) return false;
-  let selected = false;
-  const delimiter = args.indexOf("--");
-  const options = delimiter < 0 ? args : args.slice(0, delimiter);
-  for (let i = 0; i < options.length; i += 1) {
-    const arg = options[i]!;
-    if (arg === "--model" || arg === "-m") {
-      if (options[++i] !== vars.model) return false;
-      selected = true;
-    } else if (arg.startsWith("--model=") || arg.startsWith("-m=")) {
-      if (arg.slice(arg.indexOf("=") + 1) !== vars.model) return false;
-      selected = true;
-    } else if (dshPatchPath && arg === "--patch") {
-      if (options[++i] !== dshPatchPath) return false;
-      selected = true;
-    }
-  }
-  if (selected) return true;
-  const custom = template.filter(arg => arg.includes("{{model}}"));
-  return interpolateArgs(custom, vars).some(arg => options.includes(arg));
-}
-
 function unwrapCliErrorPayload(value: unknown, depth = 0): string {
   if (depth > 12 || value == null) return "";
   if (typeof value === "object") {
@@ -2705,12 +2676,6 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(request.quickMode ? { quickMode: true } : {}),
     });
     let args = buildArgs();
-    if (request.requireRoutedModel && !cliUsesRoutedModel(
-      args, (useResume ? cfg.resumeArgsTemplate : cfg.argsTemplate) ?? [], vars, dshPatchPath,
-    )) {
-      emit({ type: "failed", error: "CLI 参数未应用经济档模型，本轮未发送。请检查引擎的模型参数和续跑模板。", recoverable: false });
-      return;
-    }
 
     // 2. Claude Code CLI: route through bidirectional stream-json control protocol (`--permission-prompt-tool stdio`)
     // when interactive approval popups are active (any non-full_auto mode).
@@ -2793,9 +2758,8 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             },
           },
           (event) => {
-            // Only startup errors may fall back. Never retry a rejected budget
-            // route or a Gemini tool request through the incompatible settings file.
-            if (event.type === "failed" && event.recoverable !== false && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
+            // Only startup errors may fall back. Gemini tool requests require ACP here.
+            if (event.type === "failed" && !requireGeminiAcp && !emittedProgress && !request.signal.aborted) {
               acpStartupFailed = true;
               return;
             }
@@ -4923,12 +4887,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               appliedModel = selected.currentModelId?.trim() || selected.modelId?.trim() || acpModelOverride;
             }
           } catch {
-            // Ordinary sessions can use local settings. Do not claim the rejected model was selected.
+            // Some ACP servers configure the model through their local settings.
           }
-        }
-        if (request.requireRoutedModel && appliedModel !== acpModelOverride) {
-          emit({ type: "failed", error: "ACP 未能应用经济档模型，本轮未发送。请检查引擎的可用模型和预算设置。", recoverable: false });
-          return;
         }
         emit({ type: "session_bound", externalSessionId: activeSessionId, ...(appliedModel ? { model: appliedModel } : {}) });
         if (request.resumeSessionId) {

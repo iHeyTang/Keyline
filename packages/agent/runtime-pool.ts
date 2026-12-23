@@ -441,7 +441,6 @@ export function resolveRuntimeAttempt(
   provider: RuntimeProviderRecord,
   bound: RuntimeProviderRecord | undefined,
   settings: RuntimePoolSettings,
-  routedModel?: string,
 ) {
   const boundKey = bound && runtimeEngineKey(bound);
   const targetKey = runtimeEngineKey(provider);
@@ -452,8 +451,7 @@ export function resolveRuntimeAttempt(
   const backupModel = !sameEngine && boundKey
     ? settings.failoverByEngine?.[boundKey]?.backupModels?.[targetKey]
     : undefined;
-  const selected = routedModel || backupModel;
-  const runtimeOverride = selected ? { ...inherited, model: selected } : inherited;
+  const runtimeOverride = backupModel ? { model: backupModel } : inherited;
   const attemptAgent = provider.id === agent.runtimeProviderId && runtimeOverride === agent.runtimeOverride
     ? agent
     : { ...agent, runtimeProviderId: provider.id, runtimeOverride };

@@ -1559,6 +1559,7 @@ export interface AgentProfile {
   executionSafetyMode?: ExecutionSafetyMode;
   maxConcurrency: number;
   isSecretary?: boolean;
+  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
   monthlyBudgetUsd?: number;
   sortOrder?: number;
   isBuiltin: boolean;
@@ -1591,6 +1592,7 @@ export interface AgentProfileInput {
   executionSafetyMode?: ExecutionSafetyMode;
   maxConcurrency?: number;
   isSecretary?: boolean;
+  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
   monthlyBudgetUsd?: number;
   sortOrder?: number;
 }
@@ -2501,6 +2503,7 @@ export interface SystemAssistantSettings {
 
 export type SystemAssistantResolutionSource =
   | "configured"
+  // Legacy clients can still send this value.
   | "economy_policy"
   | "active_agent"
   | "first_available"
@@ -3319,9 +3322,10 @@ export function buildInterruptedResumeTurnContext(
   if (brief.workspacePath) {
     lines.push(`- 复用工作区路径：\`${brief.workspacePath}\``);
   }
-  if (brief.expiredApprovals.length > 0) {
+  const expiredApprovals = brief.expiredApprovals.filter(ap => ap.actionKind !== "budget_override");
+  if (expiredApprovals.length > 0) {
     lines.push("- 中断时挂起（已失效）的待审批操作（如需执行请重新发起或核实状态）：");
-    for (const ap of brief.expiredApprovals.slice(-4)) {
+    for (const ap of expiredApprovals.slice(-4)) {
       const cmdHint = ap.command ? `（命令：\`${boundText(ap.command.replace(/\s+/g, " "), 160)}\`）` : "";
       lines.push(`  - [${ap.actionKind}] ${boundText(ap.title, 180)}${cmdHint}`);
     }

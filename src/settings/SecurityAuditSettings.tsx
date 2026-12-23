@@ -123,6 +123,7 @@ const AUDIT_CATEGORY_KEYS = [
   "browser_takeover",
   "sandbox_policy",
   "backup_sync",
+  "runtime_settings",
   "budget_guardrail",
   "review",
   "memory_governance",
@@ -165,6 +166,8 @@ function getCategoryLabel(category: string, tr: TrFn): string {
       return tr("沙箱策略", "Sandbox");
     case "backup_sync":
       return tr("备份同步", "Backup");
+    case "runtime_settings":
+      return tr("运行时设置", "Runtime Settings");
     case "budget_guardrail":
       return tr("预算护栏", "Budget");
     case "review":

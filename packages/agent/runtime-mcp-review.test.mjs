@@ -9,11 +9,6 @@ import {
   prepareCliMcpInjectionEnv,
 } from "./runtime-adapter.ts";
 import { RUNTIME_CATALOG_BY_PRESET } from "./runtime-catalog.ts";
-import {
-  classifyTaskComplexity,
-  evaluateBudgetAndRoute,
-  normalizeBudgetRoutingPolicy,
-} from "./budget-router.ts";
 import { AgentStore } from "./store.ts";
 import { AgentEngine } from "./engine.ts";
 
@@ -120,74 +115,11 @@ test("Mainstream CLI runtimes expose MCP parity and inject MCP configs cleanly",
   }
 });
 
-test("Budget guardrails and tiered model routing evaluate caps, downgrade, block, and complexity tiers", () => {
-  const simple = classifyTaskComplexity("帮我把这段会议记录做个简短摘要并翻译成英文", { isAutomation: true });
-  assert.equal(simple.tier, "simple");
-
-  const complex = classifyTaskComplexity(
-    "请对整个核心调度模块做深度架构重构和安全审计，重点排查多文件并发死锁与性能瓶颈，并输出完整迁移设计文档。",
-    { attachmentCount: 4, taskKind: "review" },
-  );
-  assert.equal(complex.tier, "complex");
-
-  const basePolicy = normalizeBudgetRoutingPolicy({
-    dailyBudgetUsd: 5,
-    automationDailyBudgetUsd: 1,
-    onExceedAction: "downgrade_model",
-    tieredRoutingEnabled: true,
-  });
-
-  // Automation daily cap exceeded -> auto-downgrade to economy model for Claude
-  const downgraded = evaluateBudgetAndRoute({
-    policy: basePolicy,
-    spend: { dailyUsd: 1.5, weeklyUsd: 3, monthlyUsd: 10, automationDailyUsd: 1.25, agentMonthlyUsd: 1, projectMonthlyUsd: 0 },
-    prompt: "执行每日仓库巡检",
-    provider: { id: "rt:claude", preset: "claude", name: "Claude Code" },
-    isAutomation: true,
-  });
-  assert.equal(downgraded.decision, "downgrade");
-  assert.equal(downgraded.routedModelOverride, "haiku");
-  assert.equal(downgraded.triggeredRule?.scope, "automation_daily");
-
-  // Block policy rejects run when daily cap hit
-  const blocked = evaluateBudgetAndRoute({
-    policy: normalizeBudgetRoutingPolicy({ dailyBudgetUsd: 5, onExceedAction: "block" }),
-    spend: { dailyUsd: 5.5, weeklyUsd: 8, monthlyUsd: 12, automationDailyUsd: 0, agentMonthlyUsd: 2, projectMonthlyUsd: 0 },
-    prompt: "重构前端路由",
-    provider: { id: "rt:codex", preset: "codex", name: "Codex" },
-  });
-  assert.equal(blocked.decision, "block");
-  assert.equal(blocked.triggeredRule?.scope, "daily");
-
-  // Simple task under budget with tieredRoutingEnabled -> routes to economy model
-  const tiered = evaluateBudgetAndRoute({
-    policy: basePolicy,
-    spend: { dailyUsd: 0.2, weeklyUsd: 0.5, monthlyUsd: 1, automationDailyUsd: 0, agentMonthlyUsd: 0.2, projectMonthlyUsd: 0 },
-    prompt: "把下面文字润色一下",
-    provider: { id: "rt:gemini", preset: "gemini", name: "Gemini CLI" },
-  });
-  assert.equal(tiered.decision, "downgrade");
-  assert.equal(tiered.routedModelOverride, "gemini-2.5-flash");
-});
-
-test("Engine RPCs persist budget policies and reject removed matter_start_cross_review RPC", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "keyline-budget-rpc-"));
+test("Engine no longer exposes matter_start_cross_review RPC", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-cross-review-rpc-"));
   const store = new AgentStore(dir);
   const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
   try {
-    // 1. Budget routing RPC round-trip
-    const updated = await engine.handle("budget_routing_update", {
-      policy: { dailyBudgetUsd: 8, automationDailyBudgetUsd: 2, tieredRoutingEnabled: true, onExceedAction: "downgrade_model" },
-    });
-    assert.equal(updated.policy.dailyBudgetUsd, 8);
-    assert.equal(updated.policy.tieredRoutingEnabled, true);
-
-    const preview = await engine.handle("budget_routing_preview", {
-      prompt: "翻译这段简短标题",
-    });
-    assert.equal(preview.complexity.tier, "simple");
-
-    // 2. Removed dual-engine cross-review RPC is no longer exposed
     assert.throws(
       () => engine.handle("matter_start_cross_review", { rootTaskId: "nonexistent" }),
       /未知的 Agent 请求/,

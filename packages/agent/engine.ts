@@ -253,7 +253,6 @@ import {
   mergeRuntimePoolPolicyPatch,
   normalizeEngineFailoverPolicy,
   isEngineBackupSlot,
-  isSameVendorOAuthFallbackBlocked,
   normalizeRuntimePoolSettings,
   removeIsolatedSlotDirIfManaged,
   resolveRuntimeAttempt,
@@ -289,14 +288,6 @@ import {
   listWorkspaceUndoSnapshots,
   restoreWorkspaceUndoSnapshot,
 } from "./workspace-undo.ts";
-import {
-  BUDGET_ROUTING_SETTING_KEY,
-  assessBudget,
-  evaluateBudgetAndRoute,
-  type BudgetRoutingInput,
-  normalizeBudgetRoutingPolicy,
-  type BudgetRoutingPolicy,
-} from "./budget-router.ts";
 import { opaque } from "./proactive-policy.ts";
 import { observeGate, type GateObservation } from "./trigger-gates.ts";
 import { handoffTrigger } from "./trigger-handoffs.ts";
@@ -8324,76 +8315,6 @@ export class AgentEngine {
       case "adaptive_approval_policy_curate_now": {
         return this.runAdaptiveApprovalPolicyCuration({ force: true });
       }
-      case "budget_routing_get": {
-        const saved = this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY);
-        const policy = normalizeBudgetRoutingPolicy(saved);
-        const spend = this.store.workspace.getBudgetSpendSnapshot({});
-        const projects = this.store.workspace.listProjects(false);
-        const projectSpend: Record<string, number> = {};
-        for (const p of projects) {
-          projectSpend[p.id] = this.store.workspace.getBudgetSpendSnapshot({ projectId: p.id }).projectMonthlyUsd;
-        }
-        return {
-          policy,
-          spend,
-          projectSpend,
-        };
-      }
-      case "budget_routing_update": {
-        const patch = (args.policy && typeof args.policy === "object" && !Array.isArray(args.policy)
-          ? args.policy
-          : args) as Partial<BudgetRoutingPolicy>;
-        const current = normalizeBudgetRoutingPolicy(
-          this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
-        );
-        const next = normalizeBudgetRoutingPolicy({ ...current, ...patch });
-        this.store.workspace.setWorkspaceSettingJson(BUDGET_ROUTING_SETTING_KEY, next);
-        this.store.audit.record({
-          category: "budget_guardrail",
-          action: "budget_routing_update",
-          actorType: "user",
-          riskLevel: "low",
-          outcome: "allowed",
-          detail: {
-            dailyBudgetUsd: next.dailyBudgetUsd,
-            weeklyBudgetUsd: next.weeklyBudgetUsd,
-            monthlyBudgetUsd: next.monthlyBudgetUsd,
-            automationDailyBudgetUsd: next.automationDailyBudgetUsd,
-            onExceedAction: next.onExceedAction,
-            tieredRoutingEnabled: next.tieredRoutingEnabled,
-          },
-        });
-        return {
-          policy: next,
-          spend: this.store.workspace.getBudgetSpendSnapshot({}),
-        };
-      }
-      case "budget_routing_preview": {
-        const policy = normalizeBudgetRoutingPolicy(
-          this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
-        );
-        const promptText = typeof args.prompt === "string" ? args.prompt : "";
-        const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
-        const projectId = typeof args.projectId === "string" && args.projectId.trim() ? args.projectId.trim() : undefined;
-        const agent = agentId ? (() => { try { return this.store.workspace.getAgent(agentId); } catch { return undefined; } })() : undefined;
-        const bound = agent && this.store.workspace.findProvider(agent.runtimeProviderId);
-        const provider = agent ? (bound && this.resolveExternalProvider(agent)) : this.listExternalProviders().find(p => p.available);
-        const project = projectId ? this.store.workspace.listProjects(true).find((p) => p.id === projectId) : undefined;
-        const spend = this.store.workspace.getBudgetSpendSnapshot({ agentId: agent?.id, projectId });
-        return this.evaluateRuntimeBudget({
-          policy,
-          spend,
-          prompt: promptText,
-          provider,
-          currentModel: agent && provider
-            ? resolveRuntimeAttempt(agent, provider, bound, this.readRuntimePoolSettings()).model : undefined,
-          agentMonthlyBudgetUsd: agent?.monthlyBudgetUsd,
-          agentName: agent?.name,
-          projectId,
-          projectName: project?.name,
-          isAutomation: args.isAutomation === true,
-        });
-      }
       case "system_assistant_settings_get": {
         return this.getSystemAssistantState();
       }
@@ -8406,7 +8327,7 @@ export class AgentEngine {
         this.store.workspace.setWorkspaceSettingJson(SYSTEM_ASSISTANT_SETTING_KEY, next);
         this.quickRuntimeHealth.clear();
         this.store.audit.record({
-          category: "budget_guardrail",
+          category: "runtime_settings",
           action: "system_assistant_settings_update",
           actorType: "user",
           riskLevel: "low",
@@ -9684,9 +9605,6 @@ export class AgentEngine {
 
   private resolveSystemAssistantRuntimeForEngine(preferredAgentId?: string) {
     const settings = this.readSystemAssistantSettings();
-    const budgetPolicy = normalizeBudgetRoutingPolicy(
-      this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
-    );
     const activeOrgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
     const providers = this.store.workspace.listProviders();
     const agents = this.store.workspace.listAgents(false, activeOrgId);
@@ -9706,7 +9624,6 @@ export class AgentEngine {
       settings,
       providers,
       agents: allAgents,
-      budgetPolicy,
       preferredAgentId,
     });
   }
@@ -12164,49 +12081,6 @@ export class AgentEngine {
     }
 
     return { scope, root: selected!, roots };
-  }
-
-  private async evaluateRuntimeBudget(
-    input: BudgetRoutingInput & { provider?: RuntimeProviderRecord },
-    builtinOnly = this.builtinOnly,
-  ) {
-    const assessment = assessBudget(input);
-    const { provider, policy } = input;
-    // Keep ordinary runs, hard blocks and approvals free of CLI discovery.
-    if (!assessment.considerEconomy || !provider) return evaluateBudgetAndRoute(input, assessment);
-
-    const usable = (p: RuntimeProviderRecord) => {
-      if (!p.available || (builtinOnly && p.id !== KEYLINE_RUNTIME_ID) || getProviderSlotMeta(p).poolRole === "disabled") return false;
-      const { status } = this.runtimeQuota.getQuickHealth(p);
-      return status !== "rate_limited" && status !== "unavailable";
-    };
-    const alternate = policy.economyProviderId && policy.economyProviderId !== provider.id
-      ? this.store.workspace.findProvider(policy.economyProviderId) : undefined;
-    const candidates = alternate && isEngineBackupSlot(alternate) && !isSameVendorOAuthFallbackBlocked(provider, alternate)
-      && usable(alternate) ? [alternate] : [];
-    const primaryUsable = usable(provider);
-    const targets = [...candidates];
-    const preset = provider.preset;
-    const economy = preset && policy.economyModelByPreset[preset];
-    if (primaryUsable && (preset === "agy" || (economy && economy !== input.currentModel)
-      || (candidates.length && !input.currentModel))) targets.push(provider);
-    // A cold CLI probe can take 12 seconds. Keep the probe in the shared
-    // cache, but don't hold up short replies or waive a cap on a timeout.
-    const lookups = Promise.all(targets.map(target => this.listRuntimeModels(target.id)));
-    let deadline: NodeJS.Timeout | undefined;
-    try {
-      const results = await Promise.race([
-        lookups,
-        new Promise<undefined>(resolve => { deadline = setTimeout(() => resolve(undefined), 1_500); }),
-      ]).catch(() => undefined);
-      if (!results) return evaluateBudgetAndRoute(input, { ...assessment, considerEconomy: false });
-      return evaluateBudgetAndRoute({
-        ...input, provider: { ...provider, available: primaryUsable }, availableProviders: candidates,
-        catalogs: new Map(results.map(catalog => [catalog.providerId, catalog])),
-      }, assessment);
-    } finally {
-      clearTimeout(deadline);
-    }
   }
 
   private async listRuntimeModels(
@@ -15669,144 +15543,9 @@ export class AgentEngine {
       this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
       publish();
 
-      // Unified budget guardrails + tiered model routing (daily/weekly/monthly/automation/project/agent caps)
-      const budgetPolicy = normalizeBudgetRoutingPolicy(
-        this.store.workspace.getWorkspaceSettingJson<Partial<BudgetRoutingPolicy>>(BUDGET_ROUTING_SETTING_KEY),
-      );
-      const taskProjectId = task?.projectId;
-      const taskProjectName = taskProjectId
-        ? this.store.workspace.listProjects(true).find((p) => p.id === taskProjectId)?.name
-        : undefined;
-      const budgetSpend = this.store.workspace.getBudgetSpendSnapshot({
-        agentId: agent.id,
-        projectId: taskProjectId,
-      });
       const intentText = withoutWorkbenchReference(request.text);
       const generationPinned = replyRoot && task?.taskKind === "matter" && requestsKeylineGeneration(withoutWorkbenchReference(replyRoot.text));
       const deliveryPinned = this.repositoryDelivery.requiresBuiltInRuntime(backgroundTaskId);
-      const budgetRoute = await this.evaluateRuntimeBudget({
-        policy: budgetPolicy,
-        spend: budgetSpend,
-        prompt: intentText,
-        provider,
-        currentModel: configuredModel,
-        agentMonthlyBudgetUsd: agent.monthlyBudgetUsd,
-        agentName: agent.name,
-        projectId: taskProjectId,
-        projectName: taskProjectName,
-        isAutomation: Boolean(task?.scheduleId),
-        attachmentCount: submission.artifacts.length,
-        taskKind: task?.taskKind,
-      }, Boolean(generationPinned || deliveryPinned || this.builtinOnly));
-
-      let routedModelOverride: string | undefined;
-      let routedProviderOverride: RuntimeProviderRecord | undefined;
-
-      if (budgetRoute.decision === "block") {
-        const rule = budgetRoute.triggeredRule;
-        this.store.audit.record({
-          category: "budget_guardrail",
-          action: "budget_block",
-          actorType: "agent",
-          actorId: agent.id,
-          actorName: agent.name,
-          target: rule?.label ?? "budget",
-          riskLevel: "high",
-          outcome: "denied",
-          detail: {
-            scope: rule?.scope,
-            spentUsd: rule?.spentUsd,
-            capUsd: rule?.capUsd,
-            runId,
-          },
-        });
-        status = "failed";
-        failure = budgetRoute.reasons[0] || `已超出预算上限，本次执行已被预算护栏拦截。`;
-        return;
-      } else if (budgetRoute.decision === "ask_approval") {
-        const rule = budgetRoute.triggeredRule;
-        const budgetDecision = await this.orchestrator.requestApproval({
-          channelId: channel.id,
-          taskId: backgroundTaskId,
-          runId,
-          agentId: agent.id,
-          actionKind: "budget_override",
-          title: rule
-            ? `${rule.label}已达上限（$${rule.spentUsd.toFixed(2)} / $${rule.capUsd.toFixed(2)}）`
-            : `「${agent.name}」消费已达预算上限`,
-          detail: {
-            scope: rule?.scope,
-            spentUsd: rule?.spentUsd ?? budgetSpend.agentMonthlyUsd,
-            budgetUsd: rule?.capUsd ?? agent.monthlyBudgetUsd,
-          },
-        }, active.externalAbort!.signal);
-        this.store.audit.record({
-          category: "budget_guardrail",
-          action: "budget_override",
-          actorType: "agent",
-          actorId: agent.id,
-          actorName: agent.name,
-          target: rule?.label ?? "budget",
-          riskLevel: "high",
-          outcome: budgetDecision === "approved" ? "approved" : "rejected",
-          detail: {
-            scope: rule?.scope,
-            spentUsd: rule?.spentUsd,
-            capUsd: rule?.capUsd,
-            runId,
-          },
-        });
-        if (budgetDecision !== "approved") {
-          status = "failed";
-          failure = rule
-            ? `已超出${rule.label}上限（$${rule.capUsd.toFixed(2)}），本次执行已取消。`
-            : `已超出预算上限，本次执行已取消。`;
-          return;
-        }
-      } else if (budgetRoute.decision === "downgrade") {
-        routedModelOverride = budgetRoute.routedModelOverride;
-        if (budgetRoute.routedProviderId) {
-          routedProviderOverride = this.store.workspace.findProvider(budgetRoute.routedProviderId);
-          if (!routedProviderOverride?.available) throw new Error("经济档引擎已不可用，请重新检查预算设置。");
-        }
-        this.store.audit.record({
-          category: "budget_guardrail",
-          action: "tiered_or_budget_downgrade",
-          actorType: "agent",
-          actorId: agent.id,
-          actorName: agent.name,
-          target: routedModelOverride ?? routedProviderOverride?.name ?? "economy",
-          riskLevel: "low",
-          outcome: "allowed",
-          detail: {
-            stage: "requested",
-            providerId: routedProviderOverride?.id ?? provider.id,
-            complexityTier: budgetRoute.complexity.tier,
-            triggeredScope: budgetRoute.triggeredRule?.scope,
-            reasons: budgetRoute.reasons,
-            runId,
-          },
-        });
-      } else if (budgetRoute.decision === "warn" && budgetRoute.triggeredRule) {
-        this.store.audit.record({
-          category: "budget_guardrail",
-          action: "budget_soft_warning",
-          actorType: "agent",
-          actorId: agent.id,
-          actorName: agent.name,
-          target: budgetRoute.triggeredRule.label,
-          riskLevel: "medium",
-          outcome: "allowed",
-          detail: {
-            scope: budgetRoute.triggeredRule.scope,
-            ratio: budgetRoute.triggeredRule.ratio,
-            spentUsd: budgetRoute.triggeredRule.spentUsd,
-            capUsd: budgetRoute.triggeredRule.capUsd,
-            runId,
-          },
-        });
-      }
-
       const closeOpenThinking = (detail?: string) => {
         if (openThinkingOrdinal === undefined) return;
         const ord = openThinkingOrdinal;
@@ -15853,7 +15592,7 @@ export class AgentEngine {
       }
 
       const matchingSession = candidateResumeSession
-        && candidateResumeSession.runtimeProviderId === (routedProviderOverride ?? provider).id
+        && candidateResumeSession.runtimeProviderId === provider.id
         && (!backgroundTaskId || candidateResumeSession.cwd === executionWorkspace.cwd)
         ? candidateResumeSession
         : undefined;
@@ -16037,20 +15776,13 @@ export class AgentEngine {
         ].filter(Boolean).join("\n\n");
       };
 
-      const baseChain = providerChain.length > 0 ? providerChain : [provider];
-      if (generationPinned && (provider.id !== KEYLINE_RUNTIME_ID ||
-        (routedProviderOverride && routedProviderOverride.id !== KEYLINE_RUNTIME_ID))) {
-        throw new Error("本次指定由 Keyline AI 生成，请检查该引擎是否可用或调整预算设置。");
+      if (generationPinned && provider.id !== KEYLINE_RUNTIME_ID) {
+        throw new Error("本次指定由 Keyline AI 生成，请检查该引擎是否可用。");
       }
-      const runtimeChain = generationPinned ? [provider] : routedProviderOverride
-        ? [routedProviderOverride, ...baseChain.filter((p) => p.id !== routedProviderOverride!.id)]
-        : baseChain;
+      const runtimeChain = generationPinned || !providerChain.length ? [provider] : providerChain;
       const orderedChain = deliveryPinned ? runtimeChain.filter(p => p.id === KEYLINE_RUNTIME_ID) : runtimeChain;
       if (!orderedChain.length) throw new Error("常驻 Issue 维护仅允许 Keyline 内置 AI，请检查该引擎是否可用。");
-      // An over-budget run was authorized only for the selected economy target.
-      // Ordinary tier routing may still fall back to the original provider.
-      const economyOnly = budgetRoute.decision === "downgrade" && budgetRoute.highestUtilization >= 1;
-      const maxAttempts = economyOnly ? 1 : Math.min(orderedChain.length, 6);
+      const maxAttempts = Math.min(orderedChain.length, 6);
       const MAX_CAPABILITY_REFRESH_HOPS = 2;
       let capabilityRefreshHops = 0;
       let attemptRunCount = 0;
@@ -16066,7 +15798,6 @@ export class AgentEngine {
         const attemptAdapter = this.adapterFor(currentProvider);
         const { agent: attemptAgent, model: attemptConfiguredModel } = resolveRuntimeAttempt(
           currentAgent, currentProvider, boundProvider, poolSettings,
-          attemptIdx === 0 ? routedModelOverride : undefined,
         );
         if (currentProvider.id !== lastRecordedProviderId || attemptConfiguredModel !== lastRecordedModel) {
           const providerChanged = currentProvider.id !== lastRecordedProviderId;
@@ -16468,7 +16199,6 @@ export class AgentEngine {
           taskId: backgroundTaskId,
           agent: attemptAgent,
           provider: currentProvider,
-          ...(attemptIdx === 0 && routedModelOverride ? { requireRoutedModel: true } : {}),
           cwd: executionWorkspace.cwd,
           ...(orgSharedDir ? { orgSharedDir } : {}),
           skillsDir: runtimeSkillsDir,

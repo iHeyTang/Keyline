@@ -1165,7 +1165,8 @@ export class AgentStore {
     }
 
     const approvalRows = this.workspace.listApprovals({ limit: 100 })
-      .filter((ap) => ap.runId === runId && (ap.status === "pending" || ap.status === "expired"));
+      .filter((ap) => ap.runId === runId && ap.actionKind !== "budget_override"
+        && (ap.status === "pending" || ap.status === "expired"));
     const expiredApprovals: InterruptedRunResumeBrief["expiredApprovals"] = [];
     for (const ap of approvalRows) {
       let command: string | undefined;

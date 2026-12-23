@@ -1972,9 +1972,6 @@ export async function runCodexViaAppServer(
       if (!activeThreadId) {
         throw new Error("Codex App Server 未返回有效的 threadId。");
       }
-      if (request.requireRoutedModel && (!modelOverride || resolvedModel !== modelOverride)) {
-        throw new Error("Codex 未启用指定的经济档模型，本次请求已停止。请检查预算设置中的模型。");
-      }
       emit({
         type: "session_bound",
         externalSessionId: activeThreadId,

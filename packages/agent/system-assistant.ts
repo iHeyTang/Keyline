@@ -1,5 +1,4 @@
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
-import type { BudgetRoutingPolicy } from "./budget-router.ts";
 import {
   DEFAULT_AGENT_ID,
   type AgentProfile,
@@ -122,7 +121,6 @@ export function resolveSystemAssistantRuntime(params: {
   settings: SystemAssistantSettings;
   providers: readonly RuntimeProviderRecord[];
   agents?: readonly AgentProfile[];
-  budgetPolicy?: BudgetRoutingPolicy;
   preferredAgentId?: string;
 }): ResolvedSystemAssistantRuntimeResult {
   // Background titles, summaries and reviews must never silently opt in to cloud usage.
@@ -166,19 +164,7 @@ export function resolveSystemAssistantRuntime(params: {
     }
   }
 
-  // 2. Economy provider from budget routing policy (if configured and available)
-  if (params.budgetPolicy?.economyProviderId) {
-    const economy = byId.get(params.budgetPolicy.economyProviderId);
-    if (economy) {
-      const presetKey = (economy.preset ?? "").toLowerCase();
-      const econModel = params.budgetPolicy.tieredRoutingEnabled && presetKey
-        ? params.budgetPolicy.economyModelByPreset[presetKey]
-        : undefined;
-      return finish(economy, "economy_policy", econModel);
-    }
-  }
-
-  // 3. Optional caller-preferred agent (only when user has not explicitly configured a global auxiliary provider)
+  // 2. Optional caller-preferred agent (only when user has not explicitly configured a global auxiliary provider)
   const agents = params.agents ?? [];
   if (params.preferredAgentId) {
     const preferred = agents.find((a) => a.id === params.preferredAgentId);
@@ -190,7 +176,7 @@ export function resolveSystemAssistantRuntime(params: {
     }
   }
 
-  // 4. First available provider bound to an active organization agent
+  // 3. First available provider bound to an active organization agent
   for (const agent of agents) {
     const bound = byId.get(agent.runtimeProviderId);
     if (bound) {
@@ -198,6 +184,6 @@ export function resolveSystemAssistantRuntime(params: {
     }
   }
 
-  // 5. Fallback to first available external provider
+  // 4. Fallback to first available external provider
   return finish(availableProviders[0]!, "first_available");
 }

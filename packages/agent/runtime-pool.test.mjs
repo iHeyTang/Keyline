@@ -57,10 +57,10 @@ describe("runtime multi-slot catalog specs & directory isolation", () => {
     });
     assert.deepEqual(settings.failoverByEngine["preset:agy"].backupModels,
       { "preset:keyline": "cloud-model", "preset:codex": "chosen" });
-    const attempt = (provider, route) => resolveRuntimeAttempt(partner, provider, main, settings, route);
+    const attempt = (provider) => resolveRuntimeAttempt(partner, provider, main, settings);
     assert.deepEqual(attempt(codex).agent.runtimeOverride, { model: "chosen" });
     assert.deepEqual(attempt(cloud).agent.runtimeOverride, { model: "cloud-model" });
-    assert.equal(attempt(codex, "budget-model").model, "budget-model");
+    assert.equal(attempt(codex).model, "chosen");
     assert.equal(attempt(main).agent, partner);
     assert.equal(attempt(main).model, "main-model");
     assert.equal(codex.config.model, "slot-default");
