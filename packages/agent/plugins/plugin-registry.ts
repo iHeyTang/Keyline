@@ -35,7 +35,7 @@ import {
   sidecarManagedToolsDir,
 } from "../connectors/external-connector-adapter.ts";
 import { buildExternalPlatformMeta } from "../connectors/platform-catalog.ts";
-import { assertAppVersionCompatible } from "../version-compat.ts";
+import { assertAppVersionCompatible, extractMinAppVersion } from "../version-compat.ts";
 import type { ConnectorManager } from "../connectors/connector-manager.ts";
 import type {
   ConnectorDefaultPolicies,
@@ -1127,6 +1127,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     enginesKeyline,
     itemLabel: name,
   });
+  const resolvedMinAppVersion = extractMinAppVersion({ minAppVersion, enginesKeyline });
 
   return {
     schemaVersion: raw.schemaVersion,
@@ -1140,6 +1141,7 @@ export function validateKeylinePluginManifest(raw: unknown): KeylinePluginManife
     tagline,
     ...(icon ? { icon } : {}),
     ...(osList ? { os: osList } : {}),
+    ...(resolvedMinAppVersion ? { minAppVersion: resolvedMinAppVersion } : {}),
     ...(enginesKeyline ? { engines: { keyline: enginesKeyline } } : {}),
     riskLevel,
     ...(riskNotice ? { riskNotice } : {}),
@@ -2583,6 +2585,8 @@ export class KeylinePluginRegistry {
       permissions: manifest.runtime.permissions,
       elevatedPermissions,
       ...(manifest.os ? { os: manifest.os } : {}),
+      ...(manifest.minAppVersion ? { minAppVersion: manifest.minAppVersion } : {}),
+      ...(manifest.engines?.keyline ? { enginesKeyline: manifest.engines.keyline } : {}),
       riskLevel: manifest.riskLevel,
       ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
       contributionSummary: {

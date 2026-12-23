@@ -1,3 +1,4 @@
+import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
 import { currentOsTag } from "./plugins/plugin-registry.ts";
 import { MAX_SUPPORTED_PLUGIN_SCHEMA } from "./plugins/types.ts";
 import { sha256Hex } from "./ktool-zip.ts";
@@ -40,6 +41,14 @@ export interface MarketplaceCatalogItem {
   tags: string[];
   icon: string;
   version: string;
+  appVersion?: string;
+  minAppVersion?: string;
+  compatibility?: {
+    pluginSchema: number;
+    os?: string[];
+    startOnEnable?: boolean;
+    connectorProvider?: 1;
+  };
   authorName: string;
   updatedByUserId?: string;
   updatedByName?: string;
@@ -99,6 +108,7 @@ function forPluginHost(path: string): string {
     connectorProvider: "1",
     os: currentOsTag(),
     startOnEnable: "1",
+    appVersion: KEYLINE_APP_VERSION,
   });
   return path + (path.includes("?") ? "&" : "?") + query.toString();
 }

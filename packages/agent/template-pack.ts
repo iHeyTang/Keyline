@@ -7,7 +7,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { dirname, extname, join, relative, sep } from "node:path";
 import { KEYLINE_APP_VERSION, scrubDiagnosticText } from "./diagnostics-updater.ts";
-import { assertAppVersionCompatible } from "./version-compat.ts";
+import { assertAppVersionCompatible, extractMinAppVersion, maxMinAppVersion } from "./version-compat.ts";
 import { computeScheduleOccurrences } from "./background-store.ts";
 import { scheduleConfig, scheduleVariableIssues } from "./schedule-config.ts";
 import { normalizeToolGateMode } from "./automation-pipeline.ts";
@@ -113,6 +113,7 @@ export interface KpackPluginRefEntry {
   riskLevel?: "standard" | "elevated";
   riskNotice?: string;
   os?: string[];
+  minAppVersion?: string;
   contributesSummary?: string[];
 }
 
@@ -891,6 +892,8 @@ function inspectPluginArchiveBuffer(
     permissions: manifest.runtime.permissions,
     elevatedPermissions: manifest.runtime.permissions.filter((p) => PLUGIN_ELEVATED_PERM_SET.has(p)),
     ...(manifest.os ? { os: manifest.os } : {}),
+    ...(manifest.minAppVersion ? { minAppVersion: manifest.minAppVersion } : {}),
+    ...(manifest.engines?.keyline ? { enginesKeyline: manifest.engines.keyline } : {}),
     riskLevel: manifest.riskLevel,
     ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
     contributionSummary: {
@@ -939,6 +942,7 @@ function buildPluginRefEntryFromPreview(
     riskLevel: preview.riskLevel,
     ...(preview.riskNotice ? { riskNotice: preview.riskNotice } : {}),
     ...(preview.os?.length ? { os: [...preview.os] } : {}),
+    ...(preview.minAppVersion ? { minAppVersion: preview.minAppVersion } : {}),
     contributesSummary: summarizePluginContributions(preview.contributionSummary),
   };
 }
@@ -1522,12 +1526,15 @@ export function exportKpackArchive(
     const totalRedacted = cleanSummary.redactedCount + cleanDescription.redactedCount;
     const pluginRef = buildPluginRefEntryFromPreview(p);
 
+    const pluginMinApp = extractMinAppVersion({ minAppVersion: p.minAppVersion, enginesKeyline: p.enginesKeyline });
     const manifest: KpackManifestV1 = {
       format: KPACK_FORMAT_V1,
       id: randomUUID(),
       slug,
       kind: "plugin",
       compatibility: pluginRequirements([p]),
+      ...(pluginMinApp ? { minAppVersion: pluginMinApp } : {}),
+      ...(p.enginesKeyline ? { engines: { keyline: p.enginesKeyline } } : {}),
       title,
       summary: cleanSummary.text,
       ...(cleanDescription.text ? { description: cleanDescription.text } : {}),
@@ -1820,10 +1827,17 @@ export function exportKpackArchive(
     if (!local) throw new Error("请重新选择套装内的使用入口。");
     start = packStart(requested, local);
   }
+  const bundleMinApp = maxMinAppVersion(
+    resolvedPlugins.map((pl) => extractMinAppVersion({
+      minAppVersion: pl.preview.minAppVersion,
+      enginesKeyline: pl.preview.enginesKeyline,
+    })),
+  );
   const manifest: KpackManifestV1 = {
     format: KPACK_FORMAT_V1,
     ...(start ? { start } : {}),
     ...(resolvedPlugins.length ? { compatibility: pluginRequirements(resolvedPlugins.map(item => item.preview)) } : {}),
+    ...(bundleMinApp ? { minAppVersion: bundleMinApp } : {}),
     id: randomUUID(),
     slug,
     kind,
@@ -1991,12 +2005,15 @@ export function inspectKpackArchive(
       warnings.push("该 .kplugin 插件包未包含完整性校验清单，安装前请确认来源可信。");
     }
     const pluginRef = buildPluginRefEntryFromPreview(p);
+    const pluginMinApp = extractMinAppVersion({ minAppVersion: p.minAppVersion, enginesKeyline: p.enginesKeyline });
     const manifest: KpackManifestV1 = {
       format: KPACK_FORMAT_V1,
       id: p.slug,
       slug: p.slug,
       kind: "plugin",
       compatibility: pluginRequirements([p]),
+      ...(pluginMinApp ? { minAppVersion: pluginMinApp } : {}),
+      ...(p.enginesKeyline ? { engines: { keyline: p.enginesKeyline } } : {}),
       title: p.name,
       summary: p.tagline,
       category: mapPluginCategoryToKpackCategory(p.category),
