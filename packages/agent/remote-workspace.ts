@@ -1,5 +1,5 @@
 import { EXECUTION_SAFETY_MODES, validation } from "./engine-helpers.ts";
-import { MAX_UPLOAD_BYTES, type ExecutionSafetyMode } from "./protocol.ts";
+import { MAX_UPLOAD_BYTES, normalizeReasoningEffort, type ExecutionSafetyMode } from "./protocol.ts";
 import { decodeUpload } from "./store.ts";
 
 // This bridge is for the selected computer's workspace. Adding an engine or
@@ -19,7 +19,7 @@ const WORKSPACE_METHODS = new Set([
   "project_wiki_audit", "project_wiki_resolve_proposal", "project_wiki_set_protection",
   "doc_get", "doc_list", "doc_upsert", "doc_revisions", "doc_set_status", "doc_delete",
   "matter_list", "matters_list", "matter_xray", "matter_usage", "matter_create", "matter_instruct", "matter_mark_viewed", "matter_rename",
-  "matter_set_disposition", "matter_set_project", "matter_set_owner", "matter_set_safety_mode",
+  "matter_set_disposition", "matter_set_project", "matter_set_owner", "matter_set_safety_mode", "matter_set_reasoning_effort",
   "matter_ledger_patch", "matter_ledger_reconcile", "matter_stop_turn", "matter_retry_with_runtime",
   "matter_prioritize_followup", "matter_cancel_followup", "matter_delete", "matter_distill_draft",
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
@@ -50,11 +50,11 @@ const fields = new Map<string, string[]>([
   ["matter_usage", ["taskId"]],
   ["run_trace", ["runId", "taskId", "channelId"]],
   ["send", ["requestId", "orgId", "channelId", "taskId", "agentId", "text", "replyTo", "topicAnchorId",
-    "mentions", "runtimeProviderId", "executionSafetyMode", "attachments"]],
+    "mentions", "runtimeProviderId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_create", ["requestId", "orgId", "channelId", "ownerAgentId", "projectId", "title", "autoTitle", "text",
-    "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "attachments"]],
+    "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
-    "workRelations", "executionSafetyMode", "attachments"]],
+    "workRelations", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],
 ]);
@@ -70,6 +70,11 @@ export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string
   const payload = Object.fromEntries(allowed.filter(key => Object.hasOwn(args, key)).map(key => [key, args[key]]));
   if (payload.executionSafetyMode != null && !EXECUTION_SAFETY_MODES.has(payload.executionSafetyMode as ExecutionSafetyMode)) {
     delete payload.executionSafetyMode;
+  }
+  if (payload.reasoningEffort != null) {
+    const normalized = normalizeReasoningEffort(payload.reasoningEffort);
+    if (normalized) payload.reasoningEffort = normalized;
+    else delete payload.reasoningEffort;
   }
   return payload;
 }

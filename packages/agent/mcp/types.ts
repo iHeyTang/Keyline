@@ -137,6 +137,8 @@ export type McpToolsetId =
 export interface McpHotContextHints {
   /** Only a standalone salutation, not a reply, continuation or attached request. */
   standaloneGreeting?: boolean;
+  /** Focused local coding/engineering turn on an external CLI/ACP: defer non-coding Layer-1 tools into the on-demand gateway. */
+  focusedCoding?: boolean;
   /** Hot-mount embedded browser tools directly in tools/list for links or active tabs. */
   browser?: boolean;
   /** Hot-mount high-frequency Feishu doc/wiki/drive tools directly in tools/list. */

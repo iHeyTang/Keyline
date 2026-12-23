@@ -385,6 +385,8 @@ export function buildAutonomyProtocolLines(params: {
   isExternalChannel?: boolean;
   proactive?: boolean;
   privateChatTaskRouting?: boolean;
+  /** Compact variant for focused local coding runs on external CLIs / ACP engines. */
+  compact?: boolean;
   /** A separate matter protocol already covers review and delegation for this turn. */
   hasMatterTeamProtocol?: boolean;
 }): string[] {
@@ -400,6 +402,29 @@ export function buildAutonomyProtocolLines(params: {
   const subtask = params.mode === "subtask";
   const matter = !chat && !subtask;
   const fanout = subtask && params.isMatterFanoutTurn;
+  if (params.compact && owner && !external && !privateChat) {
+    const compactLines = [
+      "【自主推进】先用已有上下文与工具核实，常规错误自行排查修复并交付已验证结果。授权内可逆步骤按合理默认值推进并交代假设；未经确认的对外发送、重要删除/覆盖或重大方向取舍先请示。",
+    ];
+    if ((matter && params.canEscalateMatter !== false) || (chat && params.canAskDirectDecision)) {
+      compactLines.push("确需拍板时调用 boss_ask_decision，给 2–3 个清晰选项（至多一项 recommended=true）并说明推荐理由。");
+    }
+    if (!fanout) {
+      compactLines.push(
+        "结论先行、简洁直给，省略过程流水账与冗余路径；完成实质工作且有明确下一步时可附精简 ```a2ui 推进卡。",
+      );
+      if (matter) {
+        compactLines.push("仅整件任务闭环时加 closeMatter:true；若新诉求明显偏离原任务目标且需独立改动，先停手说明差异并给 splitMatter 与「就在本任务继续」。");
+      }
+    }
+    if (!subtask && params.mode !== "matter_recovery") {
+      compactLines.push(
+        "缺宿主能力时用 boss_request_capability 申请；用户机密只用 boss_request_secret 盲填（临时口令用 ephemeral_secret），明文绝不进聊天、终端或脚本。"
+        + (params.canWriteMemory ? "可复用偏好用 memory_write 保存。" : ""),
+      );
+    }
+    return compactLines;
+  }
   const lines = [
     "【自主推进与汇报】先用已有上下文、记忆和授权工具核实，常规错误自行排查重试，交付可用成果。授权内可逆步骤按合理默认值推进并交代假设。未经确认的对外发送、重要删除或覆盖、付费及重大方向取舍先请示。",
   ];

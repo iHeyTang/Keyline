@@ -362,4 +362,15 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 28,
+    name: "0028_background_tasks_reasoning_effort",
+    mode: "transactional",
+    up({ db }) {
+      const columns = db.prepare("PRAGMA table_info(background_tasks)").all();
+      if (!columns.some((c) => c.name === "reasoning_effort")) {
+        db.exec("ALTER TABLE background_tasks ADD COLUMN reasoning_effort TEXT");
+      }
+    },
+  },
 ];

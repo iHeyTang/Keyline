@@ -15,7 +15,7 @@ import { accumulateUsage } from "./execution-trace.ts";
 import { KEYLINE_AI_MODEL } from "./runtime-catalog.ts";
 import { AI_ACCOUNT_LIMIT } from "./service-entitlements.ts";
 import { PiTools } from "./pi-harness-tools.ts";
-import { boundText, type RunUsage } from "./protocol.ts";
+import { boundText, normalizeReasoningEffort, type RunUsage } from "./protocol.ts";
 import type { RuntimeEvent, RuntimeInlineImage, RuntimeLaunchRequest } from "./runtime-adapter.ts";
 import { formatRuntimeTimeoutError, PauseableTimeout } from "./runtime-permissions.ts";
 import { redactCommandOutput } from "./pi-process.ts";
@@ -531,10 +531,14 @@ export async function runPiHarness(
       }
       return response;
     };
+    const requestedEffort = normalizeReasoningEffort(request.reasoningEffort);
+    const resolvedThinkingLevel = !model.reasoning
+      ? "off"
+      : (requestedEffort ?? (budget.thinking ? "high" : "off"));
     agent = new Agent({
       initialState: {
         systemPrompt: systemPrompt(request, tools),
-        model, tools: tools.current(), thinkingLevel: model.reasoning && budget.thinking ? "high" : "off",
+        model, tools: tools.current(), thinkingLevel: resolvedThinkingLevel,
         messages: history.flatMap(turn => [turn.user, turn.assistant]),
       },
       identity: { attribution: null },

@@ -809,3 +809,44 @@ test("pre-v11 upgrade succeeds even when legacy channels table lacks post-v11 pa
     unregisterUpgradedCleanup();
   }
 });
+
+test("v27 upgrade backfills missing reasoning_effort column on background_tasks", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v27 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "v27 伙伴" });
+  const task = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v27-upgrade",
+    title: "v27 任务",
+    text: "测试迁移",
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+  });
+
+  before.db.exec(`
+    ALTER TABLE background_tasks DROP COLUMN reasoning_effort;
+    DELETE FROM schema_migrations WHERE version > 27;
+    UPDATE schema_meta SET value = '27' WHERE key = 'schema_version';
+    PRAGMA user_version = 27;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.deepEqual(
+      upgraded.migrationReport.appliedVersions,
+      LOCAL_MIGRATIONS.filter((m) => m.version >= 28).map((m) => m.version),
+    );
+    const updated = upgraded.setMatterReasoningEffort(task.id, "high");
+    assert.equal(updated.task.reasoningEffort, "high");
+    assert.equal(upgraded.background.task(task.id).reasoningEffort, "high");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});
