@@ -263,62 +263,54 @@ test("batch partial failure preserves failed item for inspection and retryFailed
   assert.equal(snap.results[0].job.status, "succeeded");
 });
 
-test("mirror retry keeps other batch results and passes only the selected failed runtime or sidecar receipt", async (t) => {
+test("inline sidecar keeps one running job through registry fallback and can retry a terminal failure", async (t) => {
   const starts = [];
   const sidecar = { slug: "example", name: "Example", shortName: "Example", command: "example", manager: "npm", packageName: "example" };
-  const network = { kind: "network", mirrorRetry: true };
-  const job = { manager: "npm", installScope: "managed", commandLine: "npm install", logs: [], startedAt: 1000 };
+  const npmFailure = { kind: "network", registryHost: "registry.npmjs.org" };
+  const firstJob = {
+    ...sidecar,
+    jobId: "sidecar-first",
+    installScope: "managed",
+    commandLine: "npm install",
+    logs: [],
+    startedAt: 1000,
+    status: "running",
+  };
+  let currentJob = firstJob;
   const mgr = createRuntimeInstallManager({
+    pollIntervalMs: 15,
     notify: () => {},
     rpc: async (method, args) => {
-      if (method === "runtime_install_start") {
-        starts.push({ method, args });
-        const { preset, retryWithMirrorFromJobId } = args;
-        const runtime = { ...job, preset, providerId: `rt:${preset}`, name: preset, action: "install" };
-        return retryWithMirrorFromJobId
-          ? { ...runtime, jobId: "mirror-runtime", status: "succeeded" }
-          : { ...runtime, jobId: preset, status: "failed", npmFailure: preset === "codex" ? network : undefined };
-      }
       if (method === "plugin_sidecar_install") {
-        starts.push({ method, args });
-        return {
-          ...job, ...sidecar,
-          ...(args.retryWithMirrorFromJobId
-            ? { jobId: "mirror-sidecar", status: "running" }
-            : { jobId: "failed-sidecar", status: "failed", npmFailure: network }),
-        };
+        starts.push(args);
+        return starts.length === 1 ? firstJob : { ...firstJob, jobId: "sidecar-retry", status: "succeeded" };
       }
-      if (method === "plugin_sidecar_install_cancel") {
-        return { ...job, ...sidecar, jobId: "mirror-sidecar", status: "cancelled" };
-      }
+      if (method === "plugin_sidecar_status") return { job: currentJob };
       return null;
     },
   });
   t.after(() => mgr.dispose());
 
-  await mgr.startOrEnqueue([{ entry: codexEntry }, { entry: claudeEntry }, { sidecar }]);
-  await wait(0);
-  assert.equal(findSidecarJob(mgr.getSnapshot(), sidecar.slug)?.npmFailure?.mirrorRetry, true);
-  await mgr.retryWithMirror("claude");
-  assert.equal(starts.length, 3);
+  await mgr.startSidecarInstall(sidecar, { inlineHosted: true });
+  const sidecarJob = () => findSidecarJob(mgr.getSnapshot(), sidecar.slug);
+  currentJob = { ...firstJob, logs: ["Trying another registry"] };
+  for (let i = 0; i < 30 && sidecarJob()?.logs.length === 0; i += 1) await wait(15);
+  assert.deepEqual(sidecarJob()?.logs, currentJob.logs);
+  assert.equal(sidecarJob()?.jobId, firstJob.jobId);
+  assert.equal(sidecarJob()?.status, "running");
+  assert.deepEqual(starts, [{ slug: sidecar.slug }]);
 
-  await mgr.retryWithMirror("codex");
-  assert.deepEqual(starts.at(-1), {
-    method: "runtime_install_start", args: { preset: "codex", retryWithMirrorFromJobId: "codex" },
-  });
-  assert.deepEqual(mgr.getSnapshot().results.map(item => item.job.jobId), ["claude", "failed-sidecar", "mirror-runtime"]);
+  currentJob = { ...currentJob, status: "failed", npmFailure };
+  for (let i = 0; i < 30 && sidecarJob()?.status === "running"; i += 1) await wait(15);
+  assert.equal(sidecarJob()?.status, "failed");
+  assert.deepEqual(sidecarJob()?.npmFailure, npmFailure);
 
-  await mgr.retryWithMirror("failed-sidecar", { inlineHosted: true });
-  assert.deepEqual(starts.at(-1), {
-    method: "plugin_sidecar_install", args: { slug: sidecar.slug, retryWithMirrorFromJobId: "failed-sidecar" },
-  });
+  await mgr.retryFailed();
+  assert.deepEqual(starts, [{ slug: sidecar.slug }, { slug: sidecar.slug }]);
   assert.equal(mgr.getSnapshot().inlineHosted, true);
   assert.equal(mgr.getSnapshot().modalOpen, false);
-  await mgr.cancelCurrent();
-  assert.equal(findSidecarJob(mgr.getSnapshot(), sidecar.slug)?.status, "cancelled");
-  assert.deepEqual(starts.map(({ method }) => method), [
-    "runtime_install_start", "runtime_install_start", "plugin_sidecar_install", "runtime_install_start", "plugin_sidecar_install",
-  ]);
+  assert.equal(sidecarJob()?.jobId, "sidecar-retry");
+  assert.equal(sidecarJob()?.status, "succeeded");
 });
 
 test("closeModal minimizes when running and clears state when finished; hydrateFromBackend re-attaches active sidecar job", async (t) => {

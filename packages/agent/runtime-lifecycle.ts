@@ -401,7 +401,7 @@ export class RuntimeLifecycleService {
       let fetched: { version?: string; error?: string };
       if (managedPackage) {
         const unavailable = { error: "无法获取 Keyline 托管 npm 最新版本。" };
-        fetched = npmSource ? await queryManagedNpmVersion(npmPrefix, managedPackage).catch(() => unavailable) : unavailable;
+        fetched = npmSource ? await queryManagedNpmVersion(npmPrefix, managedPackage, npmSource).catch(() => unavailable) : unavailable;
       } else {
         fetched = await this.fetchLatestPackageVersion(entry);
       }
@@ -594,7 +594,7 @@ export class RuntimeLifecycleService {
     entry: RuntimeCatalogEntry,
     action: "install" | "upgrade",
     existing?: RuntimeProviderRecord,
-    options: { managedNpm?: boolean; retryOnPublicMirror?: boolean } = {},
+    options: { managedNpm?: boolean } = {},
   ): Promise<CliInstallPlan> {
     const spec = entry.packageSpec;
     if (!spec || !canAutoInstallRuntime(entry, process.platform === "win32")) {
@@ -606,7 +606,7 @@ export class RuntimeLifecycleService {
 
     const formula = entry.preset === "opencode" ? "anomalyco/tap/opencode-v2"
       : entry.preset === "crush" ? "charmbracelet/tap/crush" : undefined;
-    if (formula && !options.retryOnPublicMirror && process.platform !== "win32" && !resolveExecutable("npm") && resolveExecutable("brew")) {
+    if (formula && process.platform !== "win32" && !resolveExecutable("npm") && resolveExecutable("brew")) {
       return resolveCliPackageInstallPlan({
         manager: "homebrew", packageName: formula, action, npmMode: "isolated_prefix",
         managedPrefixDir: managedNpmPrefixDir(this.dataDir),
@@ -614,7 +614,7 @@ export class RuntimeLifecycleService {
     }
     // New machines may have no package manager. Prefer the vendor's native
     // installer in that case, using the same HTTPS script path as other CLIs.
-    const nativeFallback = !options.retryOnPublicMirror && spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32"
+    const nativeFallback = spec.manager === "npm" && spec.scriptUrl && process.platform !== "win32"
       && (entry.preset === "kimi" || (!findManagedNpmCli() && !resolveExecutable("npm")));
     if (spec.manager === "script" || nativeFallback) {
       const scriptUrl = spec.scriptUrl;
@@ -702,11 +702,10 @@ export class RuntimeLifecycleService {
         installFlags: spec.installFlags,
         // First-use installations should not depend on global write access or
         // replace a command outside Keyline. Settings keeps the original policy.
-        npmMode: options.managedNpm || options.retryOnPublicMirror || entry.preset === "kimi"
+        npmMode: options.managedNpm || entry.preset === "kimi"
           || (entry.preset === "codebuddy" && action === "install")
           ? "isolated_prefix"
           : "auto_global_or_managed",
-        retryOnPublicMirror: options.retryOnPublicMirror,
         managedPrefixDir: managedNpmPrefixDir(this.dataDir),
         managedPrefixLabel: "<Keyline 托管目录>",
         existingCommandPath: existing?.command,
@@ -719,25 +718,16 @@ export class RuntimeLifecycleService {
   async startInstallOrUpgrade(
     preset: RuntimePreset,
     existing?: RuntimeProviderRecord,
-    options: { managedNpm?: boolean; retryWithMirrorFromJobId?: string } = {},
+    options: { managedNpm?: boolean } = {},
   ): Promise<RuntimeInstallJob> {
     const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
     if (!entry) throw new Error(`未找到引擎预设：${preset}`);
 
     const action = existing?.available ? "upgrade" : "install";
     const providerId = existing?.id ?? entry.id;
-    const retryId = options.retryWithMirrorFromJobId;
-    const retryJob = retryId ? this.installJobs.get(retryId)?.record : undefined;
-    if (retryId && (!retryJob || retryJob.preset !== preset || retryJob.providerId !== providerId || retryJob.action !== action
-      || retryJob.status !== "failed" || retryJob.manager !== "npm" || retryJob.installScope !== "managed"
-      || retryJob.npmFailure?.kind !== "network" || !retryJob.npmFailure.mirrorRetry)) {
-      throw new Error("此安装任务已不能通过公开镜像重试，请重新开始安装。");
-    }
-
     // Reuse an already-running job for the same preset to prevent duplicate concurrent installs.
     for (const active of this.installJobs.values()) {
       if (active.record.preset === preset && active.record.status === "running") {
-        if (retryId) throw new Error("此工具已有正在进行的安装，请等待完成。");
         return active.snapshot();
       }
     }
@@ -746,10 +736,7 @@ export class RuntimeLifecycleService {
     this.preparingInstalls.add(preset);
     let plan: CliInstallPlan;
     try {
-      plan = await this.resolveInstallCommand(entry, action, existing, {
-        managedNpm: options.managedNpm,
-        retryOnPublicMirror: Boolean(retryJob),
-      });
+      plan = await this.resolveInstallCommand(entry, action, existing, options);
     } finally {
       this.preparingInstalls.delete(preset);
     }
@@ -837,7 +824,6 @@ export class RuntimeLifecycleService {
       },
     });
 
-    if (retryJob?.npmFailure) retryJob.npmFailure = { ...retryJob.npmFailure, mirrorRetry: false };
     this.installJobs.set(jobId, handle);
     return handle.snapshot();
   }
