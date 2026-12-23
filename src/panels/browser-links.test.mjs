@@ -1,6 +1,15 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { conversationLinkAction, linkMenuPosition, opensSeparateTab, resolveConversationPage } from "./browser-links.ts";
+import {
+  BROWSER_LINK_HREF_ATTR,
+  BROWSER_LINK_SELECTOR,
+  browserLinkHref,
+  browserLinkHrefFromTarget,
+  conversationLinkAction,
+  linkMenuPosition,
+  opensSeparateTab,
+  resolveConversationPage,
+} from "./browser-links.ts";
 import {
   getLinkPreferences, linkHostname, preferredLinkBrowser, setDefaultLinkBrowser,
   setSiteLinkBrowser, subscribeLinkPreferences,
@@ -102,4 +111,70 @@ test("the context menu fits beside a native web view near the divider and at the
   assert.ok(pos.top >= 0 && pos.top + size.height < screen.height);
   assert.deepEqual(linkMenuPosition({ x: 180, y: 300 }, size, screen, page), { left: 180, top: 300 });
   assert.deepEqual(linkMenuPosition({ x: 515, y: 300 }, size, screen), { left: 515, top: 300 });
+});
+
+test("browserLinkHref accepts web and browser links while excluding non-browser internal links", () => {
+  assert.equal(browserLinkHref("  https://appstoreconnect.apple.com/apps  "), "https://appstoreconnect.apple.com/apps");
+  assert.equal(browserLinkHref("http://localhost:5173/demo"), "http://localhost:5173/demo");
+  assert.equal(
+    browserLinkHref("keyline://browser/open?url=https%3A%2F%2Fappstoreconnect.apple.com%2Fapps"),
+    "keyline://browser/open?url=https%3A%2F%2Fappstoreconnect.apple.com%2Fapps",
+  );
+  assert.equal(browserLinkHref("keyline://browser/tab/tab_123"), "keyline://browser/tab/tab_123");
+  for (const nonWeb of [
+    "",
+    undefined,
+    null,
+    "keyline://task/task-123",
+    "keyline://agent/coder",
+    "keyline://tool/release",
+    "javascript:alert(1)",
+    "file:///etc/hosts",
+    "https://user:pass@example.com/",
+    "https://example.com/\n",
+  ]) {
+    assert.equal(browserLinkHref(nonWeb), undefined, String(nonWeb));
+  }
+});
+
+test("browserLinkHrefFromTarget resolves action buttons, nested icons, anchors, and skips disabled controls", () => {
+  const makeEl = ({ attrs = {}, disabled = false, matchesSelector = false, ancestor = null } = {}) => ({
+    closest(selector) {
+      assert.equal(selector, BROWSER_LINK_SELECTOR);
+      return matchesSelector ? this : ancestor;
+    },
+    matches(selector) {
+      return disabled && selector.includes(":disabled");
+    },
+    getAttribute(name) {
+      return Object.hasOwn(attrs, name) ? attrs[name] : null;
+    },
+  });
+
+  const actionButton = makeEl({
+    attrs: { [BROWSER_LINK_HREF_ATTR]: "https://appstoreconnect.apple.com/apps" },
+    matchesSelector: true,
+  });
+  const nestedSpan = makeEl({ ancestor: actionButton });
+  const textNode = { parentElement: nestedSpan };
+  assert.equal(browserLinkHrefFromTarget(actionButton), "https://appstoreconnect.apple.com/apps");
+  assert.equal(browserLinkHrefFromTarget(nestedSpan), "https://appstoreconnect.apple.com/apps");
+  assert.equal(browserLinkHrefFromTarget(textNode), "https://appstoreconnect.apple.com/apps");
+
+  const disabledButton = makeEl({
+    attrs: { [BROWSER_LINK_HREF_ATTR]: "https://appstoreconnect.apple.com/apps" },
+    disabled: true,
+    matchesSelector: true,
+  });
+  assert.equal(browserLinkHrefFromTarget(disabledButton), undefined);
+
+  const markdownAnchor = makeEl({
+    attrs: { href: "https://example.org/docs" },
+    matchesSelector: true,
+  });
+  assert.equal(browserLinkHrefFromTarget(markdownAnchor), "https://example.org/docs");
+
+  const plainButton = makeEl();
+  assert.equal(browserLinkHrefFromTarget(plainButton), undefined);
+  assert.equal(browserLinkHrefFromTarget(null), undefined);
 });

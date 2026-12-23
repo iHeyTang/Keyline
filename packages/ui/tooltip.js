@@ -344,10 +344,16 @@ export function attachTooltip(anchor, { hoverable = false, onOpenChange } = {}) 
     if (hoverable && tooltip.contains(event.target)) return;
     cancelTimer();
     const opensPopup = Boolean(anchor.querySelector("[aria-haspopup]"));
-    if (hoverable || opensPopup || !isVisible()) {
+    if (hoverable || opensPopup || event.button === 2 || !isVisible()) {
       dismissed = true;
       hideNow({ recordWarmup: false });
     }
+  }, { signal });
+
+  anchor.addEventListener("contextmenu", () => {
+    cancelTimer();
+    dismissed = true;
+    hideNow({ recordWarmup: false });
   }, { signal });
 
   anchor.addEventListener("focusin", (event) => {
