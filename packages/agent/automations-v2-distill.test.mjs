@@ -310,3 +310,55 @@ test("automation_tasks_list pages past the most recent 80 runs and keeps the ori
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("buildMatterSummary marks userIntervened only for explicit user follow-up instructions", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-auto-promote-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const org = await engine.handle("organization_upsert", { name: "个人空间" });
+    const schedule = store.background.createSchedule({
+      orgId: org.id,
+      requestId: "promote-rule",
+      title: "每日简报",
+      text: "汇总昨日重点",
+      cadence: "daily",
+      timeZone: "Asia/Shanghai",
+      startsAt: Date.now() + 3_600_000,
+    }, Date.now());
+    const task = store.runScheduleNow(schedule.id);
+
+    // Untouched automated matter is not promoted
+    const initial = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(initial?.userIntervened, undefined);
+
+    // Automated async wakeups must NOT promote the matter into the manual working set
+    store.workspace.sendMail({
+      channelId: task.channelId ?? "channel:secretary",
+      rootTaskId: task.id,
+      taskId: task.id,
+      kind: "boss_instruction",
+      subject: "后台命令完成",
+      body: "自动续跑",
+      metadata: { triggerKind: "async_command_completed" },
+    });
+    const afterWakeup = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(afterWakeup?.userIntervened, undefined);
+
+    // Explicit user follow-up promotes the automated matter into the primary task rail
+    store.workspace.sendMail({
+      channelId: task.channelId ?? "channel:secretary",
+      rootTaskId: task.id,
+      taskId: task.id,
+      kind: "boss_instruction",
+      subject: "补充指令",
+      body: "把第二项展开成详细清单",
+    });
+    const afterUserFollowup = store.listMatters({ orgId: org.id }).find((m) => m.task.id === task.id);
+    assert.equal(afterUserFollowup?.userIntervened, true);
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

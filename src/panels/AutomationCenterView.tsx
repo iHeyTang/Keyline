@@ -48,6 +48,7 @@ import {
   formatWatcherFolderLabel,
   getMatterAutomationRuleKey,
   getMatterAutomationSource,
+  isAutomationMatterNeedsAttention,
   sortUnifiedAutomationRules,
   type AutomationStageViewMode,
   type UnifiedAutomationRule,
@@ -658,7 +659,7 @@ export function AutomationCenterView({
   );
 
   if (viewMode === "tasks") {
-    const pending = triggeredMatters.filter(m => m.automationDelivery?.status === "failed" || m.automationDelivery?.status === "unknown" || m.task.status === "failed");
+    const pending = triggeredMatters.filter(isAutomationMatterNeedsAttention);
     const showPending = attentionOnly && pending.length > 0;
     let failures = 0;
     for (const m of triggeredMatters) {

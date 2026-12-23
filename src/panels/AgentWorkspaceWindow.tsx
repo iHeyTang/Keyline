@@ -4401,6 +4401,52 @@ export function AgentWorkspaceWindow({
     }
   }, [applyMatterUpdate, dismissPetBubbles, loadBundle, providersById, showDotWhisper, tr]);
 
+  const handleCompleteMatters = useCallback(async (rootTaskIds: readonly string[]) => {
+    const ids = [...new Set(rootTaskIds.filter(Boolean))];
+    if (ids.length === 0) return;
+    try {
+      const updatedMap = new Map<string, MatterSummary>();
+      for (const rootTaskId of ids) {
+        const updated = await workspaceRpc<MatterSummary>("matter_set_disposition", {
+          taskId: rootTaskId,
+          disposition: "closed",
+        });
+        updatedMap.set(updated.task.id, updated);
+        dismissPetBubbles({ taskId: rootTaskId });
+      }
+      setBundle((prev) => {
+        if (!prev?.matters) return prev;
+        return {
+          ...prev,
+          matters: prev.matters.map((m) => updatedMap.get(m.task.id) ?? m),
+        };
+      });
+      setXrayByMatter((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const [id, updated] of updatedMap) {
+          if (next[id]) {
+            next[id] = { ...next[id], matter: updated };
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+      await loadBundle();
+      showDotWhisper(
+        ids.length === 1
+          ? tr("任务已完成", "Task completed")
+          : tr("已确认完成 {count} 项定时结果", "Marked {count} scheduled results complete", { count: ids.length }),
+      );
+      const currentId = xrayMatterId ?? selectedTaskId;
+      if (currentId && updatedMap.has(currentId)) {
+        await loadMatterXray(currentId);
+      }
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [dismissPetBubbles, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, tr, xrayMatterId]);
+
   const pendingAbnormalExitRecovery = bundle?.abnormalExitRecovery ?? null;
   const abnormalExitRecoveryOpen = Boolean(
     pendingAbnormalExitRecovery
@@ -7331,6 +7377,10 @@ export function AgentWorkspaceWindow({
                 <span className="pp-tab-badge" data-tone="warn">
                   {automationsNavActivity.attentionCount}
                 </span>
+              ) : automationsNavActivity.unseenReviewCount > 0 ? (
+                <span className="pp-tab-badge">
+                  {automationsNavActivity.unseenReviewCount}
+                </span>
               ) : automationsNavActivity.status === "running" ? (
                 <span
                   className="pp-nav-live-dot"
@@ -7785,6 +7835,7 @@ export function AgentWorkspaceWindow({
             onOpenMatterXray={openMatterXray}
             onOpenChannel={openChannelTarget}
             onSetMatterDisposition={handleSetMatterDisposition}
+            onCompleteMatters={handleCompleteMatters}
             onRequestWaitMatter={(m) => setWaitModalRequest({ matter: m })}
             onMoveMatterToProject={handleMoveMatterToProject}
             onRequestOwnerChange={setPendingOwnerChange}

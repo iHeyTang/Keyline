@@ -17,9 +17,11 @@ const sample = () => ({
   matters: Array.from({ length: 80 }, (_, i) => ({
     task: {
       id: "t" + i, projectId: "p", title: "Task " + i, status: "completed", text: "Find me",
+      ...(i === 0 ? { automationSource: { kind: "schedule", ruleId: "sched-1" } } : {}),
       result: { text: "excluded".repeat(1500) }, previousAttempts: [{ error: "excluded" }],
       workingLedger: { goal: "excluded" }, workspacePath: "/excluded",
     },
+    ...(i === 0 ? { userIntervened: true } : {}),
     lastViewedAt: 1, lastDeliveredAt: 2, latestDeliverable: { id: "artifact", kind: "artifact", name: " report" },
     disposition: "needs_action", matterPhase: "completed", bossSummary: "Done",
     workingLedger: { hidden: "excluded" }, activeWakeupWatches: [{ status: "active", command: "excluded" }],
@@ -44,6 +46,8 @@ test("summary keeps mobile navigation, decisions and live badges without the des
   assert.deepEqual(summary.matters[0].latestDeliverable, original.matters[0].latestDeliverable);
   assert.equal(summary.matters[0].activeWakeupWatches[0].status, "active");
   assert.equal(summary.matters[0].task.text, "Find me");
+  assert.deepEqual(summary.matters[0].task.automationSource, { kind: "schedule", ruleId: "sched-1" });
+  assert.equal(summary.matters[0].userIntervened, true);
   assert.equal(summary.activeAsyncCommands[0].wakeOnComplete, true);
   assert.deepEqual(summary.agents[0].avatar, original.agents[0].avatar);
   assert.equal(summary.lastRecordAt, 123);

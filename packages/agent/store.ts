@@ -2590,14 +2590,20 @@ export class AgentStore {
       if (row.reviewerAgentId && row.reviewerAgentId !== ownerAgentId) collaboratorSet.add(row.reviewerAgentId);
     }
     let turnStartedAt = task.createdAt;
+    let userIntervened = false;
     const mailParticipants = this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
-      CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt
+      CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
+      CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
+        AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
+          NOT IN ('async_command_completed', 'async_wakeup_triggered')
+        THEN 1 ELSE 0 END AS isUserFollowup
       FROM agent_mailbox
       WHERE root_task_id = ?`).all(task.id) as {
-      fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null;
+      fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number;
     }[];
     for (const row of mailParticipants) {
       if (row.instructionAt) turnStartedAt = Math.max(turnStartedAt, row.instructionAt);
+      if (row.isUserFollowup) userIntervened = true;
       if (row.fromAgentId && row.fromAgentId !== ownerAgentId) collaboratorSet.add(row.fromAgentId);
       if (row.toAgentId && row.toAgentId !== ownerAgentId) collaboratorSet.add(row.toAgentId);
     }
@@ -2672,6 +2678,7 @@ export class AgentStore {
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
       ...(pendingStagedActions.length > 0 ? { pendingStagedActionCount: pendingStagedActions.length } : {}),
+      ...(userIntervened ? { userIntervened: true } : {}),
       ...(linkedSignalEntity ? {
         signalOrigin: {
           ...(linkedSignalEntity.flowId ? { flowId: linkedSignalEntity.flowId } : {}),

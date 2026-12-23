@@ -2375,6 +2375,8 @@ export interface MatterSummary {
   pendingStagedActionCount?: number;
   /** External signal origin metadata when this Matter was created/linked from a SignalFlowRule. */
   signalOrigin?: MatterSignalOrigin;
+  /** True when the user sent an explicit follow-up instruction on this Matter, promoting automated runs to the primary task list. */
+  userIntervened?: boolean;
 }
 
 export interface MatterEdge {
