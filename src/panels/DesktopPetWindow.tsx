@@ -204,6 +204,7 @@ function formatElapsedCompact(startedAt: number, nowMs: number): string {
 
 export function DesktopPetWindow() {
   const { tr } = useI18n();
+  const useSvgSurface = (window as Window & { __KEYLINE_PET_USE_SVG__?: true }).__KEYLINE_PET_USE_SVG__;
   const [petSettings, setPetSettings] = useState<DesktopPetSettingsRecord>({
     name: "Keyline",
     showOnStartup: true,
@@ -2663,6 +2664,7 @@ export function DesktopPetWindow() {
             mofliConfig={petMofli}
             size="pet"
             interactive
+            liveSurfaceMode={useSvgSurface ? "none" : undefined}
             windowGaze
             scene={liveScene}
             onPetTap={handlePetTap}
