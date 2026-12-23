@@ -11,7 +11,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewUrl,
-    WebviewWindow, WindowEvent,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -2957,7 +2957,7 @@ fn build_management_window(
     label: &str,
     title: &str,
 ) -> tauri::Result<WebviewWindow> {
-    let builder = crate::platform::webview_window(app, label, WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
         .title(title)
         .inner_size(850.0, 580.0)
         .min_inner_size(540.0, 430.0)
@@ -3001,7 +3001,14 @@ fn reveal_management_window(app: &AppHandle, window: &WebviewWindow) -> tauri::R
     if window.is_minimized()? {
         window.unminimize()?;
     }
+    #[cfg(windows)]
+    let reveal_workspace_controller =
+        window.label() == AGENT_WORKSPACE_WINDOW_LABEL && !window.is_visible()?;
     window.show()?;
+    #[cfg(windows)]
+    if reveal_workspace_controller {
+        window.as_ref().show()?;
+    }
     window.set_focus()
 }
 
@@ -3069,7 +3076,7 @@ where
 }
 
 fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let builder = crate::platform::webview_window(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
+    let builder = WebviewWindowBuilder::new(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
         .title(workspace_window_title(app))
         .visible(false)
         .focused(false)
@@ -3097,7 +3104,11 @@ fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow>
     {
         let window = builder.build()?;
         #[cfg(windows)]
-        windows_workspace::fit_window(&window, true)?;
+        {
+            // The parent HWND and its WebView2 controller have separate visibility.
+            window.as_ref().hide()?;
+            windows_workspace::fit_window(&window, true)?;
+        }
         apply_native_theme_to_window(app, &window);
         Ok(window)
     }
@@ -3166,7 +3177,7 @@ fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
 
 fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let (compact_w, compact_h) = desktop_pet_compact_size(load_desktop_pet_settings(app).size);
-    let window = crate::platform::webview_window(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 桌面宠物", "Keyline Desktop Pet"))
         .inner_size(compact_w, compact_h)
         .decorations(false)
@@ -3346,7 +3357,7 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
     };
     let init_hit_x = ((stage_w - even_pill_hit_w) / 2.0).max(0.0);
 
-    let window = crate::platform::webview_window(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 灵动岛", "Keyline Dynamic Island"))
         .inner_size(stage_w, stage_h)
         .decorations(false)
@@ -4449,8 +4460,6 @@ pub(crate) fn request_show(app: &AppHandle) {
 
 pub fn run() {
     let context = tauri::generate_context!();
-    #[cfg(target_os = "windows")]
-    let context = crate::platform::configure_webview_graphics(context);
     if let Err(error) = crate::coexistence::ensure_safe_runtime_identity(
         &context.config().identifier,
         cfg!(debug_assertions),
@@ -4771,7 +4780,7 @@ pub fn run() {
             }
 
             let context_size = context_size(CONTEXT_MENU_HEIGHT);
-            let context_window = crate::platform::webview_window(app, "context", WebviewUrl::default())
+            let context_window = WebviewWindowBuilder::new(app, "context", WebviewUrl::default())
                 .title(crate::i18n::tr("随境面板", "Context Panel"))
                 .inner_size(context_size.width, context_size.height)
                 .visible(false)
@@ -4789,7 +4798,7 @@ pub fn run() {
             apply_native_theme_to_window(app.handle(), &context_window);
 
             let screenshot_window =
-                crate::platform::webview_window(app, SCREENSHOT_WINDOW_LABEL, WebviewUrl::default())
+                WebviewWindowBuilder::new(app, SCREENSHOT_WINDOW_LABEL, WebviewUrl::default())
                     .title(crate::i18n::tr("截屏", "Screenshot"))
                     .inner_size(800.0, 600.0)
                     .visible(false)

@@ -1,10 +1,10 @@
-name: Windows first-open candidate against Keyline 0.4.4
+name: Windows first-open Workspace controller A/B
 on:
   push:
-    branches: [ci/windows-first-open-v044-candidate]
+    branches: [ci/windows-first-open-v044-controller]
 
 concurrency:
-  group: windows-first-open-candidate-044
+  group: windows-first-open-controller-044
   cancel-in-progress: true
 
 permissions:
@@ -14,7 +14,13 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        controller: [published, explicit-visibility]
     env:
+      CONTROLLER_MODE: ${{ matrix.controller }}
+      PRODUCT_BASE: ab84d37ebaa6b0ce3d53dd4a68c8f5764afe1c3f
       BASELINE_COMMIT: 484e7d6842961acc601933d1aa6019ac6e58dc0f
       NSIS_DIR: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
     steps:
@@ -23,20 +29,27 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: matrix.controller == 'explicit-visibility'
         with:
           node-version: '22'
           cache: npm
       - name: Pin the Windows candidate to the published 0.4.4 baseline
+        if: matrix.controller == 'explicit-visibility'
         shell: pwsh
         run: |
           git merge-base --is-ancestor $env:BASELINE_COMMIT HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Candidate must descend from the published v0.4.4 commit.' }
           $commit = (git rev-parse HEAD).Trim()
+          $productDiff = @(git diff --name-only $env:PRODUCT_BASE HEAD -- src-tauri)
+          if ($productDiff.Count -ne 1 -or $productDiff[0] -cne 'src-tauri/src/launcher.rs') {
+            throw 'Expected only the Workspace controller visibility change in the original product host.'
+          }
           if ($commit -cne $env:GITHUB_SHA) { throw 'Built checkout differs from workflow commit.' }
           if ((Get-Content package.json -Raw | ConvertFrom-Json).version -cne '0.4.4') { throw 'Expected v0.4.4 candidate version.' }
           rustup target add x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw 'Windows toolchain is unavailable.' }
       - uses: Swatinem/rust-cache@v2
+        if: matrix.controller == 'explicit-visibility'
         with:
           shared-key: verify-release
           cache-bin: false
@@ -45,10 +58,15 @@ jobs:
             src-tauri -> target
             installer/windows -> target
       - run: npm ci --prefer-offline --no-audit --no-fund
+        if: matrix.controller == 'explicit-visibility'
       - run: npm run prepare:runtime -- --target=x86_64-pc-windows-msvc
+        if: matrix.controller == 'explicit-visibility'
       - run: npm run build
+        if: matrix.controller == 'explicit-visibility'
       - run: node scripts/release-preflight.mjs --seal x86_64-pc-windows-msvc
+        if: matrix.controller == 'explicit-visibility'
       - name: Package the Windows x64 NSIS candidate
+        if: matrix.controller == 'explicit-visibility'
         run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
       - name: Enable client-area animations on the disposable desktop
         shell: powershell
@@ -77,7 +95,7 @@ jobs:
           if (![ClientAreaMotion]::Enabled()) { [ClientAreaMotion]::Enable() }
           if (![ClientAreaMotion]::Enabled()) { throw 'Expected client area animations to be enabled' }
           Write-Host 'Client area animations verified enabled before first install'
-      - name: Click the candidate installer through and capture its own first launch
+      - name: Click the installer through and capture its own first launch
         shell: powershell
         timeout-minutes: 7
         run: |
@@ -88,6 +106,10 @@ jobs:
             throw 'Expected the default install and application environment.'
           }
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
+          if ($env:CONTROLLER_MODE -eq 'published') {
+            ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence
+            return
+          }
           $setup = @(Get-ChildItem -LiteralPath $env:NSIS_DIR -Filter '*-setup.exe' -File)
           if ($setup.Count -ne 1) { throw 'Expected exactly one candidate installer.' }
           $installer = $setup[0].FullName
@@ -102,6 +124,7 @@ jobs:
               sha256 = $sha
               bytes = $setup[0].Length
               workflowRun = $env:GITHUB_RUN_ID
+              controller = $env:CONTROLLER_MODE
               productVersion = '0.4.4'
               installerStart = 'default graphical route'
               motion = 'client area animations enabled'
@@ -111,7 +134,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: keyline-v044-windows-first-open-candidate
+          name: keyline-v044-windows-first-open-controller-${{ matrix.controller }}
           path: |
             ${{ runner.temp }}/keyline-v044-first-open/*.json
             ${{ runner.temp }}/keyline-v044-first-open/*.jsonl

@@ -13,7 +13,7 @@ use crossbeam_channel::{bounded, RecvTimeoutError};
 use serde_json::{json, Value};
 use tauri::{
     webview::{NewWindowResponse, PageLoadEvent},
-    AppHandle, Manager, Url, WebviewUrl,
+    AppHandle, Manager, Url, WebviewUrl, WebviewWindowBuilder,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, CapturePreviewCompletedHandler,
@@ -239,7 +239,7 @@ pub(crate) fn tab_create(
         let tab_for_popup = tab_id_owned.clone();
         let loading = Arc::new(AtomicBool::new(true));
         let load_state = loading.clone();
-        let mut builder = crate::platform::webview_window(&app_clone, &label, WebviewUrl::External(url))
+        let mut builder = WebviewWindowBuilder::new(&app_clone, &label, WebviewUrl::External(url))
             .title("Keyline Browser Tab")
             .decorations(false)
             .shadow(false)
