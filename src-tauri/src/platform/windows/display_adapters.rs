@@ -1,9 +1,16 @@
+use std::sync::OnceLock;
+
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_DESC1, DXGI_ADAPTER_FLAG_SOFTWARE,
     DXGI_ERROR_NOT_FOUND,
 };
 
 pub(crate) fn only_software_display_adapters() -> bool {
+    static SOFTWARE_ONLY: OnceLock<bool> = OnceLock::new();
+    *SOFTWARE_ONLY.get_or_init(detect_software_display_adapters)
+}
+
+fn detect_software_display_adapters() -> bool {
     let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
         return false;
     };
