@@ -77,6 +77,11 @@ public static class KeylineFirstOpen {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr mode);
     [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
+    [DllImport("user32.dll", CharSet=CharSet.Auto)] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+
+    public static int NativeCheckboxState(IntPtr hwnd) {
+        return SendMessage(hwnd, 0x00f0, IntPtr.Zero, IntPtr.Zero).ToInt32();
+    }
 
     public static void SetDpiMode() {
         try { if (SetProcessDpiAwarenessContext(new IntPtr(-4))) return; } catch (EntryPointNotFoundException) {}
@@ -200,6 +205,143 @@ function Find-Button([IntPtr]$Hwnd, [string[]]$Names) {
   }
   return $null
 }
+function Get-VisibleControls([IntPtr]$Hwnd, $Type) {
+  $parent = [System.Windows.Automation.AutomationElement]::FromHandle($Hwnd)
+  if ($null -eq $parent) { return }
+  $filter = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $Type)
+  foreach ($item in $parent.FindAll([System.Windows.Automation.TreeScope]::Descendants, $filter)) {
+    if (-not $item.Current.IsOffscreen -and -not $item.Current.BoundingRectangle.IsEmpty) { $item }
+  }
+}
+function Clean-ControlName([string]$Name) {
+  return ($Name -replace '\s*\(&[A-Za-z]\)', '' -replace '&','').Trim()
+}
+function Find-NativeControl([IntPtr]$Hwnd, $Type, [string[]]$Names) {
+  return Get-VisibleControls $Hwnd $Type | Where-Object {
+    $_.Current.IsEnabled -and (Clean-ControlName $_.Current.Name) -in $Names
+  } | Select-Object -First 1
+}
+function Trace-NativeControls($Window, [string]$Kind, [int]$Step) {
+  $controls = @(foreach ($type in @([System.Windows.Automation.ControlType]::Button, [System.Windows.Automation.ControlType]::CheckBox, [System.Windows.Automation.ControlType]::Text)) {
+    foreach ($item in @(Get-VisibleControls $Window.Hwnd $type)) {
+      @{ kind=$type.ProgrammaticName; name=$item.Current.Name; enabled=$item.Current.IsEnabled }
+    }
+  })
+  Write-Trace $Kind @{ seq=$Step; title=$Window.Title; pid=$Window.ProcessId; controls=$controls }
+}
+function Click-VisibleControl($Window, $Item, [string]$EventName) {
+  $bounds = $Item.Current.BoundingRectangle
+  if ($bounds.IsEmpty -or $bounds.Width -le 0 -or $bounds.Height -le 0) { throw 'Expected a visible wizard control with a usable click point.' }
+  $x = [int][Math]::Round($bounds.X + $bounds.Width / 2)
+  $y = [int][Math]::Round($bounds.Y + $bounds.Height / 2)
+  Write-Trace $EventName @{ title = $Window.Title; control = $Item.Current.Name; hwnd = "$($Window.Hwnd)"; pid = $Window.ProcessId; x = $x; y = $y }
+  [KeylineFirstOpen]::Click($Window.Hwnd, $x, $y)
+}
+function Get-RunCheckboxState($Element) {
+  $pattern = $null
+  if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+    return $pattern.Current.ToggleState.ToString()
+  }
+  $handle = $Element.Current.NativeWindowHandle
+  if ($handle -eq 0) { return 'Unknown' }
+  switch ([KeylineFirstOpen]::NativeCheckboxState([IntPtr]$handle)) {
+    0 { return 'Off' }
+    1 { return 'On' }
+    default { return 'Unknown' }
+  }
+}
+function Find-NsisWindow([int]$InstallerPid) {
+  return [KeylineFirstOpen]::Windows() | Where-Object {
+    $_.ProcessId -eq $InstallerPid -and $_.Title -match '^(Keyline (Setup|Installer)|Keyline 安装|安装 Keyline)'
+  } | Select-Object -First 1
+}
+function Run-NsisWizard([int]$InstallerPid) {
+  $buttonType = [System.Windows.Automation.ControlType]::Button
+  $checkboxType = [System.Windows.Automation.ControlType]::CheckBox
+  $next = @('Next >', 'Next', '下一步 >', '下一步')
+  $installNames = @('Install', '安装')
+  $finishNames = @('Finish', '完成')
+  $runNames = @('Run Keyline','Launch Keyline','Start Keyline','Open Keyline','Run Keyline 0.4.4','Launch Keyline 0.4.4',
+    '运行 Keyline','启动 Keyline','打开 Keyline','运行 Keyline 0.4.4')
+  $deadline = $clock.ElapsedMilliseconds + 215000
+  $steps = 0
+  $installClicked = $false
+  while ($clock.ElapsedMilliseconds -lt $deadline) {
+    $win = Find-NsisWindow $InstallerPid
+    if ($null -eq $win) {
+      if ($null -ne (Get-Process -Name 'keyline' -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+        Write-Trace 'native-installer-autolaunched' @{ pid=$InstallerPid }
+        return
+      }
+      Start-Sleep -Milliseconds 100
+      continue
+    }
+    $finish = Find-NativeControl $win.Hwnd $buttonType $finishNames
+    if ($null -ne $finish) {
+      Trace-NativeControls $win 'native-finish-controls' $steps
+      Capture-Png $win 'native-finish-before-open.png'
+      $run = Find-NativeControl $win.Hwnd $checkboxType $runNames
+      if ($null -eq $run) { throw 'Finish page did not expose the known Run Keyline checkbox.' }
+      $before = Get-RunCheckboxState $run
+      Write-Trace 'native-run-checkbox' @{ initial=$before; name=$run.Current.Name }
+      if ($before -eq 'Off') {
+        Click-VisibleControl $win $run 'native-run-checkbox-click'
+        Start-Sleep -Milliseconds 170
+        $run = Find-NativeControl $win.Hwnd $checkboxType $runNames
+      }
+      if ($null -eq $run -or (Get-RunCheckboxState $run) -ne 'On') { throw 'Could not confirm Run Keyline is selected.' }
+      Write-Trace 'native-run-checkbox-confirmed' @{ selected=$true }
+      Click-VisibleControl $win $finish 'clicked-open-native-finish'
+      return
+    }
+    $button = Find-NativeControl $win.Hwnd $buttonType $installNames
+    $kind = 'native-install-click'
+    if ($null -ne $button -and $installClicked) { $button = $null }
+    if ($null -eq $button) {
+      $button = Find-NativeControl $win.Hwnd $buttonType $next
+      $kind = 'native-next-click'
+    }
+    if ($null -ne $button) {
+      $steps += 1
+      if ($steps -gt 8) { Trace-NativeControls $win 'native-step-limit' $steps; throw 'Stopped before an unexpected wizard transition.' }
+      if ($kind -eq 'native-install-click') { $installClicked = $true }
+      Trace-NativeControls $win 'native-controls-before-click' $steps
+      Capture-Png $win ('native-step-{0:D2}.png' -f $steps)
+      Click-VisibleControl $win $button $kind
+      Start-Sleep -Milliseconds 375
+    } else {
+      Start-Sleep -Milliseconds 125
+    }
+  }
+  if ($null -ne $win) {
+    Trace-NativeControls $win 'native-wizard-stalled' $steps
+    Capture-Png $win 'native-wizard-stalled.png'
+  }
+  Write-Trace 'native-wizard-visible-windows' @{ visible=@(Get-KeylineWindows) }
+  throw 'The outer NSIS wizard did not reach a recognized Finish page.'
+}
+function Wait-InstallerMode([int]$InstallerPid) {
+  $buttonType = [System.Windows.Automation.ControlType]::Button
+  $deadline = $clock.ElapsedMilliseconds + 45000
+  $guide = $null; $wizard = $null
+  while ($clock.ElapsedMilliseconds -lt $deadline) {
+    $guide = Find-AppWindow 'keyline-setup'
+    if ($null -ne $guide -and $null -ne (Find-Button $guide.Hwnd @('立即安装','Install Now','Install'))) { return 'custom-guide' }
+    $wizard = Find-NsisWindow $InstallerPid
+    if ($null -ne $wizard -and $null -ne (Find-NativeControl $wizard.Hwnd $buttonType @('Next >','Next','下一步 >','下一步','Install','安装'))) {
+      return 'native-nsis'
+    }
+    Start-Sleep -Milliseconds 125
+  }
+  foreach ($win in @($guide, $wizard)) {
+    if ($null -ne $win) {
+      Trace-NativeControls $win 'installer-mode-control-dump' 0
+      Capture-Png $win ('unknown-installer-' + $win.ProcessId + '.png')
+    }
+  }
+  Write-Trace 'installer-mode-unknown' @{ visible=@(Get-KeylineWindows) }
+  throw 'Neither graphical installer path showed a recognized first action.'
+}
 function Click-GuideButton([string[]]$Names, [string]$EventName, [int]$Timeout, [string]$Screenshot) {
   $deadline = $clock.ElapsedMilliseconds + 1000 * $Timeout
   while ($clock.ElapsedMilliseconds -lt $deadline) {
@@ -227,6 +369,19 @@ function Click-GuideButton([string[]]$Names, [string]$EventName, [int]$Timeout, 
   throw "Could not find the graphical installer button: $($Names -join ', ')."
 }
 
+function Write-WebViewVersion([string]$Phase) {
+  $client = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+  $keys = @("HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$client", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$client")
+  $versions = @(foreach ($key in $keys) {
+    if (Test-Path -LiteralPath $key) {
+      $version = Get-ItemPropertyValue -LiteralPath $key -Name pv -ErrorAction SilentlyContinue
+      if ($version) { $version }
+    }
+  })
+  Write-Trace 'webview2-runtime' @{ phase=$Phase; registeredVersions=$versions }
+}
+Write-WebViewVersion 'before-installer'
+
 $downloadUri = 'https://github.com/iHeyTang/Keyline/releases/download/v0.4.4/Keyline-Setup-x86_64-pc-windows-msvc.exe'
 $expected = '1c81d91ec78bc8b97d3d1ce6086f66d9ee220447397f29c62671a21bb24201eb'
 Write-Trace 'environment' @{ os = [Environment]::OSVersion.VersionString; session = [Diagnostics.Process]::GetCurrentProcess().SessionId; virtualScreen="$([System.Windows.Forms.SystemInformation]::VirtualScreen)"; optionalCdp=$EnableWebViewCdp.IsPresent }
@@ -247,9 +402,16 @@ if ($EnableWebViewCdp) {
 }
 $setup = Start-Process -FilePath $exe -PassThru
 Write-Trace 'official-installer-launched' @{ pid=$setup.Id }
-Click-GuideButton @('立即安装', 'Install Now', 'Install') 'clicked-install' 40 'guide-before-install.png'
-Click-GuideButton @('打开 Keyline', 'Open Keyline') 'clicked-open' 180 'guide-installed-before-open.png'
+$installerMode = Wait-InstallerMode $setup.Id
+Write-Trace 'installer-mode' @{ choice=$installerMode; pid=$setup.Id }
+if ($installerMode -eq 'custom-guide') {
+  Click-GuideButton @('立即安装', 'Install Now', 'Install') 'clicked-install' 40 'guide-before-install.png'
+  Click-GuideButton @('打开 Keyline', 'Open Keyline') 'clicked-open' 180 'guide-installed-before-open.png'
+} else {
+  Run-NsisWizard $setup.Id
+}
 $afterClick = $clock.ElapsedMilliseconds
+Write-WebViewVersion 'installer-launched-app'
 $deadline = $afterClick + 1000 * $CaptureSeconds
 $workspaceTitle = '^(Keyline 指挥台|Keyline Workspace)$'
 $processSeen = $false
@@ -271,7 +433,9 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
     $sidecar = @($procList | Where-Object ProcessName -eq 'keyline-node')
     if (-not $processSeen -and $app.Count) {
       $processSeen = $true
-      Write-Trace 'installed-process-seen' @{ pids=@($app | Select-Object -ExpandProperty Id); afterOpenMs=$frameStart-$afterClick }
+      $installedImageVersion = $null
+      if (Test-Path -LiteralPath $appPath) { $installedImageVersion = (Get-Item -LiteralPath $appPath).VersionInfo.ProductVersion }
+      Write-Trace 'installed-process-seen' @{ pids=@($app | Select-Object -ExpandProperty Id); afterOpenMs=$frameStart-$afterClick; version=$installedImageVersion; through=$installerMode }
     }
     if (-not $nodeSeen -and $sidecar.Count) {
       $nodeSeen = $true
@@ -321,5 +485,5 @@ if (-not $windowSeen) {
 }
 $installed = Get-Item -LiteralPath $appPath
 if ($installed.VersionInfo.ProductVersion -ne '0.4.4') { throw "Unexpected installed ProductVersion $($installed.VersionInfo.ProductVersion)." }
-Write-Trace 'finished' @{ version=$installed.VersionInfo.ProductVersion; frames=$frame; agentProcessSeen=$nodeSeen; dbSeen=$dbSeen; cliBridgeSeen=$bridgeSeen }
+Write-Trace 'finished' @{ route=$installerMode; version=$installed.VersionInfo.ProductVersion; frames=$frame; agentProcessSeen=$nodeSeen; dbSeen=$dbSeen; cliBridgeSeen=$bridgeSeen }
 Write-Host "Saved graphical Windows installer and first-open evidence in $OutputDirectory"
