@@ -50,6 +50,7 @@ import {
   parseZipDirectory,
   pickSmartVideoPreviewTime,
   resolvePreviewTextForCopy,
+  supportsNativeVideoPoster as supportsNativeVideoPosterForPlatform,
   type ArtifactPreviewKind,
   type TarEntryInfo,
   type ZipEntryInfo,
@@ -106,7 +107,11 @@ const TEXT_PREVIEW_BYTES = 256 * 1024;
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5] as const;
 
 function supportsNativeVideoPoster(name: string): boolean {
-  return isTauri() && /\.(?:mp4|m4v|mov|3gp)$/i.test(name);
+  return supportsNativeVideoPosterForPlatform(
+    name,
+    typeof navigator !== "undefined" ? navigator.platform : "",
+    isTauri(),
+  );
 }
 
 interface MediaDimensions {

@@ -98,12 +98,14 @@ function watchSystemColors(root: HTMLElement) {
 }
 
 function watchPanelMotion(root: HTMLElement, label: "context" | "launcher") {
-  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const nativeFade = navigator.platform.startsWith("Mac");
-  const expanded: Keyframe = { transform: "none", ...(nativeFade ? {} : { opacity: 1 }) };
+  // On Windows, launcher and context are opaque native DWM-rounded windows;
+  // fading or scaling #root inside an opaque HWND flashes the solid window backing.
+  if (!nativeFade) return;
+  const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  const expanded: Keyframe = { transform: "none" };
   const collapsed: Keyframe = {
     transform: label === "context" ? "scale(0.97)" : "translateY(5px) scale(0.976)",
-    ...(nativeFade ? {} : { opacity: 0 }),
   };
   let animation: Animation | undefined;
 
@@ -117,7 +119,7 @@ function watchPanelMotion(root: HTMLElement, label: "context" | "launcher") {
     let from = opening ? collapsed : expanded;
     if (animation?.playState === "running") {
       const current = getComputedStyle(root);
-      from = { transform: current.transform, ...(nativeFade ? {} : { opacity: current.opacity }) };
+      from = { transform: current.transform };
     }
     animation?.cancel();
     animation = root.animate([from, opening ? expanded : collapsed], {

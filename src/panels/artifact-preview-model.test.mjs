@@ -21,6 +21,7 @@ import {
   pickSmartVideoPreviewTime,
   resolvePreviewTextForCopy,
   shouldPreviewArtifactInSidebar,
+  supportsNativeVideoPoster,
   MAX_FULL_TEXT_COPY_BYTES,
 } from "./artifact-preview-model.ts";
 
@@ -469,4 +470,13 @@ test("FilePreviewCore and ArchiveExplorerView wire one-click copy actions for pl
 
   assert.match(artifactCss, /\.agent-file-copy-btn\[data-copied="true"\]/);
   assert.match(artifactCss, /\.agent-zip-copy-btn\b/);
+});
+
+test("supportsNativeVideoPoster is enabled only on macOS Tauri runtimes", () => {
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "MacIntel", true), true);
+  assert.equal(supportsNativeVideoPoster("clip.mov", "MacARM64", true), true);
+  assert.equal(supportsNativeVideoPoster("demo.webm", "MacIntel", true), false);
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "Win32", true), false);
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "Linux x86_64", true), false);
+  assert.equal(supportsNativeVideoPoster("demo.mp4", "MacIntel", false), false);
 });

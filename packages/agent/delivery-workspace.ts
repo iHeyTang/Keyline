@@ -8,14 +8,49 @@ import { localProcessEnv } from "./pi-process.ts";
 const execute = promisify(execFile);
 type Guard = () => void;
 
+function normalizeLocalPathForCompare(p: string): string {
+  const resolved = resolve(p);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function sameLocalPath(a: string, b: string): boolean {
+  return normalizeLocalPathForCompare(a) === normalizeLocalPathForCompare(b);
+}
+
+function isPathInsideDir(child: string, dir: string): boolean {
+  const normDir = normalizeLocalPathForCompare(dir);
+  const normChild = normalizeLocalPathForCompare(child);
+  const suffix = process.platform === "win32" ? "\\" : "/";
+  const prefix = normDir.endsWith(suffix) ? normDir : normDir + suffix;
+  return normChild.startsWith(prefix);
+}
+
+function minimalLocalEnv(homeDir: string): NodeJS.ProcessEnv {
+  if (process.platform === "win32") {
+    return {
+      HOME: homeDir,
+      USERPROFILE: homeDir,
+      PATH: process.env.PATH ?? "",
+      SystemRoot: process.env.SystemRoot ?? "C:\\Windows",
+      ComSpec: process.env.ComSpec ?? "C:\\Windows\\System32\\cmd.exe",
+      TEMP: process.env.TEMP ?? homeDir,
+      TMP: process.env.TMP ?? homeDir,
+    };
+  }
+  return { PATH: "/usr/bin:/bin", HOME: homeDir };
+}
+
 export function requireDelivery(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
 async function runGit(w: DeliveryWorkspace, cwd: string, ...args: string[]) {
   const env: NodeJS.ProcessEnv = w.localOnly ? {
-    HOME: w.cwd, PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_ALLOW_PROTOCOL: "file", GIT_TERMINAL_PROMPT: "0",
+    ...minimalLocalEnv(w.cwd),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null",
+    GIT_ALLOW_PROTOCOL: "file",
+    GIT_TERMINAL_PROMPT: "0",
   } : buildEnhancedShellEnv({ GIT_TERMINAL_PROMPT: "0" });
   for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"]) delete env[key];
   const result = await execute(
@@ -24,6 +59,7 @@ async function runGit(w: DeliveryWorkspace, cwd: string, ...args: string[]) {
     {
       cwd,
       env,
+      windowsHide: true,
       timeout: 60_000,
       maxBuffer: 2_000_000,
     },
@@ -46,13 +82,13 @@ async function verifyDirectory(w: DeliveryWorkspace) {
   const {cwd, directory, branch} = w;
   const git = runGit.bind(null, w);
   requireDelivery(
-    existsSync(directory) && realpathSync(directory) === resolve(directory),
+    existsSync(directory) && sameLocalPath(realpathSync(directory), directory),
     "独立工作区已移动或不可用。",
   );
   const common = (dir: string) => git(dir, "rev-parse", "--path-format=absolute", "--git-common-dir");
   requireDelivery(
-    realpathSync(await common(cwd)) === realpathSync(await common(directory)) &&
-      realpathSync(await git(directory, "rev-parse", "--show-toplevel")) === directory &&
+    sameLocalPath(realpathSync(await common(cwd)), realpathSync(await common(directory))) &&
+      sameLocalPath(realpathSync(await git(directory, "rev-parse", "--show-toplevel")), directory) &&
       (await git(directory, "branch", "--show-current")) === branch,
     "工作区、仓库或专用分支已切换。",
   );
@@ -78,7 +114,7 @@ export async function prepareDeliveryWorkspace(w: DeliveryWorkspace, guard: Guar
     requireDelivery(!w.startSha, "原修复工作区已移除，请人工核对。");
     guard();
     mkdirSync(dirname(directory), { recursive: true, mode: 0o700 });
-    requireDelivery(realpathSync(dirname(directory)) === dirname(directory), "工作区目录已重定向。");
+    requireDelivery(sameLocalPath(realpathSync(dirname(directory)), dirname(directory)), "工作区目录已重定向。");
     await git(cwd, "worktree", "add", "-b", branch, directory, expected);
   }
   await verifyDirectory(w);
@@ -134,12 +170,13 @@ export async function verifyDeliveryCommit(
   guard();
   // Only the literal test command from the local confirmation is executed. Do not
   // render templates, inherit the model's environment, or put test output in notices.
-  const env = w.localOnly ? { PATH: "/usr/bin:/bin", HOME: directory } : localProcessEnv(buildEnhancedShellEnv());
+  const env = w.localOnly ? minimalLocalEnv(directory) : localProcessEnv(buildEnhancedShellEnv());
   const windows = process.platform === "win32";
   const options = windows ? ["/d", "/s", "/c", testCommand] : ["-c", testCommand];
   await execute(windows ? "cmd.exe" : "/bin/sh", options, {
     cwd: directory,
     env: { ...env, CI: "true", GIT_TERMINAL_PROMPT: "0" },
+    windowsHide: true,
     timeout: 600_000,
     signal,
     maxBuffer: 8_388_608,
@@ -167,9 +204,9 @@ export async function commitDeliveryFiles(w: DeliveryWorkspace, files: unknown, 
   for (const path of files) {
     const full = resolve(dir, path);
     requireDelivery(
-      realpathSync(full) === full &&
+      sameLocalPath(realpathSync(full), full) &&
         statSync(full).isFile() &&
-        full.startsWith(dir + (process.platform === "win32" ? "\\" : "/")),
+        isPathInsideDir(full, dir),
       "只允许本任务工作区内的普通文件。",
     );
   }

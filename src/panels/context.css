@@ -15,7 +15,7 @@
   --ctx-hairline-strong: rgb(0 0 0 / 12%);
   --ctx-ink: #18191c;
   --ctx-ink-secondary: #686a70;
-  --ctx-ink-faint: rgb(24 25 28 / 42%);
+  --ctx-ink-faint: rgb(24 25 28 / 65%);
   --ctx-primary-bg: #18191c;
   --ctx-primary-hover: #2d3038;
   --ctx-primary-fg: #ffffff;
@@ -35,7 +35,7 @@
     --ctx-hairline-strong: rgb(255 255 255 / 14%);
     --ctx-ink: #f2f2f5;
     --ctx-ink-secondary: #a1a1aa;
-    --ctx-ink-faint: rgb(242 242 245 / 40%);
+    --ctx-ink-faint: rgb(242 242 245 / 54%);
     --ctx-primary-bg: #f1f2f5;
     --ctx-primary-hover: #ffffff;
     --ctx-primary-fg: #141518;
@@ -55,7 +55,7 @@
   --ctx-hairline-strong: rgb(255 255 255 / 14%);
   --ctx-ink: #f2f2f5;
   --ctx-ink-secondary: #a1a1aa;
-  --ctx-ink-faint: rgb(242 242 245 / 40%);
+  --ctx-ink-faint: rgb(242 242 245 / 54%);
   --ctx-primary-bg: #f1f2f5;
   --ctx-primary-hover: #ffffff;
   --ctx-primary-fg: #141518;
@@ -66,6 +66,30 @@
 
 :root[data-window="context"] .launcher {
   border-radius: 18px;
+}
+
+/* Windows uses native DWM rounded corners on the opaque context HWND; match root
+   backing to the opaque card surface and drop inner CSS corner clipping so no
+   outer gray/dark corner triangles ever show through. */
+:root[data-desktop-platform="windows"][data-window="context"] {
+  --ctx-surface: #ffffff;
+  background: var(--pp-paper-bg, var(--ctx-surface));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-desktop-platform="windows"][data-window="context"]:not([data-keyline-appearance="light"]) {
+    --ctx-surface: #1c1c1e;
+    background: var(--pp-paper-bg, var(--ctx-surface));
+  }
+}
+
+:root[data-desktop-platform="windows"][data-window="context"][data-keyline-appearance="dark"] {
+  --ctx-surface: #1c1c1e;
+  background: var(--pp-paper-bg, var(--ctx-surface));
+}
+
+:root[data-desktop-platform="windows"][data-window="context"] .launcher {
+  border-radius: 0;
 }
 
 .launcher.context-panel {

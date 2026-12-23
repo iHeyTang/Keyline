@@ -18,6 +18,7 @@ interface PinnedToolBoot {
 }
 
 const IS_MACOS = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+const IS_WINDOWS = typeof navigator !== "undefined" && /^win/i.test(navigator.platform);
 
 export function PinnedToolWindow() {
   const { tr } = useI18n();
@@ -68,32 +69,48 @@ export function PinnedToolWindow() {
 
   const errorMessage = error || (hasGenericError ? tr("无法加载工具窗口。", "Unable to load the tool window.") : "");
 
+  const pinButton = (
+    <Tooltip
+      content={alwaysOnTop ? tr("取消窗口置顶", "Unpin from top") : tr("保持窗口始终置顶", "Keep window always on top")}
+      delay="slow"
+      renderAnchor={(props) => (
+        <Button
+          {...props}
+          variant={alwaysOnTop ? "filled" : "glass"}
+          size="small"
+          aria-pressed={alwaysOnTop}
+          onClick={() => { void toggleAlwaysOnTop(); }}
+        >
+          {alwaysOnTop ? tr("已置顶", "Pinned") : tr("置顶", "Pin")}
+        </Button>
+      )}
+    />
+  );
+
   return (
-    <div className="pinned-tool-shell" data-macos={IS_MACOS ? "true" : undefined}>
-      <header className="pinned-tool-header" data-tauri-drag-region>
-        <div className="pinned-tool-title-group" data-tauri-drag-region>
-          <span className="pinned-tool-title" data-tauri-drag-region>
-            {boot?.title || tr("Keyline 工具", "Keyline Tool")}
-          </span>
+    <div
+      className="pinned-tool-shell"
+      data-macos={IS_MACOS ? "true" : undefined}
+      data-windows={IS_WINDOWS ? "true" : undefined}
+    >
+      {IS_WINDOWS ? (
+        <div className="pinned-tool-win-bar">
+          <div className="pinned-tool-actions">
+            {pinButton}
+          </div>
         </div>
-        <div className="pinned-tool-actions">
-          <Tooltip
-            content={alwaysOnTop ? tr("取消窗口置顶", "Unpin from top") : tr("保持窗口始终置顶", "Keep window always on top")}
-            delay="slow"
-            renderAnchor={(props) => (
-              <Button
-                {...props}
-                variant={alwaysOnTop ? "filled" : "glass"}
-                size="small"
-                aria-pressed={alwaysOnTop}
-                onClick={() => { void toggleAlwaysOnTop(); }}
-              >
-                {alwaysOnTop ? tr("已置顶", "Pinned") : tr("置顶", "Pin")}
-              </Button>
-            )}
-          />
-        </div>
-      </header>
+      ) : (
+        <header className="pinned-tool-header" data-tauri-drag-region>
+          <div className="pinned-tool-title-group" data-tauri-drag-region>
+            <span className="pinned-tool-title" data-tauri-drag-region>
+              {boot?.title || tr("Keyline 工具", "Keyline Tool")}
+            </span>
+          </div>
+          <div className="pinned-tool-actions">
+            {pinButton}
+          </div>
+        </header>
+      )}
       <main className="pinned-tool-body">
         {errorMessage ? (
           <div className="a2ui-empty">

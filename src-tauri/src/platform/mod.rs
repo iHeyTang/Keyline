@@ -188,7 +188,7 @@ pub(crate) fn format_parent_label(path: &Path, home: Option<&Path>) -> String {
             return "~".to_owned();
         }
         if let Ok(rel) = parent.strip_prefix(h) {
-            let text = rel.to_string_lossy();
+            let text = rel.to_string_lossy().replace('\\', "/");
             if text.is_empty() {
                 return "~".to_owned();
             }

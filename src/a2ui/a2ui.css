@@ -1800,7 +1800,7 @@
   --pp-hairline-strong: rgb(0 0 0 / 9%);
   --pp-row-hover: rgb(0 0 0 / 2.4%);
   --pp-row-selected: rgb(0 0 0 / 4.8%);
-  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
+  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 62%, transparent);
   --pp-primary-bg: #18191c;
   --pp-primary-hover: #2d3038;
   --pp-accent-fg: #ffffff;
@@ -1815,6 +1815,7 @@
     --pp-hairline-strong: rgb(255 255 255 / 11%);
     --pp-row-hover: rgb(255 255 255 / 3.5%);
     --pp-row-selected: rgb(255 255 255 / 6.5%);
+    --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 54%, transparent);
     --pp-primary-bg: #f1f2f5;
     --pp-primary-hover: #ffffff;
     --pp-accent-fg: #141518;
@@ -1829,6 +1830,7 @@
   --pp-hairline-strong: rgb(255 255 255 / 11%);
   --pp-row-hover: rgb(255 255 255 / 3.5%);
   --pp-row-selected: rgb(255 255 255 / 6.5%);
+  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 54%, transparent);
   --pp-primary-bg: #f1f2f5;
   --pp-primary-hover: #ffffff;
   --pp-accent-fg: #141518;
@@ -1907,6 +1909,19 @@
 
 .pinned-tool-shell[data-macos="true"] .pinned-tool-header {
   padding-left: 84px;
+}
+
+.pinned-tool-win-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 6px 16px 0;
+  background: var(--pp-paper-bg, var(--keyline-surface-canvas));
+  flex-shrink: 0;
+}
+
+.pinned-tool-shell[data-windows="true"] .pinned-tool-body {
+  padding-top: 8px;
 }
 
 .pinned-tool-title-group {

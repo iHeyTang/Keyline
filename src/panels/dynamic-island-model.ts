@@ -958,7 +958,7 @@ export function summarizeRuntimeQuotaRings(
 
 export const ISLAND_STAGE_MARGIN_X = 56;
 export const ISLAND_STAGE_BOTTOM_SHADOW_PAD = 76;
-export const ISLAND_EAR_HIT_PAD = 14;
+export const ISLAND_EAR_HIT_PAD = 16;
 export const ISLAND_COMPACT_EAR_PAD = 12;
 
 export type IslandStageSurface = "compact" | "expanded";

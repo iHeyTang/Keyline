@@ -38,6 +38,8 @@ import { parseMaterialInput, type MaterialInput } from "./material-input.ts";
 import { parseToolRecommendation, type ToolRecommendation } from "./tool-recommendation.ts";
 import { assertAppVersionCompatible } from "./version-compat.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxSettings } from "./os-sandbox.ts";
+import { resolveExecutable } from "./runtime-adapter.ts";
+import { spawnRuntime } from "./runtime-command.ts";
 import {
   buildChecksumsDocument,
   createZipArchive,
@@ -243,9 +245,13 @@ const SAFE_COMMAND_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 const FORBIDDEN_EXEC_COMMANDS = new Set([
   "sh", "bash", "zsh", "dash", "fish", "csh", "tcsh", "ksh",
-  "cmd", "cmd.exe", "powershell", "pwsh",
+  "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta",
   "sudo", "su", "doas", "osascript", "eval", "exec",
 ]);
+
+function normalizeExecCommandName(cmd: string): string {
+  return cmd.trim().toLowerCase().replace(/\.(?:exe|cmd|bat|com|ps1)$/i, "");
+}
 
 const ALLOWED_OS_VALUES = new Set(["macos", "windows", "linux"]);
 const ALLOWED_TRIGGER_INTENTS = new Set<string>(MICRO_TOOL_TRIGGER_INTENTS);
@@ -410,7 +416,7 @@ function validateExecPolicy(raw: unknown): MicroToolExecPolicy | undefined {
       if (!SAFE_COMMAND_NAME_RE.test(cmd)) {
         throw new Error(`manifest.exec.commands 仅支持纯命令名，不允许路径或参数：${cmd}`);
       }
-      if (FORBIDDEN_EXEC_COMMANDS.has(cmd.toLowerCase())) {
+      if (FORBIDDEN_EXEC_COMMANDS.has(normalizeExecCommandName(cmd))) {
         throw new Error(`安全策略禁止在 exec.commands 中直接声明通用 Shell 或提权命令：${cmd}（请改用包内脚本并在 exec.scripts 中声明）。`);
       }
       if (!commands.includes(cmd)) commands.push(cmd);
@@ -1350,6 +1356,7 @@ function supportsNodePermission(nodePath: string): Promise<boolean> {
     const probe = spawn(nodePath, ["--permission", "-e", "process.exit(0)"], {
       env: { NODE_NO_WARNINGS: "1" },
       stdio: "ignore",
+      windowsHide: true,
     });
     const timer = setTimeout(() => {
       probe.kill("SIGKILL");
@@ -1593,10 +1600,10 @@ async function executeWhitelistedToolCommand(params: {
       spawnArgs = argvTail;
     }
   } else if (policy.commands?.includes(target)) {
-    if (!SAFE_COMMAND_NAME_RE.test(target) || FORBIDDEN_EXEC_COMMANDS.has(target.toLowerCase())) {
+    if (!SAFE_COMMAND_NAME_RE.test(target) || FORBIDDEN_EXEC_COMMANDS.has(normalizeExecCommandName(target))) {
       throw new Error(`安全策略拒绝执行命令：${target}`);
     }
-    spawnCommand = target;
+    spawnCommand = process.platform === "win32" ? (resolveExecutable(target) ?? target) : target;
     spawnArgs = argvTail;
   } else {
     throw new Error(`执行被拒绝：「${target}」未在 manifest.json 的 exec 白名单中声明。`);
@@ -1667,12 +1674,18 @@ async function executeWhitelistedToolCommand(params: {
       : "localhost_only",
   });
   return new Promise<MicroToolExecResult>((resolveExec, rejectExec) => {
-    const child = spawn(sandbox.command, sandbox.args, {
-      cwd: execCwd,
-      env,
-      shell: false,
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawnRuntime(sandbox.command, sandbox.args, {
+        cwd: execCwd,
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch (err) {
+      sandbox.cleanup();
+      rejectExec(new Error(`无法执行命令「${target}」：${err instanceof Error ? err.message : String(err)}`));
+      return;
+    }
 
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -2275,6 +2288,7 @@ export async function runMicroToolSandbox(
       cwd: toolDataDir ?? resolvedDir,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
 
     const stderrChunks: Buffer[] = [];
@@ -3103,6 +3117,7 @@ export class MicroToolA2UISessionManager {
       cwd: toolDataDir ?? resolvedDir,
       env: childEnv,
       stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
     });
 
     const sessionId = randomUUID();

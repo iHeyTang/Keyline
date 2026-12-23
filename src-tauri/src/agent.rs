@@ -3562,12 +3562,7 @@ pub(crate) async fn agent_open_terminal_dir(
             .status()
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
-        let opened = Command::new("cmd")
-            .args(["/C", "start", "", "/D"])
-            .arg(&target)
-            .arg("cmd")
-            .status()
-            .is_ok_and(|status| status.success());
+        let opened = crate::platform::open_terminal_dir(&target).is_ok();
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let opened = false;
         opened.then_some(()).ok_or_else(|| {
@@ -4083,7 +4078,8 @@ pub(crate) async fn agent_runtime_open_terminal_login(
             }
             // Pass arguments and environment as process data. In particular, do
             // not write account credentials into a temporary script or argv.
-            let mut child = Command::new(&exe_path)
+            let clean_exe_path = dunce::simplified(&exe_path);
+            let mut child = Command::new(clean_exe_path)
                 .args(args)
                 .envs(validated_env)
                 .creation_flags(CREATE_NEW_CONSOLE)
@@ -4835,10 +4831,17 @@ pub(crate) async fn agent_skill_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该技能目录。",
-                "Unable to open this Skill directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该技能目录。",
+                    "Unable to open this Skill directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该技能目录。",
+                    "Unable to open this Skill directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -4895,10 +4898,17 @@ pub(crate) async fn agent_tool_data_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该小工具数据目录。",
-                "Unable to open this Micro-Tool data directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该小工具数据目录。",
+                    "Unable to open this Micro-Tool data directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该小工具数据目录。",
+                    "Unable to open this Micro-Tool data directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -4953,10 +4963,17 @@ pub(crate) async fn agent_tool_source_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该小工具源码目录。",
-                "Unable to open this Micro-Tool source directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该小工具源码目录。",
+                    "Unable to open this Micro-Tool source directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该小工具源码目录。",
+                    "Unable to open this Micro-Tool source directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -6449,14 +6466,18 @@ pub(crate) async fn agent_workspace_reveal(
         let opened = if target.is_dir() {
             crate::platform::open_app(&target).is_ok()
         } else {
-            Command::new("explorer.exe")
-                .arg(format!("/select,{}", target.display()))
-                .status()
-                .is_ok_and(|status| status.success())
+            crate::platform::reveal_path(&target).is_ok()
         };
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr("无法在访达中打开该路径。", "Unable to reveal this path in Finder.")
-                .into()
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr("无法在访达中打开该路径。", "Unable to reveal this path in Finder.")
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中定位该路径。",
+                    "Unable to reveal this path in File Explorer.",
+                )
+            }
+            .into()
         })
     })
     .await
@@ -6505,10 +6526,17 @@ pub(crate) async fn agent_workspace_open_file(
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(crate::i18n::tr(
-                "出于安全考虑，此类型文件请在访达中查看后手动处理。",
-                "For security reasons, please reveal this file in Finder and handle it manually.",
-            )
+            return Err(if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "出于安全考虑，此类型文件请在访达中查看后手动处理。",
+                    "For security reasons, please reveal this file in Finder and handle it manually.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "出于安全考虑，此类型文件请在资源管理器中查看后手动处理。",
+                    "For security reasons, please reveal this file in File Explorer and handle it manually.",
+                )
+            }
             .into());
         }
         #[cfg(target_os = "macos")]
