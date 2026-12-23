@@ -85,6 +85,8 @@ function RuntimeModelChoices({
   catalog,
   loading,
   loadFailed,
+  allowDefault = true,
+  excludedModelIds,
   onRefresh,
   onSelect,
   onCommit,
@@ -94,6 +96,8 @@ function RuntimeModelChoices({
   catalog: RuntimeModelCatalog | null;
   loading: boolean;
   loadFailed: boolean;
+  allowDefault?: boolean;
+  excludedModelIds?: readonly string[];
   onRefresh: () => void;
   onSelect: (modelId: string) => void;
   onCommit: (modelId: string) => void;
@@ -108,9 +112,18 @@ function RuntimeModelChoices({
   }, []);
 
   const builtin = isKeylineRuntime(provider);
-  const models: RuntimeModelOption[] = catalog?.providerId === provider.id ? catalog.models : [];
+  const excludedSet = useMemo(
+    () => new Set((excludedModelIds ?? []).map((id) => id.trim().toLowerCase()).filter(Boolean)),
+    [excludedModelIds],
+  );
+  const models: RuntimeModelOption[] = useMemo(() => {
+    const raw = catalog?.providerId === provider.id ? catalog.models : [];
+    if (excludedSet.size === 0) return raw;
+    return raw.filter((m) => !excludedSet.has(m.id.trim().toLowerCase()));
+  }, [catalog, provider.id, excludedSet]);
   const trimmedQuery = query.trim();
   const normalizedQuery = trimmedQuery.toLowerCase();
+  const queryExcluded = Boolean(normalizedQuery && excludedSet.has(normalizedQuery));
 
   const filteredModels = useMemo(() => {
     if (!normalizedQuery) return models;
@@ -162,7 +175,7 @@ function RuntimeModelChoices({
               if (e.key !== "Enter") return;
               e.preventDefault();
               const target = runtimeModelFromSearch(provider, filteredModels, trimmedQuery);
-              if (target) onCommit(target);
+              if (target && !excludedSet.has(target.trim().toLowerCase())) onCommit(target);
             }}
           />
           {query && (
@@ -211,7 +224,7 @@ function RuntimeModelChoices({
       {subtitle && <div className="pp-em-model-caption" title={subtitle}>{subtitle}</div>}
 
       <div className="pp-model-list pp-em-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
-        {!trimmedQuery && !defaultUnavailable && (
+        {allowDefault && !trimmedQuery && !defaultUnavailable && (
           <button
             type="button"
             role="option"
@@ -293,7 +306,7 @@ function RuntimeModelChoices({
           );
         })}
 
-        {!builtin && trimmedQuery && !exactMatch && (
+        {!builtin && trimmedQuery && !exactMatch && !queryExcluded && (
           <button
             type="button"
             role="option"
@@ -338,7 +351,7 @@ function compactEngineVersion(raw?: string): string {
   return match ? `v${match[1]}` : raw.trim().slice(0, 18);
 }
 
-function useRuntimeModelCatalog(
+export function useRuntimeModelCatalog(
   provider: RuntimeProviderRecord | undefined,
 ) {
   const builtin = isKeylineRuntime(provider);
@@ -395,6 +408,9 @@ export function RuntimeModelSelect({
   value,
   onChange,
   onStaleModel,
+  allowDefault = true,
+  excludedModelIds,
+  emptyLabel,
   trailingAction,
   statusHint,
   statusTone,
@@ -403,6 +419,9 @@ export function RuntimeModelSelect({
   value: string;
   onChange: (modelId: string) => void;
   onStaleModel?: (id: string | null) => void;
+  allowDefault?: boolean;
+  excludedModelIds?: readonly string[];
+  emptyLabel?: string;
   trailingAction?: ReactNode;
   statusHint?: string;
   statusTone?: "ready" | "warn";
@@ -412,7 +431,10 @@ export function RuntimeModelSelect({
   const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(provider);
 
   const builtin = isKeylineRuntime(provider);
-  const { id: selectedId, label: activeText, stale } = runtimeModelChoice(provider, catalog, value);
+  const { id: selectedId, label: resolvedText, stale } = runtimeModelChoice(provider, catalog, value);
+  const activeText = !selectedId && !allowDefault
+    ? (emptyLabel ?? tr("请选择具体模型", "Select a specific model"))
+    : resolvedText;
 
   useEffect(() => {
     if (catalog?.models.length) onStaleModel?.(stale ? selectedId : null);
@@ -421,11 +443,16 @@ export function RuntimeModelSelect({
   if (!provider || !isExternalRuntimeProvider(provider) || (builtin && !provider.available)) return null;
 
   const select = (id: string) => {
+    if (!allowDefault && !id.trim()) return;
     if (runtimeModelChoice(provider, catalog, id).invalid) return;
     onChange(id);
     setOpen(false);
   };
-  const modelCount = catalog?.models.length ?? 0;
+  const excludedCount = (excludedModelIds ?? []).length;
+  const availableModels = excludedCount > 0 && catalog?.models
+    ? catalog.models.filter((m) => !excludedModelIds!.some((ex) => ex.trim().toLowerCase() === m.id.trim().toLowerCase()))
+    : (catalog?.models ?? []);
+  const modelCount = availableModels.length;
   const metaBadge = loading && modelCount === 0
     ? tr("加载中…", "Loading…")
     : modelCount > 0
@@ -483,6 +510,8 @@ export function RuntimeModelSelect({
               catalog={catalog}
               loading={loading}
               loadFailed={loadFailed}
+              allowDefault={allowDefault}
+              excludedModelIds={excludedModelIds}
               onRefresh={() => fetchCatalog(true)}
               onSelect={select}
               onCommit={select}

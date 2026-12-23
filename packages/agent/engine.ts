@@ -236,7 +236,9 @@ import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
   buildFailoverHandoffPrompt,
   describeFailoverReason,
+  formatFailoverTargetLabel,
   isFailoverEligibleError,
+  isProviderWideFailoverError,
   type FailoverSwitchInfo,
 } from "./runtime-failover.ts";
 import {
@@ -244,11 +246,13 @@ import {
   RuntimePoolScheduler,
   VALID_SLOT_ROLES,
   ensureIsolatedSlotDir,
+  getEngineFailoverRules,
   getPresetPoolPolicy,
   getPresetPoolSlots,
   getProviderSlotMeta,
   isAgentSlotPinned,
   isPrimaryCatalogProvider,
+  matchFailoverRule,
   mergePreservedProviderConfig,
   mergeRuntimePoolPolicyPatch,
   normalizeEngineFailoverPolicy,
@@ -259,6 +263,7 @@ import {
   sanitizeEnvMap,
   validateEnvKey,
   type PooledProviderChainResolution,
+  type RuntimeExecutionTarget,
 } from "./runtime-pool.ts";
 import {
   detectRateLimitFromErrorText,
@@ -668,6 +673,8 @@ export class AgentEngine {
   private readonly runtimeModelCache = new Map<string, {
     revision: string; expiresAt: number; catalog: Promise<RuntimeModelCatalog>;
   }>();
+  private readonly knownDefaultModelByProviderId = new Map<string, string>();
+  private readonly sessionModelByExternalId = new Map<string, string>();
   private readonly keylineAI: KeylineAiAdapter;
   private readonly partnerCreation: PartnerCreationService;
   private readonly acpAdapter = new AcpLocalAdapter();
@@ -9249,7 +9256,9 @@ export class AgentEngine {
     clearInterval(this.engineReserveQuotaTimer);
     this.engineReserveQuotaTimer = undefined;
     const policies = this.readRuntimePoolSettings().failoverByEngine ?? {};
-    if (!Object.values(policies).some((policy) => policy.reservePercent > 0)) return;
+    const hasReserve = (engineKey: string) =>
+      getEngineFailoverRules(policies[engineKey], engineKey).some((rule) => rule.reservePercent > 0);
+    if (!Object.keys(policies).some(hasReserve)) return;
 
     const refresh = () => {
       if (this.closed) return;
@@ -9257,7 +9266,7 @@ export class AgentEngine {
       const providers = this.listExternalProviders().filter((provider) => {
         const preset = provider.preset ?? findRuntimeCatalogEntry(provider)?.preset;
         return (preset === "codex" || preset === "agy" || preset === "keyline")
-          && policies[runtimeEngineKey(provider)]?.reservePercent > 0
+          && hasReserve(runtimeEngineKey(provider))
           && provider.available
           && getProviderSlotMeta(provider).poolRole !== "disabled";
       });
@@ -9296,6 +9305,7 @@ export class AgentEngine {
   private recordProviderRateLimit(
     provider: Pick<RuntimeProviderRecord, "id" | "preset" | "name" | "command">,
     alert: { message: string; detectedAt: number; resetsAt?: number },
+    options?: { model?: string },
   ): void {
     const preset = provider.preset ?? findRuntimeCatalogEntry(provider)?.preset;
     const policy = getPresetPoolPolicy(this.readRuntimePoolSettings(), preset);
@@ -9303,6 +9313,7 @@ export class AgentEngine {
       provider.id,
       alert,
       policy.defaultCooldownMinutes * 60_000,
+      options,
     );
   }
 
@@ -9606,13 +9617,16 @@ export class AgentEngine {
         throw new Error("找不到主执行引擎。");
       }
       const policy = normalizeEngineFailoverPolicy(args.failoverPolicy, key);
-      if (policy.backupEngineKeys.some((backup) =>
-        !providers.some((provider) => runtimeEngineKey(provider) === backup && isEngineBackupSlot(provider)),
-      )) {
-        throw new Error("备用名单包含已移除或停用的执行引擎。");
+      const rules = getEngineFailoverRules(policy, key);
+      const backupKeys = new Set(rules.flatMap((rule) => rule.backups.map((target) => target.engineKey)));
+      for (const backupKey of backupKeys) {
+        if (backupKey === key) continue;
+        if (!providers.some((provider) => runtimeEngineKey(provider) === backupKey && isEngineBackupSlot(provider))) {
+          throw new Error("备用名单包含已移除或停用的执行引擎。");
+        }
       }
       const failoverByEngine = { ...current.failoverByEngine };
-      if (policy.backupEngineKeys.length) {
+      if (rules.length) {
         failoverByEngine[key] = policy;
       } else {
         delete failoverByEngine[key];
@@ -9674,31 +9688,45 @@ export class AgentEngine {
   ): PooledProviderChainResolution {
     const allProviders = this.listExternalProviders();
     const poolSettings = this.readRuntimePoolSettings();
+    const bound = allProviders.find((provider) => provider.id === agent.runtimeProviderId);
+    const primaryModel = (typeof agent.runtimeOverride?.model === "string" && agent.runtimeOverride.model.trim())
+      || (typeof bound?.config?.model === "string" && bound.config.model.trim())
+      || (bound ? this.knownDefaultModelByProviderId.get(bound.id) : undefined)
+      || undefined;
     const resolved = this.runtimePool.resolveEngineProviderChain({
       primaryProviderId: agent.runtimeProviderId,
+      ...(primaryModel ? { primaryModel } : {}),
       pinProviderSlot: isAgentSlotPinned(agent),
       overrideProviderId,
       stickyProviderId: options?.stickyProviderId,
       allProviders,
       poolSettings,
-      getHealth: (p) => this.runtimeQuota.getQuickHealth(p),
+      getHealth: (p, model) => this.runtimeQuota.getQuickHealth(p, undefined, model),
       advanceCursor: options?.advanceCursor ?? true,
     });
     if (resolved.chain.length === 0) {
-      const bound = allProviders.find((provider) => provider.id === agent.runtimeProviderId);
       if (bound?.id === KEYLINE_RUNTIME_ID && !bound.available) {
         throw new Error(this.cloudService.isSignedIn() ? "Keyline AI 暂不可用，请在执行引擎设置中刷新。" : "请先登录 Keyline 账号。");
       }
-      if (bound && poolSettings.failoverByEngine?.[runtimeEngineKey(bound)]?.preferredEngineKey) {
-        throw new Error(`伙伴「${agent.name}」的备用引擎已移除或停用，请在「设置 → 执行引擎」更新备用配置或恢复自动切换。`);
+      if (bound) {
+        const boundKey = runtimeEngineKey(bound);
+        const matchedRule = matchFailoverRule(poolSettings.failoverByEngine?.[boundKey], primaryModel, boundKey);
+        if (matchedRule?.preferredBackup || poolSettings.failoverByEngine?.[boundKey]?.preferredEngineKey) {
+          throw new Error(`伙伴「${agent.name}」的备用模型所属引擎已移除或停用，请在「设置 → 执行引擎」更新备用配置或恢复自动切换。`);
+        }
       }
       throw new Error(`伙伴「${agent.name}」尚未绑定外部执行引擎，请先前往「设置 → 执行引擎」安装并在伙伴设置中绑定本地 CLI / ACP 引擎。`);
     }
     return resolved;
   }
 
+  private resolveExternalTarget(agent: AgentProfile): RuntimeExecutionTarget {
+    const resolved = this.resolveExternalProviderChain(agent, undefined, { advanceCursor: false });
+    return resolved.targets?.[0] ?? { provider: resolved.chain[0]! };
+  }
+
   private resolveExternalProvider(agent: AgentProfile): RuntimeProviderRecord {
-    return this.resolveExternalProviderChain(agent, undefined, { advanceCursor: false }).chain[0]!;
+    return this.resolveExternalTarget(agent).provider;
   }
 
   private readSystemAssistantSettings(): SystemAssistantSettings {
@@ -10081,6 +10109,7 @@ export class AgentEngine {
     const allProviders = this.store.workspace.listProviders();
     const availableProviders = allProviders.filter((p) => p.available);
     let reviewerProvider: RuntimeProviderRecord | undefined;
+    let reviewerTarget: RuntimeExecutionTarget | undefined;
     if (input.reviewerProviderId) {
       reviewerProvider = allProviders.find((p) => p.id === input.reviewerProviderId);
       if (!reviewerProvider) {
@@ -10092,7 +10121,9 @@ export class AgentEngine {
       }
     } else {
       try {
-        reviewerProvider = this.resolveExternalProviderChain(reviewerAgent).chain[0];
+        const resolved = this.resolveExternalProviderChain(reviewerAgent);
+        reviewerTarget = resolved.targets?.[0] ?? (resolved.chain[0] ? { provider: resolved.chain[0] } : undefined);
+        reviewerProvider = reviewerTarget?.provider;
       } catch {
         reviewerProvider = availableProviders[0];
       }
@@ -10210,7 +10241,7 @@ export class AgentEngine {
     });
 
     const isolatedAgent: AgentProfile = {
-      ...resolveRuntimeAttempt(reviewerAgent, reviewerProvider,
+      ...resolveRuntimeAttempt(reviewerAgent, reviewerTarget ?? reviewerProvider,
         this.store.workspace.findProvider(reviewerAgent.runtimeProviderId), this.readRuntimePoolSettings()).agent,
       ...(strictReadOnly ? { executionSafetyMode: "readonly" as const } : {}),
       mcpPolicy: {
@@ -12324,6 +12355,19 @@ export class AgentEngine {
     return { scope, root: selected!, roots };
   }
 
+  private rememberCatalogDefaultModel(providerId: string, catalog: RuntimeModelCatalog): RuntimeModelCatalog {
+    const defaultId = catalog.configuredDefault?.trim()
+      || catalog.models.find((m) => m.isDefault)?.id?.trim()
+      || (providerId === KEYLINE_RUNTIME_ID && catalog.models.length === 1 ? catalog.models[0]?.id?.trim() : "")
+      || "";
+    if (defaultId) {
+      this.knownDefaultModelByProviderId.set(providerId, defaultId);
+    } else {
+      this.knownDefaultModelByProviderId.delete(providerId);
+    }
+    return catalog;
+  }
+
   private async listRuntimeModels(
     providerId: string,
     refresh = false,
@@ -12339,16 +12383,20 @@ export class AgentEngine {
     }
 
     // Cloud models and preferences are scoped to the authenticated device.
-    if (provider.id === KEYLINE_RUNTIME_ID) return this.keylineAI.models(refresh);
+    if (provider.id === KEYLINE_RUNTIME_ID) {
+      return this.rememberCatalogDefaultModel(provider.id, await this.keylineAI.models(refresh));
+    }
     // Slot edits invalidate by ID. Share the pending probe across concurrent
     // routes without letting an old account's result repopulate a changed slot.
     const revision = `${provider.updatedAt}:${provider.command ?? ""}:${provider.detectedVersion ?? ""}`;
     const cached = this.runtimeModelCache.get(provider.id);
-    if (!refresh && cached?.revision === revision && cached.expiresAt > Date.now()) return cached.catalog;
+    if (!refresh && cached?.revision === revision && cached.expiresAt > Date.now()) {
+      return this.rememberCatalogDefaultModel(provider.id, await cached.catalog);
+    }
     const catalog = discoverRuntimeModels(provider, [...GEMINI_CLI_FALLBACK_MODELS]);
     this.runtimeModelCache.set(provider.id, { revision, expiresAt: Date.now() + 60_000, catalog });
     try {
-      return await catalog;
+      return this.rememberCatalogDefaultModel(provider.id, await catalog);
     } catch (error) {
       if (this.runtimeModelCache.get(provider.id)?.catalog === catalog) this.runtimeModelCache.delete(provider.id);
       throw error;
@@ -14178,6 +14226,7 @@ export class AgentEngine {
       }
 
       let providerChain: RuntimeProviderRecord[] = [];
+      let targetChain: RuntimeExecutionTarget[] | undefined;
       let preflightSwitch: FailoverSwitchInfo | undefined;
       try {
         const taskReqId = this.store.background.getTaskRequestId(task.id);
@@ -14191,6 +14240,7 @@ export class AgentEngine {
           advanceCursor: true,
         });
         providerChain = resolved.chain;
+        targetChain = resolved.targets;
         preflightSwitch = resolved.preflightSwitch;
       } catch {
         // Leave queued until the partner is bound to an external CLI / ACP runtime.
@@ -14213,7 +14263,7 @@ export class AgentEngine {
           agentId,
           ...(overrideSafetyMode ? { executionSafetyMode: overrideSafetyMode } : {}),
           ...(task.runtimeProviderId ? { runtimeProviderId: task.runtimeProviderId } : {}),
-        }, agent, provider, task.id, { providerChain, preflightSwitch });
+        }, agent, provider, task.id, { providerChain, targetChain, preflightSwitch });
       } catch (error) {
         this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
         this.publish(this.snapshot(undefined, channelId));
@@ -14250,7 +14300,7 @@ export class AgentEngine {
     const agentId = resolvedAgentId ?? channel.primaryAgentId ?? DEFAULT_AGENT_ID;
     const agent = this.store.workspace.getAgent(agentId);
     const stickySession = this.store.workspace.getActiveSession(channel.id, agent.id, undefined);
-    const { chain: providerChain, preflightSwitch } = this.resolveExternalProviderChain(
+    const { chain: providerChain, targets: targetChain, preflightSwitch } = this.resolveExternalProviderChain(
       agent,
       request.runtimeProviderId,
       {
@@ -14263,7 +14313,7 @@ export class AgentEngine {
       agent,
       providerChain[0]!,
       undefined,
-      { providerChain, preflightSwitch },
+      { providerChain, targetChain, preflightSwitch },
     );
   }
 
@@ -15841,6 +15891,7 @@ export class AgentEngine {
     backgroundTaskId?: string,
     failoverOptions?: {
       providerChain?: RuntimeProviderRecord[];
+      targetChain?: RuntimeExecutionTarget[];
       preflightSwitch?: FailoverSwitchInfo;
       scheduleOutput?: ActiveRun["scheduleOutput"];
     },
@@ -15875,6 +15926,7 @@ export class AgentEngine {
         backgroundTaskId,
         failoverOptions?.providerChain ?? [provider],
         failoverOptions?.preflightSwitch,
+        failoverOptions?.targetChain,
       );
     });
     return { runId: active.id, ...(submission.topicId ? { topicId: submission.topicId } : {}) };
@@ -15889,6 +15941,7 @@ export class AgentEngine {
     backgroundTaskId?: string,
     providerChain: RuntimeProviderRecord[] = [provider],
     preflightSwitch?: FailoverSwitchInfo,
+    targetChain?: RuntimeExecutionTarget[],
   ) {
     const runId = submission.id;
     const channel = this.store.workspace.getChannel(submission.channelId);
@@ -15940,6 +15993,7 @@ export class AgentEngine {
     let resolvedRootTaskId: string | undefined = rootTaskIdEarly;
     let groupContext: GroupContextAttempt | undefined;
     let activeProvider: RuntimeProviderRecord = provider;
+    let activeModel: string | undefined;
     const runStartedAt = Date.now();
 
     const flushStreamingPartial = () => {
@@ -16203,7 +16257,9 @@ export class AgentEngine {
 
       const boundProvider = this.store.workspace.findProvider(agent.runtimeProviderId);
       const poolSettings = this.readRuntimePoolSettings();
-      const { model: configuredModel } = resolveRuntimeAttempt(currentAgent, provider, boundProvider, poolSettings);
+      const initialTarget: RuntimeExecutionTarget = targetChain?.[0] ?? { provider };
+      const { model: configuredModel } = resolveRuntimeAttempt(currentAgent, initialTarget, boundProvider, poolSettings);
+      activeModel = configuredModel;
 
       this.store.event(runId, "started", {
         provider: provider.id,
@@ -16213,12 +16269,18 @@ export class AgentEngine {
       });
 
       if (preflightSwitch) {
+        const fromLabel = formatFailoverTargetLabel(preflightSwitch.fromProvider.name, preflightSwitch.fromModel);
+        const toLabel = formatFailoverTargetLabel(preflightSwitch.toProvider.name, preflightSwitch.toModel);
+        const sameEngineSwitch = preflightSwitch.fromProvider.id === preflightSwitch.toProvider.id
+          || runtimeEngineKey(preflightSwitch.fromProvider) === runtimeEngineKey(preflightSwitch.toProvider);
         this.store.event(runId, "runtime_failover", {
           stage: "preflight",
           fromProviderId: preflightSwitch.fromProvider.id,
           fromProviderName: preflightSwitch.fromProvider.name,
+          ...(preflightSwitch.fromModel ? { fromModel: preflightSwitch.fromModel } : {}),
           toProviderId: preflightSwitch.toProvider.id,
           toProviderName: preflightSwitch.toProvider.name,
+          ...(preflightSwitch.toModel ? { toModel: preflightSwitch.toModel } : {}),
           reason: preflightSwitch.reason,
         });
         if (rootTaskId) {
@@ -16228,14 +16290,18 @@ export class AgentEngine {
             rootTaskId,
             fromAgentId: agent.id,
             kind: "status",
-            subject: `引擎接力：已切换至 ${preflightSwitch.toProvider.name}`,
-            body: `主引擎「${preflightSwitch.fromProvider.name}」（${preflightSwitch.reason}），已改用备选引擎「${preflightSwitch.toProvider.name}」执行。`,
+            subject: `引擎接力：已切换至 ${toLabel}`,
+            body: sameEngineSwitch
+              ? `主模型「${fromLabel}」（${preflightSwitch.reason}），已改用备用模型「${toLabel}」执行。`
+              : `主引擎「${fromLabel}」（${preflightSwitch.reason}），已改用备选引擎「${toLabel}」执行。`,
             metadata: {
               failoverStage: "preflight",
               fromProviderId: preflightSwitch.fromProvider.id,
               fromProviderName: preflightSwitch.fromProvider.name,
+              ...(preflightSwitch.fromModel ? { fromModel: preflightSwitch.fromModel } : {}),
               toProviderId: preflightSwitch.toProvider.id,
               toProviderName: preflightSwitch.toProvider.name,
+              ...(preflightSwitch.toModel ? { toModel: preflightSwitch.toModel } : {}),
               reason: preflightSwitch.reason,
             },
           });
@@ -16297,8 +16363,15 @@ export class AgentEngine {
         }
       }
 
+      const recordedSessionModel = candidateResumeSession
+        ? this.sessionModelByExternalId.get(candidateResumeSession.externalSessionId)
+        : undefined;
+      const sessionModelCompatible = !recordedSessionModel
+        || !configuredModel
+        || recordedSessionModel.toLowerCase() === configuredModel.toLowerCase();
       const matchingSession = candidateResumeSession
         && candidateResumeSession.runtimeProviderId === provider.id
+        && sessionModelCompatible
         && (!backgroundTaskId || candidateResumeSession.cwd === executionWorkspace.cwd)
         ? candidateResumeSession
         : undefined;
@@ -16485,10 +16558,15 @@ export class AgentEngine {
       if (generationPinned && provider.id !== KEYLINE_RUNTIME_ID) {
         throw new Error("本次指定由 Keyline AI 生成，请检查该引擎是否可用。");
       }
-      const runtimeChain = generationPinned || !providerChain.length ? [provider] : providerChain;
-      const orderedChain = deliveryPinned ? runtimeChain.filter(p => p.id === KEYLINE_RUNTIME_ID) : runtimeChain;
-      if (!orderedChain.length) throw new Error("常驻 Issue 维护仅允许 Keyline 内置 AI，请检查该引擎是否可用。");
-      const maxAttempts = Math.min(orderedChain.length, 6);
+      const baseTargets: RuntimeExecutionTarget[] = targetChain?.length
+        ? targetChain
+        : (providerChain.length ? providerChain : [provider]).map((p) => ({ provider: p }));
+      const runtimeTargets = generationPinned ? [baseTargets[0] ?? { provider }] : baseTargets;
+      const orderedTargets = deliveryPinned
+        ? runtimeTargets.filter((target) => target.provider.id === KEYLINE_RUNTIME_ID)
+        : runtimeTargets;
+      if (!orderedTargets.length) throw new Error("常驻 Issue 维护仅允许 Keyline 内置 AI，请检查该引擎是否可用。");
+      const maxAttempts = Math.min(orderedTargets.length, 6);
       const MAX_CAPABILITY_REFRESH_HOPS = 2;
       let capabilityRefreshHops = 0;
       let attemptRunCount = 0;
@@ -16499,12 +16577,14 @@ export class AgentEngine {
       let lastRecordedModel = configuredModel;
 
       for (let attemptIdx = 0; attemptIdx < maxAttempts; attemptIdx++) {
-        const currentProvider = orderedChain[attemptIdx]!;
+        const currentTarget = orderedTargets[attemptIdx]!;
+        const currentProvider = currentTarget.provider;
         activeProvider = currentProvider;
         const attemptAdapter = this.adapterFor(currentProvider);
         const { agent: attemptAgent, model: attemptConfiguredModel } = resolveRuntimeAttempt(
-          currentAgent, currentProvider, boundProvider, poolSettings,
+          currentAgent, currentTarget, boundProvider, poolSettings,
         );
+        activeModel = attemptConfiguredModel;
         if (currentProvider.id !== lastRecordedProviderId || attemptConfiguredModel !== lastRecordedModel) {
           const providerChanged = currentProvider.id !== lastRecordedProviderId;
           lastRecordedProviderId = currentProvider.id;
@@ -17021,6 +17101,15 @@ export class AgentEngine {
                 externalUsage = mergeUsage(externalUsage, { model: event.model });
                 if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
               }
+              if (this.sessionModelByExternalId.size > 500) {
+                this.sessionModelByExternalId.clear();
+              }
+              if (event.model?.trim() || attemptConfiguredModel) {
+                this.sessionModelByExternalId.set(
+                  event.externalSessionId,
+                  event.model?.trim() || attemptConfiguredModel!,
+                );
+              }
               if (groupContext) {
                 groupContext.externalSessionId = event.externalSessionId;
               } else if (!isFreshContextTask) {
@@ -17216,29 +17305,47 @@ export class AgentEngine {
           && attemptIdx + 1 < maxAttempts
           && isFailoverEligibleError(failure)
         ) {
+          const providerWide = isProviderWideFailoverError(failure);
           const rlAlert = detectRateLimitFromErrorText(failure);
           if (rlAlert) {
-            this.recordProviderRateLimit(currentProvider, rlAlert);
+            this.recordProviderRateLimit(
+              currentProvider,
+              rlAlert,
+              providerWide ? undefined : { model: attemptConfiguredModel },
+            );
           }
           // Skip any subsequent candidate that is already unavailable or rate-limited
           let nextIdx = attemptIdx + 1;
           while (nextIdx < maxAttempts) {
-            const candidate = orderedChain[nextIdx]!;
-            const health = this.runtimeQuota.getQuickHealth(candidate);
-            if (candidate.available && health.status !== "rate_limited" && health.status !== "unavailable") {
+            const candidate = orderedTargets[nextIdx]!;
+            if (providerWide && candidate.provider.id === currentProvider.id) {
+              nextIdx += 1;
+              continue;
+            }
+            const candidateModel = resolveRuntimeAttempt(currentAgent, candidate, boundProvider, poolSettings).model;
+            const health = this.runtimeQuota.getQuickHealth(candidate.provider, undefined, candidateModel);
+            if (candidate.provider.available && health.status !== "rate_limited" && health.status !== "unavailable") {
               break;
             }
             nextIdx += 1;
           }
           if (nextIdx < maxAttempts) {
-            const nextProvider = orderedChain[nextIdx]!;
+            const nextTarget = orderedTargets[nextIdx]!;
+            const nextProvider = nextTarget.provider;
+            const nextModel = resolveRuntimeAttempt(currentAgent, nextTarget, boundProvider, poolSettings).model;
+            const fromLabel = formatFailoverTargetLabel(currentProvider.name, attemptConfiguredModel);
+            const toLabel = formatFailoverTargetLabel(nextProvider.name, nextModel);
+            const sameEngineSwitch = currentProvider.id === nextProvider.id
+              || runtimeEngineKey(currentProvider) === runtimeEngineKey(nextProvider);
             const failoverReason = describeFailoverReason(failure);
             this.store.event(runId, "runtime_failover", {
               stage: "mid_run",
               fromProviderId: currentProvider.id,
               fromProviderName: currentProvider.name,
+              ...(attemptConfiguredModel ? { fromModel: attemptConfiguredModel } : {}),
               toProviderId: nextProvider.id,
               toProviderName: nextProvider.name,
+              ...(nextModel ? { toModel: nextModel } : {}),
               reason: failoverReason,
             });
             if (rootTaskId) {
@@ -17248,21 +17355,25 @@ export class AgentEngine {
                 rootTaskId,
                 fromAgentId: agent.id,
                 kind: "status",
-                subject: `引擎自动接力：已切换至 ${nextProvider.name}`,
-                body: `执行引擎「${currentProvider.name}」${failoverReason}，已保留工作区进展并自动切换至备选引擎「${nextProvider.name}」接力继续。`,
+                subject: `引擎自动接力：已切换至 ${toLabel}`,
+                body: sameEngineSwitch
+                  ? `执行模型「${fromLabel}」${failoverReason}，已保留工作区进展并自动切换至备用模型「${toLabel}」接力继续。`
+                  : `执行引擎「${fromLabel}」${failoverReason}，已保留工作区进展并自动切换至备选引擎「${toLabel}」接力继续。`,
                 metadata: {
                   failoverStage: "mid_run",
                   fromProviderId: currentProvider.id,
                   fromProviderName: currentProvider.name,
+                  ...(attemptConfiguredModel ? { fromModel: attemptConfiguredModel } : {}),
                   toProviderId: nextProvider.id,
                   toProviderName: nextProvider.name,
+                  ...(nextModel ? { toModel: nextModel } : {}),
                   reason: failoverReason,
                 },
               });
             }
             currentPrompt = buildFailoverHandoffPrompt({
               originalPrompt: request.text,
-              fromProviderName: currentProvider.name,
+              fromProviderName: fromLabel,
               reason: failoverReason,
               partialText: answer || partial,
             });
@@ -17400,12 +17511,16 @@ export class AgentEngine {
         // Non-fatal usage ledger accounting
       }
       if (status === "completed") {
-        this.runtimeQuota.clearRateLimitAlert(activeProvider.id);
+        this.runtimeQuota.clearRateLimitAlert(activeProvider.id, { model: activeModel });
         this.runtimeQuota.invalidate(activeProvider.id);
       } else if (status === "failed" && failure) {
         const rateLimitAlert = detectRateLimitFromErrorText(failure);
         if (rateLimitAlert) {
-          this.recordProviderRateLimit(activeProvider, rateLimitAlert);
+          this.recordProviderRateLimit(
+            activeProvider,
+            rateLimitAlert,
+            isProviderWideFailoverError(failure) ? undefined : { model: activeModel },
+          );
         }
       }
       this.releaseForegroundRun(active.channelId, active);
@@ -18154,7 +18269,8 @@ export class AgentEngine {
     if (!agent) {
       throw new Error("当前组织尚未创建伙伴，请先在工作台创建第一位伙伴后再使用随境与截屏快办。");
     }
-    const provider = this.resolveExternalProvider(agent);
+    const resolvedTarget = this.resolveExternalTarget(agent);
+    const provider = resolvedTarget.provider;
 
     const ALLOWED_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
     const rawImages = Array.isArray(args.images) ? args.images : [];
@@ -18367,12 +18483,17 @@ export class AgentEngine {
           text: output,
         });
       };
+      const quickAttempt = resolveRuntimeAttempt(
+        agent,
+        resolvedTarget,
+        this.store.workspace.findProvider(agent.runtimeProviderId),
+        this.readRuntimePoolSettings(),
+      );
       try {
         await adapter.run({
           runId: `quick:${streamId}`,
           channelId: DEFAULT_CHANNEL_ID,
-          agent: resolveRuntimeAttempt(agent, provider,
-            this.store.workspace.findProvider(agent.runtimeProviderId), this.readRuntimePoolSettings()).agent,
+          agent: quickAttempt.agent,
           provider,
           cwd,
           prompt: promptParts.join("\n\n"),
@@ -18423,7 +18544,11 @@ export class AgentEngine {
       if (runtimeFailure) {
         const rateLimitAlert = detectRateLimitFromErrorText(runtimeFailure);
         if (rateLimitAlert) {
-          this.recordProviderRateLimit(provider, rateLimitAlert);
+          this.recordProviderRateLimit(
+            provider,
+            rateLimitAlert,
+            isProviderWideFailoverError(runtimeFailure) ? undefined : { model: quickAttempt.model },
+          );
         }
         throw new Error(runtimeFailure);
       }
@@ -18443,7 +18568,7 @@ export class AgentEngine {
       } catch {
         // Non-fatal usage ledger accounting
       }
-      this.runtimeQuota.clearRateLimitAlert(provider.id);
+      this.runtimeQuota.clearRateLimitAlert(provider.id, { model: quickAttempt.model });
       this.runtimeQuota.invalidate(provider.id);
       this.emitCustomEvent?.("quick-stream", {
         ...streamMeta,
@@ -18965,7 +19090,7 @@ export class AgentEngine {
     }
 
     try {
-      const { chain: providerChain, preflightSwitch } = this.resolveExternalProviderChain(agent, task.runtimeProviderId);
+      const { chain: providerChain, targets: targetChain, preflightSwitch } = this.resolveExternalProviderChain(agent, task.runtimeProviderId);
       this.startExternalRun({
         requestId: `background:${task.id}:${crypto.randomUUID()}`,
         text: finalPrompt,
@@ -18973,7 +19098,7 @@ export class AgentEngine {
         connection: { provider: "compatible", model: "local-cli", apiKey: null, baseUrl: "http://127.0.0.1:1/v1" },
         channelId,
         agentId: agent.id,
-      }, agent, providerChain[0]!, task.id, { providerChain, preflightSwitch, scheduleOutput });
+      }, agent, providerChain[0]!, task.id, { providerChain, targetChain, preflightSwitch, scheduleOutput });
     } catch (error) {
       this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
       this.handleAutomationTaskFinished(task.id, "failed", errorMessage(error));

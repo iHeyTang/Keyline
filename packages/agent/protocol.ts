@@ -1084,7 +1084,33 @@ export interface RuntimePresetPoolPolicy {
   defaultCooldownMinutes: number;
 }
 
+export interface RuntimeFailoverTarget {
+  /** Target engine key (`preset:<preset>` or `id:<providerId>`). May equal the main engine key for same-engine model fallback. */
+  engineKey: string;
+  /** Target model ID on that engine. Omitted means the engine's default model (cross-engine only). */
+  model?: string;
+}
+
+export interface RuntimeEngineFailoverRule {
+  /** Stable identifier for the rule. */
+  id: string;
+  /**
+   * Source model IDs on this main engine that trigger this rule.
+   * Empty array means catch-all (all models not matched by a more specific rule).
+   */
+  sourceModels: string[];
+  /** Ordered backup `(engineKey, model)` targets (may include this engine itself or other engines). */
+  backups: RuntimeFailoverTarget[];
+  /** Prefer backups at or below this remaining percentage (0–99). Zero disables early switching. */
+  reservePercent: number;
+  /** Manually route matching new runs to this backup target until automatic routing is restored. */
+  preferredBackup?: RuntimeFailoverTarget;
+}
+
 export interface RuntimeEngineFailoverPolicy {
+  /** Model-scoped failover rules for this main engine (canonical format). */
+  rules?: RuntimeEngineFailoverRule[];
+  /** Legacy compatibility fields mirrored from rules when representable. */
   backupEngineKeys: string[];
   /** Model IDs keyed by backup engine. Missing entries use that engine's default. */
   backupModels?: Record<string, string>;
