@@ -4,7 +4,8 @@ import { RemoteTools } from "./remote-tools.ts";
 import { createHash, randomUUID } from "node:crypto";
 import type { AgentStore } from "../store.ts";
 import { isDeepStrictEqual } from "node:util";
-import { providers } from "../connectors/provider-runtime.ts";
+import { listLegacyConnectorGuidances } from "../connectors/plugins/bundled-capabilities.ts";
+import { getPluginExtensionByCapabilitySlug } from "./plugin-extensions.ts";
 import type { SignalPluginBinding, SignalFlowRule } from "../protocol.ts";
 import { handleCapabilityFlow, isPluginTarget, validatePluginFlow } from "./capability-flows.ts";
 import type { ConnectorManager } from "../connectors/connector-manager.ts";
@@ -13,7 +14,6 @@ import type { KeylinePluginRegistry } from "./plugin-registry.ts";
 import type { KeylinePluginManifest } from "./types.ts";
 import { matchesWebApp, sessionResource } from "./capability-web.ts";
 import type { CapabilityWebApp, CapabilitySite, CapabilityAccount, CapabilityDeclarations, CapabilityIdentity, CapabilityInput, CapabilityReceipt } from "./capability-types.ts";
-import { bundledCapabilityProviders } from "../connectors/plugins/bundled-capabilities.ts";
 import { resourceId } from "./resource-id.ts";
 import { mcpRecovery, mcpPreview } from "./capability-mcp-plan.ts";
 import { CapabilityRuntime, type CapabilityScope, type CapabilityBinding } from "./capability-runtime.ts";
@@ -131,90 +131,248 @@ export class CapabilityHost {
     this.cache = undefined;
   }
 
-  private bindings():CapabilityBinding[] {
+  private bindings(): CapabilityBinding[] {
     // A snapshot lasts only for one synchronous permission check / list render.
     if (this.cache) return this.cache;
-    const {registry,connectors,mcp} = this.deps;
-    const out = bundledCapabilityProviders.map(provider => provider.bind(connectors));
-    for (const {manifest,generation,platforms} of registry.capabilityManifests()) {
-      const {slug,name,version} = manifest;
-      if (out.some(b => b.plugin.slug === slug)) continue;
-      const {accounts,webApps,eventSources,resources} = manifest.contributes as CapabilityDeclarations;
+    const { registry, connectors, mcp } = this.deps;
+    const out: CapabilityBinding[] = [];
+    for (const { capabilitySlug, manifest, generation, platforms } of registry.capabilityManifests()) {
+      const slug = capabilitySlug ?? manifest.slug;
+      const { name, version } = manifest;
+      if (out.some((b) => b.plugin.slug === slug)) continue;
+      const { accounts, eventSources, resources } = manifest.contributes as CapabilityDeclarations;
+      const webApps = (manifest.contributes.webApps ?? []).map((w) => ({ ...w, origins: [...w.origins] }));
       const actions = [...(manifest.contributes.actions ?? [])];
       const remote = this.remote;
-      const principals = new Map<string,string>();
-      const identities:CapabilityIdentity[] = [];
+      const principals = new Map<string, string>();
+      const parentEndpoints = new Map<string, string>();
+      const identities: CapabilityIdentity[] = [];
       for (const a of accounts) {
         if (a.mcpUrl) {
-          const m = mcpAccount(slug,a);
+          const m = mcpAccount(slug, a);
           const identity = this.identities.get(mcpKey(m));
           if (identity) {
             identities.push(identity);
             if (a.mcpDiscovery && identity.connected && !identity.error) actions.push(...remote.actions(identity.endpointId));
-            principals.set(identity.endpointId,identity.endpointId);
+            principals.set(identity.endpointId, identity.endpointId);
           }
         } else {
           const platform = platforms.get(a.connectorId!);
           if (!platform) continue;
-          for (const e of connectors.store.listEndpoints(platform)) {
-            identities.push({account:a.id,endpointId:e.id,title:e.label,connected:e.enabled});
-            principals.set(e.id,JSON.stringify([platform,e.id,e.createdAt,e.externalAppId,e.externalActorId,e.config]));
+          const endpoints = connectors.store.listEndpoints(platform);
+          for (const e of endpoints) {
+            const sub = a.subAccount;
+            const endpointId = sub ? sub.prefix + e.id : e.id;
+            parentEndpoints.set(endpointId, e.id);
+            let homeUrl: string | undefined;
+            if (a.dynamicWebOrigin) {
+              const d = a.dynamicWebOrigin;
+              const rawApi = String(e.config[d.apiBaseConfigKey] || (d.domainConfigKey ? e.config[d.domainConfigKey] : "") || "").trim();
+              const rawWeb = d.webBaseConfigKey ? String(e.config[d.webBaseConfigKey] || "").trim() : "";
+              let resolvedWeb = rawWeb || d.defaultWebBase;
+              if (!rawWeb && rawApi && URL.canParse(rawApi)) {
+                const apiUrl = new URL(rawApi);
+                if (!d.defaultApiHost || apiUrl.hostname !== d.defaultApiHost) resolvedWeb = apiUrl.origin;
+              }
+              if (URL.canParse(resolvedWeb)) {
+                const parsed = new URL(resolvedWeb);
+                if (parsed.protocol === "https:" && !parsed.username && !parsed.password && !parsed.search && !parsed.hash) {
+                  homeUrl = parsed.href;
+                  if (e.enabled && (!a.requireConnectedStatus || e.status === "connected") && (!a.requireExternalActorId || Boolean(e.externalActorId))) {
+                    for (const app of webApps) {
+                      if (app.account === a.id && !app.origins.includes(parsed.origin)) {
+                        app.origins.push(parsed.origin);
+                        app.origins.sort();
+                      }
+                    }
+                  }
+                }
+              }
+            } else if (a.regionalWebApp) {
+              const domain = String(e.config[a.regionalWebApp.domainConfigKey] || "").toLowerCase();
+              const variant = a.regionalWebApp.variants.find((v) => domain.includes(v.matchDomainContains.toLowerCase()));
+              if (variant) homeUrl = variant.homeUrl;
+            }
+            const connected = Boolean(
+              e.enabled
+              && (!a.requireConnectedStatus || e.status === "connected")
+              && (!a.requireExternalActorId || Boolean(e.externalActorId))
+              && (!a.requireExternalAppId || Boolean(e.externalAppId || e.externalActorId))
+              && (!a.connectedConfigFields?.length || a.connectedConfigFields.every((k) => Boolean(String(e.config[k] ?? "").trim())))
+              && (!sub || Boolean(e.config[sub.authorizedConfigField])),
+            );
+            const titleParts = sub
+              ? [
+                  e.label,
+                  a.title,
+                  endpoints.some((other) => other.id !== e.id && other.label === e.label) ? e.externalAppId : "",
+                ]
+              : a.dynamicWebOrigin
+                ? [
+                    e.label,
+                    (() => {
+                      const actor = (a.dynamicWebOrigin.actorConfigKey ? String(e.config[a.dynamicWebOrigin.actorConfigKey] || "") : "") || e.externalActorName || "";
+                      return actor && actor !== e.label ? "@" + actor : "";
+                    })(),
+                    homeUrl && URL.canParse(homeUrl) ? new URL(homeUrl).host : "",
+                  ]
+                : a.requireExternalAppId
+                  ? [
+                      e.label,
+                      e.externalActorName || a.title,
+                      endpoints.some((other) => other.id !== e.id && other.label === e.label) ? e.externalAppId : "",
+                    ]
+                  : [e.label];
+            identities.push({
+              account: a.id,
+              endpointId,
+              parentEndpointId: e.id,
+              title: titleParts.filter(Boolean).join(" · "),
+              connected,
+              ...(homeUrl ? { homeUrl } : {}),
+              ...(sub?.authorization && e.enabled ? { authorization: { ...sub.authorization, endpointId: e.id } } : {}),
+            });
+            if (sub) {
+              principals.set(endpointId, JSON.stringify([
+                e.id, a.id, e.createdAt, e.externalAppId, e.externalActorId, e.config.domain,
+                ...(sub.principalConfigFields ?? []).map((k) => e.config[k]),
+              ]));
+            } else if (a.principalConfigFields?.length) {
+              principals.set(endpointId, JSON.stringify([
+                e.id, a.id, e.createdAt, e.externalAppId, e.externalActorId,
+                ...a.principalConfigFields.map((k) => e.config[k]),
+              ]));
+            } else {
+              principals.set(endpointId, JSON.stringify([platform, e.id, e.createdAt, e.externalAppId, e.externalActorId, e.config]));
+            }
           }
         }
       }
+      const paginatedReads = actions.filter((a) => a.paginated).map((a) => a.id);
+      const legacyMappings = manifest.contributes.legacyTools?.legacyActionMappings ?? [];
       out.push({
-        plugin:{slug,name,version,accounts,actions,resources,eventSources,webApps,identities},
-        principal:ep => JSON.stringify([generation,manifest.author,principals.get(ep)]),
-        recoveryPrincipal:ep => JSON.stringify([manifest.author,principals.get(ep)]),
-        async preview(action,endpointId,input,scope) {
-          if (action.remoteTool && accounts.find(a=>a.id===action.account)?.mcpDiscovery) {
-            return remote.preview(endpointId,scope,action,input,webApps.find(w=>w.account===action.account && w.sessionTarget));
+        plugin: { slug, name, version, accounts, actions, resources, eventSources, webApps, identities },
+        ...(paginatedReads.length ? { paginatedReads } : {}),
+        principal: (ep) => JSON.stringify([generation, manifest.author, principals.get(ep)]),
+        recoveryPrincipal: (ep) => JSON.stringify([manifest.author, principals.get(ep)]),
+        referenceId: (action, input) => {
+          if (!action.referenceIdTemplate) return undefined;
+          const keys = [...action.referenceIdTemplate.matchAll(/\{\{([a-zA-Z0-9_]+)\}\}/g)].map((m) => m[1]!);
+          if (!keys.length || Object.keys(input).length !== keys.length) return undefined;
+          for (const k of keys) {
+            if (typeof input[k] !== "string" || !String(input[k]).trim()) return undefined;
+          }
+          return action.referenceIdTemplate.replace(/\{\{([a-zA-Z0-9_]+)\}\}/g, (_m, k) => String(input[k]));
+        },
+        ...(legacyMappings.length ? {
+          legacyAction: (toolName: string, args: CapabilityInput) => {
+            const effectiveTool = toolName === "github_issue_list" && typeof args.query === "string" && args.query.trim()
+              ? "github_issue_search"
+              : toolName;
+            const mapping = legacyMappings.find((m) => m.legacyTool === effectiveTool);
+            if (!mapping) return undefined;
+            const endpointId = mapping.endpointArg && typeof args[mapping.endpointArg] === "string" && String(args[mapping.endpointArg]).trim()
+              ? String(args[mapping.endpointArg]).trim()
+              : undefined;
+            const mappedInput: CapabilityInput = { ...(mapping.defaults ?? {}) };
+            if (mapping.argMap) {
+              for (const [src, dst] of Object.entries(mapping.argMap)) {
+                if (args[src] !== undefined) {
+                  mappedInput[dst] = dst === "number" && typeof args[src] === "number" ? String(args[src]) : args[src];
+                }
+              }
+            } else {
+              Object.assign(mappedInput, args);
+            }
+            // Extract tableId from Feishu URL query if omitted in legacy call
+            if (typeof mappedInput.urlOrToken === "string" && !mappedInput.tableId && URL.canParse(mappedInput.urlOrToken)) {
+              const t = new URL(mappedInput.urlOrToken).searchParams.get("table");
+              if (t) mappedInput.tableId = t;
+            }
+            const authMode = typeof args.authMode === "string" ? args.authMode : undefined;
+            const actionIds = authMode
+              ? mapping.actionIds.filter((aid) => aid.startsWith(authMode + "."))
+              : [...mapping.actionIds];
+            return {
+              actionIds: actionIds.length ? actionIds : [...mapping.actionIds],
+              ...(endpointId ? { endpointId } : {}),
+              input: mappedInput,
+            };
+          },
+        } : {}),
+        async preview(action, endpointId, input, scope) {
+          if (action.remoteTool && accounts.find((a) => a.id === action.account)?.mcpDiscovery) {
+            return remote.preview(endpointId, scope, action, input, webApps.find((w) => w.account === action.account && w.sessionTarget));
+          }
+          if (action.customPreview) {
+            const a = accounts.find((acc) => acc.id === action.account);
+            const platform = a?.connectorId ? platforms.get(a.connectorId) : undefined;
+            check(a && platform, "缺少预览连接器");
+            const parentEpId = parentEndpoints.get(endpointId) ?? endpointId;
+            return connectors.previewCapability(parentEpId, platform, {
+              actionId: action.id,
+              handler: action.handler,
+              account: action.account,
+              accountEndpointId: endpointId,
+              input,
+              scope,
+            });
           }
           if (!action.previewAction) return;
-          const a = accounts.find(a => a.id === action.account);
-          const read = actions.find(r => r.account === a?.id && r.resource === action.resource &&
+          const a = accounts.find((acc) => acc.id === action.account);
+          const read = actions.find((r) => r.account === a?.id && r.resource === action.resource &&
             r.resourceKey === action.resourceKey && r.risk === "read" && r.id === action.previewAction);
-          check(a && read,"缺少同一资源的只读预览");
-          // Only pass declared preview parameters. The review may display sensitive
-          // original values, so this return value stays in the local approval UI.
+          check(a && read, "缺少同一资源的只读预览");
           const args = Object.fromEntries(Object.entries(input).filter(([k]) =>
-            Object.hasOwn(read.inputSchema.properties,k) && (!a.mcpPlan || k === action.resourceKey)));
-          validateInput(read,args);
+            Object.hasOwn(read.inputSchema.properties, k) && (!a.mcpPlan || k === action.resourceKey)));
+          validateInput(read, args);
           const requestId = randomUUID();
           if (a.mcpUrl) {
-            const account = mcpAccount(slug,a);
+            const account = mcpAccount(slug, a);
             const state = await mcp.status(account);
-            check(state.connected && state.identity && endpointId.endsWith(":" + state.identity),"授权身份已变化");
-            const result = await mcp.invoke(account,{handler:read.handler,risk:"read",input:args,requestId});
-            return a.mcpPlan ? mcpPreview(a.mcpPlan,result,input) : result.data;
+            check(state.connected && state.identity && endpointId.endsWith(":" + state.identity), "授权身份已变化");
+            const result = await mcp.invoke(account, { handler: read.handler, risk: "read", input: args, requestId });
+            return a.mcpPlan ? mcpPreview(a.mcpPlan, result, input) : result.data;
           }
           const platform = platforms.get(a.connectorId!);
-          check(platform,"缺少预览连接器");
-          const result = await connectors.invokeCapability(endpointId,platform,{
-            actionId:read.id,handler:read.handler,input:args,requestId,
+          check(platform, "缺少预览连接器");
+          const parentEpId = parentEndpoints.get(endpointId) ?? endpointId;
+          const result = await connectors.invokeCapability(parentEpId, platform, {
+            actionId: read.id,
+            handler: read.handler,
+            account: read.account,
+            accountEndpointId: endpointId,
+            input: args,
+            requestId,
           });
-          check(isRecord(result) && isRecord(result.data),"无法取得原始数据，已停止操作");
+          check(isRecord(result) && isRecord(result.data), "无法取得原始数据，已停止操作");
           return result.data;
         },
-        recovery:(action,input,requestId) => action.risk === "paid"
-          ? mcpRecovery(accounts.find(a => a.id === action.account)?.mcpPlan,input,requestId) : undefined,
-        run:async (action,endpointId,input,requestId,beforeDispatch,approved,scope) => {
-          const a = accounts.find(a => a.id === action.account)!;
-          const {handler,risk} = action;
+        recovery: (action, input, requestId) => action.risk === "paid"
+          ? mcpRecovery(accounts.find((a) => a.id === action.account)?.mcpPlan, input, requestId) : undefined,
+        run: async (action, endpointId, input, requestId, beforeDispatch, approved, scope) => {
+          const a = accounts.find((acc) => acc.id === action.account)!;
+          const { handler, risk } = action;
           if (a.mcpUrl) {
-            const account = mcpAccount(slug,a);
+            const account = mcpAccount(slug, a);
             const state = await mcp.status(account);
-            check(state.connected && state.identity && endpointId.endsWith(":" + state.identity),"授权身份已变化");
+            check(state.connected && state.identity && endpointId.endsWith(":" + state.identity), "授权身份已变化");
             if (a.mcpDiscovery) {
-              check(scope && this.safeScope(scope),"请使用伙伴的本地会话");
-              return remote.invoke(endpointId,scope,action,input,beforeDispatch,approved,
-                webApps.find(w=>w.account===action.account && w.sessionTarget));
+              check(scope && this.safeScope(scope), "请使用伙伴的本地会话");
+              return remote.invoke(endpointId, scope, action, input, beforeDispatch, approved,
+                webApps.find((w) => w.account === action.account && w.sessionTarget));
             }
-            return mcp.invoke(account,{handler,risk,input,requestId,beforeDispatch});
+            return mcp.invoke(account, { handler, risk, input, requestId, beforeDispatch });
           }
           const platform = platforms.get(a.connectorId!);
-          check(platform,"缺少连接器");
-          return connectors.invokeCapability(endpointId,platform,{actionId:action.id,handler,input,requestId});
+          check(platform, "缺少连接器");
+          const parentEpId = parentEndpoints.get(endpointId) ?? endpointId;
+          return connectors.invokeCapability(
+            parentEpId,
+            platform,
+            { actionId: action.id, handler, account: action.account, accountEndpointId: endpointId, input, requestId },
+            { beforeDispatch, approvedPreview: approved, scope: scope as Record<string, unknown> | undefined },
+          );
         },
       });
     }
@@ -394,9 +552,8 @@ export class CapabilityHost {
 
   legacyContext(s?: CapabilityScope) {
     const hidden = new Set<string>();
-    const guides = bundledCapabilityProviders.flatMap(({ slug, legacy }) => {
-      if (!legacy) return [];
-      if (!s?.agentId || !this.managesProvider(slug,s.agentId)) return [legacy];
+    const guides = listLegacyConnectorGuidances().flatMap((legacy) => {
+      if (!s?.agentId || !this.managesProvider(legacy.slug, s.agentId)) return [legacy];
       for (const id of legacy.skillIds) hidden.add(id);
       return [];
     });
@@ -525,6 +682,19 @@ export class CapabilityHost {
     }
   }
 
+  private resolveFixedPollInput(slug: string, sourceId: string | undefined, filters: Record<string, string> | undefined) {
+    const plugin = this.bindings().find((b) => b.plugin.slug === slug)?.plugin;
+    const source = plugin?.eventSources.find((e) => e.id === sourceId);
+    if (!source?.pollInputFields?.length) return undefined;
+    const out: Record<string, string> = {};
+    for (const key of source.pollInputFields) {
+      const val = filters?.[key]?.trim();
+      check(val, `请填写订阅筛选参数：${key}`);
+      out[key] = val;
+    }
+    return out;
+  }
+
   private authorizeFlow(target:SignalPluginBinding,platform:string) {
     const { endpointId,agentId,channelId,slug,actionId } = target;
     const ep = this.deps.connectors.store.getEndpoint(endpointId);
@@ -541,13 +711,12 @@ export class CapabilityHost {
         (!target.delivery || (action.risk === "read" && event.changeDigest && event.actionId === action.id)) &&
         Object.keys(target.filters ?? {}).every(key => event.filters?.some(f => f.key === key))).length === 1,
       "缺少唯一匹配的业务事件声明");
-    const provider = providers.find(p=>p.capability?.slug === slug);
-    const fixed = provider?.capability?.pollInput;
-    const input = fixed?.(target.sourceId ?? "",target.filters ?? {});
+    const input = this.resolveFixedPollInput(slug, target.sourceId, target.filters);
     if (input) {
-      check(provider?.meta.platform === platform && action.risk === "read", "订阅账号或动作不匹配");
-      validateInput(action,input);
-      binding?.validateTarget?.(action,input);
+      const ext = getPluginExtensionByCapabilitySlug(slug);
+      check(Boolean(platform && ext?.platforms.includes(platform as import("../connectors/types.ts").ConnectorPlatform)) && action.risk === "read", "订阅账号或动作不匹配");
+      validateInput(action, input);
+      binding?.validateTarget?.(action, input);
     }
     check(this.runtime.activeGrants(agentId).some(g => g.slug === slug && g.agentId === agentId &&
       g.actionId === actionId && g.endpointId === endpointId && !g.projectId &&
@@ -557,8 +726,7 @@ export class CapabilityHost {
 
   async pollSubscription(flow: SignalFlowRule) {
     const {binding,sourcePlatform} = validatePluginFlow(flow);
-    const provider = providers.find(p => p.capability?.slug === binding.slug);
-    const input = provider?.capability?.pollInput?.(binding.sourceId ?? "", binding.filters ?? {});
+    const input = this.resolveFixedPollInput(binding.slug, binding.sourceId, binding.filters);
     check(input && isPluginTarget(flow.target) && isDeepStrictEqual(input,flow.target.paramsTemplate),
       "订阅对象已变更，请重新设置");
     const current = () => {
@@ -618,13 +786,13 @@ export class CapabilityHost {
               }
             }
           }
-          const provider = providers.find(p => p.capability?.slug === args.slug);
-          const fixed = provider?.capability?.pollInput;
-          if (fixed) {
-            const selected = Object.fromEntries(Object.entries(isRecord(filters) ? filters : {}).map(([key,v])=>[key,text(v) ?? ""]));
-            args = {...args, filters, paramsTemplate:fixed(source.id,selected), platform:provider.meta.platform};
+          const selected = Object.fromEntries(Object.entries(isRecord(filters) ? filters : {}).map(([key, v]) => [key, text(v) ?? ""]));
+          const fixedInput = this.resolveFixedPollInput(id(args.slug), source.id, selected);
+          if (fixedInput) {
+            const ext = getPluginExtensionByCapabilitySlug(id(args.slug));
+            args = { ...args, filters, paramsTemplate: fixedInput, ...(ext?.primaryPlatform ? { platform: ext.primaryPlatform } : {}) };
           } else {
-            args = {...args, filters, paramsTemplate:source.paramsTemplate};
+            args = { ...args, filters, paramsTemplate: source.paramsTemplate };
           }
         }
         return handleCapabilityFlow(this.deps.store.signalFlows, method, args,

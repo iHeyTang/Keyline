@@ -3,10 +3,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { ConnectorManager } from "./connectors/connector-manager.ts";
-import { packageDigest } from "./connectors/provider-loader.ts";
-import { historicalProviderPins } from "./connectors/provider-trust.ts";
 import { CapabilityRuntime } from "./plugins/capability-runtime.ts";
-import { KeylinePluginRegistry, packKeylinePluginDir } from "./plugins/plugin-registry.ts";
+import { KeylinePluginRegistry, packKeylinePluginDir, validateKeylinePluginManifest } from "./plugins/plugin-registry.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
@@ -252,18 +250,45 @@ test("ConnectorManager reuses existing migrated channel_id instead of splitting 
   assert.equal(links[0].channelId, legacyChannelId);
 });
 
-test("historicalProviderPins retainInstallation protects legacy keyline-provider-github against accidental keyline-github overwrite", async (t) => {
-  const retained = historicalProviderPins.find((p) => p.retainInstallation && p.slug === "keyline-provider-github");
-  assert.ok(retained, "expected retained keyline-provider-github pin");
-  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-provider-retain-");
+test("legacy in-process contributes.provider manifests are rejected and skipped safely on startup", async (t) => {
+  assert.throws(
+    () => validateKeylinePluginManifest({
+      schemaVersion: 3,
+      kind: "plugin",
+      slug: "keyline-github",
+      name: "GitHub",
+      shortName: "GitHub",
+      version: "1.4.1",
+      category: "开发协作",
+      tagline: "legacy",
+      riskLevel: "elevated",
+      runtime: { mode: "sandbox-fn", transport: "stdio", entry: "provider.cjs", permissions: ["net:all"] },
+      contributes: { provider: { id: "github", entry: "provider.cjs" } },
+    }),
+    /已停止支持主进程内 provider 加载/,
+  );
+
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-legacy-provider-skip-");
   const dataDir = join(dir, "data");
   mkdirSync(join(dataDir, "plugins", "keyline-provider-github"), { recursive: true });
+  writeFileSync(join(dataDir, "plugins", "keyline-provider-github", "manifest.json"), JSON.stringify({
+    schemaVersion: 3,
+    kind: "plugin",
+    slug: "keyline-provider-github",
+    name: "GitHub",
+    shortName: "GitHub",
+    version: "1.4.0",
+    category: "开发协作",
+    tagline: "legacy",
+    riskLevel: "elevated",
+    runtime: { mode: "sandbox-fn", transport: "stdio", entry: "provider.cjs", permissions: ["net:all"] },
+    contributes: { provider: { id: "github", entry: "provider.cjs" } },
+  }));
   writeFileSync(join(dataDir, "plugins", "registry.json"), JSON.stringify({
     version: 1,
     plugins: {
       "keyline-provider-github": {
         slug: "keyline-provider-github",
-        installDigest: retained.digest,
         enabled: true,
         installedAt: 1,
         updatedAt: 1,
@@ -275,8 +300,6 @@ test("historicalProviderPins retainInstallation protects legacy keyline-provider
   }));
   const registry = new KeylinePluginRegistry({ dataDir, disableSandbox: true });
   onCleanup(() => registry.stopAll());
-
-  // Verify packageDigest helper is wired and retained entry is tracked under legacy slug
-  assert.equal(typeof packageDigest, "function");
-  assert.equal(registry.getPlugin("keyline-github"), null);
+  const loaded = registry.loadInstalledPlugins();
+  assert.equal(loaded.length, 0);
 });

@@ -1,4 +1,4 @@
-import { providers as connectorProviders } from "./connectors/provider-runtime.ts";
+import { getPluginExtensionByPlatform } from "./plugins/plugin-extensions.ts";
 import { getDynamicPlatformMetadata } from "./connectors/types.ts";
 import {
   boundText,
@@ -209,7 +209,7 @@ export function formatPartnerRosterLine(
     const connText = capability.connectors
       .slice(0, 4)
       .map((c) => {
-        const p = connectorProviders.find(p => p.meta.platform === c.platform)?.meta.shortName ?? getDynamicPlatformMetadata(c.platform)?.shortName ?? c.platform;
+        const p = getPluginExtensionByPlatform(c.platform)?.connectorMetas[0]?.shortName ?? getDynamicPlatformMetadata(c.platform)?.shortName ?? c.platform;
         const m = c.modes.map((mode) => MODE_LABELS[mode] ?? mode).join("/");
         const base = m ? `${p}(${m})` : p;
         const details: string[] = [];

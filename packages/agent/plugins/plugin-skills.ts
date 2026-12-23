@@ -29,10 +29,12 @@ export function inspectPluginSkills(
   manifest: KeylinePluginManifest,
   entries: readonly ZipReadEntry[],
   packageDir = "",
-): { skills: PluginSkillSource[]; digest?: string } {
+): { skills: PluginSkillSource[]; legacySkills: PluginSkillSource[]; digest?: string } {
   const { contributes, runtime } = manifest;
-  const declarations = contributes.skills;
-  if (!declarations?.length) return { skills: [] };
+  const primaryDeclarations = contributes.skills ?? [];
+  const legacyDeclarations = contributes.legacySkills ?? [];
+  const declarations = [...primaryDeclarations, ...legacyDeclarations];
+  if (!declarations.length) return { skills: [], legacySkills: [] };
   const entrypoints = [
     runtime.entry, runtime.sidecar?.command,
     ...(contributes.workspacePanels ?? []).map(panel => panel.entry),
@@ -69,7 +71,7 @@ export function inspectPluginSkills(
       text(data, name);
     }
   }
-  const skills = declarations.map(({id, path, title, summary, actionIds}) => {
+  const parseDecl = (list: readonly import("./capability-types.ts").CapabilitySkillDeclaration[]) => list.map(({id, path, title, summary, actionIds}) => {
     const doc = documents.get(id);
     if (!doc) throw new Error(`插件包缺少技能入口：${path}`);
     const parsed = parseSkill(text(doc, path), "custom");
@@ -82,11 +84,13 @@ export function inspectPluginSkills(
       directory: join(packageDir, "skills", id),
     };
   });
+  const skills = parseDecl(primaryDeclarations);
+  const legacySkills = parseDecl(legacyDeclarations);
 
   // Directory imports may have no checksums.json. Pin the declared content and
   // grant requirements independently in the registry, outside the plugin tree.
   const digest = createHash("sha256").update(JSON.stringify([
-    manifest.slug, manifest.version, declarations, buildChecksumsDocument(files),
+    manifest.slug, manifest.version, primaryDeclarations, legacyDeclarations, buildChecksumsDocument(files),
   ])).digest("hex");
-  return { skills, digest };
+  return { skills, legacySkills, digest };
 }

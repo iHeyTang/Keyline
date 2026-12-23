@@ -1,5 +1,5 @@
-import {observeProviders} from "./connectors/provider-runtime.ts";
-import { bundledMicroToolMethods, bundledMicroToolHandler, type BundledMicroToolServices } from "./connectors/plugins/bundled-micro-tools.ts";
+import { observePluginExtensions } from "./plugins/plugin-extensions.ts";
+import { bundledMicroToolMethods, bundledMicroToolHandler } from "./connectors/plugins/bundled-micro-tools.ts";
 import type { AuditCategory, SecurityAuditEventInput } from "./audit-store.ts";
 import type {
   AgentProfile,
@@ -565,7 +565,7 @@ const coreHostMethods: readonly MicroToolHostMethodSpec[] = [
 
 export const MICRO_TOOL_HOST_API_SPECS: MicroToolHostMethodSpec[] = [];
 export const MICRO_TOOL_HOST_API_BY_METHOD = new Map<string, MicroToolHostMethodSpec>();
-observeProviders(()=>{
+observePluginExtensions(()=>{
   MICRO_TOOL_HOST_API_SPECS.splice(0,Infinity,...coreHostMethods,...bundledMicroToolMethods);
   MICRO_TOOL_HOST_API_BY_METHOD.clear();
   for(const spec of MICRO_TOOL_HOST_API_SPECS) MICRO_TOOL_HOST_API_BY_METHOD.set(spec.method,spec);
@@ -594,8 +594,7 @@ export interface MicroToolHostApiCall {
 
 export type MicroToolHostApiBridge = (call: MicroToolHostApiCall) => Promise<unknown>;
 
-export interface MicroToolHostApiRuntimeDeps extends BundledMicroToolServices {
-  providerServices?: () => BundledMicroToolServices;
+export interface MicroToolHostApiRuntimeDeps {
   callEngine: (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
   getActiveOrgId: () => string | undefined;
   listProjects: (includeArchived?: boolean) => Array<Record<string, unknown>>;
@@ -873,7 +872,7 @@ async function dispatchHostMethod(
     }
   }
   const handle = bundledMicroToolHandler(method);
-  if (handle) return handle({ ...deps, ...deps.providerServices?.() },method,params,{trimmedString,isPlainObject});
+  if (handle) return handle(method, params);
 
   switch (method) {
     /* ---------- Introspection ---------- */

@@ -2,7 +2,13 @@ import { handleProactiveRevision, recordManualRevision } from "./proactive-revis
 import { saveProactiveDraft, previewProactiveDraft } from "./proactive-drafts.ts";
 import { handleProactiveTool } from "./proactive-tool.ts";
 import { availableListings, officialKitArchive } from "./recommendation-catalog.ts";
-import { providers, providerUI } from "./connectors/provider-runtime.ts";
+import {
+  createPluginHostRequestHandler,
+  listBackgroundRuntimeExtensions,
+  listConnectorProviderUis,
+  resolveWatcherSummaryTarget,
+  type RegisteredPluginExtension,
+} from "./plugins/plugin-extensions.ts";
 import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { WorkbenchReferences } from "./workbench-references.ts";
@@ -45,10 +51,10 @@ import { ConnectorManager, type ConnectorTriggerPayload, type ConnectorTurnOutco
 import { canDelegateMessage, cleanChannelTitle, mentionsMessaging } from "./connectors/plugins/bundled-channels.ts";
 import { normalizeQrOptions } from "./connectors/plugins/bundled-onboarding.ts";
 import { inspectBundledDrafts } from "./connectors/plugins/bundled-automation.ts";
-import { bundledMicroToolServices } from "./connectors/plugins/bundled-micro-tools.ts";
 import {
-  bundledConnectorCallbacks, bundledConnectorRpc, bundledStagedCallbacks, bundledSignalCallbacks,
-  allowPartnerServer, legacyReplyDisabled,
+  bundledConnectorRpc,
+  allowPartnerServer,
+  legacyReplyDisabled,
 } from "./connectors/plugins/bundled-legacy.ts";
 import { judgeGroupReplyWithCompleter } from "./connectors/group-reply-judge.ts";
 import { MAX_CONNECTOR_ATTACHMENTS_PER_MESSAGE, MAX_CONNECTOR_MEDIA_BYTES } from "./connectors/media-utils.ts";
@@ -681,44 +687,53 @@ export class AgentEngine {
   private readonly cliAdapter = new CliProcessAdapter(this.acpAdapter);
   private readonly orchestrator: TeamOrchestrator;
   private readonly folderWatchers: FolderWatcherService;
-  private readonly providerRuntimes = new Map<string,{
-    service:{start():void;sync():void;close():void};
-    removeEndpoint(id:string):void;
-    handle(method:string,args:Record<string,unknown>):unknown;
-    summaryTarget(requestId:string|undefined,title:string):{bindingId:string;explicitChatId?:string;header:string}|undefined;
-  }>();
-  private refreshProviderHooks(replaced?:string) {
-    for(const [id,runtime] of this.providerRuntimes) {
-      if(id!==replaced && providers.some(p=>p.meta.platform===id)) continue;
-      runtime.service.close();
-      this.providerRuntimes.delete(id);
+  private readonly backgroundRuntimeLeases = new Map<string, () => void>();
+  private readonly startedBackgroundRuntimes = new Set<string>();
+  private readonly activeToolGrants = new Map<string, { grant: McpRunGrant; ctx: import("./mcp/types.ts").McpToolContext }>();
+
+  private hasActiveBackgroundWork(ext: RegisteredPluginExtension): boolean {
+    const br = ext.manifest.contributes.backgroundRuntime;
+    if (!br) return false;
+    if (br.syncEntity === "github_watcher") {
+      return this.store.background.listGitHubWatchers().some((w) => w.enabled);
     }
-    for(const p of providers){
-      if(!p.runtime || this.providerRuntimes.has(p.meta.platform)) continue;
-      const runtime=new p.runtime(this.store,this.connectors,{
-        isClosed:()=>this.closed,
-        managesActions:(agentId:string)=>!!p.capability && this.capabilities.managesProvider(p.capability.slug,agentId),
-        changed:(channelId?:string)=>this.publish(this.snapshot(undefined,channelId)),
-        wake:()=>this.tickBackground(),
-        removed:(id:string)=>{
-          if (p.syncEntity) recordSyncTombstone(this.store,p.syncEntity,id);
-          this.markWorkspaceSyncDirty();
-        },
-      });
-      this.providerRuntimes.set(p.meta.platform,runtime);
-      if(replaced) runtime.service.start();
-    }
-    this.mcp.setProviderHooks(bundledConnectorCallbacks({
-      connectors:this.connectors, workspace:this.store.workspace,
-      saveServer:input=>this.saveMcpServerWithSecrets(input),
-      runtime:id=>this.providerRuntimes.get(id),
-      changed:()=>this.publish(this.snapshot()),
-    }));
-    this.stagedActionExecutor.setProviderHooks(bundledStagedCallbacks(this.connectors));
-    this.signalFlows.setProviderHooks(bundledSignalCallbacks(this.connectors));
+    return true;
   }
-  private syncProviderRuntimes() {
-    for(const runtime of this.providerRuntimes.values()) runtime.service.sync();
+
+  private syncProviderRuntimes(mode: "start" | "sync" = "sync") {
+    const active = listBackgroundRuntimeExtensions();
+    const activeSlugs = new Set(active.map((ext) => ext.slug));
+    for (const [slug, release] of this.backgroundRuntimeLeases) {
+      if (activeSlugs.has(slug)) continue;
+      release();
+      this.backgroundRuntimeLeases.delete(slug);
+      this.startedBackgroundRuntimes.delete(slug);
+    }
+    if (this.closed) return;
+    for (const ext of active) {
+      const host = ext.host;
+      if (!host) continue;
+      if (this.hasActiveBackgroundWork(ext)) {
+        if (!this.backgroundRuntimeLeases.has(ext.slug)) {
+          host.acquireLease("runtime:background");
+          this.backgroundRuntimeLeases.set(ext.slug, () => host.releaseLease("runtime:background"));
+        }
+        const alreadyStarted = this.startedBackgroundRuntimes.has(ext.slug);
+        this.startedBackgroundRuntimes.add(ext.slug);
+        const rpcMethod = mode === "start" || !alreadyStarted ? "runtime.start" : "runtime.sync";
+        void host.request(rpcMethod, {}, 15_000).catch(() => {});
+      } else {
+        if (this.startedBackgroundRuntimes.has(ext.slug) && host.isRunning()) {
+          void host.request("runtime.stop", {}, 5_000).catch(() => {});
+        }
+        this.startedBackgroundRuntimes.delete(ext.slug);
+        const release = this.backgroundRuntimeLeases.get(ext.slug);
+        if (release) {
+          release();
+          this.backgroundRuntimeLeases.delete(ext.slug);
+        }
+      }
+    }
   }
   private readonly webWatchers: WebWatcherService;
   readonly signalFlows: SignalFlowEngine;
@@ -1311,11 +1326,11 @@ export class AgentEngine {
       dataDir: store.dataDir,
       connectorManager: this.connectors,
       onProviderChange:(id,active)=>{
-        this.refreshProviderHooks(id);
-        this.signalFlows.sync();
+        this.syncProviderRuntimes("sync");
+        this.signalFlows?.sync();
         this.emitCustomEvent?.("plugin-capabilities-changed",{id,active});
       },
-      onCapabilityRetired: (manifest, uninstall, purge, upgrade) => this.capabilities.retire(manifest,uninstall,purge,upgrade),
+      onCapabilityRetired: (manifest, uninstall, purge, upgrade) => this.capabilities?.retire(manifest,uninstall,purge,upgrade),
       capabilityUpgradeImpact: slug => this.capabilities?.runtime.upgradeImpact(slug),
       onEvent: (ev) => {
         this.emitCustomEvent?.("plugin-event", ev);
@@ -1332,6 +1347,62 @@ export class AgentEngine {
         };
       },
     });
+    this.plugins.setHostRpcHandler(createPluginHostRequestHandler({
+      getStore: () => this.store,
+      getConnectorManager: () => this.connectors,
+      getAgentName: (agentId) => {
+        try {
+          return this.store.workspace.getAgent(agentId).name;
+        } catch {
+          return "";
+        }
+      },
+      onChanged: (channelId) => {
+        if (!this.closed) this.publish(this.snapshot(undefined, channelId));
+      },
+      onWake: () => {
+        if (!this.closed) this.tickBackground();
+      },
+      isClosed: () => this.closed,
+      managesCapabilityProvider: (slug, agentId) => this.capabilities.managesProvider(slug, agentId),
+      invokeLegacyCapabilityAction: (name, args, context) => this.capabilities.legacyAction(name, args, context),
+      saveMcpServer: (input) => this.saveMcpServerWithSecrets(input),
+      requestApproval: async (params) => {
+        const runId = typeof params.runId === "string" ? params.runId : "";
+        const activeGrant = runId ? this.activeToolGrants.get(runId) : undefined;
+        const input = {
+          channelId: String(params.channelId ?? activeGrant?.grant.channelId ?? DEFAULT_CHANNEL_ID),
+          ...(typeof params.taskId === "string"
+            ? { taskId: params.taskId }
+            : activeGrant?.grant.taskId
+              ? { taskId: activeGrant.grant.taskId }
+              : {}),
+          runId: runId || activeGrant?.grant.runId || "",
+          agentId: String(params.agentId ?? activeGrant?.grant.agentId ?? DEFAULT_AGENT_ID),
+          actionKind: (typeof params.actionKind === "string" ? params.actionKind : "external_send") as import("./protocol.ts").ApprovalActionKind,
+          title: String(params.title ?? "确认操作"),
+          ...(typeof params.summary === "string" ? { summary: params.summary } : {}),
+          ...(Array.isArray(params.options) ? { options: params.options as DecisionOption[] } : {}),
+          detail: (params.detail && typeof params.detail === "object" && !Array.isArray(params.detail))
+            ? (params.detail as Record<string, unknown>)
+            : {},
+        };
+        if (activeGrant) {
+          return activeGrant.ctx.callbacks.requestApproval(input);
+        }
+        return this.orchestrator.requestApproval(input);
+      },
+      onStagedActionsChanged: () => {
+        if (!this.closed) this.publish(this.snapshot());
+      },
+      recordSyncTombstone: (entity, id) => {
+        recordSyncTombstone(this.store, entity, id);
+        this.markWorkspaceSyncDirty();
+      },
+      invokePreDispatch: (requestId) => this.plugins.invokePreDispatch(requestId),
+      invokeRepositoryGuard: (guardId) => this.plugins.invokeRepositoryGuard(guardId),
+      handleCardAction: (action) => this.connectors.dispatchPluginCardAction(action),
+    }));
     this.plugins.loadInstalledPlugins();
     this.qrOnboarding.setPluginResolver((platform) => {
       const plugin = this.connectors.tryGetPlugin(platform);
@@ -1626,6 +1697,14 @@ export class AgentEngine {
         this.capabilities.callTool(pluginSlug,toolName,args,context ?? {}) ??
           this.plugins.callPluginAgentTool(pluginSlug, toolName, args, context),
       onListPlugins: () => this.plugins.listPlugins(),
+      registerActiveToolGrant: (grant, ctx) => {
+        this.activeToolGrants.set(grant.runId, { grant, ctx });
+        return () => {
+          if (this.activeToolGrants.get(grant.runId)?.grant === grant) {
+            this.activeToolGrants.delete(grant.runId);
+          }
+        };
+      },
       onInspectPlugin: (source) => this.plugins.inspectImport(source),
       onInstallPlugin: async (source) => {
         const saved = await this.plugins.importPlugin(source);
@@ -2247,7 +2326,6 @@ export class AgentEngine {
         if (!this.closed) this.publish(this.snapshot());
       },
     });
-    this.refreshProviderHooks();
     this.webWatchers = new WebWatcherService({
       store: store.webWatchers,
       onChanged: (watcher, diffSummary, excerpt) => {
@@ -2437,8 +2515,7 @@ export class AgentEngine {
     });
     this.deliveries = this.store.createAutomationDeliveries({
       manager: this.connectors,
-      summaryTarget: (requestId, title) => [...this.providerRuntimes.values()]
-        .map(runtime => runtime.summaryTarget(requestId, title)).find(Boolean),
+      summaryTarget: (requestId, title) => resolveWatcherSummaryTarget(this.store, requestId, title),
       changed: () => { if (!this.closed) this.publish(this.snapshot()); },
     });
     this.stagedUpdate = this.loadStagedUpdateFromDisk();
@@ -2452,7 +2529,7 @@ export class AgentEngine {
         }
         this.connectors.startAllEnabled();
         this.folderWatchers.start();
-        for(const runtime of this.providerRuntimes.values()) runtime.service.start();
+        this.syncProviderRuntimes("start");
         this.webWatchers.start();
         this.signalFlows.start();
         this.repositoryDelivery.start();
@@ -2541,7 +2618,7 @@ export class AgentEngine {
     };
   }
 
-  private buildBoundCapabilitiesPrompt(
+  private async buildBoundCapabilitiesPrompt(
     agent: AgentProfile,
     syncedSkills: readonly {
       id: string;
@@ -2557,7 +2634,7 @@ export class AgentEngine {
     trustScope: ConnectorTrustScope = "owner",
     legacy = this.capabilities.legacyContext(),
     supportsMcp = true,
-  ): string[] {
+  ): Promise<string[]> {
     const sections: string[] = [];
     if (syncedSkills.length > 0) {
       // Keep the mount root out of this stable index. Plugin mounts are scoped
@@ -2625,7 +2702,7 @@ export class AgentEngine {
     }
 
     for (const guide of legacy.guides) {
-      sections.push(...guide.prompt(this.store.connectors, agent, trustScope));
+      sections.push(...await guide.prompt(this.store.connectors, agent, trustScope));
     }
 
     sections.push(
@@ -2910,8 +2987,6 @@ export class AgentEngine {
   }
 
   handle(method: string, args: Record<string, unknown>) {
-    const serviceProvider = providers.find(p=>p.runtimeMethods?.includes(method));
-    if(serviceProvider) return this.providerRuntimes.get(serviceProvider.meta.platform)?.handle(method,args);
     const extension = bundledConnectorRpc(method);
     if (extension) {
       const managed = this.capabilities.legacyAction(method,args,args);
@@ -2920,7 +2995,12 @@ export class AgentEngine {
           !extension.setupMethods.includes(method)) {
         throw new Error("该伙伴已按插件操作授权，请选择对应的已授权工具。");
       }
-      return extension.call(this.connectors,method,args,()=>this.publish(this.snapshot()));
+      return extension.call(args).then((result) => {
+        if (method.includes("watcher")) {
+          this.syncProviderRuntimes("sync");
+        }
+        return result;
+      });
     }
     switch (method) {
       case "skills_list": {
@@ -3238,7 +3318,7 @@ export class AgentEngine {
           : undefined;
         return this.connectors.listEndpointSummaries(platform);
       }
-      case "connector_provider_ui_list": return providerUI();
+      case "connector_provider_ui_list": return listConnectorProviderUis();
       case "connector_platforms_list": {
         return this.connectors.listPlatformCatalog();
       }
@@ -3511,7 +3591,11 @@ export class AgentEngine {
       }
       case "endpoint_delete": {
         const endpointId = validation(args.endpointId, "连接标识", 120);
-        for(const runtime of this.providerRuntimes.values()) runtime.removeEndpoint(endpointId);
+        for (const ext of listBackgroundRuntimeExtensions()) {
+          if (ext.host?.isRunning()) {
+            void ext.host.request("runtime.endpointRemoved", { endpointId }, 10_000).catch(() => {});
+          }
+        }
         return this.connectors.deleteEndpoint(endpointId).then((result) => {
           this.capabilities.invalidateEndpoint(endpointId);
           recordSyncTombstone(this.store, "connector_endpoint", endpointId);
@@ -16774,14 +16858,14 @@ export class AgentEngine {
         }
         const capabilityGuidance = builtin ? [
           ...piCapabilities(syncedSkills, effectiveTrustScope),
-          ...legacy.guides.flatMap(guide => guide.prompt(this.store.connectors, currentAgent, effectiveTrustScope)),
-        ] : this.buildBoundCapabilitiesPrompt(
+          ...(await Promise.all(legacy.guides.map((guide) => guide.prompt(this.store.connectors, currentAgent, effectiveTrustScope)))).flat(),
+        ] : await this.buildBoundCapabilitiesPrompt(
           currentAgent, syncedSkills, extraMcpServers, runtimeSkillsDir, effectiveTrustScope, legacy, supportsMcp,
         );
         capabilityGuidance.push(...pluginGuidance);
         const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, intentText, supportsMcp);
         const connectorTurnGuidance = !peerChannelDelegationGuidance && owner && supportsMcp
-          ? legacy.guides.map(guide => guide.turnPrompt(this.store.connectors, currentAgent, intentText))
+          ? await Promise.all(legacy.guides.map((guide) => guide.turnPrompt(this.store.connectors, currentAgent, intentText)))
           : [];
         const perTurnContext = buildPerTurnContext(currentAgent, currentProvider,
           [...turnHints, ...explicitSkillBlocks], connectorTurnGuidance, turnRelevantMemoryHint);
@@ -16809,7 +16893,7 @@ export class AgentEngine {
           : undefined;
         const runtimeExtraWritableDirs = [
           ...(owner && supportsMcp && !readOnly
-            ? legacy.guides.flatMap(g => g.writableDirs?.(this.store.connectors) ?? [])
+            ? (await Promise.all(legacy.guides.map((g) => g.writableDirs?.(this.store.connectors) ?? []))).flat()
             : []),
           ...(executionWorkspace.extraWritableDirs ?? []),
         ];
@@ -17930,7 +18014,6 @@ export class AgentEngine {
         const orgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
         return this.store.listTaskSchedules(undefined, orgId);
       },
-      providerServices: () => bundledMicroToolServices(this.connectors),
       runTool: async ({ toolId, input, callStack }) => {
         const res = await this.executeRegisteredTool({
           toolId,
@@ -21429,7 +21512,9 @@ export class AgentEngine {
     this.lastWikiCurateAttemptByProject.clear();
     this.wikiWrittenTaskIds.clear();
     this.folderWatchers.close();
-    for(const runtime of this.providerRuntimes.values()) runtime.service.close();
+    for (const release of this.backgroundRuntimeLeases.values()) release();
+    this.backgroundRuntimeLeases.clear();
+    this.startedBackgroundRuntimes.clear();
     this.webWatchers.stop();
     this.signalFlows.stop();
     this.repositoryDelivery.close();

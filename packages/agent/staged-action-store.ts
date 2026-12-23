@@ -1,4 +1,4 @@
-import { providers } from "./connectors/provider-runtime.ts";
+import { getDeclaredActionLabels } from "./plugins/plugin-extensions.ts";
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type {
@@ -43,7 +43,7 @@ export function formatStagedActionTypeLabel(type: StagedActionType): string {
     case "connector_reply": return "发送外部消息";
     case "project_wiki_write": return "写入项目 Wiki";
     case "micro_tool_run": return "运行小工具动作";
-    default: return providers.find(p => p.actionLabels?.[type])?.actionLabels?.[type] ?? type;
+    default: return getDeclaredActionLabels()[type] ?? type;
   }
 }
 

@@ -113,14 +113,16 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
     requireCapability(resources.some(r => r.id === event.resource) && Array.isArray(event.delivery) &&
       event.delivery.length && event.delivery.every(d => ["poll","stream","webhook"].includes(d)), "事件源无效");
     requireCapability(event.changeDigest === undefined || typeof event.changeDigest === "boolean", "变更摘要声明无效");
-    if (event.actionId || event.paramsTemplate || event.filters || event.changeDigest) {
+    if (event.actionId || event.paramsTemplate || event.filters || event.changeDigest || event.pollInputFields) {
       const read = actions.find(a => a.id === event.actionId && a.resource === event.resource &&
         a.expose?.includes("automation") && a.risk === "read");
       requireCapability(read && isRecord(event.paramsTemplate) &&
         Object.entries(event.paramsTemplate).every(([k,v]) => Object.hasOwn(read.inputSchema.properties,k) &&
           typeof v === "string" && v.length <= 1024) &&
         (!event.filters || (Array.isArray(event.filters) && event.filters.length <= 20 &&
-          event.filters.every(f => validId(f.key) && (f.idFormat === undefined || f.idFormat === "uuid") && typeof f.title === "string" && f.title.trim() && f.title.length <= 80))),
+          event.filters.every(f => validId(f.key) && (f.idFormat === undefined || f.idFormat === "uuid") && typeof f.title === "string" && f.title.trim() && f.title.length <= 80))) &&
+        (!event.pollInputFields || (Array.isArray(event.pollInputFields) && event.pollInputFields.length > 0 && event.pollInputFields.length <= 20 &&
+          event.pollInputFields.every(k => typeof k === "string" && Object.hasOwn(read.inputSchema.properties, k)))),
         "事件模板必须对应同一资源的只读动作");
     }
   }
@@ -137,6 +139,15 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
     requireCapability(!action.previewAction || actions.some(f => f.id === action.previewAction && f.risk === "read" &&
       f.account === action.account && f.resource === action.resource && f.resourceKey === action.resourceKey && f.id !== action.id),
       "预览动作必须只读且对应相同账号与资源");
+    if (action.paginated !== undefined) {
+      requireCapability(typeof action.paginated === "boolean", "paginated 声明无效");
+    }
+    if (action.customPreview !== undefined) {
+      requireCapability(typeof action.customPreview === "boolean", "customPreview 声明无效");
+    }
+    if (action.referenceIdTemplate !== undefined) {
+      requireCapability(typeof action.referenceIdTemplate === "string" && action.referenceIdTemplate.length > 0 && action.referenceIdTemplate.length <= 240, "referenceIdTemplate 声明无效");
+    }
     if (action.risk === "paid") {
       requireCapability(action.followUp && action.previewAction && action.resourceKey, "付费动作必须声明预览、目标与原单查询");
       const query = actions.find(f => f.id === action.followUp);

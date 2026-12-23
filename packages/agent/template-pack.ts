@@ -1,6 +1,5 @@
 import { evaluateSignalFilter } from "./signal-flow-engine.ts";
 import { canShareFlow, exportPortableFlow, restorePortableFlow, validatePortableFlows, type PortableFlow } from "./portable-flows.ts";
-import { verifyProviderPackage } from "./connectors/provider-loader.ts";
 import { matchesPluginAcquisition } from "./plugins/acquisition.ts";
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -107,7 +106,7 @@ export interface KpackPluginRefEntry {
   archivePath?: string;
   permissions: string[];
   hasSidecar?: boolean;
-  runtimeMode?: "daemon" | "sandbox-fn";
+  runtimeMode?: "daemon" | "sandbox-fn" | "declarative";
   sidecarCommand?: string;
   sidecarInstallPackage?: string;
   riskLevel?: "standard" | "elevated";
@@ -192,7 +191,6 @@ export interface KpackAutomationDraftEntry {
 }
 
 export interface KpackCompatibility {
-  connectorProvider?: 1;
   pluginSchema: KeylinePluginManifest["schemaVersion"];
   os?: KeylinePluginOs[];
   startOnEnable?: true;
@@ -205,7 +203,6 @@ function pluginRequirements(previews: KeylinePluginImportPreview[]): KpackCompat
     if (preview.pluginSchema && preview.pluginSchema > requirements.pluginSchema) {
       requirements.pluginSchema = preview.pluginSchema;
     }
-    if (preview.connectorProvider) requirements.connectorProvider = 1;
     if (preview.startOnEnable) requirements.startOnEnable = true;
     if (preview.os?.length) {
       const supported = preview.os;
@@ -858,7 +855,6 @@ function inspectPluginArchiveBuffer(
   const manifest: KeylinePluginManifest = validateKeylinePluginManifest(
     JSON.parse(manifestEntry.data.toString("utf8")),
   );
-  verifyProviderPackage(manifest.slug, manifest.contributes.provider?.id, entries);
   const checksumEntry = entries.find((e) => e.name === KTOOL_CHECKSUMS_FILE);
   let checksumVerified = false;
   if (checksumEntry) {
@@ -879,7 +875,6 @@ function inspectPluginArchiveBuffer(
   return {
     format: "kplugin-zip-v1",
     pluginSchema: manifest.schemaVersion,
-    ...(c.provider ? { connectorProvider: 1 as const } : {}),
     ...(manifest.runtime.startOnEnable ? { startOnEnable: true } : {}),
     slug: manifest.slug,
     name: manifest.name,
@@ -897,7 +892,7 @@ function inspectPluginArchiveBuffer(
     riskLevel: manifest.riskLevel,
     ...(manifest.riskNotice ? { riskNotice: manifest.riskNotice } : {}),
     contributionSummary: {
-      connectors: c.provider ? 1 : c.connectors?.length ?? 0,
+      connectors: c.connectors?.length ?? 0,
       workspaceHooks: c.workspaceHooks?.length ?? 0,
       projectSettings: c.projectSettings?.length ?? 0,
       statusBadges: c.statusBadges?.length ?? 0,
@@ -2227,7 +2222,7 @@ export async function installKpackArchive(
     const { name, version, contributes } = record.manifest;
     return {
       slug: record.slug, name, version,
-      hasConnectors: Boolean(contributes.provider || contributes.connectors?.length),
+      hasConnectors: Boolean(contributes.connectors?.length),
     };
   };
   const approvals = options.approvedPluginChanges;

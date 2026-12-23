@@ -1,4 +1,4 @@
-import { observeProviders, providers } from "../connectors/provider-runtime.ts";
+import { getDeclaredReadOnlyTools, observePluginExtensions } from "../plugins/plugin-extensions.ts";
 import type { BundledQrInput } from "../connectors/plugins/bundled-onboarding.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -620,6 +620,8 @@ export interface McpBridgeCallbacks {
     agentId: string;
     toolset: McpToolsetId;
   }) => void;
+  /** Registers an active tool grant so out-of-process legacy plugin tools can request interactive approval via `host.approval.request`. */
+  registerActiveToolGrant?: (grant: McpRunGrant, ctx: McpToolContext) => () => void;
 }
 
 export interface McpToolAnnotations {
@@ -698,12 +700,10 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "wakeup_watch_list",
 ]);
 export const MCP_READ_ONLY_TOOLS = new Set<string>();
-observeProviders(() => {
+observePluginExtensions(() => {
   MCP_READ_ONLY_TOOLS.clear();
   for (const name of CORE_READ_ONLY_TOOLS) MCP_READ_ONLY_TOOLS.add(name);
-  for (const provider of providers) {
-    for (const name of provider.readOnlyTools ?? []) MCP_READ_ONLY_TOOLS.add(name);
-  }
+  for (const name of getDeclaredReadOnlyTools()) MCP_READ_ONLY_TOOLS.add(name);
 });
 
 

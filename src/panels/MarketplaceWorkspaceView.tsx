@@ -99,7 +99,7 @@ function resolveCatalogMinAppVersion(item: MarketplaceCatalogItem): string | und
   const explicit = extractMinAppVersion({ minAppVersion: item.minAppVersion });
   if (explicit) return explicit;
   if (item.kind === "plugin") {
-    return item.compatibility?.connectorProvider ? "0.4.3" : "0.4.0";
+    return (item.compatibility?.pluginSchema ?? 1) >= 4 ? "0.4.3" : "0.4.0";
   }
   return undefined;
 }
