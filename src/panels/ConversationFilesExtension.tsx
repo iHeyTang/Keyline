@@ -40,6 +40,7 @@ import type { WorkbenchSource } from "./workbench-context";
 
 interface FilesTabHandle {
   label: string | null;
+  fileIconKind: ArtifactPreviewKind | null;
   workbenchSource: WorkbenchSource | null;
   loading: boolean;
   canReveal: boolean;
@@ -51,6 +52,7 @@ interface FilesTabHandle {
 
 interface FilesTabMeta {
   label: string | null;
+  fileIconKind: ArtifactPreviewKind | null;
   workbenchSource: WorkbenchSource | null;
   loading: boolean;
   canReveal: boolean;
@@ -1250,6 +1252,15 @@ function ConversationFilesTabPane({
   const tabLabel = inlineDocCreate
     ? tr("新建文档", "New Document")
     : file?.label || null;
+  const fileIconKind: ArtifactPreviewKind | null = inlineDocCreate
+    ? "markdown"
+    : local
+      ? detectArtifactPreviewKind({ name: local.name, mimeType: local.mimeType })
+      : shared?.kind === "doc"
+        ? "markdown"
+        : shared?.kind === "artifact"
+          ? shared.previewKind
+          : null;
   const workbenchSource: WorkbenchSource | null = inlineDocCreate
     ? null
     : file
@@ -1309,6 +1320,7 @@ function ConversationFilesTabPane({
   useEffect(() => {
     onHandleChange(tabKey, {
       label: tabLabel,
+      fileIconKind,
       workbenchSource,
       loading,
       canReveal: Boolean(listing?.exists),
@@ -1321,6 +1333,7 @@ function ConversationFilesTabPane({
     tabKey,
     onHandleChange,
     tabLabel,
+    fileIconKind,
     workbenchSource?.key,
     workbenchSource?.label,
     workbenchSource?.locator,
@@ -1456,6 +1469,7 @@ export function useConversationFilesExtension(
       if (
         prev
         && prev.label === handle.label
+        && prev.fileIconKind === handle.fileIconKind
         && prev.loading === handle.loading
         && prev.canReveal === handle.canReveal
         && prev.workbenchSource?.key === handle.workbenchSource?.key
@@ -1467,6 +1481,7 @@ export function useConversationFilesExtension(
         ...all,
         [tabKey]: {
           label: handle.label,
+          fileIconKind: handle.fileIconKind,
           workbenchSource: handle.workbenchSource,
           loading: handle.loading,
           canReveal: handle.canReveal,
@@ -1492,6 +1507,15 @@ export function useConversationFilesExtension(
     badge: sharedCount,
     workbenchSource: defaultMeta ? defaultMeta.workbenchSource : fallbackSource,
     resolveTabLabel: (tab) => tabMetaById[tab.id]?.label || tr("文件", "Files"),
+    renderTabIcon: (tab) => {
+      const kind = tabMetaById[tab.id]?.fileIconKind;
+      if (!kind) return null;
+      return (
+        <span className="pp-ws-tab-file-icon" data-kind={kind}>
+          <FileTypeIcon kind={kind} />
+        </span>
+      );
+    },
     resolveTabWorkbenchSource: (tab) => (
       tab.id in tabMetaById ? tabMetaById[tab.id]!.workbenchSource : fallbackSource
     ),

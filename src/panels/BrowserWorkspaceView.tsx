@@ -19,6 +19,8 @@ import type {
 import { Tooltip } from "../../packages/ui/index.js";
 import type { BrowserConversationScope } from "../shared/browser-library";
 import { useI18n } from "../shared/i18n";
+import { resolveMatterStatusIconKind } from "../shared/matter-disposition";
+import { MatterStatusGlyph } from "../shared/MatterStatusGlyph";
 import type { ToolContextCapture } from "../shared/tool-view-context";
 import {
   ConversationSidebar,
@@ -349,6 +351,11 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
         const matched = mappedId ? workspaceTasks.find((m) => m.task.id === mappedId) : undefined;
         return matched?.task.title ?? tr("任务", "Tasks");
       },
+      renderTabIcon: (tab) => {
+        const mappedId = tab.id in tabMatterIds ? tabMatterIds[tab.id] : currentTask?.task.id;
+        const matched = mappedId ? workspaceTasks.find((m) => m.task.id === mappedId) : undefined;
+        return matched ? <MatterStatusGlyph kind={resolveMatterStatusIconKind(matched)} /> : null;
+      },
       onTabReselect: (tab) => {
         if (tabMatterIds[tab.id]) {
           setTabMatterIds((all) => ({ ...all, [tab.id]: null }));
@@ -414,6 +421,11 @@ export const BrowserWorkspaceView = memo(function BrowserWorkspaceView({
         const mappedId = tab.id in tabPartnerIds ? tabPartnerIds[tab.id] : currentPartner?.id;
         const matched = mappedId ? roster.find((a) => a.id === mappedId) : undefined;
         return matched?.name ?? tr("伙伴", "Partners");
+      },
+      renderTabIcon: (tab) => {
+        const mappedId = tab.id in tabPartnerIds ? tabPartnerIds[tab.id] : currentPartner?.id;
+        const matched = mappedId ? roster.find((a) => a.id === mappedId) : undefined;
+        return matched ? <PartnerAvatar agent={matched} size="xs" animated={false} /> : null;
       },
       onTabReselect: (tab) => {
         if (tabPartnerIds[tab.id]) {

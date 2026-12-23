@@ -620,6 +620,11 @@ export function useToolWorkbench({
         const matched = mappedId ? workspaceTasks.find((m) => m.task.id === mappedId) : undefined;
         return matched?.task.title ?? tr("任务", "Tasks");
       },
+      renderTabIcon: (tab) => {
+        const mappedId = tab.id in tabMatterIds ? tabMatterIds[tab.id] : current?.task.id;
+        const matched = mappedId ? workspaceTasks.find((m) => m.task.id === mappedId) : undefined;
+        return matched ? <MatterStatusGlyph kind={resolveMatterStatusIconKind(matched)} /> : null;
+      },
       onTabReselect: (tab) => {
         if (tabMatterIds[tab.id]) {
           setTabMatterIds((all) => ({ ...all, [tab.id]: null }));
@@ -685,6 +690,11 @@ export function useToolWorkbench({
         const mappedId = tab.id in tabPartnerIds ? tabPartnerIds[tab.id] : agent?.id;
         const matched = mappedId ? roster.find((a) => !a.archived && a.id === mappedId) : undefined;
         return matched?.name ?? tr("伙伴", "Partners");
+      },
+      renderTabIcon: (tab) => {
+        const mappedId = tab.id in tabPartnerIds ? tabPartnerIds[tab.id] : agent?.id;
+        const matched = mappedId ? roster.find((a) => !a.archived && a.id === mappedId) : undefined;
+        return matched ? <PartnerAvatar agent={matched} size="xs" animated={false} /> : null;
       },
       onTabReselect: (tab) => {
         if (tabPartnerIds[tab.id]) {

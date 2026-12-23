@@ -9,8 +9,11 @@ import {
   browserTabMatchesScope,
   type BrowserConversationScope,
 } from "../shared/browser-library";
+import { requestBrowserFavicons } from "../shared/browser-favicons";
 import { useI18n } from "../shared/i18n";
+import { BrowserFavicon } from "./BrowserFavicon";
 import {
+  SidebarExtensionGlyph,
   SidebarOpenFullGlyph,
   SidebarSettingsGlyph,
   type ConversationSidebarExtension,
@@ -201,6 +204,17 @@ export function useConversationBrowserExtension({
     return tabs.filter((tab) => browserTabMatchesScope(tab, normalizedScope));
   }, [snapshot?.tabs, normalizedScope]);
 
+  // Keep favicons hydrated for background browser tabs even while the browser pane is unmounted.
+  useEffect(() => {
+    if (!enabled) return;
+    const urls = (snapshot?.tabs ?? [])
+      .map((t) => t.url)
+      .filter((u) => /^https?:\/\//i.test(u));
+    if (urls.length > 0) {
+      requestBrowserFavicons(urls);
+    }
+  }, [enabled, snapshot?.tabs]);
+
   const firstAwaitingTab = useMemo(
     () => scopedTabs.find((tab) => tab.controlState === "awaiting_human" || (tab.controlState === "human" && !!tab.owner.runId)) ?? null,
     [scopedTabs],
@@ -221,6 +235,19 @@ export function useConversationBrowserExtension({
       if (liveTitle && liveTitle !== "about:blank") return liveTitle;
       const src = browserWorkbenchSource(liveTab);
       return src?.label || tab.title || tr("浏览器", "Browser");
+    },
+    renderTabIcon: (tab) => {
+      if (!tab.browserTabId) return null;
+      const liveTab = snapshot?.tabs.find((item) => item.tabId === tab.browserTabId);
+      if (!liveTab || !/^https?:\/\//i.test(liveTab.url)) return null;
+      return (
+        <BrowserFavicon
+          url={liveTab.url}
+          size={14}
+          className="pp-ws-tab-favicon"
+          fallback={<SidebarExtensionGlyph kind="browser" size={13} />}
+        />
+      );
     },
     resolveTabWorkbenchSource: (tab) => {
       if (!enabled || !visible || occluded) return null;

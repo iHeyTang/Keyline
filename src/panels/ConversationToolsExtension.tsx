@@ -10,6 +10,7 @@ import type { ConversationSidebarExtension } from "./ConversationSidebar";
 import type { SidebarTabInstance } from "./conversation-sidebar-tabs";
 import { resolveConversationSidebarTools } from "./conversation-tool-routing";
 import { TaskToolBar, TaskToolPicker } from "./TaskToolPicker";
+import { ToolGlyph } from "./ToolGlyph";
 
 // Collapsing an already open task sidebar should not restart the tool. A saved
 // selection must not launch a hidden tool when returning to a collapsed task.
@@ -365,6 +366,12 @@ export function useConversationToolsExtension({
       return tool?.title ?? tabInstance.title ?? tr("工具", "Tools");
     };
 
+    const renderTabIcon = (tabInstance: SidebarTabInstance) => {
+      const { tool } = resolveToolForTab(tabInstance);
+      if (!tool) return null;
+      return <ToolGlyph tool={tool} />;
+    };
+
     const resolveTabWorkbenchSource = (tabInstance: SidebarTabInstance) => {
       const { tool, handoff } = resolveToolForTab(tabInstance);
       if (!tool || choosingTabIds.has(tabInstance.id)) return null;
@@ -474,6 +481,7 @@ export function useConversationToolsExtension({
         ...tab,
         workbenchSource: null,
         resolveTabLabel,
+        renderTabIcon,
         resolveTabWorkbenchSource,
         onTabReselect,
         onTabEscape,
@@ -495,6 +503,7 @@ export function useConversationToolsExtension({
       ...tab,
       workbenchSource: choosing ? null : toolSource(activeTool.id, activeTool.title, hostKey, captureContextRef),
       resolveTabLabel,
+      renderTabIcon,
       resolveTabWorkbenchSource,
       onReselect: taskPickerScope ? (choosing ? dismissPicker : chooseTool) : undefined,
       onTabReselect,

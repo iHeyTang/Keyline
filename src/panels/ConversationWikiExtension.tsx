@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import type { TaskProject } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
 import { useI18n } from "../shared/i18n";
+import { FileTypeIcon } from "./AgentArtifactPreview";
+import { detectArtifactPreviewKind } from "./artifact-preview-model";
 import {
   SidebarFinderGlyph,
   SidebarRefreshGlyph,
@@ -119,6 +121,19 @@ export function useConversationWikiExtension({
         const view = activeViewsByTab[tab.id];
         if (view?.pane === "doc" && view.title?.trim()) return view.title.trim();
         return tr("资料库", "Wiki");
+      },
+      renderTabIcon: (tab) => {
+        const view = activeViewsByTab[tab.id];
+        if (view?.pane !== "doc") return null;
+        const kind = detectArtifactPreviewKind({
+          name: view.relativePath || view.title || "document.md",
+          mimeType: "text/markdown",
+        });
+        return (
+          <span className="pp-ws-tab-file-icon" data-kind={kind}>
+            <FileTypeIcon kind={kind} />
+          </span>
+        );
       },
       resolveTabWorkbenchSource: (tab) => buildWikiSidebarWorkbenchSource(
         project,
