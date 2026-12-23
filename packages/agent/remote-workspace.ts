@@ -10,7 +10,7 @@ const WORKSPACE_METHODS = new Set([
   "organizations_list", "organization_set_active", "organization_upsert", "organization_delete",
   "agents_list", "agent_get", "agent_workspace_info", "agent_upsert", "agent_archive", "agents_reorder",
   "partner_creation_start", "partner_creation_action", "agent_set_secretary", "agent_set_extensions",
-  "channels_list", "channel_get", "channel_create", "channel_update", "channel_members_set", "channel_sessions_list",
+  "channels_list", "channel_get", "channel_create", "channel_update", "channel_mark_viewed", "channel_members_set", "channel_sessions_list",
   "mailbox_list", "mailbox_mark_read", "activity_feed", "inbox_list", "inbox_dismiss",
   "projects_list", "project_upsert", "projects_reorder", "project_set_archived", "project_delete",
   "project_bootstrap_task", "project_pin_document", "project_wiki_tree", "project_wiki_read", "project_wiki_write",
@@ -43,6 +43,7 @@ const WORKSPACE_METHODS = new Set([
 const approvalFields = ["approvalId", "id", "status", "chosenOptionId", "note", "overrideText", "rememberPreference", "preferenceText"];
 const fields = new Map<string, string[]>([
   ["channel_workspace_bundle", ["orgId", "channelId", "includeArchived", "includeSnapshot", "conversationPage", "beforeRunId", "mobile", "mobileVersion"]],
+  ["channel_mark_viewed", ["channelId", "upTo"]],
   ["workbench_reference_create", ["orgId", "scopeId", "kind", "label", "text"]],
   ["snapshot", ["orgId", "channelId", "conversationPage", "beforeRunId"]],
   ["matter_xray", ["orgId", "taskId", "threadPage"]],

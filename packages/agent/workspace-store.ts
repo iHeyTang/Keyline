@@ -411,6 +411,8 @@ export class WorkspaceStore {
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         org_id TEXT,
         last_activity_at INTEGER NOT NULL,
+        last_reply_at INTEGER,
+        last_viewed_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
@@ -2455,6 +2457,8 @@ export class WorkspaceStore {
       archived: Boolean(row.archived),
       ...(members.length ? { members } : {}),
       lastActivityAt: row.last_activity_at,
+      ...(row.last_reply_at !== null && row.last_reply_at !== undefined ? { lastReplyAt: row.last_reply_at } : {}),
+      ...(row.last_viewed_at !== null && row.last_viewed_at !== undefined ? { lastViewedAt: row.last_viewed_at } : {}),
       createdAt: row.created_at,
       updatedAt: row.updated_at,
     };
@@ -2564,6 +2568,24 @@ export class WorkspaceStore {
   touchChannel(channelId: string, at = Date.now()) {
     this.db.prepare("UPDATE channels SET last_activity_at = MAX(last_activity_at, ?), updated_at = MAX(updated_at, ?) WHERE id = ?")
       .run(at, at, channelId);
+  }
+
+  recordChannelReply(channelId: string, at = Date.now()) {
+    this.db.prepare(`UPDATE channels SET
+      last_reply_at = MAX(COALESCE(last_reply_at, 0), ?),
+      last_activity_at = MAX(last_activity_at, ?),
+      updated_at = MAX(updated_at, ?)
+      WHERE id = ?`)
+      .run(at, at, at, channelId);
+  }
+
+  markChannelViewed(channelId: string, at = Date.now()): Channel | undefined {
+    const id = assertId(channelId, "频道标识");
+    const row = this.db.prepare("SELECT id FROM channels WHERE id = ?").get(id);
+    if (!row) return undefined;
+    this.db.prepare("UPDATE channels SET last_viewed_at = MAX(COALESCE(last_viewed_at, 0), ?) WHERE id = ?")
+      .run(at, id);
+    return this.getChannel(id);
   }
 
   // --- Channel Sessions (External CLI Resume Binding) ---

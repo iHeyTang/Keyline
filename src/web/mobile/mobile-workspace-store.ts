@@ -261,6 +261,21 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     }
   }, []);
 
+  const markChannelViewed = useCallback(async (channelId: string, upTo?: number) => {
+    try {
+      const updated = await cloudBridge.invokeCloudWorkspaceRpc<Channel | null>("channel_mark_viewed", {
+        channelId,
+        ...(upTo ? { upTo } : {}),
+      });
+      const viewedAt = updated?.lastViewedAt;
+      if (!viewedAt || updated?.id !== channelId) return;
+      setChannels(prev => prev.map(ch => ch.id === channelId && (ch.lastViewedAt ?? 0) < viewedAt
+        ? { ...ch, lastViewedAt: viewedAt } : ch));
+    } catch {
+      // ignore non-critical channel view ack error
+    }
+  }, []);
+
   const fetchChannelSnapshot = useCallback(async (channelId: string, beforeRunId?: string): Promise<Snapshot> => {
     return cloudBridge.invokeCloudWorkspaceRpc<Snapshot>("snapshot", { channelId, conversationPage: true, beforeRunId });
   }, []);
@@ -398,6 +413,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     stopMatter,
     setMatterDisposition,
     markMatterViewed,
+    markChannelViewed,
     fetchChannelSnapshot,
     sendDirectMessage,
     stopDirectRun,

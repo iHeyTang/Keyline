@@ -1539,16 +1539,14 @@ impl Client {
         }
         if frame.get("event").and_then(Value::as_str) == Some("agent-delta") {
             let payload = frame["payload"].take();
-            if self
-                .app
-                .get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL)
-                .is_some_and(|win| win.is_visible().unwrap_or(false))
-            {
-                let _ = self.app.emit_to(
-                    crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                    "agent-delta",
-                    payload,
-                );
+            for label in [crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL, "launcher"] {
+                if self
+                    .app
+                    .get_webview_window(label)
+                    .is_some_and(|win| win.is_visible().unwrap_or(false))
+                {
+                    let _ = self.app.emit_to(label, "agent-delta", payload.clone());
+                }
             }
             return true;
         }
@@ -2317,6 +2315,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "channel_get",
     "channel_create",
     "channel_update",
+    "channel_mark_viewed",
     "channel_members_set",
     "channel_sessions_list",
     "channel_session_upsert",
@@ -7861,5 +7860,11 @@ mod tests {
         }
         assert!(!is_allowed_workspace_rpc_window("unknown-window", "channel_workspace_bundle"));
         assert!(!is_allowed_launcher_window("unknown-window"));
+        assert!(WORKSPACE_RPC_METHODS.contains(&"channel_mark_viewed"));
+        assert!(is_allowed_workspace_rpc_window("launcher", "channel_mark_viewed"));
+        assert!(is_allowed_workspace_rpc_window(
+            crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
+            "channel_mark_viewed"
+        ));
     }
 }

@@ -4301,6 +4301,17 @@ export class AgentEngine {
       }
       case "channel_update":
         return this.store.workspace.updateChannel(validation(args.id, "频道标识", 64), args as Partial<ChannelInput> & { archived?: boolean });
+      case "channel_mark_viewed": {
+        const id = validation(args.channelId, "频道标识", 64);
+        const upTo = typeof args.upTo === "number" && Number.isFinite(args.upTo) && args.upTo > 0
+          ? Math.min(Math.floor(args.upTo), Date.now() + 5_000)
+          : Date.now();
+        const updated = this.store.workspace.markChannelViewed(id, upTo);
+        if (updated) {
+          this.publish(this.snapshot(undefined, updated.id));
+        }
+        return updated ?? null;
+      }
       case "channel_members_set":
         return this.store.workspace.setChannelMembers(
           validation(args.channelId, "频道标识", 64),

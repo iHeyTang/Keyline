@@ -1660,6 +1660,8 @@ export interface Channel {
   archived: boolean;
   members?: ChannelMember[];
   lastActivityAt: number;
+  lastReplyAt?: number;
+  lastViewedAt?: number;
   createdAt: number;
   updatedAt: number;
 }

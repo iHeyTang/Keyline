@@ -1997,7 +1997,7 @@ export class AgentStore {
           VALUES (?, ?, 'user', ?, '[]', ?, ?, 'user', NULL), (?, ?, 'assistant', ?, '[]', ?, ?, 'agent', ?)`)
           .run(sourceMessageId, sourceRunId, input.text, at, channelId, localReply.id, sourceRunId,
             partnerCreationReply(task.id), at, channelId, localReply.agentId);
-        this.workspace.touchChannel(channelId, at);
+        this.workspace.recordChannelReply(channelId, at);
         this.event(sourceRunId, "submitted", { userId: sourceMessageId, channelId, agentId: localReply.agentId, attachments: [] });
         this.event(sourceRunId, "completed", {});
       }
@@ -5709,7 +5709,12 @@ export class AgentStore {
       }
       this.event(runId, status, { error });
       this.background.finishRun(runId, status, at, error);
-      if (!run.background_task_id && !run.topic_id) this.memory.enqueue(runId);
+      if (!run.background_task_id && !run.topic_id) {
+        if (run.channel_id && status !== "stopped") {
+          this.workspace.recordChannelReply(String(run.channel_id), at);
+        }
+        this.memory.enqueue(runId);
+      }
     });
   }
 
