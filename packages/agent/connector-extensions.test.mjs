@@ -834,6 +834,16 @@ test("declarative sidecar one-click installer: strict manifest validation, manag
   assert.equal(statusBefore.installManager, "npm");
   assert.equal(statusBefore.installPackage, "@example/fake-sidecar-cli");
 
+  await assert.rejects(async () => engine.handle("plugin_sidecar_install", {
+    slug: "install-check", retryWithMirrorFromJobId: true,
+  }), /安装任务标识/);
+  await assert.rejects(async () => engine.handle("plugin_sidecar_install", {
+    slug: "install-check", retryWithMirrorFromJobId: "plugin-sidecar:unknown",
+  }), /不能通过公开镜像重试/);
+  await assert.rejects(async () => engine.handle("runtime_install_start", {
+    preset: "codebuddy", retryWithMirrorFromJobId: "rtjob:unknown",
+  }), /不能通过公开镜像重试/);
+
   const catalogBefore = await engine.handle("connector_platforms_list", {});
   const metaBefore = catalogBefore.find((m) => m.platform === "ext:install-check");
   assert.equal(metaBefore?.sidecarInstalled, false);

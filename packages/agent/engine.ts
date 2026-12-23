@@ -3211,7 +3211,10 @@ export class AgentEngine {
       }
       case "plugin_sidecar_install": {
         const slug = validation(args.slug, "插件标识", 80);
-        return this.plugins.startSidecarInstall(slug);
+        const retryWithMirrorFromJobId = args.retryWithMirrorFromJobId === undefined
+          ? undefined
+          : validation(args.retryWithMirrorFromJobId, "安装任务标识", 64).trim();
+        return this.plugins.startSidecarInstall(slug, { retryWithMirrorFromJobId });
       }
       case "plugin_sidecar_status": {
         const slug = validation(args.slug, "插件标识", 80);
@@ -4285,11 +4288,17 @@ export class AgentEngine {
         });
       case "runtime_install_start": {
         const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
+        const retryWithMirrorFromJobId = args.retryWithMirrorFromJobId === undefined
+          ? undefined
+          : validation(args.retryWithMirrorFromJobId, "安装任务标识", 64).trim();
         const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
         if (args.installOnly === true && existing?.available) {
           throw new Error("此工具已安装，请返回工具列表重新检查。");
         }
-        return this.runtimeLifecycle.startInstallOrUpgrade(preset, existing, { managedNpm: args.installOnly === true });
+        return this.runtimeLifecycle.startInstallOrUpgrade(preset, existing, {
+          managedNpm: args.installOnly === true,
+          retryWithMirrorFromJobId,
+        });
       }
       case "runtime_install_status":
         return this.runtimeLifecycle.getInstallJob(validation(args.jobId, "安装任务标识", 64));

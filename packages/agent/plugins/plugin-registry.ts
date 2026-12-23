@@ -25,6 +25,7 @@ import {
   CLI_INSTALL_TIMEOUT_MS,
   resolveCliPackageInstallPlan,
   spawnCliInstallJob,
+  type CliInstallPlan,
   type CliInstallProcessHandle,
 } from "../cli-package-installer.ts";
 import {
@@ -1700,6 +1701,7 @@ export class KeylinePluginRegistry {
   // Importing a new package replaces the manifest even for a same-version update.
   private readonly capabilityIcons = new WeakMap<KeylinePluginManifest, string>();
   private readonly sidecarInstallJobs = new Map<string, CliInstallProcessHandle<PluginSidecarInstallJob>>();
+  private readonly preparingSidecarInstalls = new Set<string>();
   private readonly eventListeners = new Set<(event: PluginRuntimeEvent) => void>();
   private readonly islandStates = new Map<string, IslandWidgetRuntimeState>();
   private islandAlerts: IslandPluginAlert[] = [];
@@ -2791,28 +2793,46 @@ export class KeylinePluginRegistry {
     });
   }
 
-  async startSidecarInstall(slug: string): Promise<PluginSidecarInstallJob> {
+  async startSidecarInstall(
+    slug: string,
+    options: { retryWithMirrorFromJobId?: string } = {},
+  ): Promise<PluginSidecarInstallJob> {
     const manifest = this.manifests.get(slug) ?? this.readInstalledManifest(slug);
     if (!manifest?.runtime.sidecar?.install) {
       throw new Error(`插件「${slug}」未声明可自动安装的 Sidecar。`);
     }
-    const existing = this.sidecarInstallJobs.get(slug);
-    if (existing && existing.snapshot().status === "running") {
-      return existing.snapshot();
-    }
     const sidecarSpec = manifest.runtime.sidecar;
     const spec = sidecarSpec.install!;
+    const existing = this.sidecarInstallJobs.get(slug);
+    const previous = existing?.record;
+    const retryId = options.retryWithMirrorFromJobId;
+    if (retryId && (!previous || previous.jobId !== retryId || previous.command !== sidecarSpec.command
+      || previous.packageName !== spec.packageName || spec.manager !== "npm" || previous.status !== "failed"
+      || previous.manager !== "npm" || previous.installScope !== "managed"
+      || previous.npmFailure?.kind !== "network" || !previous.npmFailure.mirrorRetry)) {
+      throw new Error("此安装任务已不能通过公开镜像重试，请重新开始安装。");
+    }
+    if (existing?.record.status === "running") return existing.snapshot();
+    if (this.preparingSidecarInstalls.has(slug)) throw new Error("此 Sidecar 的安装任务正在准备，请稍后重试。");
+
     const toolsDir = sidecarManagedToolsDir(this.dataDirFor(slug));
     mkdirSync(toolsDir, { recursive: true, mode: 0o700 });
-    const plan = await resolveCliPackageInstallPlan({
-      manager: spec.manager,
-      packageName: spec.packageName,
-      action: "install",
-      npmMode: "isolated_prefix",
-      managedPrefixDir: toolsDir,
-      managedPrefixLabel: "<Keyline 插件隔离目录>",
-      managedPackageJsonName: `keyline-plugin-sidecar-${slug}`,
-    });
+    this.preparingSidecarInstalls.add(slug);
+    let plan: CliInstallPlan;
+    try {
+      plan = await resolveCliPackageInstallPlan({
+        manager: spec.manager,
+        packageName: spec.packageName,
+        action: "install",
+        npmMode: "isolated_prefix",
+        managedPrefixDir: toolsDir,
+        managedPrefixLabel: "<Keyline 插件隔离目录>",
+        managedPackageJsonName: `keyline-plugin-sidecar-${slug}`,
+        retryOnPublicMirror: Boolean(retryId),
+      });
+    } finally {
+      this.preparingSidecarInstalls.delete(slug);
+    }
     const iconDataUrl = this.readInstalledIconDataUrl(slug, manifest);
     const connectorPlatforms = this.connectorPlatformsForManifest(slug, manifest);
     const record: PluginSidecarInstallJob = {

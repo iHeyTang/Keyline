@@ -1,3 +1,4 @@
+import type { ManagedNpmFailure } from "../protocol.ts";
 import { legacyThreadReference, BUILTIN_CONNECTOR_PLATFORM_CATALOG } from "./plugins/bundled-catalog.ts";
 
 export type BuiltinConnectorPlatform =
@@ -723,6 +724,7 @@ export interface PluginSidecarInstallJob {
   startedAt: number;
   finishedAt?: number;
   error?: string;
+  npmFailure?: ManagedNpmFailure;
   installedPath?: string;
   detectedVersion?: string;
 }
