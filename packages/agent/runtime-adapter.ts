@@ -1910,7 +1910,7 @@ export function buildCliProcessArgs(params: {
             ...(isResumeExec ? ["-c", 'sandbox_mode="workspace-write"'] : ["-s", "workspace-write"]),
             ...(!hasNetworkOverride ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
             "-c", 'approval_policy="on-request"',
-            "-c", 'approvals_reviewer="auto_review"',
+            "-c", 'approvals_reviewer="user"',
           );
         } else if (safetyMode === "approve_high_risk") {
           codexOptions.push(
@@ -2057,7 +2057,7 @@ export function buildCliProcessArgs(params: {
           args.push("--permission-mode", "plan", "--allowedTools", ["Read", "Glob", "Grep", "WebFetch", "WebSearch", ...mcpAllowList].join(","));
         } else if (safetyMode === "auto_approve") {
           args.push(
-            "--permission-mode", "auto",
+            "--permission-mode", "acceptEdits",
             "--allowedTools", ["Read", "Edit", "Write", "Glob", "Grep", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", ...mcpAllowList].join(","),
           );
         } else if (safetyMode === "workspace_write") {
@@ -2106,7 +2106,7 @@ export function buildCliProcessArgs(params: {
       } else if (safetyMode === "readonly") {
         args.push("--permission-mode", "plan", "--allowedTools", "Read,Glob,Grep,WebFetch,WebSearch");
       } else if (safetyMode === "auto_approve") {
-        args.push("--permission-mode", "auto", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
+        args.push("--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
       } else if (safetyMode === "workspace_write") {
         args.push("--permission-mode", "acceptEdits", "--allowedTools", "Read,Edit,Write,Glob,Grep,MultiEdit,NotebookEdit,WebFetch,WebSearch");
       } else if (safetyMode === "approve_high_risk") {

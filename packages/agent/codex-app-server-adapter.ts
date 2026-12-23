@@ -1,6 +1,7 @@
 import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
@@ -30,6 +31,7 @@ import {
   hasUnownedShellRemoval,
   isAlwaysApprovalChoice,
   isExternalSendShellCommand,
+  isSensitiveReadOnlyPath,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
@@ -317,6 +319,39 @@ export function buildCodexAppServerSpawnArgs(params: {
   return args;
 }
 
+function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
+  const absRoot = resolve(rootDir);
+  const absTarget = resolve(targetPath);
+  const rel = relative(absRoot, absTarget);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+/**
+ * Verifies whether a Codex `fileChange` / `applyPatch` approval request stays strictly
+ * inside Keyline's authorized workspace roots and avoids sensitive credential/env files.
+ */
+export function isCodexFileChangeWithinAuthorizedWorkspace(
+  paths: readonly string[],
+  grantRoot: string | undefined,
+  cwd: string,
+  extraWritableDirs: readonly string[] = [],
+): boolean {
+  const roots = [cwd, ...extraWritableDirs].map((d) => d.trim()).filter(Boolean);
+  if (roots.length === 0) return false;
+  const checkPath = (raw: string): boolean => {
+    const clean = raw.trim();
+    if (!clean || isSensitiveReadOnlyPath(clean)) return false;
+    const abs = isAbsolute(clean) ? resolve(clean) : resolve(cwd, clean);
+    if (isSensitiveReadOnlyPath(abs)) return false;
+    return roots.some((root) => isPathWithinRoot(abs, root));
+  };
+  if (grantRoot && !checkPath(grantRoot)) return false;
+  if (paths.length > 0) {
+    return paths.every(checkPath);
+  }
+  return Boolean(grantRoot);
+}
+
 export function mapSafetyModeToCodexAppServerPolicy(
   safetyMode: ExecutionSafetyMode,
   extraWritableDirs: readonly string[],
@@ -348,10 +383,13 @@ export function mapSafetyModeToCodexAppServerPolicy(
     };
   }
   if (safetyMode === "auto_approve") {
+    // Keep Codex's native workspace-write OS sandbox, while routing untrusted commands and
+    // file changes to Keyline's unified approval brain (`approvalsReviewer: "user"`) so
+    // adaptive approval learning, project grants, and tightening rules stay authoritative.
     return {
       sandbox: "workspace-write",
-      approvalPolicy: hasApprovalCallback ? "on-request" : "never",
-      ...(hasApprovalCallback ? { approvalsReviewer: "auto_review" as const } : {}),
+      approvalPolicy: hasApprovalCallback ? "untrusted" : "never",
+      ...(hasApprovalCallback ? { approvalsReviewer: "user" as const } : {}),
       sandboxPolicy: {
         type: "workspaceWrite",
         writableRoots: stableWritableRoots,
@@ -851,6 +889,7 @@ export async function runCodexViaAppServer(
   };
   let steerPublished = false;
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
+  const itemFileChangePaths = new Map<string, string[]>();
   const pendingPermissions = new Map<string, BrokerPendingPermissionBinding>();
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
@@ -1293,17 +1332,26 @@ export async function runCodexViaAppServer(
       if (method === "item/fileChange/requestApproval") {
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
+        const itemId = typeof params.itemId === "string" ? params.itemId.trim() : "";
+        const itemPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
+        const inWorkspaceEdit = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, extraWritableDirs);
         const title = grantRoot
           ? `允许 Codex 修改目录 ${boundText(grantRoot, 72)}`
-          : "允许 Codex 修改工作区外文件";
+          : (inWorkspaceEdit
+            ? `允许 Codex 修改工作区文件${itemPaths.length > 0 ? `（${boundText(itemPaths[0]!, 48)}）` : ""}`
+            : "允许 Codex 修改工作区外文件");
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title,
-          summary: reason ?? "Codex 请求修改当前隔离工作区之外的文件。",
+          summary: reason ?? (inWorkspaceEdit ? "Codex 请求修改当前工作区内的文件。" : "Codex 请求修改当前隔离工作区之外的文件。"),
           detail: {
             requestType: "file_change",
-            ...(grantRoot ? { cwd: grantRoot, grantRoot, paths: [grantRoot] } : {}),
+            ...(grantRoot ? { cwd: grantRoot, grantRoot } : { cwd: request.cwd }),
+            ...(itemPaths.length > 0 ? { paths: itemPaths } : (grantRoot ? { paths: [grantRoot] } : {})),
             ...(reason ? { reason } : {}),
+            ...(inWorkspaceEdit ? { inWorkspaceEdit: true, staticAutoApproveDecision: "allow" } : {}),
             ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
@@ -1365,6 +1413,11 @@ export async function runCodexViaAppServer(
           cwd,
           rawInput: reason ? { reason } : undefined,
         });
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const staticAllowable = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && actionKind !== "external_send"
+          && commandRisk?.level !== "high_risk";
         const inspectedOptions = buildInspectedPermissionOptions(inspection, actionKind);
         const sessionOpt = inspectedOptions.find((o) => o.id === "accept_session");
         const alwaysOpt = inspectedOptions.find((o) => o.id === "accept_always");
@@ -1383,6 +1436,7 @@ export async function runCodexViaAppServer(
             ...(cwd ? { cwd } : {}),
             ...(reason ? { reason } : {}),
             ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
+            ...(staticAllowable ? { staticAutoApproveDecision: "allow" } : {}),
             ...buildInspectionDetailFields(inspection),
           },
         });
@@ -1396,6 +1450,9 @@ export async function runCodexViaAppServer(
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const fileChanges = asRecord(params.fileChanges) ?? {};
         const paths = Object.keys(fileChanges);
+        const inWorkspaceEdit = safetyMode === "auto_approve"
+          && activeApprovalsReviewer !== "auto_review"
+          && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, extraWritableDirs);
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title: grantRoot
@@ -1404,9 +1461,10 @@ export async function runCodexViaAppServer(
           summary: reason ?? "Codex 请求批准写入这些文件变更。",
           detail: {
             requestType: "file_change",
-            ...(grantRoot ? { cwd: grantRoot, grantRoot } : {}),
+            ...(grantRoot ? { cwd: grantRoot, grantRoot } : { cwd: request.cwd }),
             ...(paths.length > 0 ? { paths } : {}),
             ...(reason ? { reason } : {}),
+            ...(inWorkspaceEdit ? { inWorkspaceEdit: true, staticAutoApproveDecision: "allow" } : {}),
             ...(activeApprovalsReviewer === "auto_review" ? { upstreamAutoReviewed: true } : {}),
           },
         });
@@ -1614,6 +1672,19 @@ export async function runCodexViaAppServer(
       if (!item) return;
       const itemType = String(item.type ?? "");
       const itemId = typeof item.id === "string" ? item.id.trim() : "";
+      if (itemType === "fileChange" && itemId) {
+        const changes = Array.isArray(item.changes) ? item.changes : [];
+        const paths = changes
+          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+          .filter(Boolean);
+        if (paths.length > 0) {
+          itemFileChangePaths.set(itemId, paths);
+          if (itemFileChangePaths.size > 256) {
+            const oldest = itemFileChangePaths.keys().next().value;
+            if (oldest) itemFileChangePaths.delete(oldest);
+          }
+        }
+      }
       if (itemType === "agentMessage") {
         if (itemId && activeAgentMessageId && itemId !== activeAgentMessageId && collectedText.trim()) {
           promotePreToolNarration();
@@ -1652,6 +1723,19 @@ export async function runCodexViaAppServer(
       if (!item) return;
       const itemType = String(item.type ?? "");
       const itemId = typeof item.id === "string" ? item.id.trim() : "";
+      if (itemType === "fileChange" && itemId) {
+        const changes = Array.isArray(item.changes) ? item.changes : [];
+        const paths = changes
+          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+          .filter(Boolean);
+        if (paths.length > 0) {
+          itemFileChangePaths.set(itemId, paths);
+          if (itemFileChangePaths.size > 256) {
+            const oldest = itemFileChangePaths.keys().next().value;
+            if (oldest) itemFileChangePaths.delete(oldest);
+          }
+        }
+      }
       if (itemType === "agentMessage") {
         flushThought();
         const text = typeof item.text === "string" ? item.text : "";

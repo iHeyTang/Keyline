@@ -775,6 +775,9 @@ export function sanitizeRuntimePermissionDetail(
   if (typeof safe.upstreamAutoReviewed === "boolean") {
     compact.upstreamAutoReviewed = safe.upstreamAutoReviewed;
   }
+  if (typeof safe.inWorkspaceEdit === "boolean") {
+    compact.inWorkspaceEdit = safe.inWorkspaceEdit;
+  }
   if (typeof safe.staticAutoApproveDecision === "string") {
     compact.staticAutoApproveDecision = safe.staticAutoApproveDecision;
   }
@@ -1178,6 +1181,10 @@ const SAFE_READONLY_GIT_SUBCOMMANDS = new Set([
 
 const SENSITIVE_READONLY_PATH_RE =
   /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|id_ecdsa|known_hosts|authorized_keys|keychain|\.env(?:\.[a-z0-9._-]+)?|credentials\.json|secrets?\.json|\/etc\/(?:shadow|passwd|sudoers)|library\/cookies|login data|\.docker\/config\.json|\.config\/gh\/hosts\.yml|\.codex\/auth\.json|\.claude\/\.credentials\.json)(?=$|[\s"'/:;,])/i;
+
+export function isSensitiveReadOnlyPath(pathOrText: string): boolean {
+  return SENSITIVE_READONLY_PATH_RE.test(pathOrText);
+}
 
 const WORKSPACE_INSPECTION_COMMANDS = new Set([
   "pwd", "ls", "stat", "cat", "nl", "head", "tail", "wc", "grep", "cut", "tr", "uniq", "cmp",

@@ -61,9 +61,9 @@ export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSa
     get description() { return tr("低风险与符合目标的可逆操作自动放行，可沉淀项目级同类放行规则，高危红线始终弹窗确认", "Automatically allows low-risk & goal-aligned reversible ops with project-scoped grants; hard redlines always ask"); },
     tone: "auto",
     engineHints: {
-      codex: "Codex --approve-for-me (auto_review) · Keyline 项目规则与二审协同",
-      get claude() { return tr("Claude auto · Keyline 项目规则与二审协同", "Claude auto · Keyline project rules & second-pass review"); },
-      get other() { return tr("本地安全审查模型评估 · 支持项目级同类放行与动态学习", "Reviewed by safety model · Supports project grants & adaptive learning"); },
+      get codex() { return tr("Codex workspace-write · Keyline 统一安全审查与项目学习", "Codex workspace-write · Unified Keyline safety review & project learning"); },
+      get claude() { return tr("Claude acceptEdits · Keyline 统一安全审查与项目学习", "Claude acceptEdits · Unified Keyline safety review & project learning"); },
+      get other() { return tr("Keyline 统一安全审查 · 支持项目级同类放行与动态学习", "Unified Keyline safety review · Supports project grants & adaptive learning"); },
     },
   },
   full_auto: {
