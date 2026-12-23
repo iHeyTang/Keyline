@@ -1,10 +1,10 @@
 name: Keyline 0.4.4 Windows first-open diagnostic
 on:
   push:
-    branches: [ci/windows-first-open-v044]
+    branches: [ci/windows-first-open-v044-pet]
 
 concurrency:
-  group: windows-first-open-044
+  group: windows-first-open-pet-044
   cancel-in-progress: true
 
 permissions:
@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        capture: [native, webview-timeline]
+        capture: [desktop-pet-off]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -65,7 +65,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $evidence = Join-Path $env:RUNNER_TEMP 'keyline-v044-first-open'
-          if ($env:CAPTURE_MODE -eq 'native') {
+          if ($env:CAPTURE_MODE -eq 'desktop-pet-off') {
+            $env:KEYLINE_QA_DISABLE_STARTUP_PET = '1'
             ./scripts/repro-windows-first-open.ps1 -OutputDirectory $evidence
             return
           }

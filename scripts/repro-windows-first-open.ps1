@@ -273,6 +273,13 @@ function Find-NsisWindow([int]$InstallerPid) {
     $_.ProcessId -eq $InstallerPid -and $_.Title -match '^(Keyline (Setup|Installer)|Keyline 安装|安装 Keyline)'
   } | Select-Object -First 1
 }
+function Set-StartupPetControl {
+  if ($env:KEYLINE_QA_DISABLE_STARTUP_PET -ne '1') { return }
+  if (Test-Path -LiteralPath $profile) { throw 'This comparison requires a fresh Keyline profile before launch' }
+  New-Item -ItemType Directory -Path $profile | Out-Null
+  [IO.File]::WriteAllText((Join-Path $profile 'desktop-pet.json'), '{"showOnStartup":false}')
+  Write-Trace 'startup-pet-test-setting' @{ enabled=$false }
+}
 function Run-NsisWizard([int]$InstallerPid) {
   $buttonType = [System.Windows.Automation.ControlType]::Button
   $checkboxType = [System.Windows.Automation.ControlType]::CheckBox
@@ -309,6 +316,7 @@ function Run-NsisWizard([int]$InstallerPid) {
       }
       if ($null -eq $run -or (Get-RunCheckboxState $run) -ne 'On') { throw 'Could not confirm Run Keyline is selected.' }
       Write-Trace 'native-run-checkbox-confirmed' @{ selected=$true }
+      Set-StartupPetControl
       Click-VisibleControl $win $finish 'clicked-open-native-finish'
       return
     }
@@ -424,6 +432,7 @@ $installerMode = Wait-InstallerMode $setup.Id
 Write-Trace 'installer-mode' @{ choice=$installerMode; pid=$setup.Id }
 if ($installerMode -eq 'custom-guide') {
   Click-GuideButton @('立即安装', 'Install Now', 'Install') 'clicked-install' 40 'guide-before-install.png'
+  Set-StartupPetControl
   Click-GuideButton @('打开 Keyline', 'Open Keyline') 'clicked-open' 180 'guide-installed-before-open.png'
 } else {
   Run-NsisWizard $setup.Id
@@ -442,6 +451,7 @@ $frame = 0
 $db = Join-Path $appProfile 'agent\agent.sqlite'
 $bridge = Join-Path $appProfile 'agent\cli-bridge.json'
 $nextPoll = 0L
+$typesCaptured = $false
 
 while ($clock.ElapsedMilliseconds -lt $deadline) {
   $frameStart = $clock.ElapsedMilliseconds
@@ -449,6 +459,16 @@ while ($clock.ElapsedMilliseconds -lt $deadline) {
     $procList = @(Get-Process -Name 'keyline','keyline-node','msedgewebview2' -ErrorAction SilentlyContinue)
     $app = @($procList | Where-Object ProcessName -eq 'keyline')
     $sidecar = @($procList | Where-Object ProcessName -eq 'keyline-node')
+    if (!$typesCaptured -and $frameStart -ge $afterClick + 7000) {
+      $typesCaptured = $true
+      foreach ($v in @($procList | Where-Object ProcessName -eq 'msedgewebview2')) {
+        $details = Get-CimInstance Win32_Process -Filter "ProcessId=$($v.Id)" -ErrorAction SilentlyContinue
+        if ($details) {
+          $role = if ($details.CommandLine -match '--type=([a-z-]+)') { $Matches[1] } else { 'browser' }
+          Write-Trace 'webview-process-type' @{ pid=$v.Id; parent=$details.ParentProcessId; role=$role; afterOpenMs=$frameStart-$afterClick }
+        }
+      }
+    }
     if (-not $processSeen -and $app.Count) {
       $processSeen = $true
       $installedImageVersion = $null
