@@ -177,7 +177,7 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   );
   assert.match(
     viewsSrc,
-    /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">(?:指令与自动化|\{tr\("指令与自动化",[^}]*\})<\/span>[\s\S]*?placement="up"[\s\S]*?pp-task-rail-tools-add-btn/,
+    /className="pp-task-rail-tools-label"[\s\S]*?<span className="pp-task-rail-group-title">[\s\S]*?指令与自动化[\s\S]*?<\/span>[\s\S]*?placement="up"[\s\S]*?pp-task-rail-tools-add-btn/,
   );
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tools-toggle/);
   assert.doesNotMatch(viewsSrc, /pp-task-rail-tasks-section/);
@@ -218,24 +218,31 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
   assert.match(viewsSrc, /<MatterStatusGlyph kind="decision" \/>/);
   assert.doesNotMatch(cssSrc, /\.pp-task-rail-item\[data-unseen="true"\]::before/);
 
-  // Active open rail tasks split automated runs into a collapsible top section above primary manual tasks,
-  // with separate collapsible 已搁置 and 已完成 groups below using unified DeskRailSectionHeader
+  // Top task rail stays dedicated to manual/promoted tasks while automated runs route to the bottom rail
+  // with per-rule MatterStatusGlyph indicators matching tasks; clicking a rule opens its triggered task list.
   assert.match(viewsSrc, /partitionTaskRailMatters\(agentScopedMatters\)/);
-  assert.match(viewsSrc, /splitTaskRailActiveMatters\(railPartition\.activeOrdered\)/);
-  assert.match(viewsSrc, /pp-task-rail-automated-group/);
-  assert.match(viewsSrc, /pp-task-rail-automated-toggle/);
-  assert.match(viewsSrc, /pp-task-rail-automated-clear-btn/);
-  assert.match(viewsSrc, /automatedActiveMatters\.map\(renderSidebarMatterItem\)/);
+  assert.match(viewsSrc, /splitTaskRailActiveMatters\(railPartition\.activeOrdered,\s*\{\s*collapsedRuleKeys:\s*bottomRailRuleKeys\s*\}\)/);
+  assert.doesNotMatch(viewsSrc, /pp-task-rail-automated-group/);
+  assert.match(viewsSrc, /computeAutomationRuleActivityMap\(/);
+  assert.match(viewsSrc, /railAutomations\.map\(\(rule\) =>/);
+  assert.match(viewsSrc, /activity \? \(\s*<MatterStatusGlyph kind=\{activity\.iconKind\} \/>/);
+  assert.match(viewsSrc, /onClick=\{\(\) => openRailAutomations\(rule\.key,\s*"tasks"\)\}/);
   assert.match(viewsSrc, /primaryActiveMatters\.map\(renderSidebarMatterItem\)/);
   assert.match(viewsSrc, /pp-task-rail-waiting-group/);
   assert.match(viewsSrc, /pp-task-rail-waiting-toggle/);
-  assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"定时与自动化"|\{tr\("定时与自动化",)/);
   assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"已搁置"|\{tr\("已搁置",)/);
   assert.match(viewsSrc, /<DeskRailSectionHeader[\s\S]*?title=(?:"已完成"|\{tr\("已完成",)/);
   assert.match(viewsSrc, /waitingMatters\.map\(renderSidebarMatterItem\)/);
   assert.match(viewsSrc, /canShelve && onSetMatterDisposition &&[\s\S]*?confirmAction\("shelve"\)/);
-  assert.match(cssSrc, /\.pp-task-rail-automated-group\[data-separated-below="true"\]/);
+  assert.match(cssSrc, /\.pp-task-rail-automated-pill\[data-tone="warn"\]/);
   assert.match(cssSrc, /\.pp-task-preview-actions\s*\{/);
+
+  const autoWorkspaceSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationsWorkspaceView.tsx"), "utf8");
+  assert.match(autoWorkspaceSrc, /computeAutomationRuleActivityMap\(/);
+  assert.match(autoWorkspaceSrc, /activity \? <MatterStatusGlyph kind=\{activity\.iconKind\} \/> : <RuleKindGlyph kind=\{rule\.kind\} \/>/);
+
+  const autoCenterSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutomationCenterView.tsx"), "utf8");
+  assert.match(autoCenterSrc, /pp-task-rail-automated-clear-btn/);
 
   const popoverSrc = fs.readFileSync(path.join(repoRoot, "src/panels/TaskRailFilterPopover.tsx"), "utf8");
   assert.match(popoverSrc, /onSourceFilterChange/);

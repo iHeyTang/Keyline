@@ -7753,6 +7753,7 @@ export function AgentWorkspaceWindow({
 
         {bundle && !showOrgOnboarding && !showFirstAgentOnboarding && section === "tasks" && (
           <TasksView
+            orgId={activeOrgId}
             matters={matters}
             providersById={providersById}
             recentBackgroundTasks={bundle.allTasks ?? []}
@@ -7765,6 +7766,7 @@ export function AgentWorkspaceWindow({
             schedules={bundle?.schedules ?? []}
             watchers={bundle?.watchers ?? []}
             repositoryWatchers={bundle?.githubWatchers ?? []}
+            signalFlows={bundle?.signalFlows ?? []}
             connectors={bundle?.connectors ?? []}
             endpoints={bundle?.endpoints ?? []}
             approvals={pendingApprovals}
@@ -7871,6 +7873,29 @@ export function AgentWorkspaceWindow({
             }}
             onScanWatcherNow={(watcherId) => handleScanWatcherNow(watcherId)}
             {...watcherActions}
+            onEditSignalFlow={(flow) => openAutomationsNav({ editFlowId: flow.id })}
+            onToggleSignalFlow={(flowId, enabled) => {
+              const flow = bundle?.signalFlows?.find((f) => f.id === flowId);
+              if (enabled && (flow?.filter.packBinding?.pending
+                || (flow?.target.kind === "execute_action" && flow.target.actionType === "plugin_action"))) {
+                openAutomationsNav({ editFlowId: flowId });
+                return;
+              }
+              void workspaceRpc("signal_flow_set_enabled", { flowId, enabled })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onDeleteSignalFlow={(flowId) => {
+              void workspaceRpc("signal_flow_delete", { flowId })
+                .then(() => loadBundle()).catch((f) => setError(errorText(f)));
+            }}
+            onPollSignalFlowNow={async (flowId) => {
+              try {
+                await workspaceRpc("signal_flow_poll_now", { flowId });
+                await loadBundle();
+              } catch (failure) {
+                setError(errorText(failure));
+              }
+            }}
             activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
             onAutomationApplied={async () => { await loadBundle(); }}
             onFineTuneAutomationDraft={openFineTuneAutomationDraft}
@@ -7994,6 +8019,7 @@ export function AgentWorkspaceWindow({
               }
             }}
             onOpenMatterXray={openMatterXray}
+            onCompleteMatters={handleCompleteMatters}
             renderMatterDetail={renderMatterDetailView}
             wikiRevealRequest={wikiRevealRequest}
             onConsumeWikiRevealRequest={() => setWikiRevealRequest(null)}
