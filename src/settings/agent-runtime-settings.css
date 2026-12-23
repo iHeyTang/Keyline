@@ -4103,7 +4103,6 @@
 
 .rt-fo-search-input:focus {
   border-color: var(--keyline-accent, #2563eb);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--keyline-accent, #2563eb) 14%, transparent);
 }
 
 .rt-fo-search-clear {
