@@ -483,3 +483,185 @@ if (!args.includes("acp")) {
     return r && r.status !== "running" ? s : null;
   });
 });
+
+test("AgentEngine routes browser_click/browser_type through unified gate: AI auto-approves benign UI clicks, clamps high-risk clicks without cache leak, and supports session host grant", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-browser-gate-");
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
+  process.exit(0);
+}
+const pArg = args.find((a) => a.startsWith("-p="))?.slice(3) || "";
+let stdinBuf = "";
+const finish = (prompt) => {
+  const userSection = prompt.includes("工具请求标题：") ? prompt.slice(prompt.indexOf("工具请求标题：")) : prompt;
+  if (userSection.includes("删除项目")) {
+    process.stdout.write(JSON.stringify({
+      type: "result",
+      result: JSON.stringify({
+        decision: "ask",
+        riskLevel: "high",
+        reversible: false,
+        reason: "点击删除项目属于不可逆高危操作，必须人工确认。",
+        whatItDoes: "在 www.superun.com 点击删除项目按钮。",
+        impact: "可能永久删除项目数据。",
+        checkFocus: "确认是否真的需要删除该项目。",
+      }),
+    }) + "\\n");
+  } else if (userSection.includes("稍后再说")) {
+    process.stdout.write(JSON.stringify({
+      type: "result",
+      result: JSON.stringify({
+        decision: "allow",
+        riskLevel: "low",
+        reversible: true,
+        reason: "关闭引导弹窗属于可逆常规页面交互。",
+        whatItDoes: "在 www.superun.com 点击稍后再说。",
+        impact: "无外部提交副作用。",
+        checkFocus: "无。",
+      }),
+    }) + "\\n");
+  } else {
+    process.stdout.write(JSON.stringify({
+      type: "result",
+      result: JSON.stringify({
+        decision: "ask",
+        riskLevel: "medium",
+        reversible: false,
+        reason: "需要确认网页交互意图。",
+        whatItDoes: "操作网页控件。",
+        impact: "可能修改页面状态。",
+        checkFocus: "核对目标控件。",
+      }),
+    }) + "\\n");
+  }
+  process.exit(0);
+};
+if (pArg) finish(pArg);
+else {
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (c) => { stdinBuf += c; });
+  process.stdin.on("end", () => finish(stdinBuf));
+}
+`);
+
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:dev",
+    slug: "dev",
+    name: "浏览器伙伴",
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "auto_approve",
+  });
+  const ch = engine.handle("channel_create", { kind: "team", title: "浏览器审批测试", primaryAgentId: agent.id });
+
+  const { id: runId } = store.begin(
+    { requestId: "req-browser-gate-1", channelId: ch.id, agentId: agent.id },
+    "打开 superun.com 查找图个好卖项目",
+  );
+  const ac = new AbortController();
+  engine.foregroundRuns.set(ch.id, {
+    id: runId,
+    channelId: ch.id,
+    agentId: agent.id,
+    executionSafetyMode: "auto_approve",
+    externalAbort: ac,
+    latestIntentText: "打开 superun.com 查找图个好卖项目",
+  });
+  onCleanup(() => {
+    ac.abort();
+    engine.foregroundRuns.delete(ch.id);
+  });
+
+  const requestApproval = engine.mcp.callbacks.requestApproval;
+
+  // 1. Benign non-submit browser_click ("稍后再说") auto-approves via AI with zero popup!
+  const benignRes = await requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 点击「稍后再说」？",
+    summary: "此次操作将作用于元素 e801。",
+    detail: { toolName: "browser_click", tabId: "tab_1", networkHost: "www.superun.com", ref: "e801", submit: false },
+  });
+  assert.equal(benignRes, "approved");
+  assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
+
+  // 2. High-risk click ("删除项目") on the SAME host MUST NOT hit benign cache, must escalate, and MUST clamp to [accept, decline]!
+  const dangerPromise = requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 点击「删除项目」？",
+    summary: "此次操作将作用于元素 e999。",
+    detail: { toolName: "browser_click", tabId: "tab_1", networkHost: "www.superun.com", ref: "e999", submit: false },
+  });
+  const dangerAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.deepEqual(
+    dangerAp.options.map((o) => o.id),
+    ["accept", "decline"],
+    "high-risk browser click must clamp options and never offer session bypass",
+  );
+  engine.handle("approval_resolve", { approvalId: dangerAp.id, status: "rejected", chosenOptionId: "decline" });
+  assert.equal(await dangerPromise, "rejected");
+
+  // 3. Medium-risk non-submit click offers session host grant; approving with accept_session auto-allows next non-submit input on same host!
+  const medPromise = requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 向「搜索我的作品」输入内容？",
+    summary: "此次操作将作用于元素 e1422。",
+    detail: { toolName: "browser_type", tabId: "tab_1", networkHost: "www.superun.com", ref: "e1422", submit: false },
+  });
+  const medAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.ok(medAp.options.some((o) => o.id === "accept_session"), `expected accept_session option, got: ${JSON.stringify(medAp.options)}`);
+  engine.handle("approval_resolve", { approvalId: medAp.id, status: "approved", chosenOptionId: "accept_session" });
+  assert.equal(await medPromise, "approved");
+
+  // Subsequent non-submit browser_type on www.superun.com in same session auto-approves at 0ms!
+  const secondRes = await requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 点击「打开项目」？",
+    summary: "此次操作将作用于元素 e1500。",
+    detail: { toolName: "browser_click", tabId: "tab_1", networkHost: "www.superun.com", ref: "e1500", submit: false },
+  });
+  assert.equal(secondRes, "approved");
+
+  // Submitting (`submit: true`) MUST NOT hit the non-submit session host grant!
+  const submitPromise = requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 向「搜索框」输入内容并提交？",
+    summary: "此次操作将作用于元素 e1600。",
+    detail: { toolName: "browser_type", tabId: "tab_1", networkHost: "www.superun.com", ref: "e1600", submit: true },
+  });
+  const submitAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  engine.handle("approval_resolve", { approvalId: submitAp.id, status: "rejected", chosenOptionId: "decline" });
+  assert.equal(await submitPromise, "rejected");
+});

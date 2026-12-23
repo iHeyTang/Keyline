@@ -385,6 +385,7 @@ import {
   isHighRiskDestructiveCommand,
   isProjectApprovalChoice,
   isSessionApprovalChoice,
+  buildRuntimePermissionOptions,
   matchesRuntimeCommandGrantTargets,
   MAX_APPROVAL_SUMMARY_BYTES,
   MCP_ELICITATION_GRANTS_SETTING_KEY,
@@ -1499,11 +1500,14 @@ export class AgentEngine {
           const detail = input.detail ?? {};
           const hasRuntimeCommand = typeof detail.command === "string" && detail.command.trim().length > 0;
           const isExternalMcpCall = input.actionKind === "external_send" && detail.toolName === "external_mcp_call";
+          const isBrowserInteractiveInput = input.actionKind === "external_send"
+            && (detail.toolName === "browser_click" || detail.toolName === "browser_type")
+            && detail.requestType !== "browser_form_submit";
           const shouldUseUnifiedRuntimeGate = Boolean(
             active
             && signal
             && detail.machineInitiated !== true
-            && (detail.source === "runtime_permission" || hasRuntimeCommand || isExternalMcpCall),
+            && (detail.source === "runtime_permission" || hasRuntimeCommand || isExternalMcpCall || isBrowserInteractiveInput),
           );
           if (shouldUseUnifiedRuntimeGate && active && signal) {
             const agent = this.store.workspace.findAgent(input.agentId);
@@ -1552,6 +1556,39 @@ export class AgentEngine {
                     allowSession: Boolean(inspection.grantRule?.canSession),
                     allowProject: Boolean(inspection.grantRule?.canProject),
                   });
+                }
+              } else if (isBrowserInteractiveInput && typeof permDetail.grantRuleKey !== "string") {
+                const rawHost = typeof detail.networkHost === "string" ? detail.networkHost.trim().toLowerCase() : "";
+                const isSubmit = detail.submit === true;
+                permDetail = {
+                  ...permDetail,
+                  requestType: typeof permDetail.requestType === "string" ? permDetail.requestType : "browser_input",
+                  toolInput: JSON.stringify({
+                    toolName: detail.toolName,
+                    ...(rawHost ? { networkHost: rawHost } : {}),
+                    ...(typeof detail.ref === "string" ? { ref: detail.ref } : {}),
+                    submit: isSubmit,
+                  }),
+                };
+                if (rawHost && !isSubmit) {
+                  const hostGrantKey = `browser_input:${rawHost}`;
+                  permDetail = {
+                    ...permDetail,
+                    grantRuleKey: hostGrantKey,
+                    grantRuleLabel: `${rawHost} 页面常规交互`,
+                    grantRequiredTargets: [hostGrantKey],
+                    grantCanProject: false,
+                    grantCanAlways: false,
+                  };
+                  if (!permOptions?.length) {
+                    permOptions = buildRuntimePermissionOptions({
+                      allowSession: true,
+                      allowProject: false,
+                      allowAlways: false,
+                      sessionLabel: rawHost.length <= 24 ? `本会话允许在 ${rawHost} 操作` : "本会话允许在此网站操作",
+                      sessionDescription: "当前会话内自动放行此网站的非提交点击与输入；表单提交和高危操作仍会单独确认",
+                    });
+                  }
                 }
               }
               const decision = await this.executeRuntimePermissionGate({
@@ -11039,8 +11076,12 @@ export class AgentEngine {
     }
 
     // Mode 1: AI auto-review (decides allow vs ask AND produces plain-language explanation in a single call)
+    const isBrowserInputTool = toolName === "browser_click" || toolName === "browser_type";
     const rawFingerprint = command
       || (paths && paths.length > 0 ? `paths:${paths.join("|")}` : "")
+      || (isBrowserInputTool
+        ? `browser:${toolName}:${networkHost ?? ""}:submit=${detail.submit === true}:${input.perm.title}`
+        : "")
       || (networkHost ? `host:${networkHost}` : "")
       || toolInput
       || input.perm.title;
@@ -11142,10 +11183,16 @@ export class AgentEngine {
     let pickedProviderName = healthyQuickRuntimes[0]!.provider.name;
     let pickedModel = healthyQuickRuntimes[0]!.model;
 
+    const home = homedir();
+    const runtimeArtifactDirs = [
+      join(home, ".gemini", "antigravity-cli", "brain"),
+      join(home, ".gemini", "antigravity", "brain"),
+    ].filter((d) => existsSync(d));
     const authorizedDirs = [...new Set([
       ...(input.authorizedDirs ?? []),
       ...(resolvedProj.defaultCwd ? [resolvedProj.defaultCwd] : []),
       ...(resolvedProj.referencePaths ?? []),
+      ...runtimeArtifactDirs,
     ].map((d) => d.trim()).filter(Boolean))];
 
     const reviewTimeoutMs = 24_000;
@@ -11315,7 +11362,7 @@ export class AgentEngine {
         if (effectiveReview.outcome === "nuclear_veto" || effectiveReview.riskLevel === "high" || isHardRedlineCommand) {
           detailOverrides.grantCanAlways = false;
           detailOverrides.grantCanProject = false;
-          if (input.perm.options?.length && input.perm.actionKind !== "external_send") {
+          if (input.perm.options?.length && (input.perm.actionKind !== "external_send" || isBrowserInputTool)) {
             const clamped = input.perm.options.filter((opt) => opt.id === "accept" || opt.id === "decline");
             if (clamped.length >= 2) optionsOverride = clamped;
           }
