@@ -76,8 +76,12 @@ test("backup model pickers follow engine keys, support old policies and respect 
     },
   }));
   assert.match(multiRuleHtml, /Antigravity（当前引擎）|Antigravity \(Current Engine\)/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="ungrouped"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="group:claude-group"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="group:gemini-group"/);
+  assert.match(multiRuleHtml, /data-fo-drop-zone="new-group"/);
   assert.match(multiRuleHtml, /claude-opus-4-6[\s\S]*claude-sonnet-4-6/);
-  assert.match(multiRuleHtml, /1\. Antigravity[\s\S]*gemini-2\.5-pro[\s\S]*2\. codex[\s\S]*gpt-5\.4[\s\S]*3\. codex[\s\S]*gpt-5\.4-mini/);
+  assert.match(multiRuleHtml, /1\.[\s\S]*Antigravity[\s\S]*gemini-2\.5-pro[\s\S]*2\.[\s\S]*codex[\s\S]*gpt-5\.4[\s\S]*3\.[\s\S]*codex[\s\S]*gpt-5\.4-mini/);
   assert.match(multiRuleHtml, /gemini-2\.5-flash/);
   assert.equal(multiRuleHtml.match(/class="pp-model-picker-trigger"/g)?.length, 4);
 });
