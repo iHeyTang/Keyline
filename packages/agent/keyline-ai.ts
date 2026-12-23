@@ -95,9 +95,11 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
   private generation = 0;
 
   private readonly preferences?: ModelPreferences;
+  private readonly sessionStoreDir?: string;
 
-  constructor(cloud: KeylineCloudService, preferences?: ModelPreferences) {
+  constructor(cloud: KeylineCloudService, preferences?: ModelPreferences, sessionStoreDir?: string) {
     this.preferences = preferences;
+    this.sessionStoreDir = sessionStoreDir;
     this.cloud = cloud;
   }
 
@@ -106,7 +108,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     this.identity = undefined;
     this.cached = undefined;
     this.pending = undefined;
-    clearPiSessions();
+    clearPiSessions(this.sessionStoreDir);
   }
 
   accountChanged(): boolean {
@@ -241,7 +243,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
       return res;
     };
     try {
-      await runPiHarness(request, emit, { fetch: send, accountId: account, model });
+      await runPiHarness(request, emit, { fetch: send, accountId: account, model, sessionStoreDir: this.sessionStoreDir });
     } finally {
       this.cached = undefined;
     }

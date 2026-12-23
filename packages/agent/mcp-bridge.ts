@@ -38,6 +38,7 @@ import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
 import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 import { PiHostTools } from "./pi-host-tools.ts";
+import { ALL_CODE_TOOL_NAMES } from "./pi-code-tools.ts";
 
 export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
 
@@ -721,7 +722,7 @@ export class LocalMcpBridge {
     // Browser inputs recheck the grant after approval, immediately before applying
     // clicks, typing or form submissions. Human takeover can outlive its caller.
     const ctx = this.createToolContext(browserToolAccess(name, args) === "input" ? isDisconnected : undefined);
-    if (grant.piHostMode && ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name)) {
+    if (grant.piHostMode && (ALL_CODE_TOOL_NAMES.has(name) || ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name))) {
       ctx.assertActiveGrant(grant);
       let host = this.piHosts.get(grant);
       if (!host) {
