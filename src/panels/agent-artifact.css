@@ -929,6 +929,12 @@
   inset-block-end: var(--agent-media-center-play-offset);
 }
 
+.agent-media-visual .agent-media-bar {
+  opacity: var(--agent-media-footer-opacity, 1);
+  translate: 0 var(--agent-media-footer-rise, 0px);
+  pointer-events: none;
+}
+
 .agent-media-visual[data-footer-tone] .agent-media-bar {
   position: absolute;
   z-index: 2;
@@ -939,13 +945,10 @@
   padding-block: 4px;
   border: 0;
   color: var(--agent-media-footer-ink);
-  opacity: var(--agent-media-footer-opacity, 1);
-  translate: 0 var(--agent-media-footer-rise, 0px);
-  pointer-events: none;
 }
 
 @media (hover: hover) {
-  .agent-media-visual[data-footer-tone]:not(:hover, :has(:focus-visible)) {
+  .agent-media-visual:not(:hover, :has(:focus-visible)) {
     --agent-media-footer-opacity: 0;
     --agent-media-footer-rise: 8px;
     --agent-media-footer-hit: none;
@@ -955,7 +958,7 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .agent-media-visual[data-footer-tone] .agent-media-bar {
+  .agent-media-visual .agent-media-bar {
     transition: opacity 150ms ease, translate 190ms cubic-bezier(.2, .7, .2, 1);
   }
 
@@ -980,7 +983,7 @@
   mask-image: linear-gradient(to top, #000 54%, transparent);
 }
 
-.agent-media-visual[data-footer-tone] .agent-media-bar > * {
+.agent-media-visual .agent-media-bar > * {
   pointer-events: var(--agent-media-footer-hit, auto);
 }
 
