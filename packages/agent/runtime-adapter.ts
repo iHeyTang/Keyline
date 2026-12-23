@@ -3695,6 +3695,27 @@ function geminiMcpMetadata(toolCall: Record<string, unknown>) {
   return meta?.["gemini-cli"]?.mcp;
 }
 
+function agyMcpMetadata(
+  toolCall: Record<string, unknown>,
+  rawInputObj: Record<string, unknown> | undefined,
+  providerPreset?: string,
+): { server_name?: string; tool_name?: string } | undefined {
+  if (providerPreset !== "agy" || toolCall.name !== "call_mcp_tool" || !rawInputObj) return undefined;
+  if (extractShellCommandFromInput(rawInputObj)) return undefined;
+  const server = typeof rawInputObj.ServerName === "string" ? rawInputObj.ServerName.trim() : "";
+  const tool = typeof rawInputObj.ToolName === "string" ? rawInputObj.ToolName.trim() : "";
+  if (!server || !tool) return undefined;
+  return { server_name: server, tool_name: tool };
+}
+
+function acpMcpMetadata(
+  toolCall: Record<string, unknown>,
+  rawInputObj: Record<string, unknown> | undefined,
+  providerPreset?: string,
+) {
+  return geminiMcpMetadata(toolCall) ?? agyMcpMetadata(toolCall, rawInputObj, providerPreset);
+}
+
 function acpPromptStopReason(result: Record<string, unknown> | undefined): string {
   const raw = result?.stopReason ?? result?.stop_reason;
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
@@ -3706,6 +3727,7 @@ export function classifyAcpPermissionRequest(
   safetyMode: ExecutionSafetyMode = "workspace_write",
   cwd?: string,
   resolvePluginToolRisk?: PluginToolRiskResolver,
+  providerPreset?: string,
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const toolCall = (params.toolCall && typeof params.toolCall === "object" ? params.toolCall : {}) as Record<string, unknown>;
   const kindRaw = String(toolCall.kind ?? params.kind ?? "");
@@ -3713,7 +3735,7 @@ export function classifyAcpPermissionRequest(
   const rawInputObj = (rawInput && typeof rawInput === "object" && !Array.isArray(rawInput))
     ? rawInput as Record<string, unknown>
     : undefined;
-  const mcp = geminiMcpMetadata(toolCall);
+  const mcp = acpMcpMetadata(toolCall, rawInputObj, providerPreset);
   if (mcp?.server_name === "keyline" && (mcp.tool_name === "workspace_read_command" || isKeylineOwnedTempTool(mcp.tool_name))) {
     const native = classifyKeylineNativeMcpPermission(`mcp__keyline__${mcp.tool_name}`, safetyMode, rawInput);
     if (native) return native;
@@ -4084,14 +4106,16 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           ? params.options as { optionId?: string; kind?: string; name?: string }[]
           : [];
         const effectiveSafetyMode = turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write";
+        const providerPreset = turn.request.provider.preset ?? findRuntimeCatalogEntry(turn.request.provider)?.preset;
         const classified = classifyAcpPermissionRequest(
           rawTitle,
           params,
           effectiveSafetyMode,
           cwd,
           turn.request.resolvePluginToolRisk,
+          providerPreset,
         );
-        const mcp = geminiMcpMetadata(toolCall);
+        const mcp = acpMcpMetadata(toolCall, rawInputObj, providerPreset);
         const permissionTitle = mcp?.server_name === "keyline" && mcp.tool_name && /^[a-zA-Z0-9_]+$/.test(mcp.tool_name)
           ? `mcp__keyline__${mcp.tool_name}` : rawTitle;
         const permissionKind = mcp?.server_name === "keyline"

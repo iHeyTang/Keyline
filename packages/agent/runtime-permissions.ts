@@ -875,9 +875,20 @@ export function classifyRuntimePermissionAction(
           ? editActionKind
           : "destructive_command";
 
+  const isSafeReadOnlyShell = Boolean(
+    !opts?.foreignMcp
+    && effectiveShellCommand
+    && !isExternalSend
+    && !isExtensionWrite
+    && !isCrossChannel
+    && isStrictlySafeReadOnlyShellCommand(effectiveShellCommand),
+  );
+
   if (isExternalSend) return { decision: "ask", actionKind: "external_send" };
   if (isReadOnlyOp) return { decision: "allow", actionKind };
-  if (safetyMode === "readonly") return { decision: "reject", actionKind };
+  if (safetyMode === "readonly") {
+    return { decision: isSafeReadOnlyShell ? "allow" : "reject", actionKind };
+  }
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
   if (safetyMode === "auto_approve") {
     const destructiveTarget = effectiveShellCommand ?? haystack;

@@ -82,6 +82,37 @@ test("only the local workspace inspection grammar accepts read commands and sequ
       _meta: { "gemini-cli": { mcp: { server_name: "keyline", tool_name: "workspace_read_command" } } },
     },
   }, "approve_high_risk").decision, "allow");
+  // AGY wraps MCP calls with kind="execute" and name="call_mcp_tool".
+  const agyWorkspaceRead = {
+    toolCall: {
+      kind: "execute",
+      name: "call_mcp_tool",
+      rawInput: {
+        ServerName: "keyline",
+        ToolName: "workspace_read_command",
+        Arguments: { command: "git status --short" },
+      },
+    },
+  };
+  assert.equal(classifyAcpPermissionRequest("MCP Tool workspace_read_command", agyWorkspaceRead, "readonly", undefined, undefined, "agy").decision, "allow");
+  assert.equal(classifyAcpPermissionRequest("MCP Tool workspace_read_command", agyWorkspaceRead, "approve_high_risk", undefined, undefined, "agy").decision, "allow");
+  assert.equal(classifyAcpPermissionRequest("MCP Tool workspace_read_command", {
+    toolCall: {
+      kind: "execute",
+      name: "call_mcp_tool",
+      rawInput: { ServerName: "other", ToolName: "workspace_read_command", Arguments: { command: "ls" } },
+    },
+  }, "readonly", undefined, undefined, "agy").decision, "reject");
+  // Safe read-only shell commands are allowed under readonly mode, while writes and sensitive paths remain rejected.
+  assert.equal(classifyAcpPermissionRequest("List workspace and session directories", {
+    toolCall: { kind: "execute", name: "run_command", rawInput: { CommandLine: 'ls -la "/tmp/session-io"' } },
+  }, "readonly", undefined, undefined, "agy").decision, "allow");
+  assert.equal(classifyAcpPermissionRequest("Read .env", {
+    toolCall: { kind: "execute", name: "run_command", rawInput: { CommandLine: "cat .env" } },
+  }, "readonly", undefined, undefined, "agy").decision, "reject");
+  assert.equal(classifyAcpPermissionRequest("Delete file", {
+    toolCall: { kind: "execute", name: "run_command", rawInput: { CommandLine: "rm -rf /tmp/demo" } },
+  }, "readonly", undefined, undefined, "agy").decision, "reject");
 });
 
 test("linked worktree inspection requires reciprocal Git metadata", async (t) => {
