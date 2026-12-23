@@ -1,8 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Tooltip } from "../../packages/ui/index.js";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ClipboardEvent, type CSSProperties, type DragEvent, type FormEvent } from "react";
 import type {
   AgentProfile,
   ApprovalRequest,
@@ -23,6 +23,14 @@ import { MATTER_PHASE_META } from "../shared/matter-phase-meta";
 import { reconcileValue } from "../shared/structural-share";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { DraftAttachmentPreview } from "./AgentArtifactPreview";
+import { inferPreviewMimeType } from "./artifact-preview-model";
+import { stageFileViaTauriChunks } from "./workspace-window-helpers";
+import {
+  getClipboardFiles,
+  insertPlainTextIntoEditable,
+  resolvePastedContent,
+  type ClipboardFilesResult,
+} from "../shared/clipboard-files";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { useVoiceDictation } from "../shared/useVoiceDictation";
 import { PermissionPromptBanner } from "../shared/PermissionPromptBanner";
@@ -2519,6 +2527,83 @@ export function DesktopPetWindow() {
               onChange={(e) => {
                 setTaskInput(e.target.value);
                 if (dispatchError) setDispatchError("");
+              }}
+              onPaste={(e: ClipboardEvent<HTMLInputElement>) => {
+                if (submitting) return;
+                const domFiles = getClipboardFiles(e.clipboardData);
+                const attachDomFiles = (files: File[]) => {
+                  if (files.some((file) => file.size <= 0)) {
+                    setDispatchError(i18nTr("不能添加空文件。", "Cannot add empty files."));
+                    return;
+                  }
+                  const existingCount = droppedFeed?.files.length ?? 0;
+                  if (existingCount + files.length > 6) {
+                    setDispatchError(i18nTr("每次最多添加 6 个附件。", "You can attach up to 6 files at a time."));
+                    return;
+                  }
+                  void Promise.all(files.map(async (file): Promise<DroppedFeedFile> => {
+                    const mime = inferPreviewMimeType({ name: file.name, mimeType: file.type });
+                    const isImage = /^image\/(png|jpeg|gif|webp)$/i.test(mime);
+                    const staged = await stageFileViaTauriChunks(file);
+                    return {
+                      contextId: staged.contextId,
+                      id: staged.id,
+                      name: staged.name || file.name || "attachment",
+                      mime,
+                      size: file.size,
+                      isImage,
+                    };
+                  })).then((loaded) => {
+                    setDroppedFeed((prev) => ({
+                      text: prev?.text,
+                      files: [...(prev?.files ?? []), ...loaded].slice(0, 6),
+                    }));
+                    setDispatchError("");
+                    setStatusNotice("");
+                    setExpanded(true);
+                  }).catch(() => {
+                    setDispatchError(i18nTr("无法读取粘贴的文件。", "Unable to read the pasted file."));
+                  });
+                };
+
+                if (!isTauri()) {
+                  if (!domFiles.length) return;
+                  e.preventDefault();
+                  attachDomFiles(domFiles);
+                  return;
+                }
+
+                e.preventDefault();
+                const targetEl = e.currentTarget;
+                const plainText = e.clipboardData.getData("text/plain");
+                const remaining = Math.max(0, 6 - (droppedFeed?.files.length ?? 0));
+                void resolvePastedContent({
+                  isTauri: true,
+                  limit: remaining,
+                  domFiles,
+                  plainText,
+                  readNativeClipboardFiles: (limit) =>
+                    invoke<ClipboardFilesResult>("agent_read_clipboard_files", { limit }),
+                }).then((outcome) => {
+                  if (outcome.kind === "native_files") {
+                    setDroppedFeed((prev) => ({
+                      text: prev?.text,
+                      files: [...(prev?.files ?? []), ...outcome.files].slice(0, 6),
+                    }));
+                    setDispatchError("");
+                    setStatusNotice("");
+                    setExpanded(true);
+                  } else if (outcome.kind === "error") {
+                    setDispatchError(outcome.message);
+                  } else if (outcome.kind === "dom_files") {
+                    attachDomFiles(outcome.files);
+                  } else if (outcome.kind === "text") {
+                    insertPlainTextIntoEditable(targetEl, outcome.text, (nextText) => {
+                      setTaskInput(nextText);
+                      if (dispatchError) setDispatchError("");
+                    });
+                  }
+                });
               }}
               onCompositionStart={petIme.onCompositionStart}
               onCompositionEnd={petIme.onCompositionEnd}

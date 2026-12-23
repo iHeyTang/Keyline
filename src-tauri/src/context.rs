@@ -398,6 +398,56 @@ impl ContextFolder {
     }
 }
 
+pub(crate) fn infer_mime_from_path(path: &std::path::Path) -> &'static str {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "tif" | "tiff" => "image/tiff",
+        "svg" => "image/svg+xml",
+        "heic" => "image/heic",
+        "heif" => "image/heif",
+        "mp4" | "m4v" => "video/mp4",
+        "mov" => "video/quicktime",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "3gp" => "video/3gpp",
+        "mp3" => "audio/mpeg",
+        "wav" => "audio/wav",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "ogg" | "oga" => "audio/ogg",
+        "opus" => "audio/opus",
+        "flac" => "audio/flac",
+        "aif" | "aiff" => "audio/aiff",
+        "zip" => "application/zip",
+        "json" => "application/json",
+        "pdf" => "application/pdf",
+        "csv" => "text/csv",
+        "tsv" => "text/tab-separated-values",
+        "html" | "htm" => "text/html",
+        "xml" => "application/xml",
+        "md" | "markdown" => "text/markdown",
+        "txt" | "log" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rs" | "go"
+        | "java" | "kt" | "swift" | "c" | "cpp" | "h" | "hpp" | "css" | "scss" | "sql"
+        | "sh" | "zsh" | "yaml" | "yml" | "toml" | "diff" | "patch" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
 impl ContextFile {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub(super) fn open(path: &std::path::Path) -> Option<Self> {
@@ -453,44 +503,7 @@ impl ContextFile {
                 return None;
             }
         }
-        let extension = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let mime = match extension.as_str() {
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "avif" => "image/avif",
-            "svg" => "image/svg+xml",
-            "heic" => "image/heic",
-            "heif" => "image/heif",
-            "mp4" | "m4v" => "video/mp4",
-            "mov" => "video/quicktime",
-            "webm" => "video/webm",
-            "ogv" => "video/ogg",
-            "mp3" => "audio/mpeg",
-            "wav" => "audio/wav",
-            "m4a" => "audio/mp4",
-            "aac" => "audio/aac",
-            "ogg" | "oga" => "audio/ogg",
-            "opus" => "audio/opus",
-            "flac" => "audio/flac",
-            "zip" => "application/zip",
-            "json" => "application/json",
-            "pdf" => "application/pdf",
-            "csv" => "text/csv",
-            "tsv" => "text/tab-separated-values",
-            "html" | "htm" => "text/html",
-            "xml" => "application/xml",
-            "md" | "markdown" => "text/markdown",
-            "txt" | "log" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" | "py" | "rs" | "go"
-            | "java" | "kt" | "swift" | "c" | "cpp" | "h" | "hpp" | "css" | "scss" | "sql"
-            | "sh" | "zsh" | "yaml" | "yml" | "toml" | "diff" | "patch" => "text/plain",
-            _ => "application/octet-stream",
-        };
+        let mime = infer_mime_from_path(path);
         Some(Self {
             id: uuid::Uuid::new_v4().to_string(),
             name,
