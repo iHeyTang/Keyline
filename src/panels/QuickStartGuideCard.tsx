@@ -9,6 +9,7 @@ import {
   type KeyComboDisplay,
   type QuickStartGuideState,
   type QuickStartStepId,
+  type WorkspaceExploreStepId,
 } from "../shared/quick-start-guide";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { useI18n } from "../shared/i18n";
@@ -102,6 +103,13 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
     clipboardTokens: rawLive.clipboardTokens?.map((k) => localizeKeyToken(k, tr)) ?? null,
     pttKeyCap: rawLive.pttKeyCap ? localizeKeyToken(rawLive.pttKeyCap, tr) : null,
   }), [rawLive, tr]);
+}
+
+export function useLiveLauncherCombo(active = true): KeyComboDisplay {
+  const caps = usePlatformCapabilities();
+  const isMac = caps.platform === "macos" || (typeof navigator !== "undefined" && navigator.platform.toLowerCase().includes("mac"));
+  const live = useLiveShortcuts(active, isMac);
+  return live.launcherCombo;
 }
 
 function KeyCap({ label }: { label: string }) {
@@ -692,31 +700,344 @@ function ShortcutsReferencePanel({
 }
 
 /* ============================================================================
+   Tab 1: Core Concepts (Projects / Tasks / Partners / Tools + Live Explore)
+   ============================================================================ */
+
+function PillarIcon({ kind }: { kind: "partners" | "projects" | "tasks" | "tools" }) {
+  if (kind === "partners") {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="6.2" cy="5.5" r="2.3" />
+        <path d="M2.2 13a4 4 0 0 1 8 0" />
+        <circle cx="11.4" cy="6.2" r="1.7" />
+        <path d="M11.6 9.8a3.1 3.1 0 0 1 2.6 3.2" />
+      </svg>
+    );
+  }
+  if (kind === "projects") {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2 4.3A1.3 1.3 0 0 1 3.3 3h3l1.3 1.5h5.1A1.3 1.3 0 0 1 14 5.8v6.2a1.3 1.3 0 0 1-1.3 1.3H3.3A1.3 1.3 0 0 1 2 12V4.3Z" />
+      </svg>
+    );
+  }
+  if (kind === "tasks") {
+    return (
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="2.2" y="2.4" width="11.6" height="11.2" rx="2.2" />
+        <path d="m5.2 8 1.9 1.9 3.7-3.8" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.2" y="2.2" width="5" height="5" rx="1.2" />
+      <rect x="8.8" y="2.2" width="5" height="5" rx="1.2" />
+      <rect x="2.2" y="8.8" width="5" height="5" rx="1.2" />
+      <path d="M11.3 9.2v4.2M9.2 11.3h4.2" />
+    </svg>
+  );
+}
+
+function CoreConceptsPanel({
+  completedExploreIds,
+  liveLauncherCombo,
+  onExploreAction,
+}: {
+  completedExploreIds: readonly WorkspaceExploreStepId[];
+  liveLauncherCombo: KeyComboDisplay;
+  onExploreAction?: (stepId: WorkspaceExploreStepId) => void;
+}) {
+  const { tr } = useI18n();
+
+  const pillars = [
+    {
+      kind: "partners" as const,
+      name: tr("伙伴", "Partners"),
+      tagline: tr("各司其职的 AI 搭档", "Role-based AI teammates"),
+      detail: tr(
+        "平时直接对话；可按岗位添加多位伙伴，各自绑定不同引擎、技能与飞书/微信渠道。",
+        "Chat directly anytime; add specialist Partners with their own runtimes, skills, and messaging channels.",
+      ),
+    },
+    {
+      kind: "projects" as const,
+      name: tr("项目", "Projects"),
+      tagline: tr("记住规则的长期空间", "Spaces with persistent context"),
+      detail: tr(
+        "独立绑定目录、AGENTS.md 与资料库 Wiki。归属项目的任务和伙伴共享背景，不必重复交代。",
+        "Link a folder, AGENTS.md, and Wiki so every Partner and task inside shares the same ground rules.",
+      ),
+    },
+    {
+      kind: "tasks" as const,
+      name: tr("任务", "Tasks"),
+      tagline: tr("后台追踪与审批交付", "Tracked deliverables & approvals"),
+      detail: tr(
+        "复杂事项转到这里后台推进：支持多伙伴协同、查看执行轨迹，关键操作先等你确认。",
+        "Hand off multi-step work for background execution, multi-partner handoffs, traceable logs, and approval gates.",
+      ),
+    },
+    {
+      kind: "tools" as const,
+      name: tr("工具", "Tools"),
+      tagline: tr("0-Token 可复用界面", "Reusable 0-Token local UI"),
+      detail: tr(
+        "Keyline 招牌特色：把高频清单、表单、看板做成纯本地小工具，下次打开直接接着用。",
+        "Keyline's signature workflow: save recurring checklists, forms, and boards as local tools you reopen without re-prompting.",
+      ),
+      featured: true,
+    },
+  ];
+
+  const checklist: {
+    id: WorkspaceExploreStepId;
+    label: string;
+    hint: string;
+    actionLabel: string;
+  }[] = [
+    {
+      id: "partner_chat",
+      label: tr("和伙伴完成第一次对话", "Send your first message to a Partner"),
+      hint: tr("体验直接提问与上下文理解", "Start a conversation"),
+      actionLabel: tr("去聊聊", "Open Chat"),
+    },
+    {
+      id: "tools_try",
+      label: tr("体验 0-Token 小工具或快捷指令", "Try a 0-Token Micro-Tool or Quick Action"),
+      hint: tr("让伙伴做一个可复用清单，或从广场安装", "Build one or install from Marketplace"),
+      actionLabel: tr("去看看", "Open Tools"),
+    },
+    {
+      id: "project_create",
+      label: tr("创建第一个项目空间", "Create your first Project"),
+      hint: tr("为长期事情沉淀目录与资料库 Wiki", "Organize folders and Wiki context"),
+      actionLabel: tr("去新建", "New Project"),
+    },
+    {
+      id: "task_create",
+      label: tr("派发第一项后台任务", "Dispatch your first background Task"),
+      hint: tr("把多步事项交给任务盘面追踪交付", "Track progress and approvals"),
+      actionLabel: tr("去派任务", "New Task"),
+    },
+    {
+      id: "desktop_entry",
+      label: tr("试一次桌面随手呼出", "Try summoning Keyline over another app"),
+      hint: tr("任意软件上方呼出浮窗闪派或右键随境", "Use Quick Dispatch or Context Panel"),
+      actionLabel: tr("看呼出方式", "See How"),
+    },
+  ];
+
+  const doneCount = checklist.filter((item) => completedExploreIds.includes(item.id)).length;
+
+  return (
+    <div className="qs-concepts">
+      <div className="qs-pillars-grid" role="list" aria-label={tr("Keyline 四个核心概念", "Keyline four core concepts")}>
+        {pillars.map((pillar) => (
+          <div
+            key={pillar.kind}
+            className="qs-pillar-card"
+            data-featured={pillar.featured || undefined}
+            role="listitem"
+          >
+            <div className="qs-pillar-head">
+              <span className="qs-pillar-icon"><PillarIcon kind={pillar.kind} /></span>
+              <span className="qs-pillar-titles">
+                <strong className="qs-pillar-name">{pillar.name}</strong>
+                <span className="qs-pillar-tag">{pillar.tagline}</span>
+              </span>
+            </div>
+            <p className="qs-pillar-desc">{pillar.detail}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="qs-flow-ribbon">
+        <span className="qs-flow-label">{tr("一句话串起来", "How they connect")}</span>
+        <span className="qs-flow-text">
+          {tr(
+            "桌面随时呼出 → 找「伙伴」推进 → 长期沉淀进「项目」与「任务」→ 高频结果做成「工具」持续复用",
+            "Summon anywhere → work with Partners → anchor context in Projects & Tasks → reuse outcomes as 0-Token Tools",
+          )}
+        </span>
+        <KeyCombo combo={liveLauncherCombo} />
+      </div>
+
+      <section className="qs-explore-section" aria-label={tr("上手探索清单", "Exploration checklist")}>
+        <div className="qs-explore-head">
+          <span className="qs-explore-title">
+            {tr("上手探索", "Getting Started")}
+            <span className="qs-explore-count">{doneCount} / {checklist.length}</span>
+          </span>
+          <span className="qs-explore-note">
+            {tr("平时用到会自动点亮，按自己节奏体验即可", "Checks off automatically as you use Keyline")}
+          </span>
+        </div>
+        <div className="qs-explore-list">
+          {checklist.map((item) => {
+            const done = completedExploreIds.includes(item.id);
+            return (
+              <div key={item.id} className="qs-explore-row" data-done={done || undefined}>
+                <span className="qs-explore-check" data-done={done || undefined} aria-hidden="true">
+                  {done && <CheckMark />}
+                </span>
+                <span className="qs-explore-copy">
+                  <span className="qs-explore-label">{item.label}</span>
+                  <span className="qs-explore-hint">{item.hint}</span>
+                </span>
+                {onExploreAction && (
+                  <button
+                    type="button"
+                    className="qs-explore-action"
+                    onClick={() => onExploreAction(item.id)}
+                  >
+                    {done ? tr("查看", "View") : item.actionLabel}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/* ============================================================================
+   Quiet 1-Row Sidebar Exploration Pill (Zero Blocking, 1-Click Dismiss)
+   ============================================================================ */
+
+export function SidebarExploreStrip({
+  done,
+  total,
+  onOpen,
+  onDismiss,
+}: {
+  done: number;
+  total: number;
+  onOpen: () => void;
+  onDismiss: () => void;
+}) {
+  const { tr } = useI18n();
+  const ratio = total > 0 ? Math.min(1, Math.max(0, done / total)) : 1;
+  const radius = 5.5;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - ratio);
+
+  return (
+    <div className="qs-sidebar-explore" role="region" aria-label={tr("上手探索进度", "Getting started progress")}>
+      <button
+        type="button"
+        className="qs-sidebar-explore-btn"
+        onClick={onOpen}
+        title={tr("了解项目、任务、伙伴与工具（可随时收起）", "Explore Projects, Tasks, Partners & Tools")}
+      >
+        <svg className="qs-sidebar-ring" width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+          <circle cx="7" cy="7" r={radius} fill="none" stroke="currentColor" strokeOpacity="0.2" strokeWidth="1.6" />
+          <circle
+            cx="7"
+            cy="7"
+            r={radius}
+            fill="none"
+            stroke="var(--keyline-accent)"
+            strokeWidth="1.6"
+            strokeLinecap="round"
+            strokeDasharray={circumference}
+            strokeDashoffset={dashOffset}
+            transform="rotate(-90 7 7)"
+          />
+        </svg>
+        <span className="qs-sidebar-explore-label">{tr("认识 Keyline", "Explore Keyline")}</span>
+        <span className="qs-sidebar-explore-count">{done}/{total}</span>
+      </button>
+      <button
+        type="button"
+        className="qs-sidebar-explore-dismiss"
+        aria-label={tr("收起上手探索提示", "Hide getting started hint")}
+        title={tr("收起（可随时在「指南」中查看）", "Hide (reopen anytime in Guide)")}
+        onClick={onDismiss}
+      >
+        ×
+      </button>
+    </div>
+  );
+}
+
+/* ============================================================================
    Inline Empty-State Overview Card (Quiet, Zero Surprise Jumps)
    ============================================================================ */
 
 export function QuickStartGuideCard({
   onDismiss,
+  onOpenConcepts,
   onOpenGuide,
   onOpenShortcuts,
+  onStartTour,
+  onCreateProject,
+  onOpenTools,
 }: {
   onDismiss: () => void;
+  onOpenConcepts?: () => void;
   onOpenGuide: (stepId?: QuickStartStepId) => void;
   onOpenShortcuts: () => void;
+  onStartTour?: () => void;
+  onCreateProject?: () => void;
+  onOpenTools?: () => void;
 }) {
   const { tr } = useI18n();
   const caps = usePlatformCapabilities();
   const isMac = caps.platform === "macos" || navigator.platform.toLowerCase().includes("mac");
   const live = useLiveShortcuts(true, isMac);
-  const steps = useGuideSteps(live, isMac);
+
+  const cards = [
+    {
+      id: "projects",
+      title: tr("用项目沉淀上下文", "Anchor Context in Projects"),
+      desc: tr("绑定目录与资料库 Wiki，归属任务和伙伴自动记住规则", "Link folders & Wiki so Partners never forget rules"),
+      badge: tr("项目", "Project"),
+      onClick: () => (onCreateProject ? onCreateProject() : onOpenConcepts?.()),
+    },
+    {
+      id: "tools",
+      title: tr("把高频成果做成小工具", "Save Reusable 0-Token Tools"),
+      desc: tr("清单、表单与面板沉淀进工具台，下次打开直接接着用", "Turn recurring checklists & panels into local tools"),
+      badge: tr("工具", "Tool"),
+      onClick: () => (onOpenTools ? onOpenTools() : onOpenConcepts?.()),
+    },
+    {
+      id: "flash_launcher",
+      title: tr("桌面任意界面呼出闪派", "Summon Quick Dispatch"),
+      desc: tr("不用切回窗口，在任意软件上方随时提问或派任务", "Ask Partners or dispatch tasks over any desktop app"),
+      combo: live.launcherCombo,
+      onClick: () => onOpenGuide("flash_launcher"),
+    },
+    {
+      id: "composer_syntax",
+      title: tr("对话符号与随境菜单", "Triggers & Context Panel"),
+      desc: tr("输入 / @ $ 调指令引用技能，或选中文字长按右键", "Use / @ $ in chat, or hold right-click on selections"),
+      combo: { keys: ["/", "@", "$"] } as KeyComboDisplay,
+      sequence: true,
+      onClick: () => onOpenGuide("composer_syntax"),
+    },
+  ];
 
   return (
     <div className="qs-inline-card" role="region" aria-label={tr("快速认识 Keyline", "Get to know Keyline")}>
       <div className="qs-inline-head">
         <span className="qs-inline-title">{tr("快速认识 Keyline", "Get to know Keyline")}</span>
         <div className="qs-inline-actions">
+          {onStartTour && (
+            <Button variant="text" size="small" onClick={onStartTour}>
+              {tr("定位导览", "Tour")}
+            </Button>
+          )}
+          {onOpenConcepts && (
+            <Button variant="text" size="small" onClick={onOpenConcepts}>
+              {tr("核心概念", "Concepts")}
+            </Button>
+          )}
           <Button variant="text" size="small" onClick={onOpenShortcuts}>
-            {tr("全部快捷键", "All Hotkeys")}
+            {tr("快捷键", "Hotkeys")}
           </Button>
           <Button variant="text" size="small" onClick={onDismiss}>
             {tr("收起", "Hide")}
@@ -725,18 +1046,22 @@ export function QuickStartGuideCard({
       </div>
 
       <div className="qs-inline-grid">
-        {steps.map((step) => (
+        {cards.map((card) => (
           <button
-            key={step.id}
+            key={card.id}
             type="button"
             className="qs-inline-item"
-            onClick={() => onOpenGuide(step.id)}
+            onClick={card.onClick}
           >
             <div className="qs-inline-item-top">
-              <span className="qs-inline-item-title">{step.title}</span>
-              <KeyCombo combo={step.combo} sequence={step.sequence} />
+              <span className="qs-inline-item-title">{card.title}</span>
+              {card.combo ? (
+                <KeyCombo combo={card.combo} sequence={card.sequence} />
+              ) : (
+                <span className="qs-inline-badge">{card.badge}</span>
+              )}
             </div>
-            <span className="qs-inline-item-desc">{step.where}</span>
+            <span className="qs-inline-item-desc">{card.desc}</span>
           </button>
         ))}
       </div>
@@ -745,8 +1070,10 @@ export function QuickStartGuideCard({
 }
 
 /* ============================================================================
-   Unified Guide Modal (Quick-Start Visual Tour + Complete Shortcut Sheet)
+   Unified Guide Modal (Core Concepts + Desktop Entry + Shortcut Sheet)
    ============================================================================ */
+
+const GUIDE_TAB_ORDER: readonly GuideModalTab[] = ["concepts", "quickstart", "shortcuts"];
 
 export function QuickStartGuideModal({
   open,
@@ -754,18 +1081,24 @@ export function QuickStartGuideModal({
   onTabChange,
   initialStep = "flash_launcher",
   state,
+  completedExploreIds = [],
   onClose,
   onOpenShortcutSettings,
   onOpenContextSettings,
+  onStartTour,
+  onExploreAction,
 }: {
   open: boolean;
   activeTab: GuideModalTab;
   onTabChange: (tab: GuideModalTab) => void;
   initialStep?: QuickStartStepId;
   state: QuickStartGuideState;
+  completedExploreIds?: readonly WorkspaceExploreStepId[];
   onClose: () => void;
   onOpenShortcutSettings: () => void;
   onOpenContextSettings: () => void;
+  onStartTour?: () => void;
+  onExploreAction?: (stepId: WorkspaceExploreStepId) => void;
 }) {
   const { tr } = useI18n();
   const caps = usePlatformCapabilities();
@@ -795,12 +1128,25 @@ export function QuickStartGuideModal({
           aria-label={tr("使用指南分区", "User guide sections")}
           className="qs-modal-tabs"
           onKeyDown={(event) => {
-            if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+            const idx = GUIDE_TAB_ORDER.indexOf(activeTab);
+            if (event.key === "ArrowRight") {
               event.preventDefault();
-              onTabChange(activeTab === "quickstart" ? "shortcuts" : "quickstart");
+              onTabChange(GUIDE_TAB_ORDER[(idx + 1) % GUIDE_TAB_ORDER.length]!);
+            } else if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              onTabChange(GUIDE_TAB_ORDER[(idx - 1 + GUIDE_TAB_ORDER.length) % GUIDE_TAB_ORDER.length]!);
             }
           }}
         >
+          <Button
+            role="tab"
+            variant="capsule"
+            tabIndex={activeTab === "concepts" ? 0 : -1}
+            aria-selected={activeTab === "concepts"}
+            onClick={() => onTabChange("concepts")}
+          >
+            {tr("核心概念", "Core Concepts")}
+          </Button>
           <Button
             role="tab"
             variant="capsule"
@@ -808,7 +1154,7 @@ export function QuickStartGuideModal({
             aria-selected={activeTab === "quickstart"}
             onClick={() => onTabChange("quickstart")}
           >
-            {tr("快速上手", "Quick Start")}
+            {tr("桌面入口", "Desktop Entry")}
           </Button>
           <Button
             role="tab"
@@ -829,7 +1175,20 @@ export function QuickStartGuideModal({
       actions={(
         <div className="qs-modal-foot">
           <div className="qs-modal-foot-lead">
-            {activeTab === "shortcuts" ? (
+            {activeTab === "concepts" ? (
+              onStartTour ? (
+                <Button
+                  variant="text"
+                  size="small"
+                  onClick={() => {
+                    onClose();
+                    onStartTour();
+                  }}
+                >
+                  {tr("在界面上指给我看（30 秒）→", "30s Sidebar Tour →")}
+                </Button>
+              ) : null
+            ) : activeTab === "shortcuts" ? (
               <Button
                 variant="text"
                 size="small"
@@ -876,7 +1235,16 @@ export function QuickStartGuideModal({
       )}
     >
       {open && (
-        activeTab === "quickstart" ? (
+        activeTab === "concepts" ? (
+          <CoreConceptsPanel
+            completedExploreIds={completedExploreIds}
+            liveLauncherCombo={live.launcherCombo}
+            onExploreAction={onExploreAction ? (stepId) => {
+              onClose();
+              onExploreAction(stepId);
+            } : undefined}
+          />
+        ) : activeTab === "quickstart" ? (
           <QuickStartShowcase
             steps={steps}
             activeStepId={selectedStepId}

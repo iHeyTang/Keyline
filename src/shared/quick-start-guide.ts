@@ -6,7 +6,14 @@ export type QuickStartStepId =
   | "context_menu"
   | "composer_syntax";
 
-export type GuideModalTab = "quickstart" | "shortcuts";
+export type WorkspaceExploreStepId =
+  | "partner_chat"
+  | "tools_try"
+  | "project_create"
+  | "task_create"
+  | "desktop_entry";
+
+export type GuideModalTab = "concepts" | "quickstart" | "shortcuts";
 
 export interface KeyComboDisplay {
   prefix?: string;
@@ -19,7 +26,22 @@ export interface QuickStartGuideState {
   collapsed: boolean;
 }
 
+export interface WorkspaceExploreState {
+  completedIds: WorkspaceExploreStepId[];
+  stripDismissed: boolean;
+  tourCompleted: boolean;
+}
+
+export interface WorkspaceExploreSignals {
+  hasChatTurn: boolean;
+  hasToolOrPlaybook: boolean;
+  hasProject: boolean;
+  hasTask: boolean;
+  hasDesktopEntry: boolean;
+}
+
 export const QUICK_START_STORAGE_KEY = "keyline.quickstart.guide.v1";
+export const WORKSPACE_EXPLORE_STORAGE_KEY = "keyline.workspace.explore.v1";
 
 export const QUICK_START_STEP_ORDER: readonly QuickStartStepId[] = [
   "flash_launcher",
@@ -28,7 +50,16 @@ export const QUICK_START_STEP_ORDER: readonly QuickStartStepId[] = [
   "composer_syntax",
 ];
 
+export const WORKSPACE_EXPLORE_STEP_ORDER: readonly WorkspaceExploreStepId[] = [
+  "partner_chat",
+  "tools_try",
+  "project_create",
+  "task_create",
+  "desktop_entry",
+];
+
 const VALID_STEP_IDS = new Set<string>(QUICK_START_STEP_ORDER);
+const VALID_EXPLORE_STEP_IDS = new Set<string>(WORKSPACE_EXPLORE_STEP_ORDER);
 
 export function defaultQuickStartState(): QuickStartGuideState {
   return {
@@ -122,6 +153,119 @@ export function computeQuickStartProgress(state: QuickStartGuideState): {
   const total = QUICK_START_STEP_ORDER.length;
   const done = QUICK_START_STEP_ORDER.filter((id) => state.completedIds.includes(id)).length;
   return {
+    done,
+    total,
+    allDone: done >= total,
+    percent: total > 0 ? Math.round((done / total) * 100) : 100,
+  };
+}
+
+export function defaultWorkspaceExploreState(): WorkspaceExploreState {
+  return {
+    completedIds: [],
+    stripDismissed: false,
+    tourCompleted: false,
+  };
+}
+
+export function normalizeWorkspaceExploreState(raw: unknown): WorkspaceExploreState {
+  if (!raw || typeof raw !== "object") return defaultWorkspaceExploreState();
+  const obj = raw as Record<string, unknown>;
+  const seen = new Set<WorkspaceExploreStepId>();
+  const completedIds: WorkspaceExploreStepId[] = [];
+  if (Array.isArray(obj.completedIds)) {
+    for (const item of obj.completedIds) {
+      if (typeof item === "string" && VALID_EXPLORE_STEP_IDS.has(item) && !seen.has(item as WorkspaceExploreStepId)) {
+        seen.add(item as WorkspaceExploreStepId);
+        completedIds.push(item as WorkspaceExploreStepId);
+      }
+    }
+  }
+  return {
+    completedIds,
+    stripDismissed: obj.stripDismissed === true,
+    tourCompleted: obj.tourCompleted === true,
+  };
+}
+
+export function loadWorkspaceExploreState(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+): WorkspaceExploreState {
+  if (!storage) return defaultWorkspaceExploreState();
+  try {
+    const raw = storage.getItem(WORKSPACE_EXPLORE_STORAGE_KEY);
+    if (!raw) return defaultWorkspaceExploreState();
+    return normalizeWorkspaceExploreState(JSON.parse(raw));
+  } catch {
+    return defaultWorkspaceExploreState();
+  }
+}
+
+export function saveWorkspaceExploreState(
+  storage: Pick<Storage, "setItem"> | null | undefined,
+  state: WorkspaceExploreState,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(WORKSPACE_EXPLORE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage quota failures
+  }
+}
+
+export function markWorkspaceExploreStepDone(
+  state: WorkspaceExploreState,
+  stepId: WorkspaceExploreStepId,
+): WorkspaceExploreState {
+  if (state.completedIds.includes(stepId)) return state;
+  return {
+    ...state,
+    completedIds: [...state.completedIds, stepId],
+  };
+}
+
+export function dismissWorkspaceExploreStrip(
+  state: WorkspaceExploreState,
+): WorkspaceExploreState {
+  if (state.stripDismissed) return state;
+  return { ...state, stripDismissed: true };
+}
+
+export function reopenWorkspaceExploreStrip(
+  state: WorkspaceExploreState,
+): WorkspaceExploreState {
+  if (!state.stripDismissed) return state;
+  return { ...state, stripDismissed: false };
+}
+
+export function markWorkspaceTourCompleted(
+  state: WorkspaceExploreState,
+): WorkspaceExploreState {
+  if (state.tourCompleted) return state;
+  return { ...state, tourCompleted: true };
+}
+
+export function resolveWorkspaceExploreProgress(
+  state: WorkspaceExploreState,
+  signals: WorkspaceExploreSignals,
+): {
+  completedIds: WorkspaceExploreStepId[];
+  done: number;
+  total: number;
+  allDone: boolean;
+  percent: number;
+} {
+  const doneSet = new Set<WorkspaceExploreStepId>(state.completedIds);
+  if (signals.hasChatTurn) doneSet.add("partner_chat");
+  if (signals.hasToolOrPlaybook) doneSet.add("tools_try");
+  if (signals.hasProject) doneSet.add("project_create");
+  if (signals.hasTask) doneSet.add("task_create");
+  if (signals.hasDesktopEntry) doneSet.add("desktop_entry");
+  const completedIds = WORKSPACE_EXPLORE_STEP_ORDER.filter((id) => doneSet.has(id));
+  const total = WORKSPACE_EXPLORE_STEP_ORDER.length;
+  const done = completedIds.length;
+  return {
+    completedIds,
     done,
     total,
     allDone: done >= total,

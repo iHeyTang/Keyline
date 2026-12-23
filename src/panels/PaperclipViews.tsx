@@ -2685,7 +2685,9 @@ export const TasksView = memo(function TasksView({
             <p className="pp-wb-empty-desc">
               {normalizedQuery
                 ? tr("换个关键词试试，或清空筛选条件。", "Try another keyword or clear the filters.")
-                : tr("新建后台任务或和伙伴沟通后，所有任务的进展与交付都会汇聚在这里。", "Create a background task or chat with a partner — all progress and deliverables will appear here.")}
+                : selectedProject
+                  ? tr("在这个项目里新建任务后，归属伙伴会自动读取项目目录与资料库规则。", "Create a task in this project so Partners automatically share its folder and Wiki rules.")
+                  : tr("临时问答直接找伙伴聊；需要多步推进、产文件、多伙伴协作或等你审批把关的复杂事项，交给这里后台追踪。", "Chat with a Partner for quick questions; use Tasks for multi-step deliverables, teamwork, and approval gates.")}
             </p>
             <div className="pp-wb-empty-actions">
               {normalizedQuery ? (
@@ -2695,6 +2697,11 @@ export const TasksView = memo(function TasksView({
                   <Button variant="glass" size="small" onClick={() => onCreateTask(activeFilterAgent?.id, activeProjectIdForCreate)}>
                     {tr("+ 新建任务", "+ New Task")}
                   </Button>
+                  {!selectedProject && projects.length === 0 && onCreateProject && (
+                    <Button variant="glass" size="small" onClick={onCreateProject}>
+                      {tr("+ 新建项目空间", "+ New Project Space")}
+                    </Button>
+                  )}
                   {selectedProject && onBootstrapProject && activeAgents.length > 0 && (
                     <Button
                       variant="glass"

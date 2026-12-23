@@ -2452,6 +2452,13 @@
   gap: 6px;
 }
 
+.pp-project-preset-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+}
+
 .pp-project-name-row {
   display: flex;
   align-items: center;
