@@ -506,7 +506,7 @@ export type AgentRow = {
 };
 
 export type ChannelRow = {
-  id: string; org_id?: string | null; kind: ChannelKind; title: string; description: string; primary_agent_id: string | null;
+  id: string; org_id?: string | null; parent_task_id?: string | null; kind: ChannelKind; title: string; description: string; primary_agent_id: string | null;
   default_cwd: string | null; guardrails_json: string; pinned: number; archived: number;
   last_activity_at: number; last_reply_at?: number | null; last_viewed_at?: number | null; created_at: number; updated_at: number;
 };

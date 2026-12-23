@@ -334,4 +334,16 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
         WHERE action_kind = 'budget_override' AND status = 'pending'`).run(now);
     },
   },
+  {
+    version: 26,
+    name: "0026_task_side_chat_channels",
+    mode: "transactional",
+    up({ db }) {
+      const columns = db.prepare("PRAGMA table_info(channels)").all();
+      if (!columns.some((c) => c.name === "parent_task_id")) {
+        db.exec("ALTER TABLE channels ADD COLUMN parent_task_id TEXT");
+      }
+      db.exec("CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC)");
+    },
+  },
 ];

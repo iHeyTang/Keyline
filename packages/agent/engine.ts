@@ -13,6 +13,7 @@ import { listReadableSkills } from "./plugins/skill-mounts.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { WorkbenchReferences } from "./workbench-references.ts";
 import { withoutWorkbenchReference, workbenchReferenceIds } from "./workbench-reference.ts";
+import { buildTaskSideChatPromptBlock, isSideChatChannelRef } from "./task-side-chat.ts";
 import { MobileWorkspaceBundleCache } from "../../src/shared/mobile-workspace-bundle.ts";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -4371,17 +4372,27 @@ export class AgentEngine {
         return reordered;
       }
       case "channels_list": {
+        const parentTaskId = typeof args.parentTaskId === "string" && args.parentTaskId.trim()
+          ? args.parentTaskId.trim()
+          : undefined;
         const orgId = typeof args.orgId === "string" && args.orgId.trim()
           ? args.orgId.trim()
-          : (args.allOrgs ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
-        return this.store.workspace.listChannels(Boolean(args.includeArchived), orgId);
+          : (args.allOrgs || parentTaskId ? undefined : (this.store.workspace.getActiveOrganizationId() ?? undefined));
+        return this.store.workspace.listChannels(Boolean(args.includeArchived), orgId, parentTaskId);
       }
       case "channel_get":
         return this.store.workspace.getChannel(validation(args.id, "频道标识", 64));
       case "channel_create": {
         const input = args as unknown as ChannelInput;
-        const orgId = input.orgId ?? (this.store.workspace.getActiveOrganizationId() ?? undefined);
-        return this.store.workspace.createChannel(orgId ? { ...input, orgId } : input);
+        const parentTask = input.parentTaskId ? this.store.background.findTask(input.parentTaskId) : undefined;
+        const parentProject = parentTask?.projectId ? this.store.workspace.findProject(parentTask.projectId) : undefined;
+        const orgId = input.orgId ?? parentTask?.orgId ?? (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const inheritedCwd = input.defaultCwd ?? parentTask?.workspacePath ?? parentProject?.defaultCwd;
+        return this.store.workspace.createChannel({
+          ...input,
+          ...(orgId ? { orgId } : {}),
+          ...(inheritedCwd ? { defaultCwd: inheritedCwd } : {}),
+        });
       }
       case "channel_update":
         return this.store.workspace.updateChannel(validation(args.id, "频道标识", 64), args as Partial<ChannelInput> & { archived?: boolean });
@@ -16056,14 +16067,21 @@ export class AgentEngine {
     const rootTaskEarly = rootTaskIdEarly && rootTaskIdEarly !== task?.id
       ? this.store.background.findTask(rootTaskIdEarly)
       : task;
+    const sideChatParentTask = !backgroundTaskId && channel.parentTaskId
+      ? this.store.background.findTask(channel.parentTaskId)
+      : undefined;
+    const sideChatRootTask = sideChatParentTask?.rootTaskId && sideChatParentTask.rootTaskId !== sideChatParentTask.id
+      ? this.store.background.findTask(sideChatParentTask.rootTaskId)
+      : sideChatParentTask;
+    const isTaskSideChat = !backgroundTaskId && isSideChatChannelRef(channel);
     // Reply formatting belongs to this turn, never to the task's lifecycle.
     const replyRoot = task && rootTaskEarly && this.expectsPartnerCard(task, rootTaskEarly)
       ? rootTaskEarly : undefined;
     const replyInstruction = replyRoot && task ? this.partnerReplyInstruction(task, replyRoot) : undefined;
-    const taskProjectId = task?.projectId ?? rootTaskEarly?.projectId;
+    const taskProjectId = task?.projectId ?? rootTaskEarly?.projectId ?? sideChatRootTask?.projectId;
     const taskProject = taskProjectId ? this.store.workspace.findProject(taskProjectId) : undefined;
     const projectBaseCwd = taskProject?.defaultCwd ?? channel.defaultCwd ?? agent.defaultCwd;
-    const taskExplicitWorkspacePath = task?.workspacePath ?? rootTaskEarly?.workspacePath;
+    const taskExplicitWorkspacePath = task?.workspacePath ?? rootTaskEarly?.workspacePath ?? sideChatRootTask?.workspacePath;
     const boundWorkspacePath = taskExplicitWorkspacePath && projectBaseCwd && resolve(taskExplicitWorkspacePath) !== resolve(projectBaseCwd)
       ? taskExplicitWorkspacePath
       : undefined;
@@ -16160,7 +16178,7 @@ export class AgentEngine {
       const effectiveTrustScope: ConnectorTrustScope = extMeta?.trustScope ?? "owner";
       const requestedSafetyMode = parseOptionalSafetyMode(request.executionSafetyMode);
       const privateChatTaskRouting: BrokerMcpGrantSnapshot["privateChatTaskRouting"] =
-        channel.kind === "direct" && !backgroundTaskId && !externalLink && !extMeta
+        channel.kind === "direct" && !backgroundTaskId && !externalLink && !extMeta && !isTaskSideChat
           ? { executionSafetyMode: requestedSafetyMode, runtimeProviderId: request.runtimeProviderId }
           : undefined;
       const effectiveSafetyMode = privateChatTaskRouting || (replyRoot && task?.taskKind === "matter")
@@ -16180,9 +16198,12 @@ export class AgentEngine {
         ? `review:${backgroundTaskId ?? runId}`
         : (rootTaskId
           ? `matter:${rootTaskId}`
-          : `chat:${channel.id}:${agent.id}`);
+          : (isTaskSideChat
+            ? `sidechat:${channel.id}:${agent.id}`
+            : `chat:${channel.id}:${agent.id}`));
       const earlyProjectId = task?.projectId
-        ?? (rootTaskId && rootTaskId !== task?.id ? this.store.background.findTask(rootTaskId)?.projectId : undefined);
+        ?? (rootTaskId && rootTaskId !== task?.id ? this.store.background.findTask(rootTaskId)?.projectId : undefined)
+        ?? sideChatRootTask?.projectId;
       const earlyProject = earlyProjectId ? this.store.workspace.findProject(earlyProjectId) : undefined;
       const executionBinding = this.plugins.getExecutionBackendBinding({
         projectId: earlyProjectId,
@@ -16344,7 +16365,8 @@ export class AgentEngine {
               ? "matter_recovery"
               : "subtask";
       const activeTaskProjectId = task?.projectId
-        ?? (rootTaskId && rootTaskId !== task?.id ? this.store.background.findTask(rootTaskId)?.projectId : undefined);
+        ?? (rootTaskId && rootTaskId !== task?.id ? this.store.background.findTask(rootTaskId)?.projectId : undefined)
+        ?? sideChatRootTask?.projectId;
       const activeTaskProject = activeTaskProjectId ? this.store.workspace.findProject(activeTaskProjectId) : undefined;
       const hasActiveBrowserTabs = this.browser.listTabs({
         runId,
@@ -16627,6 +16649,22 @@ export class AgentEngine {
             workspaceStatusSummary: interruptedResumeWorkspaceStatus,
           })
         : undefined;
+      const sideChatContextCue = sideChatRootTask
+        ? buildTaskSideChatPromptBlock({
+            parentTask: sideChatRootTask,
+            ownerAgentName: sideChatRootTask.ownerAgentId
+              ? (this.store.workspace.findAgent(sideChatRootTask.ownerAgentId)?.name ?? sideChatRootTask.ownerAgentId)
+              : undefined,
+            project: activeTaskProject ?? taskProject,
+            cwd: executionWorkspace.cwd,
+            workingLedger: this.store.getEffectiveMatterWorkingLedger(sideChatRootTask.id),
+            documents: this.store.workspace.listDocuments({
+              rootTaskId: sideChatRootTask.id,
+              limit: 8,
+              metadataOnly: true,
+            }),
+          })
+        : undefined;
       const buildPerTurnContext = (
         targetAgent: AgentProfile, targetProvider: RuntimeProviderRecord,
         turnHints: string[], connectorTurnGuidance: (string | undefined)[], turnRelevantMemoryHint?: string,
@@ -16639,6 +16677,7 @@ export class AgentEngine {
         // The composer already resolved the single visible item at send time.
         // Looking up the tab here would undo removal or add a page opened while queued.
         return [
+          ...(sideChatContextCue ? [sideChatContextCue] : []),
           ...(interruptedResumeTurnCue ? [interruptedResumeTurnCue] : []),
           ...(followupTurnCue ? [followupTurnCue] : []),
           ...(scopeGuardTurnCue ? [scopeGuardTurnCue] : []),
@@ -17706,6 +17745,9 @@ export class AgentEngine {
     startedInBackground: boolean,
   ): boolean {
     if (startedInBackground) return false;
+    if (channelId && isSideChatChannelRef(this.store.workspace.findChannel(channelId) ?? { id: channelId })) {
+      return false;
+    }
     return Boolean(
       agentProfile.orgId
       || agentProfile.isSecretary

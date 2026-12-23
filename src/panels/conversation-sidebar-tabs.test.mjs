@@ -4,6 +4,7 @@ import {
   BLANK_SIDEBAR_EXTENSION_ID,
   activateSidebarTab,
   bindBrowserTabToSidebarTab,
+  bindSideChatChannelToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
@@ -217,6 +218,45 @@ test("browser sidebar tabs bind 1:1 to browserTabId, support multi-page tabs, an
   const closed = closeSidebarTab(state, "blank-1", nextId);
   assert.equal(closed.closedTab?.browserTabId, "btab-github");
   assert.deepEqual(closed.next.tabs.map((t) => t.browserTabId), ["btab-feishu"]);
+});
+
+test("sidechat sidebar tabs bind 1:1 to sideChatChannelId, support multi-open threads, and reset cleanly", () => {
+  const nextId = makeSeq();
+  let state = createInitialSidebarTabGroup("blank", null, nextId);
+
+  // Open first fresh sidechat from blank tab
+  state = openExtensionInSidebarTabs(state, { extensionId: "sidechat" }, nextId);
+  assert.deepEqual(state.tabs.map((t) => [t.id, t.extensionId, t.sideChatChannelId]), [["blank-1", "sidechat", null]]);
+
+  // Bind created sidechat channel 1:1 to the first tab
+  state = bindSideChatChannelToSidebarTab(state, "blank-1", "sidechat:aaa111", "卡顿原因分析");
+  assert.equal(state.tabs[0].sideChatChannelId, "sidechat:aaa111");
+  assert.equal(state.tabs[0].title, "卡顿原因分析");
+
+  // Open a second parallel sidechat via '+' -> blank -> sidechat
+  state = openNewBlankSidebarTab(state, nextId);
+  state = openExtensionInSidebarTabs(state, { extensionId: "sidechat" }, nextId);
+  assert.equal(state.tabs.length, 2);
+  assert.equal(state.tabs[1].sideChatChannelId, null);
+
+  // Opening an existing saved sidechat channel transforms the active unbound sidechat tab in-place
+  state = openExtensionInSidebarTabs(state, {
+    extensionId: "sidechat",
+    sideChatChannelId: "sidechat:bbb222",
+    title: "方案 B 对比",
+  }, nextId);
+  assert.equal(state.tabs.length, 2);
+  assert.equal(state.tabs[1].sideChatChannelId, "sidechat:bbb222");
+
+  // Re-opening sidechat:aaa111 focuses tab 0 without duplicating
+  state = openExtensionInSidebarTabs(state, { extensionId: "sidechat", sideChatChannelId: "sidechat:aaa111" }, nextId);
+  assert.equal(state.tabs.length, 2);
+  assert.equal(state.activeTabId, "blank-1");
+
+  // Resetting a tab to a fresh thread clears sideChatChannelId & title
+  state = bindSideChatChannelToSidebarTab(state, "blank-1", null);
+  assert.equal(state.tabs[0].sideChatChannelId, null);
+  assert.equal(state.tabs[0].title, undefined);
 });
 
 test("detectLauncherUrlInput distinguishes web URLs from regular panel search queries", () => {

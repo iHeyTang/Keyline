@@ -259,4 +259,17 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(browserWsSrc, /renderTabIcon:[\s\S]*?<PartnerAvatar\b/);
   assert.match(partnerTasksSrc, /renderTabIcon:[\s\S]*?<MatterStatusGlyph\b/);
   assert.match(pluginExtSrc, /renderTabIcon:\s*\(\)\s*=>\s*customIconNode/);
+
+  // Task detail wires TaskSideChatExtension with partner avatar tab icon slot, history, and main-task handoffs
+  const sideChatSrc = fs.readFileSync(path.join(repoRoot, "src/panels/TaskSideChatExtension.tsx"), "utf8");
+  const chatChannelModelSrc = fs.readFileSync(path.join(repoRoot, "src/panels/chat-channel-model.ts"), "utf8");
+  assert.match(xraySrc, /useTaskSideChatExtension\(/);
+  assert.match(xraySrc, /taskSideChatExt\.extension \? \["sidechat"\]/);
+  assert.match(xraySrc, /onReferenceToMainTask:\s*handleReferenceFromSideChat/);
+  assert.match(sideChatSrc, /id:\s*"sidechat"/);
+  assert.match(sideChatSrc, /parentTaskId:\s*matterId/);
+  assert.match(sideChatSrc, /renderTabIcon:[\s\S]*?<PartnerAvatar\b/);
+  assert.match(sideChatSrc, /引用回主任务/);
+  assert.match(sideChatSrc, /转为新任务/);
+  assert.match(chatChannelModelSrc, /export function isSideChatChannel\(/);
 });

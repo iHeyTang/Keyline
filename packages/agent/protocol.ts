@@ -1650,6 +1650,8 @@ export interface ChannelMemberInput {
 export interface Channel {
   id: string;
   orgId?: string;
+  /** When set, this channel is a task-attached Side Chat (isolated from global Partner lists). */
+  parentTaskId?: string;
   kind: ChannelKind;
   title: string;
   description: string;
@@ -1669,6 +1671,7 @@ export interface Channel {
 export interface ChannelInput {
   id?: string;
   orgId?: string;
+  parentTaskId?: string;
   kind: ChannelKind;
   title: string;
   description?: string;
