@@ -27,7 +27,8 @@ test("AccountAuthModal enforces unified passwordless OTP login without upfront i
 });
 
 test("AccountAuthModal and auth surfaces use monochrome primary tokens instead of accent blue", () => {
-  assert.match(modalSrc, /Mallow\.svg\?inline/);
+  assert.match(modalSrc, /kl-auth-mallow-body/);
+  assert.doesNotMatch(modalSrc, /Mallow\.svg\?inline/);
   assert.doesNotMatch(modalCss, /--keyline-accent|#2563eb|#007aff/i);
   assert.match(modalCss, /\.kl-auth-submit\s*\{[^}]*background:\s*var\(--pp-primary-bg/);
   assert.match(modalCss, /\.kl-auth-submit\s*\{[^}]*color:\s*var\(--pp-accent-fg/);
