@@ -260,6 +260,12 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
   const prepaid = ai.prepaid;
   const freeAllowance = ai.freeAllowance;
   const freeRemote = cloud.freeRemoteAccess === true;
+  const now = Date.now();
+  const hasLegacyAiGrant = personalGrants(result.summary).some(
+    g => g.status === "active" && g.startsAt <= now && now < g.expiresAt
+      && (g.plan.kind === "ai" || g.plan.kind === "bundle")
+      && g.plan.limits.packTokens == null,
+  );
   return (
     <>
       {prepaid ? (
@@ -312,16 +318,16 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
               <OfficialServicesLink serverUrl={result.serverUrl} hash="#compute" label={tr("官网充值", "Top up")} />
             </div>
           </SettingsRow>
-          {ai.enabled && freeAllowance?.enabled && (
+          {ai.enabled && hasLegacyAiGrant && freeAllowance?.enabled && (
             <SettingsRow
-              label={tr("免费 AI 体验额度", "Free AI trial allowance")}
+              label={tr("历史套餐周期额度", "Legacy plan allowance")}
               description={tr("{reset} · 超出后自动扣除预付费余额", "{reset} · Overflow deducts from prepaid balance", {
                 reset: weeklyResetLabel(freeAllowance.resetsAt),
               })}
             >
               <div className="service-meter">
                 <meter
-                  aria-label={tr("免费 AI 体验剩余额度", "Remaining free AI trial allowance")}
+                  aria-label={tr("历史套餐剩余额度", "Remaining legacy plan allowance")}
                   min={0}
                   max={100}
                   value={freeAllowance.remainingPercent}
@@ -414,7 +420,7 @@ function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
           ? summary.ai.prepaid && summary.ai.prepaid.balanceTokens > 0
             ? tr("当前使用按量算力余额与免费基础远程，暂未开通个人云服务。", "Using compute balance and free base remote access. Personal cloud is inactive.")
             : tr("当前使用免费基础远程协作，暂未开通个人云服务。", "Using free base remote access. Personal cloud is inactive.")
-          : tr("当前仅有免费 AI 额度。", "Only the free AI allowance is active.")
+          : tr("当前使用按量算力余额，暂未开通个人云服务。", "Using pay-as-you-go compute. Personal cloud is inactive.")
         : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
       {active.map(({ id, plan, expiresAt, gift }) => (
         <SettingsRow key={id} label={plan.name}
