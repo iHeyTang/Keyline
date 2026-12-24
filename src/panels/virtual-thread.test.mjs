@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rowAtOffset, threadLayout, threadWindow, windowTop } from "./virtual-thread.ts";
+import { resolveVirtualAnchor, rowAtOffset, threadLayout, threadWindow, windowTop } from "./virtual-thread.ts";
 import { matterThreadRows } from "./matter-thread-rows.ts";
 
 const rows = Array.from({ length: 2000 }, (_, n) => ({ key: String(n), estimate: n % 2 ? 190 : 84 }));
@@ -174,6 +174,15 @@ test("multi-anchor resolution falls back to next surviving row or absorbing tail
     { key: "followup:f8", estimate: 200, absorbsKeys: ["followup:f5", "followup:f6", "followup:f7", "followup:f8"] },
   ];
   const collapsedLayout = threadLayout(collapsedRows, new Map(), 22);
-  const collapsedTop = windowTop(collapsedLayout, 400, [{ key: "followup:f5", top: 20 }], undefined, collapsedRows);
+  const collapsedTop = windowTop(collapsedLayout, 400, [{ key: "followup:f5", top: 20, docTop: 464 }], undefined, collapsedRows);
   assert.equal(collapsedTop, Math.max(0, Math.min(collapsedLayout.offsets[2] - 20, collapsedLayout.total - 400)));
+  const resolvedCollapse = resolveVirtualAnchor(collapsedLayout, [{ key: "followup:f5", top: 20, docTop: 464 }], collapsedRows);
+  assert.equal(resolvedCollapse?.anchor.key, "followup:f8");
+  assert.equal(resolvedCollapse?.anchor.docTop, 464, "must preserve scroll-invariant docTop across collapse");
+
+  // Custom overscan buffer keeps a wider mounted window for large histories
+  const flow = threadLayout(rows, new Map(), 22);
+  const defaultWin = threadWindow(flow, 4000, 800);
+  const wideWin = threadWindow(flow, 4000, 800, 2000);
+  assert.ok(wideWin.start < defaultWin.start && wideWin.end > defaultWin.end);
 });

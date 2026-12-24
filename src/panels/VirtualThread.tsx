@@ -1,5 +1,9 @@
 import { useLayoutEffect, useReducer, useRef, type ReactNode } from "react";
-import type { ConversationStreamScrollController } from "./conversation-stream-scroll";
+import {
+  DEFAULT_PIN_BOTTOM_THRESHOLD,
+  distanceFromBottom,
+  type ConversationStreamScrollController,
+} from "./conversation-stream-scroll";
 import {
   resolveVirtualAnchor,
   rowAtOffset,
@@ -18,6 +22,18 @@ interface ThreadProps<T extends VirtualRow> {
 }
 
 const MAX_FALLBACK_ANCHORS = 6;
+/**
+ * Keep normal-to-long conversation threads fully mounted in normal DOM flow so macOS
+ * WKWebView's async GPU compositor scrolling can never scroll ahead into an empty white
+ * `paddingTop` spacer or jank from mid-scroll estimate corrections. Only switch to
+ * windowed virtualization for genuinely huge histories (> 150 rows), and even then keep
+ * a generous overscan buffer.
+ */
+const VIRTUALIZE_ROW_THRESHOLD = 150;
+
+function computeOverscanBuffer(height: number): number {
+  return Math.max(1800, height * 2.5);
+}
 
 /** Window variable-height messages in normal flow. Keep measurement and scroll
  * events local to the list so scrolling doesn't rerender the rest of the desk. */
@@ -33,13 +49,18 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
     rootOffset: number | null;
   } | null>(null);
   const [, redraw] = useReducer(n => n + 1, 0);
+  const virtualized = rows.length > VIRTUALIZE_ROW_THRESHOLD;
   const layout = threadLayout(rows, sizes.current, viewport.current.gap);
   const layoutRef = useRef(layout);
   layoutRef.current = layout;
   const { height, anchors } = viewport.current;
   const inset = Math.min(100, height * 0.22);
-  const top = windowTop(layout, height, !focusKey && isPinned() ? [] : anchors, focusKey, rows);
-  const { start, end, before, after } = threadWindow(layout, top, height);
+  const top = virtualized
+    ? windowTop(layout, height, !focusKey && isPinned() ? [] : anchors, focusKey, rows)
+    : 0;
+  const { start, end, before, after } = virtualized
+    ? threadWindow(layout, top, height, computeOverscanBuffer(height))
+    : { start: 0, end: rows.length, before: 0, after: 0 };
 
   useLayoutEffect(() => {
     if (focusKey) unpin();
@@ -62,9 +83,20 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
         redraw();
       });
     };
-    const checkWindow = (immediate: boolean) => {
-      const activeAnchors = !focusKey && isPinned() ? [] : view.anchors;
-      const next = threadWindow(current, windowTop(current, view.height, activeAnchors, focusKey, rows), view.height);
+    const checkWindow = (immediate: boolean, fromScrollEvent = false) => {
+      if (!virtualized) return;
+      // Native scroll listeners run before React's delegated `onScroll` updates `isPinned()`.
+      // Check actual distance from bottom on scroll events so the very first upward scroll
+      // frame starts expanding the window immediately instead of waiting an extra frame.
+      const pinnedNow = !focusKey && isPinned()
+        && (!fromScrollEvent || distanceFromBottom(streamEl) <= DEFAULT_PIN_BOTTOM_THRESHOLD);
+      const activeAnchors = pinnedNow ? [] : view.anchors;
+      const next = threadWindow(
+        current,
+        windowTop(current, view.height, activeAnchors, focusKey, rows),
+        view.height,
+        computeOverscanBuffer(view.height),
+      );
       if (next.start !== start || next.end !== end ||
           Math.abs(next.before - before) > 0.5 || Math.abs(next.after - after) > 0.5) {
         if (immediate) {
@@ -78,14 +110,15 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
         }
       }
     };
-    const update = (immediate = false) => {
+    const update = (immediate = false, fromScrollEvent = false) => {
       const streamTop = streamEl.getBoundingClientRect().top;
       const streamBottom = streamTop + view.height;
+      const scrollTop = streamEl.scrollTop;
       const y = streamTop - root.getBoundingClientRect().top;
 
       // Capture a priority stack of visible rows, preferring mounted DOM rows that
-      // intersect the viewport so mounting unmeasured rows above never shoves visible
-      // content downward when estimates differ from measured DOM heights.
+      // intersect the viewport. Store scroll-invariant `docTop` alongside viewport `top`
+      // so restoring scroll on prepend or resize never fights concurrent trackpad scrolling.
       const nextAnchors: RowAnchor[] = [];
       let firstVisibleIdx = -1;
       for (let i = 0; i < elements.length; i += 1) {
@@ -107,9 +140,11 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
         }
         for (let i = firstVisibleIdx; i < elements.length && nextAnchors.length < MAX_FALLBACK_ANCHORS; i += 1) {
           const el = elements[i]!;
+          const relTop = el.getBoundingClientRect().top - streamTop;
           nextAnchors.push({
             key: el.dataset.virtualKey!,
-            top: el.getBoundingClientRect().top - streamTop,
+            top: relTop,
+            docTop: relTop + scrollTop,
           });
         }
       }
@@ -126,25 +161,48 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
         for (let i = row; i < rows.length && nextAnchors.length < MAX_FALLBACK_ANCHORS; i += 1) {
           const key = rows[i]!.key;
           const mounted = byKey.get(key);
-          const anchorTop = mounted
-            ? mounted.getBoundingClientRect().top - streamTop
-            : current.offsets[i]! - y;
-          nextAnchors.push({ key, top: anchorTop });
+          if (mounted) {
+            const relTop = mounted.getBoundingClientRect().top - streamTop;
+            nextAnchors.push({ key, top: relTop, docTop: relTop + scrollTop });
+          } else {
+            nextAnchors.push({ key, top: current.offsets[i]! - y });
+          }
         }
       }
 
       view.anchors = nextAnchors;
-      checkWindow(immediate);
+      checkWindow(immediate, fromScrollEvent);
     };
     const restoreAnchorScroll = () => {
-      const resolved = focusKey
-        ? { anchor: { key: focusKey, top: inset } }
-        : resolveVirtualAnchor(current, view.anchors, rows);
+      if (focusKey) {
+        const element = byKey.get(focusKey);
+        if (element) {
+          const delta = element.getBoundingClientRect().top - streamEl.getBoundingClientRect().top - inset;
+          if (Math.abs(delta) > 0.75) streamEl.scrollTop += delta;
+        }
+        return;
+      }
+      if (isPinned()) return;
+      const resolved = resolveVirtualAnchor(current, view.anchors, rows);
       const keep = resolved?.anchor;
       const element = keep && byKey.get(keep.key);
-      if (keep && element && (focusKey || !isPinned())) {
-        const delta = element.getBoundingClientRect().top - streamEl.getBoundingClientRect().top - keep.top;
-        if (Math.abs(delta) > 0.75) streamEl.scrollTop += delta;
+      if (!keep || !element) return;
+      const streamTop = streamEl.getBoundingClientRect().top;
+      const relTop = element.getBoundingClientRect().top - streamTop;
+      if (typeof keep.docTop === "number") {
+        // Use scroll-invariant document coordinates so only actual shifts above the anchor
+        // adjust `scrollTop`, never undoing concurrent trackpad momentum or bottom streaming.
+        const currentDocTop = relTop + streamEl.scrollTop;
+        const delta = currentDocTop - keep.docTop;
+        if (Math.abs(delta) > 0.75) {
+          streamEl.scrollTop += delta;
+        }
+        keep.docTop = currentDocTop;
+      } else {
+        const delta = relTop - keep.top;
+        if (Math.abs(delta) > 0.75) {
+          streamEl.scrollTop += delta;
+        }
       }
     };
     const measure = () => {
@@ -179,14 +237,11 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
       );
       prevStateRef.current = { rows, start, before, rootOffset };
 
-      // Only restore scroll when rows, window, sizes, or content above actually shifted,
-      // so spurious ResizeObserver notifications or unrelated parent renders never yank
-      // against active trackpad momentum scrolling.
       if (layoutShifted) {
         restoreAnchorScroll();
       }
 
-      if (Math.abs(current.offsets[start]! - before) > 0.5) {
+      if (virtualized && Math.abs(current.offsets[start]! - before) > 0.5) {
         scheduleWindow();
         return;
       }
@@ -194,9 +249,9 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
       // Always keep view.anchors fresh from the mounted DOM even while pinned,
       // so clicking "Load earlier" or wheeling up on a short page immediately
       // has an exact pre-prepend anchor instead of falling back to bottom.
-      update(false);
+      update(false, false);
     };
-    const onScroll = () => update(true);
+    const onScroll = () => update(true, true);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(streamEl);
@@ -207,7 +262,7 @@ export function VirtualThread<T extends VirtualRow>({ rows, scroll, focusKey, ch
       observer.disconnect();
       streamEl.removeEventListener("scroll", onScroll);
     };
-  }, [rows, streamEl, isPinned, focusKey, inset, start, end, before, after]);
+  }, [rows, virtualized, streamEl, isPinned, focusKey, inset, start, end, before, after]);
 
   return (
     <div

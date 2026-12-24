@@ -87,7 +87,7 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
       const height = streamEl.scrollHeight;
       // Ignore browser scrollTop clamping triggered when collapsing a trace/timeline shrinks content height.
       const shrank = height < lastHeight - 2;
-      if (!shrank && top < lastTop && top < 72 && isAtLoadedTop()) void loadRef.current();
+      if (!shrank && top < lastTop && top < 240 && isAtLoadedTop()) void loadRef.current();
       lastTop = top;
       lastHeight = height;
     };
