@@ -75,6 +75,10 @@ import {
 } from "../shared/browser-library";
 import { requestBrowserFavicons } from "../shared/browser-favicons";
 import {
+  BROWSER_OVERLAY_WATCH_SELECTOR,
+  hasOverlappingBrowserOverlay,
+} from "../shared/browser-overlay";
+import {
   claimBrowserViewport,
   ownsBrowserViewport,
   releaseBrowserViewport,
@@ -279,18 +283,6 @@ function OmniboxSuggestionLeadingIcon({ item }: { item: BrowserOmniboxSuggestion
   );
 }
 
-function hasVisibleModalOverlay(): boolean {
-  const nodes = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
-  for (let i = 0; i < nodes.length; i += 1) {
-    const el = nodes[i] as HTMLElement;
-    if (el.tagName === "DIALOG" || el.offsetParent !== null || getComputedStyle(el).position === "fixed") {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 10 && rect.height > 10) return true;
-    }
-  }
-  return false;
-}
-
 export function resolveBrowserStageLayout({
   stageWidth,
   fullscreen,
@@ -382,6 +374,9 @@ export function EmbeddedBrowserView({
   const [error, setError] = useState("");
   const [passkeyNotice, setPasskeyNotice] = useState<BrowserPasskeyNotice | null>(null);
   const [domModalOpen, setDomModalOpen] = useState(false);
+  const [occludedPoster, setOccludedPoster] = useState<{ tabId: string; src: string } | null>(null);
+  const posterSeqRef = useRef(0);
+  const liveSurfaceActiveRef = useRef<{ tabId: string; url: string } | null>(null);
   const [designModeTabId, setDesignModeTabId] = useState<string | null>(null);
   const [capture, setCapture] = useState<BrowserCaptureSource | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -587,13 +582,13 @@ export function EmbeddedBrowserView({
     };
   }, []);
 
-  // Watch DOM for any modal/dialog overlays so native WKWebView automatically steps behind them.
-  // Filter out high-frequency SVG/Mofli/text-streaming mutations and coalesce checks to 1x per rAF.
+  // Watch DOM for modal/dialog overlays that actually cover the native browser viewport.
+  // Localized non-modal popovers outside .eb-viewport stay non-occluding so the page never blanks.
   useEffect(() => {
     let rafId = 0;
     const runCheck = () => {
       rafId = 0;
-      const next = hasVisibleModalOverlay();
+      const next = hasOverlappingBrowserOverlay(viewportRef.current);
       setDomModalOpen((prev) => (prev === next ? prev : next));
     };
     const scheduleCheck = () => {
@@ -615,10 +610,10 @@ export function EmbeddedBrowserView({
     const isModalLikeNode = (node: Node): boolean => {
       if (!(node instanceof Element)) return false;
       if (node instanceof SVGElement) return false;
-      if (node.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+      if (node.matches(BROWSER_OVERLAY_WATCH_SELECTOR)) {
         return true;
       }
-      return Boolean(node.querySelector('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]'));
+      return Boolean(node.querySelector(BROWSER_OVERLAY_WATCH_SELECTOR));
     };
 
     runCheck();
@@ -632,7 +627,7 @@ export function EmbeddedBrowserView({
           if (
             rec.attributeName === "open"
             || rec.attributeName === "aria-hidden"
-            || el.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+            || el.matches(BROWSER_OVERLAY_WATCH_SELECTOR)
           ) {
             scheduleCheck();
             return;
@@ -660,9 +655,16 @@ export function EmbeddedBrowserView({
       attributes: true,
       attributeFilter: ["open", "aria-hidden", "style", "class"],
     });
+    const vpRo = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleCheck) : null;
+    if (vpRo && viewportRef.current) {
+      vpRo.observe(viewportRef.current);
+    }
+    window.addEventListener("resize", scheduleCheck, { passive: true });
     return () => {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       observer.disconnect();
+      vpRo?.disconnect();
+      window.removeEventListener("resize", scheduleCheck);
     };
   }, []);
 
@@ -881,13 +883,12 @@ export function EmbeddedBrowserView({
 
   // Native viewport geometry and visibility sync
   const drawerOccludesWebView = Boolean(drawerTab && drawerUsesOverlay);
+  const isBrowserOccluded = Boolean(occluded || domModalOpen || drawerOccludesWebView);
   const shouldShowNativeWebView = Boolean(
     activeTab
     && !isBlankBrowserUrl(activeTab.url)
-    && !occluded
     && !capture
-    && !domModalOpen
-    && !drawerOccludesWebView,
+    && !isBrowserOccluded,
   );
 
   const selectedAgentTab = activeTab?.owner.kind === "agent" && !isBlankBrowserUrl(activeTab.url)
@@ -898,23 +899,109 @@ export function EmbeddedBrowserView({
     const owner = ownerTokenRef.current;
     claimBrowserViewport(owner);
 
+    const hideNativeNow = (force = false) => {
+      onDisplayedTabChange?.(null);
+      syncBrowserViewport(owner, {
+        visible: false,
+        selectedAgentTab: document.hidden ? null : selectedAgentTab,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        activeTabId: null,
+      }, force);
+    };
+
+    if (!shouldShowNativeWebView || document.hidden || !activeTab) {
+      const prevLive = liveSurfaceActiveRef.current;
+      liveSurfaceActiveRef.current = null;
+      const canCapturePoster = Boolean(
+        isBrowserOccluded
+        && !document.hidden
+        && !capture
+        && activeTab
+        && !isBlankBrowserUrl(activeTab.url)
+        && prevLive?.tabId === activeTab.tabId,
+      );
+      if (!canCapturePoster || !activeTab) {
+        posterSeqRef.current += 1;
+        if (!isBrowserOccluded || !activeTab || isBlankBrowserUrl(activeTab.url) || capture) {
+          setOccludedPoster(null);
+        }
+        hideNativeNow(true);
+        return;
+      }
+      // Capture a fast frozen frame at exact viewport bounds before stepping the native view
+      // aside so modals/drawers never reveal a blank white box (capped at 120ms max).
+      const seq = ++posterSeqRef.current;
+      const targetTabId = activeTab.tabId;
+      let didHide = false;
+      let raf1 = 0;
+      let raf2 = 0;
+      const hideOnce = () => {
+        if (didHide || posterSeqRef.current !== seq) return;
+        didHide = true;
+        window.clearTimeout(fallbackTimer);
+        hideNativeNow(true);
+      };
+      const fallbackTimer = window.setTimeout(hideOnce, 120);
+      void invoke<{ base64?: string; mimeType?: string }>("browser_capture_poster", {
+        tabId: targetTabId,
+      }).then((res) => {
+        if (posterSeqRef.current !== seq || !res?.base64) {
+          hideOnce();
+          return;
+        }
+        const src = `data:${res.mimeType || "image/jpeg"};base64,${res.base64}`;
+        const paintAndHide = () => {
+          if (posterSeqRef.current !== seq) return;
+          setOccludedPoster({ tabId: targetTabId, src });
+          raf1 = requestAnimationFrame(() => {
+            raf1 = 0;
+            raf2 = requestAnimationFrame(() => {
+              raf2 = 0;
+              hideOnce();
+            });
+          });
+        };
+        if (typeof Image !== "undefined") {
+          const img = new Image();
+          img.src = src;
+          if (typeof img.decode === "function") {
+            img.decode().then(paintAndHide, paintAndHide);
+          } else {
+            img.onload = paintAndHide;
+            img.onerror = paintAndHide;
+          }
+        } else {
+          paintAndHide();
+        }
+      }).catch(() => {
+        hideOnce();
+      });
+      return () => {
+        window.clearTimeout(fallbackTimer);
+        if (raf1 !== 0) cancelAnimationFrame(raf1);
+        if (raf2 !== 0) cancelAnimationFrame(raf2);
+      };
+    }
+
+    posterSeqRef.current += 1;
+    let clearPosterRaf = requestAnimationFrame(() => {
+      clearPosterRaf = 0;
+      setOccludedPoster((prev) => (prev ? null : prev));
+    });
+
     const pushBounds = (force = false) => {
       const el = viewportRef.current;
-      if (document.hidden || !shouldShowNativeWebView || !el || !activeTab) {
-        onDisplayedTabChange?.(null);
-        syncBrowserViewport(owner, {
-          visible: false,
-          selectedAgentTab: document.hidden ? null : selectedAgentTab,
-          x: 0,
-          y: 0,
-          width: 0,
-          height: 0,
-          activeTabId: null,
-        }, force);
+      if (document.hidden || !el || !activeTab) {
+        liveSurfaceActiveRef.current = null;
+        hideNativeNow(force);
         return;
       }
       const rect = el.getBoundingClientRect();
       const visible = rect.width >= 8 && rect.height >= 8;
+      liveSurfaceActiveRef.current = visible ? { tabId: activeTab.tabId, url: activeTab.url } : null;
       syncBrowserViewport(owner, {
         visible,
         selectedAgentTab,
@@ -953,12 +1040,13 @@ export function EmbeddedBrowserView({
     window.addEventListener("resize", scheduleBounds, { passive: true });
 
     return () => {
+      if (clearPosterRaf !== 0) cancelAnimationFrame(clearPosterRaf);
       if (rafId !== 0) cancelAnimationFrame(rafId);
       ro.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("resize", scheduleBounds);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
+  }, [shouldShowNativeWebView, isBrowserOccluded, capture, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
     selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
     activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen, hasPasskeyNotice, hasGroupBar]);
 
@@ -2695,6 +2783,15 @@ export function EmbeddedBrowserView({
       {/* Main Live Stage: Native WKWebView Viewport + Responsive Side/Overlay Drawer */}
       <div ref={stageRef} className="eb-stage">
         <div ref={viewportRef} className="eb-viewport">
+          {occludedPoster && activeTab && occludedPoster.tabId === activeTab.tabId && !capture && (
+            <img
+              className="eb-occluded-poster"
+              src={occludedPoster.src}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+            />
+          )}
           {capture && capture.tabId === displayedId && (
             <BrowserCapture source={capture} onCancel={() => { setCapture(null); setError(""); }}
               onAccept={(file, description) => quote(description, file)} />

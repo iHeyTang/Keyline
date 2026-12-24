@@ -124,3 +124,12 @@ test("closed overlay drawer CSS keeps width 0 so switching to inline cannot slid
   assert.ok(baseDrawer);
   assert.match(baseDrawer[1], /width\s+240ms/);
 });
+
+test("EmbeddedBrowserView uses geometry-aware overlay checks and frozen poster backdrop on occlusion", () => {
+  const tsx = readFileSync(new URL("./EmbeddedBrowserView.tsx", import.meta.url), "utf8");
+  const css = readFileSync(new URL("./embedded-browser.css", import.meta.url), "utf8");
+  assert.match(tsx, /hasOverlappingBrowserOverlay\(viewportRef\.current\)/);
+  assert.match(tsx, /"browser_capture_poster"/);
+  assert.match(tsx, /className="eb-occluded-poster"/);
+  assert.match(css, /\.eb-occluded-poster\s*\{[^}]*pointer-events:\s*none;/);
+});
