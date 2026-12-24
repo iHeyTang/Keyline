@@ -3886,6 +3886,7 @@ const ACP_POOL_IDLE_TTL_MS = 120_000;
 export class AcpLocalAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "acp_local";
   private readonly pool = new Map<string, AcpPooledProcess>();
+  private readonly liveEntries = new Set<AcpPooledProcess>();
   private readonly sessionLocks = new Map<string, Promise<void>>();
 
   probe(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
@@ -3893,16 +3894,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
   }
 
   dispose(): void {
-    for (const entry of this.pool.values()) {
+    for (const entry of [...this.liveEntries]) {
       this.destroyEntry(entry);
     }
+    this.liveEntries.clear();
     this.pool.clear();
   }
 
   evictProvider(providerId: string): void {
     const target = providerId.trim();
     if (!target) return;
-    for (const entry of [...this.pool.values()]) {
+    for (const entry of [...this.liveEntries]) {
       if (entry.providerId === target || entry.key.startsWith(`["${target}",`)) {
         this.destroyEntry(entry);
       }
@@ -3910,7 +3912,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
   }
 
   clearSessionAllowedKeys(): void {
-    for (const entry of this.pool.values()) {
+    for (const entry of this.liveEntries) {
       entry.sessionAllowedKeys.clear();
     }
   }
@@ -3918,7 +3920,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
   /** Exposed for tests/diagnostics to observe live warm ACP worker count. */
   warmProcessCount(): number {
     let count = 0;
-    for (const entry of this.pool.values()) {
+    for (const entry of this.liveEntries) {
       if (entry.alive) count += 1;
     }
     return count;
@@ -3928,6 +3930,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     entry.alive = false;
     entry.busy = false;
     entry.activeTurn = undefined;
+    this.liveEntries.delete(entry);
     if (entry.idleTimer) {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = undefined;
@@ -4591,6 +4594,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       };
     }
 
+    this.liveEntries.add(entry);
     this.wireEntryTransport(entry);
     if (!existing) {
       this.pool.set(key, entry);
@@ -4730,6 +4734,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         busy: true,
         alive: true,
       };
+      this.liveEntries.add(entry);
       this.wireEntryTransport(entry);
     } else {
       const rawCommand = request.provider.command?.trim();

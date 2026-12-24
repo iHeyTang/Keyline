@@ -250,7 +250,15 @@
 }
 
 .di-dot[data-pulse="true"] {
+  will-change: transform, opacity;
   animation: diPulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .di-dot[data-pulse="true"],
+  .di-spin {
+    animation: none !important;
+  }
 }
 
 @keyframes diPulse {

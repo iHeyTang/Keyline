@@ -51,7 +51,7 @@ function breakdown(db: DatabaseSync, totals: Totals, table: "agents" | "runtime_
 /** Read only the hovered tree. The conversation page omits older turns and superseded attempts. */
 export function readMatterUsage(
   db: DatabaseSync, rootId: string, now: number,
-  readActivity: (runId: string) => { runtimeProviderId?: string; usage?: RunUsage },
+  readActivities: (runIds: string[]) => Map<string, { runtimeProviderId?: string; usage?: RunUsage }>,
 ): MatterUsage {
   const runs = db.prepare(`WITH tree AS (
       SELECT id, run_id FROM background_tasks WHERE id = ? OR root_task_id = ?
@@ -108,6 +108,16 @@ export function readMatterUsage(
     if (entry.runId && !entry.tokens && byRun.has(entry.runId)) continue;
     byRun.set(entry.runId ?? byRun.size, entry);
   }
+  // Batch-load activity events for all runs that lack complete ledger token/provider attribution.
+  const missingActivityRunIds: string[] = [];
+  for (const run of runs) {
+    const entry = byRun.get(run.id);
+    if (!(entry?.tokens && entry.providerId)) missingActivityRunIds.push(run.id);
+  }
+  const activityByRun = missingActivityRunIds.length > 0
+    ? readActivities(missingActivityRunIds)
+    : new Map<string, { runtimeProviderId?: string; usage?: RunUsage }>();
+
   for (const run of runs) {
     const entry = byRun.get(run.id);
     byRun.delete(run.id);
@@ -124,7 +134,7 @@ export function readMatterUsage(
     if (end > start) intervals.push({ start, end });
 
     // Live runs have no ledger yet. Reuse the turn's cumulative snapshots, never add them together.
-    const activity = entry?.tokens && entry.providerId ? undefined : readActivity(run.id);
+    const activity = entry?.tokens && entry.providerId ? undefined : activityByRun.get(run.id);
     const tokens = entry?.tokens || ((activity?.usage?.inputTokens ?? 0) + (activity?.usage?.outputTokens ?? 0));
     record(tokens, entry?.providerId || activity?.runtimeProviderId || "", entry?.agentId || run.agentId || "");
   }

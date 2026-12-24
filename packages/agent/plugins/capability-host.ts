@@ -31,6 +31,15 @@ interface Dependencies {
 
 // Outside the public manifest identifier grammar.
 const remoteResultId = "$receipt";
+const RESCAN_ACCOUNT_TIMEOUT_MS = 6_000;
+function rejectAfter(ms: number, message: string): { promise: Promise<never>; cancel: () => void } {
+  let timer: NodeJS.Timeout | undefined;
+  const promise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer.unref?.();
+  });
+  return { promise, cancel: () => { if (timer) clearTimeout(timer); } };
+}
 const text = (s:unknown) => typeof s === "string" && s.trim() ? s.trim() : undefined;
 function id(v:unknown) { const s = text(v); check(s && s.length <= 240, "请指定有效标识"); return s; }
 function scope(args: CapabilityInput):CapabilityScope {
@@ -60,6 +69,7 @@ export class CapabilityHost {
   private cache?: CapabilityBinding[];
   private remote:RemoteTools;
   private detachPreferences:()=>void;
+  private rescanInFlight?: Promise<void>;
 
   constructor(deps: Dependencies) {
     this.deps = deps;
@@ -96,39 +106,59 @@ export class CapabilityHost {
     return { slug, viewId, html, revisions };
   }
 
-  private async rescan(agentId?:string) {
-    const accounts = this.deps.registry.capabilityManifests().flatMap(({manifest}) =>
-      manifest.contributes.accounts!.filter(a => a.mcpUrl).map(a => ({slug:manifest.slug,a})));
-    await Promise.all(accounts.map(async ({slug,a}) => {
-      const m = mcpAccount(slug,a);
-      const k = mcpKey(m);
-      if (agentId && !this.runtime.hasMcpGrant(agentId,"mcp:"+k.slice(0,24)+":")) return;
-      const state = await this.deps.mcp.status(m).catch(() => ({
-        connected:false, pending:false, error:"无法读取账号，请重新授权",identity:undefined,
-        source:undefined,sourceName:undefined,accountLabel:undefined,
-      }));
-      const identity:CapabilityIdentity = {
-        account:a.id, title:a.title, endpointId:mcpEndpoint(m,state.identity),
-        source:state.source,sourceName:state.sourceName,accountLabel:state.accountLabel,
-        reauthorize:state.source === "codex" && !state.connected,
-        connected:state.connected && Boolean(state.identity),pending:state.pending,error:state.error,
-      };
-      if (a.mcpDiscovery && identity.connected) {
-        try { await this.remote.inspect(m,identity.endpointId); }
-        catch {
-          identity.error = "暂时无法读取 MCP 工具，请稍后刷新";
-          if (state.source === "codex") {
-            this.remote.forgetCatalog(identity.endpointId);
-            this.deps.mcp.suspend(m);
-            identity.connected = false;
-            identity.reauthorize = true;
-            identity.error = "未能验证 Codex 连接，请检查网络和当前账号，或重新关联。";
+  private async rescan(agentId?:string, force = false) {
+    if (!agentId && !force && this.rescanInFlight) {
+      return this.rescanInFlight;
+    }
+    const run = async () => {
+      const accounts = this.deps.registry.capabilityManifests().flatMap(({manifest}) =>
+        manifest.contributes.accounts!.filter(a => a.mcpUrl).map(a => ({slug:manifest.slug,a})));
+      await Promise.all(accounts.map(async ({slug,a}) => {
+        const m = mcpAccount(slug,a);
+        const k = mcpKey(m);
+        if (agentId && !this.runtime.hasMcpGrant(agentId,"mcp:"+k.slice(0,24)+":")) return;
+        const statusGuard = rejectAfter(RESCAN_ACCOUNT_TIMEOUT_MS, "读取账号状态超时");
+        const state = await Promise.race([this.deps.mcp.status(m), statusGuard.promise])
+          .finally(() => statusGuard.cancel())
+          .catch(() => ({
+            connected:false, pending:false, error:"无法读取账号，请重新授权",identity:undefined,
+            source:undefined,sourceName:undefined,accountLabel:undefined,
+          }));
+        const identity:CapabilityIdentity = {
+          account:a.id, title:a.title, endpointId:mcpEndpoint(m,state.identity),
+          source:state.source,sourceName:state.sourceName,accountLabel:state.accountLabel,
+          reauthorize:state.source === "codex" && !state.connected,
+          connected:state.connected && Boolean(state.identity),pending:state.pending,error:state.error,
+        };
+        if (a.mcpDiscovery && identity.connected) {
+          const inspectGuard = rejectAfter(RESCAN_ACCOUNT_TIMEOUT_MS, "读取 MCP 工具超时");
+          try { await Promise.race([this.remote.inspect(m,identity.endpointId,{ force }), inspectGuard.promise]); }
+          catch (err) {
+            const msg = err instanceof Error ? err.message : "暂时无法读取 MCP 工具，请稍后刷新";
+            this.remote.noteInspectFailure(identity.endpointId, msg);
+            identity.error = "暂时无法读取 MCP 工具，请稍后刷新";
+            if (state.source === "codex") {
+              this.remote.forgetCatalog(identity.endpointId);
+              this.remote.noteInspectFailure(identity.endpointId, msg);
+              this.deps.mcp.suspend(m);
+              identity.connected = false;
+              identity.reauthorize = true;
+              identity.error = "未能验证 Codex 连接，请检查网络和当前账号，或重新关联。";
+            }
+          } finally {
+            inspectGuard.cancel();
           }
         }
-      }
-      this.identities.set(k,identity);
-    }));
-    this.cache = undefined;
+        this.identities.set(k,identity);
+      }));
+      this.cache = undefined;
+    };
+    if (agentId || force) return run();
+    const promise = run().finally(() => {
+      if (this.rescanInFlight === promise) this.rescanInFlight = undefined;
+    });
+    this.rescanInFlight = promise;
+    return promise;
   }
 
   private bindings(): CapabilityBinding[] {
@@ -801,7 +831,7 @@ export class CapabilityHost {
       case "plugin_capability_list": {
         const includeIcons = args.includeIcons === true;
         if (args.sitesOnly === true) return this.sites(s, includeIcons);
-        await this.rescan();
+        await this.rescan(undefined, args.refresh === true);
         const snapshot = this.runtime.list(s);
         if (isRecord(args.panel)) {
           snapshot.panel = this.panel(id(args.panel.slug), id(args.panel.id), s);
@@ -949,7 +979,9 @@ export class CapabilityHost {
             throw error;
           }
         }
-        if (args.disconnect !== true) return this.deps.mcp.authorize(account);
+        if (args.disconnect !== true) {
+          return this.deps.mcp.authorize(account);
+        }
         this.remote.clear(slug);
         const prior = this.identities.get(mcpKey(account));
         if (prior) this.runtime.invalidate(slug,prior.endpointId);
