@@ -1385,4 +1385,35 @@ rl.on("line", (line) => {
   const endOutput = JSON.parse(endEv.output);
   assert.equal(endOutput.savedPath, savedImagePath);
   assert.equal(endOutput.result, undefined);
+
+  // Structured MCP isError payload from Keyline media tools preserves machine-readable job status and clean error text
+  const failedPoll = extractCodexItemToolInfo({
+    id: "mcp-poll-fail-1",
+    type: "mcpToolCall",
+    server: "keyline",
+    tool: "keyline_get_media_job",
+    status: "completed",
+    arguments: { jobId: "vid-99" },
+    result: {
+      isError: true,
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          ok: false,
+          jobId: "vid-99",
+          mediaKind: "video",
+          model: "seedance-2.6",
+          status: "failed",
+          errorCode: "generation_rejected",
+          error: "生成服务拒绝了这次请求。",
+        }),
+      }],
+    },
+  });
+  assert.equal(failedPoll?.status, "failed");
+  assert.equal(failedPoll?.error, "生成服务拒绝了这次请求。");
+  const parsedEnvelope = JSON.parse(failedPoll?.output ?? "{}");
+  assert.equal(parsedEnvelope.isError, true);
+  assert.equal(JSON.parse(parsedEnvelope.content[0].text).status, "failed");
+  assert.equal(JSON.parse(parsedEnvelope.content[0].text).jobId, "vid-99");
 });

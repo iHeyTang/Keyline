@@ -5825,9 +5825,35 @@ export class AgentStore {
   toolStart(runId: string, id: string, name: string, label?: string, input?: string) {
     this.invalidateRunCache(runId);
     this.transaction(() => {
+      const existing = this.db.prepare(
+        "SELECT input, status FROM tool_executions WHERE run_id = ? AND id = ?",
+      ).get(runId, id) as { input?: string | null; status?: string | null } | undefined;
+      let mergedInput = input ?? null;
+      if (mergedInput && existing && isMediaToolName(name, mergedInput)) {
+        if (typeof existing.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, input)
-        VALUES (?, ?, ?, ?, 'running', ?)`).run(runId, id, name, label ?? null, input ?? null);
-      this.event(runId, "tool_started", { id, name, label });
+        VALUES (?, ?, ?, ?, 'running', ?)
+        ON CONFLICT(run_id, id) DO UPDATE SET
+          label = COALESCE(excluded.label, tool_executions.label),
+          input = COALESCE(excluded.input, tool_executions.input)`)
+        .run(runId, id, name, label ?? null, mergedInput);
+      if (!existing) {
+        this.event(runId, "tool_started", { id, name, label });
+      }
     });
   }
 

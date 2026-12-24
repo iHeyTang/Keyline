@@ -900,3 +900,17 @@ export interface McpToolContext {
   refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;
   unlockRunGrantToolsets?: (runId: string, toolsets: readonly McpToolsetId[]) => void;
 }
+
+/**
+ * Tool execution error that returns a machine-readable MCP `isError: true` content payload
+ * instead of collapsing into an opaque JSON-RPC error string.
+ */
+export class McpStructuredToolError extends Error {
+  readonly payload: Record<string, unknown>;
+
+  constructor(message: string, payload: Record<string, unknown>) {
+    super(message);
+    this.name = "McpStructuredToolError";
+    this.payload = { ok: false, error: message, ...payload };
+  }
+}

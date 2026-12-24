@@ -1,6 +1,11 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { McpToolDescriptor } from "./mcp/types.ts";
 import { boundText, errorMessage } from "./protocol.ts";
+import {
+  boundMediaAwareToolPayload,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import type { RuntimeLaunchRequest, RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import {
   buildRuntimePermissionOptions,
@@ -333,9 +338,16 @@ export class PiTools {
           this.stopped = DENIED;
           return textResult(DENIED, true);
         }
+        const actualForCap = tool.annotations && /^keyline_toolset_(exec|read)$/.test(tool.name)
+          ? String((args as Record<string, unknown>).tool ?? tool.name)
+          : tool.name;
         const safe = redact(text, endpoint.token);
-        const clipped = boundText(safe, MAX_RESULT_BYTES);
-        const output = textResult(clipped === safe ? safe : clipped + "\n[内容已截短。如需更多，请缩小范围或分页读取。]", failed);
+        const output = isMediaToolName(actualForCap)
+          ? textResult(boundMediaAwareToolPayload(actualForCap, safe, MAX_RESULT_BYTES, MEDIA_TOOL_MAX_PAYLOAD_BYTES), failed)
+          : (() => {
+              const clipped = boundText(safe, MAX_RESULT_BYTES);
+              return textResult(clipped === safe ? safe : clipped + "\n[内容已截短。如需更多，请缩小范围或分页读取。]", failed);
+            })();
         output.content.push(...images);
         return output;
       },

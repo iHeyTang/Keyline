@@ -153,23 +153,40 @@ function MobileTraceStepRow({
   ));
   const [loadingDeferred, setLoadingDeferred] = useState(false);
   const [deferredError, setDeferredError] = useState("");
-  const loadingRef = useRef(false);
+  const deferredReqSeqRef = useRef(0);
+  const activeDeferredKeyRef = useRef("");
+  const latestDeferredKeyRef = useRef(deferredCacheKey);
+  latestDeferredKeyRef.current = deferredCacheKey;
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      deferredReqSeqRef.current += 1;
+      activeDeferredKeyRef.current = "";
+    };
+  }, []);
 
   useEffect(() => {
+    deferredReqSeqRef.current += 1;
+    activeDeferredKeyRef.current = "";
     setDeferredDetail(deferredCacheKey ? toolOutputCache.get(deferredCacheKey) : undefined);
     setDeferredError("");
-    loadingRef.current = false;
+    setLoadingDeferred(false);
   }, [deferredCacheKey]);
 
   const isDeferredTool = Boolean(step.tool?.outputDeferred && runId && step.tool?.id);
-  const loadDeferredOutput = useCallback(async () => {
-    if (!runId || !step.tool?.id || loadingRef.current) return;
-    const hit = deferredCacheKey ? toolOutputCache.get(deferredCacheKey) : undefined;
+  const loadDeferredOutput = useCallback(async (force = false) => {
+    if (!runId || !step.tool?.id) return;
+    const reqKey = deferredCacheKey;
+    if (!force && activeDeferredKeyRef.current === reqKey) return;
+    const hit = !force && reqKey ? toolOutputCache.get(reqKey) : undefined;
     if (hit !== undefined) {
       setDeferredDetail(hit);
       return;
     }
-    loadingRef.current = true;
+    const reqSeq = ++deferredReqSeqRef.current;
+    activeDeferredKeyRef.current = reqKey;
     setLoadingDeferred(true);
     setDeferredError("");
     try {
@@ -181,13 +198,19 @@ function MobileTraceStepRow({
         ...(typeof res?.input === "string" ? { input: res.input } : {}),
         output: res?.output ?? "",
       };
-      if (deferredCacheKey) setBoundedCache(toolOutputCache, deferredCacheKey, detail, TOOL_OUTPUT_CACHE_MAX);
-      setDeferredDetail(detail);
+      if (reqKey) setBoundedCache(toolOutputCache, reqKey, detail, TOOL_OUTPUT_CACHE_MAX);
+      if (mountedRef.current && reqSeq === deferredReqSeqRef.current && latestDeferredKeyRef.current === reqKey) {
+        setDeferredDetail(detail);
+      }
     } catch (err) {
-      setDeferredError(err instanceof Error ? err.message : tr("读取工具输出失败", "Failed to load tool output"));
+      if (mountedRef.current && reqSeq === deferredReqSeqRef.current && latestDeferredKeyRef.current === reqKey) {
+        setDeferredError(err instanceof Error ? err.message : tr("读取工具输出失败", "Failed to load tool output"));
+      }
     } finally {
-      loadingRef.current = false;
-      setLoadingDeferred(false);
+      if (mountedRef.current && reqSeq === deferredReqSeqRef.current) {
+        activeDeferredKeyRef.current = "";
+        setLoadingDeferred(false);
+      }
     }
   }, [runId, step.tool?.id, deferredCacheKey, tr]);
 
@@ -323,7 +346,7 @@ function MobileTraceStepRow({
     );
   }
 
-  const mediaOutcome = mediaMeta ? classifyMediaStepOutcome(step.status, mediaMeta) : undefined;
+  const mediaOutcome = mediaMeta ? classifyMediaStepOutcome(step.status, mediaMeta, step.error) : undefined;
   const hasImages = Boolean(step.images && step.images.length > 0);
   const hasMediaStructuredInfo = Boolean(
     mediaMeta && (mediaMeta.promptText || mediaMeta.secondaryText || mediaMeta.warning || mediaMeta.specs.length > 0 || mediaMeta.artifact || mediaMeta.jobId),
@@ -350,6 +373,7 @@ function MobileTraceStepRow({
     : (step.status === "running" ? "…" : step.status === "failed" ? "×" : "✓");
   const isMediaFailed = mediaOutcome === "failed";
   const isMediaQueued = mediaOutcome === "queued";
+  const isMediaPollUnavailable = mediaOutcome === "poll_unavailable";
 
   const rowInner = (
     <>
@@ -373,7 +397,10 @@ function MobileTraceStepRow({
               : (mediaMeta ? tr("生成中", "Generating") : tr("运行中", "Running"))}
           </span>
         )}
-        {(step.status === "failed" || isMediaFailed) && (
+        {isMediaPollUnavailable && (
+          <span className="m-pill is-warn">{tr("暂不可查", "Unavailable")}</span>
+        )}
+        {((!mediaMeta && step.status === "failed") || isMediaFailed) && (
           <span className="m-pill is-danger">
             {step.exitCode !== undefined ? tr("退出 {code}", "Exit {code}", { code: step.exitCode }) : tr("失败", "Failed")}
           </span>
@@ -394,9 +421,13 @@ function MobileTraceStepRow({
   const outputFormatted = expanded && showRawPayloads ? formatPrettyJson(effectiveOutput) : { text: "", isJson: false };
   const isNonImageMediaArtifact = Boolean(mediaMeta?.artifact && !mediaMeta.artifact.mimeType.startsWith("image/"));
 
+  const rowStatus = mediaMeta
+    ? (isMediaFailed ? "failed" : isMediaPollUnavailable ? "completed" : step.status)
+    : step.status;
+
   return (
-    <div className="m-trace-step" data-kind={step.kind} data-status={isMediaFailed ? "failed" : step.status}>
-      <span className={`m-trace-glyph${step.status === "failed" || isMediaFailed ? " is-danger" : ""}`} aria-hidden="true">
+    <div className="m-trace-step" data-kind={step.kind} data-status={rowStatus}>
+      <span className={`m-trace-glyph${rowStatus === "failed" ? " is-danger" : ""}`} aria-hidden="true">
         {statusGlyph}
       </span>
       <div className="m-trace-step-body">
@@ -517,7 +548,7 @@ function MobileTraceStepRow({
             {deferredError && (
               <div className="m-trace-err">
                 <span>{deferredError}</span>{" "}
-                <button type="button" className="m-dock-link-btn" onClick={() => { void loadDeferredOutput(); }}>
+                <button type="button" className="m-dock-link-btn" onClick={() => { void loadDeferredOutput(true); }}>
                   {tr("重试", "Retry")}
                 </button>
               </div>
@@ -573,12 +604,77 @@ export function MobileExecutionTrace({
   ));
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
-
+  const traceLoadSeqRef = useRef(0);
+  const activeTraceLoadKeyRef = useRef("");
+  const latestCacheKeyRef = useRef(cacheKey);
+  latestCacheKeyRef.current = cacheKey;
+  const traceMountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
   useEffect(() => {
-    if (!isRunning && cacheKey && runTraceCache.has(cacheKey)) {
-      setTrace(runTraceCache.get(cacheKey));
+    traceMountedRef.current = true;
+    return () => {
+      traceMountedRef.current = false;
+      traceLoadSeqRef.current += 1;
+      activeTraceLoadKeyRef.current = "";
+    };
+  }, []);
+
+  const scopeTaskId = scope && "taskId" in scope ? scope.taskId : undefined;
+  const scopeChannelId = scope && "channelId" in scope ? scope.channelId : undefined;
+  const load = useCallback(async (force = false) => {
+    if (!runId || (!scopeTaskId && !scopeChannelId)) return;
+    const reqKey = cacheKey;
+    const reqRunning = isRunning;
+    if (!force && activeTraceLoadKeyRef.current === reqKey) return;
+    if (!force && !reqRunning && reqKey && runTraceCache.has(reqKey)) {
+      const cached = runTraceCache.get(reqKey);
+      if (cached !== null) {
+        setTrace(cached);
+        return;
+      }
     }
-  }, [cacheKey, isRunning]);
+    const reqSeq = ++traceLoadSeqRef.current;
+    activeTraceLoadKeyRef.current = reqKey;
+    setLoading(true);
+    setFailed(false);
+    try {
+      const rpcScope = scopeTaskId ? { taskId: scopeTaskId } : { channelId: scopeChannelId! };
+      const result = await cloudBridge.invokeCloudWorkspaceRpc<RunTrace | null>("run_trace", { runId, ...rpcScope });
+      if (!reqRunning && reqKey && result !== null) {
+        setBoundedCache(runTraceCache, reqKey, result, TRACE_CACHE_MAX);
+      }
+      if (traceMountedRef.current && reqSeq === traceLoadSeqRef.current && latestCacheKeyRef.current === reqKey) {
+        setTrace(result);
+      }
+    } catch {
+      if (traceMountedRef.current && reqSeq === traceLoadSeqRef.current && latestCacheKeyRef.current === reqKey) {
+        setFailed(true);
+      }
+    } finally {
+      if (traceMountedRef.current && reqSeq === traceLoadSeqRef.current) {
+        activeTraceLoadKeyRef.current = "";
+        setLoading(false);
+      }
+    }
+  }, [runId, scopeTaskId, scopeChannelId, cacheKey, isRunning]);
+
+  const prevTraceKeyRef = useRef(cacheKey);
+  useEffect(() => {
+    if (prevTraceKeyRef.current === cacheKey) return;
+    prevTraceKeyRef.current = cacheKey;
+    traceLoadSeqRef.current += 1;
+    activeTraceLoadKeyRef.current = "";
+    setLoading(false);
+    setFailed(false);
+    const cached = !isRunning && cacheKey && runTraceCache.has(cacheKey)
+      ? runTraceCache.get(cacheKey)
+      : undefined;
+    setTrace(cached);
+    if (openRef.current && count !== undefined && (isRunning || cached === undefined)) {
+      void load(false);
+    }
+  }, [cacheKey, isRunning, count, load]);
 
   const effectiveTools = trace?.tools ?? tools ?? [];
   const effectiveThinking = trace?.thinking ?? thinking ?? [];
@@ -651,30 +747,6 @@ export function MobileExecutionTrace({
   if (total === 0 && effectiveCliLogCount === 0 && statsItems.length === 0 && inlineMediaSteps.length === 0) {
     return children ? children({}) : null;
   }
-
-  const load = async (force = false) => {
-    if (!runId || !scope || loading) return;
-    if (!force && !isRunning && cacheKey && runTraceCache.has(cacheKey)) {
-      const cached = runTraceCache.get(cacheKey);
-      if (cached !== null) {
-        setTrace(cached);
-        return;
-      }
-    }
-    setLoading(true);
-    setFailed(false);
-    try {
-      const result = await cloudBridge.invokeCloudWorkspaceRpc<RunTrace | null>("run_trace", { runId, ...scope });
-      if (!isRunning && cacheKey && result !== null) {
-        setBoundedCache(runTraceCache, cacheKey, result, TRACE_CACHE_MAX);
-      }
-      setTrace(result);
-    } catch {
-      setFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   const summaryLabel = visibleSteps.length > 0 && (count === undefined || trace !== undefined)
     ? summarizeExecutionTrace(syntheticRun, parsedTrace, undefined, { includeDuration: false, translate: tr })

@@ -1,6 +1,7 @@
 import {
   boundMediaAwareToolPayload,
   classifyMediaStepOutcome,
+  extractStructuredMediaErrorMessage,
   isMediaToolName,
   MEDIA_TOOL_MAX_PAYLOAD_BYTES,
   parseMediaToolStep,
@@ -753,7 +754,7 @@ function serializeToolPayloadForTrace(
   return stringifyMaybe(value, defaultMaxChars);
 }
 
-const MEDIA_OUTPUT_HINT_RE = /"(?:mediaProvenance|mediaKind|jobId|revised_prompt|revisedPrompt|savedPath|saved_path)"/;
+const MEDIA_OUTPUT_HINT_RE = /"(?:mediaProvenance|mediaKind|jobId|revised_prompt|revisedPrompt|savedPath|saved_path|poll_unavailable|errorCode)"/;
 
 function extractToolResultContent(content: unknown, maxChars = 2_400): string | undefined {
   const effectiveCap = (text: string) => (
@@ -1059,12 +1060,20 @@ function acpTraceToolName(update: Record<string, unknown>): string {
   return String(update.title ?? update.name ?? "tool");
 }
 
+export interface ParseStructuredCliLineOptions {
+  /** Resolves a previously seen tool call ID to its tool name before bounding tool results. */
+  resolveToolName?: (toolCallId: string) => string | undefined;
+}
+
 /**
  * Parse a single structured JSON line from Codex CLI, Claude Code CLI, Gemini CLI,
  * ACP JSON-RPC, or compatible JSONL engines into unified actions.
  * Returns null if the line is not recognized JSON.
  */
-export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | null {
+export function parseStructuredCliLine(
+  rawLine: string,
+  options?: ParseStructuredCliLineOptions,
+): ParsedStreamAction[] | null {
   const trimmed = rawLine.trim();
   if (!trimmed.startsWith("{")) return null;
   let obj: Record<string, unknown>;
@@ -1102,6 +1111,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       const id = String(update.toolCallId ?? (kind === "tool_call" ? `acp-${Date.now()}` : ""));
       const title = typeof update.title === "string" ? update.title.trim() : "";
       const name = kind === "tool_call" ? acpTraceToolName(update) : undefined;
+      const resolvedName = name ?? (id ? options?.resolveToolName?.(id) : undefined);
       if (name !== undefined) {
         actions.push({
           type: "tool_start",
@@ -1123,7 +1133,10 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           ? "completed"
           : undefined;
       if (status) {
-        const output = acpTraceToolOutput(update, name);
+        const output = acpTraceToolOutput(update, resolvedName);
+        const cleanErr = status === "failed"
+          ? (extractStructuredMediaErrorMessage(output) || output || (isCancelledOrRejected ? "操作已拒绝或取消" : "工具执行失败"))
+          : undefined;
         actions.push({
           type: "tool_end",
           id,
@@ -1131,7 +1144,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           ...(title ? { label: title } : {}),
           status,
           ...(output ? { output } : {}),
-          ...(status === "failed" ? { error: output || (isCancelledOrRejected ? "操作已拒绝或取消" : "工具执行失败") } : {}),
+          ...(cleanErr ? { error: cleanErr } : {}),
         });
       }
       return actions;
@@ -1152,7 +1165,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
 
   // Claude Code --include-partial-messages wrapper: { type: "stream_event", event: { ... } }
   if (type === "stream_event" && asRecord(obj.event)) {
-    return parseStructuredCliLine(JSON.stringify(obj.event));
+    return parseStructuredCliLine(JSON.stringify(obj.event), options);
   }
 
   // Passive rate-limit / quota stream events (Claude rate_limit_event, Codex token_count / rate_limits)
@@ -1327,10 +1340,12 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
         actions.push({ type: "tool_start", id: itemId, name, label, input: inputPayload });
       } else {
         const errText = item.error ? unwrapStructuredError(item.error) : undefined;
-        const failed = item.status === "failed" || Boolean(errText);
+        const resultRec = asRecord(item.result);
+        const failed = item.status === "failed" || Boolean(errText) || resultRec?.isError === true;
         const outBudget = isMediaToolName(name) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400;
-        const output = extractToolResultContent(asRecord(item.result)?.content, outBudget)
+        const output = extractToolResultContent(resultRec?.content, outBudget)
           ?? serializeToolPayloadForTrace(name, item.result, outBudget);
+        const resolvedErr = errText ?? (failed ? extractStructuredMediaErrorMessage(output) : undefined);
         actions.push({
           type: "tool_end",
           id: itemId,
@@ -1339,7 +1354,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           input: inputPayload,
           status: failed ? "failed" : "completed",
           ...(output ? { output } : {}),
-          ...(failed ? { error: errText || "MCP 工具调用失败" } : {}),
+          ...(failed ? { error: resolvedErr || "MCP 工具调用失败" } : {}),
         });
       }
       return actions;
@@ -1694,14 +1709,18 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       if (!part || part.type !== "tool_result") continue;
       const toolUseId = typeof part.tool_use_id === "string" ? part.tool_use_id : "";
       if (!toolUseId) continue;
-      const output = extractToolResultContent(part.content);
+      const resolvedName = options?.resolveToolName?.(toolUseId);
+      const output = extractToolResultContent(
+        part.content,
+        resolvedName && isMediaToolName(resolvedName) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400,
+      );
       const isError = part.is_error === true;
       actions.push({
         type: "tool_end",
         id: toolUseId,
         status: isError ? "failed" : "completed",
         ...(output ? { output } : {}),
-        ...(isError ? { error: output || "工具执行失败" } : {}),
+        ...(isError ? { error: extractStructuredMediaErrorMessage(output) || output || "工具执行失败" } : {}),
       });
     }
     return actions;
@@ -1747,7 +1766,9 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
         : typeof obj.tool_use_id === "string" ? obj.tool_use_id
           : typeof obj.id === "string" ? obj.id : "";
     const isError = obj.status === "error" || obj.status === "failed" || obj.is_error === true;
-    const toolName = typeof obj.tool_name === "string" ? obj.tool_name : "";
+    const toolName = (typeof obj.tool_name === "string" && obj.tool_name)
+      || (id ? options?.resolveToolName?.(id) : undefined)
+      || "";
     const output = extractToolResultContent(
       obj.output ?? obj.result ?? obj.content,
       toolName && isMediaToolName(toolName) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400,
@@ -1759,7 +1780,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
         ...(typeof obj.tool_name === "string" ? { name: obj.tool_name } : {}),
         status: isError ? "failed" : "completed",
         ...(output ? { output } : {}),
-        ...(isError ? { error: unwrapStructuredError(obj.error ?? output) || "工具执行失败" } : {}),
+        ...(isError ? { error: extractStructuredMediaErrorMessage(output) || unwrapStructuredError(obj.error ?? output) || "工具执行失败" } : {}),
       });
     }
     return actions;
@@ -2010,15 +2031,21 @@ export function classifyToolExecution(
   }
 
   // 5.5 Non-LLM media generation tools (Keyline media tools + native engine image generation)
+  const mediaOutputSource = parsedOutput
+    ?? tool.output
+    ?? (tool.error?.trim().startsWith("{") ? tool.error : undefined);
   const mediaStep = parseMediaToolStep(
     tool.name,
     parsedInput ?? tool.input,
-    parsedOutput ?? tool.output,
+    mediaOutputSource,
     tool.status,
     tr,
     tool.label,
   );
   if (mediaStep) {
+    const cleanMediaError = extractStructuredMediaErrorMessage(tool.error)
+      ?? (tool.status === "failed" && !tool.error ? extractStructuredMediaErrorMessage(tool.output) : undefined)
+      ?? tool.error;
     return {
       id: `tool-${tool.id}`,
       kind: "media_gen",
@@ -2032,7 +2059,7 @@ export function classifyToolExecution(
       finishedAt: tool.finishedAt,
       input: tool.input,
       output: tool.output,
-      error: tool.error,
+      error: cleanMediaError,
       tool,
     };
   }
@@ -2118,7 +2145,14 @@ export function parseCliLogsToTrace(
   for (const entry of logs) {
     const seq = entry.seq ?? orderCounter++;
     const rawLine = entry.line ?? "";
-    const actions = entry.stream !== "stderr" ? parseStructuredCliLine(rawLine) : null;
+    const actions = entry.stream !== "stderr"
+      ? parseStructuredCliLine(rawLine, {
+          resolveToolName: (id) => {
+            const idx = toolIndexById.get(id);
+            return idx !== undefined ? steps[idx]?.tool?.name : undefined;
+          },
+        })
+      : null;
 
     if (actions !== null) {
       structuredCount += 1;
@@ -2540,7 +2574,7 @@ export function summarizeExecutionTrace(
       case "media_gen": {
         const meta = step.mediaMeta;
         const stepKind: MediaStepCategory = meta?.kind ?? "job";
-        const stepOutcome = classifyMediaStepOutcome(step.status, meta);
+        const stepOutcome = classifyMediaStepOutcome(step.status, meta, step.error);
         const rawJobStatus = typeof meta?.jobStatus === "string" ? meta.jobStatus.trim().toLowerCase() : "";
         const hasTerminalCloudFailure =
           rawJobStatus === "failed"
@@ -2549,8 +2583,7 @@ export function summarizeExecutionTrace(
           || rawJobStatus === "canceled"
           || rawJobStatus === "declined"
           || rawJobStatus === "error"
-          || (!meta?.isJobPoll && step.status === "failed");
-        const isTransientPollError = Boolean(meta?.isJobPoll && step.status === "failed" && !hasTerminalCloudFailure);
+          || (stepOutcome === "failed" && !meta?.isJobPoll);
         const key = meta?.jobId
           ? `job:${meta.jobId}`
           : meta?.artifact?.id
@@ -2569,10 +2602,14 @@ export function summarizeExecutionTrace(
             logicalMedia.set(key, { kind: mergedKind, outcome: "delivered" });
           } else if (hasTerminalCloudFailure) {
             logicalMedia.set(key, { kind: mergedKind, outcome: "failed", terminalFailed: true });
-          } else if (isTransientPollError) {
+          } else if (stepOutcome === "poll_unavailable") {
             // A transient HTTP/network poll error does not kill an already queued/running cloud media job.
             const keptOutcome: MediaStepOutcome =
-              prev.outcome === "queued" || prev.outcome === "running" ? prev.outcome : "failed";
+              prev.outcome === "queued" || prev.outcome === "running"
+                ? prev.outcome
+                : prev.terminalFailed
+                  ? "failed"
+                  : "poll_unavailable";
             logicalMedia.set(key, {
               kind: mergedKind,
               outcome: keptOutcome,
@@ -2607,9 +2644,11 @@ export function summarizeExecutionTrace(
   if (logicalMedia.size > 0) {
     const deliveredCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const queuedCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
+    const unavailableCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const failedCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     let deliveredTotal = 0;
     let queuedTotal = 0;
+    let unavailableTotal = 0;
     let failedTotal = 0;
     for (const item of logicalMedia.values()) {
       if (item.outcome === "delivered") {
@@ -2618,6 +2657,9 @@ export function summarizeExecutionTrace(
       } else if (item.outcome === "failed") {
         failedCounts[item.kind] += 1;
         failedTotal += 1;
+      } else if (item.outcome === "poll_unavailable") {
+        unavailableCounts[item.kind] += 1;
+        unavailableTotal += 1;
       } else {
         queuedCounts[item.kind] += 1;
         queuedTotal += 1;
@@ -2650,8 +2692,19 @@ export function summarizeExecutionTrace(
       }
     }
 
+    if (unavailableTotal > 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0) {
+        const unavailableKinds = (Object.values(unavailableCounts).filter((n) => n > 0)).length;
+        if (unavailableKinds === 1 && unavailableCounts.video > 0) parts.push(tr("视频进度暂不可查", "Video status temporarily unavailable"));
+        else if (unavailableKinds === 1 && unavailableCounts.music > 0) parts.push(tr("音乐进度暂不可查", "Music status temporarily unavailable"));
+        else parts.push(tr("媒体进度暂不可查", "Media status temporarily unavailable"));
+      } else {
+        parts.push(tr(`${unavailableTotal} 项媒体进度暂不可查`, `${unavailableTotal} media status unavailable`));
+      }
+    }
+
     if (failedTotal > 0) {
-      if (deliveredTotal === 0 && queuedTotal === 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && unavailableTotal === 0) {
         const failedKinds = (Object.values(failedCounts).filter((n) => n > 0)).length;
         if (failedKinds === 1 && failedCounts.video > 0) parts.push(tr("视频生成失败", "Video generation failed"));
         else if (failedKinds === 1 && failedCounts.image > 0) parts.push(tr("图片生成失败", "Image generation failed"));

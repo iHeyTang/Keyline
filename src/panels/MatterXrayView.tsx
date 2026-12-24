@@ -261,6 +261,7 @@ function matterRunSummaryToRun(
       cliLogCount: 0,
       ...(segment.thinking.length ? { thinking: segment.thinking } : {}),
       tools: segment.tools,
+      ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),
       artifacts: [],
     };
     segCache.intermediate = built;
@@ -284,7 +285,7 @@ function matterRunSummaryToRun(
     traceCount: summary.traceCount,
     ...(thinking?.length ? { thinking } : {}),
     tools: segment.tools,
-    ...(summary.mediaTools?.length && segment.tools.length === 0 ? { mediaTools: summary.mediaTools } : {}),
+    ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),
     artifacts: [],
   };
   segCache.normal = built;

@@ -20,7 +20,12 @@ import {
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
 import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, isDisplayableImagePath, normalizeQuotaTimestampMs, summarizeToolCallLabel, unwrapStructuredError } from "./execution-trace.ts";
-import { boundMediaAwareToolPayload, isMediaToolName, MEDIA_TOOL_MAX_PAYLOAD_BYTES } from "./media-provenance.ts";
+import {
+  boundMediaAwareToolPayload,
+  extractStructuredMediaErrorMessage,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
@@ -715,13 +720,14 @@ export function extractCodexItemToolInfo(
         ? boundMediaAwareToolPayload(fullName, serializeRaw(resultObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
         : summarizeToolInputPreview(resultObj, 2_400))
       : undefined;
+    const resolvedErrText = errText ?? (failed && outText ? extractStructuredMediaErrorMessage(outText) : undefined);
     return {
       id,
       name: fullName,
       label: `${server}.${tool}`,
       ...(inText ? { input: inText } : {}),
       ...(outText ? { output: outText } : {}),
-      ...(errText ? { error: boundText(errText, 800) } : {}),
+      ...(resolvedErrText ? { error: boundText(resolvedErrText, 800) } : {}),
       status: failed ? "failed" : "completed",
     };
   }

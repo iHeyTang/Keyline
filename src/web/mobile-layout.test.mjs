@@ -10,6 +10,7 @@ import {
   shouldCloseMobileListRailOnClick,
   shouldCloseMobileNavOnClick,
 } from "../shared/mobile-web.ts";
+import { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
 import {
   buildMobilePartnerRows,
   computeMobileSheetStatusBarColor,
@@ -466,4 +467,84 @@ test("legacy shared mobile drawer helpers remain intact for desktop components",
   const searchInput = makeElement({ tag: "input", parent: pane });
   assert.equal(shouldCloseMobileListRailOnClick(railItem), true);
   assert.equal(shouldCloseMobileListRailOnClick(searchInput), false);
+});
+
+test("paged matter mid-turn steer buckets mediaTools chronologically without leaking later media into earlier segments", () => {
+  const matter = {
+    task: {
+      id: "matter-paged-steer",
+      title: "中途插话生图测试",
+      text: "帮我先做一张草图，再做一张终稿",
+      status: "completed",
+      createdAt: 1_000,
+      updatedAt: 10_000,
+      finishedAt: 10_000,
+      result: { text: "两张图都已生成。" },
+    },
+    ownerAgentId: "ag-1",
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    progressDone: 0,
+    progressTotal: 0,
+    bossSummary: "",
+    pendingDecisionCount: 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+  };
+  const rootRunSummary = {
+    runId: "run-paged-steer-1",
+    taskId: matter.task.id,
+    agentId: "ag-1",
+    status: "completed",
+    startedAt: 1_000,
+    updatedAt: 10_000,
+    finishedAt: 10_000,
+    traceCount: 3,
+    tools: [],
+    thinking: [
+      { ordinal: 1, detail: "先构思第一版", startedAt: 1_500, finishedAt: 2_000 },
+      { ordinal: 2, detail: "收到中途补充指令，改画夜景", startedAt: 6_000, finishedAt: 6_500 },
+    ],
+    mediaTools: [
+      {
+        id: "img-after-steer",
+        name: "mcp__keyline__keyline_generate_image",
+        input: JSON.stringify({ prompt: "夜景终稿", model: "seedream-5.5" }),
+        output: JSON.stringify({ model: "seedream-5.5", artifact: { id: "art-night", name: "night.png", mimeType: "image/png", size: 100 } }),
+        status: "completed",
+        startedAt: 7_000,
+        finishedAt: 8_000,
+      },
+    ],
+    cliLogCount: 0,
+  };
+  const timeline = [
+    {
+      id: "ev-steer-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      at: 5_000,
+      taskId: matter.task.id,
+      title: "中途指令",
+      body: "改成夜景吧",
+      metadata: { deliveryMode: "steer" },
+    },
+  ];
+  const model = buildMatterThreadModel({ matter, timeline, rootRunSummary });
+  const priorSeg = model.entries.find((e) => e.kind === "run_segment");
+  const rootReport = model.entries.find((e) => e.kind === "root_report");
+  assert.ok(priorSeg && priorSeg.kind === "run_segment", "Expected pre-steer segment");
+  assert.ok(rootReport && rootReport.kind === "root_report", "Expected root_report tail segment");
+  assert.equal(priorSeg.segment.mediaTools, undefined, "Later image must NOT appear in pre-steer segment");
+  assert.equal(rootReport.runSegment?.mediaTools?.length, 1, "Later image must appear only in post-steer tail segment");
+  assert.equal(rootReport.runSegment?.mediaTools?.[0]?.id, "img-after-steer");
+
+  // Also verify MobileMatterDetail and MobileExecutionTrace wire segmented mediaTools & sequence guards
+  const matterDetailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
+  const execTraceSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExecutionTrace.tsx"), "utf8");
+  assert.match(matterDetailSrc, /mediaTools:\s*segment\s*\?\s*segment\.mediaTools\s*:\s*run\?\.mediaTools/);
+  assert.match(execTraceSrc, /traceLoadSeqRef/);
+  assert.match(execTraceSrc, /deferredReqSeqRef/);
+  assert.match(execTraceSrc, /poll_unavailable/);
 });

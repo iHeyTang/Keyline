@@ -2650,6 +2650,10 @@
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-copy-btn[data-copy-error="true"] {
     color: #fca5a5;
   }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-beat .pp-trace-state[data-tone="warn"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-trace-item .pp-trace-state[data-tone="warn"] {
+    color: #fcd34d;
+  }
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-runtime-tile-icon {
@@ -2730,6 +2734,11 @@
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-copy-btn[data-copy-error="true"] {
   color: #fca5a5;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-beat .pp-trace-state[data-tone="warn"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-trace-item .pp-trace-state[data-tone="warn"] {
+  color: #fcd34d;
 }
 
 .pp-onboard-dot-sep {

@@ -8,7 +8,11 @@ import {
   type A2UIToolEmbedSpec,
 } from "./a2ui.ts";
 import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
-import { classifyMediaStepOutcome, parseMediaToolStep } from "./media-provenance.ts";
+import {
+  classifyMediaStepOutcome,
+  extractStructuredMediaErrorMessage,
+  parseMediaToolStep,
+} from "./media-provenance.ts";
 import type { MicroToolA2UISessionManager } from "./micro-tool-runner.ts";
 import type { KeylinePluginRegistry } from "./plugins/plugin-registry.ts";
 import type {
@@ -418,23 +422,26 @@ function buildStepSummaries(
   }
   for (const t of tools ?? []) {
     if (t.name === "capability_overview") continue;
-    const media = parseMediaToolStep(t.name, t.input, t.output, t.status);
-    const mediaOutcome = media ? classifyMediaStepOutcome(t.status, media.meta) : undefined;
+    const media = parseMediaToolStep(t.name, t.input, t.output ?? (t.error?.trim().startsWith("{") ? t.error : undefined), t.status);
+    const mediaOutcome = media ? classifyMediaStepOutcome(t.status, media.meta, t.error) : undefined;
     const label = media
       ? (mediaOutcome === "queued"
         ? `${media.meta.actionLabel}（排队中） [${media.meta.modelBadge}]`
-        : `${media.meta.actionLabel} [${media.meta.modelBadge}]`)
+        : mediaOutcome === "poll_unavailable"
+          ? `${media.meta.actionLabel}（进度暂不可查） [${media.meta.modelBadge}]`
+          : `${media.meta.actionLabel} [${media.meta.modelBadge}]`)
       : (t.label?.trim() || t.name);
     const stepStatus = mediaOutcome === "failed"
       ? "failed"
-      : mediaOutcome === "queued"
+      : (mediaOutcome === "queued" || mediaOutcome === "poll_unavailable")
         ? "running"
         : t.status;
+    const cleanErr = extractStructuredMediaErrorMessage(t.error) ?? t.error;
     out.push({
       kind: "tool",
       label,
       status: stepStatus,
-      ...(t.error ? { detail: t.error.slice(0, 160) } : {}),
+      ...(cleanErr ? { detail: cleanErr.slice(0, 160) } : {}),
     });
     if (out.length >= MAX_STEP_SUMMARIES_PER_MSG) return out;
   }

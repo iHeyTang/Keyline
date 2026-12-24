@@ -10,7 +10,7 @@ import {
   KEYLINE_MEDIA_VIDEO_CAPABILITY,
   KeylineCloudService,
 } from "./keyline-cloud.ts";
-import { classifyToolExecution, summarizeToolCallLabel } from "./execution-trace.ts";
+import { buildRunExecutionTrace, classifyToolExecution, summarizeExecutionTrace, summarizeToolCallLabel } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import {
   buildMediaRoutingPrompt,
@@ -1590,4 +1590,297 @@ test("media provenance hydrates artifacts, formats execution trace & billing lab
   assert.equal(mergedReconnectIn.size, "1024x1024");
   assert.equal(mergedReconnectIn.quality, "high");
   assert.equal(mergedReconnectIn.model, "gpt-image-1.5");
+});
+
+test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately distinguish queued, poll_unavailable, terminal failed/expired, and delivered", async t => {
+  const mp4 = makeMinimalMp4("pi-video-delivery");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-media-p1-");
+  const store = new AgentStore(join(dir, "profile"));
+  onCleanup(() => store.close());
+
+  const videoStatusPayload = {
+    supported: true,
+    enabled: false,
+    capability: KEYLINE_MEDIA_CAPABILITY,
+    capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY],
+    model: "seedream",
+    sizes: [],
+    defaultSize: "2048x2048",
+    costTokens: 0,
+    images: { enabled: false, defaultModel: null, models: [] },
+    videos: {
+      enabled: true,
+      defaultModel: "seedance-2.6",
+      models: [{
+        id: "seedance-2.6",
+        aliases: [],
+        displayName: "Seedance 2.6",
+        kind: "video",
+        aspectRatios: ["16:9", "9:16"],
+        defaultAspectRatio: "16:9",
+        resolutions: ["720p", "1080p"],
+        defaultResolution: "720p",
+        durationSec: { min: 4, max: 12, default: 5 },
+        maxPromptLength: 4000,
+      }],
+    },
+  };
+
+  let createdSeq = 0;
+  const pollHandlers = new Map();
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
+  let savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async () => savedLogin,
+      set: async (_, v) => { savedLogin = v; },
+      delete: async () => { savedLogin = null; },
+    },
+    fetchImpl: async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/media/status") return Response.json(videoStatusPayload);
+      if (url.pathname === "/v1/media/videos" && req.method === "POST") {
+        const id = `vid-p1-${++createdSeq}`;
+        return Response.json({ id, model: "seedance-2.6", status: "queued", pollAfterMs: 10 }, { status: 202 });
+      }
+      const statusMatch = /^\/v1\/media\/videos\/([^/]+)$/.exec(url.pathname);
+      if (statusMatch) {
+        const handler = pollHandlers.get(statusMatch[1]);
+        if (handler) return handler();
+      }
+      if (/^\/v1\/media\/videos\/[^/]+\/content$/.test(url.pathname)) {
+        return new Response(mp4, { headers: { "content-type": "video/mp4" } });
+      }
+      return Response.json({ error: "media_not_found" }, { status: 404 });
+    },
+  });
+  onCleanup(() => cloud.close());
+  await cloud.getValidAccessToken();
+  cloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY] });
+  const bridge = new LocalMcpBridge(store, { mediaCloud: cloud, requestApproval: async () => "approved" });
+  onCleanup(() => bridge.close());
+  const agent = store.workspace.upsertAgent({
+    name: "Media Lifecycle Agent",
+    executionSafetyMode: "workspace_write",
+    mcpPolicy: { artifacts: true },
+  });
+
+  async function rawMcpCall(endpoint, name, toolArgs) {
+    const response = await fetch(endpoint.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + endpoint.token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: toolArgs } }),
+    });
+    assert.equal(response.status, 200);
+    return await response.json();
+  }
+
+  async function newEndpoint(tag, mediaSource = "codex") {
+    const run = store.begin({
+      requestId: `p1-${tag}`, text: tag, channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+      connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+    }, tag);
+    const taskDir = join(dir, tag);
+    mkdirSync(join(taskDir, "outputs"), { recursive: true });
+    const endpoint = await bridge.issueToken({
+      agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run.id, taskId: run.id, rootTaskId: run.id,
+      role: "member", externalTrustScope: "owner", cwd: taskDir, taskDir, outputsDir: join(taskDir, "outputs"),
+      mediaAccountId: cloud.getMediaAccountId(), mediaSource, piHostMode: mediaSource === "keyline-ai" ? "local" : undefined,
+    });
+    return { run, taskDir, endpoint };
+  }
+
+  // 1) Real MCP bridge + handlers-media: queued -> cloud terminal failed / expired transitions summary to failure
+  for (const terminalStatus of ["failed", "expired"]) {
+    const { run, endpoint } = await newEndpoint(`mcp-${terminalStatus}`);
+    const submitPacket = await rawMcpCall(endpoint, "keyline_generate_video", {
+      prompt: `海面${terminalStatus}测试`, model: "seedance-2.6", durationSec: 5, waitForCompletion: false,
+    });
+    assert.equal(submitPacket.error, undefined);
+    assert.equal(submitPacket.result.isError, undefined);
+    const submitText = submitPacket.result.content[0].text;
+    const submitJson = JSON.parse(submitText);
+    assert.equal(submitJson.status, "queued");
+    store.toolEnd(run.id, "sub-1", "mcp__keyline__keyline_generate_video", undefined, submitText, {
+      status: "completed",
+      input: JSON.stringify({ prompt: `海面${terminalStatus}测试`, model: "seedance-2.6", durationSec: 5 }),
+    });
+
+    pollHandlers.set(submitJson.jobId, () => Response.json({
+      id: submitJson.jobId, model: "seedance-2.6", status: terminalStatus,
+      ...(terminalStatus === "failed" ? { error: "generation_rejected" } : {}),
+    }));
+    const pollPacket = await rawMcpCall(endpoint, "keyline_get_media_job", {
+      jobId: submitJson.jobId, waitForCompletion: false,
+    });
+    assert.equal(pollPacket.error, undefined, "Structured media error must use MCP isError result, not opaque JSON-RPC error");
+    assert.equal(pollPacket.result.isError, true);
+    const pollText = pollPacket.result.content[0].text;
+    const pollJson = JSON.parse(pollText);
+    assert.equal(pollJson.jobId, submitJson.jobId);
+    assert.equal(pollJson.mediaKind, "video");
+    assert.equal(pollJson.status, terminalStatus);
+    store.toolEnd(run.id, "poll-1", "mcp__keyline__keyline_get_media_job", pollJson.error, pollText, {
+      status: "failed",
+      input: JSON.stringify({ jobId: submitJson.jobId }),
+    });
+    store.finish(run.id, "completed");
+
+    const loadedRun = store.snapshot(undefined, DEFAULT_CHANNEL_ID).runs.find((r) => r.id === run.id);
+    const trace = buildRunExecutionTrace(loadedRun);
+    assert.equal(
+      summarizeExecutionTrace(loadedRun, trace, Date.now(), { includeDuration: false }),
+      "视频生成失败",
+      `Cloud terminal ${terminalStatus} must summarize as failure instead of queued`,
+    );
+  }
+
+  // 2) Real MCP bridge + handlers-media: same-turn HTTP 503 keeps queued; later-turn standalone HTTP 503 reports poll_unavailable
+  const sameTurn503 = await newEndpoint("mcp-same-turn-503");
+  const sub503Text = (await rawMcpCall(sameTurn503.endpoint, "keyline_generate_video", {
+    prompt: "云海延时", model: "seedance-2.6", durationSec: 5, waitForCompletion: false,
+  })).result.content[0].text;
+  const sub503Json = JSON.parse(sub503Text);
+  pollHandlers.set(sub503Json.jobId, () => Response.json({ error: "media_busy" }, { status: 503 }));
+  const poll503Packet = await rawMcpCall(sameTurn503.endpoint, "keyline_get_media_job", {
+    jobId: sub503Json.jobId, waitForCompletion: false,
+  });
+  assert.equal(poll503Packet.result.isError, true);
+  const poll503Text = poll503Packet.result.content[0].text;
+  const poll503Json = JSON.parse(poll503Text);
+  assert.equal(poll503Json.status, "poll_unavailable");
+  assert.equal(poll503Json.retryable, true);
+  assert.equal(poll503Json.httpStatus, 503);
+
+  store.toolEnd(sameTurn503.run.id, "sub-503", "mcp__keyline__keyline_generate_video", undefined, sub503Text, {
+    status: "completed",
+    input: JSON.stringify({ prompt: "云海延时", model: "seedance-2.6" }),
+  });
+  store.toolEnd(sameTurn503.run.id, "poll-503", "mcp__keyline__keyline_get_media_job", poll503Json.error, poll503Text, {
+    status: "failed",
+    input: JSON.stringify({ jobId: sub503Json.jobId }),
+  });
+  store.finish(sameTurn503.run.id, "completed");
+  const sameTurnRun = store.snapshot(undefined, DEFAULT_CHANNEL_ID).runs.find((r) => r.id === sameTurn503.run.id);
+  assert.equal(
+    summarizeExecutionTrace(sameTurnRun, buildRunExecutionTrace(sameTurnRun), Date.now(), { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+
+  // Later-turn standalone 503 poll must report "视频进度暂不可查", NOT "视频生成失败" or "媒体生成失败"
+  const laterTurn503 = await newEndpoint("mcp-later-turn-503");
+  const later503Text = (await rawMcpCall(laterTurn503.endpoint, "keyline_get_media_job", {
+    jobId: sub503Json.jobId, waitForCompletion: false,
+  })).result.content[0].text;
+  const later503Json = JSON.parse(later503Text);
+  store.toolEnd(laterTurn503.run.id, "later-poll-503", "mcp__keyline__keyline_get_media_job", later503Json.error, later503Text, {
+    status: "failed",
+    input: JSON.stringify({ jobId: sub503Json.jobId }),
+  });
+  store.finish(laterTurn503.run.id, "completed");
+  const laterTurnRun = store.snapshot(undefined, DEFAULT_CHANNEL_ID).runs.find((r) => r.id === laterTurn503.run.id);
+  assert.equal(
+    summarizeExecutionTrace(laterTurnRun, buildRunExecutionTrace(laterTurnRun), Date.now(), { includeDuration: false }),
+    "视频进度暂不可查",
+  );
+
+  // 3) Real built-in Keyline AI (runPiHarness): queued submit, standalone 503 poll, terminal failure poll, and artifact delivery
+  async function runPiTurn(tag, promptText, toolCalls) {
+    const ctx = await newEndpoint(tag, "keyline-ai");
+    let turn = 0;
+    const events = [];
+    await runPiHarness({
+      runId: ctx.run.id, agent, channelId: DEFAULT_CHANNEL_ID, cwd: ctx.taskDir, taskDir: ctx.taskDir,
+      systemContext: "测试 Keyline AI 媒体轨迹。", prompt: promptText,
+      attachments: [], mcpEndpoint: ctx.endpoint, timeoutMs: 10_000, signal: t.signal,
+    }, (ev) => {
+      events.push(ev);
+      if (ev.type === "tool_start") {
+        store.toolStart(ctx.run.id, ev.id, ev.name, ev.label, ev.input);
+      } else if (ev.type === "tool_end") {
+        store.toolEnd(ctx.run.id, ev.id, ev.name ?? "tool", ev.error, ev.output, {
+          status: ev.status,
+          ...(ev.label ? { label: ev.label } : {}),
+          ...(ev.input ? { input: ev.input } : {}),
+        });
+      }
+    }, {
+      accountId: "pi-video-trace-test",
+      fetch: async () => {
+        if (turn < toolCalls.length) {
+          const tc = toolCalls[turn++];
+          return chatResponse({ tool_calls: [{
+            index: 0, type: "function", id: `pi-call-${tag}-${turn}`,
+            function: { name: tc.name, arguments: JSON.stringify(tc.arguments) },
+          }] }, "tool_calls");
+        }
+        return chatResponse({ content: "处理完成。" }, "stop");
+      },
+    });
+    store.finish(ctx.run.id, "completed");
+    const persistedRun = store.snapshot(undefined, DEFAULT_CHANNEL_ID).runs.find((r) => r.id === ctx.run.id);
+    return { run: persistedRun, trace: buildRunExecutionTrace(persistedRun), events };
+  }
+
+  // Pi Turn A: queued video submission must NOT be reported as "生成 1 段视频", and must retain model/prompt/jobId
+  const piQueued = await runPiTurn("pi-queued", "帮我生成一段 5 秒海浪视频。", [{
+    name: "keyline_generate_video",
+    arguments: { prompt: "月光下的海浪慢镜头", model: "seedance-2.6", durationSec: 5, waitForCompletion: false },
+  }]);
+  assert.equal(piQueued.trace.steps.length, 1);
+  assert.equal(piQueued.trace.steps[0].kind, "media_gen");
+  assert.equal(piQueued.trace.steps[0].mediaMeta?.modelBadge, "Keyline · Seedance 2.6");
+  assert.equal(piQueued.trace.steps[0].mediaMeta?.promptText, "月光下的海浪慢镜头");
+  const piJobId = piQueued.trace.steps[0].mediaMeta?.jobId;
+  assert.ok(piJobId, "Pi trace must preserve jobId from structured output");
+  assert.equal(piQueued.trace.steps[0].mediaMeta?.jobStatus, "queued");
+  assert.equal(
+    summarizeExecutionTrace(piQueued.run, piQueued.trace, Date.now(), { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+
+  // Pi Turn B: standalone HTTP 503 poll via Pi reports "视频进度暂不可查"
+  pollHandlers.set(piJobId, () => Response.json({ error: "media_busy" }, { status: 503 }));
+  const piPoll503 = await runPiTurn("pi-poll-503", "查一下刚才视频的进度。", [{
+    name: "keyline_get_media_job",
+    arguments: { jobId: piJobId, waitForCompletion: false },
+  }]);
+  assert.equal(
+    summarizeExecutionTrace(piPoll503.run, piPoll503.trace, Date.now(), { includeDuration: false }),
+    "视频进度暂不可查",
+  );
+
+  // Pi Turn C: cloud terminal failed poll via Pi reports "视频生成失败"
+  pollHandlers.set(piJobId, () => Response.json({
+    id: piJobId, model: "seedance-2.6", status: "failed", error: "generation_rejected",
+  }));
+  const piPollFail = await runPiTurn("pi-poll-fail", "再查一下刚才视频的状态。", [{
+    name: "keyline_get_media_job",
+    arguments: { jobId: piJobId, waitForCompletion: false },
+  }]);
+  assert.equal(
+    summarizeExecutionTrace(piPollFail.run, piPollFail.trace, Date.now(), { includeDuration: false }),
+    "视频生成失败",
+  );
+
+  // Pi Turn D: completed video delivery via Pi reports "生成 1 段视频" with artifact & metadata
+  const piDoneJobId = `vid-p1-${createdSeq + 1}`;
+  pollHandlers.set(piDoneJobId, () => Response.json({
+    id: piDoneJobId, model: "seedance-2.6", status: "completed",
+    contentType: "video/mp4", sizeBytes: mp4.length, durationSec: 5, aspectRatio: "16:9", resolution: "720p",
+    usage: { chargedTokens: 1_000_000 },
+  }));
+  const piDelivered = await runPiTurn("pi-delivered", "重新生成一段 5 秒极光视频并等它完成。", [{
+    name: "keyline_generate_video",
+    arguments: { prompt: "冰岛极光延时摄影", model: "seedance-2.6", durationSec: 5, waitForCompletion: true, waitSec: 5 },
+  }]);
+  assert.equal(piDelivered.trace.steps[0].mediaMeta?.modelBadge, "Keyline · Seedance 2.6");
+  assert.equal(piDelivered.trace.steps[0].mediaMeta?.promptText, "冰岛极光延时摄影");
+  assert.ok(piDelivered.trace.steps[0].mediaMeta?.artifact?.id, "Delivered Pi video step must include artifact metadata");
+  assert.equal(
+    summarizeExecutionTrace(piDelivered.run, piDelivered.trace, Date.now(), { includeDuration: false }),
+    "生成 1 段视频",
+  );
 });

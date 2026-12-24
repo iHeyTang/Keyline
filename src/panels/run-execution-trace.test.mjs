@@ -260,3 +260,149 @@ test("RunExecutionTrace renders paged mediaTools on first paint while collapsed 
   assert.equal(opened.some(item => item.props?.className === "pp-media-beats"), false);
   assert.equal(opened.some(item => item.props?.className === "pp-trace-rail"), true);
 });
+
+test("MediaStepItem reuses in-flight deferred read when collapsed and re-expanded before resolution", async () => {
+  const { code } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  let resolveRpc;
+  let invokeCount = 0;
+  const pagedRun = {
+    id: "run-media-reexpand",
+    channelId: "chat",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 9_000,
+    traceCount: 1,
+    tools: [],
+    mediaTools: [
+      {
+        id: "sp-reexpand-1",
+        name: "mcp__keyline__keyline_generate_speech",
+        input: JSON.stringify({ text: "简短摘要…", model: "seed-audio-1.5-tts" }),
+        output: JSON.stringify({ model: "seed-audio-1.5-tts", durationSec: 12 }),
+        outputDeferred: true,
+        status: "completed",
+        startedAt: 1_000,
+        finishedAt: 3_000,
+      },
+    ],
+    artifacts: [],
+  };
+
+  let rootCursor;
+  const rootSlots = [];
+  let itemCursor;
+  const itemSlots = [];
+  const itemCleanups = [];
+  const rendered = [];
+  const element = (type, props) => { rendered.push({ type, props }); };
+
+  const makeReact = (getCursor, setCursor, slots, cleanups) => ({
+    memo: fn => fn,
+    useContext: () => null,
+    useCallback: fn => fn,
+    useMemo: fn => fn(),
+    useRef(value) {
+      const c = getCursor();
+      setCursor(c + 1);
+      return slots[c] ??= { current: value };
+    },
+    useState(value) {
+      const c = getCursor();
+      setCursor(c + 1);
+      if (!(c in slots)) slots[c] = typeof value === "function" ? value() : value;
+      return [slots[c], next => { slots[c] = typeof next === "function" ? next(slots[c]) : next; }];
+    },
+    useEffect(fn, deps) {
+      const c = getCursor();
+      setCursor(c + 1);
+      const previous = slots[c];
+      slots[c] = deps;
+      if (!previous || deps.some((d, i) => d !== previous[i])) {
+        if (cleanups[c]) cleanups[c]();
+        cleanups[c] = fn();
+      }
+    },
+  });
+
+  let activeSlots = rootSlots;
+  let activeCleanups = [];
+  let getCur = () => rootCursor;
+  let setCur = v => { rootCursor = v; };
+  const reactStub = {
+    memo: fn => fn,
+    useContext: () => null,
+    useCallback: fn => fn,
+    useMemo: fn => fn(),
+    useRef: v => makeReact(getCur, setCur, activeSlots, activeCleanups).useRef(v),
+    useState: v => makeReact(getCur, setCur, activeSlots, activeCleanups).useState(v),
+    useEffect: (fn, deps) => makeReact(getCur, setCur, activeSlots, activeCleanups).useEffect(fn, deps),
+  };
+
+  const stubs = {
+    react: reactStub,
+    "react/jsx-runtime": { jsx: element, jsxs: element },
+    "@tauri-apps/api/core": {
+      invoke(cmd, args) {
+        if (cmd === "agent_tool_output") {
+          invokeCount += 1;
+          return new Promise(resolve => { resolveRpc = resolve; });
+        }
+        return Promise.resolve(null);
+      },
+    },
+    "../../packages/agent/execution-trace.ts": execution,
+    "../shared/i18n": { useI18n: () => ({ tr: text => text }) },
+  };
+  const module = {};
+  runInNewContext(code, { module, require: name => stubs[name] ?? {} });
+
+  rootCursor = 0;
+  rendered.length = 0;
+  module.exports.RunExecutionTrace({ run: pagedRun, matterTaskId: "task-1" });
+  const beatEl = rendered.find(item => item.props?.inline === true && typeof item.type === "function");
+  assert.ok(beatEl, "Expected MediaStepItem element");
+  const MediaStepItemFn = beatEl.type;
+  const mediaProps = beatEl.props;
+
+  const renderItem = () => {
+    activeSlots = itemSlots;
+    activeCleanups = itemCleanups;
+    getCur = () => itemCursor;
+    setCur = v => { itemCursor = v; };
+    itemCursor = 0;
+    rendered.length = 0;
+    MediaStepItemFn(mediaProps);
+    return [...rendered];
+  };
+
+  // 1) Expand -> starts deferred RPC
+  const initial = renderItem();
+  const rowBtn1 = initial.find(e => e.props?.["aria-expanded"] === false && typeof e.props?.onClick === "function");
+  assert.ok(rowBtn1, "Expected collapsible media row button");
+  rowBtn1.props.onClick();
+  const expanded1 = renderItem();
+  assert.equal(invokeCount, 1);
+  assert.equal(expanded1.find(e => e.props?.loadingDeferred !== undefined)?.props.loadingDeferred, true);
+
+  // 2) Collapse BEFORE RPC resolves -> cleans up first effect
+  expanded1.find(e => typeof e.props?.onClick === "function" && e.props?.["aria-expanded"] === true).props.onClick();
+  renderItem();
+
+  // 3) Re-expand BEFORE RPC resolves -> reuses in-flight promise instead of deadlocking
+  const collapsedAgain = renderItem();
+  collapsedAgain.find(e => typeof e.props?.onClick === "function" && e.props?.["aria-expanded"] === false).props.onClick();
+  renderItem();
+  assert.equal(invokeCount, 1, "Re-expanding before resolution should reuse the in-flight RPC");
+
+  // 4) Resolve RPC -> details hydrate cleanly with full prompt, no stuck loading state
+  resolveRpc({
+    input: JSON.stringify({ text: "完整未截断的播客朗读全文", model: "seed-audio-1.5-tts" }),
+    output: JSON.stringify({ model: "seed-audio-1.5-tts", durationSec: 12 }),
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  const hydrated = renderItem();
+  const detailsEl = hydrated.find(e => e.props?.loadingDeferred !== undefined);
+  assert.ok(detailsEl);
+  assert.equal(detailsEl.props.loadingDeferred, false);
+  assert.equal(detailsEl.props.meta.promptText, "完整未截断的播客朗读全文");
+});

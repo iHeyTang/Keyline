@@ -3635,6 +3635,7 @@ export interface BrokerAdapterAttachState {
   sessionIdPattern?: string;
   openToolCallIds?: string[];
   seenToolCallIds?: string[];
+  toolNamesById?: Record<string, string>;
   rejectedToolCallIds?: string[];
   sessionAllowedKeys?: string[];
   sessionAllowedTools?: string[];

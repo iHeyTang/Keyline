@@ -1,7 +1,7 @@
 export type OfficialMediaKind = "image" | "video" | "music" | "speech";
 export type MediaStepCategory = OfficialMediaKind | "job";
 export type MediaStepProvider = "keyline" | "native";
-export type MediaStepOutcome = "running" | "queued" | "failed" | "delivered";
+export type MediaStepOutcome = "running" | "queued" | "poll_unavailable" | "failed" | "delivered";
 
 export interface MediaStepArtifactRef {
   id: string;
@@ -923,13 +923,40 @@ export function compactMediaToolForPagePreview<T extends { name: string; input?:
   };
 }
 
+const TRANSIENT_POLL_ERROR_RE = /\b(?:HTTP\s*(?:408|429|500|502|503|504)|media_busy|media_unavailable|media_poll_network_error|Service Unavailable|Bad Gateway|Gateway Timeout|ECONNRESET|ETIMEDOUT|fetch failed|timed?\s*out)\b|正忙|暂时无法查询|服务当前不可用/i;
+
+export function isTransientMediaPollErrorText(text?: string): boolean {
+  return typeof text === "string" && TRANSIENT_POLL_ERROR_RE.test(text);
+}
+
+export function extractStructuredMediaErrorMessage(raw?: string): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  const parsed = tryParseJsonRecord(trimmed);
+  if (!parsed) return undefined;
+  const unwrapped = unwrapMediaOutput(parsed) ?? parsed;
+  const err = readString(unwrapped, "error", "message");
+  if (err && (unwrapped.ok === false || typeof unwrapped.status === "string" || typeof unwrapped.jobId === "string" || typeof unwrapped.errorCode === "string")) {
+    return err;
+  }
+  return undefined;
+}
+
 export function classifyMediaStepOutcome(
   status: "running" | "completed" | "failed",
-  meta?: Pick<MediaStepMetadata, "jobStatus" | "isJobPoll" | "artifact">,
+  meta?: Pick<MediaStepMetadata, "provider" | "kind" | "jobStatus" | "isJobPoll" | "artifact">,
+  errorText?: string,
 ): MediaStepOutcome {
-  if (status === "failed") return "failed";
   const js = typeof meta?.jobStatus === "string" ? meta.jobStatus.trim().toLowerCase() : "";
+  if (js === "poll_unavailable") return "poll_unavailable";
   if (js === "failed" || js === "expired" || js === "cancelled" || js === "canceled" || js === "declined" || js === "error") {
+    return "failed";
+  }
+  if (status === "failed") {
+    if (meta?.isJobPoll && !js && isTransientMediaPollErrorText(errorText)) {
+      return "poll_unavailable";
+    }
     return "failed";
   }
   if (status === "running") return "running";
@@ -937,6 +964,16 @@ export function classifyMediaStepOutcome(
     return "queued";
   }
   if (meta?.isJobPoll && !meta?.artifact && js !== "completed" && js !== "succeeded") {
+    return "queued";
+  }
+  // Async Keyline video/music submissions must never be counted as delivered without a completed receipt or artifact.
+  if (
+    meta?.provider === "keyline"
+    && (meta.kind === "video" || meta.kind === "music")
+    && !meta.artifact
+    && js !== "completed"
+    && js !== "succeeded"
+  ) {
     return "queued";
   }
   return "delivered";

@@ -535,7 +535,7 @@ export function MobileMatterThread({
     count: run?.traceCount,
     cliLogCount: run?.cliLogCount,
     tools: segment?.tools ?? run?.tools,
-    mediaTools: (!segment || segment.tools.length === 0) ? run?.mediaTools : undefined,
+    mediaTools: segment ? segment.mediaTools : run?.mediaTools,
     thinking: segment?.thinking ?? run?.thinking,
     approvals: entryId ? entryApprovalsById?.get(entryId) : undefined,
     status: run?.status,

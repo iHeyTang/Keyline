@@ -470,6 +470,24 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
       JSON.stringify({ status: "queued", jobId: "vid-q-9", model: "seedance-2.6", resumable: true }),
       { status: "completed" },
     );
+    const poll503Payload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-9",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "poll_unavailable",
+      retryable: true,
+      httpStatus: 503,
+      error: "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-503",
+      "mcp__keyline__keyline_get_media_job",
+      poll503Payload,
+      poll503Payload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-9" }) },
+    );
     store.saveAssistant(mediaRun.id, mediaRun.assistantId, "已提交语音与视频生成任务。");
     store.finish(mediaRun.id, "completed");
 
@@ -486,11 +504,14 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
     assert.equal(serializedShare.includes("星河计划"), false, "Confidential script keywords must not appear in shared payload");
     assert.equal(serializedShare.includes("内部未公开产品演示镜头"), false, "Video prompt must not leak into share step summaries");
     const sharedSteps = mediaSharePreflight.payload.conversation.messages[0].steps ?? [];
-    assert.equal(sharedSteps.length, 2);
+    assert.equal(sharedSteps.length, 3);
     assert.equal(sharedSteps[0].label, "合成语音 [Keyline · Seed-Audio 1.5 旁白]");
     assert.equal(sharedSteps[0].status, "completed");
     assert.equal(sharedSteps[1].label, "生成视频（排队中） [Keyline · Seedance 2.6]");
     assert.equal(sharedSteps[1].status, "running");
+    assert.equal(sharedSteps[2].label, "查询视频进度（进度暂不可查） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[2].status, "running");
+    assert.equal(sharedSteps[2].detail, "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。");
 
     // 9. run_tool_image_read must reject arbitrary MCP/subagent output paths AND native output paths outside authorized roots
     const outsideDir = mkdtempSync(join(tmpdir(), "keyline-outside-secret-"));

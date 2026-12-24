@@ -303,7 +303,7 @@ export async function runClaudeStreamControl(
   let detachedForRestart = false;
   let bufferedThought = reattachState?.thoughtBuffer ?? "";
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
-  const toolNamesById = new Map<string, string>();
+  const toolNamesById = new Map<string, string>(Object.entries(reattachState?.toolNamesById ?? {}));
   let stdinClosed = false;
   let triggerForceSettle = () => {};
   let resolveDetached: (() => void) | undefined;
@@ -401,6 +401,7 @@ export async function runClaudeStreamControl(
       ...(stderrTail ? { stderrTail } : {}),
       ...(cfg.sessionIdPattern ? { sessionIdPattern: cfg.sessionIdPattern } : {}),
       seenToolCallIds: [...seenToolCallIds].slice(-256),
+      ...(toolNamesById.size > 0 ? { toolNamesById: Object.fromEntries([...toolNamesById.entries()].slice(-256)) } : {}),
       sessionAllowedTools: [...sessionAllowedTools],
       ...(pendingPermissions.size > 0 ? { pendingPermissions: [...pendingPermissions.values()] } : {}),
     };
@@ -680,7 +681,9 @@ export async function runClaudeStreamControl(
     }
 
     context?.observe(parsedFrame, boundSessionId);
-    const actions = parseStructuredCliLine(line);
+    const actions = parseStructuredCliLine(line, {
+      resolveToolName: (id) => toolNamesById.get(id),
+    });
     if (actions === null) return false;
     for (const action of actions) {
       switch (action.type) {
@@ -696,9 +699,12 @@ export async function runClaudeStreamControl(
             bufferedThought = boundText(bufferedThought + action.text, 2_400);
           }
           break;
-        case "tool_start":
+        case "tool_start": {
           flushThought();
-          promotePreToolNarration();
+          const alreadySeen = Boolean(action.id && seenToolCallIds.has(action.id));
+          if (!alreadySeen) {
+            promotePreToolNarration();
+          }
           if (action.id) {
             seenToolCallIds.add(action.id);
             if (action.name) toolNamesById.set(action.id, action.name);
@@ -711,6 +717,7 @@ export async function runClaudeStreamControl(
             ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
           });
           break;
+        }
         case "tool_end": {
           flushThought();
           // Late completions of already-started background tools or pure tool_result updates
@@ -733,7 +740,7 @@ export async function runClaudeStreamControl(
           emit({
             type: "tool_end",
             id: action.id,
-            ...(action.name ? { name: action.name } : {}),
+            ...(action.name || resolvedToolName ? { name: action.name || resolvedToolName } : {}),
             ...(action.label ? { label: action.label } : {}),
             ...(action.input ? { input: boundMediaAwareToolPayload(resolvedToolName, action.input, 1_600) } : {}),
             status: action.status,

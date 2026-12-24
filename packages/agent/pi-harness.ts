@@ -11,7 +11,13 @@ import {
   savePersistedPiSession,
   type PersistedPiTurn,
 } from "./pi-session-store.ts";
-import { accumulateUsage } from "./execution-trace.ts";
+import { accumulateUsage, summarizeToolCallLabel } from "./execution-trace.ts";
+import {
+  boundMediaAwareToolPayload,
+  extractStructuredMediaErrorMessage,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import { KEYLINE_AI_MODEL } from "./runtime-catalog.ts";
 import { AI_ACCOUNT_LIMIT } from "./service-entitlements.ts";
 import { PiTools } from "./pi-harness-tools.ts";
@@ -338,6 +344,11 @@ const KNOWN_TRACE_LABELS: Readonly<Record<string, string>> = {
   browser_scroll: "滚动网页",
   browser_navigate: "页面导航",
   browser_tabs: "管理浏览器页签",
+  keyline_generate_image: "生成图片",
+  keyline_generate_video: "生成视频",
+  keyline_generate_music: "生成音乐",
+  keyline_generate_speech: "合成语音",
+  keyline_get_media_job: "查询媒体进度",
 };
 
 function safePathPreview(raw: unknown): string {
@@ -348,22 +359,61 @@ function safePathPreview(raw: unknown): string {
   return parts.length <= 2 ? clean : `…/${parts.slice(-2).join("/")}`;
 }
 
+function scrubPiTraceText(text: string, endpointToken?: string): string {
+  const cleaned = endpointToken ? text.replaceAll(endpointToken, "[已隐藏]") : text;
+  return redactCommandOutput(cleaned);
+}
+
 function safeToolTraceMeta(
   toolName: string,
   rawArgs: unknown,
   isKnownNative: boolean,
   endpointToken?: string,
-): { label?: string; input?: string } {
+): { label?: string; input?: string; canonicalName?: string; isMedia?: boolean } {
   if (!isKnownNative) return {};
   const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
     ? rawArgs as Record<string, unknown>
     : undefined;
+  const scrub = (s: string) => scrubPiTraceText(s, endpointToken);
+
+  let effectiveToolName = toolName;
+  let effectiveArgs = args;
+  if (
+    (toolName === "keyline_toolset_exec" || toolName === "keyline_toolset_read")
+    && typeof args?.tool === "string"
+    && isMediaToolName(args.tool)
+  ) {
+    effectiveToolName = args.tool.trim();
+    effectiveArgs = args.input && typeof args.input === "object" && !Array.isArray(args.input)
+      ? args.input as Record<string, unknown>
+      : undefined;
+  }
+
+  if (isMediaToolName(effectiveToolName)) {
+    const label = summarizeToolCallLabel(effectiveToolName, effectiveArgs);
+    let safeInput: string | undefined;
+    if (effectiveArgs && Object.keys(effectiveArgs).length > 0) {
+      try {
+        safeInput = boundMediaAwareToolPayload(
+          effectiveToolName,
+          scrub(JSON.stringify(effectiveArgs)),
+          1_600,
+          MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+        );
+      } catch {
+        safeInput = undefined;
+      }
+    }
+    return {
+      label,
+      ...(safeInput ? { input: safeInput } : {}),
+      canonicalName: effectiveToolName,
+      isMedia: true,
+    };
+  }
+
   const baseLabel = KNOWN_TRACE_LABELS[toolName];
   if (!baseLabel) return {};
-  const scrub = (s: string) => {
-    const cleaned = endpointToken ? s.replaceAll(endpointToken, "[已隐藏]") : s;
-    return redactCommandOutput(cleaned);
-  };
 
   if (toolName === "read_file" || toolName === "edit_file" || toolName === "project_read_file" || toolName === "project_write_file") {
     const p = safePathPreview(args?.path);
@@ -596,7 +646,7 @@ export async function runPiHarness(
         });
       },
     });
-    const traceMetaByCallId = new Map<string, { label?: string; input?: string }>();
+    const traceMetaByCallId = new Map<string, { label?: string; input?: string; canonicalName?: string; isMedia?: boolean }>();
     agent.subscribe(event => {
       if (signal.aborted) return;
       timer.touch();
@@ -626,11 +676,11 @@ export async function runPiHarness(
         }
         case "tool_execution_start": {
           const meta = safeToolTraceMeta(event.toolName, event.args, tools.hasNative(event.toolName), request.mcpEndpoint?.token);
-          if (meta.label || meta.input) traceMetaByCallId.set(event.toolCallId, meta);
+          if (meta.label || meta.input || meta.isMedia) traceMetaByCallId.set(event.toolCallId, meta);
           emit({
             type: "tool_start",
             id: event.toolCallId,
-            name: event.toolName,
+            name: meta.canonicalName ?? event.toolName,
             ...(meta.label ? { label: meta.label } : {}),
             ...(meta.input ? { input: meta.input } : {}),
           });
@@ -639,15 +689,44 @@ export async function runPiHarness(
         case "tool_execution_end": {
           const meta = traceMetaByCallId.get(event.toolCallId);
           traceMetaByCallId.delete(event.toolCallId);
+          const resolvedName = meta?.canonicalName ?? event.toolName;
+          let mediaOutput: string | undefined;
+          let mediaErrorText: string | undefined;
+          if (meta?.isMedia) {
+            const rawResultText = Array.isArray(event.result?.content)
+              ? (event.result.content as unknown[])
+                  .filter((b: unknown): b is { type: string; text: string } =>
+                    Boolean(b && typeof b === "object" && (b as { type?: unknown }).type === "text" && typeof (b as { text?: unknown }).text === "string"))
+                  .map((b: { type: string; text: string }) => b.text)
+                  .join("\n")
+                  .trim()
+              : "";
+            if (rawResultText) {
+              const scrubbedResult = scrubPiTraceText(rawResultText, request.mcpEndpoint?.token);
+              mediaOutput = boundMediaAwareToolPayload(
+                resolvedName,
+                scrubbedResult,
+                2_400,
+                MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+              );
+              if (event.isError) {
+                mediaErrorText = extractStructuredMediaErrorMessage(mediaOutput)
+                  ?? (!scrubbedResult.startsWith("{") ? boundText(scrubbedResult, 400) : undefined);
+              }
+            }
+          }
           emit({
             type: "tool_end",
             id: event.toolCallId,
-            name: event.toolName,
+            name: resolvedName,
             ...(meta?.label ? { label: meta.label } : {}),
             ...(meta?.input ? { input: meta.input } : {}),
+            ...(mediaOutput ? { output: mediaOutput } : {}),
             status: event.isError ? "failed" : "completed",
             ...(event.isError ? {
-              error: tools.stopped ?? toolFailureReason(event.toolName, event.result?.content?.[0]?.text, event.durationMs !== undefined),
+              error: tools.stopped
+                ?? mediaErrorText
+                ?? toolFailureReason(resolvedName, event.result?.content?.[0]?.text, event.durationMs !== undefined),
             } : {}),
           });
           break;

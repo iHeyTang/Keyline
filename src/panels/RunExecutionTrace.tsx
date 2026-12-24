@@ -487,38 +487,56 @@ function MediaStepItem({
   const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [deferredRead, setDeferredRead] = useState<{ input?: string; output: string } | { error: string } | undefined>();
-  const readingDeferred = useRef(false);
+  const [deferredRetryTick, setDeferredRetryTick] = useState(0);
 
   const isDeferredTool = Boolean(step.tool?.outputDeferred);
   const deferredKey = `${runId}:${step.tool?.id ?? ""}:${step.status}`;
+  const latestDeferredKeyRef = useRef(deferredKey);
+  latestDeferredKeyRef.current = deferredKey;
+  const inFlightDeferredRef = useRef<{
+    key: string;
+    promise: Promise<{ input?: string; output: string }>;
+  } | null>(null);
   const prevDeferredKeyRef = useRef(deferredKey);
   useEffect(() => {
     if (prevDeferredKeyRef.current !== deferredKey) {
       prevDeferredKeyRef.current = deferredKey;
+      inFlightDeferredRef.current = null;
       setDeferredRead(undefined);
-      readingDeferred.current = false;
     }
   }, [deferredKey]);
 
   useEffect(() => {
-    if (!expanded || !isDeferredTool || !step.tool || deferredRead || readingDeferred.current) return;
-    let cancelled = false;
-    readingDeferred.current = true;
-    void (async () => {
-      try {
-        const result = await invoke<{ input?: string; output: string }>("agent_tool_output", {
-          runId,
-          toolCallId: step.tool!.id,
-        });
-        if (!cancelled) setDeferredRead(result);
-      } catch (err) {
-        if (!cancelled) setDeferredRead({ error: err instanceof Error ? err.message : String(err) });
-      } finally {
-        readingDeferred.current = false;
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [expanded, isDeferredTool, step.tool, deferredRead, runId, deferredKey]);
+    if (!expanded || !isDeferredTool || !step.tool || deferredRead) return;
+    let active = true;
+    const reqKey = deferredKey;
+    const toolCallId = step.tool.id;
+    let inFlight = inFlightDeferredRef.current;
+    if (!inFlight || inFlight.key !== reqKey) {
+      const promise = invoke<{ input?: string; output: string }>("agent_tool_output", {
+        runId,
+        toolCallId,
+      });
+      inFlight = { key: reqKey, promise };
+      inFlightDeferredRef.current = inFlight;
+    }
+    const tracked = inFlight;
+    void tracked.promise.then(
+      (result) => {
+        if (inFlightDeferredRef.current === tracked) inFlightDeferredRef.current = null;
+        if (active && latestDeferredKeyRef.current === reqKey) {
+          setDeferredRead(result);
+        }
+      },
+      (err) => {
+        if (inFlightDeferredRef.current === tracked) inFlightDeferredRef.current = null;
+        if (active && latestDeferredKeyRef.current === reqKey) {
+          setDeferredRead({ error: err instanceof Error ? err.message : String(err) });
+        }
+      },
+    );
+    return () => { active = false; };
+  }, [expanded, isDeferredTool, step.tool, deferredRead, runId, deferredKey, deferredRetryTick]);
 
   const loadedInput = deferredRead && "output" in deferredRead ? deferredRead.input : undefined;
   const loadedOutput = deferredRead && "output" in deferredRead ? deferredRead.output : undefined;
@@ -548,9 +566,13 @@ function MediaStepItem({
   }, [loadedInput, loadedOutput, effectiveInput, effectiveOutput, step.mediaMeta, step.status, step.title, step.tool, tr]);
 
   const outcome = typeof classifyMediaStepOutcome === "function"
-    ? classifyMediaStepOutcome(step.status, resolvedMeta)
+    ? classifyMediaStepOutcome(step.status, resolvedMeta, step.error)
     : (step.status === "failed" ? "failed" : step.status === "running" ? "running" : "delivered");
-  const displayStatus = outcome === "failed" ? "failed" : step.status;
+  const displayStatus = outcome === "failed"
+    ? "failed"
+    : outcome === "poll_unavailable"
+      ? "completed"
+      : step.status;
   const duration = stepDurationShort(step, nowMs, fallbackStartMs);
   const compactSpecs = resolvedMeta.specs.slice(0, 3).join(" · ");
   const hasDetails = Boolean(
@@ -591,6 +613,9 @@ function MediaStepItem({
           <span className="pp-media-live-status" data-media-kind={resolvedMeta.kind} data-queued="true">
             {queuedLabel}
           </span>
+        )}
+        {outcome === "poll_unavailable" && (
+          <span className="pp-trace-state" data-tone="warn">{tr("暂不可查", "Unavailable")}</span>
         )}
         {outcome === "failed" && (
           <span className="pp-trace-state" data-tone="failed">{tr("失败", "Failed")}</span>
@@ -639,7 +664,11 @@ function MediaStepItem({
             effectiveOutput={effectiveOutput}
             loadingDeferred={Boolean(isDeferredTool && deferredRead === undefined)}
             deferredError={deferredRead && "error" in deferredRead ? deferredRead.error : undefined}
-            onRetryDeferred={() => setDeferredRead(undefined)}
+            onRetryDeferred={() => {
+              inFlightDeferredRef.current = null;
+              setDeferredRead(undefined);
+              setDeferredRetryTick((n) => n + 1);
+            }}
             onOpenArtifact={onOpenArtifact}
             onOpenToolImage={onOpenToolImage}
           />

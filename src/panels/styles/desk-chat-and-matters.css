@@ -3539,6 +3539,11 @@
   color: var(--keyline-status-warning, #f59e0b);
 }
 
+.pp-media-beat .pp-trace-state[data-tone="warn"],
+.pp-media-trace-item .pp-trace-state[data-tone="warn"] {
+  color: #92400e;
+}
+
 .pp-trace-item[data-kind="approval"][data-approval-tone="ready"] > .pp-trace-glyph {
   color: var(--keyline-status-success, #22c55e);
   opacity: 0.9;

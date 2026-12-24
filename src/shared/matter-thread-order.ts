@@ -47,6 +47,7 @@ export function isActiveSubtaskOrReviewItem(ev: MatterTimelineItem): boolean {
 
 export interface MatterRunTraceSegment {
   tools: ToolExecution[];
+  mediaTools?: ToolExecution[];
   thinking: ThinkingStep[];
   startedAt: number;
   endedAt: number;
@@ -125,8 +126,13 @@ function isInTurnInterveningEntry(entry: MatterThreadEntry, rootTaskId: string):
   return true;
 }
 
-function hasVisibleSegmentSteps(tools: readonly ToolExecution[], thinking: readonly ThinkingStep[]): boolean {
+function hasVisibleSegmentSteps(
+  tools: readonly ToolExecution[],
+  thinking: readonly ThinkingStep[],
+  mediaTools: readonly ToolExecution[] = [],
+): boolean {
   return tools.some((t) => t.name !== INTERNAL_OVERVIEW_TOOL)
+    || mediaTools.length > 0
     || thinking.some((s) => Boolean(s.detail?.trim()));
 }
 
@@ -292,8 +298,9 @@ export function buildMatterThreadModel(params: {
       : (runSummary.agentId ?? entry.item.fromAgentId ?? matter.ownerAgentId);
 
     const runTools = runSummary.tools ?? [];
+    const runMediaTools = runTools.length === 0 ? (runSummary.mediaTools ?? []) : [];
     const runThinking = runSummary.thinking ?? [];
-    if (runTools.length === 0 && runThinking.length === 0) continue;
+    if (runTools.length === 0 && runMediaTools.length === 0 && runThinking.length === 0) continue;
 
     const windowStart = runSummary.startedAt;
     const windowEnd = runSummary.status === "running"
@@ -313,6 +320,7 @@ export function buildMatterThreadModel(params: {
     const boundaries = splitIndices.map((j) => baseEntries[j]!.at);
     const tailBucketIdx = boundaries.length;
     const bucketTools: ToolExecution[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
+    const bucketMediaTools: ToolExecution[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
     const bucketThinking: ThinkingStep[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
 
     const findBucket = (stepAt: number | undefined, isRunningStep: boolean): number => {
@@ -327,6 +335,10 @@ export function buildMatterThreadModel(params: {
       const b = findBucket(tool.startedAt ?? tool.finishedAt, tool.status === "running");
       bucketTools[b]!.push(tool);
     }
+    for (const mediaTool of runMediaTools) {
+      const b = findBucket(mediaTool.startedAt ?? mediaTool.finishedAt, mediaTool.status === "running");
+      bucketMediaTools[b]!.push(mediaTool);
+    }
     for (const thought of runThinking) {
       const isRunningThought = runSummary.status === "running" && thought.finishedAt === undefined;
       const b = findBucket(thought.startedAt, isRunningThought);
@@ -336,15 +348,18 @@ export function buildMatterThreadModel(params: {
     let emittedAnyPriorSegment = false;
     for (let b = 0; b < boundaries.length; b += 1) {
       const segTools = bucketTools[b]!;
+      const segMediaTools = bucketMediaTools[b]!;
       const segThinking = bucketThinking[b]!.filter((s) => Boolean(s.detail?.trim()));
-      if (!hasVisibleSegmentSteps(segTools, segThinking)) continue;
+      if (!hasVisibleSegmentSteps(segTools, segThinking, segMediaTools)) continue;
       emittedAnyPriorSegment = true;
       const segStarts = [
         ...segTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
+        ...segMediaTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
         ...segThinking.map((s) => s.startedAt),
       ];
       const segEnds = [
         ...segTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
+        ...segMediaTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
         ...segThinking.map((s) => s.finishedAt ?? s.startedAt),
       ];
       const targetIndex = splitIndices[b]!;
@@ -363,6 +378,7 @@ export function buildMatterThreadModel(params: {
         runSummary,
         segment: {
           tools: segTools,
+          ...(segMediaTools.length ? { mediaTools: segMediaTools } : {}),
           thinking: segThinking,
           startedAt: segStarts.length ? Math.min(...segStarts) : windowStart,
           endedAt: segEnds.length ? Math.max(...segEnds) : boundaries[b]!,
@@ -374,21 +390,25 @@ export function buildMatterThreadModel(params: {
 
     if (emittedAnyPriorSegment) {
       const tailTools = bucketTools[tailBucketIdx]!;
+      const tailMediaTools = bucketMediaTools[tailBucketIdx]!;
       const tailThinking = bucketThinking[tailBucketIdx]!;
       const tailStarts = [
         ...tailTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
+        ...tailMediaTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
         ...tailThinking.map((s) => s.startedAt),
       ];
       const tailEnds = [
         ...tailTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
+        ...tailMediaTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
         ...tailThinking.map((s) => s.finishedAt ?? s.startedAt),
       ];
       entry.runSegment = {
         tools: tailTools,
+        ...(tailMediaTools.length ? { mediaTools: tailMediaTools } : {}),
         thinking: tailThinking,
         startedAt: tailStarts.length ? Math.min(...tailStarts) : boundaries[boundaries.length - 1]!,
         endedAt: tailEnds.length ? Math.max(...tailEnds) : runSummary.updatedAt,
-        hasRunningStep: tailTools.some((t) => t.status === "running"),
+        hasRunningStep: tailTools.some((t) => t.status === "running") || tailMediaTools.some((t) => t.status === "running"),
       };
       entry.hasPriorSegments = true;
     }

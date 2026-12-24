@@ -12,6 +12,7 @@ import type { AgentStore } from "./store.ts";
 import { resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills } from "./workspace-isolation.ts";
 import {
   MAX_BODY_BYTES,
+  McpStructuredToolError,
   UNHANDLED_MCP_TOOL,
   resolveBridgeScript,
   type McpBridgeCallbacks,
@@ -692,6 +693,14 @@ export class LocalMcpBridge {
           const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, name, args);
           const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected);
           return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+        } catch (err) {
+          if (err instanceof McpStructuredToolError) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify(err.payload) }],
+            };
+          }
+          throw err;
         } finally {
           if (this.grants.get(grant.token) === grant) this.callbacks.onToolActivity?.(grant.runId);
         }

@@ -1125,6 +1125,12 @@ test("media generation steps classify Antigravity Nano Banana, Codex native imag
         id: "v1",
         name: "keyline_generate_video",
         input: JSON.stringify({ prompt: "海边日落", model: "seedance-2.6" }),
+        output: JSON.stringify({
+          status: "completed",
+          jobId: "vid-mix-1",
+          model: "seedance-2.6",
+          artifact: { id: "art-vid-mix-1", name: "sunset.mp4", mimeType: "video/mp4", size: 1_200_000 },
+        }),
         status: "completed",
       },
       {
@@ -1450,4 +1456,136 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
     summarizeExecutionTrace(pollTransientOnlyRun, pollTransientOnlyTrace, 20_000, { includeDuration: false }),
     "1 段视频排队生成中",
   );
+
+  // 10) Bare async video completion without output/artifact must NOT claim delivered ("生成 1 段视频")
+  const unverifiedVideoRun = {
+    id: "run-vid-no-output",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    tools: [{ id: "v-empty", name: "keyline_generate_video", status: "completed" }],
+    artifacts: [],
+  };
+  const unverifiedTrace = buildRunExecutionTrace(unverifiedVideoRun);
+  assert.equal(classifyMediaStepOutcome("completed", unverifiedTrace.steps[0].mediaMeta), "queued");
+  assert.equal(
+    summarizeExecutionTrace(unverifiedVideoRun, unverifiedTrace, 5_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+
+  // 11) Standalone later-turn HTTP 503 poll summarizes as poll_unavailable, NOT "媒体生成失败"
+  const standalone503Run = {
+    id: "run-poll-503-alone",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "vp503-alone",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-503", mediaKind: "video" }),
+        output: JSON.stringify({
+          ok: false,
+          jobId: "vid-job-503",
+          mediaKind: "video",
+          model: "seedance-2.6",
+          status: "poll_unavailable",
+          retryable: true,
+          httpStatus: 503,
+          error: "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。",
+        }),
+        error: "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。",
+        status: "failed",
+      },
+    ],
+    artifacts: [],
+  };
+  const standalone503Trace = buildRunExecutionTrace(standalone503Run);
+  assert.equal(classifyMediaStepOutcome("failed", standalone503Trace.steps[0].mediaMeta, standalone503Trace.steps[0].error), "poll_unavailable");
+  assert.equal(
+    summarizeExecutionTrace(standalone503Run, standalone503Trace, 4_000, { includeDuration: false }),
+    "视频进度暂不可查",
+  );
+
+  // 12) Codex JSONL item.started + item.updated + item.completed persists into SQLite without UNIQUE conflict
+  const sqlDir = mkdtempSync(join(tmpdir(), "keyline-codex-upsert-"));
+  const sqlStore = new AgentStore(join(sqlDir, "db"));
+  try {
+    const r = sqlStore.begin({ requestId: "req-codex-upd", channelId: "channel:general" }, "生成图片");
+    const frames = [
+      JSON.stringify({
+        type: "item.started",
+        item: { id: "ig-sql-1", type: "image_generation_call", prompt: "Glass prism", size: "1024x1024", quality: "high", output_format: "image/png" },
+      }),
+      JSON.stringify({
+        type: "item.updated",
+        item: { id: "ig-sql-1", type: "image_generation_call", prompt: "Glass prism in warm sunlight" },
+      }),
+      JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-sql-1", type: "image_generation_call", status: "completed", saved_path: "/work/prism.png" },
+      }),
+    ];
+    for (const frame of frames) {
+      const actions = parseStructuredCliLine(frame) ?? [];
+      for (const action of actions) {
+        if (action.type === "tool_start") {
+          sqlStore.toolStart(r.id, action.id, action.name, action.label, action.input);
+        } else if (action.type === "tool_end") {
+          sqlStore.toolEnd(r.id, action.id, action.name ?? "image_generation", action.error, action.output, {
+            status: action.status,
+            label: action.label,
+            input: action.input,
+          });
+        }
+      }
+    }
+    const detail = sqlStore.toolExecutionDetail(r.id, "ig-sql-1");
+    const mergedIn = JSON.parse(detail.input);
+    assert.equal(mergedIn.prompt, "Glass prism in warm sunlight");
+    assert.equal(mergedIn.size, "1024x1024");
+    assert.equal(mergedIn.quality, "high");
+    assert.equal(JSON.parse(detail.output).saved_path, "/work/prism.png");
+  } finally {
+    sqlStore.close();
+    rmSync(sqlDir, { recursive: true, force: true });
+  }
+
+  // 13) ACP tool_call_update & Claude reattach tool_result recover tool name BEFORE bounding long output
+  const longMediaText = JSON.stringify({
+    model: "seedream-5.5",
+    summary: "生成图片完整说明字段".repeat(260), // > 7,000 bytes, intentionally no MEDIA_OUTPUT_HINT_RE keys
+    size: "2048x2048",
+  });
+  const acpUpdateLine = JSON.stringify({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "acp-media-1",
+        status: "completed",
+        rawOutput: longMediaText,
+      },
+    },
+  });
+  const acpActions = parseStructuredCliLine(acpUpdateLine, {
+    resolveToolName: (id) => (id === "acp-media-1" ? "mcp__keyline__keyline_generate_image" : undefined),
+  });
+  assert.equal(acpActions?.length, 1);
+  assert.equal(JSON.parse(acpActions[0].output).size, "2048x2048");
+  assert.equal(JSON.parse(acpActions[0].output).summary, JSON.parse(longMediaText).summary);
+
+  const claudeReattachLine = JSON.stringify({
+    type: "user",
+    message: {
+      content: [{ type: "tool_result", tool_use_id: "tu_reattach_1", content: longMediaText }],
+    },
+  });
+  const claudeReattachActions = parseStructuredCliLine(claudeReattachLine, {
+    resolveToolName: (id) => (id === "tu_reattach_1" ? "mcp__keyline__keyline_generate_image" : undefined),
+  });
+  assert.equal(claudeReattachActions?.length, 1);
+  assert.equal(JSON.parse(claudeReattachActions[0].output).size, "2048x2048");
+  assert.equal(JSON.parse(claudeReattachActions[0].output).summary, JSON.parse(longMediaText).summary);
 });
