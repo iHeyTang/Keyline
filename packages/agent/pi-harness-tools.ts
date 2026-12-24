@@ -55,6 +55,8 @@ const WRITE_HOSTED = new Set([
   "project_read_file",
   "project_write_file",
   "keyline_generate_image",
+  "keyline_generate_video",
+  "keyline_get_media_job",
 ]);
 
 const DENIED = "该工具操作未获授权，已停止执行。";
@@ -108,7 +110,9 @@ const INTENTS = new Map<string, RegExp>([
   ["read_document", /附件|读取|查看|核对|提取|文档|表格|报告|docx|pdf|pptx|xlsx|csv/],
   ["organize_files", /打包|整理文件|整理附件|归类|压缩包|转换|zip/],
   ["view_image", /截图|图片|看图|裁剪|识图|图像|放大/],
-  ["keyline_generate_image", /seedream|生图|出图|画一张|绘制|(?:生成|创作|制作).{0,32}(?:图|海报|插画)|generate.{0,32}image/i],
+  ["keyline_generate_image", /seedream|nano.?banana|gpt.?image|生图|出图|画一张|绘制|(?:生成|创作|制作).{0,32}(?:图|海报|插画|图标|icon)|generate.{0,32}image/i],
+  ["keyline_generate_video", /seedance|kling|可灵|omni|视频|短片|动画|(?:生成|创作|制作).{0,32}(?:视频|短片|mv|宣传片)|generate.{0,32}video/i],
+  ["keyline_get_media_job", /视频.{0,12}(?:进度|状态|结果|任务)|媒体任务|media_job|video.{0,12}status/i],
   ["browser_open", /浏览器|网站|网页|https?:/],
   ["browser_snapshot", /浏览器|网站|网页|https?:|页面|快照/],
   ["browser_screenshot", /网页截图|浏览器截图|截屏|截图/],
@@ -351,7 +355,7 @@ export class PiTools {
     }
     const count = (this.repeats.get(key) ?? 0) + 1;
     this.repeats.set(key, count);
-    if (++this.calls > this.limit || count > (scroll ? 8 : 2)) {
+    if (++this.calls > this.limit || count > ((scroll || name === "keyline_get_media_job") ? 8 : 2)) {
       return this.block("已停止重复或过多的工具调用，请缩小任务范围后继续。");
     }
     if (name === DISCOVER) return;
@@ -372,7 +376,8 @@ export class PiTools {
     if (decision?.decision === "reject") return this.block(DENIED);
     const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
       && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
-    const mediaReplay = name === "keyline_generate_image" && tool.annotations?.idempotentHint;
+    const mediaReplay = (name === "keyline_generate_image" || name === "keyline_generate_video" || name === "keyline_get_media_job")
+      && tool.annotations?.idempotentHint;
     if (count > 1 && !read && !scroll && !mediaReplay && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
     if (mode === "readonly" || !this.request.onPermissionRequest) return this.block(DENIED);

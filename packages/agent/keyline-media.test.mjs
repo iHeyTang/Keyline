@@ -3,7 +3,12 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
-import { KEYLINE_MEDIA_CAPABILITY, KeylineCloudService } from "./keyline-cloud.ts";
+import {
+  KEYLINE_MEDIA_CAPABILITY,
+  KEYLINE_MEDIA_CATALOG_CAPABILITY,
+  KEYLINE_MEDIA_VIDEO_CAPABILITY,
+  KeylineCloudService,
+} from "./keyline-cloud.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { runPiHarness } from "./pi-harness.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
@@ -273,4 +278,429 @@ test("unexpected output dimensions cannot be reported as an exact-size success",
   const [artifact] = mismatch.store.runArtifacts(mismatchedGrant.runId);
   assert.equal(artifact.id, result.artifact.id);
   assert.deepEqual(readFileSync(mismatch.store.resolveArtifactBlobPath(artifact.id).path), image);
+});
+
+function makeMinimalWebp(width, height) {
+  const buf = Buffer.alloc(30);
+  buf.write("RIFF", 0, "ascii");
+  buf.writeUInt32LE(22, 4);
+  buf.write("WEBP", 8, "ascii");
+  buf.write("VP8X", 12, "ascii");
+  buf.writeUInt32LE(10, 16);
+  const wMinus1 = width - 1;
+  const hMinus1 = height - 1;
+  buf[24] = wMinus1 & 0xff;
+  buf[25] = (wMinus1 >> 8) & 0xff;
+  buf[26] = (wMinus1 >> 16) & 0xff;
+  buf[27] = hMinus1 & 0xff;
+  buf[28] = (hMinus1 >> 8) & 0xff;
+  buf[29] = (hMinus1 >> 16) & 0xff;
+  return buf;
+}
+
+function makeMinimalMp4(tag = "desktop-video") {
+  const payload = Buffer.from(tag, "utf8");
+  const ftyp = Buffer.from([
+    0x00, 0x00, 0x00, 0x18,
+    0x66, 0x74, 0x79, 0x70,
+    0x69, 0x73, 0x6f, 0x6d,
+    0x00, 0x00, 0x02, 0x00,
+    0x69, 0x73, 0x6f, 0x6d,
+    0x6d, 0x70, 0x34, 0x31,
+  ]);
+  const mdatHeader = Buffer.alloc(8);
+  mdatHeader.writeUInt32BE(8 + payload.length, 0);
+  mdatHeader.write("mdat", 4, "ascii");
+  return Buffer.concat([ftyp, mdatHeader, payload]);
+}
+
+test("multi-model image catalog validates parameters pre-billing and delivers WebP & Nano Banana 3 artifacts", async t => {
+  const webp = makeMinimalWebp(1536, 1024);
+  const nanoPng = PNG.sync.write(new PNG({ width: 1920, height: 1080 }));
+  const catalogStatus = {
+    supported: true,
+    enabled: true,
+    capability: KEYLINE_MEDIA_CAPABILITY,
+    capabilities: [KEYLINE_MEDIA_CAPABILITY, KEYLINE_MEDIA_CATALOG_CAPABILITY],
+    model: "seedream",
+    sizes: ["2048x2048"],
+    defaultSize: "2048x2048",
+    costTokens: 230_000,
+    images: {
+      enabled: true,
+      defaultModel: "seedream-5.5",
+      models: [
+        {
+          id: "seedream-5.5",
+          aliases: ["seedream"],
+          displayName: "Seedream 5.5",
+          kind: "image",
+          sizeMode: "exact_pixels",
+          sizes: ["2048x2048"],
+          defaultSize: "2048x2048",
+          outputFormats: ["image/png", "image/jpeg"],
+          maxPromptLength: 4000,
+        },
+        {
+          id: "gpt-image-2.6",
+          aliases: [],
+          displayName: "GPT Image 2.6",
+          kind: "image",
+          sizeMode: "exact_pixels",
+          sizes: ["1024x1024", "1536x1024"],
+          defaultSize: "1024x1024",
+          qualities: ["low", "medium", "high", "auto"],
+          defaultQuality: "auto",
+          backgrounds: ["auto", "opaque", "transparent"],
+          defaultBackground: "auto",
+          outputFormats: ["image/png", "image/jpeg", "image/webp"],
+          defaultOutputFormat: "image/png",
+          maxPromptLength: 4000,
+        },
+        {
+          id: "nano-banana-3",
+          aliases: [],
+          displayName: "Nano Banana 3",
+          kind: "image",
+          sizeMode: "aspect_resolution",
+          aspectRatios: ["1:1", "16:9"],
+          defaultAspectRatio: "1:1",
+          resolutions: ["1K", "2K", "4K"],
+          defaultResolution: "1K",
+          backgrounds: ["auto", "opaque", "transparent"],
+          defaultBackground: "auto",
+          outputFormats: ["image/png", "image/jpeg"],
+          defaultOutputFormat: "image/png",
+          maxPromptLength: 4000,
+        },
+      ],
+    },
+    videos: { enabled: false, defaultModel: null, models: [] },
+  };
+
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-media-multi-");
+  const store = new AgentStore(join(dir, "profile"));
+  onCleanup(() => store.close());
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
+  let savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+  const calls = [];
+  let seq = 0;
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async () => savedLogin,
+      set: async (_, v) => { savedLogin = v; },
+      delete: async () => { savedLogin = null; },
+    },
+    fetchImpl: async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/media/status") return Response.json(catalogStatus);
+      if (url.pathname === "/v1/media/images") {
+        const body = await req.json();
+        calls.push({ path: url.pathname, body });
+        seq++;
+        if (body.model === "gpt-image-2.6") {
+          return Response.json({
+            id: "img-webp-" + seq, model: "gpt-image-2.6", size: "1536x1024",
+            contentType: "image/webp", usage: { generatedImages: 1, chargedTokens: 255_000 },
+          });
+        }
+        return Response.json({
+          id: "img-nano-" + seq, model: "nano-banana-3", size: "1920x1080",
+          contentType: "image/png", usage: { generatedImages: 1, chargedTokens: 610_000 },
+        });
+      }
+      if (url.pathname.includes("img-webp-")) {
+        return new Response(webp, { headers: { "content-type": "image/webp" } });
+      }
+      return new Response(nanoPng, { headers: { "content-type": "image/png" } });
+    },
+  });
+  onCleanup(() => cloud.close());
+  await cloud.getValidAccessToken();
+  cloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_CAPABILITY, KEYLINE_MEDIA_CATALOG_CAPABILITY] });
+  const bridge = new LocalMcpBridge(store, { mediaCloud: cloud, requestApproval: async () => "approved" });
+  onCleanup(() => bridge.close());
+  const agent = store.workspace.upsertAgent({
+    name: "Multi-model Test",
+    executionSafetyMode: "workspace_write",
+    mcpPolicy: { artifacts: true },
+  });
+  const run = store.begin({
+    requestId: "multi-img-run", text: prompt, channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, prompt);
+  const taskDir = join(dir, "run-1");
+  mkdirSync(join(taskDir, "outputs"), { recursive: true });
+  const endpoint = await bridge.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run.id, taskId: run.id, rootTaskId: run.id,
+    role: "member", externalTrustScope: "owner", cwd: taskDir, taskDir, outputsDir: join(taskDir, "outputs"),
+    mediaAccountId: cloud.getMediaAccountId(), mediaSource: "keyline-ai",
+  });
+
+  // Video tools must NOT be exposed when server lacks media.video.v1
+  const listed = (await rpc(endpoint, "tools/list")).tools.map(tool => tool.name);
+  assert.ok(listed.includes("keyline_generate_image"));
+  assert.equal(listed.includes("keyline_generate_video"), false);
+
+  // Unknown model and invalid parameter combinations must fail before POSTing
+  await assert.rejects(call(endpoint, { prompt, model: "midjourney" }), /未启用模型/);
+  await assert.rejects(call(endpoint, { prompt, model: "gpt-image-2.6", background: "transparent", outputFormat: "image/jpeg" }), /透明背景/);
+  await assert.rejects(call(endpoint, { prompt, model: "nano-banana-3", size: "1024x1024" }), /比例与分辨率/);
+  await assert.rejects(call(endpoint, { prompt, model: "seedream-5.5", aspectRatio: "16:9" }), /精确像素/);
+  assert.equal(calls.length, 0);
+
+  // WebP from GPT Image 2.6
+  const webpResult = await call(endpoint, {
+    prompt: "WebP banner", model: "gpt-image-2.6", size: "1536x1024", quality: "high", outputFormat: "image/webp",
+  });
+  assert.equal(webpResult.model, "gpt-image-2.6");
+  assert.equal(webpResult.size, "1536x1024");
+  assert.equal(webpResult.artifact.mimeType, "image/webp");
+  assert.deepEqual(readFileSync(store.resolveArtifactBlobPath(webpResult.artifact.id).path), webp);
+
+  // Transparent 2K 16:9 PNG from Nano Banana 3
+  const nanoResult = await call(endpoint, {
+    prompt: "Brass compass", model: "nano-banana-3", aspectRatio: "16:9", resolution: "2K", background: "transparent",
+  });
+  assert.equal(nanoResult.model, "nano-banana-3");
+  assert.equal(nanoResult.size, "1920x1080");
+  assert.equal(nanoResult.matchesRequestedSize, true);
+  assert.equal(nanoResult.artifact.mimeType, "image/png");
+  assert.deepEqual(readFileSync(store.resolveArtifactBlobPath(nanoResult.artifact.id).path), nanoPng);
+});
+
+test("async video tool persists job across restart without duplicate submission and isolates accounts", async t => {
+  const mp4 = makeMinimalMp4("restart-recovered-mp4");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-video-");
+  const store = new AgentStore(join(dir, "profile"));
+  onCleanup(() => store.close());
+
+  const videoStatusPayload = {
+    supported: true,
+    enabled: false,
+    capability: KEYLINE_MEDIA_CAPABILITY,
+    capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY],
+    model: "seedream",
+    sizes: [],
+    defaultSize: "2048x2048",
+    costTokens: 0,
+    images: { enabled: false, defaultModel: null, models: [] },
+    videos: {
+      enabled: true,
+      defaultModel: "seedance-2.6",
+      models: [{
+        id: "seedance-2.6",
+        aliases: [],
+        displayName: "Seedance 2.6",
+        kind: "video",
+        aspectRatios: ["16:9", "9:16"],
+        defaultAspectRatio: "16:9",
+        resolutions: ["720p", "1080p"],
+        defaultResolution: "720p",
+        durationSec: { min: 4, max: 12, default: 5 },
+        maxPromptLength: 4000,
+      }],
+    },
+  };
+
+  let createCalls = 0;
+  let pollCalls = 0;
+  let contentCalls = 0;
+  const createKeys = [];
+
+  function makeCloud(activeUser, activeTokens) {
+    store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user: activeUser });
+    let saved = JSON.stringify({ ...activeTokens, serverUrl, userId: activeUser.id, deviceId });
+    return new KeylineCloudService({
+      store,
+      secrets: {
+        get: async () => saved,
+        set: async (_, v) => { saved = v; },
+        delete: async () => { saved = null; },
+      },
+      fetchImpl: async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url);
+        if (url.pathname === "/v1/media/status") return Response.json(videoStatusPayload);
+        if (url.pathname === "/v1/media/videos" && req.method === "POST") {
+          createCalls++;
+          createKeys.push(req.headers.get("idempotency-key"));
+          const jobId = `vid-job-${100 + createCalls}`;
+          return Response.json({ id: jobId, model: "seedance-2.6", status: "queued", pollAfterMs: 10 }, { status: 202 });
+        }
+        if (url.pathname === "/v1/media/videos/vid-job-101") {
+          pollCalls++;
+          if (pollCalls === 1) {
+            return Response.json({ id: "vid-job-101", model: "seedance-2.6", status: "in_progress", pollAfterMs: 10 }, { status: 202 });
+          }
+          return Response.json({
+            id: "vid-job-101",
+            model: "seedance-2.6",
+            status: "completed",
+            contentType: "video/mp4",
+            sizeBytes: mp4.length,
+            durationSec: 5,
+            aspectRatio: "16:9",
+            resolution: "720p",
+            usage: { chargedTokens: 1_000_000 },
+          });
+        }
+        if (url.pathname === "/v1/media/videos/vid-job-102") {
+          return Response.json({
+            id: "vid-job-102",
+            model: "seedance-2.6",
+            status: "failed",
+            error: "generation_rejected",
+          });
+        }
+        if (url.pathname === "/v1/media/videos/vid-job-103") {
+          return Response.json({
+            id: "vid-job-103",
+            model: "seedance-2.6",
+            status: "completed",
+            contentType: "video/mp4",
+            sizeBytes: mp4.length,
+            durationSec: 5,
+            aspectRatio: "16:9",
+            resolution: "720p",
+            usage: { chargedTokens: 1_000_000 },
+          });
+        }
+        if (url.pathname === "/v1/media/videos/vid-job-101/content" || url.pathname === "/v1/media/videos/vid-job-103/content") {
+          contentCalls++;
+          return new Response(mp4, { headers: { "content-type": "video/mp4" } });
+        }
+        return Response.json({ error: "media_not_found" }, { status: 404 });
+      },
+    });
+  }
+
+  const agent = store.workspace.upsertAgent({
+    name: "Video Agent",
+    executionSafetyMode: "workspace_write",
+    mcpPolicy: { artifacts: true },
+  });
+  const sharedRootTaskId = "matter-video-root-1";
+
+  // Phase 1: submit video job without waiting (simulating turn yield / app restart)
+  const cloud1 = makeCloud(user, tokens);
+  onCleanup(() => cloud1.close());
+  await cloud1.getValidAccessToken();
+  cloud1.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY] });
+  const bridge1 = new LocalMcpBridge(store, { mediaCloud: cloud1, requestApproval: async () => "approved" });
+  onCleanup(() => bridge1.close());
+  const run1 = store.begin({
+    requestId: "vid-run-1", text: "生成海浪视频", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "生成海浪视频");
+  const dir1 = join(dir, "run-1");
+  mkdirSync(join(dir1, "outputs"), { recursive: true });
+  const ep1 = await bridge1.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run1.id, taskId: sharedRootTaskId,
+    rootTaskId: sharedRootTaskId, role: "member", externalTrustScope: "owner",
+    cwd: dir1, taskDir: dir1, outputsDir: join(dir1, "outputs"),
+    mediaAccountId: cloud1.getMediaAccountId(), mediaSource: "keyline-ai",
+  });
+
+  const tools1 = (await rpc(ep1, "tools/list")).tools.map(item => item.name);
+  assert.ok(tools1.includes("keyline_generate_video"));
+  assert.ok(tools1.includes("keyline_get_media_job"));
+  assert.equal(tools1.includes("keyline_generate_image"), false);
+
+  // Invalid duration blocked before POST
+  await assert.rejects(
+    rpc(ep1, "tools/call", { name: "keyline_generate_video", arguments: { prompt: "Ocean waves", durationSec: 20 } }),
+    /时长/,
+  );
+  assert.equal(createCalls, 0);
+
+  const submitted = JSON.parse((await rpc(ep1, "tools/call", {
+    name: "keyline_generate_video",
+    arguments: { prompt: "Ocean waves", model: "seedance-2.6", durationSec: 5, waitForCompletion: false },
+  })).content[0].text);
+  assert.equal(submitted.jobId, "vid-job-101");
+  assert.equal(submitted.status, "queued");
+  assert.equal(submitted.resumable, true);
+  assert.equal(createCalls, 1);
+
+  // Simulate process restart: new cloud instance (new mediaSessionId) + new bridge on same SQLite store
+  await bridge1.close();
+  await cloud1.close();
+
+  const cloud2 = makeCloud(user, tokens);
+  onCleanup(() => cloud2.close());
+  await cloud2.getValidAccessToken();
+  cloud2.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY] });
+  const bridge2 = new LocalMcpBridge(store, { mediaCloud: cloud2, requestApproval: async () => "approved" });
+  onCleanup(() => bridge2.close());
+  const run2 = store.begin({
+    requestId: "vid-run-2", text: "继续海浪视频", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "继续海浪视频");
+  const dir2 = join(dir, "run-2");
+  mkdirSync(join(dir2, "outputs"), { recursive: true });
+  const ep2 = await bridge2.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run2.id, taskId: sharedRootTaskId,
+    rootTaskId: sharedRootTaskId, role: "member", externalTrustScope: "owner",
+    cwd: dir2, taskDir: dir2, outputsDir: join(dir2, "outputs"),
+    mediaAccountId: cloud2.getMediaAccountId(), mediaSource: "codex",
+  });
+
+  // Retrying keyline_generate_video with same request recovers original job without calling POST again!
+  const recovered = JSON.parse((await rpc(ep2, "tools/call", {
+    name: "keyline_generate_video",
+    arguments: { prompt: "Ocean waves", model: "seedance-2.6", durationSec: 5, waitSec: 5 },
+  })).content[0].text);
+  assert.equal(createCalls, 1, "Must recover original job rather than creating a duplicate");
+  assert.equal(pollCalls, 2);
+  assert.equal(contentCalls, 1);
+  assert.equal(recovered.status, "completed");
+  assert.equal(recovered.artifact.mimeType, "video/mp4");
+  assert.deepEqual(readFileSync(store.resolveArtifactBlobPath(recovered.artifact.id).path), mp4);
+
+  // Submitting same prompt again after completion creates a fresh take (job 102, which fails),
+  // and retrying after that failure creates another fresh take (job 103, which succeeds) instead of replaying failed job 102.
+  await assert.rejects(
+    rpc(ep2, "tools/call", {
+      name: "keyline_generate_video",
+      arguments: { prompt: "Ocean waves", model: "seedance-2.6", durationSec: 5, waitSec: 5 },
+    }),
+    /拒绝/,
+  );
+  const thirdTake = JSON.parse((await rpc(ep2, "tools/call", {
+    name: "keyline_generate_video",
+    arguments: { prompt: "Ocean waves", model: "seedance-2.6", durationSec: 5, waitSec: 5 },
+  })).content[0].text);
+  assert.equal(createCalls, 3);
+  assert.equal(new Set(createKeys).size, 3, "Each attempt after a completed or failed job must use a distinct idempotency key");
+  assert.equal(thirdTake.jobId, "vid-job-103");
+  assert.equal(thirdTake.status, "completed");
+
+  // Switching to a different Keyline account on the same store must block polling the first account's job
+  await bridge2.close();
+  await cloud2.close();
+  const otherUser = { id: "other-media-user", email: "other@example.invalid" };
+  const cloud3 = makeCloud(otherUser, { ...tokens, accessToken: "other-token" });
+  onCleanup(() => cloud3.close());
+  await cloud3.getValidAccessToken();
+  cloud3.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY] });
+  const bridge3 = new LocalMcpBridge(store, { mediaCloud: cloud3, requestApproval: async () => "approved" });
+  onCleanup(() => bridge3.close());
+  const run3 = store.begin({
+    requestId: "vid-run-3", text: "查单", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "查单");
+  const dir3 = join(dir, "run-3");
+  mkdirSync(join(dir3, "outputs"), { recursive: true });
+  const ep3 = await bridge3.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run3.id, taskId: run3.id, rootTaskId: run3.id,
+    role: "member", externalTrustScope: "owner", cwd: dir3, taskDir: dir3, outputsDir: join(dir3, "outputs"),
+    mediaAccountId: cloud3.getMediaAccountId(), mediaSource: "keyline-ai",
+  });
+  await assert.rejects(
+    rpc(ep3, "tools/call", { name: "keyline_get_media_job", arguments: { jobId: "vid-job-101" } }),
+    /不属于当前登录/,
+  );
 });

@@ -7,7 +7,13 @@ import { SNAPSHOT_MODES } from "../browser/types.ts";
 import { workspaceAccess, workspaceTools } from "../pi-workspace.ts";
 import { piHostDescriptors } from "../pi-host-tools.ts";
 import { browserToolAccess } from "./browser-policy.ts";
-import { canUseMediaImage, mediaImageTool } from "./handlers-media.ts";
+import {
+  canUseMediaImage,
+  canUseMediaVideo,
+  mediaGetJobTool,
+  mediaImageTool,
+  mediaVideoTool,
+} from "./handlers-media.ts";
 import {
   MOFLI_VALID_EYES,
   MOFLI_VALID_HANDS,
@@ -250,6 +256,10 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   // =========================================================================
 
   if (canUseMediaImage(ctx, grant)) register(mediaImageTool, { expose: true });
+  if (canUseMediaVideo(ctx, grant)) {
+    register(mediaVideoTool, { expose: true });
+    register(mediaGetJobTool, { expose: true });
+  }
 
   // 1. Upward Management & Human-in-the-Loop
   if (inMatter ? (policy.team || Boolean(grant.rootTaskId)) : isOwner) {

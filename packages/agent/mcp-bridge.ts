@@ -35,7 +35,7 @@ import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
-import { handleMediaMcpTool, mediaImageTool } from "./mcp/handlers-media.ts";
+import { handleMediaMcpTool, MEDIA_TOOL_NAMES } from "./mcp/handlers-media.ts";
 import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 import { PiHostTools } from "./pi-host-tools.ts";
@@ -380,7 +380,7 @@ export class LocalMcpBridge {
         agent.extensionIds.includes("*") || agent.extensionIds.includes(slug));
     for (const item of listed) {
       const toolName = item.tool.name?.trim();
-      if (!toolName || toolName === mediaImageTool.name || seen.has(toolName) || counts.get(toolName) !== 1) continue;
+      if (!toolName || MEDIA_TOOL_NAMES.has(toolName) || seen.has(toolName) || counts.get(toolName) !== 1) continue;
       // A read-only catalog must not free up a hidden browser tool name
       // for a plugin to serve as a different operation.
       if (this.callbacks.browser && browserToolAccess(toolName)) continue;

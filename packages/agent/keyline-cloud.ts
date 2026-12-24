@@ -39,10 +39,22 @@ const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_WS_PONG_TIMEOUT_MS = 60_000;
 const DEFAULT_REFRESH_TIMEOUT_MS = 15_000;
 export const KEYLINE_MEDIA_CAPABILITY = "seedream-image-v1";
+export const KEYLINE_MEDIA_CATALOG_CAPABILITY = "media.catalog.v1";
+export const KEYLINE_MEDIA_VIDEO_CAPABILITY = "media.video.v1";
 
-type MediaRequest = { kind: "status" }
+const KEYLINE_MEDIA_CAPABILITIES = new Set([
+  KEYLINE_MEDIA_CAPABILITY,
+  KEYLINE_MEDIA_CATALOG_CAPABILITY,
+  KEYLINE_MEDIA_VIDEO_CAPABILITY,
+]);
+
+type MediaRequest =
+  | { kind: "status" }
   | { kind: "generate"; key: string; body: string; source?: "keyline-ai" | "codex" }
-  | { kind: "result"; id: string };
+  | { kind: "result"; id: string }
+  | { kind: "video_create"; key: string; body: string; source?: "keyline-ai" | "codex" }
+  | { kind: "video_status"; id: string }
+  | { kind: "video_content"; id: string };
 
 const TERMINAL_REFRESH_ERROR_CODES = new Set([
   "REFRESH_TOKEN_REUSE",
@@ -1218,10 +1230,24 @@ export class KeylineCloudService {
     });
   }
 
+  hasMediaCapability(capability: string): boolean {
+    return Boolean(this.mediaSessionId && this.serverCapabilities?.has(capability));
+  }
+
   getMediaAccountId(): string | undefined {
-    if (!this.mediaSessionId || !this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)) return undefined;
+    if (!this.mediaSessionId || !(
+      this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)
+      || this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
+      || this.serverCapabilities?.has(KEYLINE_MEDIA_VIDEO_CAPABILITY)
+    )) return undefined;
     const account = this.getAiAccountId();
     return account && `${account}.${this.mediaSessionId}`;
+  }
+
+  private resolveImageCapability(): string {
+    return this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
+      ? KEYLINE_MEDIA_CATALOG_CAPABILITY
+      : KEYLINE_MEDIA_CAPABILITY;
   }
 
   async requestMedia(accountId: string, signal: AbortSignal, request: MediaRequest): Promise<Response> {
@@ -1229,10 +1255,16 @@ export class KeylineCloudService {
       throw new Error("Keyline 登录已变更或云端媒体服务不可用，请重新发起任务。");
     }
     switch (request.kind) {
-      case "status":
-        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_CAPABILITY, { path: "/v1/media/status" });
+      case "status": {
+        const cap = this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
+          ? KEYLINE_MEDIA_CATALOG_CAPABILITY
+          : this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)
+            ? KEYLINE_MEDIA_CAPABILITY
+            : KEYLINE_MEDIA_VIDEO_CAPABILITY;
+        return this.requestAiAccount(accountId, signal, cap, { path: "/v1/media/status" });
+      }
       case "generate":
-        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_CAPABILITY, {
+        return this.requestAiAccount(accountId, signal, this.resolveImageCapability(), {
           path: "/v1/media/images", body: request.body,
           headers: {
             "content-type": "application/json", "idempotency-key": request.key,
@@ -1241,8 +1273,26 @@ export class KeylineCloudService {
         });
       case "result":
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
-        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_CAPABILITY, {
+        return this.requestAiAccount(accountId, signal, this.resolveImageCapability(), {
           path: `/v1/media/images/${request.id}`,
+        });
+      case "video_create":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_VIDEO_CAPABILITY, {
+          path: "/v1/media/videos", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "video_status":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_VIDEO_CAPABILITY, {
+          path: `/v1/media/videos/${request.id}`,
+        });
+      case "video_content":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_VIDEO_CAPABILITY, {
+          path: `/v1/media/videos/${request.id}/content`,
         });
     }
   }
@@ -1257,7 +1307,7 @@ export class KeylineCloudService {
     }
     const checkSession = () => {
       signal.throwIfAborted();
-      const current = capability === KEYLINE_MEDIA_CAPABILITY ? this.getMediaAccountId() : this.getAiAccountId();
+      const current = KEYLINE_MEDIA_CAPABILITIES.has(capability) ? this.getMediaAccountId() : this.getAiAccountId();
       if (!accountId || accountId !== current) throw new Error("Keyline 登录已变更，请重新发起任务。");
       this.assertCapability(capability, "Keyline AI");
     };
