@@ -253,6 +253,19 @@ function verificationArgs(args: Record<string, unknown>) {
   return { verifyText: args.verifyText.trim() };
 }
 
+function isolatedBrowserSidebarLink(
+  browser: NonNullable<McpToolContext["callbacks"]["browser"]>,
+  tabId: string,
+  explicitProfileId?: string,
+): { sidebarLink: string } | Record<string, never> {
+  const profileId = explicitProfileId?.trim()
+    || browser.getStatus().tabs.find((tab) => tab.tabId === tabId)?.profileId?.trim();
+  if (profileId && profileId !== "default") {
+    return { sidebarLink: "keyline://browser/tab/" + tabId };
+  }
+  return {};
+}
+
 export async function handleBrowserMcpTool(
   ctx: McpToolContext,
   grant: McpRunGrant,
@@ -274,7 +287,7 @@ export async function handleBrowserMcpTool(
               (args.linkId !== undefined && typeof args.linkId !== "string") ||
               tabId || profileId || args.reveal !== true) throw new Error("请使用原回执和 reveal:true 展示网页");
           const opened = await ctx.callbacks.openCapabilityPage(grant, args.receiptId, args.linkId, url, args.previewOnly === true);
-          return {...opened,sidebarLink:"keyline://browser/tab/"+opened.tabId};
+          return { ...opened, ...isolatedBrowserSidebarLink(ctx.callbacks.browser, opened.tabId) };
         }
         if (profileId && /^[^a-z0-9-]*kl-site-/i.test(profileId)) throw new Error("请通过插件回执打开此账号网页");
         const opened = await ctx.callbacks.browser.open({
@@ -292,7 +305,9 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
-        return args.reveal === true ? { ...opened, sidebarLink: "keyline://browser/tab/" + opened.tabId } : opened;
+        return args.reveal === true
+          ? { ...opened, ...isolatedBrowserSidebarLink(ctx.callbacks.browser, opened.tabId, profileId) }
+          : opened;
       }
 
       case "browser_list_tabs": {
@@ -325,7 +340,9 @@ export async function handleBrowserMcpTool(
             actor: "agent",
           },
         });
-        return args.reveal === true ? { ...switched, sidebarLink: "keyline://browser/tab/" + tabId } : switched;
+        return args.reveal === true
+          ? { ...switched, ...isolatedBrowserSidebarLink(ctx.callbacks.browser, tabId) }
+          : switched;
       }
 
       case "browser_snapshot": {

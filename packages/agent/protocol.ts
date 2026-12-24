@@ -505,8 +505,19 @@ export interface BrowserTabSnapshot {
   lastAgentActivityAt?: number;
 }
 
+export interface BrowserClosedTabSnapshot {
+  tabId: string;
+  url: string;
+  title: string;
+  profileId?: string;
+  owner: BrowserTabOwner;
+  updatedAt: number;
+  closedAt: number;
+}
+
 export interface BrowserWorkspaceSnapshot {
   tabs: BrowserTabSnapshot[];
+  closedTabs?: BrowserClosedTabSnapshot[];
   activeTabId: string | null;
   overallState: BrowserControlState;
   awaitingTakeoverCount: number;

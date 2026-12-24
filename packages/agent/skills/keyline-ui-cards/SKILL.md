@@ -35,7 +35,7 @@ Keyline 会将回复中的 ```` ```a2ui ```` 声明式交互块、`<details><sum
 - **交互控件**：`Button`（`label` / `variant`: `"filled"|"glass"|"text"` / `tone`: `"default"|"danger"` / `action`）、`TextField`、`Select`、`Switch`、`Tabs`（配合顶层 `dataModel` 与 `{ "path": "/field" }` 绑定表单值）
 
 ### 对话流标准动作（`Button.action`）
-- 打开外部链接或 Keyline 内部入口：`{"name":"open_link","context":{"href":"https://... 或 keyline://tool/..."}}`（简写 `"href":"..."`；宿主自动配 `↗` 图标与目标地址悬停预览）
+- 打开外部链接或 Keyline 内部入口：`{"name":"open_link","context":{"href":"https://... 或 keyline://tool/..."}}`（简写 `"href":"..."`；宿主自动配 `↗` 图标与目标地址悬停预览；普通网页与本地预览如 `http://localhost:...` / `https://...` **一律直接填真实网页地址**，不要用 `keyline://browser/tab/...` 或 `keyline://browser/open?...` 内部协议，点击会自动在内置浏览器复用或重新打开，右键可选系统浏览器）
 - 一键发送继续指令给当前伙伴：`{"name":"send_prompt","context":{"prompt":"..."}}`（简写 `"prompt":"..."`；支持 `{{field}}` 模板插值引用 `dataModel` 表单值；宿主自动配发送图标与「点击后将直接发送」原文预览，仅用于点击后即可直接执行的指令）
 - 预填到输入框供用户补充：`{"name":"prefill_prompt","context":{"prompt":"..."}}`（简写 `"prefill":"..."`；宿主自动配编辑草稿图标与「填入输入框（不会立即发送）」模板预览，不会直接发出；**按钮文案务必使用「填写 / 补充 / 回复 / 起草」等明确表达填草稿的措辞**，如「填写苹果复审结果」「回复提审拍板项」，严禁写成「同步…」「提交…」「发布…」「清理…」等易被误解为点击即执行的强动作动词；输入框原生支持多行与自动撑高，涉及 ≥2 项待用户逐条填写/拍板时，务必在 JSON 字符串中用 `\n` 让每项独占一行，禁止用分号 `；` 挤成一行）
 - 复制内容到剪贴板：`{"name":"copy_text","context":{"text":"..."}}`（简写 `"copy":"..."`；宿主自动配复制图标与内容预览）

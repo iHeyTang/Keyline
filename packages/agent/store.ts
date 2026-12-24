@@ -5830,6 +5830,217 @@ export class AgentStore {
     return { output: row.output };
   }
 
+  lookupConversationBrowserTab(
+    tabId: string,
+    scope: { taskId?: string; rootTaskId?: string; channelId?: string; agentId?: string },
+  ): {
+    url: string;
+    title?: string;
+    profileId?: string;
+    receiptId?: string;
+    linkId?: string;
+    taskId?: string;
+    channelId?: string;
+    agentId?: string;
+  } | null {
+    const cleanTabId = tabId.trim();
+    if (!/^[a-zA-Z0-9_-]{1,96}$/u.test(cleanTabId)) return null;
+    const targetTaskId = (scope.rootTaskId || scope.taskId || "").trim();
+    const targetChannelId = scope.channelId?.trim() || "";
+    const targetAgentId = scope.agentId?.trim() || null;
+
+    type CandidateRow = {
+      name: string;
+      input: string | null;
+      output: string | null;
+      taskId: string | null;
+      channelId: string | null;
+      agentId: string | null;
+    };
+    let rows: CandidateRow[] = [];
+    if (targetTaskId) {
+      rows = this.db.prepare(`
+        SELECT te.name, te.input, te.output,
+          COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
+          r.channel_id AS channelId,
+          r.agent_id AS agentId
+        FROM tool_executions te
+        JOIN runs r ON r.id = te.run_id
+        WHERE (
+          r.background_task_id = ?
+          OR r.foreground_task_id = ?
+          OR r.topic_id = ?
+          OR r.background_task_id IN (SELECT id FROM background_tasks WHERE root_task_id = ?)
+          OR r.foreground_task_id IN (SELECT id FROM background_tasks WHERE root_task_id = ?)
+        )
+        AND te.output IS NOT NULL
+        AND instr(te.output, ?) > 0
+        ORDER BY r.created_at DESC, te.rowid DESC
+        LIMIT 30
+      `).all(targetTaskId, targetTaskId, targetTaskId, targetTaskId, targetTaskId, cleanTabId) as CandidateRow[];
+    } else if (targetChannelId) {
+      rows = this.db.prepare(`
+        SELECT te.name, te.input, te.output,
+          COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
+          r.channel_id AS channelId,
+          r.agent_id AS agentId
+        FROM tool_executions te
+        JOIN runs r ON r.id = te.run_id
+        WHERE r.channel_id = ?
+          AND r.background_task_id IS NULL
+          AND r.foreground_task_id IS NULL
+          AND r.topic_id IS NULL
+          AND (? IS NULL OR r.agent_id = ? OR r.agent_id IS NULL)
+          AND te.output IS NOT NULL
+          AND instr(te.output, ?) > 0
+        ORDER BY r.created_at DESC, te.rowid DESC
+        LIMIT 30
+      `).all(targetChannelId, targetAgentId, targetAgentId, cleanTabId) as CandidateRow[];
+    } else {
+      return null;
+    }
+
+    const parseSafeHttp = (value: unknown): string | null => {
+      if (typeof value !== "string") return null;
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.length > 8_192 || /[\u0000-\u001f\u007f]/u.test(trimmed) || !/^https?:\/\//i.test(trimmed)) {
+        return null;
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname || parsed.username || parsed.password) {
+          return null;
+        }
+        return parsed.href.length <= 8_192 ? parsed.href : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const unwrapToolInput = (raw: string | null): Record<string, unknown> | null => {
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const rec = parsed as Record<string, unknown>;
+        if (rec.arguments && typeof rec.arguments === "object" && !Array.isArray(rec.arguments)) {
+          return rec.arguments as Record<string, unknown>;
+        }
+        return rec;
+      } catch {
+        return null;
+      }
+    };
+
+    const parseJsonCandidate = (raw: string): unknown => {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+
+    const collectPayloads = (raw: string): Record<string, unknown>[] => {
+      const parsed = parseJsonCandidate(raw);
+      const out: Record<string, unknown>[] = [];
+      const visit = (node: unknown, depth = 0) => {
+        if (depth > 4 || !node) return;
+        if (typeof node === "string") {
+          if (node.includes(cleanTabId)) {
+            const inner = parseJsonCandidate(node);
+            if (inner && typeof inner === "object") visit(inner, depth + 1);
+          }
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node) visit(item, depth + 1);
+          return;
+        }
+        if (typeof node === "object") {
+          const rec = node as Record<string, unknown>;
+          out.push(rec);
+          if (typeof rec.text === "string") visit(rec.text, depth + 1);
+          if (rec.content) visit(rec.content, depth + 1);
+          if (rec.result) visit(rec.result, depth + 1);
+        }
+      };
+      visit(parsed);
+      return out;
+    };
+
+    let best: {
+      url: string;
+      title?: string;
+      profileId?: string;
+      receiptId?: string;
+      linkId?: string;
+      taskId?: string;
+      channelId?: string;
+      agentId?: string;
+    } | null = null;
+
+    for (const row of rows) {
+      const lowerName = row.name.toLowerCase();
+      if (!lowerName.includes("browser") && !lowerName.includes("toolset")) continue;
+      const inputArgs = unwrapToolInput(row.input);
+      const inputProfile = typeof inputArgs?.profileId === "string" ? inputArgs.profileId.trim() : undefined;
+      const inputReceiptId = typeof inputArgs?.receiptId === "string" && inputArgs.receiptId.trim() ? inputArgs.receiptId.trim() : undefined;
+      const inputLinkId = typeof inputArgs?.linkId === "string" && inputArgs.linkId.trim() ? inputArgs.linkId.trim() : undefined;
+
+      const payloads = row.output ? collectPayloads(row.output) : [];
+      for (const payload of payloads) {
+        if (payload.tabId === cleanTabId) {
+          if (inputProfile && (inputProfile.toLowerCase() === "incognito" || inputProfile.toLowerCase() === "ephemeral")) {
+            return null;
+          }
+          const url = parseSafeHttp(payload.url);
+          const profileId = inputProfile && inputProfile !== "default" && !/^kl-site-/i.test(inputProfile) ? inputProfile : undefined;
+          if (!best && url) {
+            const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 240) : undefined;
+            best = {
+              url,
+              ...(title ? { title } : {}),
+              ...(profileId ? { profileId } : {}),
+              ...(inputReceiptId ? { receiptId: inputReceiptId } : {}),
+              ...(inputLinkId ? { linkId: inputLinkId } : {}),
+              ...(row.taskId ? { taskId: row.taskId } : {}),
+              ...(row.channelId ? { channelId: row.channelId } : {}),
+              ...(row.agentId ? { agentId: row.agentId } : {}),
+            };
+          } else if (best) {
+            if (!best.profileId && profileId) best.profileId = profileId;
+            if (!best.receiptId && inputReceiptId) {
+              best.receiptId = inputReceiptId;
+              if (inputLinkId) best.linkId = inputLinkId;
+              if (row.taskId) best.taskId = row.taskId;
+              if (row.channelId) best.channelId = row.channelId;
+              if (row.agentId) best.agentId = row.agentId;
+            }
+          }
+        }
+        if (!best && Array.isArray(payload.tabs)) {
+          for (const item of payload.tabs) {
+            if (!item || typeof item !== "object") continue;
+            const tabRec = item as Record<string, unknown>;
+            if (tabRec.tabId !== cleanTabId) continue;
+            const url = parseSafeHttp(tabRec.url);
+            if (url) {
+              const title = typeof tabRec.title === "string" && tabRec.title.trim() ? tabRec.title.trim().slice(0, 240) : undefined;
+              best = {
+                url,
+                ...(title ? { title } : {}),
+                ...(row.taskId ? { taskId: row.taskId } : {}),
+                ...(row.channelId ? { channelId: row.channelId } : {}),
+                ...(row.agentId ? { agentId: row.agentId } : {}),
+              };
+            }
+          }
+        }
+      }
+    }
+    return best;
+  }
+
   /** Only use this owner's matter binding. Stopped turns can carry restrictions, never a reply. */
   groupMatterTurns(runId: string, session: ChannelSession): MatterSessionTurn[] {
     if (!session.taskId) return [];

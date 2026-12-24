@@ -334,7 +334,7 @@ test("InlineA2UICard exposes data-browser-link-href on web link buttons, callout
       actions: {
         id: "actions",
         type: "Row",
-        children: ["btn_prefill", "btn_send", "btn_asc", "btn_browser_ref", "btn_task", "btn_disabled"],
+        children: ["btn_prefill", "btn_send", "btn_asc", "btn_browser_ref", "btn_tab_ref", "btn_task", "btn_disabled"],
       },
       btn_prefill: {
         id: "btn_prefill",
@@ -359,6 +359,12 @@ test("InlineA2UICard exposes data-browser-link-href on web link buttons, callout
         type: "Button",
         label: "查看控制台",
         action: { name: "open_url", context: { url: "keyline://browser/open?url=https%3A%2F%2Fconsole.example.com" } },
+      },
+      btn_tab_ref: {
+        id: "btn_tab_ref",
+        type: "Button",
+        label: "回到内置浏览器预览",
+        action: { name: "open_url", context: { url: "keyline://browser/tab/tab_fdceee89" } },
       },
       btn_task: {
         id: "btn_task",
@@ -443,6 +449,9 @@ test("InlineA2UICard exposes data-browser-link-href on web link buttons, callout
   assert.match(html, /data-browser-link-href="https:\/\/appstoreconnect\.apple\.com\/apps"[^>]*>[\s\S]*?打开 App Store Connect<\/span><\/button>/);
   assert.match(html, /打开网页链接（右键可选择浏览器）/);
   assert.match(html, /data-browser-link-href="keyline:\/\/browser\/open\?url=https%3A%2F%2Fconsole\.example\.com"/);
+  assert.match(html, /https:\/\/console\.example\.com\//);
+  assert.match(html, /在内置浏览器中打开（已关闭将自动重新打开）/);
+  assert.doesNotMatch(html, /a2ui-action-tooltip-preview[^>]*>[^<]*keyline:\/\/browser\/tab\/tab_fdceee89/);
   assert.doesNotMatch(html, /data-browser-link-href="keyline:\/\/task\/task-42"/);
   assert.match(html, /在 Keyline 内打开/);
   assert.doesNotMatch(html, /data-browser-link-href="https:\/\/disabled\.example\.com"/);

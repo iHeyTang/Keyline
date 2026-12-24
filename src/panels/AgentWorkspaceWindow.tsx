@@ -3642,49 +3642,98 @@ export function AgentWorkspaceWindow({
     if (target) void ensureDirectChannel(target);
   }, [ensureDirectChannel]);
 
-  const linkScope = activeTasksMatterId
-    ? { kind: "matter" as const, taskId: activeTasksMatterId }
-    : section === "chat" && currentChannel && !partnerConfigMode
-      ? { kind: "agent" as const, channelId: currentChannel.id, agentId: primaryAgent?.id }
-      : null;
-  const resolveLinkPage = (href: string) => linkScope
-    ? resolveConversationPage(href, linkScope, browserSnapshot?.tabs ?? [])
-    : undefined;
+  const linkScope = useMemo(
+    () => activeTasksMatterId
+      ? { kind: "matter" as const, taskId: activeTasksMatterId }
+      : section === "chat" && currentChannel && !partnerConfigMode
+        ? { kind: "agent" as const, channelId: currentChannel.id, agentId: primaryAgent?.id }
+        : null,
+    [activeTasksMatterId, section, currentChannel?.id, partnerConfigMode, primaryAgent?.id],
+  );
+  const browserTabUrlSignature = useMemo(() => {
+    const live = (browserSnapshot?.tabs ?? []).map((t) => `${t.tabId}=${t.url}`).join("\n");
+    const closed = (browserSnapshot?.closedTabs ?? []).map((t) => `${t.tabId}=${t.url}`).join("\n");
+    return `${live}\n--\n${closed}`;
+  }, [browserSnapshot?.tabs, browserSnapshot?.closedTabs]);
+  const browserSnapshotForLinksRef = useRef(browserSnapshot);
+  browserSnapshotForLinksRef.current = browserSnapshot;
+  const resolveLinkPage = useCallback((href: string) => linkScope
+    ? resolveConversationPage(
+      href,
+      linkScope,
+      browserSnapshotForLinksRef.current?.tabs ?? [],
+      browserSnapshotForLinksRef.current?.closedTabs,
+    )
+    : undefined, [linkScope, browserTabUrlSignature]);
+  const resolveBrowserLinkUrl = useCallback((href: string) => resolveLinkPage(href)?.url.href, [resolveLinkPage]);
   const openExternalLinkImplRef = useRef<(url: string, once?: LinkOpenAction) => void>(() => {});
   openExternalLinkImplRef.current = (url: string, once?: LinkOpenAction) => {
     const internal = agentInternalLink(url);
     if (!internal || internal.kind === "browser") {
+      const revealBoundBrowserTab = (targetTabId?: string | null) => {
+        if (!linkScope) return;
+        const normalizedTabId = targetTabId?.trim() || undefined;
+        if (linkScope.kind === "matter") {
+          browserRevealNonceRef.current += 1;
+          setMatterBrowserReveal({
+            matterId: linkScope.taskId,
+            ...(normalizedTabId ? { tabId: normalizedTabId } : {}),
+            nonce: browserRevealNonceRef.current,
+          });
+        } else {
+          commitPartnerSidebarTabGroup(
+            (prev) => openExtensionInSidebarTabs(prev, {
+              extensionId: "browser",
+              ...(normalizedTabId ? { browserTabId: normalizedTabId } : {}),
+            }),
+            linkScope.channelId,
+          );
+          setDocSidebarVisible(true);
+        }
+      };
+      const scopeRpcArgs = linkScope
+        ? (linkScope.kind === "matter"
+          ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
+          : { channelId: linkScope.channelId, agentId: linkScope.agentId })
+        : null;
       const page = resolveLinkPage(url);
-      if (page && linkScope) {
-        const action = conversationLinkAction(page, once ?? preferredLinkBrowser(page.url));
+      if (page && linkScope && scopeRpcArgs) {
+        const effectiveBrowser = once ?? (page.profileId ? "builtin" : preferredLinkBrowser(page.url));
+        const action = conversationLinkAction(page, effectiveBrowser);
         if (action.kind === "system") {
           void invoke("agent_open_link", { url: page.url.href }).catch((failure) => setError(errorText(failure)));
           return;
         }
-        const revealBoundBrowserTab = (targetTabId?: string | null) => {
-          const normalizedTabId = targetTabId?.trim() || undefined;
-          if (linkScope.kind === "matter") {
-            browserRevealNonceRef.current += 1;
-            setMatterBrowserReveal({
-              matterId: linkScope.taskId,
-              ...(normalizedTabId ? { tabId: normalizedTabId } : {}),
-              nonce: browserRevealNonceRef.current,
-            });
-          } else {
-            commitPartnerSidebarTabGroup(
-              (prev) => openExtensionInSidebarTabs(prev, {
-                extensionId: "browser",
-                ...(normalizedTabId ? { browserTabId: normalizedTabId } : {}),
-              }),
-              linkScope.channelId,
-            );
-            setDocSidebarVisible(true);
-          }
-        };
         if (action.kind === "activate") {
           revealBoundBrowserTab(action.tabId);
           void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: action.tabId })
             .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
+            .catch((failure) => setError(errorText(failure)));
+          return;
+        }
+        const reopenTabId = page.reopenTabId ?? (internal?.kind === "browser" && internal.tabId && page.profileId ? internal.tabId : undefined);
+        if (reopenTabId) {
+          void workspaceRpc<{ found?: boolean; tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>(
+            "browser_tab_reopen",
+            {
+              tabId: reopenTabId,
+              preview: action.preview,
+              ...(once === "new-tab" ? { newTab: true } : {}),
+              ...scopeRpcArgs,
+            },
+          )
+            .then((result) => {
+              if (!result?.found) {
+                setError(tr("此页签已关闭或不属于当前对话。", "Tab closed or outside this conversation."));
+                return;
+              }
+              const snap = result.snapshot;
+              if (snap && "tabs" in snap) setBrowserSnapshot(snap);
+              const reopenedTabId = typeof result.tabId === "string" && result.tabId.trim()
+                ? result.tabId.trim()
+                : snap?.activeTabId;
+              revealBoundBrowserTab(reopenedTabId);
+            })
             .catch((failure) => setError(errorText(failure)));
           return;
         }
@@ -3693,9 +3742,7 @@ export function AgentWorkspaceWindow({
           {
             url: page.url.href,
             preview: action.preview,
-            ...(linkScope.kind === "matter"
-              ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
-              : { channelId: linkScope.channelId, agentId: linkScope.agentId }),
+            ...scopeRpcArgs,
           },
         )
           .then((result) => {
@@ -3705,6 +3752,31 @@ export function AgentWorkspaceWindow({
               ? result.tabId.trim()
               : snap?.activeTabId;
             revealBoundBrowserTab(createdTabId);
+          })
+          .catch((failure) => setError(errorText(failure)));
+        return;
+      }
+      if (internal?.kind === "browser" && internal.tabId && linkScope && scopeRpcArgs) {
+        void workspaceRpc<{ found?: boolean; tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>(
+          "browser_tab_reopen",
+          {
+            tabId: internal.tabId,
+            preview: once !== "new-tab",
+            ...(once === "new-tab" ? { newTab: true } : {}),
+            ...scopeRpcArgs,
+          },
+        )
+          .then((result) => {
+            if (!result?.found) {
+              setError(tr("此页签已关闭或不属于当前对话。", "Tab closed or outside this conversation."));
+              return;
+            }
+            const snap = result.snapshot;
+            if (snap && "tabs" in snap) setBrowserSnapshot(snap);
+            const reopenedTabId = typeof result.tabId === "string" && result.tabId.trim()
+              ? result.tabId.trim()
+              : snap?.activeTabId;
+            revealBoundBrowserTab(reopenedTabId);
           })
           .catch((failure) => setError(errorText(failure)));
         return;
@@ -7701,6 +7773,7 @@ export function AgentWorkspaceWindow({
       tools={bundle?.tools ?? []}
       busyByAgent={effectiveActiveRunCounts.byAgent}
       onOpenToolInSidebar={canOpenToolInSidebar ? openToolInConversationSidebar : undefined}
+      resolveBrowserLinkUrl={resolveBrowserLinkUrl}
       onShareInlineTool={isTauri() ? ({ toolId, toolSlug, toolTitle, surface }) => {
         openShareViewModal({
           kind: "tool_surface",
