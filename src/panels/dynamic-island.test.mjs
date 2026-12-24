@@ -638,11 +638,17 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   const tsx = fs.readFileSync(new URL("./DynamicIslandWindow.tsx", import.meta.url), "utf8");
   const css = fs.readFileSync(new URL("./dynamic-island.css", import.meta.url), "utf8");
   const objc = fs.readFileSync(new URL("../../src-tauri/src/platform/macos/island.m", import.meta.url), "utf8");
+  const buildRs = fs.readFileSync(new URL("../../src-tauri/build.rs", import.meta.url), "utf8");
 
   assert.match(objc, /NSWindowAnimationBehaviorNone/);
   assert.match(objc, /constrainFrameRect:toScreen:/);
   assert.match(objc, /rightLabel/);
   assert.match(objc, /keylineScreenNotchWidth/);
+  assert.match(objc, /#import <CoreText\/CoreText\.h>/);
+  assert.match(objc, /keylinePillOpticalBaselineY/);
+  assert.match(objc, /CTLineDraw/);
+  assert.match(objc, /CGContextSetShouldSmoothFonts\(ctx,\s*false\)/);
+  assert.match(buildRs, /cargo:rustc-link-lib=framework=CoreText/);
   assert.match(tsx, /"dynamic-island-pointer"/);
   assert.match(tsx, /"dynamic-island-metrics"/);
   assert.match(tsx, /"dynamic-island-hover-expand"/);
