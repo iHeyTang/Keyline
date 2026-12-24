@@ -1944,17 +1944,19 @@
   position: absolute;
   inset: 0;
   z-index: 12;
-  width: 100%;
+  width: 0;
   transition:
     opacity 180ms ease,
-    visibility 0s linear 180ms;
+    visibility 0s linear 180ms,
+    width 0s linear 180ms;
 }
 
 .eb-drawer-wrap[data-overlay="true"][data-open="true"] {
   width: 100%;
   transition:
     opacity 180ms ease,
-    visibility 0s linear 0s;
+    visibility 0s linear 0s,
+    width 0s linear 0s;
 }
 
 .eb-drawer-wrap[data-overlay="true"] > .eb-drawer {
