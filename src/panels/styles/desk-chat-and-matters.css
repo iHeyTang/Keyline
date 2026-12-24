@@ -3757,6 +3757,11 @@
   opacity: 0.9;
 }
 
+.pp-autowork-trigger > .pp-trace-dot,
+.pp-autowork-tl-glyph[data-state="live"] > .pp-trace-dot {
+  background: var(--keyline-accent);
+}
+
 .pp-autowork-tl-content {
   display: flex;
   flex-direction: column;
