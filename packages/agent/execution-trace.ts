@@ -2248,7 +2248,9 @@ export function summarizeExecutionTrace(
       else if (active.kind === "thinking") head = tr("思考中", "Thinking");
       else head = active.title;
     }
-    return seconds !== undefined && seconds >= 2 ? `${head} · ${formatElapsedDuration(seconds, tr)}` : `${head}…`;
+    return includeDuration && seconds !== undefined && seconds >= 2
+      ? `${head} · ${formatElapsedDuration(seconds, tr)}`
+      : `${head}…`;
   }
 
   let thoughtCount = 0;

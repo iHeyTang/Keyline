@@ -10,7 +10,7 @@ import {
   formatCompactTokens,
   formatElapsedDuration,
 } from "../../packages/agent/execution-trace.ts";
-import { tr } from "./i18n.ts";
+import { getIntlLocale, tr } from "./i18n.ts";
 import { resolveFollowupTimelineStatus } from "./matter-queue-dock.ts";
 import {
   resolveMatterRootTurnAgentId,
@@ -61,6 +61,7 @@ export interface AutonomousWorkRound {
   status: BackgroundTask["status"];
   body: string;
   previewText: string;
+  startedAt: number;
   at: number;
   artifactIds: string[];
   runSummary?: MatterRunSummary;
@@ -303,6 +304,7 @@ interface LeadTurnDescriptor {
   agentId: string;
   status: BackgroundTask["status"];
   body: string;
+  startedAt: number;
   at: number;
   artifactIds: string[];
   runSummary?: MatterRunSummary;
@@ -331,6 +333,7 @@ function extractLeadTurnDescriptor(params: {
       agentId: resolveMatterRootTurnAgentId(matter, runSummary),
       status: matter.task.status,
       body,
+      startedAt: runSummary?.startedAt ?? matter.task.createdAt,
       at: entry.at,
       artifactIds,
       runSummary,
@@ -344,6 +347,7 @@ function extractLeadTurnDescriptor(params: {
     const taskId = ev.taskId!;
     const runSummary = runsByTask[taskId];
     const displayAt = asNumber(ev.metadata?.displayAt) ?? ev.at;
+    const startedAt = runSummary?.startedAt ?? asNumber(ev.metadata?.createdAt) ?? displayAt;
     return {
       entry,
       entryIndex,
@@ -351,6 +355,7 @@ function extractLeadTurnDescriptor(params: {
       agentId: ev.fromAgentId ?? runSummary?.agentId ?? matter.ownerAgentId,
       status: resolveFollowupTimelineStatus(ev),
       body: (ev.body ?? "").trim(),
+      startedAt,
       at: displayAt,
       artifactIds: ev.artifactIds ? [...ev.artifactIds] : [],
       runSummary,
@@ -428,6 +433,7 @@ export function buildMatterAutonomousWorkModel(params: {
     status: desc.status,
     body: desc.body,
     previewText: formatAutonomousRoundPreview(desc.body),
+    startedAt: desc.startedAt,
     at: desc.at,
     artifactIds: desc.artifactIds,
     runSummary: desc.runSummary,
@@ -671,7 +677,15 @@ export function getAutonomousRecentRounds(
 
 export function formatAutonomousDurationLabel(durationMs: number): string | undefined {
   if (!Number.isFinite(durationMs) || durationMs < 1000) return undefined;
-  return formatElapsedDuration(Math.round(durationMs / 1000), tr);
+  const totalSec = Math.round(durationMs / 1000);
+  if (totalSec >= 3600) {
+    const hours = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    return mins === 0
+      ? tr("{h} 小时", "{h}h", { h: hours })
+      : tr("{h} 小时 {m} 分", "{h}h {m}m", { h: hours, m: mins });
+  }
+  return formatElapsedDuration(totalSec, tr);
 }
 
 export function formatAutonomousUsageLabel(totalTokens: number, totalCostUsd: number): string | undefined {
@@ -689,6 +703,48 @@ export interface AutonomousWorkHeadline {
   tone: AutonomousWorkPhase;
 }
 
+function formatClockStamp(ts: number, nowDate: Date): string {
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const d = new Date(ts);
+  const locale = getIntlLocale();
+  const hhmm = d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const sameDay = d.getFullYear() === nowDate.getFullYear()
+    && d.getMonth() === nowDate.getMonth()
+    && d.getDate() === nowDate.getDate();
+  if (sameDay) return hhmm;
+  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const dd = String(d.getDate()).padStart(2, "0");
+  return `${mm}/${dd} ${hhmm}`;
+}
+
+/**
+ * Formats a concise timeline timestamp for an autonomous work step using start/end clock times
+ * (e.g. "15:12 – 15:17" for a multi-minute completed step, or "15:18" for an active/single-minute step).
+ */
+export function formatAutonomousRoundTime(
+  round: Pick<AutonomousWorkRound, "startedAt" | "at" | "status">,
+  opts?: { nowMs?: number },
+): string {
+  const nowDate = new Date(opts?.nowMs ?? Date.now());
+  const startTs = round.startedAt > 0 ? round.startedAt : round.at;
+  const endTs = round.at > 0 ? round.at : round.startedAt;
+  const startLabel = formatClockStamp(startTs, nowDate);
+  if (round.status === "running" || round.status === "queued") {
+    return startLabel || formatClockStamp(endTs, nowDate);
+  }
+  const endLabel = formatClockStamp(endTs, nowDate);
+  if (startLabel && endLabel && startLabel !== endLabel) {
+    // If both are on the same non-today date, avoid repeating MM/DD twice.
+    const startParts = startLabel.split(" ");
+    const endParts = endLabel.split(" ");
+    if (startParts.length === 2 && endParts.length === 2 && startParts[0] === endParts[0]) {
+      return `${startLabel} – ${endParts[1]}`;
+    }
+    return `${startLabel} – ${endLabel}`;
+  }
+  return endLabel || startLabel;
+}
+
 export function buildAutonomousWorkHeadline(
   group: MatterAutonomousWorkGroup,
   opts?: {
@@ -699,16 +755,14 @@ export function buildAutonomousWorkHeadline(
   const n = group.rounds.length;
   const durationLabel = formatAutonomousDurationLabel(opts?.totalDurationMsOverride ?? group.totalDurationMs);
   const usageLabel = formatAutonomousUsageLabel(group.totalTokens, group.totalCostUsd);
-  const liveStep = opts?.liveStepText?.trim();
+  const rawLiveStep = opts?.liveStepText?.trim();
+  const liveStep = rawLiveStep && durationLabel ? rawLiveStep.replace(/[…]+$/, "") : rawLiveStep;
 
   if (group.phase === "running") {
     if (group.tailStreamingFinal) {
-      const secondaryParts = [
-        n > 1 ? tr("已收起前 {prev} 轮过程", "{prev} prior rounds folded", { prev: n - 1 }) : undefined,
-        durationLabel,
-      ].filter(Boolean);
+      const secondaryParts = [durationLabel].filter(Boolean);
       return {
-        primary: tr("第 {n} 轮生成中", "Round {n} responding", { n }),
+        primary: tr("正在生成交付", "Generating response"),
         ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
         tone: "running",
       };
@@ -718,7 +772,7 @@ export function buildAutonomousWorkHeadline(
       durationLabel,
     ].filter(Boolean);
     return {
-      primary: tr("自主推进中 · 第 {n} 轮", "Working autonomously · Round {n}", { n }),
+      primary: tr("自主推进中", "Working autonomously"),
       ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
       tone: "running",
     };
@@ -745,9 +799,7 @@ export function buildAutonomousWorkHeadline(
     }
     const secondaryParts = [waitTarget, durationLabel].filter(Boolean);
     return {
-      primary: n >= 2
-        ? tr("自主推进中 · 已推进 {n} 轮", "Working autonomously · {n} rounds", { n })
-        : tr("自主推进中", "Working autonomously"),
+      primary: tr("自主推进中", "Working autonomously"),
       ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
       tone: "waiting",
     };
@@ -756,16 +808,16 @@ export function buildAutonomousWorkHeadline(
   if (group.phase === "incomplete") {
     const tail = group.rounds[n - 1]!;
     const stateLabel = tail.status === "failed"
-      ? tr("受阻", "failed")
+      ? tr("执行受阻", "failed")
       : tail.status === "stopped"
         ? tr("已停止", "stopped")
-        : tr("中断", "interrupted");
+        : tr("已中断", "interrupted");
     const secondaryParts = [
       durationLabel ? tr("耗时 {duration}", "{duration}", { duration: durationLabel }) : undefined,
       usageLabel,
     ].filter(Boolean);
     return {
-      primary: tr("已推进 {n} 轮（第 {n} 轮{state}）", "{n} rounds (round {n} {state})", { n, state: stateLabel }),
+      primary: tr("查看推进过程（{state}）", "View progress ({state})", { state: stateLabel }),
       ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
       tone: "incomplete",
     };
@@ -777,7 +829,7 @@ export function buildAutonomousWorkHeadline(
     usageLabel,
   ].filter(Boolean);
   return {
-    primary: tr("自主推进 {n} 轮", "Completed in {n} autonomous rounds", { n }),
+    primary: tr("查看推进过程", "View progress"),
     ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
     tone: "delivered",
   };

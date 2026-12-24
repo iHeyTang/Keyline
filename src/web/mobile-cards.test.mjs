@@ -1564,8 +1564,8 @@ test("mobile matter thread collapses autonomous continuation rounds into recent 
     store,
   }));
   assert.match(waitingHtml, /data-autonomous-phase="waiting"/);
-  assert.match(waitingHtml, /已推进 4 轮/);
-  assert.match(waitingHtml, /已收起前 2 轮/);
+  assert.match(waitingHtml, /自主推进中/);
+  assert.doesNotMatch(waitingHtml, /第 \d+ 轮|已推进 \d+ 轮|已收起前/);
   assert.match(waitingHtml, /ROUND_3_RECENT_CHECK/);
   assert.match(waitingHtml, /ROUND_4_FINAL_DELIVERABLE/);
   assert.doesNotMatch(waitingHtml, /ROUND_1_INTERIM_DIAG/);
@@ -1618,7 +1618,8 @@ test("mobile matter thread collapses autonomous continuation rounds into recent 
     store,
   }));
   assert.match(deliveredHtml, /data-autonomous-phase="delivered"/);
-  assert.match(deliveredHtml, /自主推进 4 轮/);
+  assert.match(deliveredHtml, /查看推进过程/);
+  assert.doesNotMatch(deliveredHtml, /第 \d+ 轮|自主推进 \d+ 轮/);
   assert.match(deliveredHtml, /ROUND_4_FINAL_DELIVERABLE/);
   assert.match(deliveredHtml, /真机音频诊断报告/, "intermediate round document must be hoisted onto final deliverable");
   assert.doesNotMatch(deliveredHtml, /ROUND_1_INTERIM_DIAG/);

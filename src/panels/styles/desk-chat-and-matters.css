@@ -3716,33 +3716,14 @@
 }
 
 .pp-autowork-recent {
-  max-height: none;
-  overflow: visible;
-  gap: 5px;
-}
-
-.pp-autowork-earlier-hint {
-  appearance: none;
-  align-self: flex-start;
-  border: 0;
-  padding: 0 2px;
-  background: transparent;
-  color: var(--pp-ink-faint);
-  font-family: var(--keyline-font-sans);
-  font-size: 11.5px;
-  line-height: 1.4;
-  cursor: pointer;
-  transition: color 120ms ease;
-}
-
-.pp-autowork-earlier-hint:hover {
-  color: var(--keyline-text-secondary);
+  margin-inline-start: var(--pp-turn-body-indent, 20px);
+  max-width: calc(100% - var(--pp-turn-body-indent, 20px));
+  min-width: 0;
 }
 
 .pp-autowork-recent-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -3750,18 +3731,36 @@
 }
 
 .pp-autowork-recent-li {
+  position: relative;
   min-width: 0;
+  padding-bottom: 8px;
+}
+
+.pp-autowork-recent-li:last-child {
+  padding-bottom: 0;
+}
+
+/* Vertical timeline line running directly through the status nodes */
+.pp-autowork-recent-li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 7.5px;
+  top: 21px;
+  bottom: -3px;
+  width: 1px;
+  background: var(--pp-hairline-strong, rgba(127, 127, 127, 0.24));
+  pointer-events: none;
 }
 
 .pp-autowork-recent-row {
   appearance: none;
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr);
-  column-gap: 8px;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 9px;
   align-items: start;
   width: calc(100% + 12px);
   margin-inline-start: -6px;
-  padding: 4px 6px;
+  padding: 3px 6px;
   border: 0;
   border-radius: 7px;
   background: transparent;
@@ -3776,20 +3775,24 @@
 }
 
 .pp-autowork-recent-glyph {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
+  width: 16px;
   height: 18px;
   color: var(--pp-ink-faint);
 }
 
-.pp-autowork-recent-glyph[data-state="done"] {
+.pp-autowork-recent-glyph[data-state="done"],
+.pp-autowork-drawer-glyph[data-state="done"] {
   color: var(--keyline-status-success, #22c55e);
-  opacity: 0.78;
+  opacity: 0.82;
 }
 
-.pp-autowork-recent-glyph[data-state="warn"] {
+.pp-autowork-recent-glyph[data-state="warn"],
+.pp-autowork-drawer-glyph[data-state="warn"] {
   color: var(--keyline-status-warning, #f59e0b);
   opacity: 0.9;
 }
@@ -3857,16 +3860,82 @@
 }
 
 .pp-autowork-drawer {
-  max-height: min(460px, 56vh);
-  gap: 10px;
-  padding-top: 4px;
-  padding-bottom: 4px;
-}
-
-.pp-autowork-drawer-step {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  margin-inline-start: var(--pp-turn-body-indent, 20px);
+  max-width: calc(100% - var(--pp-turn-body-indent, 20px));
+  max-height: min(460px, 56vh);
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 2px 2px 2px 0;
+  min-width: 0;
+}
+
+.pp-autowork-tl-node {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 10px;
+  align-items: start;
+  padding-bottom: 10px;
+  min-width: 0;
+}
+
+.pp-autowork-tl-node:last-child {
+  padding-bottom: 0;
+}
+
+.pp-autowork-tl-node:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 7.5px;
+  top: 25px;
+  bottom: -7px;
+  width: 1px;
+  background: var(--pp-hairline-strong, rgba(127, 127, 127, 0.24));
+  pointer-events: none;
+}
+
+.pp-autowork-tl-event {
+  padding-bottom: 8px;
+}
+
+.pp-autowork-tl-event:not(:last-child)::before {
+  top: 15px;
+  bottom: -7px;
+}
+
+.pp-autowork-tl-event-dot {
+  position: relative;
+  z-index: 1;
+  justify-self: center;
+  width: 5px;
+  height: 5px;
+  margin-top: 8px;
+  border-radius: 999px;
+  background: var(--pp-hairline-strong, rgba(127, 127, 127, 0.45));
+}
+
+.pp-autowork-tl-event-dot[data-tone="accent"] { background: var(--keyline-accent); opacity: 0.72; }
+.pp-autowork-tl-event-dot[data-tone="warn"] { background: var(--keyline-status-warning, #f59e0b); }
+.pp-autowork-tl-event-dot[data-tone="error"] { background: var(--keyline-status-error, #ef4444); }
+
+.pp-autowork-drawer-glyph {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  margin-top: 7px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-autowork-drawer-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
   min-width: 0;
 }
 
