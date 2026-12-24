@@ -68,13 +68,18 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
   useEffect(() => {
     if (!streamEl || !loadEarlier || failed) return;
     let lastTop = streamEl.scrollTop;
+    let lastHeight = streamEl.scrollHeight;
     const onScroll = () => {
       const top = streamEl.scrollTop;
-      if (top < lastTop && top < 72) void load();
+      const height = streamEl.scrollHeight;
+      // Ignore browser scrollTop clamping triggered when collapsing a trace/timeline shrinks content height.
+      const shrank = height < lastHeight - 2;
+      if (!shrank && top < lastTop && top < 72) void load();
       lastTop = top;
+      lastHeight = height;
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0 && streamEl.scrollTop <= 0 && distanceFromBottom(streamEl) > 0) void load();
+      if (event.deltaY < 0 && streamEl.scrollTop <= 0 && streamEl.clientHeight > 0) void load();
     };
     streamEl.addEventListener("scroll", onScroll, { passive: true });
     streamEl.addEventListener("wheel", onWheel, { passive: true });
