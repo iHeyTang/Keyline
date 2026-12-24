@@ -450,6 +450,7 @@ test("Claude, Antigravity and Gemini ACP classify the actual browser action on b
     ["browser_diagnostics", {}, true], ["browser_scroll", { direction: "down" }, false],
     ["browser_click", { ref: "e1" }, false, "external_send"],
     ["browser_type", { ref: "e1", text: "mail" }, false, "external_send"],
+    ["browser_upload_files", { paths: ["demo.png"] }, false, "external_send"],
     ["browser_request_takeover", { summary: "sign in" }, false, "browser_takeover"],
   ]) {
     for (const mode of ["readonly", "workspace_write", "approve_high_risk", "auto_approve", "full_auto"]) {
@@ -479,4 +480,102 @@ test("Claude, Antigravity and Gemini ACP classify the actual browser action on b
   assert.notEqual(classifyRuntimePermissionAction("Run shell", "execute", {
     command: "echo browser_snapshot", ...forged,
   }, "readonly").decision, "allow");
+});
+
+test("browser_upload_files validates paths, blocks sensitive files, requires approval, and dispatches payload", async (t) => {
+  const { writeFileSync } = await import("node:fs");
+  const { buildUploadFilesScript } = await import("./browser/page-scripts.ts");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-browser-upload-"));
+  const store = new AgentStore(join(dir, "state"));
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const samplePath = join(dir, "sample.txt");
+  const envPath = join(dir, ".env");
+  writeFileSync(samplePath, "hello upload\n", "utf8");
+  writeFileSync(envPath, "SECRET=1\n", "utf8");
+
+  const uploaded = [];
+  const approvals = [];
+  const driver = {
+    async createTab() { return { url: "https://example.com/upload", title: "Upload Page" }; },
+    async navigate(_t, _a, u) { return { url: u || "https://example.com/upload", title: "Upload Page" }; },
+    async snapshot() { return { url: "https://example.com/upload", title: "Upload Page", textExcerpt: "", elements: [] }; },
+    async click() { return { ok: true, url: "https://example.com/upload", title: "Upload Page" }; },
+    async type() { return { ok: true, url: "https://example.com/upload", title: "Upload Page" }; },
+    async uploadFiles(tabId, target) {
+      uploaded.push({ tabId, target });
+      return {
+        ok: true,
+        url: "https://example.com/upload",
+        title: "Upload Page",
+        count: target.files.length,
+        files: target.files.map((f) => ({ name: f.name, size: f.size, type: f.mimeType })),
+      };
+    },
+    async scroll() { return { scrollY: 0, scrollHeight: 0 }; },
+    async screenshot() { return { base64: "", mimeType: "image/png" }; },
+    async closeTab() {},
+    async closeAllTabs() {},
+    async revealTab() {},
+  };
+  const browser = new ControlledBrowserManager({
+    hostCall: async () => ({}),
+    requestTakeoverApproval: async () => ({ status: "approved" }),
+    driver,
+  });
+  const bridge = new LocalMcpBridge(store, {
+    browser,
+    requestApproval: async (input) => {
+      approvals.push(input);
+      return "approved";
+    },
+  });
+  t.after(async () => { await bridge.close(); });
+
+  const agent = store.workspace.upsertAgent({
+    name: "上传测试伙伴",
+    description: "upload test",
+    executionSafetyMode: "workspace_write",
+  });
+  const ep = await bridge.issueToken({
+    runId: "upload-run", channelId: "ch-upload", agentId: agent.id, agent, role: "worker", cwd: dir, taskDir: dir,
+  });
+  const callTool = async (name, args) => {
+    const res = await fetch(ep.url, {
+      method: "POST",
+      headers: { authorization: "Bearer " + ep.token, "content-type": "application/json" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    return res.json();
+  };
+
+  const opened = await callTool("browser_open", { url: "https://example.com/upload" });
+  const tabId = JSON.parse(opened.result.content[0].text).tabId;
+
+  // Sensitive file (.env) must be blocked before approval
+  const blocked = await callTool("browser_upload_files", { tabId, paths: [envPath] });
+  assert.ok(blocked.error || blocked.result?.isError, "sensitive .env file must be rejected");
+  assert.equal(approvals.length, 0);
+  assert.equal(uploaded.length, 0);
+
+  // Regular relative file triggers approval and dispatches base64 payload to driver
+  const okRes = await callTool("browser_upload_files", { tabId, paths: ["sample.txt"], selector: 'input[type="file"]' });
+  const parsed = JSON.parse(okRes.result.content[0].text);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.count, 1);
+  assert.equal(approvals.length, 1);
+  assert.match(approvals[0].title, /sample\.txt/);
+  assert.equal(uploaded.length, 1);
+  assert.equal(uploaded[0].target.files[0].name, "sample.txt");
+  assert.equal(Buffer.from(uploaded[0].target.files[0].base64, "base64").toString("utf8"), "hello upload\n");
+
+  // Script compiles cleanly as valid JavaScript
+  const script = buildUploadFilesScript({
+    selector: 'input[type="file"]',
+    files: [{ name: "sample.txt", mimeType: "text/plain", base64: Buffer.from("hi").toString("base64"), size: 2 }],
+  });
+  assert.doesNotThrow(() => new Function(script));
 });

@@ -721,6 +721,7 @@ export const MCP_OPEN_WORLD_TOOLS = new Set([
   "browser_switch_tab",
   "browser_click",
   "browser_type",
+  "browser_upload_files",
   "browser_scroll",
   "browser_navigate",
   "browser_request_takeover",

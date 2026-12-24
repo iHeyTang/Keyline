@@ -1500,6 +1500,31 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
 
     register(
       {
+        name: "browser_upload_files",
+        description: "Upload one or more local files into a webpage file input (`<input type=\"file\">`) by current snapshot ref, unique CSS selector (including a label/container wrapping a hidden file input), or automatically when the page has a single enabled file input. Use verifyText to confirm the upload UI updated.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            tabId: { type: "string" },
+            ref: { type: "string" },
+            selector: { type: "string" },
+            paths: {
+              type: "array",
+              items: { type: "string" },
+              minItems: 1,
+              maxItems: 20,
+            },
+            verifyText: { type: "string", maxLength: 160 },
+          },
+          required: ["paths"],
+          additionalProperties: false,
+        },
+      },
+      { expose: exposeBrowser, toolset: "browser" },
+    );
+
+    register(
+      {
         name: "browser_scroll",
         description: "Scroll the webpage tab (`down`, `up`, `top`, `bottom`).",
         inputSchema: {

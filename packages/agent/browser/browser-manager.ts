@@ -34,6 +34,8 @@ import {
   type BrowserScrollResult,
   type BrowserTypeResult,
   type BrowserTypeTarget,
+  type BrowserUploadFilesResult,
+  type BrowserUploadFilesTarget,
   type EmbeddedBrowserDriver,
 } from "./types.ts";
 import { EmbeddedWebViewDriver, type BrowserHostCall } from "./webview-driver.ts";
@@ -1669,6 +1671,49 @@ export class ControlledBrowserManager {
       summary: res.ok
         ? `在 ${targetDesc} 输入文本（${params.text.length} 字${params.submit ? "并提交" : ""}）`
         : `在 ${targetDesc} 输入失败`,
+      url: tab.url,
+      ok: res.ok,
+      ...(res.error ? { error: res.error } : {}),
+      actor,
+      ...(tab.owner.agentId ? { agentId: tab.owner.agentId } : {}),
+      ...(tab.owner.agentName ? { agentName: tab.owner.agentName } : {}),
+    });
+    if (res.ok && params.verifyText) {
+      return { ...res, tabId: tab.tabId, verification: await this.verifyText(tab, params.verifyText, params.context) };
+    }
+    return { ...res, tabId: tab.tabId };
+  }
+
+  async uploadFiles(params: BrowserUploadFilesTarget & {
+    tabId?: string;
+    expectedUrl?: string;
+    expectedRevision?: number;
+    context?: BrowserActionContext;
+  }): Promise<BrowserUploadFilesResult & { tabId: string }> {
+    const actor = params.context?.actor ?? "agent";
+    const tab = this.resolveTargetTab(params.tabId, params.context);
+    const action = this.prepareAction(tab, params.context, true);
+    if (action.wait) await action.wait;
+    this.verifyApprovedTarget(tab, params);
+    action.begin();
+
+    if (!this.driver.uploadFiles) {
+      throw new Error("当前内置浏览器驱动暂不支持自动文件上传。");
+    }
+    const res = await this.driver.uploadFiles(tab.tabId, {
+      ref: params.ref,
+      selector: params.selector,
+      files: params.files,
+    });
+    this.updateTabUrl(tab, res.url);
+    if (res.title) tab.title = res.title;
+    const targetDesc = params.ref ? `[${params.ref}]` : (params.selector ?? "文件上传控件");
+    const fileLabel = params.files.map((f) => f.name).slice(0, 3).join("、");
+    this.logAction(tab, {
+      kind: "upload",
+      summary: res.ok
+        ? `向 ${targetDesc} 上传 ${params.files.length} 个文件（${fileLabel}）`
+        : `向 ${targetDesc} 上传文件失败`,
       url: tab.url,
       ok: res.ok,
       ...(res.error ? { error: res.error } : {}),

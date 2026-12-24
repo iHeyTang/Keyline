@@ -16,6 +16,7 @@ import {
   buildStartElementPickerScript,
   buildStopElementPickerScript,
   buildTypeScript,
+  buildUploadFilesScript,
 } from "./page-scripts.ts";
 import {
   assertSafeHttpUrl,
@@ -40,6 +41,8 @@ import {
   type BrowserTabRevealPayload,
   type BrowserTypeResult,
   type BrowserTypeTarget,
+  type BrowserUploadFilesResult,
+  type BrowserUploadFilesTarget,
   type EmbeddedBrowserDriver,
 } from "./types.ts";
 
@@ -212,6 +215,24 @@ export class EmbeddedWebViewDriver implements EmbeddedBrowserDriver {
       { ok: false, url: "", title: "", error: "内置浏览器未能返回输入结果。" },
     );
     if (res.ok && target.submit) {
+      await delay(320);
+      const loc = await this.readLocation(tabId).catch(() => ({ url: res.url, title: res.title }));
+      return {
+        ...res,
+        url: loc.url || res.url,
+        title: loc.title || res.title,
+      };
+    }
+    return res;
+  }
+
+  async uploadFiles(tabId: string, target: BrowserUploadFilesTarget): Promise<BrowserUploadFilesResult> {
+    const res = await this.evalJson<BrowserUploadFilesResult>(
+      tabId,
+      buildUploadFilesScript(target),
+      { ok: false, url: "", title: "", error: "内置浏览器未能返回文件上传结果。" },
+    );
+    if (res.ok) {
       await delay(320);
       const loc = await this.readLocation(tabId).catch(() => ({ url: res.url, title: res.title }));
       return {
