@@ -108,7 +108,11 @@ test("virtual rows keep per-round keys across expanded autonomous chains and col
     phase: "delivered",
     tailStreamingFinal: false,
     taskIds: ["root", "f2", "f3"],
-    rounds: [{ taskId: "root" }, { taskId: "f2" }, { taskId: "f3" }],
+    rounds: [
+      { taskId: "root", entry: { id: "root-report" } },
+      { taskId: "f2", entry: { id: "followup:f2" } },
+      { taskId: "f3", entry: { id: "followup:f3" } },
+    ],
   };
   const autonomousWork = {
     groups: [group],
@@ -138,4 +142,38 @@ test("virtual rows keep per-round keys across expanded autonomous chains and col
   assert.equal(collapsed[1].taskId, "f3");
   assert.equal(collapsed[1].autonomousStep?.collapsed, true);
   assert.deepEqual(collapsed[1].foldedTaskIds, ["root", "f2", "f3"]);
+  assert.deepEqual(collapsed[1].absorbsKeys, ["root-report", "followup:f2", "followup:f3"]);
+});
+
+test("multi-anchor resolution falls back to next surviving row or absorbing tail instead of jumping to bottom", () => {
+  const prependedRows = [
+    { key: "p0", estimate: 200 },
+    { key: "p1", estimate: 200 },
+    { key: "p2", estimate: 200 },
+    { key: "p3", estimate: 200 },
+    { key: "followup:f5", estimate: 200 },
+    { key: "followup:f6", estimate: 200 },
+    { key: "followup:f7", estimate: 200 },
+    { key: "followup:f8", estimate: 200 },
+  ];
+  const layout = threadLayout(prependedRows, new Map(), 22);
+
+  // Leading trigger "mail-cmd-4" vanished on prepend, but "followup:f5" survived in the anchor stack
+  const anchors = [
+    { key: "mail-cmd-4", top: 8 },
+    { key: "followup:f5", top: 44 },
+    { key: "followup:f6", top: 266 },
+  ];
+  const top = windowTop(layout, 400, anchors, undefined, prependedRows);
+  assert.equal(top, layout.offsets[4] - 44, "must anchor to surviving followup:f5 rather than bottom");
+
+  // Collapsing while anchored on head ("followup:f5") resolves smoothly to absorbing tail ("followup:f8")
+  const collapsedRows = [
+    { key: "p0", estimate: 200 },
+    { key: "p1", estimate: 200 },
+    { key: "followup:f8", estimate: 200, absorbsKeys: ["followup:f5", "followup:f6", "followup:f7", "followup:f8"] },
+  ];
+  const collapsedLayout = threadLayout(collapsedRows, new Map(), 22);
+  const collapsedTop = windowTop(collapsedLayout, 400, [{ key: "followup:f5", top: 20 }], undefined, collapsedRows);
+  assert.equal(collapsedTop, Math.max(0, Math.min(collapsedLayout.offsets[2] - 20, collapsedLayout.total - 400)));
 });

@@ -585,3 +585,75 @@ test("handles incomplete tail round, mid-chain continuity notices, collaborator 
   });
   assert.equal(interimAsyncStreaming.autoModel.groups[0].tailStreamingFinal, false);
 });
+
+test("absorbs leading autonomous trigger on a partial tail page when followed by a multi-round chain", () => {
+  const matter = makeMatter({ task: { text: "", result: { text: "", artifacts: [] } } });
+  const timeline = [
+    {
+      id: "mail-cmd-4",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 20_000,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Step 4，退出码 0，耗时 10s），已自动续跑",
+        followupTaskId: "f-5",
+      },
+    },
+    {
+      id: "followup:f-5",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-5",
+      fromAgentId: "agent-dev",
+      title: "续跑",
+      body: "正在执行 Step 5",
+      at: 22_000,
+      metadata: { status: "completed", displayAt: 22_000 },
+    },
+    {
+      id: "mail-cmd-5",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 24_000,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Step 5，退出码 0，耗时 8s），已自动续跑",
+        followupTaskId: "f-6",
+      },
+    },
+    {
+      id: "followup:f-6",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-6",
+      fromAgentId: "agent-dev",
+      title: "续跑",
+      body: "最终交付",
+      at: 26_000,
+      metadata: { status: "completed", displayAt: 26_000 },
+    },
+  ];
+  const threadModel = buildMatterThreadModel({ matter, timeline, includeRoot: false });
+  const ctx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline };
+  const presentations = new Map();
+  for (const entry of threadModel.entries) {
+    if (entry.kind === "timeline") presentations.set(entry.item.id, classifyMatterTimelineItem(entry.item, ctx));
+  }
+  const autoModel = buildMatterAutonomousWorkModel({
+    matter,
+    entries: threadModel.entries,
+    presentations,
+    runsByTask: {},
+  });
+  assert.equal(autoModel.groups.length, 1);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-4"), true, "leading trigger must not dangle at rows[0] on partial tail page");
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-5"), true);
+  assert.equal(autoModel.groups[0].rounds[0].wokenBy?.entryId, "mail-cmd-4");
+});
