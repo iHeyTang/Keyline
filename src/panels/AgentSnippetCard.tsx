@@ -4,6 +4,8 @@ import { createContext, memo, useCallback, useContext, useEffect, useMemo, useRe
 import { invoke } from "@tauri-apps/api/core";
 import { Tooltip } from "../../packages/ui/index.js";
 import { browserLinkHref } from "./browser-links";
+import type { A2UISurfaceState } from "../../packages/agent/a2ui.ts";
+import type { SharedInlineToolSnapshot } from "../shared/share-view";
 import type {
   AgentProfile,
   Artifact,
@@ -76,6 +78,17 @@ export interface KeylineMarkdownWorkspaceState {
   tools?: ToolRegistryRecord[];
   busyByAgent?: Record<string, number>;
   onOpenToolInSidebar?: (request: InlineToolSidebarRequest) => void;
+  /** True when rendering inside a cloud-hosted read-only shared view snapshot (`share.html`). */
+  readOnlySnapshot?: boolean;
+  /** Frozen inline tool snapshots keyed by deterministic embedKey inside a shared conversation. */
+  sharedInlineTools?: ReadonlyMap<string, SharedInlineToolSnapshot>;
+  /** Desktop hook: share a live inline tool mini-window snapshot from chat. */
+  onShareInlineTool?: (request: {
+    toolId: string;
+    toolSlug?: string;
+    toolTitle: string;
+    surface: A2UISurfaceState;
+  }) => void;
 }
 
 const KeylineMarkdownWorkspaceContext = createContext<KeylineMarkdownWorkspaceState>({
@@ -92,11 +105,24 @@ export function KeylineMarkdownWorkspaceProvider({
   tools,
   busyByAgent,
   onOpenToolInSidebar,
+  readOnlySnapshot,
+  sharedInlineTools,
+  onShareInlineTool,
   children,
 }: KeylineMarkdownWorkspaceState & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar }),
-    [agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar],
+    () => ({
+      agents,
+      matters,
+      partnerCreation,
+      tools,
+      busyByAgent,
+      onOpenToolInSidebar,
+      readOnlySnapshot,
+      sharedInlineTools,
+      onShareInlineTool,
+    }),
+    [agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar, readOnlySnapshot, sharedInlineTools, onShareInlineTool],
   );
   return (
     <KeylineMarkdownWorkspaceContext.Provider value={value}>

@@ -1,0 +1,49 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
+
+test("vite.web.config.ts exposes standalone share.html entry alongside web.html", () => {
+  const viteCfg = readFileSync(join(repoRoot, "vite.web.config.ts"), "utf8");
+  const shareHtml = readFileSync(join(repoRoot, "share.html"), "utf8");
+  assert.match(viteCfg, /share:\s*resolve\(import\.meta\.dirname,\s*["']share\.html["']\)/);
+  assert.match(shareHtml, /data-window="share-viewer"/);
+  assert.match(shareHtml, /\/src\/share\/main\.tsx/);
+  assert.match(shareHtml, /name="robots"\s+content="noindex,\s*nofollow"/);
+});
+
+test("KeylineA2UIRenderer readOnly mode blocks backend actions while keeping client-side Table/Chart/Collapsible/Copy/https links active", () => {
+  const rendererSrc = readFileSync(join(repoRoot, "src/a2ui/KeylineA2UIRenderer.tsx"), "utf8");
+  assert.match(rendererSrc, /readOnly\?:\s*boolean/);
+  assert.match(rendererSrc, /if\s*\(readOnly\s*&&\s*!isSafeReadOnlyAction\(spec,\s*dm,\s*scopePath\)\)/);
+  assert.match(rendererSrc, /data-readonly=\{readOnly \? "true" : undefined\}/);
+  // Table keeps searchable, sortable, pageSize active in readOnly, while locking selectable/rowClick/cellAction
+  assert.match(rendererSrc, /selectable=\{!readOnly && selectable\}/);
+  assert.match(rendererSrc, /onCellAction=\{readOnly \? undefined :/);
+});
+
+test("InlineA2UIToolWindow and AgentReferenceLink support read-only snapshot rendering without Tauri RPC calls", () => {
+  const inlineToolSrc = readFileSync(join(repoRoot, "src/a2ui/InlineA2UIToolWindow.tsx"), "utf8");
+  const refLinkSrc = readFileSync(join(repoRoot, "src/panels/AgentReferenceLink.tsx"), "utf8");
+  const inlineCardSrc = readFileSync(join(repoRoot, "src/a2ui/InlineA2UICard.tsx"), "utf8");
+
+  assert.match(inlineToolSrc, /frozenSnapshot\?:\s*SharedInlineToolSnapshot/);
+  assert.match(inlineToolSrc, /if\s*\(isReadOnlySnapshot\)\s*\{[\s\S]{0,160}return;/);
+  assert.match(inlineToolSrc, /<KeylineA2UIRenderer[\s\S]{0,140}readOnly/);
+  assert.match(refLinkSrc, /if\s*\(readOnlySnapshot\)/);
+  assert.match(refLinkSrc, /is-readonly-disabled/);
+  assert.match(inlineCardSrc, /readOnly=\{readOnlySnapshot\}/);
+});
+
+test("ShareViewerApp parses public and team routes, handles authenticated team blob assets, and uses readOnly renderers", () => {
+  const viewerSrc = readFileSync(join(repoRoot, "src/share/ShareViewerApp.tsx"), "utf8");
+  assert.match(viewerSrc, /\\\/share\\\/\(\[a-zA-Z0-9_-\]\{8,128\}\)/);
+  assert.match(viewerSrc, /\\\/s\\\/\(\[\^\/\]\+\)\\\/share\\\/\(\[a-zA-Z0-9_-\]\{4,128\}\)/);
+  assert.match(viewerSrc, /URL\.createObjectURL\(blob\)/);
+  assert.match(viewerSrc, /URL\.revokeObjectURL/);
+  assert.match(viewerSrc, /<WebAuthGate/);
+  assert.match(viewerSrc, /readOnlySnapshot/);
+});

@@ -195,6 +195,58 @@ export async function invoke<T = unknown>(
         return cloudBridge.authedJson(path, { method: init?.method, body: JSON.stringify(init?.body) });
       }) as T;
     }
+    if (method === "share_view_list_mine") {
+      const qs = new URLSearchParams();
+      if (typeof rpcArgs.kind === "string" && rpcArgs.kind) qs.set("kind", rpcArgs.kind);
+      if (typeof rpcArgs.sourceKey === "string" && rpcArgs.sourceKey) qs.set("sourceKey", rpcArgs.sourceKey);
+      if (rpcArgs.includeExpired === true) qs.set("includeExpired", "1");
+      if (typeof rpcArgs.limit === "number") qs.set("limit", String(rpcArgs.limit));
+      const res = await cloudBridge.authedJson<{ ok?: boolean; items?: unknown[]; total?: number; quota?: unknown }>(
+        `/v1/shares/mine${qs.toString() ? `?${qs.toString()}` : ""}`,
+      );
+      return { signedIn: true, items: res.items ?? [], total: res.total ?? 0, quota: res.quota } as T;
+    }
+    if (method === "share_view_update" && typeof rpcArgs.shareId === "string") {
+      const { shareId, ...body } = rpcArgs;
+      return cloudBridge.authedJson<T>(`/v1/shares/${encodeURIComponent(shareId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      });
+    }
+    if (method === "share_view_rotate_token" && typeof rpcArgs.shareId === "string") {
+      const { shareId, ...body } = rpcArgs;
+      return cloudBridge.authedJson<T>(`/v1/shares/${encodeURIComponent(shareId)}/rotate-token`, {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+    }
+    if (method === "share_view_delete" && typeof rpcArgs.shareId === "string") {
+      return cloudBridge.authedJson<T>(`/v1/shares/${encodeURIComponent(rpcArgs.shareId)}`, {
+        method: "DELETE",
+      });
+    }
+    if (method === "space_share_views_list" && typeof rpcArgs.spaceId === "string") {
+      const qs = new URLSearchParams();
+      if (typeof rpcArgs.kind === "string" && rpcArgs.kind) qs.set("kind", rpcArgs.kind);
+      if (typeof rpcArgs.q === "string" && rpcArgs.q.trim()) qs.set("q", rpcArgs.q.trim());
+      if (rpcArgs.pinnedOnly === true) qs.set("pinned", "1");
+      if (typeof rpcArgs.limit === "number") qs.set("limit", String(rpcArgs.limit));
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/shares${qs.toString() ? `?${qs.toString()}` : ""}`,
+      );
+    }
+    if (method === "space_share_view_pin" && typeof rpcArgs.spaceId === "string" && typeof rpcArgs.shareId === "string") {
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/shares/${encodeURIComponent(rpcArgs.shareId)}`,
+        { method: "PATCH", body: JSON.stringify({ spacePinned: rpcArgs.spacePinned === true }) },
+      );
+    }
+    if (method === "space_share_view_revoke" && typeof rpcArgs.spaceId === "string" && typeof rpcArgs.shareId === "string") {
+      return cloudBridge.authedJson<T>(
+        `/v1/spaces/${encodeURIComponent(rpcArgs.spaceId)}/shares/${encodeURIComponent(rpcArgs.shareId)}`,
+        { method: "DELETE" },
+      );
+    }
     if (typeof rpcArgs.spaceId === "string") {
       const teamUrl = "/v1/spaces/" + encodeURIComponent(rpcArgs.spaceId);
       if (method === "space_leave") return cloudBridge.authedJson<T>(teamUrl + "/leave", {method:"POST",body:"{}"});

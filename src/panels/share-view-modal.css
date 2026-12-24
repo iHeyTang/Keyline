@@ -1,0 +1,293 @@
+/* Keyline Share View Snapshot Modal (`ShareViewModal.tsx`) */
+
+.kl-share-modal .keyline-modal-panel {
+  width: min(920px, 94vw);
+  max-height: 88vh;
+}
+
+.kl-share-modal-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.92fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.kl-share-col {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+}
+
+.kl-share-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kl-share-field-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--keyline-text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.kl-share-field-sub {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-input,
+.kl-share-textarea,
+.kl-share-select {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 10px;
+  border: 1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.14));
+  background: var(--keyline-surface-input, var(--keyline-surface-elevated, #ffffff));
+  color: var(--keyline-text-primary);
+  padding: 8px 11px;
+  font-size: 13px;
+  font-family: inherit;
+  outline: none;
+}
+
+.kl-share-input:focus,
+.kl-share-textarea:focus,
+.kl-share-select:focus {
+  border-color: var(--keyline-accent, #2563eb);
+}
+
+.kl-share-textarea {
+  resize: vertical;
+  min-height: 54px;
+}
+
+.kl-share-box {
+  border-radius: 12px;
+  border: 1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.09));
+  background: var(--keyline-surface-subtle, rgba(0, 0, 0, 0.02));
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kl-share-box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.kl-share-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kl-share-preset-btn {
+  border: 1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.12));
+  background: var(--keyline-surface-elevated, #ffffff);
+  color: var(--keyline-text-secondary);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.kl-share-preset-btn:hover {
+  color: var(--keyline-text-primary);
+  border-color: var(--keyline-accent, #2563eb);
+}
+
+.kl-share-turn-list,
+.kl-share-check-list {
+  max-height: 165px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+
+.kl-share-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--keyline-surface-elevated, #ffffff);
+  border: 1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.06));
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.kl-share-check-row[data-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.kl-share-check-copy {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kl-share-check-title {
+  color: var(--keyline-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kl-share-check-meta {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kl-share-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.kl-share-audit {
+  border-radius: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.09));
+  background: var(--keyline-surface-subtle, rgba(0, 0, 0, 0.02));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.kl-share-audit[data-tone="ok"] {
+  border-color: rgba(16, 185, 129, 0.28);
+  background: rgba(16, 185, 129, 0.06);
+}
+
+.kl-share-audit[data-tone="warn"] {
+  border-color: rgba(245, 158, 11, 0.34);
+  background: rgba(245, 158, 11, 0.07);
+}
+
+.kl-share-audit-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-findings {
+  margin: 0;
+  padding-left: 16px;
+  max-height: 92px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--keyline-text-secondary);
+}
+
+.kl-share-mode-switch {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.kl-share-mode-btn {
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.12));
+  background: var(--keyline-surface-elevated, #ffffff);
+  color: var(--keyline-text-secondary);
+  font-size: 12px;
+  font-weight: 560;
+  cursor: pointer;
+  text-align: center;
+}
+
+.kl-share-mode-btn[aria-pressed="true"] {
+  border-color: var(--keyline-accent, #2563eb);
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 10%, var(--keyline-surface-elevated, #ffffff));
+  color: var(--keyline-accent, #2563eb);
+}
+
+.kl-share-result-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.kl-share-link-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--keyline-border-subtle, rgba(0, 0, 0, 0.1));
+  background: var(--keyline-surface-subtle, rgba(0, 0, 0, 0.025));
+}
+
+.kl-share-link-url {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12px;
+  color: var(--keyline-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-share-error {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: rgba(239, 68, 68, 0.1);
+  color: #dc2626;
+  font-size: 12.5px;
+}
+
+.kl-share-views-filter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.kl-share-kind-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 560;
+  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 10%, transparent);
+  color: var(--keyline-accent, #2563eb);
+  margin-right: 6px;
+}
+
+@media (max-width: 760px) {
+  .kl-share-modal-grid {
+    grid-template-columns: 1fr;
+  }
+}

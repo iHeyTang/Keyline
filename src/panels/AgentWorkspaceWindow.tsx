@@ -281,6 +281,7 @@ import { JoinSpaceModal, type JoinedTeam } from "./SpaceCollaborationModal";
 import type { ResourceTarget } from "./marketplace-resources";
 import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
 import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
+import { ShareViewModal, type ShareViewModalTarget } from "./ShareViewModal";
 import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
@@ -656,6 +657,10 @@ export function AgentWorkspaceWindow({
   }, [marketplaceInspectTarget, bundle?.activeOrgId]);
   const [marketplaceShareOpen, setMarketplaceShareOpen] = useState(false);
   const [marketplaceShareInitial, setMarketplaceShareInitial] = useState<TemplateShareInitialSelection | null>(null);
+  const [shareViewTarget, setShareViewTarget] = useState<ShareViewModalTarget | null>(null);
+  const openShareViewModal = useCallback((target: ShareViewModalTarget) => {
+    setShareViewTarget(target);
+  }, []);
   const [marketplaceRefreshSeq, setMarketplaceRefreshSeq] = useState(0);
   const [marketplaceInitialKind, setMarketplaceInitialKind] = useState<string | null>(null);
   const [marketplaceSkills, setMarketplaceSkills] = useState<AgentSkill[]>([]);
@@ -7227,6 +7232,14 @@ export function AgentWorkspaceWindow({
         onChangeProject={handleMoveMatterToProject}
         onRequestOwnerChange={setPendingOwnerChange}
         onRenameMatter={handleRenameMatter}
+        onShareMatter={isTauri() ? (targetMatter) => {
+          openShareViewModal({
+            kind: "conversation",
+            sourceType: "matter",
+            rootTaskId: targetMatter.task.id,
+            defaultTitle: targetMatter.task.title,
+          });
+        } : undefined}
         onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
         onRefresh={(rootTaskId) => {
           void loadBundle();
@@ -7440,6 +7453,7 @@ export function AgentWorkspaceWindow({
         setSchedToolDraft(initialToolDraft(tool, input ? JSON.stringify(input) : ""));
       }}
       onShareTool={(tool) => openTemplateShareModal({ toolIds: [tool.id] })}
+      onShareToolSurface={isTauri() ? openShareViewModal : undefined}
       onSharePlaybook={(playbook) => openTemplateShareModal({ playbookIds: [playbook.id] })}
     />
   );
@@ -7570,6 +7584,15 @@ export function AgentWorkspaceWindow({
       tools={bundle?.tools ?? []}
       busyByAgent={effectiveActiveRunCounts.byAgent}
       onOpenToolInSidebar={canOpenToolInSidebar ? openToolInConversationSidebar : undefined}
+      onShareInlineTool={isTauri() ? ({ toolId, toolSlug, toolTitle, surface }) => {
+        openShareViewModal({
+          kind: "tool_surface",
+          toolId,
+          toolSlug,
+          toolTitle,
+          surface,
+        });
+      } : undefined}
     >
     <div
       className="pp-desk"
@@ -8650,6 +8673,29 @@ export function AgentWorkspaceWindow({
               ) : undefined}
               actions={(
                 <>
+                  {isTauri() && currentChannel && hasRuns && (
+                    <Tooltip
+                      content={tr("将当前对话流与内嵌工具界面生成只读分享快照", "Create a read-only snapshot of this conversation")}
+                      placement="down"
+                      renderAnchor={(props) => (
+                        <Button
+                          {...props}
+                          variant="glass"
+                          size="small"
+                          onClick={() => {
+                            openShareViewModal({
+                              kind: "conversation",
+                              sourceType: "channel",
+                              channelId: currentChannel.id,
+                              defaultTitle: currentChannel.title || primaryAgent?.name || tr("对话流快照", "Conversation Snapshot"),
+                            });
+                          }}
+                        >
+                          {tr("分享对话", "Share")}
+                        </Button>
+                      )}
+                    />
+                  )}
                   <div className="pp-header-more" ref={chatMenuRef}>
                     <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
                       <button
@@ -11300,6 +11346,23 @@ export function AgentWorkspaceWindow({
           );
         }}
         onOpenCloudSignIn={() => setAccountAuthModal({ open: true, nativeDialog: true })}
+      />
+      <ShareViewModal
+        open={Boolean(shareViewTarget)}
+        target={shareViewTarget}
+        teams={directory.teams}
+        cloudSignedIn={Boolean(cloudStatus?.signedIn)}
+        onTeamCreated={directory.add}
+        onOpenCloudSignIn={() => setAccountAuthModal({ open: true, nativeDialog: true })}
+        onClose={() => setShareViewTarget(null)}
+        onPublished={(res) => {
+          sharingChanged();
+          showDotWhisper(
+            res.share.publicEnabled
+              ? tr("已生成公开只读分享链接", "Public read-only share link created")
+              : tr("已分享给所选团队", "Shared with selected teams"),
+          );
+        }}
       />
       <TemplateRemixModal
         target={marketplaceInspectTarget}

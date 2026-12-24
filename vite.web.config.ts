@@ -34,6 +34,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         index: resolve(import.meta.dirname, "web.html"),
+        share: resolve(import.meta.dirname, "share.html"),
       },
     },
   },
@@ -48,6 +49,14 @@ export default defineConfig({
         ws: true,
       },
       "/health": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+      },
+      "/share": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+      },
+      "/s": {
         target: "http://127.0.0.1:8787",
         changeOrigin: true,
       },

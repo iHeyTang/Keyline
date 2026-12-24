@@ -25,6 +25,8 @@ const ACCOUNT_METHODS = new Set([
   "team_list", "team_create", "team_join", "space_detail_get", "space_members_list", "space_invites_list",
   "space_invite_preview", "space_invite_create", "space_invite_revoke", "space_member_update_role", "space_member_remove",
   "personal_resources",
+  "share_view_list_mine", "share_view_update", "share_view_rotate_token", "share_view_delete",
+  "space_share_views_list", "space_share_view_pin", "space_share_view_revoke",
 ]);
 
 function record(value: unknown): Params {
