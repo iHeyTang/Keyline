@@ -100,40 +100,6 @@ export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy,
               {formatCny(prepaid.balanceCny)}
             </strong>
           </div>
-          {freeAllowance?.enabled && (
-            <>
-              <div className="rt-quota-head">
-                <span className="rt-quota-head-label">{tr("免费体验额度", "Free trial")}</span>
-                <span className="rt-quota-head-label">{weeklyResetLabel(freeAllowance.resetsAt)}</span>
-              </div>
-              <div className="rt-ai-counter">
-                <span className="rt-quota-row-label">{tr("7 天", "7 days")}</span>
-                <div
-                  className="rt-quota-bar-track"
-                  role="meter"
-                  aria-label={tr("免费体验剩余额度", "Remaining free trial quota")}
-                  aria-valuenow={Number(freeAllowance.remainingPercent.toFixed(2))}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <div
-                    className="rt-quota-bar-fill"
-                    data-tone={quotaWindowTone({
-                      id: "free-trial",
-                      label: "7d",
-                      usedPercent: 100 - freeAllowance.remainingPercent,
-                      remainingPercent: freeAllowance.remainingPercent,
-                      status: freeAllowance.remainingPercent <= 0 ? "limit_reached" : freeAllowance.remainingPercent <= 10 ? "warning" : "ok",
-                    })}
-                    style={{ width: freeAllowance.remainingPercent + "%" }}
-                  />
-                </div>
-                <span className="rt-quota-row-pct">
-                  {formatQuotaPercent(freeAllowance.remainingPercent)}
-                </span>
-              </div>
-            </>
-          )}
         </div>
       ) : tokens ? (
         <div className="rt-quota-strip">

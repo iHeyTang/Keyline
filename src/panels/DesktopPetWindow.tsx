@@ -44,6 +44,7 @@ import {
   formatApprovalDisplayTitle,
   isRejectApprovalOption,
   requiresFullApprovalDetails,
+  resolveApprovalSideChatParentTaskId,
 } from "../shared/approval-presentation";
 import { detectSystemPermissionFromMessage } from "../shared/system-permissions";
 import { tr as i18nTr, useI18n } from "../shared/i18n";
@@ -75,6 +76,7 @@ import "./desktop-pet.css";
 interface GlobalPetBundle {
   organizations?: Organization[];
   activeOrgId: string | null;
+  sideChatChannels?: { id: string; title?: string; parentTaskId?: string }[];
   agents: AgentProfile[];
   matters: MatterSummary[];
   inbox: InboxItem[];
@@ -1206,10 +1208,14 @@ export function DesktopPetWindow() {
       for (const ap of pendingApprovals) {
         if (seen.has(ap.id)) continue;
         const agent = agentsById.get(ap.agentId);
-        const matterTitle = ap.rootTaskId ? mattersById.get(ap.rootTaskId)?.task.title?.trim() : undefined;
+        const sideChatMap = new Map((bundle?.sideChatChannels ?? []).map((c) => [c.id, c]));
+        const sideChatParentId = resolveApprovalSideChatParentTaskId(ap, sideChatMap);
+        const matterTitle = (ap.rootTaskId ? mattersById.get(ap.rootTaskId)?.task.title?.trim() : undefined)
+          || (sideChatParentId ? mattersById.get(sideChatParentId)?.task.title?.trim() : undefined);
         const payload = buildApprovalNotificationPayload(ap, {
           agentName: agent?.name,
           matterTitle,
+          channelsById: sideChatMap,
         });
         void invoke("desktop_notify", payload).catch(() => {});
       }

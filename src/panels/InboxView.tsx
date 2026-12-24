@@ -142,6 +142,7 @@ export function InboxView({
   pendingItems,
   agents,
   channels = [],
+  sideChatChannels = [],
   externalChannelLinks = [],
   matters = [],
   onRefresh,
@@ -153,6 +154,7 @@ export function InboxView({
   pendingItems: InboxItem[];
   agents: AgentProfile[];
   channels?: Channel[];
+  sideChatChannels?: Channel[];
   externalChannelLinks?: ExternalChannelLink[];
   matters?: MatterSummary[];
   onRefresh: () => Promise<void> | void;
@@ -163,7 +165,7 @@ export function InboxView({
     note?: string,
     extra?: ApprovalResolveExtra,
   ) => Promise<ApprovalResolveOutcome | void> | void;
-  onOpenMatter: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string }) => void;
+  onOpenMatter: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; sideChatChannelId?: string }) => void;
   onOpenChannel: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onOpenLink: (url: string) => void;
 }) {
@@ -202,10 +204,12 @@ export function InboxView({
     () => new Map(agents.map((a) => [a.id, a])),
     [agents],
   );
-  const channelsById = useMemo(
-    () => new Map(channels.map((c) => [c.id, c])),
-    [channels],
-  );
+  const channelsById = useMemo(() => {
+    const map = new Map<string, Channel>();
+    for (const c of channels) map.set(c.id, c);
+    for (const sc of sideChatChannels) map.set(sc.id, sc);
+    return map;
+  }, [channels, sideChatChannels]);
   const externalChannelLinksById = useMemo(
     () => new Map(externalChannelLinks.map((link) => [link.channelId, link])),
     [externalChannelLinks],
@@ -398,6 +402,7 @@ export function InboxView({
         onOpenMatter(source.target.rootTaskId, {
           approvalId: source.target.approvalId,
           documentId: source.target.documentId,
+          ...(source.target.sideChatChannelId ? { sideChatChannelId: source.target.sideChatChannelId } : {}),
         });
       }
       return;

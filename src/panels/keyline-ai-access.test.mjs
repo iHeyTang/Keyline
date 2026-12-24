@@ -169,8 +169,7 @@ test("Built-in settings display prepaid compute balance and optional free trial 
   assert.match(withTrial, /¥50\.00/);
   assert.match(withTrial, /¥40\.00/);
   assert.match(withTrial, /¥10\.00/);
-  assert.match(withTrial, /75%/);
-  assert.doesNotMatch(withTrial, /Vista|Token|余额不足|Low balance/);
+  assert.doesNotMatch(withTrial, /Vista|Token|余额不足|Low balance|免费体验额度|Free trial|role="meter"/);
 
   const noTrialExhausted = render({
     prepaid: {

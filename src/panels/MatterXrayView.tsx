@@ -584,6 +584,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   preferredBrowserTabId,
   browserRevealRequest,
   onConsumeBrowserReveal,
+  sideChatRevealRequest,
+  onConsumeSideChatReveal,
   browserOccluded = false,
   tools = [],
   workspaceOrgId,
@@ -690,6 +692,8 @@ export const MatterXrayView = memo(function MatterXrayView({
   preferredBrowserTabId?: string | null;
   browserRevealRequest?: { tabId?: string; nonce: number } | null;
   onConsumeBrowserReveal?: () => void;
+  sideChatRevealRequest?: { channelId: string; approvalId?: string; nonce: number } | null;
+  onConsumeSideChatReveal?: () => void;
   browserOccluded?: boolean;
   tools?: readonly ToolRegistryRecord[];
   workspaceOrgId?: string;
@@ -1557,6 +1561,14 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, [embedded, matterId]);
 
   const matterDocsForSidebar = useMemo(() => xray?.documents ?? [], [xray?.documents]);
+  const matterMentionDocs = useMemo<ComposerDocumentItem[]>(
+    () => matterDocsForSidebar.map((doc) => ({
+      id: doc.id,
+      title: doc.title,
+      kind: doc.kind,
+    })),
+    [matterDocsForSidebar],
+  );
   const taskFilesRefreshToken = matter
     ? `${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${matterDocsForSidebar.length}:${workspaceRefreshSeq}`
     : "";
@@ -1645,12 +1657,42 @@ export const MatterXrayView = memo(function MatterXrayView({
     ownerAgentId: matter?.ownerAgentId,
     agents,
     agentsById,
+    runtimeProviders,
+    projects,
+    playbooks,
+    availableSkills,
+    mentionDocuments: matterMentionDocs,
+    approvals,
+    logsByRun,
+    focusedApprovalId,
+    onConsumeFocusedApproval,
+    onLoadLogs,
     onOpenLink,
+    onOpenBrowserTab: openTaskBrowserTab,
     onResolveApproval,
+    onCancelAsyncCommand: onCancelAsyncCommand && matterId ? (jobId) => onCancelAsyncCommand(jobId, matterId) : undefined,
+    onFetchAsyncCommandStatus,
+    onCancelWakeupWatch: onCancelWakeupWatch && matterId ? (watchId) => onCancelWakeupWatch(watchId, matterId) : undefined,
+    onCheckWakeupWatchNow: onCheckWakeupWatchNow && matterId ? (watchId) => onCheckWakeupWatchNow(watchId, matterId) : undefined,
+    onTriggerWakeupWatchNow: onTriggerWakeupWatchNow && matterId ? (watchId) => onTriggerWakeupWatchNow(watchId, matterId) : undefined,
     onBindSideChatTab: handleBindTaskSideChatTab,
     onReferenceToMainTask: handleReferenceFromSideChat,
     onCreateNewTask: onOpenNewTask,
   });
+
+  useEffect(() => {
+    if (embedded || !sideChatRevealRequest || !matterId) return;
+    taskSideChatExt.refreshChannels();
+    openTaskSideChatTab(sideChatRevealRequest.channelId);
+    onConsumeSideChatReveal?.();
+  }, [
+    embedded,
+    sideChatRevealRequest,
+    matterId,
+    taskSideChatExt.refreshChannels,
+    openTaskSideChatTab,
+    onConsumeSideChatReveal,
+  ]);
 
   const handleOpenPluginSidebarPanel = useCallback((pluginSlug: string, panelId: string) => {
     taskSidebar.openExtension(`plugin:${pluginSlug}:${panelId}`);
@@ -2294,15 +2336,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   const activeMentionAgents = useMemo(
     () => agents.filter((a) => !a.archived),
     [agents],
-  );
-
-  const matterMentionDocs = useMemo<ComposerDocumentItem[]>(
-    () => (xray?.documents ?? []).map((doc) => ({
-      id: doc.id,
-      title: doc.title,
-      kind: doc.kind,
-    })),
-    [xray?.documents],
   );
 
   const handleSearchMatterWorkspaceFiles = useCallback(async (query: string): Promise<WorkspaceFileEntry[]> => {

@@ -1,7 +1,7 @@
 import { parseMaterialInput } from "./material-input.ts";
 import { parseToolRecommendation } from "./tool-recommendation.ts";
 import { randomUUID } from "node:crypto";
-import { createSideChatChannelId } from "./task-side-chat.ts";
+import { createSideChatChannelId, isSideChatChannelRef } from "./task-side-chat.ts";
 import { cpSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { localRuntimePath } from "./windows-path.ts";
@@ -2528,6 +2528,21 @@ export class WorkspaceStore {
     return rows.map((row) => this.attachMembers(row));
   }
 
+  listSideChatChannels(includeArchived = false, orgId?: string): Channel[] {
+    const conditions: string[] = ["parent_task_id IS NOT NULL"];
+    const params: (string | number)[] = [];
+    if (!includeArchived) conditions.push("archived = 0");
+    if (orgId) {
+      conditions.push("org_id = ?");
+      params.push(orgId);
+    }
+    const rows = this.db.prepare(`SELECT * FROM channels
+      WHERE ${conditions.join(" AND ")}
+      ORDER BY last_activity_at DESC`)
+      .all(...params) as unknown as ChannelRow[];
+    return rows.map((row) => this.attachMembers(row));
+  }
+
   findChannel(id: string): Channel | undefined {
     const row = this.db.prepare("SELECT * FROM channels WHERE id = ?").get(assertId(id, "频道标识")) as ChannelRow | undefined;
     return row ? this.attachMembers(row) : undefined;
@@ -2945,7 +2960,7 @@ export class WorkspaceStore {
   // --- Approval Queue & Structured Decision Cards ---
 
   createApproval(input: ApprovalRequestInput, at = Date.now()): ApprovalRequest {
-    this.getChannel(input.channelId);
+    const channel = this.getChannel(input.channelId);
     this.getAgent(input.agentId);
     if (!APPROVAL_ACTIONS.includes(input.actionKind)) throw new Error("审批动作类型无效。");
     const runId = input.runId ? assertId(input.runId, "运行标识") : null;
@@ -2957,12 +2972,34 @@ export class WorkspaceStore {
     const options = normalizeDecisionOptions(input.options);
     const detail = normalizeJsonObject(input.detail, "审批详情");
     const rootTaskId = this.resolveRootTaskId(input.taskId, input.rootTaskId);
+    const enrichedDetail: Record<string, unknown> = { ...detail };
+    if (!rootTaskId && isSideChatChannelRef(channel)) {
+      const sideChatParentTaskId = channel.parentTaskId
+        || (typeof enrichedDetail.sideChatParentTaskId === "string" && enrichedDetail.sideChatParentTaskId.trim()
+          ? enrichedDetail.sideChatParentTaskId.trim()
+          : undefined);
+      if (sideChatParentTaskId) {
+        if (typeof enrichedDetail.sideChatParentTaskId !== "string" || !enrichedDetail.sideChatParentTaskId.trim()) {
+          enrichedDetail.sideChatParentTaskId = sideChatParentTaskId;
+        }
+        if (typeof enrichedDetail.projectId !== "string" || !enrichedDetail.projectId.trim()) {
+          const parentRow = this.db.prepare("SELECT project_id AS projectId FROM background_tasks WHERE id = ?")
+            .get(sideChatParentTaskId) as { projectId: string | null } | undefined;
+          if (parentRow?.projectId) {
+            enrichedDetail.projectId = parentRow.projectId;
+          }
+        }
+      }
+      if (channel.title && (typeof enrichedDetail.sideChatChannelTitle !== "string" || !enrichedDetail.sideChatChannelTitle.trim())) {
+        enrichedDetail.sideChatChannelTitle = channel.title;
+      }
+    }
     const id = randomUUID();
     this.db.prepare(`INSERT INTO approval_requests
       (id, channel_id, task_id, root_task_id, run_id, agent_id, action_kind, title, summary, attempted_json, options_json, detail_json, status, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`)
       .run(id, input.channelId, input.taskId ?? null, rootTaskId, runId, input.agentId, input.actionKind,
-        title, summary, JSON.stringify(attempted), JSON.stringify(options), JSON.stringify(detail), at);
+        title, summary, JSON.stringify(attempted), JSON.stringify(options), JSON.stringify(enrichedDetail), at);
     const row = this.db.prepare("SELECT * FROM approval_requests WHERE id = ?").get(id) as ApprovalRow;
     return approvalFromRow(row);
   }

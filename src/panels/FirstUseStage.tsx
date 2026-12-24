@@ -270,7 +270,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
     {ai.prepaid.bonusCny > 0 && ai.prepaid.nextBonusExpiresAt && <> · {tr("含赠送额度，{time} 到期", "Includes bonus, expires {time}", {
       time: formatDateTime(ai.prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
     })}</>}
-    {ai.freeAllowance?.enabled && <> · {tr("免费体验剩余 {n}%", "Free trial {n}% remaining", { n: Math.round(ai.freeAllowance.remainingPercent) })}</>}
   </p> : remaining !== undefined && <p>
     {tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}
     {weeklyReset !== undefined && <> · {weeklyResetLabel(weeklyReset)}</>}

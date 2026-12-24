@@ -1,6 +1,6 @@
 import { partnerCreationReply } from "../../packages/agent/partner-creation-reply";
 import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useState, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
@@ -51,6 +51,7 @@ import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { SelectableMessageFrame } from "./ConversationShareSelectBar";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
+import { parseChatSystemNotice, type ChatSystemNotice } from "../shared/chat-system-notice";
 import { useI18n } from "../shared/i18n";
 import { clockFormatter, ExternalOriginGlyph } from "./workspace-window-helpers";
 
@@ -101,6 +102,12 @@ export interface ChatTurnRowProps {
   onOpenDocumentInSidebar: (doc: MatterDocument) => void;
   onOpenMatterInSidebar: (rootTaskId: string) => void;
   onRequestExternalSend: (payload: ExternalSendRequestPayload) => void;
+  renderAssistantExtraActions?: (ctx: {
+    run: Run;
+    message: Snapshot["messages"][number];
+    text: string;
+    isLatestReply: boolean;
+  }) => ReactNode;
   shareSelect?: {
     active: boolean;
     selectedIds: ReadonlySet<string>;
@@ -146,6 +153,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   onOpenDocumentInSidebar,
   onOpenMatterInSidebar,
   onRequestExternalSend,
+  renderAssistantExtraActions,
   shareSelect,
 }: ChatTurnRowProps) {
   const { tr } = useI18n();
@@ -154,6 +162,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   const [editRefs, setEditRefs] = useState<BrowserReference[]>([]);
   const editText = [editDraft.trim(), editRefs.map(formatBrowserReference).join("\n")].filter(Boolean).join("\n\n");
   const [resendingEdit, setResendingEdit] = useState(false);
+  const [expandedSystemNoticeIds, setExpandedSystemNoticeIds] = useState<Record<string, boolean>>({});
 
   const { prompts, visibleReplies, combinedReplyText } = useMemo(() => {
     const nextPrompts: Snapshot["messages"] = [];
@@ -206,13 +215,71 @@ export const ChatTurnRow = memo(function ChatTurnRow({
     || Boolean(run.runtimeKind && run.runtimeKind !== "builtin_api")
     || (run.cliLogCount ?? 0) > 0;
 
+  const promptNotices = useMemo(() => {
+    const map = new Map<string, ChatSystemNotice>();
+    for (const msg of prompts) {
+      const notice = parseChatSystemNotice(msg);
+      if (notice) map.set(msg.id, notice);
+    }
+    return map;
+  }, [prompts]);
+  const hasHumanPrompts = prompts.some((msg) => !promptNotices.has(msg.id));
+
   return (
     <div
       className="agent-turn pp-paperclip-turn"
-      data-nav-turn={prompts.length ? run.id : undefined}
+      data-nav-turn={hasHumanPrompts ? run.id : undefined}
       data-historical={isHistorical ? "true" : undefined}
     >
       {prompts.map((msg) => {
+        const systemNotice = promptNotices.get(msg.id);
+        if (systemNotice) {
+          const isOpen = Boolean(expandedSystemNoticeIds[msg.id]);
+          return (
+            <div
+              key={msg.id}
+              data-message-id={msg.id}
+              className="pp-thread-system-event"
+              data-tone={systemNotice.tone}
+              data-expanded={isOpen || undefined}
+              role="status"
+            >
+              <div className="pp-thread-system-bar">
+                <span className="pp-thread-system-rule" aria-hidden="true" />
+                <button
+                  type="button"
+                  className="pp-thread-system-trigger"
+                  aria-expanded={isOpen}
+                  onClick={() => setExpandedSystemNoticeIds((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))}
+                >
+                  <span className="pp-thread-system-icon" data-tone={systemNotice.tone} aria-hidden="true">
+                    {systemNotice.icon === "alert" ? (
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M8 2.4 14 13.2H2L8 2.4Z" />
+                        <path d="M8 6.4v3" />
+                        <circle cx="8" cy="11.4" r="0.6" fill="currentColor" stroke="none" />
+                      </svg>
+                    ) : (
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="8" cy="8" r="5.6" />
+                        <path d="M8 4.8v3.4l2.2 1.3" />
+                      </svg>
+                    )}
+                  </span>
+                  <span className="pp-thread-system-label">{systemNotice.label}</span>
+                  <time className="pp-thread-system-time">{formatRelativeDay(msg.createdAt)}</time>
+                  <span className="pp-trace-chev" data-open={isOpen || undefined} aria-hidden="true">›</span>
+                </button>
+                <span className="pp-thread-system-rule" aria-hidden="true" />
+              </div>
+              {isOpen && (
+                <div className="pp-thread-system-detail" role="region" aria-label={tr("通知详情", "Notice details")} tabIndex={0}>
+                  {systemNotice.detail}
+                </div>
+              )}
+            </div>
+          );
+        }
         const display = resolveExternalMessageDisplay(msg, currentExternalLink);
         const originBadge = display.badge;
         const cleanBody = display.bodyText;
@@ -481,6 +548,12 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                           </button>
                         )}
                       />
+                      {run.status !== "running" && renderAssistantExtraActions?.({
+                        run,
+                        message: msg,
+                        text: msg.text,
+                        isLatestReply: replyIdx === visibleReplies.length - 1,
+                      })}
                       {run.status !== "running" && replyIdx === visibleReplies.length - 1 && (
                         <TurnDetailsButton
                           run={run}
@@ -682,7 +755,11 @@ export const ChatTurnRow = memo(function ChatTurnRow({
               currentProviderId={run.runtimeProviderId ?? runProvider?.id}
               onContinue={() => onRecoverRun(
                 run,
-                prompts.map((p) => p.text.trim()).filter(Boolean).join("\n"),
+                prompts
+                  .filter((p) => !promptNotices.has(p.id))
+                  .map((p) => p.text.trim())
+                  .filter(Boolean)
+                  .join("\n"),
               )}
             />
           ) : (

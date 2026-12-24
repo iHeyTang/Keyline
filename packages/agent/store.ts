@@ -1749,9 +1749,10 @@ export class AgentStore {
         if (request.topicAnchorId !== undefined && !text.trim() && !attachments.length) {
           throw new Error("请输入消息或添加附件。");
         }
+        const senderType = request.senderType === "system" ? "system" : "user";
         this.db.prepare(`INSERT INTO messages
           (id, run_id, role, text, attachments, created_at, reply_to, channel_id, sender_type, mentions_json, external_origin_json)
-          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, 'user', ?, ?)`)
+          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(
             userId,
             id,
@@ -1760,6 +1761,7 @@ export class AgentStore {
             at,
             replyTo ?? null,
             channel.id,
+            senderType,
             JSON.stringify(mentions),
             request.externalOrigin ? JSON.stringify(request.externalOrigin) : null,
           );
