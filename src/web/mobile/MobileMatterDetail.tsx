@@ -28,6 +28,7 @@ import {
   buildAutonomousWorkHeadline,
   buildMatterAutonomousWorkModel,
   formatAutonomousDurationLabel,
+  formatAutonomousRoundTime,
   getAutonomousRecentRounds,
   type MatterAutonomousWorkGroup,
 } from "../../shared/matter-autonomous-work.ts";
@@ -319,21 +320,14 @@ function MobileAutonomousWorkRow({
         </button>
 
         {showRecentCompactRail && (
-          <div className="m-autowork-recent" role="status" aria-live="polite">
-            {recentProgress.hiddenEarlierCount > 0 && (
-              <button
-                type="button"
-                className="m-autowork-earlier"
-                onClick={() => setExpanded(true)}
-              >
-                {tr("已收起前 {count} 轮 · 点此展开全部", "{count} earlier rounds folded · Expand all", {
-                  count: recentProgress.hiddenEarlierCount,
-                })}
-              </button>
-            )}
+          <ol className="m-autowork-recent" role="status" aria-live="polite">
             {recentProgress.visibleRounds.map((round) => {
               const isTailRound = round === tail;
               const isLive = isTailRound && isInProgress;
+              const isWarn = round.status === "failed"
+                || round.outcomeTrigger?.tone === "warn"
+                || round.outcomeTrigger?.tone === "error";
+              const timeLabel = formatAutonomousRoundTime(round);
               const metaTag = isTailRound && isWaitingPhase
                 ? (group.activeCommands.length > 0 ? tr("后台运行中", "Running in bg") : tr("监听等待中", "Watching"))
                 : isTailRound && isRunningPhase
@@ -346,50 +340,80 @@ function MobileAutonomousWorkRow({
                     ? tr("后台执行：{label}", "Running: {label}", { label: group.activeCommands[0].label })
                     : round.wokenBy?.fullLabel || tr("正在推进…", "Working…"));
               return (
-                <button
-                  key={round.entry.id}
-                  type="button"
-                  className="m-autowork-recent-item"
-                  data-live={isLive || undefined}
-                  onClick={() => setExpanded(true)}
-                >
-                  <span className="m-autowork-recent-top">
-                    <strong>{tr("第 {n} 轮", "Round {n}", { n: round.roundNumber })}</strong>
-                    {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
-                  </span>
-                  <span className="m-autowork-recent-text">{lineText}</span>
-                </button>
+                <li key={round.entry.id} className="m-autowork-recent-li">
+                  <button
+                    type="button"
+                    className="m-autowork-recent-item"
+                    data-live={isLive || undefined}
+                    onClick={() => setExpanded(true)}
+                  >
+                    <span
+                      className="m-autowork-glyph"
+                      data-state={isLive ? "live" : isWarn ? "warn" : "done"}
+                      aria-hidden="true"
+                    >
+                      {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
+                    </span>
+                    <span className="m-autowork-recent-body">
+                      <span className="m-autowork-recent-top">
+                        {timeLabel && <time className="m-autowork-time-label">{timeLabel}</time>}
+                        {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                      </span>
+                      <span className="m-autowork-recent-text">{lineText}</span>
+                    </span>
+                  </button>
+                </li>
               );
             })}
-          </div>
+          </ol>
         )}
 
         {expanded && (
-          <div className="m-autowork-drawer" role="region" aria-label={tr("自主推进全过程", "Autonomous work rounds")}>
-            {group.rounds.map((round) => {
+          <div className="m-autowork-drawer" role="region" aria-label={tr("自主推进时间轴", "Autonomous work timeline")}>
+            {group.rounds.flatMap((round) => {
               const isTailRound = round === tail;
+              const isLive = isTailRound && isInProgress;
+              const isWarn = round.status === "failed"
+                || round.outcomeTrigger?.tone === "warn"
+                || round.outcomeTrigger?.tone === "error";
+              const roundTime = formatAutonomousRoundTime(round);
               const roundDur = formatAutonomousDurationLabel(round.durationMs);
               const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
               const suppressBody = isTailRound && (isDelivered || (isRunningPhase && group.tailStreamingFinal));
-              return (
-                <div key={round.entry.id} className="m-autowork-step">
-                  {round.wokenBy && (
+              const nodes: ReactNode[] = [];
+              if (round.wokenBy) {
+                nodes.push(
+                  <div key={`${round.entry.id}:wake`} className="m-autowork-tl-node m-autowork-tl-event">
+                    <span className="m-autowork-tl-event-dot" aria-hidden="true" />
                     <div className="m-autowork-wake">
                       <span>{round.wokenBy.fullLabel}</span>
                       <time>{formatMobileTime(round.wokenBy.at)}</time>
                     </div>
-                  )}
+                  </div>,
+                );
+              }
+              nodes.push(
+                <div key={round.entry.id} className="m-autowork-tl-node m-autowork-step">
+                  <span
+                    className="m-autowork-glyph"
+                    data-state={isLive ? "live" : isWarn ? "warn" : "done"}
+                    aria-hidden="true"
+                  >
+                    {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
+                  </span>
                   <div className="m-autowork-round-card">
                     <div className="m-autowork-round-head">
-                      <strong>{tr("第 {n} 轮", "Round {n}", { n: round.roundNumber })}</strong>
+                      {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
                       {isTailRound && isDelivered && (
                         <span className="m-pill is-ready">{tr("最终交付", "Final")}</span>
                       )}
-                      <span className="m-autowork-round-stats">
-                        {formatMobileTime(round.at)}
-                        {roundDur ? ` · ${roundDur}` : ""}
-                        {roundTok ? ` · ${roundTok}` : ""}
-                      </span>
+                      {(roundDur || roundTok) && (
+                        <span className="m-autowork-round-stats">
+                          {roundDur ?? ""}
+                          {roundDur && roundTok ? " · " : ""}
+                          {roundTok ?? ""}
+                        </span>
+                      )}
                     </div>
                     {round.runSummary && (
                       <MobileExecutionTrace
@@ -408,8 +432,9 @@ function MobileAutonomousWorkRow({
                       </div>
                     )}
                   </div>
-                </div>
+                </div>,
               );
+              return nodes;
             })}
           </div>
         )}

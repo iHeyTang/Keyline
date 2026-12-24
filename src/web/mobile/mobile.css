@@ -4747,21 +4747,29 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-autowork-recent {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding-inline-start: 10px;
-  border-inline-start: 1.5px solid var(--m-hairline);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.m-autowork-earlier {
-  appearance: none;
-  align-self: flex-start;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font-size: 11.5px;
-  color: var(--m-text-3, var(--m-text-2));
-  opacity: 0.85;
-  cursor: pointer;
+.m-autowork-recent-li {
+  position: relative;
+  padding-bottom: 8px;
+}
+
+.m-autowork-recent-li:last-child {
+  padding-bottom: 0;
+}
+
+.m-autowork-recent-li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 7.5px;
+  top: 20px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--m-hairline);
+  pointer-events: none;
 }
 
 .m-autowork-recent-item {
@@ -4770,11 +4778,35 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   background: transparent;
   padding: 2px 0;
   width: 100%;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: start;
+  text-align: left;
+  cursor: pointer;
+}
+
+.m-autowork-glyph {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 18px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--m-text-2);
+}
+
+.m-autowork-glyph[data-state="done"] { color: var(--m-success); }
+.m-autowork-glyph[data-state="warn"] { color: var(--m-warn); }
+
+.m-autowork-recent-body {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  text-align: left;
-  cursor: pointer;
+  min-width: 0;
 }
 
 .m-autowork-recent-top {
@@ -4783,6 +4815,12 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   gap: 6px;
   font-size: 11.5px;
   color: var(--m-text-2);
+}
+
+.m-autowork-time-label {
+  font-weight: 560;
+  color: var(--m-text-2);
+  font-variant-numeric: tabular-nums;
 }
 
 .m-autowork-meta-tag {
@@ -4808,16 +4846,52 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-autowork-drawer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
   margin-bottom: 10px;
-  padding-inline-start: 10px;
-  border-inline-start: 1.5px solid var(--m-hairline);
 }
 
-.m-autowork-step {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
+.m-autowork-tl-node {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+  align-items: start;
+  padding-bottom: 8px;
+}
+
+.m-autowork-tl-node:last-child {
+  padding-bottom: 0;
+}
+
+.m-autowork-tl-node:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 7.5px;
+  top: 24px;
+  bottom: -6px;
+  width: 1px;
+  background: var(--m-hairline);
+  pointer-events: none;
+}
+
+.m-autowork-tl-event:not(:last-child)::before {
+  top: 14px;
+  bottom: -6px;
+}
+
+.m-autowork-tl-event-dot {
+  position: relative;
+  z-index: 1;
+  justify-self: center;
+  width: 5px;
+  height: 5px;
+  margin-top: 7px;
+  border-radius: 999px;
+  background: var(--m-text-3, var(--m-text-2));
+  opacity: 0.5;
+}
+
+.m-autowork-step > .m-autowork-glyph {
+  margin-top: 8px;
 }
 
 .m-autowork-wake {

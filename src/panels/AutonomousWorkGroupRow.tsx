@@ -21,6 +21,7 @@ import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import {
   buildAutonomousWorkHeadline,
   formatAutonomousDurationLabel,
+  formatAutonomousRoundTime,
   getAutonomousRecentRounds,
   type AutonomousRoundTrigger,
   type MatterAutonomousWorkGroup,
@@ -338,8 +339,8 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
             aria-expanded={expanded}
             onClick={() => setExpanded((open) => !open)}
             title={expanded
-              ? tr("收起自主推进明细", "Collapse autonomous work rounds")
-              : tr("展开全部 {n} 轮推进记录与执行过程", "Expand all {n} rounds and execution traces", { n: group.rounds.length })}
+              ? tr("收起推进过程", "Collapse progress timeline")
+              : tr("展开完整推进过程与执行记录", "Expand full progress timeline and traces")}
           >
             {isInProgress && <span className="pp-trace-dot" aria-hidden="true" />}
             <span className="pp-trace-summary">{headline.primary}</span>
@@ -350,25 +351,14 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
           </button>
         </div>
 
-        {/* Compact 1-2 recent rounds rail while agent is actively working / waiting */}
+        {/* Compact 1-2 recent steps timeline while agent is actively working / waiting */}
         {showRecentCompactRail && (
           <div
-            className="pp-trace-rail pp-autowork-recent"
+            className="pp-autowork-recent"
             role="status"
             aria-live="polite"
             aria-label={tr("最近进展", "Recent progress")}
           >
-            {recentProgress.hiddenEarlierCount > 0 && (
-              <button
-                type="button"
-                className="pp-autowork-earlier-hint"
-                onClick={() => setExpanded(true)}
-              >
-                {tr("已收起前 {count} 轮 · 点击展开全部", "{count} earlier rounds folded · Expand all", {
-                  count: recentProgress.hiddenEarlierCount,
-                })}
-              </button>
-            )}
             <ol className="pp-autowork-recent-list">
               {recentProgress.visibleRounds.map((round) => {
                 const isTailRound = round === tail;
@@ -376,6 +366,7 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
                 const isWarnRow = round.status === "failed"
                   || round.outcomeTrigger?.tone === "warn"
                   || round.outcomeTrigger?.tone === "error";
+                const timeLabel = formatAutonomousRoundTime(round, { nowMs });
                 const metaTag = isTailRound && isWaitingPhase
                   ? (group.activeCommands.length > 0
                       ? tr("后台运行中", "Running in bg")
@@ -423,9 +414,7 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
                       </span>
                       <span className="pp-autowork-recent-content">
                         <span className="pp-autowork-recent-top">
-                          <span className="pp-autowork-round-label">
-                            {tr("第 {n} 轮", "Round {n}", { n: round.roundNumber })}
-                          </span>
+                          {timeLabel && <time className="pp-autowork-round-label">{timeLabel}</time>}
                           {metaTag && (
                             <span
                               className="pp-autowork-round-meta"
@@ -446,99 +435,138 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
           </div>
         )}
 
-        {/* Expanded full multi-round timeline drawer (all rounds + lazy per-round execution traces) */}
+        {/* Expanded full vertical timeline drawer (all steps + lazy per-step execution traces) */}
         {expanded && (
           <div
-            className="pp-trace-rail pp-autowork-drawer"
+            className="pp-autowork-drawer"
             role="region"
-            aria-label={tr("自主推进全过程", "Autonomous work rounds")}
+            aria-label={tr("自主推进时间轴", "Autonomous work timeline")}
             tabIndex={0}
           >
-            {group.rounds.map((round) => {
+            {group.rounds.flatMap((round) => {
               const isTailRound = round === tail;
+              const isLiveStep = isTailRound && isInProgress;
+              const isWarnStep = round.status === "failed"
+                || round.outcomeTrigger?.tone === "warn"
+                || round.outcomeTrigger?.tone === "error";
               const roundRun = round.runSummary
                 ? buildRunForRound(round.runSummary, round.entry.runSegment)
                 : undefined;
               const roundLogs = round.runSummary ? logsByRun[round.runSummary.runId] : undefined;
               const roundApprovals = entryApprovalsById.get(round.entry.id);
+              const roundTime = formatAutonomousRoundTime(round, { nowMs });
               const roundDur = formatAutonomousDurationLabel(round.durationMs);
               const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
               const suppressDuplicateBody = isTailRound && (isDelivered || (isRunningPhase && group.tailStreamingFinal));
 
-              return (
-                <div key={round.entry.id} className="pp-autowork-drawer-step">
-                  {round.wokenBy && (
+              const nodes: ReactNode[] = [];
+              if (round.wokenBy) {
+                nodes.push(
+                  <div key={`${round.entry.id}:wake`} className="pp-autowork-tl-node pp-autowork-tl-event">
+                    <span className="pp-autowork-tl-event-dot" data-tone={round.wokenBy.tone} aria-hidden="true" />
                     <AutonomousWakeRow trigger={round.wokenBy} formatThreadTime={formatThreadTime} />
-                  )}
-                  {round.continuityNotices.map((notice, idx) => (
-                    <div key={`${round.entry.id}:cont:${idx}`} className="pp-autowork-wake-row" data-tone={notice.tone}>
+                  </div>,
+                );
+              }
+              round.continuityNotices.forEach((notice, idx) => {
+                nodes.push(
+                  <div key={`${round.entry.id}:cont:${idx}`} className="pp-autowork-tl-node pp-autowork-tl-event">
+                    <span className="pp-autowork-tl-event-dot" data-tone={notice.tone} aria-hidden="true" />
+                    <div className="pp-autowork-wake-row" data-tone={notice.tone}>
                       <span className="pp-autowork-wake-label">{notice.label}</span>
                       <time className="pp-autowork-wake-time">{formatThreadTime(notice.displayAt)}</time>
                     </div>
-                  ))}
-                  <div className="pp-autowork-round-card" data-final={(isTailRound && isDelivered) || undefined}>
-                    <div className="pp-autowork-round-head">
-                      <span className="pp-autowork-round-title">
-                        {tr("第 {n} 轮", "Round {n}", { n: round.roundNumber })}
-                      </span>
-                      {isTailRound && isDelivered && (
-                        <span className="pp-autowork-round-badge" data-tone="ready">
-                          {tr("最终交付", "Final delivery")}
-                        </span>
+                  </div>,
+                );
+              });
+
+              nodes.push(
+                <div key={round.entry.id} className="pp-autowork-tl-node pp-autowork-drawer-step">
+                  <span
+                    className="pp-autowork-drawer-glyph"
+                    data-state={isLiveStep ? "live" : isWarnStep ? "warn" : "done"}
+                    aria-hidden="true"
+                  >
+                    {isLiveStep ? (
+                      <span className="pp-trace-dot" />
+                    ) : isWarnStep ? (
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                        <circle cx="8" cy="8" r="5.8" />
+                        <path d="M8 5.1v3.2" />
+                        <circle cx="8" cy="11.1" r="0.6" fill="currentColor" stroke="none" />
+                      </svg>
+                    ) : (
+                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M3.5 8.4 6.6 11.4 12.6 4.8" />
+                      </svg>
+                    )}
+                  </span>
+                  <div className="pp-autowork-drawer-body">
+                    <div className="pp-autowork-round-card" data-final={(isTailRound && isDelivered) || undefined}>
+                      <div className="pp-autowork-round-head">
+                        {roundTime && <time className="pp-autowork-round-title">{roundTime}</time>}
+                        {isTailRound && isDelivered && (
+                          <span className="pp-autowork-round-badge" data-tone="ready">
+                            {tr("最终交付", "Final delivery")}
+                          </span>
+                        )}
+                        {isTailRound && isWaitingPhase && (
+                          <span className="pp-autowork-round-badge" data-tone="accent">
+                            {tr("等待续跑", "Awaiting wake")}
+                          </span>
+                        )}
+                        {isTailRound && isRunningPhase && (
+                          <span className="pp-autowork-round-badge" data-tone="accent">
+                            {tr("执行中", "Running")}
+                          </span>
+                        )}
+                        {round.status === "failed" && (
+                          <span className="pp-autowork-round-badge" data-tone="error">
+                            {tr("受阻", "Failed")}
+                          </span>
+                        )}
+                        {(roundDur || roundTok) && (
+                          <span className="pp-autowork-round-stats">
+                            {roundDur && <span>{roundDur}</span>}
+                            {roundDur && roundTok && <span>·</span>}
+                            {roundTok && <span>{roundTok}</span>}
+                          </span>
+                        )}
+                      </div>
+
+                      {roundRun && (
+                        <div className="pp-autowork-round-trace">
+                          <RunExecutionTrace
+                            run={roundRun}
+                            matterTaskId={matterId}
+                            cliLogs={roundLogs}
+                            approvals={roundApprovals}
+                            finalReplyText={round.body || undefined}
+                            hasVisibleReply={Boolean(round.body)}
+                            disableLogStepFallback={Boolean(round.entry.hasPriorSegments)}
+                            onLoadLogs={onLoadLogs}
+                            onOpenLink={onOpenLink}
+                            onPreviewArtifact={onPreviewArtifact}
+                            onPreviewToolImage={onPreviewToolImage}
+                          />
+                        </div>
                       )}
-                      {isTailRound && isWaitingPhase && (
-                        <span className="pp-autowork-round-badge" data-tone="accent">
-                          {tr("等待续跑", "Awaiting wake")}
-                        </span>
+
+                      {round.body && !suppressDuplicateBody && (
+                        <div className="pp-autowork-round-body">
+                          <AgentMarkdown
+                            text={round.body}
+                            incomplete={round.status === "running"}
+                            superseded={!isTailRound || hasSubsequentConversation}
+                            onOpenLink={onOpenLink}
+                          />
+                        </div>
                       )}
-                      {isTailRound && isRunningPhase && (
-                        <span className="pp-autowork-round-badge" data-tone="accent">
-                          {tr("执行中", "Running")}
-                        </span>
-                      )}
-                      {round.status === "failed" && (
-                        <span className="pp-autowork-round-badge" data-tone="error">
-                          {tr("受阻", "Failed")}
-                        </span>
-                      )}
-                      <span className="pp-autowork-round-stats">
-                        <time>{formatThreadTime(round.at)}</time>
-                        {roundDur && <span>· {roundDur}</span>}
-                        {roundTok && <span>· {roundTok}</span>}
-                      </span>
                     </div>
-
-                    {roundRun && (
-                      <div className="pp-autowork-round-trace">
-                        <RunExecutionTrace
-                          run={roundRun}
-                          matterTaskId={matterId}
-                          cliLogs={roundLogs}
-                          approvals={roundApprovals}
-                          finalReplyText={round.body || undefined}
-                          hasVisibleReply={Boolean(round.body)}
-                          disableLogStepFallback={Boolean(round.entry.hasPriorSegments)}
-                          onLoadLogs={onLoadLogs}
-                          onOpenLink={onOpenLink}
-                          onPreviewArtifact={onPreviewArtifact}
-                          onPreviewToolImage={onPreviewToolImage}
-                        />
-                      </div>
-                    )}
-
-                    {round.body && !suppressDuplicateBody && (
-                      <div className="pp-autowork-round-body">
-                        <AgentMarkdown
-                          text={round.body}
-                          incomplete={round.status === "running"}
-                          superseded={!isTailRound || hasSubsequentConversation}
-                          onOpenLink={onOpenLink}
-                        />
-                      </div>
-                    )}
                   </div>
-                </div>
+                </div>,
               );
+              return nodes;
             })}
           </div>
         )}

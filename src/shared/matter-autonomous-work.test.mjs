@@ -5,7 +5,9 @@ import { classifyMatterTimelineItem } from "./matter-thread-presentation.ts";
 import {
   buildAutonomousWorkHeadline,
   buildMatterAutonomousWorkModel,
+  formatAutonomousDurationLabel,
   formatAutonomousRoundPreview,
+  formatAutonomousRoundTime,
   getAutonomousRecentRounds,
 } from "./matter-autonomous-work.ts";
 
@@ -165,7 +167,8 @@ test("collapses consecutive async_command_completed rounds into one delivered au
 
   const headline = buildAutonomousWorkHeadline(group);
   assert.equal(headline.tone, "delivered");
-  assert.match(headline.primary, /自主推进 3 轮/);
+  assert.equal(headline.primary, "查看推进过程");
+  assert.doesNotMatch(headline.primary, /轮/);
   assert.match(headline.secondary ?? "", /13 分钟/);
   assert.match(headline.secondary ?? "", /2\.1M tok/);
 });
@@ -268,8 +271,29 @@ test("exposes waiting phase with latest 1-2 recent rounds when active async comm
 
   const headline = buildAutonomousWorkHeadline(group);
   assert.equal(headline.tone, "waiting");
-  assert.match(headline.primary, /已推进 4 轮/);
+  assert.equal(headline.primary, "自主推进中");
+  assert.doesNotMatch(headline.primary, /轮/);
   assert.match(headline.secondary ?? "", /Phase 1 diag/);
+});
+
+test("formatAutonomousRoundTime uses clock start/end times and formatAutonomousDurationLabel formats hours cleanly", () => {
+  const base = new Date(2026, 11, 24, 15, 12, 0).getTime();
+  const endSameDay = new Date(2026, 11, 24, 15, 17, 0).getTime();
+  const nowSameDay = new Date(2026, 11, 24, 15, 20, 0).getTime();
+
+  assert.equal(
+    formatAutonomousRoundTime({ startedAt: base, at: endSameDay, status: "completed" }, { nowMs: nowSameDay }),
+    "15:12 – 15:17",
+  );
+  assert.equal(
+    formatAutonomousRoundTime({ startedAt: base, at: base + 15_000, status: "completed" }, { nowMs: nowSameDay }),
+    "15:12",
+  );
+  assert.equal(
+    formatAutonomousRoundTime({ startedAt: endSameDay, at: nowSameDay, status: "running" }, { nowMs: nowSameDay }),
+    "15:17",
+  );
+  assert.equal(formatAutonomousDurationLabel(3_709_000), "1 小时 1 分");
 });
 
 test("merges wakeup watches, dependency/schedule auto-resumes, and signal flows, while breaking at user messages or collaborator turns", () => {
