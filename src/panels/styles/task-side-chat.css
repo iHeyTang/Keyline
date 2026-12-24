@@ -309,14 +309,53 @@
   color: var(--keyline-text-primary);
 }
 
-/* Stream */
-.pp-sidechat-stream {
+/* Stream — reuses full ChatTurnRow / RunExecutionTrace / system-event styles */
+.pp-sidechat-pane.pp-chat-main {
+  background: transparent;
+}
+
+.pp-sidechat-stream.agent-history {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 14px 14px 12px;
+  padding: 12px 14px 10px;
+}
+
+.pp-sidechat-stream-inner.agent-history-inner {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
   display: flex;
   flex-direction: column;
+}
+
+.pp-sidechat-earlier-wrap {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 10px;
+}
+
+.pp-sidechat-dock-wrap {
+  flex: none;
+  padding: 0 12px 8px;
+}
+
+.pp-sidechat-dock-wrap .pp-sidechat-approval-dock {
+  margin: 0;
+}
+
+.pp-sidechat-composer-shell {
+  flex: none;
+  padding: 0 10px 10px;
+}
+
+.pp-sidechat-composer-shell .agent-composer-wrap,
+.pp-sidechat-composer-shell .agent-composer {
+  max-width: none;
+  margin-left: 0;
+  margin-right: 0;
 }
 
 .pp-sidechat-empty {

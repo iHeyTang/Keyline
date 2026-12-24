@@ -3450,6 +3450,8 @@ export interface Send {
   reasoningEffort?: ReasoningEffortLevel;
   runtimeProviderId?: string;
   externalOrigin?: MessageExternalOrigin;
+  /** Internal engine-triggered turns (e.g. async command completion or wakeup watch) use `"system"`. */
+  senderType?: "user" | "system";
 }
 
 export type AbnormalExitReason = "app_crash" | "worker_crash";

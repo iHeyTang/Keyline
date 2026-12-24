@@ -7,6 +7,7 @@ import type {
 } from "../../packages/agent/protocol.ts";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import { tr } from "../shared/i18n.ts";
+import { isSideChatChannelId } from "../shared/approval-presentation.ts";
 
 export function formatLiveChatPhaseLabel(phase?: RunPhase): string {
   if (phase === "answer") return tr("输出中", "Responding");
@@ -188,20 +189,20 @@ export function resolvePartnerRowLiveStatus(params: {
     : undefined;
   const anyAgentChatRun = directChatRun
     ?? collapsedExtChatRun
-    ?? liveRuns.find((r) => r.kind === "chat" && r.agentId === agentId);
+    ?? liveRuns.find((r) => r.kind === "chat" && r.agentId === agentId && !isSideChatChannelId(r.channelId));
 
   const wakeAsync = activeAsyncCommands.filter((c) => c.wakeOnComplete);
   const directAsyncCmds = wakeAsync.filter((c) => (
-    !c.rootTaskId && (directChannelId ? c.channelId === directChannelId : c.agentId === agentId)
+    !c.rootTaskId && !isSideChatChannelId(c.channelId) && (directChannelId ? c.channelId === directChannelId : c.agentId === agentId)
   ));
   const collapsedExtAsyncCmds = collapsedSet
     ? wakeAsync.filter((c) => !c.rootTaskId && collapsedSet.has(c.channelId))
     : [];
-  const taskAsyncCmds = wakeAsync.filter((c) => Boolean(c.rootTaskId) && c.agentId === agentId);
+  const taskAsyncCmds = wakeAsync.filter((c) => (Boolean(c.rootTaskId) || isSideChatChannelId(c.channelId)) && c.agentId === agentId);
   const anyAgentAsyncCmds = wakeAsync.filter((c) => c.agentId === agentId);
   const rowAsyncCount = directAsyncCmds.length + collapsedExtAsyncCmds.length;
 
-  const taskRunCount = liveRuns.filter((r) => r.kind === "task" && r.agentId === agentId).length;
+  const taskRunCount = liveRuns.filter((r) => (r.kind === "task" || isSideChatChannelId(r.channelId)) && r.agentId === agentId).length;
   const activeRowChatRun = directChatRun ?? collapsedExtChatRun ?? (
     // If direct channel hasn't been created yet or chat run is directly owned by this agent
     !directChannelId ? anyAgentChatRun : undefined
@@ -316,8 +317,8 @@ export function summarizePartnersNavActivity(params: {
   activeAsyncCommands?: readonly ActiveAsyncCommandSummary[];
   pendingChatApprovalCount: number;
 }): PartnersNavActivitySummary {
-  const activeChatCount = params.liveRuns.filter((r) => r.kind === "chat").length;
-  const activeAsyncCount = (params.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.wakeOnComplete).length;
+  const activeChatCount = params.liveRuns.filter((r) => r.kind === "chat" && !isSideChatChannelId(r.channelId)).length;
+  const activeAsyncCount = (params.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && !isSideChatChannelId(c.channelId) && c.wakeOnComplete).length;
   const pendingApprovals = Math.max(0, params.pendingChatApprovalCount);
 
   const formatActiveChats = (count: number): string => (
