@@ -332,6 +332,26 @@ test("MatterXrayView docks queued followups into ComposerQueueTray above compose
   assert.doesNotMatch(cssSrc, /\.pp-queue-action-prioritize\b/);
   assert.match(cssSrc, /\.pp-queue-item-source\s*\{/);
   assert.match(cssSrc, /\.pp-queue-item-detail\s*\{/);
+  assert.match(traySrc, /pp-queue-action-expand/);
+  assert.match(traySrc, /pp-queue-item-chev/);
+  assert.match(traySrc, /tr\("展开详情", "Expand details"\)/);
+  assert.match(cssSrc, /\.pp-queue-item-chev\[data-expanded="true"\]\s*\{/);
+});
+
+test("subtask rows and partner settings advanced nav expose reliable expand/collapse controls", () => {
+  const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  const partnerSrc = readFileSync(new URL("../panels/PartnerSettingsView.tsx", import.meta.url), "utf8");
+
+  assert.match(
+    xraySrc,
+    /className="pp-subtask-side-head"[\s\S]*?pp-trace-chev[\s\S]*?<\/button>/,
+    "side subtask rows should render an explicit disclosure chevron",
+  );
+  assert.match(
+    partnerSrc,
+    /const expanded = !isCollapsible \|\| advancedNavOpen;/,
+    "partner settings advanced group must allow collapsing even when a child is active or dirty",
+  );
 });
 
 test("formats queued async command and wakeup notifications semantically instead of exposing raw wakeup prompts", () => {

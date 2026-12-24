@@ -702,7 +702,12 @@ export function PartnerSettingsView({
       : emptyDraft(defaultProviderId, agents.length === 0)
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
-  const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
+  const [advancedNavOpen, setAdvancedNavOpen] = useState(() => ADVANCED_SECTION_IDS.has(initialSection));
+  useEffect(() => {
+    if (ADVANCED_SECTION_IDS.has(activeSection)) {
+      setAdvancedNavOpen(true);
+    }
+  }, [activeSection]);
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
@@ -1728,10 +1733,9 @@ export function PartnerSettingsView({
 
       <nav className="pp-chat-rail-scroll pp-partner-nav-scroll" aria-label={tr("设置分组导航", "Settings section navigation")}>
         {settingNavGroups.map((group) => {
-          const hasActiveChild = group.items.some((item) => item.id === activeSection);
           const hasDirtyChild = group.items.some((item) => sectionDirty[item.id]);
           const isCollapsible = Boolean(group.collapsible);
-          const expanded = !isCollapsible || advancedNavOpen || hasActiveChild || hasDirtyChild;
+          const expanded = !isCollapsible || advancedNavOpen;
           const badgeCount = isCollapsible
             ? group.items.filter((item) => Boolean(navBadges[item.id])).length
             : 0;
@@ -1746,6 +1750,9 @@ export function PartnerSettingsView({
                 >
                   <span>{group.group}</span>
                   <span className="pp-partner-nav-collapse-meta">
+                    {!expanded && hasDirtyChild && (
+                      <span className="pp-partner-nav-dirty" title={tr("有未保存更改", "Unsaved changes")} aria-hidden="true" />
+                    )}
                     {!expanded && badgeCount > 0 && (
                       <span className="pp-partner-nav-badge">{badgeCount}</span>
                     )}
