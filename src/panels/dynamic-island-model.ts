@@ -88,6 +88,7 @@ export interface UnifiedIslandWidget {
     kind: IslandCompactKind;
   };
   compactState?: IslandCompactState;
+  compactRuntimeProvider?: RuntimeProviderRecord;
   expandedUi?: IslandExpandedUiMode;
   expandedState?: IslandExpandedState;
   supportsAlerts: boolean;
@@ -117,6 +118,8 @@ export interface ResolvedCompactIndicator {
   title: string;
   kind: IslandCompactKind;
   icon?: string;
+  runtimeProvider?: RuntimeProviderRecord;
+  runtimeBrand?: string;
   label?: string;
   value?: string;
   percent?: number;
@@ -153,6 +156,7 @@ export interface IslandCompactPillSyncPayload {
   leftTone: number;
   leftText: string;
   rightTone: number;
+  rightIconKey: string;
   rightLabel: string;
   rightText: string;
   rightPercent: number;
@@ -365,6 +369,7 @@ export function buildBuiltinIslandWidgets(params: {
             value: tr("待命", "Ready"),
             tone: "neutral",
           },
+      ...(focusedRing ? { compactRuntimeProvider: focusedRing.provider } : {}),
       expandedUi: "template",
       supportsAlerts: false,
     },
@@ -605,6 +610,15 @@ export function convertPluginAlertToIslandAlert(alert: IslandPluginAlert): Islan
   };
 }
 
+function resolveCompactRuntimeBrand(
+  provider: Pick<RuntimeProviderRecord, "kind" | "preset" | "id" | "name" | "command">,
+): string {
+  const catalogEntry = findRuntimeCatalogEntry(provider);
+  if (catalogEntry) return catalogEntry.preset;
+  if (provider.preset === "acp" || provider.kind === "acp_local") return "acp";
+  return "custom";
+}
+
 function buildCompactIndicatorFromWidget(
   widget: UnifiedIslandWidget,
   preempted = false,
@@ -612,11 +626,14 @@ function buildCompactIndicatorFromWidget(
   if (!widget.compactSpec && !widget.compactState) return null;
   const kind = widget.compactState?.kind ?? widget.compactSpec?.kind ?? "dot";
   const tone = widget.compactState?.tone ?? "neutral";
+  const runtimeProvider = widget.compactRuntimeProvider;
+  const runtimeBrand = runtimeProvider ? resolveCompactRuntimeBrand(runtimeProvider) : undefined;
   return {
     key: widget.key,
     title: widget.title,
     kind,
     icon: widget.compactState?.icon ?? widget.icon,
+    ...(runtimeProvider ? { runtimeProvider, runtimeBrand } : {}),
     label: widget.compactState?.label,
     value: widget.compactState?.value,
     percent: widget.compactState?.percent,
@@ -1340,13 +1357,23 @@ export function estimateCompactWingWidth(indicators: readonly ResolvedCompactInd
   for (let i = 0; i < indicators.length; i += 1) {
     const ind = indicators[i]!;
     if (i > 0) total += 8;
+    const hasEngineIcon = Boolean(ind.runtimeProvider || ind.runtimeBrand);
     if (ind.kind === "ring" && ind.percent !== undefined) {
-      const valW = estimateCompactTextWidth(ind.value ?? `${ind.percent}%`, 6.8);
-      const lblW = ind.label ? estimateCompactTextWidth(ind.label, 6.2) + 4 : 0;
-      total += 16 + lblW + valW;
+      const valW = estimateCompactTextWidth(ind.value ?? `${ind.percent}%`, 7.1);
+      if (hasEngineIcon) {
+        // Scheme B: 12.5/13.5pt engine icon + 4pt gap + 12pt mini ring + 4pt gap + tabular %
+        total += 36 + valW;
+      } else {
+        const lblW = ind.label ? estimateCompactTextWidth(ind.label, 6.2) + 4 : 0;
+        total += 16 + lblW + valW;
+      }
     } else if (ind.kind === "dot") {
       const textW = estimateCompactTextWidth(ind.value || ind.label, 6.4);
       total += 12 + (textW > 0 ? textW + 5 : 0);
+    } else if (hasEngineIcon) {
+      // Engine icon + 4.5pt gap + status text (e.g. BYOK / Max / Ready)
+      const valW = estimateCompactTextWidth(ind.value, 6.8);
+      total += Math.max(18, 20 + valW);
     } else {
       const lblW = ind.label ? estimateCompactTextWidth(ind.label, 6.2) + 4 : 0;
       const valW = estimateCompactTextWidth(ind.value, 6.6);
@@ -1509,6 +1536,7 @@ export function resolveCompactPillSyncPayload(params: {
     : "";
   const rawRightLabel = primaryRight?.label?.trim() ?? "";
   const rightLabel = rawRightLabel && rawRightLabel !== rightText ? rawRightLabel : "";
+  const rightIconKey = primaryRight?.runtimeBrand?.trim() ?? "";
   const rightPercent = primaryRight?.kind === "ring" && primaryRight.percent !== undefined
     ? primaryRight.percent
     : -1;
@@ -1518,6 +1546,7 @@ export function resolveCompactPillSyncPayload(params: {
     leftTone: toneToNativeCode(primaryLeft?.tone ?? "ok"),
     leftText,
     rightTone: toneToNativeCode(primaryRight?.tone ?? "neutral"),
+    rightIconKey,
     rightLabel,
     rightText,
     rightPercent,

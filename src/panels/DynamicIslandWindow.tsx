@@ -81,7 +81,7 @@ import {
   type UnifiedIslandWidget,
 } from "./dynamic-island-model";
 import { PartnerAvatar } from "./PartnerAvatar";
-import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
+import { RuntimeEngineIcon, rasterizeRuntimeEngineIconPngBase64 } from "./RuntimeEngineIcon";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import "./dynamic-island.css";
 
@@ -224,11 +224,13 @@ function MiniProgressRing({
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(100, percent));
-  const offset = circumference * (1 - clamped / 100);
+  const visualPct = clamped > 0 ? Math.max(8, clamped) : 0;
+  const offset = circumference * (1 - visualPct / 100);
   return (
     <svg className="di-mini-ring" width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true">
       <circle
         className="di-ring-track"
+        data-tone={tone}
         cx={size / 2}
         cy={size / 2}
         r={radius}
@@ -249,13 +251,31 @@ function MiniProgressRing({
   );
 }
 
-function CompactIndicatorPill({ indicator }: { indicator: ResolvedCompactIndicator }) {
+function CompactIndicatorPill({
+  indicator,
+  barHeight = 24,
+}: {
+  indicator: ResolvedCompactIndicator;
+  barHeight?: number;
+}) {
   const tone = indicator.tone;
+  const engineIconSize = barHeight >= 30 ? 13.5 : 12.5;
   if (indicator.kind === "ring" && indicator.percent !== undefined) {
     return (
-      <span className="di-compact-chip" data-tone={tone} title={indicator.tooltip}>
-        <MiniProgressRing percent={indicator.percent} tone={tone} size={13} strokeWidth={2} />
-        {indicator.label && <span className="di-compact-label">{indicator.label}</span>}
+      <span
+        className={indicator.runtimeProvider ? "di-compact-chip di-compact-chip-engine" : "di-compact-chip"}
+        data-tone={tone}
+        title={indicator.tooltip}
+      >
+        {indicator.runtimeProvider && (
+          <RuntimeEngineIcon
+            provider={indicator.runtimeProvider}
+            size={engineIconSize}
+            className="di-compact-engine-icon"
+          />
+        )}
+        <MiniProgressRing percent={indicator.percent} tone={tone} size={12} strokeWidth={1.85} />
+        {!indicator.runtimeProvider && indicator.label && <span className="di-compact-label">{indicator.label}</span>}
         <span className="di-compact-val">{indicator.value ?? `${indicator.percent}%`}</span>
       </span>
     );
@@ -272,9 +292,21 @@ function CompactIndicatorPill({ indicator }: { indicator: ResolvedCompactIndicat
   }
   if (indicator.kind === "metric") {
     return (
-      <span className="di-compact-chip" data-tone={tone} title={indicator.tooltip}>
-        {indicator.icon && <IslandGlyph icon={indicator.icon} size={11.5} />}
-        {indicator.label && <span className="di-compact-label">{indicator.label}</span>}
+      <span
+        className={indicator.runtimeProvider ? "di-compact-chip di-compact-chip-engine" : "di-compact-chip"}
+        data-tone={tone}
+        title={indicator.tooltip}
+      >
+        {indicator.runtimeProvider ? (
+          <RuntimeEngineIcon
+            provider={indicator.runtimeProvider}
+            size={engineIconSize}
+            className="di-compact-engine-icon"
+          />
+        ) : (
+          indicator.icon && <IslandGlyph icon={indicator.icon} size={11.5} />
+        )}
+        {!indicator.runtimeProvider && indicator.label && <span className="di-compact-label">{indicator.label}</span>}
         {indicator.value && <span className="di-compact-val">{indicator.value}</span>}
       </span>
     );
@@ -1600,6 +1632,30 @@ export function DynamicIslandWindow() {
     Math.min(Math.round(expandedMeasuredHeight), stageGeom.expandedStageHeight - 76),
   );
 
+  const primaryRightIndicator = compactPresentation.right[0];
+  const primaryRightBrand = primaryRightIndicator?.runtimeBrand ?? "";
+  const primaryRightProvider = primaryRightIndicator?.runtimeProvider;
+  const [pillRightIcon, setPillRightIcon] = useState<{ key: string; pngBase64: string } | null>(null);
+
+  useEffect(() => {
+    if (!useNativeShell || !primaryRightProvider || !primaryRightBrand) {
+      setPillRightIcon(null);
+      return;
+    }
+    let cancelled = false;
+    void rasterizeRuntimeEngineIconPngBase64(primaryRightProvider, 64).then((pngBase64) => {
+      if (cancelled) return;
+      setPillRightIcon((prev) => {
+        if (!pngBase64) return null;
+        if (prev && prev.key === primaryRightBrand && prev.pngBase64 === pngBase64) return prev;
+        return { key: primaryRightBrand, pngBase64 };
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [primaryRightBrand, primaryRightProvider, useNativeShell]);
+
   // Keep native AppKit CoreGraphics rest pill + remembered expanded size continuously synced in real time
   useEffect(() => {
     if (!isTauri()) return;
@@ -1608,7 +1664,11 @@ export function DynamicIslandWindow() {
       collapsedShellWidth: stageGeom.collapsedShellWidth,
       barHeight: stageGeom.barHeight,
     });
-    const sig = `${payload.pillWidth}:${payload.barHeight}:${expandedPanelWidth}:${clampedExpandedHeight}:${payload.leftTone}:${payload.leftText}:${payload.rightTone}:${payload.rightLabel}:${payload.rightText}:${payload.rightPercent}`;
+    const activeRightIconKey = payload.rightIconKey && pillRightIcon?.key === payload.rightIconKey
+      ? payload.rightIconKey
+      : "";
+    const activeRightIconPngBase64 = activeRightIconKey ? (pillRightIcon?.pngBase64 ?? "") : "";
+    const sig = `${payload.pillWidth}:${payload.barHeight}:${expandedPanelWidth}:${clampedExpandedHeight}:${payload.leftTone}:${payload.leftText}:${payload.rightTone}:${activeRightIconKey}:${payload.rightLabel}:${payload.rightText}:${payload.rightPercent}`;
     if (sig === lastPillSyncSigRef.current) return;
     lastPillSyncSigRef.current = sig;
     void invoke("dynamic_island_sync_pill", {
@@ -1619,11 +1679,13 @@ export function DynamicIslandWindow() {
       leftTone: payload.leftTone,
       leftText: payload.leftText,
       rightTone: payload.rightTone,
+      rightIconKey: activeRightIconKey,
+      rightIconPngBase64: activeRightIconPngBase64,
       rightLabel: payload.rightLabel,
       rightText: payload.rightText,
       rightPercent: payload.rightPercent,
     }).catch(() => {});
-  }, [clampedExpandedHeight, compactPresentation, expandedPanelWidth, stageGeom.barHeight, stageGeom.collapsedShellWidth]);
+  }, [clampedExpandedHeight, compactPresentation, expandedPanelWidth, pillRightIcon, stageGeom.barHeight, stageGeom.collapsedShellWidth]);
 
   // Native 120Hz GPU CoreAnimation spring morph (macOS) + GPU-only WebView content cross-fade!
   // Zero CSS width/height/border-radius/box-shadow transitions -> zero layout stutter & zero harsh pop!
@@ -2539,13 +2601,13 @@ export function DynamicIslandWindow() {
             >
               <span className="di-wing di-wing-left">
                 {compactPresentation.left.map((ind) => (
-                  <CompactIndicatorPill key={ind.key} indicator={ind} />
+                  <CompactIndicatorPill key={ind.key} indicator={ind} barHeight={stageGeom.barHeight} />
                 ))}
               </span>
               <span className="di-notch-gap" aria-hidden="true" />
               <span className="di-wing di-wing-right">
                 {compactPresentation.right.map((ind) => (
-                  <CompactIndicatorPill key={ind.key} indicator={ind} />
+                  <CompactIndicatorPill key={ind.key} indicator={ind} barHeight={stageGeom.barHeight} />
                 ))}
               </span>
             </button>

@@ -433,14 +433,62 @@ test("formatIslandElapsedCompact, shouldAutoExpandOnHover, and resolveCompactPil
   assert.equal(sync.barHeight, 25);
   assert.equal(sync.leftTone, 2); // accent
   assert.equal(sync.rightTone, 1); // ok
+  assert.equal(sync.rightIconKey, "codex");
   assert.equal(sync.rightLabel, "Codex");
   assert.equal(sync.rightText, "85%");
   assert.equal(sync.rightPercent, 85);
 
-  // Wing width estimator scales notched collapsed pill symmetrically so engine tag + percentage stay clear of the notch
+  // Scheme B (engine icon + 12pt mini ring + %) stays compact while reserving clean notch clearance
   const leftMin = estimateCompactWingWidth(presentation.left);
   const rightMin = estimateCompactWingWidth(presentation.right);
-  assert.ok(rightMin >= 80, `Expected right wing width >= 80px for ring + label + value, got ${rightMin}`);
+  assert.ok(rightMin >= 70 && rightMin <= 84, `Expected Scheme B right wing width in 70..84px for icon + ring + 85%, got ${rightMin}`);
+  // Text-only fallback (no engine icon, e.g. plugin ring widget) still reserves full text label width
+  const textFallbackMin = estimateCompactWingWidth([
+    { key: "plugin:p:ring", title: "Demo", kind: "ring", label: "Codex", value: "85%", percent: 85, tone: "ok" },
+  ]);
+  assert.ok(textFallbackMin >= 85, `Expected text-label fallback wing width >= 85px, got ${textFallbackMin}`);
+  assert.ok(rightMin < textFallbackMin, "Scheme B icon + ring must be more compact than ring + text label");
+
+  // Non-metered engine (e.g. DeepSeek Ready / Claude Max) also carries rightIconKey with rightPercent = -1
+  const nonMeteredBuiltins = buildBuiltinIslandWidgets({
+    liveProgressCount: 0,
+    urgentCount: 0,
+    topQuotaRing: {
+      providerId: "rt:dsh",
+      provider: { id: "rt:dsh", name: "DeepSeek Harness", preset: "dsh", kind: "cli_process", command: "dsh", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+      shortName: "DeepSeek",
+      pillLabel: "DS",
+      valueText: "就绪",
+      tone: "ok",
+      detail: "DeepSeek · 已就绪",
+      isAvailable: true,
+    },
+  });
+  const nonMeteredPres = resolveCompactPresentation(defaultDynamicIslandLayout(), nonMeteredBuiltins, []);
+  const nonMeteredSync = resolveCompactPillSyncPayload({
+    presentation: nonMeteredPres,
+    collapsedShellWidth: 204,
+    barHeight: 24,
+  });
+  assert.equal(nonMeteredSync.rightIconKey, "dsh");
+  assert.equal(nonMeteredSync.rightPercent, -1);
+  assert.equal(nonMeteredSync.rightText, "就绪");
+
+  // Plugin metric pinned alone on right wing emits empty rightIconKey so native pill uses text label fallback
+  const pluginOnlySync = resolveCompactPillSyncPayload({
+    presentation: {
+      left: presentation.left,
+      right: [{ key: "plugin:wt:status", title: "Worktree", kind: "metric", label: "WT", value: "3", tone: "ok" }],
+      peekAlert: null,
+      overflowAlertCount: 0,
+    },
+    collapsedShellWidth: 204,
+    barHeight: 24,
+  });
+  assert.equal(pluginOnlySync.rightIconKey, "");
+  assert.equal(pluginOnlySync.rightLabel, "WT");
+  assert.equal(pluginOnlySync.rightText, "3");
+
   const notchedWithLabel = resolveIslandStageGeometry({
     mode: "collapsed",
     metrics: {
@@ -643,19 +691,35 @@ test("DynamicIslandWindow and CSS support passive hover without window focus, ze
   assert.match(objc, /NSWindowAnimationBehaviorNone/);
   assert.match(objc, /constrainFrameRect:toScreen:/);
   assert.match(objc, /rightLabel/);
+  assert.match(objc, /rightIconImage/);
+  assert.match(objc, /keylineResolveCachedPillIcon/);
+  assert.match(objc, /#import <ImageIO\/ImageIO\.h>/);
+  assert.match(objc, /double iconSize = \(h >= 30\.0\) \? 13\.5 : 12\.5;/);
+  assert.match(objc, /double ringOuterD = 12\.0;/);
+  assert.match(objc, /double ringStrokeW = 1\.85;/);
+  assert.match(objc, /CGContextDrawImage\(/);
+  assert.match(objc, /backdrop\.pillOverlayView\.rightIconImage = gPillView\.rightIconImage;/);
+  assert.match(objc, /gBackdropView\.pillOverlayView\.rightIconImage = resolvedIcon;/);
   assert.match(objc, /keylineScreenNotchWidth/);
   assert.match(objc, /#import <CoreText\/CoreText\.h>/);
   assert.match(objc, /keylinePillOpticalBaselineY/);
   assert.match(objc, /CTLineDraw/);
   assert.match(objc, /CGContextSetShouldSmoothFonts\(ctx,\s*false\)/);
   assert.match(buildRs, /cargo:rustc-link-lib=framework=CoreText/);
+  assert.match(buildRs, /cargo:rustc-link-lib=framework=ImageIO/);
   assert.match(tsx, /"dynamic-island-pointer"/);
   assert.match(tsx, /"dynamic-island-metrics"/);
   assert.match(tsx, /"dynamic-island-hover-expand"/);
   assert.match(tsx, /"dynamic_island_set_pointer_cursor"/);
   assert.match(tsx, /"dynamic_island_morph_stage"/);
   assert.match(tsx, /"dynamic_island_sync_pill"/);
+  assert.match(tsx, /rasterizeRuntimeEngineIconPngBase64/);
+  assert.match(tsx, /rightIconKey:\s*activeRightIconKey/);
+  assert.match(tsx, /rightIconPngBase64:\s*activeRightIconPngBase64/);
   assert.match(tsx, /rightLabel:\s*payload\.rightLabel/);
+  assert.match(tsx, /di-compact-engine-icon/);
+  assert.match(css, /--runtime-icon-ink:\s*invert\(1\)/);
+  assert.match(css, /\.di-compact-chip-engine/);
   assert.match(tsx, /di-qb-pin-btn/);
   assert.match(tsx, /resolveCompactQuotaFocus/);
   assert.match(tsx, /"runtime_auth_status"/);
