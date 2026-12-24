@@ -2043,6 +2043,8 @@ export interface LiveRunSummary {
   id: string;
   channelId: string;
   agentId: string;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
   phase: RunPhase;
   kind: "chat" | "task";
   backgroundTaskId?: string;
