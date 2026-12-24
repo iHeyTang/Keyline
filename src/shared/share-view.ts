@@ -332,6 +332,7 @@ export interface ShareViewConversationCaptureInput {
   title?: string;
   summary?: string;
   themeHint?: ShareViewThemeHint;
+  selectedMessageIds?: string[];
   selectedTurnIds?: string[];
   recentTurns?: number;
   includeInlineTools?: boolean;

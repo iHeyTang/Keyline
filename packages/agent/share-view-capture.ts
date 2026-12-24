@@ -72,6 +72,41 @@ const INLINE_TOOL_CAPTURE_TIMEOUT_MS = 8_000;
 const MAX_CHANNEL_TURNS_INSPECT = 60;
 const MAX_STEP_SUMMARIES_PER_MSG = 16;
 
+const SYNTHETIC_BOSS_INSTRUCTION_RE = /^(?:请承接上次中断前的上下文与工作区现状|请邀请(?:「.+?」|审校伙伴)对照原始任务要求对当前交付成果做一次独立复核|前置等待的任务「|已到约定时间(?:（备注：.+?）)?[，,]|老板(?:已批准|退回修改)文档「.+?」\(v\d+\)|换用「.+?」(?:基于同一上下文重新推进|重做：)|针对决策卡「.+?」，老板选择了「.+?」|【Keyline 异步后台命令完成通知】|【Keyline 长周期异步唤醒通知】)/;
+
+function isSyntheticMatterInstruction(item: MatterTimelineItem): boolean {
+  if (item.kind !== "mail" || item.subKind !== "boss_instruction") return false;
+  const meta = item.metadata;
+  if (meta?.approvalId) return true;
+  if (typeof meta?.triggerKind === "string" && meta.triggerKind.trim().length > 0) return true;
+  if (typeof meta?.retryRuntimeProviderId === "string" && meta.retryRuntimeProviderId.trim().length > 0) return true;
+  if (typeof meta?.retryRuntimeName === "string" && meta.retryRuntimeName.trim().length > 0) return true;
+  const body = (item.body || item.title || "").trim();
+  return body.length > 0 && SYNTHETIC_BOSS_INSTRUCTION_RE.test(body);
+}
+
+function isSubstantivePeerOrReviewItem(item: MatterTimelineItem, rootTaskId: string): boolean {
+  if (item.kind === "review") {
+    const body = item.body?.trim() ?? "";
+    return !(item.subKind === "pending" && (!body || body === "等待审校结果"));
+  }
+  if (item.kind !== "mail") return false;
+  if (item.subKind === "boss_instruction") return false;
+  if (item.subKind === "escalation" && item.metadata?.approvalId) return false;
+  if (item.metadata?.matterRelay === true) return false;
+  if (item.subKind === "delegate" && (!item.taskId || item.taskId === rootTaskId)) return false;
+  if (item.subKind === "status") {
+    if (
+      item.metadata?.failoverStage
+      || item.metadata?.capabilityGrantRefresh
+      || item.metadata?.systemNotice === "planned_restart_resumed"
+      || item.metadata?.systemNotice === "abnormal_exit_resumed"
+    ) return false;
+    if (item.title.startsWith("引擎自动接力：") || item.title.startsWith("权限已开通：")) return false;
+  }
+  return item.subKind === "handoff" || item.subKind === "question" || item.subKind === "reply" || item.subKind === "escalation";
+}
+
 function compactPreview(raw: string, maxChars = 120): string {
   const clean = stripAgentDirectives(raw)
     .replace(/```[\s\S]*?```/g, " [代码块] ")
@@ -510,8 +545,7 @@ function loadMatterTurnsAndMeta(store: AgentStore, rootTaskId: string): {
     if (item.fromAgentId) agentIds.add(item.fromAgentId);
 
     if (item.kind === "mail" && item.subKind === "boss_instruction") {
-      const triggerKind = typeof item.metadata?.triggerKind === "string" ? item.metadata.triggerKind : "";
-      const isSystemWake = triggerKind === "async_command_completed" || triggerKind === "async_wakeup_triggered";
+      const isSystemWake = isSyntheticMatterInstruction(item);
       const followupTaskId = typeof item.metadata?.followupTaskId === "string" ? item.metadata.followupTaskId : undefined;
       const linkedFollowup = followupTaskId ? followupByTaskId.get(followupTaskId) : undefined;
       const turnMessages: InternalTurnMessage[] = [];
@@ -550,14 +584,22 @@ function loadMatterTurnsAndMeta(store: AgentStore, rootTaskId: string): {
       if (turnMessages.length > 0) {
         const userM = turnMessages.find((m) => m.role === "user");
         const replyM = turnMessages.find((m) => m.role === "assistant");
-        turns.push({
-          turnId: `turn:${followupTaskId ?? item.id}`,
-          runId: replyM?.runId,
-          createdAt: turnMessages[0]!.createdAt,
-          preview: compactPreview(userM?.content || item.title || replyM?.content || "后续推进") || "后续推进",
-          ...(replyM ? { replyPreview: compactPreview(replyM.content), senderName: replyM.senderName } : {}),
-          messages: turnMessages,
-        });
+        if (!userM && isSystemWake) {
+          // Attach autonomous/wakeup continuation replies to the active preceding turn
+          // instead of leaking synthetic internal titles like "命令完成续跑：…".
+          for (const msg of turnMessages) {
+            pushMessageToLastOrNewTurn(msg, `turn:${followupTaskId ?? item.id}`);
+          }
+        } else {
+          turns.push({
+            turnId: `turn:${followupTaskId ?? item.id}`,
+            runId: replyM?.runId,
+            createdAt: turnMessages[0]!.createdAt,
+            preview: compactPreview(userM?.content || replyM?.content || "后续推进") || "后续推进",
+            ...(replyM ? { replyPreview: compactPreview(replyM.content), senderName: replyM.senderName } : {}),
+            messages: turnMessages,
+          });
+        }
       }
       continue;
     }
@@ -604,6 +646,33 @@ function loadMatterTurnsAndMeta(store: AgentStore, rootTaskId: string): {
         },
         `turn:${item.id}`,
       );
+      continue;
+    }
+
+    // Substantive peer/handoff/review agent messages shown in the thread
+    if (
+      isSubstantivePeerOrReviewItem(item, root.id)
+      && (item.body?.trim() || item.title?.trim())
+    ) {
+      const msgBody = stripAgentDirectives((item.body ?? "").trim() || (item.title ?? "").trim());
+      if (!msgBody) continue;
+      const peerAgentId = item.fromAgentId ?? ownerId;
+      if (peerAgentId) agentIds.add(peerAgentId);
+      const peerAgent = peerAgentId ? store.workspace.findAgent(peerAgentId) : undefined;
+      pushMessageToLastOrNewTurn(
+        {
+          id: `msg:${item.id}`,
+          runId: item.taskId ? runsByTask[item.taskId]?.runId : undefined,
+          role: "assistant",
+          senderId: peerAgentId,
+          senderName: peerAgent?.name ?? "协作伙伴",
+          createdAt: typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at,
+          content: msgBody,
+          artifactIds: [...(item.artifactIds ?? [])],
+          steps: item.taskId ? buildStepSummariesFromMatterRun(runsByTask[item.taskId]) : [],
+        },
+        `turn:${item.id}`,
+      );
     }
   }
 
@@ -632,7 +701,11 @@ function loadMatterTurnsAndMeta(store: AgentStore, rootTaskId: string): {
   };
 }
 
-function loadChannelTurnsAndMeta(store: AgentStore, channelId: string): {
+function loadChannelTurnsAndMeta(
+  store: AgentStore,
+  channelId: string,
+  requiredMessageIds?: ReadonlySet<string>,
+): {
   sourceKey: string;
   defaultTitle: string;
   defaultSummary: string;
@@ -645,16 +718,39 @@ function loadChannelTurnsAndMeta(store: AgentStore, channelId: string): {
   const agentIds = new Set<string>();
   if (channel.primaryAgentId) agentIds.add(channel.primaryAgentId);
 
-  // Pull up to 2 pages so long channels have rich turn selection without full DB scan
+  // Pull up to 2 pages by default; if the user selected older messages from the stream,
+  // keep paginating up to 8 pages so every selected message is guaranteed to be included.
   const page1 = store.snapshot(undefined, channel.id, false);
   let allRuns = [...page1.runs];
   let allMessages = [...page1.messages];
-  if (page1.hasEarlier && allRuns.length > 0 && allRuns.length < MAX_CHANNEL_TURNS_INSPECT) {
-    const page2 = store.snapshot(allRuns[0]!.id, channel.id, false);
-    allRuns = [...page2.runs, ...allRuns];
-    allMessages = [...page2.messages, ...allMessages];
+  let hasEarlier = page1.hasEarlier;
+  let pagesLoaded = 1;
+
+  const missingRequiredMessages = () => {
+    if (!requiredMessageIds || requiredMessageIds.size === 0) return false;
+    const loadedIds = new Set(allMessages.map((m) => m.id));
+    for (const id of requiredMessageIds) {
+      if (!loadedIds.has(id)) return true;
+    }
+    return false;
+  };
+
+  while (
+    hasEarlier
+    && allRuns.length > 0
+    && (
+      (pagesLoaded < 2 && allRuns.length < MAX_CHANNEL_TURNS_INSPECT)
+      || (missingRequiredMessages() && pagesLoaded < 8)
+    )
+  ) {
+    const nextPage = store.snapshot(allRuns[0]!.id, channel.id, false);
+    allRuns = [...nextPage.runs, ...allRuns];
+    allMessages = [...nextPage.messages, ...allMessages];
+    hasEarlier = nextPage.hasEarlier;
+    pagesLoaded += 1;
   }
-  if (allRuns.length > MAX_CHANNEL_TURNS_INSPECT) {
+
+  if (!requiredMessageIds?.size && allRuns.length > MAX_CHANNEL_TURNS_INSPECT) {
     allRuns = allRuns.slice(-MAX_CHANNEL_TURNS_INSPECT);
   }
 
@@ -1020,20 +1116,35 @@ export async function captureConversationPreflight(
   deps: ShareViewCaptureDeps,
   input: ShareViewConversationCaptureInput,
 ): Promise<ShareViewPreflightResult> {
+  const explicitMessageIds = Array.isArray(input.selectedMessageIds)
+    ? input.selectedMessageIds.map((id) => (typeof id === "string" ? id.trim() : "")).filter(Boolean)
+    : [];
+  const allowedMessageSet = explicitMessageIds.length > 0 ? new Set(explicitMessageIds) : null;
+
   const loaded = input.sourceType === "matter"
     ? loadMatterTurnsAndMeta(deps.store, (input.rootTaskId ?? "").trim())
-    : loadChannelTurnsAndMeta(deps.store, (input.channelId ?? "").trim());
+    : loadChannelTurnsAndMeta(deps.store, (input.channelId ?? "").trim(), allowedMessageSet ?? undefined);
 
-  let selectedTurns = loaded.turns;
-  if (input.selectedTurnIds && input.selectedTurnIds.length > 0) {
-    const allowed = new Set(input.selectedTurnIds);
-    selectedTurns = loaded.turns.filter((t) => allowed.has(t.turnId));
-  } else if (typeof input.recentTurns === "number" && input.recentTurns > 0) {
-    selectedTurns = loaded.turns.slice(-Math.floor(input.recentTurns));
-  }
-
-  if (selectedTurns.length === 0) {
-    throw new Error("请至少选择 1 轮对话后再生成快照。");
+  let selectedMessages: InternalTurnMessage[];
+  if (allowedMessageSet) {
+    selectedMessages = loaded.turns
+      .flatMap((t) => t.messages)
+      .filter((m) => allowedMessageSet.has(m.id));
+    if (selectedMessages.length === 0) {
+      throw new Error("请至少选择 1 条对话内容后再生成分享。");
+    }
+  } else {
+    let selectedTurns = loaded.turns;
+    if (input.selectedTurnIds && input.selectedTurnIds.length > 0) {
+      const allowed = new Set(input.selectedTurnIds);
+      selectedTurns = loaded.turns.filter((t) => allowed.has(t.turnId));
+    } else if (typeof input.recentTurns === "number" && input.recentTurns > 0) {
+      selectedTurns = loaded.turns.slice(-Math.floor(input.recentTurns));
+    }
+    if (selectedTurns.length === 0) {
+      throw new Error("请至少选择 1 轮对话后再生成快照。");
+    }
+    selectedMessages = selectedTurns.flatMap((t) => t.messages);
   }
 
   const includeInlineTools = input.includeInlineTools !== false;
@@ -1048,63 +1159,61 @@ export async function captureConversationPreflight(
   const usedAgentIds = new Set<string>();
   const sharedMessages: SharedConversationMessage[] = [];
 
-  for (const turn of selectedTurns) {
-    for (const msg of turn.messages) {
-      if (msg.role === "assistant" && msg.senderId) {
-        usedAgentIds.add(msg.senderId);
-      }
-
-      // 1. Freeze embedded inline tool mini-windows found in markdown
-      const inlineSpecs = extractInlineToolSpecsFromMarkdown(msg.content);
-      let inlineTools: SharedInlineToolSnapshot[] | undefined;
-      if (inlineSpecs.length > 0) {
-        inlineTools = [];
-        for (const spec of inlineSpecs) {
-          const captured = await captureInlineToolSnapshot(deps, spec, includeInlineTools);
-          inlineTools.push(captured);
-        }
-      }
-
-      // 2. Collect selected/supported attachments for this message
-      const attachmentAssetIds: string[] = [];
-      if (includeArtifacts && msg.artifactIds.length > 0) {
-        for (const artId of msg.artifactIds) {
-          if (selectedArtifactSet && !selectedArtifactSet.has(artId)) continue;
-          const existingAssetId = assetIdByLocalArtifactId.get(artId);
-          if (existingAssetId) {
-            attachmentAssetIds.push(existingAssetId);
-            continue;
-          }
-          const art = loaded.artifactById.get(artId);
-          if (!art) continue;
-          // If caller didn't explicitly pick artifact IDs, default to images and small text artifacts
-          if (!selectedArtifactSet) {
-            const mime = normalizeShareAssetMime(art.mimeType || "");
-            const isAutoEligible = SHARE_VIEW_INLINE_IMAGE_MIMES.has(mime)
-              || (TEXT_ARTIFACT_MIMES.has(mime) && art.size <= SHARE_VIEW_INLINE_TEXT_MAX_BYTES);
-            if (!isAutoEligible) continue;
-          }
-          const assetId = collectArtifactIntoShare(deps.store, art, collector, preArtifactFindings);
-          if (assetId) {
-            assetIdByLocalArtifactId.set(artId, assetId);
-            attachmentAssetIds.push(assetId);
-          }
-        }
-      }
-
-      sharedMessages.push({
-        id: msg.id,
-        ...(msg.runId ? { runId: msg.runId } : {}),
-        role: msg.role,
-        ...(msg.senderId ? { senderId: msg.senderId } : {}),
-        ...(msg.senderName ? { senderName: msg.senderName } : {}),
-        createdAt: msg.createdAt,
-        content: msg.content,
-        ...(inlineTools?.length ? { inlineTools } : {}),
-        ...(attachmentAssetIds.length ? { attachmentAssetIds } : {}),
-        ...(includeStepSummaries && msg.steps.length ? { steps: msg.steps } : {}),
-      });
+  for (const msg of selectedMessages) {
+    if (msg.role === "assistant" && msg.senderId) {
+      usedAgentIds.add(msg.senderId);
     }
+
+    // 1. Freeze embedded inline tool mini-windows found in markdown
+    const inlineSpecs = extractInlineToolSpecsFromMarkdown(msg.content);
+    let inlineTools: SharedInlineToolSnapshot[] | undefined;
+    if (inlineSpecs.length > 0) {
+      inlineTools = [];
+      for (const spec of inlineSpecs) {
+        const captured = await captureInlineToolSnapshot(deps, spec, includeInlineTools);
+        inlineTools.push(captured);
+      }
+    }
+
+    // 2. Collect selected/supported attachments for this message
+    const attachmentAssetIds: string[] = [];
+    if (includeArtifacts && msg.artifactIds.length > 0) {
+      for (const artId of msg.artifactIds) {
+        if (selectedArtifactSet && !selectedArtifactSet.has(artId)) continue;
+        const existingAssetId = assetIdByLocalArtifactId.get(artId);
+        if (existingAssetId) {
+          attachmentAssetIds.push(existingAssetId);
+          continue;
+        }
+        const art = loaded.artifactById.get(artId);
+        if (!art) continue;
+        // If caller didn't explicitly pick artifact IDs, default to images and small text artifacts
+        if (!selectedArtifactSet) {
+          const mime = normalizeShareAssetMime(art.mimeType || "");
+          const isAutoEligible = SHARE_VIEW_INLINE_IMAGE_MIMES.has(mime)
+            || (TEXT_ARTIFACT_MIMES.has(mime) && art.size <= SHARE_VIEW_INLINE_TEXT_MAX_BYTES);
+          if (!isAutoEligible) continue;
+        }
+        const assetId = collectArtifactIntoShare(deps.store, art, collector, preArtifactFindings);
+        if (assetId) {
+          assetIdByLocalArtifactId.set(artId, assetId);
+          attachmentAssetIds.push(assetId);
+        }
+      }
+    }
+
+    sharedMessages.push({
+      id: msg.id,
+      ...(msg.runId ? { runId: msg.runId } : {}),
+      role: msg.role,
+      ...(msg.senderId ? { senderId: msg.senderId } : {}),
+      ...(msg.senderName ? { senderName: msg.senderName } : {}),
+      createdAt: msg.createdAt,
+      content: msg.content,
+      ...(inlineTools?.length ? { inlineTools } : {}),
+      ...(attachmentAssetIds.length ? { attachmentAssetIds } : {}),
+      ...(includeStepSummaries && msg.steps.length ? { steps: msg.steps } : {}),
+    });
   }
 
   // Include any explicitly selected artifacts not already attached to a specific message
@@ -1129,8 +1238,15 @@ export async function captureConversationPreflight(
     }
   }
 
+  const derivedSummary = allowedMessageSet
+    ? (
+        compactPreview([...sharedMessages].reverse().find((m) => m.role === "assistant" && m.content.trim())?.content ?? "", 220)
+        || compactPreview(sharedMessages[0]?.content ?? "", 220)
+        || loaded.defaultSummary
+      )
+    : loaded.defaultSummary;
   const title = (input.title?.trim() || loaded.defaultTitle).slice(0, 120);
-  const summary = (input.summary?.trim() || loaded.defaultSummary).slice(0, 500);
+  const summary = (input.summary?.trim() || derivedSummary).slice(0, 500);
 
   const rawPayload: SharedConversationPayload = {
     schema: SHARE_VIEW_SCHEMA_V1,

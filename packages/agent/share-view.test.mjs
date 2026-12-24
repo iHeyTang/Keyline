@@ -356,6 +356,64 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
     assert.deepEqual(foundBinding?.spaceIds, ["spc_1"]);
     removeLocalShareBinding(store, "shr_test_001");
     assert.equal(getLocalShareBinding(store, `matter:${matter.id}`, "https://cloud.keyline.ai"), null);
+
+    // 7. Exact in-stream selectedMessageIds filtering & synthetic wakeup consolidation
+    const followupTask = store.createBackgroundTask({
+      requestId: "req-share-matter-followup-wake",
+      orgId: orgId ?? undefined,
+      parentTaskId: matter.id,
+      rootTaskId: matter.id,
+      title: "命令完成续跑：季度复盘讨论",
+      text: "【Keyline 异步后台命令完成通知】构建已完成",
+      taskKind: "followup",
+      channelId: "channel:general",
+    });
+    const wakeMail = store.workspace.sendMail({
+      channelId: "channel:general",
+      rootTaskId: matter.id,
+      taskId: matter.id,
+      kind: "boss_instruction",
+      subject: "命令完成续跑：季度复盘讨论",
+      body: "【Keyline 异步后台命令完成通知】构建已完成",
+      metadata: {
+        triggerKind: "async_command_completed",
+        followupTaskId: followupTask.id,
+      },
+    });
+    const followupRun = store.begin(
+      {
+        requestId: "run-share-matter-followup-wake",
+        channelId: "channel:general",
+      },
+      "【Keyline 异步后台命令完成通知】构建已完成",
+      followupTask.id,
+    );
+    store.saveAssistant(followupRun.id, followupRun.assistantId, "后台命令已跑通，这里是最终复盘结论。");
+    store.finish(followupRun.id, "completed");
+
+    // Inspecting should NOT create a bogus standalone "命令完成续跑" turn
+    const inspectedAfterWake = await engine.handle("share_view_inspect_conversation", {
+      sourceType: "matter",
+      rootTaskId: matter.id,
+    });
+    assert.equal(inspectedAfterWake.turns.length, 1, "Synthetic wakeup continuation should attach to preceding turn");
+    assert.ok(
+      !inspectedAfterWake.turns.some((t) => t.preview.includes("命令完成续跑")),
+      "Turn preview must not leak internal wakeup title",
+    );
+    assert.ok(wakeMail.id);
+
+    // Selecting ONLY the assistant root reply via selectedMessageIds excludes the user prompt & followup
+    const singleMsgPreflight = await engine.handle("share_view_preflight_conversation", {
+      sourceType: "matter",
+      rootTaskId: matter.id,
+      selectedMessageIds: [`msg:root-reply:${matter.id}`],
+      includeInlineTools: false,
+      includeArtifacts: false,
+    });
+    assert.equal(singleMsgPreflight.payload.conversation.messages.length, 1);
+    assert.equal(singleMsgPreflight.payload.conversation.messages[0].id, `msg:root-reply:${matter.id}`);
+    assert.equal(singleMsgPreflight.payload.conversation.messages[0].role, "assistant");
   } finally {
     await engine.close();
     store.close();
