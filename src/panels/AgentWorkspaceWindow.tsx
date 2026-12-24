@@ -334,6 +334,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
+import { resolveWorkspaceShellVisibility } from "./workspace-shell-visibility";
 import {
   DEFAULT_CHANNEL,
   DEFAULT_SECRETARY_CHANNEL_ID,
@@ -7034,6 +7035,20 @@ export function AgentWorkspaceWindow({
     schedIssues.push({ target: "sched-connector", message: tr("请重新选择通知去向", "Reselect a notification destination") });
   }
 
+  const {
+    isWorkspaceLoading,
+    isOnboardingCard,
+    hideSidebar,
+  } = resolveWorkspaceShellVisibility({
+    hasBundle: Boolean(bundle),
+    hasError: Boolean(error),
+    section,
+    showOrgOnboarding,
+    showFirstAgentOnboarding,
+    needsFirstOrg,
+    needsFirstAgent,
+  });
+
   useEffect(() => {
     const mac = navigator.platform.toLowerCase().includes("mac");
     const onKeyDown = (event: KeyboardEvent) => {
@@ -7042,7 +7057,7 @@ export function AgentWorkspaceWindow({
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
       if (event.shiftKey) {
-        if (key === "o" && !showOrgOnboarding && !showFirstAgentOnboarding) {
+        if (key === "o" && !isWorkspaceLoading && !showOrgOnboarding && !showFirstAgentOnboarding) {
           event.preventDefault();
           openTeams();
         }
@@ -7052,7 +7067,7 @@ export function AgentWorkspaceWindow({
         event.preventDefault();
         setSettingsPage("general");
         setSection("settings");
-      } else if (showOrgOnboarding || showFirstAgentOnboarding) {
+      } else if (isWorkspaceLoading || showOrgOnboarding || showFirstAgentOnboarding) {
         return;
       } else if (key === "1") {
         event.preventDefault();
@@ -7087,12 +7102,9 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
-  const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
-  const hideSidebar = isOnboardingCard
-    || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
   const exploreProgress = useMemo(() => resolveWorkspaceExploreProgress(workspaceExploreState, {
     hasChatTurn: hasRuns,
@@ -7576,6 +7588,7 @@ export function AgentWorkspaceWindow({
       data-windows-layout={winNav.layout}
       data-full-bleed={hideSidebar ? "true" : undefined}
       data-onboarding-canvas={isOnboardingCard ? "true" : undefined}
+      data-workspace-loading={isWorkspaceLoading ? "true" : undefined}
     >
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
@@ -8079,7 +8092,7 @@ export function AgentWorkspaceWindow({
           </header>
 
           {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
-          <main className="pp-main">
+          <main className="pp-main" data-tauri-drag-region={isWorkspaceLoading ? "" : undefined}>
             <DeskHeaderProvider slot={headerSlotEl}>
               <ToolWorkbenchProvider orgId={activeOrgId} transfer={workbenchTransfer}>
         {isOnboardingCard && (
@@ -8265,7 +8278,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!bundle && !error && section !== "settings" && section !== "tools" && <WorkspaceLoading />}
+        {isWorkspaceLoading && <WorkspaceLoading />}
 
         {!bundle && error && section !== "settings" && (
           <div
@@ -8419,7 +8432,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!showOrgOnboarding && (section === "tools" || section === "browser" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
+        {bundle && !showOrgOnboarding && (section === "tools" || section === "browser" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
           const embedded = section === "tools" || section === "browser";
           if (section === "tools" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== toolPartner?.id)) {
             return renderToolsWorkspace();
@@ -8427,7 +8440,6 @@ export function AgentWorkspaceWindow({
           if (section === "browser" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== browserPartner?.id)) {
             return renderBrowserWorkspace();
           }
-          if (!bundle) return null;
           const editingPartner = partnerConfigMode?.mode === "edit"
             ? (agentsById.get(partnerConfigMode.agentId) ?? primaryAgent)
             : undefined;
