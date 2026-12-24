@@ -491,9 +491,10 @@ export function buildMatterAutonomousWorkModel(params: {
     const tailWaitingOnAsyncCmd = !tailIsActive && !tailIsIncomplete && matchedCommands.length > 0;
     const tailWaitingOnWatch = !tailIsActive && !tailIsIncomplete && matchedWatches.length > 0;
 
-    // Single-round turns stay completely standard UNLESS actively waiting on a host background command
-    // (which will automatically wake and continue the agent's work).
-    if (rounds.length === 1 && !tailWaitingOnAsyncCmd) {
+    // Single-round turns always stay in standard single-turn presentation
+    // (with execution trace on the avatar header row). Only multi-round
+    // autonomous chains (>= 2 rounds) switch to the vertical timeline layout.
+    if (rounds.length < 2) {
       return;
     }
 
@@ -817,7 +818,7 @@ export function buildAutonomousWorkHeadline(
       usageLabel,
     ].filter(Boolean);
     return {
-      primary: tr("查看推进过程（{state}）", "View progress ({state})", { state: stateLabel }),
+      primary: tr("推进过程（{state}）", "Progress ({state})", { state: stateLabel }),
       ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
       tone: "incomplete",
     };
@@ -829,7 +830,7 @@ export function buildAutonomousWorkHeadline(
     usageLabel,
   ].filter(Boolean);
   return {
-    primary: tr("查看推进过程", "View progress"),
+    primary: tr("推进过程", "Progress"),
     ...(secondaryParts.length > 0 ? { secondary: secondaryParts.join(" · ") } : {}),
     tone: "delivered",
   };
