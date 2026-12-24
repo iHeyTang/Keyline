@@ -850,18 +850,34 @@ export function parseTarArchive(bytes: Uint8Array, maxEntries = 1000): TarEntryI
    Media Aspect-Ratio Layout & Time Formatting
    -------------------------------------------------------------------------- */
 
+export type MediaGalleryTileFit = "exact" | "cover-top" | "cover-center" | "contain";
+
 export interface InlineMediaLayout {
   cardWidth: number;
   stageWidth: number;
   stageHeight: number;
   aspectRatio: string;
   exactFit: boolean;
+  fit: MediaGalleryTileFit;
 }
+
+const INLINE_MEDIA_MAX_HEIGHT = 228;
+const SINGLE_IMAGE_MAX_WIDTH = 480;
+const GALLERY_DEFAULT_IMAGE_RATIO = 16 / 10;
+const GALLERY_DEFAULT_VIDEO_RATIO = 16 / 9;
+const GALLERY_MIN_IMAGE_RATIO = 0.56;
+const GALLERY_MAX_IMAGE_RATIO = 3.6;
+const GALLERY_MIN_VIDEO_RATIO = 0.72;
+const GALLERY_MAX_VIDEO_RATIO = 2.6;
+const GALLERY_MIN_IMAGE_TILE_WIDTH = 84;
+const GALLERY_MIN_VIDEO_TILE_WIDTH = 120;
 
 /**
  * Computes compact inline card & media stage dimensions from natural video/image pixels
  * so portrait (9:16), square (1:1), and landscape (16:9) media stay scannable in chat
- * without hogging vertical space, while letting multi-media turns sit side by side.
+ * without hogging vertical space. Single images share the gallery's max-height cap and
+ * extreme aspect-ratio clamping so full-page captures and ultra-wide strips never collapse
+ * into slivers or leave wide letterbox bars.
  */
 export function computeInlineMediaLayout(
   naturalWidth: number,
@@ -877,18 +893,54 @@ export function computeInlineMediaLayout(
     return null;
   }
   const ratio = naturalWidth / naturalHeight;
-  const minCardWidth = kind === "video" ? 156 : 148;
+
+  if (kind === "image") {
+    let effectiveRatio = ratio;
+    let fit: MediaGalleryTileFit = "exact";
+    let aspectRatio = `${Math.round(naturalWidth)} / ${Math.round(naturalHeight)}`;
+
+    if (ratio < GALLERY_MIN_IMAGE_RATIO) {
+      effectiveRatio = GALLERY_MIN_IMAGE_RATIO;
+      fit = "cover-top";
+      aspectRatio = `${GALLERY_MIN_IMAGE_RATIO}`;
+    } else if (ratio > GALLERY_MAX_IMAGE_RATIO) {
+      effectiveRatio = GALLERY_MAX_IMAGE_RATIO;
+      fit = "cover-center";
+      aspectRatio = `${GALLERY_MAX_IMAGE_RATIO}`;
+    }
+
+    let stageWidth: number;
+    let stageHeight: number;
+    if (SINGLE_IMAGE_MAX_WIDTH / effectiveRatio <= INLINE_MEDIA_MAX_HEIGHT) {
+      stageWidth = SINGLE_IMAGE_MAX_WIDTH;
+      stageHeight = Math.round(SINGLE_IMAGE_MAX_WIDTH / effectiveRatio);
+    } else {
+      stageHeight = INLINE_MEDIA_MAX_HEIGHT;
+      stageWidth = Math.round(INLINE_MEDIA_MAX_HEIGHT * effectiveRatio);
+    }
+
+    return {
+      cardWidth: stageWidth,
+      stageWidth,
+      stageHeight,
+      aspectRatio,
+      exactFit: true,
+      fit,
+    };
+  }
+
+  const minCardWidth = 156;
   let maxWidth: number;
   let maxHeight: number;
   if (ratio < 0.9) {
-    maxWidth = kind === "video" ? 180 : 176;
-    maxHeight = kind === "video" ? 208 : 196;
+    maxWidth = 180;
+    maxHeight = 208;
   } else if (ratio <= 1.1) {
-    maxWidth = kind === "video" ? 184 : 176;
-    maxHeight = kind === "video" ? 184 : 176;
+    maxWidth = 184;
+    maxHeight = 184;
   } else {
-    maxWidth = kind === "video" ? 288 : 272;
-    maxHeight = kind === "video" ? 168 : 168;
+    maxWidth = 288;
+    maxHeight = 168;
   }
 
   let stageWidth: number;
@@ -902,16 +954,16 @@ export function computeInlineMediaLayout(
   }
 
   const cardWidth = Math.max(minCardWidth, stageWidth);
+  const exactFit = cardWidth === stageWidth;
   return {
     cardWidth,
     stageWidth,
     stageHeight,
     aspectRatio: `${Math.round(naturalWidth)} / ${Math.round(naturalHeight)}`,
-    exactFit: cardWidth === stageWidth,
+    exactFit,
+    fit: exactFit ? "exact" : "contain",
   };
 }
-
-export type MediaGalleryTileFit = "exact" | "cover-top" | "cover-center" | "contain";
 
 export interface MediaGalleryItemInput {
   id: string;
@@ -942,15 +994,6 @@ export interface MediaGalleryLayoutOptions {
   maxRowHeight?: number;
   maxLastRowJustifyHeight?: number;
 }
-
-const GALLERY_DEFAULT_IMAGE_RATIO = 16 / 10;
-const GALLERY_DEFAULT_VIDEO_RATIO = 16 / 9;
-const GALLERY_MIN_IMAGE_RATIO = 0.56;
-const GALLERY_MAX_IMAGE_RATIO = 3.6;
-const GALLERY_MIN_VIDEO_RATIO = 0.72;
-const GALLERY_MAX_VIDEO_RATIO = 2.6;
-const GALLERY_MIN_IMAGE_TILE_WIDTH = 84;
-const GALLERY_MIN_VIDEO_TILE_WIDTH = 120;
 
 interface NormalizedGalleryItem {
   id: string;
@@ -1012,8 +1055,8 @@ export function computeMediaGalleryRows(
   const gap = Math.max(0, options.gap ?? 8);
   const targetHeight = Math.max(80, options.targetHeight ?? 180);
   const minRowHeight = Math.max(64, options.minRowHeight ?? 124);
-  const maxRowHeight = Math.max(targetHeight, options.maxRowHeight ?? 228);
-  const maxLastRowJustifyHeight = Math.max(targetHeight, options.maxLastRowJustifyHeight ?? 228);
+  const maxRowHeight = Math.max(targetHeight, options.maxRowHeight ?? INLINE_MEDIA_MAX_HEIGHT);
+  const maxLastRowJustifyHeight = Math.max(targetHeight, options.maxLastRowJustifyHeight ?? INLINE_MEDIA_MAX_HEIGHT);
 
   const normalized = items.map(normalizeGalleryItem);
 
