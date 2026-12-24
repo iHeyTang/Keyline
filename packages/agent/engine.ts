@@ -418,6 +418,7 @@ import { linkedWorktreeMetadata } from "./workspace-inspection.ts";
 import { generateApprovalExplanationWithCompleter } from "./approval-explainer.ts";
 import {
   checkAutoReviewEligibility,
+  collectLocalScriptEvidenceForCommand,
   extractConciseAutoReviewUserIntent,
   parseAutoApprovalReviewOutput,
   reviewAutoApprovalWithCompleter,
@@ -807,6 +808,10 @@ export class AgentEngine {
   private lastAdaptivePolicyCurateAt = 0;
   private readonly quickRuntimeHealth = new Map<string, { consecutiveFailures: number; cooldownUntil: number; reason?: string }>();
   private readonly runEphemeralSecretHandles = new Map<string, Set<string>>();
+  private readonly scopeEphemeralSecretFiles = new Map<
+    string,
+    Map<string, { label: string; fieldKey: string; expiresAt: number }>
+  >();
   private readonly inFlightExternalSendApprovals = new Set<string>();
   private readonly curatingOverviewMatterIds = new Set<string>();
   private readonly overviewCurationControllers = new Map<string, AbortController>();
@@ -1484,6 +1489,7 @@ export class AgentEngine {
         return handoff;
       },
       onSubmitReview: (args) => this.orchestrator.submitReview(args),
+      hasUnifiedRuntimePermissionGate: (runId) => Boolean(this.activeByRunId(runId)?.externalAbort?.signal),
       requestApproval: (input) => {
         const active = this.activeByRunId(input.runId);
         const signal = active?.externalAbort?.signal;
@@ -1551,12 +1557,24 @@ export class AgentEngine {
               } else if (isBrowserInteractiveInput && typeof permDetail.grantRuleKey !== "string") {
                 const rawHost = typeof detail.networkHost === "string" ? detail.networkHost.trim().toLowerCase() : "";
                 const isSubmit = detail.submit === true;
+                const elementLabel = typeof detail.elementLabel === "string" && detail.elementLabel.trim()
+                  ? detail.elementLabel.trim()
+                  : undefined;
+                const pageTitle = typeof detail.pageTitle === "string" && detail.pageTitle.trim()
+                  ? detail.pageTitle.trim()
+                  : undefined;
+                const pageUrl = typeof detail.pageUrl === "string" && detail.pageUrl.trim()
+                  ? detail.pageUrl.trim()
+                  : undefined;
                 permDetail = {
                   ...permDetail,
                   requestType: typeof permDetail.requestType === "string" ? permDetail.requestType : "browser_input",
                   toolInput: JSON.stringify({
                     toolName: detail.toolName,
                     ...(rawHost ? { networkHost: rawHost } : {}),
+                    ...(pageUrl ? { pageUrl } : {}),
+                    ...(pageTitle ? { pageTitle } : {}),
+                    ...(elementLabel ? { elementLabel } : {}),
                     ...(typeof detail.ref === "string" ? { ref: detail.ref } : {}),
                     submit: isSubmit,
                   }),
@@ -6060,6 +6078,7 @@ export class AgentEngine {
           this.asyncCommands.cancelForMatter(idToDelete, "所属任务已删除");
           this.asyncWakeups.cancelForMatter(idToDelete, "所属任务已删除");
           void this.host("ephemeral.secret_purge", { taskId: idToDelete, rootTaskId: idToDelete }).catch(() => {});
+          this.scopeEphemeralSecretFiles.delete(`matter:${idToDelete}`);
           this.prioritizedFollowupIds.delete(idToDelete);
           this.pendingOverviewRecurate.delete(idToDelete);
           this.curatingOverviewMatterIds.delete(idToDelete);
@@ -6180,6 +6199,7 @@ export class AgentEngine {
         if (disposition === "closed") {
           this.asyncWakeups.cancelForMatter(rootId, "所属任务已标记完成");
           void this.host("ephemeral.secret_purge", { rootTaskId: rootId }).catch(() => {});
+          this.scopeEphemeralSecretFiles.delete(`matter:${rootId}`);
           this.orchestrator.wakeDependentMatters(rootId);
           this.scheduleProjectWikiSignalForTask(rootId, {
             kind: "matter_closed",
@@ -6484,6 +6504,7 @@ export class AgentEngine {
             changed = true;
           }
           void this.host("ephemeral.secret_purge", { taskId: id, rootTaskId: id }).catch(() => {});
+          this.scopeEphemeralSecretFiles.delete(`matter:${id}`);
           if (task.matterPhase !== "cancelled") {
             const stoppedAt = Date.now();
             this.store.updateMatterMeta(id, {
@@ -11496,6 +11517,14 @@ export class AgentEngine {
       ...(resolvedProj.referencePaths ?? []),
       ...runtimeArtifactDirs,
     ].map((d) => d.trim()).filter(Boolean))];
+    const authorizedEphemeralSecrets = this.listAuthorizedEphemeralSecrets(input.sessionScopeKey, now);
+    const localScriptEvidence = command
+      ? collectLocalScriptEvidenceForCommand(command, { cwd, authorizedDirs, now })
+      : [];
+    const reviewTask = input.rootTaskId
+      ? this.store.background.findTask(input.rootTaskId)
+      : (input.taskId ? this.store.background.findTask(input.taskId) : undefined);
+    const isScheduledOrAutomatedTask = Boolean(reviewTask?.scheduleId || reviewTask?.automationSource);
 
     const reviewTimeoutMs = 24_000;
     const controller = new AbortController();
@@ -11523,6 +11552,9 @@ export class AgentEngine {
           engineLabel: input.engineLabel,
           ...(effectiveProjectName ? { projectName: effectiveProjectName } : {}),
           ...(authorizedDirs.length > 0 ? { authorizedDirs } : {}),
+          ...(authorizedEphemeralSecrets.length > 0 ? { authorizedEphemeralSecrets } : {}),
+          ...(localScriptEvidence.length > 0 ? { localScriptEvidence } : {}),
+          ...(isScheduledOrAutomatedTask ? { isScheduledOrAutomatedTask: true } : {}),
           ...(input.userIntent?.trim() ? { userIntent: input.userIntent.trim() } : {}),
           ...(input.originalGoal?.trim() ? { originalGoal: input.originalGoal.trim() } : {}),
           ...(command ? { command } : {}),
@@ -14528,6 +14560,47 @@ export class AgentEngine {
     }, input.signal, input.perm.onApprovalCreated ? (ap) => input.perm.onApprovalCreated!(ap.id) : undefined);
   }
 
+  private recordAuthorizedEphemeralSecrets(
+    scopeKey: string,
+    secretFiles: Record<string, string>,
+    label: string,
+    expiresInSeconds?: number,
+  ): void {
+    const entries = Object.entries(secretFiles).filter(([, p]) => typeof p === "string" && p.trim().length > 0);
+    if (entries.length === 0) return;
+    const ttlMs = typeof expiresInSeconds === "number" && Number.isFinite(expiresInSeconds) && expiresInSeconds > 0
+      ? Math.min(Math.round(expiresInSeconds * 1_000), 24 * 60 * 60 * 1_000)
+      : 60 * 60 * 1_000;
+    const expiresAt = Date.now() + ttlMs;
+    let map = this.scopeEphemeralSecretFiles.get(scopeKey);
+    if (!map) {
+      map = new Map();
+      this.scopeEphemeralSecretFiles.set(scopeKey, map);
+    }
+    for (const [fieldKey, rawPath] of entries) {
+      const normalized = resolve(rawPath.trim());
+      map.set(normalized, { label: label.trim() || "临时凭据", fieldKey, expiresAt });
+    }
+  }
+
+  private listAuthorizedEphemeralSecrets(
+    scopeKey: string,
+    now = Date.now(),
+  ): Array<{ path: string; label: string; fieldKey: string }> {
+    const map = this.scopeEphemeralSecretFiles.get(scopeKey);
+    if (!map || map.size === 0) return [];
+    const active: Array<{ path: string; label: string; fieldKey: string }> = [];
+    for (const [secretPath, meta] of map.entries()) {
+      if (meta.expiresAt <= now) {
+        map.delete(secretPath);
+        continue;
+      }
+      active.push({ path: secretPath, label: meta.label, fieldKey: meta.fieldKey });
+    }
+    if (map.size === 0) this.scopeEphemeralSecretFiles.delete(scopeKey);
+    return active;
+  }
+
   private recordRuntimeCommandApprovalSideEffect(
     resolved: ApprovalRequest,
     source: "desktop" | "mobile",
@@ -15229,7 +15302,21 @@ export class AgentEngine {
           source,
           rememberedPreference ? { rememberedPreference } : undefined,
         );
-        this.recordMcpElicitationApprovalSideEffect(resolved, source);
+        if (
+      resolved.actionKind === "secret_input"
+      && resolved.status === "approved"
+      && params.secretFulfilled?.targetKind === "ephemeral_secret"
+      && params.secretFulfilled.secretFiles
+    ) {
+      const secretScopeKey = resolved.rootTaskId ? `matter:${resolved.rootTaskId}` : `channel:${resolved.channelId}`;
+      this.recordAuthorizedEphemeralSecrets(
+        secretScopeKey,
+        params.secretFulfilled.secretFiles,
+        resolved.title,
+        params.secretFulfilled.expiresInSeconds,
+      );
+    }
+    this.recordMcpElicitationApprovalSideEffect(resolved, source);
         const grantSideEffect = this.recordRuntimeCommandApprovalSideEffect(resolved, source);
         const tightenSideEffect = this.learnFromResolvedApproval(resolved);
         const approvalSideEffect = grantSideEffect ?? tightenSideEffect;
@@ -15280,6 +15367,20 @@ export class AgentEngine {
     if (resolved.actionKind === "browser_takeover" && !hadAnyWaiter) {
       const approved = resolved.status === "approved" && resolved.chosenOptionId !== "cancel";
       void this.browser.completeApprovalIfPending(resolved.id, approved, safeNote);
+    }
+    if (
+      resolved.actionKind === "secret_input"
+      && resolved.status === "approved"
+      && params.secretFulfilled?.targetKind === "ephemeral_secret"
+      && params.secretFulfilled.secretFiles
+    ) {
+      const secretScopeKey = resolved.rootTaskId ? `matter:${resolved.rootTaskId}` : `channel:${resolved.channelId}`;
+      this.recordAuthorizedEphemeralSecrets(
+        secretScopeKey,
+        params.secretFulfilled.secretFiles,
+        resolved.title,
+        params.secretFulfilled.expiresInSeconds,
+      );
     }
     this.recordMcpElicitationApprovalSideEffect(resolved, source);
     const grantSideEffect = this.recordRuntimeCommandApprovalSideEffect(resolved, source);
@@ -16638,6 +16739,8 @@ export class AgentEngine {
           ...runtimeExtraWritableDirs,
           ...(wsBaseCwd ? [wsBaseCwd] : []),
           ...(executionWorkspace.sharedDir ? [executionWorkspace.sharedDir] : []),
+          ...(orgSharedDir ? [orgSharedDir] : []),
+          ...(executionWorkspace.outputsDir ? [executionWorkspace.outputsDir] : []),
         ];
         const requestRuntimePermission = (
           perm: RuntimePermissionRequest, safetyMode: ExecutionSafetyMode | undefined,

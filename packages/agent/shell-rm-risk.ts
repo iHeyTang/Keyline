@@ -1602,6 +1602,20 @@ function updateCwdContext(tokens: ShellToken[], state: AnalysisState, guardedNon
     state.cwdContext = "safe_temp";
     return;
   }
+  if (
+    state.normalizedCwd
+    && (target.text.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(target.text))
+    && !/[`$;|&?*[\]{}]/.test(target.text)
+  ) {
+    const normalizedTarget = normalizeCwdPath(target.text);
+    if (
+      normalizedTarget
+      && (normalizedTarget === state.normalizedCwd || extractRelativeSubpathInsideCwd(normalizedTarget, state.normalizedCwd) !== undefined)
+    ) {
+      state.cwdContext = "workspace";
+      return;
+    }
+  }
   if (!target.text.startsWith("/") && isSafeRelativeSubpath(target.text, false)) {
     // Stay in current context (`workspace` stays `workspace`; `safe_temp` stays `safe_temp`)
     return;
@@ -2683,13 +2697,19 @@ function shellExecutableTokens(segment: RawShellSegment): ShellToken[] {
 
 function isShellRemovalStatement(tokens: ShellToken[]): boolean {
   const executable = basenameBinary(tokens[0]?.text ?? "");
+  if (executable === "rd" || executable === "rmdir") {
+    // Non-recursive `rmdir` only deletes empty directories and cannot delete any file;
+    // only treat Windows recursive `rd /s` / `rmdir /s` (or `-r`/`-recurse`) as destructive file removal.
+    const hasRecursiveFlag = tokens.slice(1).some(
+      (t) => !t.quoted && /^(\/s|-recurse|-rec|-r|-rf|-fr)$/i.test(t.text),
+    );
+    return hasRecursiveFlag && collectNonFlagOperands(tokens).some((operand) => Boolean(operand.text.trim()));
+  }
   return (
     executable === "rm"
     || executable === "unlink"
     || executable === "del"
     || executable === "erase"
-    || executable === "rd"
-    || executable === "rmdir"
     || executable === "remove-item"
     || executable === "ri"
   ) && collectNonFlagOperands(tokens).some(operand => Boolean(operand.text.trim()));

@@ -103,6 +103,7 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import {
+  boundCommandPreservingEnds,
   hasUnownedShellRemoval,
   isExternalSendShellCommand,
   isHighRiskDestructiveCommand,
@@ -1586,7 +1587,9 @@ export async function handleWorkspaceMcpTool(
         const isExternalSend = isExternalSendShellCommand(command);
         const isDestructive = !isExternalSend && safetyMode !== "full_auto"
           && (unownedRemoval || isHighRiskDestructiveCommand(command, { cwd: resolvedCwd }));
-        if (isDestructive || isExternalSend) {
+        const usesUnifiedGate = safetyMode !== "full_auto"
+          && Boolean(ctx.callbacks.hasUnifiedRuntimePermissionGate?.(grant.runId));
+        if (isDestructive || isExternalSend || usesUnifiedGate) {
           const actionKind = isExternalSend ? "external_send" : "destructive_command";
           const inspection = inspectRuntimePermissionRequest({
             actionKind,
@@ -1604,7 +1607,9 @@ export async function handleWorkspaceMcpTool(
             actionKind,
             title: isExternalSend
               ? `允许后台执行对外发送命令：${label ?? boundText(command, 80)}`
-              : `允许后台执行高风险命令：${label ?? boundText(command, 80)}`,
+              : isDestructive
+                ? `允许后台执行高风险命令：${label ?? boundText(command, 80)}`
+                : `允许后台执行命令：${label ?? boundText(command, 80)}`,
             summary: inspection.instantSummary,
             options: buildInspectedPermissionOptions(inspection, actionKind, {
               allowSession: Boolean(inspection.grantRule?.canSession),
@@ -1614,9 +1619,10 @@ export async function handleWorkspaceMcpTool(
               source: "runtime_permission",
               requestType: "command_execution",
               toolName: "async_command_start",
-              command: boundText(command, 1_600),
+              command: boundCommandPreservingEnds(command, 12_000),
               cwd: resolvedCwd,
               ...(label ? { label } : {}),
+              ...(!isDestructive && !isExternalSend ? { staticAutoApproveDecision: "allow" } : { staticAutoApproveDecision: "ask" }),
               ...buildInspectionDetailFields(inspection),
               ...(unownedRemoval ? { interceptionReason: "删除目标缺少本轮独占创建的凭据。请核对将删除的文件。" } : {}),
             },

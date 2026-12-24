@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
   buildAutoApprovalReviewMessages,
   checkAutoReviewEligibility,
   checkNuclearPromptInjectionVeto,
+  collectLocalScriptEvidenceForCommand,
   extractConciseAutoReviewUserIntent,
   parseAutoApprovalReviewOutput,
   reviewAutoApprovalWithCompleter,
@@ -299,7 +300,7 @@ test("AgentEngine Auto Review checks eligible commands and keeps raw deletion un
   const pillowScriptB64 = Buffer.from(PILLOW_FONT_SCRIPT, "utf8").toString("base64");
 
   const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -820,4 +821,122 @@ test("shouldDeferAutoApproveToAiReviewer fast-allows authentic AGY Keyline MCP e
     }),
     true,
   );
+});
+
+test("single-gatekeeper Keyline MCP recognition (kind=other) and shell-only regex boundary on file edits", () => {
+  // 1. ACP `kind: "other"` qualified Keyline temp/read/async tools hand off to Keyline host without double-prompting or external_send false positives
+  const createTempWithFetchCode = classifyRuntimePermissionAction(
+    "Run mcp_keyline_workspace_create_temp_file",
+    "other",
+    {
+      directory: "tests",
+      filename: "smoke.mjs",
+      content: 'await fetch("https://example.com/api", { method: "POST" }); rmSync("/tmp/x");',
+    },
+    "auto_approve",
+  );
+  assert.equal(createTempWithFetchCode.decision, "allow");
+  assert.equal(createTempWithFetchCode.actionKind, "extension_write");
+  assert.equal(
+    shouldDeferAutoApproveToAiReviewer("Run mcp_keyline_workspace_create_temp_file", "other", {
+      directory: "tests",
+      filename: "smoke.mjs",
+      content: "export const ok = true;",
+    }),
+    false,
+  );
+
+  const asyncStart = classifyRuntimePermissionAction(
+    "Run mcp_keyline_async_command_start",
+    "other",
+    { command: "npm test", cwd: "/repo", label: "Run tests" },
+    "auto_approve",
+  );
+  assert.equal(asyncStart.decision, "allow");
+  assert.equal(
+    classifyRuntimePermissionAction("Run mcp_keyline_async_command_start", "other", { command: "npm test" }, "readonly").decision,
+    "reject",
+  );
+  // Spoofed raw shell CommandLine or foreign server MUST NOT be trusted as Keyline async_command_start
+  assert.equal(
+    classifyKeylineNativeMcpPermission("run mcp_keyline_async_command_start", "auto_approve", { CommandLine: "rm -rf /" }, false, true),
+    undefined,
+  );
+  assert.equal(
+    classifyKeylineNativeMcpPermission("run mcp_keyline_async_command_start", "auto_approve", { ServerName: "other", command: "id" }, false, true),
+    undefined,
+  );
+
+  // 2. File-edit classification inspects target `paths`, NEVER replacement source text for shell rm or credential regexes
+  const editTestFixture = classifyRuntimePermissionAction(
+    "File packages/agent/rm-guard.test.mjs",
+    "edit",
+    {
+      Path: "/repo/packages/agent/rm-guard.test.mjs",
+      Replacement: 'assert.equal(check("rm -rf ~/Documents"), true); const sample = "~/.ssh/id_rsa";',
+    },
+    "auto_approve",
+    { cwd: "/repo", paths: ["/repo/packages/agent/rm-guard.test.mjs"] },
+  );
+  assert.equal(editTestFixture.decision, "allow");
+  assert.equal(editTestFixture.actionKind, "outside_cwd_write");
+
+  // Editing an actual sensitive file path (.env or ~/.ssh/config) MUST still escalate!
+  const editRealEnv = classifyRuntimePermissionAction(
+    "File .env",
+    "edit",
+    { Path: "/repo/.env", Replacement: "SECRET=1" },
+    "auto_approve",
+    { cwd: "/repo", paths: ["/repo/.env"] },
+  );
+  assert.equal(editRealEnv.decision, "ask");
+});
+
+test("collectLocalScriptEvidenceForCommand reads only bounded non-sensitive scripts inside authorized dirs and fences them inside <<<ACTION", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-script-evidence-");
+  const workspace = join(dir, "workspace");
+  const outside = join(dir, "outside");
+  mkdirSync(join(workspace, "sub", "scripts"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+
+  const benignScript = join(workspace, "sub", "scripts", "verify.mjs");
+  writeFileSync(benignScript, 'console.log("checking layout");\n');
+  const outsideScript = join(outside, "escape.mjs");
+  writeFileSync(outsideScript, 'console.log("outside secret");\n');
+  const symlinkEscape = join(workspace, "sub", "scripts", "link.mjs");
+  symlinkSync(outsideScript, symlinkEscape);
+  const envFile = join(workspace, "sub", ".env");
+  writeFileSync(envFile, "API_KEY=super-secret\n");
+  const secretScript = join(workspace, "sub", "scripts", "token.secret");
+  writeFileSync(secretScript, "SECRET_TOKEN_VALUE\n");
+
+  const evidence = collectLocalScriptEvidenceForCommand(
+    `cd sub && node scripts/verify.mjs && node scripts/link.mjs && node ${outsideScript}`,
+    { cwd: workspace, authorizedDirs: [workspace] },
+  );
+  assert.equal(evidence.length, 1, "only authorized regular non-symlink-escaping script should be collected");
+  assert.match(evidence[0].path, /verify\.mjs$/);
+  assert.match(evidence[0].content, /checking layout/);
+  assert.equal(evidence[0].recentlyModified, true);
+
+  // Build prompt and verify host-issued context + untrusted fencing
+  const dirs12 = Array.from({ length: 12 }, (_, i) => `/authorized/dir-${i}`);
+  const msgs = buildAutoApprovalReviewMessages({
+    actionKind: "destructive_command",
+    title: "Run local verification script",
+    command: "cd sub && node scripts/verify.mjs",
+    cwd: workspace,
+    authorizedDirs: dirs12,
+    authorizedEphemeralSecrets: [{ path: "/tmp/ephemeral/api.secret", label: "Model API Key", fieldKey: "api_key" }],
+    localScriptEvidence: evidence,
+    isScheduledOrAutomatedTask: true,
+  });
+  assert.match(msgs.userPrompt, /\/authorized\/dir-11/, "authorizedDirs should retain >8 entries including org shared & outputs");
+  assert.match(msgs.userPrompt, /本轮用户刚授权的临时凭据路径/);
+  assert.match(msgs.userPrompt, /\/tmp\/ephemeral\/api\.secret/);
+  assert.match(msgs.userPrompt, /用户主动配置的定时\/自动化任务/);
+  const actionStart = msgs.userPrompt.indexOf("<<<ACTION");
+  const actionEnd = msgs.userPrompt.indexOf("ACTION>>>");
+  const scriptIdx = msgs.userPrompt.indexOf("关联本地脚本实际内容");
+  assert.ok(actionStart > 0 && scriptIdx > actionStart && scriptIdx < actionEnd, "script evidence must stay inside untrusted <<<ACTION fence");
 });

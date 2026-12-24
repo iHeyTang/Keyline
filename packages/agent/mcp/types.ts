@@ -250,6 +250,8 @@ export interface McpBridgeCallbacks {
     options?: DecisionOption[];
     detail: Record<string, unknown>;
   }) => Promise<"approved" | "rejected">;
+  /** Returns true when `requestApproval` for `runId` is backed by Keyline's unified runtime permission gate (AI review + grants + policies). */
+  hasUnifiedRuntimePermissionGate?: (runId: string) => boolean;
   requestDecisionCard?: (
     input: {
       channelId: string;

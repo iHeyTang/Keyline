@@ -4218,7 +4218,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const isKeylineNativeOrPlugin = !isForeignMcp && Boolean(
           isStrictKeylineMcpEnvelope(rawTitle, rawInput)
           || (keylineMcpToolName && classifyPluginTool(keylineMcpToolName, effectiveSafetyMode, turn.request.resolvePluginToolRisk))
-          || classifyKeylineNativeMcpPermission(permissionTitle.toLowerCase(), effectiveSafetyMode, rawInput, permissionKind === "mcp"),
+          || classifyKeylineNativeMcpPermission(
+            permissionTitle.toLowerCase(),
+            effectiveSafetyMode,
+            rawInput,
+            permissionKind === "mcp",
+            permissionKind === "other",
+          ),
         );
         const splitNote = !mcp && /^(?:execute|exec|bash|shell|terminal)/i.test(kindRaw)
           ? splitNativeQaRemovalRetryNoteForToolInput(rawInput, effectiveSafetyMode) : undefined;

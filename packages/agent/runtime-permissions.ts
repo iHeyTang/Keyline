@@ -682,7 +682,7 @@ function sliceTailUtf8(text: string, maxBytes: number): string {
   return text.slice(startIdx);
 }
 
-function boundCommandPreservingEnds(raw: string, maxBytes: number): string {
+export function boundCommandPreservingEnds(raw: string, maxBytes: number): string {
   if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
   const separatorOverhead = 64;
   if (maxBytes <= separatorOverhead * 2) return boundText(raw, maxBytes);
@@ -854,24 +854,73 @@ function classifyBrowserPermission(
   };
 }
 
+const NON_MCP_SHELL_INPUT_KEYS = new Set([
+  "commandline",
+  "command_line",
+  "cmd",
+  "script",
+  "argv",
+  "safetoautorun",
+  "waitmsbeforeasync",
+  "blocking",
+]);
+
+const WORKSPACE_READ_COMMAND_KEYS = new Set([
+  "command",
+  "cwd",
+  "servername",
+  "server",
+  "toolname",
+  "tool",
+  "name",
+  "arguments",
+]);
+
+const ASYNC_COMMAND_START_KEYS = new Set([
+  "command",
+  "cwd",
+  "label",
+  "timeoutsec",
+  "wakenote",
+  "wakeoncomplete",
+  "servername",
+  "server",
+  "toolname",
+  "tool",
+  "name",
+  "arguments",
+]);
+
+function hasOnlyAllowedKeys(rawInput: unknown, allowedLower: ReadonlySet<string>): boolean {
+  if (rawInput === undefined || rawInput === null) return true;
+  if (typeof rawInput !== "object" || Array.isArray(rawInput)) return false;
+  const keys = Object.keys(rawInput as Record<string, unknown>);
+  return keys.every((k) => {
+    const lower = k.toLowerCase();
+    return !NON_MCP_SHELL_INPUT_KEYS.has(lower) && allowedLower.has(lower);
+  });
+}
+
 /**
  * Shared fast-path permission classifier for Keyline's own local MCP tools
  * (used across Claude Stream, Codex, and ACP adapters).
- * Mutating/high-risk actions (e.g. importing elevated `.ktool` packages or deleting tools/schedules)
- * trigger Keyline's own rich approval cards inside `LocalMcpBridge`, so the runtime layer
- * should not double-prompt or misclassify them as shell commands.
+ * Mutating/high-risk actions (e.g. importing elevated `.ktool` packages, running `async_command_start`,
+ * or deleting tools/schedules) trigger Keyline's own unified approval gate inside `LocalMcpBridge`,
+ * so the runtime layer should not double-prompt or misclassify them as shell commands.
  */
 export function classifyKeylineNativeMcpPermission(
   titleLower: string,
   safetyMode: ExecutionSafetyMode = "workspace_write",
   rawInput?: unknown,
   isMcpEnvelope = true,
+  isNonShellMcpKind = false,
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } | undefined {
   const inputTool = extractKeylineMcpToolNameFromInput(rawInput);
   const qualified = /^(?:run\s+)?(?:mcp__keyline__|mcp_keyline_)([a-z0-9_]+)(?:\s|$)/.exec(titleLower.trim())?.[1];
   const envelopeTool = isMcpEnvelope || /^mcp tool\s/.test(titleLower) ? inputTool : undefined;
   const named = qualified ?? envelopeTool ?? (isMcpEnvelope ? titleLower.trim() : "");
-  if (isMcpEnvelope && isKeylineOwnedTempTool(qualified ?? inputTool)) {
+  const trustedQualifiedNonShell = Boolean(qualified) && (isMcpEnvelope || isNonShellMcpKind);
+  if ((isMcpEnvelope || trustedQualifiedNonShell) && isKeylineOwnedTempTool(qualified ?? inputTool)) {
     const envelope = mcpArguments(rawInput);
     const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
     const wrongServer = typeof server === "string" && server.trim().toLowerCase() !== "keyline";
@@ -879,11 +928,27 @@ export function classifyKeylineNativeMcpPermission(
     const denied = safetyMode === "readonly" || wrongServer || wrongTool || Boolean(extractShellCommandFromInput(rawInput));
     return { decision: denied ? "reject" : "allow", actionKind: "extension_write" };
   }
-  if (isMcpEnvelope && (qualified === "workspace_read_command" || envelopeTool === "workspace_read_command")) {
+  if (
+    (isMcpEnvelope || trustedQualifiedNonShell)
+    && (qualified === "workspace_read_command" || envelopeTool === "workspace_read_command")
+  ) {
     const envelope = mcpArguments(rawInput);
     const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
     if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    if (!isMcpEnvelope && !hasOnlyAllowedKeys(rawInput, WORKSPACE_READ_COMMAND_KEYS)) return undefined;
     return { decision: "allow", actionKind: "extension_write" };
+  }
+  if (
+    (isMcpEnvelope || trustedQualifiedNonShell || envelopeTool === "async_command_start")
+    && (qualified === "async_command_start" || envelopeTool === "async_command_start")
+  ) {
+    const envelope = mcpArguments(rawInput);
+    const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
+    if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    if (!isMcpEnvelope && !hasOnlyAllowedKeys(rawInput, ASYNC_COMMAND_START_KEYS)) return undefined;
+    // Keyline's LocalMcpBridge routes `async_command_start` through the host unified permission gate
+    // once (single policy enforcement point) so external adapters never double-prompt.
+    return { decision: safetyMode === "readonly" ? "reject" : "allow", actionKind: "extension_write" };
   }
   if (!extractShellCommandFromInput(rawInput) && (browserToolAccess(named) || /^keyline_toolset_(read|exec)$/.test(named))) {
     const browser = classifyBrowserPermission(named, rawInput, safetyMode);
@@ -999,7 +1064,13 @@ export function classifyRuntimePermissionAction(
     return { decision: "ask", actionKind: "external_send" };
   }
 
-  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode, rawInput, kind === "mcp");
+  const nativeMcpDecision = classifyKeylineNativeMcpPermission(
+    titleLower,
+    safetyMode,
+    rawInput,
+    kind === "mcp",
+    kind === "other",
+  );
   if (nativeMcpDecision) return nativeMcpDecision;
 
   const explicitShellCommand = extractShellCommandFromInput(rawInput);
@@ -1076,8 +1147,17 @@ export function classifyRuntimePermissionAction(
             ? "system_change"
             : "destructive_command";
 
-  // Check sensitive path access on file read/edit tools before fast-allowing
-  const touchesSensitivePath = (isReadOnlyOp || isEditOp) && SENSITIVE_READONLY_PATH_RE.test(inputText);
+  // Check sensitive path access on file read/edit tools before fast-allowing.
+  // When explicit target paths are present, inspect those paths rather than file body text
+  // (so editing test fixtures that mention `.env` or `.ssh` as string literals is not misflagged).
+  const pathCheckTargets = isEditOp
+    ? editPaths
+    : (isReadOnlyOp ? extractFileEditPathsFromInput(rawInput) : []);
+  const touchesSensitivePath = (isReadOnlyOp || isEditOp) && (
+    pathCheckTargets.length > 0
+      ? pathCheckTargets.some((p) => isSensitiveReadOnlyPath(p))
+      : SENSITIVE_READONLY_PATH_RE.test(inputText)
+  );
   if (safetyMode === "readonly") {
     if ((isReadOnlyOp || isWebFetchOp) && !touchesSensitivePath && !isCrossChannel && !isExternalSend) {
       return { decision: "allow", actionKind };
@@ -1091,8 +1171,11 @@ export function classifyRuntimePermissionAction(
   if (isWebFetchOp) return { decision: "ask", actionKind: "system_change" };
   if (isOutsideWorkspaceEdit) return { decision: "ask", actionKind: "outside_cwd_write" };
   if (safetyMode === "auto_approve") {
-    const destructiveTarget = effectiveShellCommand ?? haystack;
-    const destructiveRisk = classifyDestructiveCommandRisk(destructiveTarget, { cwd: opts?.cwd });
+    // Only run destructive shell regexes on shell/non-edit commands, NEVER on file-edit replacement source text.
+    const destructiveTarget = effectiveShellCommand ?? (isEditOp ? "" : haystack);
+    const destructiveRisk = destructiveTarget
+      ? classifyDestructiveCommandRisk(destructiveTarget, { cwd: opts?.cwd })
+      : { level: "none" as const, rmRisk: "none" as const, destructiveRmCount: 0, hasOtherHighRisk: false };
     if (
       isExtensionWrite
       || isCrossChannel
@@ -1713,6 +1796,7 @@ export function isStrictKeylineMcpEnvelope(title: string, rawInput?: unknown): b
     && (
       isKeylineOwnedTempTool(strictEnvelope.tool)
       || strictEnvelope.tool === "workspace_read_command"
+      || strictEnvelope.tool === "async_command_start"
       || strictEnvelope.tool === "call_mcp_tool"
     ),
   );
@@ -1734,7 +1818,7 @@ export function shouldDeferAutoApproveToAiReviewer(
   }
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
-  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp")) {
+  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp", kind === "other")) {
     return false;
   }
   // In auto_approve mode, Antigravity CLI reports Keyline's own sandboxed MCP tools
