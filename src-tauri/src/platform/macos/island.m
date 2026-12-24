@@ -1,10 +1,12 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreText/CoreText.h>
+#import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
 #import <math.h>
+#import <stdint.h>
 
 // WindowServer normally displays only the foreground application's cursor.
 // Weak-imported optional symbols mirror context/menu_cursor.m so hovering buttons
@@ -191,6 +193,43 @@ static void keylineDrawPillLine(
     CGContextRestoreGState(ctx);
 }
 
+static CGImageRef keylineCreateCGImageFromPNGBytes(const uint8_t *bytes, size_t len) {
+    if (!bytes || len == 0 || len > 262144) return NULL;
+    CFDataRef data = CFDataCreate(kCFAllocatorDefault, bytes, (CFIndex)len);
+    if (!data) return NULL;
+    CGImageSourceRef source = CGImageSourceCreateWithData(data, NULL);
+    CFRelease(data);
+    if (!source) return NULL;
+    CGImageRef image = CGImageSourceCreateImageAtIndex(source, 0, NULL);
+    CFRelease(source);
+    return image;
+}
+
+static NSMutableDictionary<NSString *, id> *gPillIconCache = nil;
+
+static CGImageRef keylineResolveCachedPillIcon(
+    NSString *iconKey,
+    const uint8_t *pngBytes,
+    size_t pngLen
+) {
+    if (!iconKey || iconKey.length == 0) return NULL;
+    if (!gPillIconCache) {
+        gPillIconCache = [NSMutableDictionary dictionary];
+    }
+    id cached = gPillIconCache[iconKey];
+    if (cached) {
+        return (__bridge CGImageRef)cached;
+    }
+    if (!pngBytes || pngLen == 0) return NULL;
+    CGImageRef decoded = keylineCreateCGImageFromPNGBytes(pngBytes, pngLen);
+    if (!decoded) return NULL;
+    if (gPillIconCache.count >= 48) {
+        [gPillIconCache removeAllObjects];
+    }
+    gPillIconCache[iconKey] = (__bridge_transfer id)decoded;
+    return (__bridge CGImageRef)gPillIconCache[iconKey];
+}
+
 @interface KeylineIslandPillView : NSView
 @property (nonatomic, assign) double pillWidth;
 @property (nonatomic, assign) double barHeight;
@@ -200,6 +239,8 @@ static void keylineDrawPillLine(
 @property (nonatomic, assign) int leftTone;
 @property (nonatomic, copy) NSString *leftText;
 @property (nonatomic, assign) int rightTone;
+@property (nonatomic, copy) NSString *rightIconKey;
+@property (nonatomic, assign) CGImageRef rightIconImage;
 @property (nonatomic, copy) NSString *rightLabel;
 @property (nonatomic, copy) NSString *rightText;
 @property (nonatomic, assign) double rightPercent;
@@ -211,8 +252,24 @@ static void keylineDrawPillLine(
     self = [super initWithFrame:frameRect];
     if (self) {
         _drawsPillBackground = YES;
+        _rightIconImage = NULL;
     }
     return self;
+}
+
+- (void)setRightIconImage:(CGImageRef)rightIconImage {
+    if (_rightIconImage == rightIconImage) return;
+    if (_rightIconImage) {
+        CGImageRelease(_rightIconImage);
+    }
+    _rightIconImage = rightIconImage ? CGImageRetain(rightIconImage) : NULL;
+}
+
+- (void)dealloc {
+    if (_rightIconImage) {
+        CGImageRelease(_rightIconImage);
+        _rightIconImage = NULL;
+    }
 }
 
 - (BOOL)isFlipped {
@@ -293,16 +350,30 @@ static void keylineDrawPillLine(
         }
     }
 
-    // Right wing: optional mini progress ring + subtle engine label + tabular value
+    // Right wing: Scheme B (Engine Icon + 12pt Mini Ring + Tabular %) when icon is present,
+    // falling back to [12pt Mini Ring + rightLabel + rightText] when no icon is available.
     double rightEdgeX = bodyX + bodyW - 12.0;
     double rightAvailW = hasNotch
         ? MAX(36.0, (bodyW - self.notchWidth) * 0.5 - 16.0)
         : MAX(40.0, rightEdgeX - (leftEndX + 10.0));
-    double ringReserve = self.rightPercent >= 0.0 ? 17.0 : 0.0;
+
+    BOOL hasRing = (self.rightPercent >= 0.0);
+    BOOL hasIcon = (self.rightIconImage != NULL);
+    double ringOuterD = 12.0;
+    double ringStrokeW = 1.85;
+    double ringR = (ringOuterD - ringStrokeW) * 0.5;
+    double iconSize = (h >= 30.0) ? 13.5 : 12.5;
+    double elemGap = 4.0;
+
+    double ringReserve = hasRing ? (ringOuterD + elemGap) : 0.0;
+    double iconGap = hasRing ? elemGap : (self.rightText.length > 0 ? 4.5 : 0.0);
+    double iconReserve = hasIcon ? (iconSize + iconGap) : 0.0;
+    BOOL showIcon = hasIcon && (rightAvailW >= iconReserve + ringReserve + 20.0);
+
     double rightCursor = rightEdgeX;
     double valueW = 0.0;
     if (self.rightText.length > 0) {
-        double maxValueW = MAX(24.0, rightAvailW - ringReserve);
+        double maxValueW = MAX(20.0, rightAvailW - ringReserve - (showIcon ? iconReserve : 0.0));
         double drawW = 0.0;
         CTLineRef valueLine = keylineCreateFittedPillLine(
             self.rightText,
@@ -319,41 +390,87 @@ static void keylineDrawPillLine(
         }
     }
 
-    double labelGap = valueW > 0.0 ? 3.5 : 0.0;
-    double labelBudget = rightAvailW - valueW - ringReserve - labelGap;
-    if (self.rightLabel.length > 0 && labelBudget >= 18.0) {
-        NSColor *labelColor = [NSColor colorWithSRGBRed:235.0 / 255.0 green:235.0 / 255.0 blue:245.0 / 255.0 alpha:0.68];
-        double drawLW = 0.0;
-        CTLineRef labelLine = keylineCreateFittedPillLine(self.rightLabel, labelFont, labelColor, labelBudget, &drawLW);
-        if (labelLine) {
-            rightCursor -= (labelGap + drawLW);
-            keylineDrawPillLine(ctx, labelLine, rightCursor, baselineY, labelBudget, h);
-            CFRelease(labelLine);
-        }
-    }
+    if (showIcon) {
+        if (hasRing) {
+            double pct = MAX(0.0, MIN(100.0, self.rightPercent));
+            double visualPct = pct > 0.0 ? MAX(8.0, pct) : 0.0;
+            double gapToVal = valueW > 0.0 ? elemGap : 0.0;
+            double ringCx = rightCursor - gapToVal - ringOuterD * 0.5;
+            NSColor *ringColor = keylineToneColor(self.rightTone);
 
-    if (self.rightPercent >= 0.0) {
-        double pct = MAX(0.0, MIN(100.0, self.rightPercent));
-        double visualPct = pct > 0.0 ? MAX(8.0, pct) : 0.0;
-        double ringR = 5.2;
-        double ringCx = rightCursor - 5.0 - ringR;
-        NSColor *ringColor = keylineToneColor(self.rightTone);
-
-        CGContextSaveGState(ctx);
-        CGContextSetLineWidth(ctx, 2.0);
-        CGContextSetLineCap(ctx, kCGLineCapRound);
-        CGContextSetStrokeColorWithColor(ctx, [ringColor colorWithAlphaComponent:0.22].CGColor);
-        CGContextAddArc(ctx, ringCx, cy, ringR, 0.0, M_PI * 2.0, false);
-        CGContextStrokePath(ctx);
-
-        if (visualPct > 0.0) {
-            CGContextSetStrokeColorWithColor(ctx, ringColor.CGColor);
-            double startAngle = -M_PI_2;
-            double endAngle = startAngle + (M_PI * 2.0 * (visualPct / 100.0));
-            CGContextAddArc(ctx, ringCx, cy, ringR, startAngle, endAngle, false);
+            CGContextSaveGState(ctx);
+            CGContextSetLineWidth(ctx, ringStrokeW);
+            CGContextSetLineCap(ctx, kCGLineCapRound);
+            CGContextSetStrokeColorWithColor(ctx, [ringColor colorWithAlphaComponent:0.22].CGColor);
+            CGContextAddArc(ctx, ringCx, cy, ringR, 0.0, M_PI * 2.0, false);
             CGContextStrokePath(ctx);
+
+            if (visualPct > 0.0) {
+                CGContextSetStrokeColorWithColor(ctx, ringColor.CGColor);
+                double startAngle = -M_PI_2;
+                double endAngle = startAngle + (M_PI * 2.0 * (visualPct / 100.0));
+                CGContextAddArc(ctx, ringCx, cy, ringR, startAngle, endAngle, false);
+                CGContextStrokePath(ctx);
+            }
+            CGContextRestoreGState(ctx);
+            rightCursor = ringCx - ringOuterD * 0.5;
         }
-        CGContextRestoreGState(ctx);
+
+        double gapToNext = hasRing ? elemGap : (valueW > 0.0 ? 4.5 : 0.0);
+        CGSize unitDev = CGContextConvertSizeToDeviceSpace(ctx, CGSizeMake(1.0, 1.0));
+        double scale = fabs(unitDev.width);
+        if (scale < 1.0) scale = 2.0;
+        double iconX = round((rightCursor - gapToNext - iconSize) * scale) / scale;
+        double iconY = round((cy - iconSize * 0.5) * scale) / scale;
+        double minIconLeftX = hasNotch
+            ? (bodyX + (bodyW + self.notchWidth) * 0.5 + 4.0)
+            : (leftEndX + 10.0);
+
+        if (iconX >= minIconLeftX - 0.5) {
+            CGContextSaveGState(ctx);
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            // Flipped NSView (Y-down): flip locally around icon rect so CGImage draws upright.
+            CGContextTranslateCTM(ctx, iconX, iconY + iconSize);
+            CGContextScaleCTM(ctx, 1.0, -1.0);
+            CGContextDrawImage(ctx, CGRectMake(0.0, 0.0, iconSize, iconSize), self.rightIconImage);
+            CGContextRestoreGState(ctx);
+        }
+    } else {
+        double labelGap = valueW > 0.0 ? 3.5 : 0.0;
+        double labelBudget = rightAvailW - valueW - ringReserve - labelGap;
+        if (self.rightLabel.length > 0 && labelBudget >= 18.0) {
+            NSColor *labelColor = [NSColor colorWithSRGBRed:235.0 / 255.0 green:235.0 / 255.0 blue:245.0 / 255.0 alpha:0.68];
+            double drawLW = 0.0;
+            CTLineRef labelLine = keylineCreateFittedPillLine(self.rightLabel, labelFont, labelColor, labelBudget, &drawLW);
+            if (labelLine) {
+                rightCursor -= (labelGap + drawLW);
+                keylineDrawPillLine(ctx, labelLine, rightCursor, baselineY, labelBudget, h);
+                CFRelease(labelLine);
+            }
+        }
+
+        if (hasRing) {
+            double pct = MAX(0.0, MIN(100.0, self.rightPercent));
+            double visualPct = pct > 0.0 ? MAX(8.0, pct) : 0.0;
+            double ringCx = rightCursor - 5.0 - ringR;
+            NSColor *ringColor = keylineToneColor(self.rightTone);
+
+            CGContextSaveGState(ctx);
+            CGContextSetLineWidth(ctx, ringStrokeW);
+            CGContextSetLineCap(ctx, kCGLineCapRound);
+            CGContextSetStrokeColorWithColor(ctx, [ringColor colorWithAlphaComponent:0.22].CGColor);
+            CGContextAddArc(ctx, ringCx, cy, ringR, 0.0, M_PI * 2.0, false);
+            CGContextStrokePath(ctx);
+
+            if (visualPct > 0.0) {
+                CGContextSetStrokeColorWithColor(ctx, ringColor.CGColor);
+                double startAngle = -M_PI_2;
+                double endAngle = startAngle + (M_PI * 2.0 * (visualPct / 100.0));
+                CGContextAddArc(ctx, ringCx, cy, ringR, startAngle, endAngle, false);
+                CGContextStrokePath(ctx);
+            }
+            CGContextRestoreGState(ctx);
+        }
     }
 }
 
@@ -894,6 +1011,8 @@ static void keylineEnsurePillWindow(void) {
     gPillView.leftTone = 1;
     gPillView.leftText = @"Keyline";
     gPillView.rightTone = 0;
+    gPillView.rightIconKey = @"";
+    gPillView.rightIconImage = NULL;
     gPillView.rightLabel = @"";
     gPillView.rightText = @"";
     gPillView.rightPercent = -1.0;
@@ -945,6 +1064,8 @@ static void keylineEnsureBackdropHierarchy(NSWindow *win) {
     backdrop.pillOverlayView.leftTone = gPillView.leftTone;
     backdrop.pillOverlayView.leftText = gPillView.leftText;
     backdrop.pillOverlayView.rightTone = gPillView.rightTone;
+    backdrop.pillOverlayView.rightIconKey = gPillView.rightIconKey;
+    backdrop.pillOverlayView.rightIconImage = gPillView.rightIconImage;
     backdrop.pillOverlayView.rightLabel = gPillView.rightLabel;
     backdrop.pillOverlayView.rightText = gPillView.rightText;
     backdrop.pillOverlayView.rightPercent = gPillView.rightPercent;
@@ -1574,6 +1695,9 @@ void keyline_island_sync_pill(
     int left_tone,
     const char *left_text,
     int right_tone,
+    const char *right_icon_key,
+    const uint8_t *right_icon_png_bytes,
+    size_t right_icon_png_len,
     const char *right_label,
     const char *right_text,
     double right_percent
@@ -1588,13 +1712,21 @@ void keyline_island_sync_pill(
     }
 
     NSString *leftStr = left_text ? [NSString stringWithUTF8String:left_text] : @"";
+    NSString *rightIconKeyStr = right_icon_key ? [NSString stringWithUTF8String:right_icon_key] : @"";
     NSString *rightLabelStr = right_label ? [NSString stringWithUTF8String:right_label] : @"";
     NSString *rightStr = right_text ? [NSString stringWithUTF8String:right_text] : @"";
+    CGImageRef resolvedIcon = keylineResolveCachedPillIcon(
+        rightIconKeyStr,
+        right_icon_png_bytes,
+        right_icon_png_len
+    );
 
     keylineEnsurePillWindow();
     gPillView.leftTone = left_tone;
     gPillView.leftText = leftStr;
     gPillView.rightTone = right_tone;
+    gPillView.rightIconKey = rightIconKeyStr;
+    gPillView.rightIconImage = resolvedIcon;
     gPillView.rightLabel = rightLabelStr;
     gPillView.rightText = rightStr;
     gPillView.rightPercent = right_percent;
@@ -1603,6 +1735,8 @@ void keyline_island_sync_pill(
         gBackdropView.pillOverlayView.leftTone = left_tone;
         gBackdropView.pillOverlayView.leftText = leftStr;
         gBackdropView.pillOverlayView.rightTone = right_tone;
+        gBackdropView.pillOverlayView.rightIconKey = rightIconKeyStr;
+        gBackdropView.pillOverlayView.rightIconImage = resolvedIcon;
         gBackdropView.pillOverlayView.rightLabel = rightLabelStr;
         gBackdropView.pillOverlayView.rightText = rightStr;
         gBackdropView.pillOverlayView.rightPercent = right_percent;
