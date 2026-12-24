@@ -2472,6 +2472,58 @@ function withAgyCreditCheck(emit: (event: RuntimeEvent) => void) {
   };
 }
 
+export function resolveRuntimeSandboxStateDirs(
+  extraEnv?: Record<string, string | undefined>,
+  home = homedir(),
+): string[] {
+  const dirs = new Set<string>([
+    join(home, ".config"),
+    join(home, ".cache"),
+    join(home, ".local"),
+    join(home, ".gemini"),
+    join(home, ".codex"),
+    join(home, ".claude"),
+    join(home, ".agy"),
+    join(home, ".antigravity"),
+    join(home, ".opencode"),
+    join(home, ".hermes"),
+    join(home, ".copilot"),
+    join(home, ".grok"),
+    join(home, ".kiro"),
+    join(home, ".goose"),
+    join(home, ".cline"),
+    join(home, ".qwen"),
+    join(home, ".kimi"),
+    join(home, ".kimi-code"),
+    join(home, ".codebuddy"),
+    join(home, ".qoder"),
+    join(home, ".cursor"),
+    join(home, ".dsh"),
+    join(home, ".amp"),
+    join(home, ".factory"),
+    join(home, ".pi"),
+    join(home, ".crush"),
+    join(home, ".aider"),
+    join(home, ".openclaw"),
+    join(home, ".workbuddy"),
+    join(home, ".trae"),
+  ]);
+  if (process.platform === "darwin") {
+    dirs.add(join(home, "Library", "Application Support", "doubao_cli"));
+  }
+  const envOverrides = [
+    extraEnv?.GEMINI_CLI_HOME?.trim() ? join(extraEnv.GEMINI_CLI_HOME.trim(), ".gemini") : undefined,
+    extraEnv?.CODEX_HOME?.trim(),
+    extraEnv?.CLAUDE_CONFIG_DIR?.trim(),
+    extraEnv?.DSH_HOME?.trim(),
+    extraEnv?.CODEBUDDY_CONFIG_DIR?.trim(),
+  ];
+  for (const dir of envOverrides) {
+    if (dir && isAbsolute(dir)) dirs.add(dir);
+  }
+  return [...dirs];
+}
+
 export class CliProcessAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "cli_process";
   private readonly externalAcpBridge?: AcpLocalAdapter;
@@ -2893,18 +2945,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               ...extraWritableDirs,
               ...request.osSandbox.extraAllowedWritePaths,
             ]),
-            join(homedir(), ".codex"),
-            join(homedir(), ".claude"),
-            join(homedir(), ".gemini"),
-            join(homedir(), ".qwen"),
-            join(homedir(), ".cursor"),
-            join(homedir(), ".dsh"),
-            join(homedir(), ".amp"),
-            join(homedir(), ".factory"),
-            join(homedir(), ".codebuddy"),
-            join(homedir(), ".qoder"),
-            join(homedir(), ".config"),
-            join(homedir(), ".cache"),
+            ...resolveRuntimeSandboxStateDirs({ ...(cfg.env ?? {}), ...(request.extraEnv ?? {}) }),
           ],
           deniedPaths: request.osSandbox.extraDeniedPaths,
           networkPolicy: "allow",
@@ -3876,16 +3917,19 @@ interface AcpPooledProcess {
   sessionAllowedKeys: Map<string, Set<string>>;
   busy: boolean;
   alive: boolean;
+  lastUsedAt?: number;
   idleTimer?: NodeJS.Timeout;
   activeTurn?: AcpActiveTurn;
   sandboxCleanup?: () => void;
 }
 
-const ACP_POOL_IDLE_TTL_MS = 120_000;
+const ACP_POOL_IDLE_TTL_MS = 300_000;
+const ACP_POOL_MAX_PER_KEY = 3;
+const ACP_POOL_MAX_TOTAL = 8;
 
 export class AcpLocalAdapter implements AgentRuntimeAdapter {
   readonly kind: RuntimeKind = "acp_local";
-  private readonly pool = new Map<string, AcpPooledProcess>();
+  private readonly pool = new Map<string, AcpPooledProcess[]>();
   private readonly liveEntries = new Set<AcpPooledProcess>();
   private readonly sessionLocks = new Map<string, Promise<void>>();
 
@@ -3926,6 +3970,52 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     return count;
   }
 
+  private removeFromPool(entry: AcpPooledProcess): void {
+    const bucket = this.pool.get(entry.key);
+    if (!bucket) return;
+    const idx = bucket.indexOf(entry);
+    if (idx >= 0) bucket.splice(idx, 1);
+    if (bucket.length === 0) this.pool.delete(entry.key);
+  }
+
+  private isInPool(entry: AcpPooledProcess): boolean {
+    const bucket = this.pool.get(entry.key);
+    return Boolean(bucket && bucket.includes(entry));
+  }
+
+  private totalPooledEntries(): number {
+    let total = 0;
+    for (const bucket of this.pool.values()) total += bucket.length;
+    return total;
+  }
+
+  private evictOldestIdleFromPool(exclude?: AcpPooledProcess): boolean {
+    let oldest: AcpPooledProcess | undefined;
+    for (const bucket of this.pool.values()) {
+      for (const candidate of bucket) {
+        if (candidate === exclude || candidate.busy || candidate.detachedForRestart) continue;
+        if (!oldest || (candidate.lastUsedAt ?? 0) < (oldest.lastUsedAt ?? 0)) {
+          oldest = candidate;
+        }
+      }
+    }
+    if (!oldest) return false;
+    this.destroyEntry(oldest);
+    return true;
+  }
+
+  private addToPool(entry: AcpPooledProcess): boolean {
+    if (this.isInPool(entry)) return true;
+    const bucket = this.pool.get(entry.key) ?? [];
+    if (bucket.length >= ACP_POOL_MAX_PER_KEY) return false;
+    while (this.totalPooledEntries() >= ACP_POOL_MAX_TOTAL) {
+      if (!this.evictOldestIdleFromPool(entry)) return false;
+    }
+    bucket.push(entry);
+    this.pool.set(entry.key, bucket);
+    return true;
+  }
+
   private destroyEntry(entry: AcpPooledProcess): void {
     entry.alive = false;
     entry.busy = false;
@@ -3935,9 +4025,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       clearTimeout(entry.idleTimer);
       entry.idleTimer = undefined;
     }
-    if (this.pool.get(entry.key) === entry) {
-      this.pool.delete(entry.key);
-    }
+    this.removeFromPool(entry);
     for (const waiter of entry.pending.values()) {
       waiter.reject(new Error("ACP 进程已关闭。"));
     }
@@ -4454,7 +4542,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       for (const waiter of entry.pending.values()) waiter.reject(new Error(detail ? `ACP 进程启动失败：${detail}` : "ACP 进程启动失败。"));
       entry.pending.clear();
-      if (this.pool.get(entry.key) === entry) this.pool.delete(entry.key);
+      this.liveEntries.delete(entry);
+      this.removeFromPool(entry);
     };
 
     const onExit = (code?: number | null, signal?: NodeJS.Signals | null) => {
@@ -4481,7 +4570,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       for (const waiter of entry.pending.values()) waiter.reject(new Error(exitMessage));
       entry.pending.clear();
-      if (this.pool.get(entry.key) === entry) this.pool.delete(entry.key);
+      this.liveEntries.delete(entry);
+      this.removeFromPool(entry);
     };
 
     if (entry.brokerHandle) {
@@ -4510,21 +4600,28 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     runId?: string,
     quickMode?: boolean,
     osSandboxOptions?: MacOsSeatbeltProfileOptions & { enabled?: boolean },
+    preferredSessionId?: string,
   ): Promise<AcpPooledProcess> {
-    const existing = this.pool.get(key);
-    const existingUsable = Boolean(
-      existing
-      && existing.alive
-      && !existing.busy
-      && !existing.detachedForRestart
-      && (existing.brokerHandle ? existing.brokerHandle.isAlive() : Boolean(existing.child && !existing.child.killed)),
-    );
-    if (existing && existingUsable) {
+    const bucket = this.pool.get(key) ?? [];
+    const usable = bucket.filter((candidate) => (
+      candidate.alive
+      && !candidate.busy
+      && !candidate.detachedForRestart
+      && (candidate.brokerHandle ? candidate.brokerHandle.isAlive() : Boolean(candidate.child && !candidate.child.killed))
+    ));
+    const existing = usable.length > 0
+      ? (
+        (preferredSessionId ? usable.find((c) => c.knownSessions.has(preferredSessionId)) : undefined)
+        ?? usable.sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))[0]
+      )
+      : undefined;
+    if (existing) {
       if (existing.idleTimer) {
         clearTimeout(existing.idleTimer);
         existing.idleTimer = undefined;
       }
       existing.busy = true;
+      existing.lastUsedAt = Date.now();
       return existing;
     }
 
@@ -4594,11 +4691,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       };
     }
 
+    entry.lastUsedAt = Date.now();
     this.liveEntries.add(entry);
     this.wireEntryTransport(entry);
-    if (!existing) {
-      this.pool.set(key, entry);
-    }
+    this.addToPool(entry);
     return entry;
   }
 
@@ -4763,33 +4859,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       const acpOutputDir = request.outputsDir?.trim() || join(request.taskDir, "outputs");
       const acpStableWritableDir = request.stableWritableDir?.trim() || undefined;
       const acpWorktreeGitCommonDir = effectiveSafetyMode !== "readonly" ? linkedWorktreeMetadata(request.cwd) : undefined;
-      const acpRuntimeStateDirs = [
-        join(homedir(), ".config"),
-        join(homedir(), ".cache"),
-        join(homedir(), ".local"),
-        join(homedir(), ".agy"),
-        join(homedir(), ".antigravity"),
-        join(homedir(), ".opencode"),
-        join(homedir(), ".hermes"),
-        join(homedir(), ".copilot"),
-        join(homedir(), ".grok"),
-        join(homedir(), ".kiro"),
-        join(homedir(), ".goose"),
-        join(homedir(), ".cline"),
-        join(homedir(), ".qwen"),
-        join(homedir(), ".kimi"),
-        join(homedir(), ".codebuddy"),
-        join(homedir(), ".qoder"),
-        join(homedir(), ".cursor"),
-        join(homedir(), ".dsh"),
-        join(homedir(), ".amp"),
-        join(homedir(), ".factory"),
-        join(homedir(), ".pi"),
-        join(homedir(), ".crush"),
-        join(homedir(), ".aider"),
-        join(homedir(), ".openclaw"),
-        join(homedir(), ".workbuddy"),
-      ];
+      const acpRuntimeStateDirs = resolveRuntimeSandboxStateDirs({
+        ...(cfg.env ?? {}),
+        ...(request.extraEnv ?? {}),
+      });
       const acpSandboxOptions: (MacOsSeatbeltProfileOptions & { enabled?: boolean }) | undefined = useHostOsSandbox
         ? {
             enabled: true,
@@ -4859,6 +4932,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         request.runId,
         request.quickMode,
         acpSandboxOptions,
+        request.resumeSessionId?.trim(),
       );
     }
 
@@ -4935,9 +5009,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         entry.detachedForRestart = true;
         turn.detachedForRestart = true;
         const lastSeq = entry.brokerHandle.detachForRestart();
-        if (this.pool.get(entry.key) === entry) {
-          this.pool.delete(entry.key);
-        }
+        this.removeFromPool(entry);
         const promptWaiter = entry.pending.get(activePromptRpcId);
         if (promptWaiter) {
           entry.pending.delete(activePromptRpcId);
@@ -5428,10 +5500,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       entry.activeTurn = undefined;
       if (entry.detachedForRestart) {
         // Leave remote broker-hosted process running undisturbed.
-      } else if (shouldEvict || !entry.alive || this.pool.get(entry.key) !== entry) {
+      } else if (shouldEvict || !entry.alive || (!this.isInPool(entry) && !this.addToPool(entry))) {
         this.destroyEntry(entry);
       } else {
         entry.busy = false;
+        entry.lastUsedAt = Date.now();
         entry.idleTimer = setTimeout(() => {
           if (!entry.busy) this.destroyEntry(entry);
         }, ACP_POOL_IDLE_TTL_MS);
