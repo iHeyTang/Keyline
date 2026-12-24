@@ -353,3 +353,83 @@ test("large streamed relay files with identical names can both be staged and ing
   assert.deepEqual(saved.map(file => [file.name, file.size]), [["brief.txt", 80_000], ["brief.txt", 80_000]]);
   assert.notEqual(saved[0].id, saved[1].id);
 });
+
+test("free_remote_access.v1 allows base P2P/relay RPCs and approvals without Personal Cloud while gating file/attachment transfers and webhooks", async t => {
+  const { cloud, engine, request } = await setup(t);
+  cloud.devices[0].online = true;
+  const frames = [];
+  cloud.ws = { readyState: 1, send: raw => frames.push(JSON.parse(raw)), close() {} };
+  const webhooks = [];
+  cloud.callbacks.onPluginWebhookEvent = ev => webhooks.push(ev);
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "welcome",
+    capabilities: ["workspace_device.v1", "workspace_p2p.v1", "personal_cloud.v1", "free_remote_access.v1"],
+    personalCloudEnabled: false,
+    devices: cloud.devices,
+  }));
+  assert.equal(cloud.getStatusSnapshot().personalCloudEnabled, false);
+  assert.equal(cloud.getStatusSnapshot().freeRemoteAccess, true);
+
+  // Base text RPC and watch succeed on free remote access.
+  const relayed = [];
+  cloud.authenticatedJson = async (_path, { body }) => {
+    relayed.push(body);
+    return { ok: true, result: { ok: true, method: body.method } };
+  };
+  const rpc = (method, args = {}) => engine.handle("cloud_remote_workspace", { ...request, method, args });
+  assert.deepEqual(await rpc("snapshot", { channelId: "c1" }), { ok: true, method: "snapshot" });
+  assert.deepEqual(await rpc("send", { channelId: "c1", text: "hello" }), { ok: true, method: "send" });
+  const watched = await engine.handle("cloud_remote_watch", {
+    userId: request.userId, serverUrl: request.serverUrl, targetDeviceId: "host", enabled: true, watchId: "w1",
+  });
+  assert.equal(watched.watching, true);
+
+  // Remote approvals work while cloud webhooks remain gated behind Personal Cloud.
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "approval:request",
+    approvalId: "ap-free-1",
+    requestDeviceId: "host",
+    requestDeviceName: "Host",
+    actionKind: "command",
+    title: "Approve free command",
+    summary: "Run test",
+    createdAt: Date.now(),
+  }));
+  assert.equal(cloud.getStatusSnapshot().remotePendingApprovals.length, 1);
+  await cloud.handleWsMessage(JSON.stringify({
+    type: "plugin_webhook:event",
+    subscriptionId: "sub-1",
+    provider: "github",
+    eventId: "ev-1",
+    resourceId: "res-1",
+    receivedAt: Date.now(),
+  }));
+  assert.equal(webhooks.length, 0);
+
+  // File/artifact reads and attachment-carrying sends are blocked regardless of relay or P2P direct.
+  cloud.peers.isDirect = () => true;
+  cloud.peers.request = () => assert.fail("P2P direct must never bypass Personal Cloud file-transfer gate");
+  for (const [method, args] of [
+    ["artifact_read", { id: "art-1", offset: 0, length: 64 }],
+    ["workspace_file_read", { path: "README.md" }],
+    ["run_tool_image_read", { id: "img-1" }],
+    ["send", { channelId: "c1", text: "with file", attachments: [{ name: "a.txt", mimeType: "text/plain", base64: "YQ==" }] }],
+  ]) {
+    await assert.rejects(rpc(method, args), err => err.code === "CLOUD_SERVICE_REQUIRED");
+  }
+  assert.equal(relayed.length, 2);
+
+  // Host-side P2P execute gate also blocks file/artifact/attachment RPCs when personalCloudEnabled is false.
+  let executed = 0;
+  cloud.callbacks.onRpcRequest = async ({ method }) => { executed++; return { method }; };
+  assert.deepEqual(await cloud.peers.options.execute("viewer", "req-1", "snapshot", {}), { method: "snapshot" });
+  await assert.rejects(
+    cloud.peers.options.execute("viewer", "req-2", "artifact_read", { id: "a" }),
+    /个人云服务/,
+  );
+  await assert.rejects(
+    cloud.peers.options.execute("viewer", "req-3", "send", { text: "hi", attachments: [{ name: "f.txt" }] }),
+    /个人云服务/,
+  );
+  assert.equal(executed, 1);
+});

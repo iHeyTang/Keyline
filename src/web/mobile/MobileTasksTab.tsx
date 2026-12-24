@@ -1,15 +1,17 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
+import type { MatterSummary } from "../../../packages/agent/protocol.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { TaskProjectHeading, TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
-import { matterAttention, pendingByMatter } from "../../shared/matter-attention.ts";
+import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
   filterMobileMatters,
   mobileCardSummary,
   formatMobileTime,
+  normalizeMobileNewTaskProjectId,
   type MobileTaskFilter,
 } from "./mobile-helpers.ts";
 import {
@@ -46,7 +48,7 @@ export function MobileTasksTab({
 }: {
   store: MobileWorkspaceStore;
   attentionCounts: string;
-  onOpenMatter: (taskId: string) => void;
+  onOpenMatter: (taskId: string, target?: MatterAttentionTarget) => void;
   onOpenNewTask: (projectId?: string) => void;
   leading: ReactNode;
 }) {
@@ -57,6 +59,7 @@ export function MobileTasksTab({
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
+  const [automatedExpanded, setAutomatedExpanded] = useState(false);
 
   const activeProjects = useMemo(
     () => store.projects.filter((p) => !p.archived),
@@ -65,7 +68,7 @@ export function MobileTasksTab({
   const projectsById = useMemo(() => new Map(store.projects.map((p) => [p.id, p])), [store.projects]);
 
   const pendingApprovalsByMatter = useMemo(() => pendingByMatter(store.pendingApprovals), [store.pendingApprovals]);
-  const { items, counts } = useMemo(
+  const { items, automatedItems, automatedSummary, counts } = useMemo(
     () =>
       filterMobileMatters({
         matters: store.matters,
@@ -121,7 +124,7 @@ export function MobileTasksTab({
               type="button"
               className="m-nav-icon-btn is-primary"
               aria-label={tr("新建任务", "New task")}
-              onClick={() => onOpenNewTask(projectFilter)}
+              onClick={() => onOpenNewTask(normalizeMobileNewTaskProjectId(projectFilter))}
             >
               <PlusIcon circled />
             </button>
@@ -191,7 +194,7 @@ export function MobileTasksTab({
 
       {store.loading ? (
         <WorkspaceLoading label={tr("正在读取任务", "Loading tasks")} />
-      ) : items.length === 0 ? (
+      ) : items.length === 0 && automatedItems.length === 0 ? (
         <div className="m-empty">
           <div className="m-empty-icon">
             <TasksTabIcon active />
@@ -223,58 +226,107 @@ export function MobileTasksTab({
             </p>
           )}
         </div>
-      ) : (
-        <div className="m-flat-list">
-          {items.map((matter) => {
-            const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
-            const owner = store.agentsById.get(ownerId);
-            const approval = pendingApprovalsByMatter.get(matter.task.id);
-            const summary = mobileCardSummary(matterAttention(matter, approval)?.text || matter.bossSummary || "") || matter.task.text;
-            const pendingCount = Math.max(matter.pendingDecisionCount ?? 0, approval ? 1 : 0);
-            const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
-            const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
-              pendingApprovalCount: pendingCount,
-            });
-            const showRecord = !store.workstationOnline && !matter.task.cloudQueued && sidebarStatus.statusTone === "busy";
-            const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
-            const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
+      ) : (() => {
+        const renderMatterRow = (matter: MatterSummary) => {
+          const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
+          const owner = store.agentsById.get(ownerId);
+          const approval = pendingApprovalsByMatter.get(matter.task.id);
+          const attention = matterAttention(matter, approval);
+          const summary = mobileCardSummary(attention?.text || matter.bossSummary || "") || matter.task.text;
+          const pendingCount = Math.max(matter.pendingDecisionCount ?? 0, approval ? 1 : 0);
+          const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
+          const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
+            pendingApprovalCount: pendingCount,
+          });
+          const showRecord = !store.workstationOnline && !matter.task.cloudQueued && sidebarStatus.statusTone === "busy";
+          const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
+          const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
-            return (
-              <div
-                key={matter.task.id}
-                className="m-flat-row is-task"
-                onClick={() => onOpenMatter(matter.task.id)}
-              >
-                <span className="m-task-glyph-col">
-                  <MatterStatusGlyph kind={showRecord ? "waiting" : sidebarStatus.iconKind} />
-                </span>
+          return (
+            <div
+              key={matter.task.id}
+              className="m-flat-row is-task"
+              data-attention-target={attention?.target?.kind}
+              onClick={() => onOpenMatter(matter.task.id, attention?.target)}
+            >
+              <span className="m-task-glyph-col">
+                <MatterStatusGlyph kind={showRecord ? "waiting" : sidebarStatus.iconKind} />
+              </span>
 
-                <div className="m-cell-body">
-                  <div className="m-cell-top" style={{ alignItems: "flex-start" }}>
-                    <button type="button" className="m-task-title">{matter.task.title || tr("未命名任务", "Untitled Task")}</button>
-                    <span className="m-cell-time">{formatMobileTime(updatedAt)}</span>
+              <div className="m-cell-body">
+                <div className="m-cell-top" style={{ alignItems: "flex-start" }}>
+                  <button type="button" className="m-task-title">{matter.task.title || tr("未命名任务", "Untitled Task")}</button>
+                  <span className="m-cell-time">{formatMobileTime(updatedAt)}</span>
+                </div>
+
+                {summary && summary.trim() !== matter.task.title?.trim() && <p className="m-task-summary">{summary}</p>}
+
+                <div className="m-task-foot">
+                  <div className="m-task-owner">
+                    {projectFilter === "all" && project && <TaskProjectLabel project={project} />}
+                    <PartnerAvatar agent={owner} size="xs" />
+                    <span>{owner?.name ?? tr("默认伙伴", "Default Partner")}</span>
                   </div>
-
-                  {summary && summary.trim() !== matter.task.title?.trim() && <p className="m-task-summary">{summary}</p>}
-
-                  <div className="m-task-foot">
-                    <div className="m-task-owner">
-                      {projectFilter === "all" && project && <TaskProjectLabel project={project} />}
-                      <PartnerAvatar agent={owner} size="xs" />
-                      <span>{owner?.name ?? tr("默认伙伴", "Default Partner")}</span>
-                    </div>
-                    {showRecord ? <span className="m-pill is-muted">{tr("上次记录", "Saved record")}</span> : sidebarStatus.railTag && (
-                      <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
-                        {sidebarStatus.railTag.label}
-                      </span>
-                    )}
-                  </div>
+                  {showRecord ? <span className="m-pill is-muted">{tr("上次记录", "Saved record")}</span> : sidebarStatus.railTag && (
+                    <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
+                      {sidebarStatus.railTag.label}
+                    </span>
+                  )}
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
+            </div>
+          );
+        };
+
+        const showAutomatedExpanded = automatedExpanded || items.length === 0;
+
+        return (
+          <>
+            {items.length > 0 && (
+              <div className="m-flat-list">
+                {items.map(renderMatterRow)}
+              </div>
+            )}
+            {automatedItems.length > 0 && (
+              <section className="m-auto-fold" aria-label={tr("自动化执行记录", "Automated task runs")}>
+                <button
+                  type="button"
+                  className="m-auto-fold-trigger"
+                  aria-expanded={showAutomatedExpanded}
+                  onClick={() => setAutomatedExpanded((prev) => !prev)}
+                >
+                  <span className="m-sys-notice-chev" data-open={showAutomatedExpanded || undefined} aria-hidden="true">›</span>
+                  <span className="m-auto-fold-title">
+                    {tr("自动化执行 ({n})", "Automated Runs ({n})", { n: automatedItems.length })}
+                  </span>
+                  <span className="m-auto-fold-badges">
+                    {automatedSummary.urgentCount > 0 && (
+                      <span className="m-pill is-warn">
+                        {tr("{n} 待处理", "{n} urgent", { n: automatedSummary.urgentCount })}
+                      </span>
+                    )}
+                    {automatedSummary.newReplyCount > 0 && (
+                      <span className="m-pill is-ready">
+                        {tr("{n} 新交付", "{n} new", { n: automatedSummary.newReplyCount })}
+                      </span>
+                    )}
+                    {automatedSummary.inProgressCount > 0 && (
+                      <span className="m-pill is-busy">
+                        {tr("{n} 运行中", "{n} running", { n: automatedSummary.inProgressCount })}
+                      </span>
+                    )}
+                  </span>
+                </button>
+                {showAutomatedExpanded && (
+                  <div className="m-flat-list m-auto-fold-list">
+                    {automatedItems.map(renderMatterRow)}
+                  </div>
+                )}
+              </section>
+            )}
+          </>
+        );
+      })()}
 
       <MobileBottomSheet
         open={projectSheetOpen}

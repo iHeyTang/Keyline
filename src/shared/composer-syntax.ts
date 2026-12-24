@@ -113,19 +113,19 @@ function resolveExactPartnerToken(
   const pool = active.length > 0 ? active : agents;
 
   const exactName = pool.find((a) => {
-    const n = a.name.trim().toLowerCase();
+    const n = (a.name ?? "").trim().toLowerCase();
     return n === token || (compact && normalizeCompact(n) === compact);
   });
   if (exactName) return exactName;
 
   if (compact) {
-    const exactFull = pool.find((a) => agentNamePinyinKeys(a.name).full.includes(compact));
+    const exactFull = pool.find((a) => agentNamePinyinKeys(a.name ?? "").full.includes(compact));
     if (exactFull) return exactFull;
-    const exactInitials = pool.find((a) => agentNamePinyinKeys(a.name).initials.includes(compact));
+    const exactInitials = pool.find((a) => agentNamePinyinKeys(a.name ?? "").initials.includes(compact));
     if (exactInitials) return exactInitials;
   }
 
-  return pool.find((a) => a.slug.trim().toLowerCase() === token);
+  return pool.find((a) => (a.slug ?? "").trim().toLowerCase() === token);
 }
 
 interface PartnerCandidate {
@@ -166,12 +166,12 @@ export function tokenizeComposerSyntax(
   const seenPartnerKeys = new Set<string>();
   const orderedAgents = [...agents].sort((a, b) => Number(Boolean(a.archived)) - Number(Boolean(b.archived)));
   for (const agent of orderedAgents) {
-    const name = agent.name.trim();
+    const name = (agent.name ?? "").trim();
     if (name && !seenPartnerKeys.has(`n:${name.toLowerCase()}`)) {
       seenPartnerKeys.add(`n:${name.toLowerCase()}`);
       partnerCandidates.push({ key: name, keyLower: name.toLowerCase(), agent, isActive: !agent.archived });
     }
-    const slug = agent.slug.trim();
+    const slug = (agent.slug ?? "").trim();
     if (slug && slug.toLowerCase() !== name.toLowerCase() && !seenPartnerKeys.has(`s:${slug.toLowerCase()}`)) {
       seenPartnerKeys.add(`s:${slug.toLowerCase()}`);
       partnerCandidates.push({ key: slug, keyLower: slug.toLowerCase(), agent, isActive: !agent.archived });

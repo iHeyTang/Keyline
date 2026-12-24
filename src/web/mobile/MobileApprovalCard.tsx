@@ -1,26 +1,30 @@
-import { useMemo, useState } from "react";
-import type { ApprovalRequest } from "../../../packages/agent/protocol.ts";
+import { useEffect, useMemo, useState, type RefObject } from "react";
+import { isRepositoryMaintenanceApproval, type ApprovalRequest } from "../../../packages/agent/protocol.ts";
 import {
   APPROVAL_ACTION_KIND_LABELS,
   CUSTOM_DECISION_OPTION_ID,
+  approvalDraftState,
   extractApprovalDetailSummary,
   formatApprovalDisplayTitle,
+  formatApprovalTabLabel,
   isCustomDecisionOptionId,
   isRejectApprovalOption,
   orderDecisionChoicesForList,
   pickRemoteApproveOptionId,
   pickRemoteRejectOptionId,
   resolveApprovalOptions,
+  shouldHideApprovalSummaryInExplainBlock,
 } from "../../shared/approval-presentation.ts";
-import { useI18n } from "../../shared/i18n.ts";
 import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
-import { formatMobileTime, mobileCardSummary } from "./mobile-helpers.ts";
+import { useI18n } from "../../shared/i18n.ts";
+import { formatMobileTime, mobileCardSummary, sanitizeExternalHref } from "./mobile-helpers.ts";
 import { FileIcon } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileApprovalCard({
   approval,
   store,
+  contextTitle,
   compact = false,
   inSheet = false,
   onOpenMatter,
@@ -28,6 +32,7 @@ export function MobileApprovalCard({
 }: {
   approval: ApprovalRequest;
   store: MobileWorkspaceStore;
+  contextTitle?: string | null;
   compact?: boolean;
   inSheet?: boolean;
   onOpenMatter?: (taskId: string) => void;
@@ -43,15 +48,15 @@ export function MobileApprovalCard({
   // Desktop orders secondary actions before the primary action. A radio list
   // must never turn that order into consent to all future sends or persistent project/global grants.
   const outgoing = detail.isConnectorExternalSend || (approval.actionKind === "external_send"
-    && nonRejectOptions.some(opt => opt.id === "approve_and_auto_send"));
+    && nonRejectOptions.some((opt) => opt.id === "approve_and_auto_send"));
   const hasPersistentGrantOption = nonRejectOptions.some(
-    opt => opt.id === "accept_project" || opt.id === "accept_session" || opt.id === "accept_always",
+    (opt) => opt.id === "accept_project" || opt.id === "accept_session" || opt.id === "accept_always",
   );
   const onceId = outgoing
-    ? nonRejectOptions.find(opt => opt.id === "approve_send")?.id
-      ?? nonRejectOptions.find(opt => opt.id !== "approve_and_auto_send")?.id
+    ? nonRejectOptions.find((opt) => opt.id === "approve_send")?.id
+      ?? nonRejectOptions.find((opt) => opt.id !== "approve_and_auto_send")?.id
     : hasPersistentGrantOption
-      ? nonRejectOptions.find(opt => opt.id === "accept")?.id
+      ? nonRejectOptions.find((opt) => opt.id === "accept")?.id
       : undefined;
   const showChoiceList = detail.shouldRenderChoiceList || nonRejectOptions.length >= 2 || (outgoing && !onceId);
   const orderedChoices = useMemo(() => {
@@ -71,33 +76,64 @@ export function MobileApprovalCard({
     }
     return base;
   }, [showChoiceList, outgoing, onceId, detail.recommendedOptionId, detail.supportsCustomDecision, approval.options?.length, nonRejectOptions, tr]);
+
   const [choice, setChoice] = useState<string>();
   const defaultChoice = onceId ?? orderedChoices[0]?.id;
-  const selectedOptionId = orderedChoices.find(opt => opt.id === (choice ?? defaultChoice))?.id;
+  const selectedOptionId = orderedChoices.find((opt) => opt.id === (choice ?? defaultChoice))?.id;
   const isCustomSelected = isCustomDecisionOptionId(selectedOptionId);
   const approvalOptionId = showChoiceList ? selectedOptionId : pickRemoteApproveOptionId(resolvedOptions);
   const isSecretInput = approval.actionKind === "secret_input";
   const [showNote, setShowNote] = useState(false);
   const [note, setNote] = useState("");
+  const [rememberPreference, setRememberPreference] = useState(false);
+  const [editingDraft, setEditingDraft] = useState(false);
+  const [draftText, setDraftText] = useState(detail.initialDraftText);
   const [submitting, setSubmitting] = useState<"approved" | "rejected" | null>(null);
+
+  useEffect(() => {
+    setDraftText(detail.initialDraftText);
+    setEditingDraft(false);
+    setRememberPreference(false);
+    setChoice(undefined);
+    setNote("");
+    setShowNote(false);
+  }, [approval.id, detail.initialDraftText]);
+
+  const draft = approvalDraftState(detail, draftText, note);
   const noteVisible = !isSecretInput && !outgoing && (
     detail.supportsCustomDecision ? isCustomSelected : showNote
   );
   const canApprove = !isSecretInput
     && Boolean(approvalOptionId)
+    && !draft.empty
     && (!isCustomSelected || Boolean(note.trim()));
 
-  const title = formatApprovalDisplayTitle(approval);
-  const kindLabel = APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? approval.actionKind;
+  const title = formatApprovalDisplayTitle(approval, { contextTitle });
+  const repositoryMaintenance = isRepositoryMaintenanceApproval(approval);
+  const kindLabel = repositoryMaintenance
+    ? tr("仓库维护授权", "Repository maintenance approval")
+    : (APPROVAL_ACTION_KIND_LABELS[approval.actionKind] ?? approval.actionKind);
   const agentName = store.agentsById.get(approval.agentId)?.name
     ?? (typeof (approval as unknown as Record<string, unknown>).agentName === "string"
       ? String((approval as unknown as Record<string, unknown>).agentName)
       : undefined);
   const remote = approval as ApprovalRequest & { requestDeviceId?: string; sourceDeviceId?: string; requestDeviceName?: string };
-  const origin = store.bridge.devices.find(device => device.deviceId === (remote.requestDeviceId ?? remote.sourceDeviceId));
+  const origin = store.bridge.devices.find((device) => device.deviceId === (remote.requestDeviceId ?? remote.sourceDeviceId));
   const requestDeviceName = origin ? deviceDisplayName(origin)
     : typeof remote.requestDeviceName === "string" ? remote.requestDeviceName : undefined;
   const linkedMatterId = approval.rootTaskId || approval.taskId;
+
+  const interceptionReason = detail.reviewEscalationReason && detail.interceptionReason?.includes(detail.reviewEscalationReason)
+    ? undefined
+    : detail.interceptionReason;
+  const aiReady = detail.aiExplanation?.status === "ready"
+    && Boolean(detail.aiExplanation.whatItDoes || detail.aiExplanation.impact || detail.aiExplanation.checkFocus);
+  const aiPending = detail.aiExplanation?.status === "pending";
+  const hasExplainBlock = !compact && Boolean(interceptionReason || aiReady || aiPending);
+  const rawSummary = approval.summary || detail.instantSummary || detail.reason || "";
+  const hideSummaryInExplain = shouldHideApprovalSummaryInExplainBlock(approval, detail, rawSummary);
+  const safeElicitationHref = detail.elicitationUrl ? sanitizeExternalHref(detail.elicitationUrl) : null;
+  const safeBrowserHref = detail.browserUrl ? sanitizeExternalHref(detail.browserUrl) : null;
 
   const handleAction = async (status: "approved" | "rejected") => {
     const useCustom = status === "approved" && isCustomSelected;
@@ -110,11 +146,15 @@ export function MobileApprovalCard({
         : status === "approved"
           ? approvalOptionId
           : pickRemoteRejectOptionId(resolvedOptions);
+      const resolvedNote = outgoing
+        ? (status === "approved" ? draft.note : undefined)
+        : ((useCustom || !detail.supportsCustomDecision) && note.trim() ? note.trim() : undefined);
       await store.resolveApproval({
         approval,
         status,
         ...(chosenOptionId ? { chosenOptionId } : {}),
-        ...(!outgoing && (useCustom || !detail.supportsCustomDecision) && note.trim() ? { note: note.trim() } : {}),
+        ...(resolvedNote ? { note: resolvedNote } : {}),
+        ...(!isSecretInput && detail.canRememberPreference && rememberPreference ? { rememberPreference: true } : {}),
       });
       onResolved?.();
     } catch (err) {
@@ -137,7 +177,7 @@ export function MobileApprovalCard({
               {detail.reversibilityLabel}
             </span>
           )}
-          {detail.riskSignals.slice(0, 2).map((sig) => (
+          {detail.riskSignals.slice(0, 3).map((sig) => (
             <span
               key={sig.label}
               className={`m-pill ${
@@ -167,6 +207,13 @@ export function MobileApprovalCard({
         </div>
       )}
 
+      {detail.reviewEscalationReason && (
+        <div className="m-approval-reason-box">
+          <span className="m-approval-reason-kicker">{tr("为什么需要你确认", "Why your approval is needed")}</span>
+          <p className="m-approval-summary">{detail.reviewEscalationReason}</p>
+        </div>
+      )}
+
       {detail.recommendation && !outgoing && (
         <div className="m-approval-rec">
           <span className="m-approval-rec-kicker">{tr("推荐建议", "Recommendation")}</span>
@@ -175,38 +222,118 @@ export function MobileApprovalCard({
       )}
 
       {outgoing ? (
-        <div className="m-approval-summary m-approval-outgoing">
-          {detail.initialDraftText || (!detail.outboundFileNames?.length && approval.summary)}
-          {!!detail.outboundFileNames?.length && (
+        <div className="m-approval-draft-section">
+          <div className="m-approval-draft-head">
+            <span className="m-approval-draft-label">{tr("待发送正文", "Message")}</span>
+            {detail.isConnectorExternalSend && (
+              <button
+                type="button"
+                className="m-dock-link-btn"
+                disabled={!store.workstationOnline || submitting !== null || (editingDraft && draft.empty)}
+                aria-label={editingDraft ? tr("完成编辑", "Done editing") : tr("编辑发送正文", "Edit message")}
+                onClick={() => setEditingDraft((v) => !v)}
+              >
+                {editingDraft ? tr("完成", "Done") : tr("编辑", "Edit")}
+              </button>
+            )}
+          </div>
+          {editingDraft ? (
+            <textarea
+              aria-label={tr("即将发送的外部正文", "Outgoing message")}
+              aria-invalid={draft.empty || undefined}
+              className="m-approval-draft-textarea"
+              rows={4}
+              value={draftText}
+              disabled={!store.workstationOnline || submitting !== null}
+              onChange={(e) => setDraftText(e.target.value)}
+            />
+          ) : (
+            <div className="m-approval-summary m-approval-outgoing">
+              {draftText.trim() || (!detail.outboundFileNames?.length && approval.summary)}
+              {!!detail.outboundFileNames?.length && (
+                <ul className="m-approval-files" aria-label={tr("附件", "Attachments")}>
+                  {detail.outboundFileNames.map((file, index) => <li key={index}><FileIcon /><span>{file}</span></li>)}
+                </ul>
+              )}
+            </div>
+          )}
+          {editingDraft && !!detail.outboundFileNames?.length && (
             <ul className="m-approval-files" aria-label={tr("附件", "Attachments")}>
               {detail.outboundFileNames.map((file, index) => <li key={index}><FileIcon /><span>{file}</span></li>)}
             </ul>
           )}
+          {draft.empty && (
+            <span role="alert" className="m-approval-draft-err">
+              {tr("请输入发送正文，或取消发送。", "Enter a message or cancel sending.")}
+            </span>
+          )}
         </div>
-      ) : (approval.summary || detail.instantSummary || detail.reason) && (
+      ) : rawSummary && !hideSummaryInExplain && (
         <p className="m-approval-summary">
-          {mobileCardSummary(approval.summary || detail.instantSummary || detail.reason || "")}
+          {mobileCardSummary(rawSummary)}
         </p>
       )}
 
-      {!compact && detail.aiExplanation?.status === "ready" && (detail.aiExplanation.whatItDoes || detail.aiExplanation.impact) && (
+      {hasExplainBlock && (
         <div className="m-approval-explain">
-          {detail.aiExplanation.whatItDoes && (
+          <div className="m-approval-explain-head">
+            <strong>{tr("脚本解读", "Script Summary")}</strong>
+            {aiPending && <span className="m-pill is-muted">{tr("AI 深度解读中…", "AI analyzing…")}</span>}
+            {aiReady && <span className="m-pill is-ready">{tr("AI 解读", "AI Summary")}</span>}
+          </div>
+          {aiReady ? (
+            <>
+              {detail.aiExplanation?.whatItDoes && (
+                <div>
+                  <strong>{tr("操作说明：", "What it does: ")}</strong>
+                  {detail.aiExplanation.whatItDoes}
+                </div>
+              )}
+              {detail.aiExplanation?.impact && (
+                <div>
+                  <strong>{tr("潜在影响：", "Impact: ")}</strong>
+                  {detail.aiExplanation.impact}
+                </div>
+              )}
+              {detail.aiExplanation?.checkFocus && (
+                <div>
+                  <strong>{tr("核对重点：", "Check focus: ")}</strong>
+                  {detail.aiExplanation.checkFocus}
+                </div>
+              )}
+            </>
+          ) : detail.instantSummary && (
             <div>
-              <strong>{tr("操作说明：", "What it does: ")}</strong>
-              {detail.aiExplanation.whatItDoes}
+              <strong>{tr("做什么：", "What it does: ")}</strong>
+              {detail.instantSummary}
             </div>
           )}
-          {detail.aiExplanation.impact && (
-            <div>
-              <strong>{tr("潜在影响：", "Impact: ")}</strong>
-              {detail.aiExplanation.impact}
+          {interceptionReason && (
+            <div className="m-approval-interception">
+              <strong>{tr("拦截原因：", "Why intercepted: ")}</strong>
+              {interceptionReason}
             </div>
           )}
-          {detail.aiExplanation.checkFocus && (
+        </div>
+      )}
+
+      {approval.actionKind === "capability_grant" && detail.capabilityGrant && (
+        <div className="m-approval-meta-kv">
+          <div>
+            <strong>{tr("申请权限：", "Permission: ")}</strong>
+            {detail.capabilityGrant.capabilityLabel}
+            {detail.capabilityGrant.requestedToolTitle ? ` · ${detail.capabilityGrant.requestedToolTitle}` : ""}
+          </div>
+          {detail.capabilityGrant.capabilityDescription && (
             <div>
-              <strong>{tr("核对重点：", "Check focus: ")}</strong>
-              {detail.aiExplanation.checkFocus}
+              <strong>{tr("权限范围：", "Scope: ")}</strong>
+              {detail.capabilityGrant.capabilityDescription}
+            </div>
+          )}
+          {detail.capabilityGrant.nextStep && (
+            <div>
+              <strong>{tr("开通后继续：", "Next step: ")}</strong>
+              {detail.capabilityGrant.nextStep}
             </div>
           )}
         </div>
@@ -226,15 +353,53 @@ export function MobileApprovalCard({
         </div>
       )}
 
-      {(detail.cwd || detail.paths.length > 0 || detail.browserUrl || detail.networkHost) && (
+      {(detail.cwd || detail.paths.length > 0 || detail.browserUrl || detail.networkHost || detail.elicitationUrl) && (
         <div className="m-approval-meta-kv">
           {detail.cwd && <div>{tr("目录：{cwd}", "Dir: {cwd}", { cwd: detail.cwd })}</div>}
           {detail.paths.length > 0 && (
             <div>{tr("路径：{paths}", "Paths: {paths}", { paths: detail.paths.slice(0, 3).join("、") })}</div>
           )}
           {detail.networkHost && <div>{tr("目标主机：{host}", "Host: {host}", { host: detail.networkHost })}</div>}
-          {detail.browserUrl && <div>{tr("页面：{url}", "URL: {url}", { url: detail.browserUrl })}</div>}
+          {detail.elicitationUrl && (
+            <div>
+              {tr("授权链接：", "Auth link: ")}
+              {safeElicitationHref ? (
+                <a href={safeElicitationHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
+                  {detail.elicitationUrl}
+                </a>
+              ) : detail.elicitationUrl}
+            </div>
+          )}
+          {detail.browserUrl && (
+            <div>
+              {tr("页面：", "URL: ")}
+              {safeBrowserHref ? (
+                <a href={safeBrowserHref} target="_blank" rel="noopener noreferrer" className="m-approval-ext-link">
+                  {detail.browserUrl}
+                </a>
+              ) : detail.browserUrl}
+            </div>
+          )}
         </div>
+      )}
+
+      {approval.attempted && approval.attempted.length > 0 && (
+        <details className="m-approval-attempted">
+          <summary>
+            {tr(
+              "负责人已尝试 {count} 次排查恢复",
+              approval.attempted.length === 1
+                ? "Owner attempted 1 recovery step"
+                : "Owner attempted {count} recovery steps",
+              { count: approval.attempted.length },
+            )}
+          </summary>
+          <ul>
+            {approval.attempted.map((step, idx) => (
+              <li key={idx}>{step}</li>
+            ))}
+          </ul>
+        </details>
       )}
 
       {isSecretInput && (
@@ -297,6 +462,19 @@ export function MobileApprovalCard({
           disabled={!store.workstationOnline || submitting !== null}
         />
       )}
+
+      {!isSecretInput && detail.canRememberPreference && (
+        <label className="m-approval-remember">
+          <input
+            type="checkbox"
+            checked={rememberPreference}
+            disabled={!store.workstationOnline || submitting !== null}
+            onChange={(e) => setRememberPreference(e.target.checked)}
+          />
+          <span>{tr("记住我的选择，以后同类情况默认按此处理", "Remember my choice for similar cases")}</span>
+        </label>
+      )}
+
       {((!isSecretInput && !outgoing && !detail.supportsCustomDecision && !noteVisible) || (linkedMatterId && onOpenMatter)) && (
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
           {!isSecretInput && !outgoing && !detail.supportsCustomDecision && !noteVisible && (
@@ -360,5 +538,87 @@ export function MobileApprovalCard({
         )}
       </div>
     </article>
+  );
+}
+
+export function MobileApprovalDeck({
+  approvals,
+  store,
+  contextTitle,
+  focusedApprovalId,
+  approvalTarget,
+  onOpenMatter,
+  onResolved,
+}: {
+  approvals: readonly ApprovalRequest[];
+  store: MobileWorkspaceStore;
+  contextTitle?: string | null;
+  focusedApprovalId?: string;
+  approvalTarget?: RefObject<HTMLDivElement | null>;
+  onOpenMatter?: (taskId: string) => void;
+  onResolved?: (approvalId: string) => void;
+}) {
+  const { tr } = useI18n();
+  const [activeId, setActiveId] = useState<string>(focusedApprovalId ?? "");
+
+  useEffect(() => {
+    if (focusedApprovalId && approvals.some((ap) => ap.id === focusedApprovalId)) {
+      setActiveId(focusedApprovalId);
+    }
+  }, [focusedApprovalId, approvals]);
+
+  const current = useMemo(() => {
+    if (approvals.length === 0) return undefined;
+    return approvals.find((ap) => ap.id === activeId) ?? approvals[0];
+  }, [approvals, activeId]);
+
+  if (!current) return null;
+
+  const currentIndex = approvals.findIndex((ap) => ap.id === current.id);
+  const isTargetMatch = Boolean(focusedApprovalId && approvals.some((ap) => ap.id === focusedApprovalId));
+
+  return (
+    <div
+      className="m-approval-deck"
+      ref={isTargetMatch ? approvalTarget : undefined}
+      data-approval-target={isTargetMatch || undefined}
+    >
+      {approvals.length > 1 && (
+        <div className="m-approval-deck-bar">
+          <div className="m-approval-deck-tabs" role="tablist" aria-label={tr("待处理审批切换", "Pending approvals")}>
+            {approvals.map((ap, idx) => {
+              const selected = ap.id === current.id;
+              const tab = formatApprovalTabLabel(ap, { contextTitle });
+              return (
+                <button
+                  key={ap.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={`m-approval-deck-tab${selected ? " is-active" : ""}`}
+                  title={tab.tooltip}
+                  onClick={() => setActiveId(ap.id)}
+                >
+                  <span className="m-approval-deck-idx">{idx + 1}</span>
+                  <span className="m-approval-deck-label">{tab.tabLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+          <span className="m-approval-deck-count">
+            {currentIndex + 1}/{approvals.length}
+          </span>
+        </div>
+      )}
+
+      <MobileApprovalCard
+        key={current.id}
+        approval={current}
+        store={store}
+        contextTitle={contextTitle}
+        onOpenMatter={onOpenMatter}
+        onResolved={() => onResolved?.(current.id)}
+      />
+    </div>
   );
 }

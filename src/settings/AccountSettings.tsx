@@ -13,6 +13,7 @@ import {
   deviceNameForId,
   formatCloudRegionLabel,
   formatCloudWsStatusLabel,
+  isRemoteAccessBlocked,
   otherComputers,
   summarizeAvailableDeviceEngines,
   type CloudDeviceView,
@@ -343,6 +344,7 @@ export function AccountSettings({
 
   const signedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
+  const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const account = cloudStatus?.serverUrl + "/" + cloudStatus?.user?.id;
   const editingDevice = cloudStatus?.supportsDeviceRemarks && remarkTarget?.account === account
     ? cloudStatus.devices.find(d => d.deviceId === remarkTarget.deviceId)
@@ -383,8 +385,8 @@ export function AccountSettings({
                 <div className="account-welcome-title">{tr("登录 Keyline", "Sign in to Keyline")}</div>
                 <div className="account-welcome-sub">
                   {tr(
-                    "登录后可免费使用基础 AI 额度、加入团队和接收分享。远程访问和跨设备审批需开通个人云服务。",
-                    "Sign in for a free AI allowance, team membership and shared resources. Remote access and approvals require personal cloud.",
+                    "登录后可免费使用 P2P 直连、在线文本转发、异机审批与基础 AI 体验额度。跨设备附件/文件传输和团队主动分享需开通个人云服务。",
+                    "Sign in for free P2P direct, live text relay, remote approvals and AI trial allowance. Cross-device file transfers and team publishing require Personal Cloud.",
                   )}
                 </div>
               </div>
@@ -481,7 +483,7 @@ export function AccountSettings({
           </SettingsGroup>
 
           <SettingsGroup title={tr("我的设备", "My Devices")}>
-            {cloudInactive ? (
+            {remoteBlocked ? (
               <SettingsRow label={tr("个人云服务未开通", "Personal cloud inactive")}
                 description={tr("开通后可跨设备 P2P 直连或在线转发访问电脑与审批，服务端不留存个人业务数据。本机工作和备份不受影响。", "Activate for cross-device P2P or live relay access and approvals with zero server retention. Local work and backups remain available.")}>
                 {onOpenServices && (
@@ -489,23 +491,35 @@ export function AccountSettings({
                 )}
               </SettingsRow>
             ) : (
-              <SettingsRow
-                label={tr("远程访问", "Remote Access")}
-                description={tr(
-                  "优先通过 P2P 直连访问在线电脑，无法直连时由服务端实时转发，服务端不留存个人对话、任务和文件。",
-                  "Connects to your online computer via P2P first or live relay. The server retains no personal chats, tasks, or files.",
-                )}
-              >
-                <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
-                  {onlinePeersCount > 0
+              <>
+                <SettingsRow
+                  label={tr("远程访问", "Remote Access")}
+                  description={cloudInactive
                     ? tr(
-                      "{count} 台电脑在线",
-                      onlinePeersCount === 1 ? "{count} online workstation" : "{count} online workstations",
-                      { count: onlinePeersCount },
+                      "P2P 直连、在线文本操作与远程审批免费可用，服务端不留存个人业务数据。跨设备附件上传与远程文件/产物传输需开通个人云服务。",
+                      "Free P2P direct, live text relay and remote approvals with zero server retention. Cross-device attachments and file/artifact transfers require Personal Cloud.",
                     )
-                    : tr("暂无其他在线电脑", "No other online computers")}
-                </span>
-              </SettingsRow>
+                    : tr(
+                      "优先通过 P2P 直连访问在线电脑，无法直连时由服务端实时转发，服务端不留存个人对话、任务和文件。",
+                      "Connects to your online computer via P2P first or live relay. The server retains no personal chats, tasks, or files.",
+                    )}
+                >
+                  <div className="sync-inline-controls">
+                    <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
+                      {onlinePeersCount > 0
+                        ? tr(
+                          "{count} 台电脑在线",
+                          onlinePeersCount === 1 ? "{count} online workstation" : "{count} online workstations",
+                          { count: onlinePeersCount },
+                        )
+                        : tr("暂无其他在线电脑", "No other online computers")}
+                    </span>
+                    {cloudInactive && onOpenServices && (
+                      <Button variant="capsule" size="small" onClick={onOpenServices}>{tr("个人云权益", "Cloud benefits")}</Button>
+                    )}
+                  </div>
+                </SettingsRow>
+              </>
             )}
             {onOpenBackup && (
               <SettingsRow label={tr("换用新电脑", "Move to a new computer")}
@@ -530,7 +544,7 @@ export function AccountSettings({
                 const engines = summarizeAvailableDeviceEngines(dev);
                 const name = deviceDisplayName(dev);
                 const isCurrent = dev.isCurrentDevice || dev.deviceId === cloudStatus?.deviceId;
-                const canVisit = !cloudInactive && isTauri() && computers.some(computer => computer.deviceId === dev.deviceId);
+                const canVisit = !remoteBlocked && isTauri() && computers.some(computer => computer.deviceId === dev.deviceId);
                 return (
                   <SettingsRow
                     key={dev.deviceId}
@@ -605,7 +619,7 @@ export function AccountSettings({
             />
           )}
 
-          {!cloudInactive && (cloudStatus?.remotePendingApprovals?.length ?? 0) > 0 && (
+          {!remoteBlocked && (cloudStatus?.remotePendingApprovals?.length ?? 0) > 0 && (
             <SettingsGroup
               title={tr("异机待办审批（{count}）", "Pending Remote Approvals ({count})", {
                 count: cloudStatus!.remotePendingApprovals.length,

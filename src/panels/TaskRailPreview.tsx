@@ -111,19 +111,35 @@ export function TaskUsageSummary({ usage, ...identities }: UsageProps) {
   );
 }
 
+const recentUsageCache = new Map<string, MatterUsage>();
+function rememberUsage(taskId: string, usage: MatterUsage) {
+  recentUsageCache.delete(taskId);
+  recentUsageCache.set(taskId, usage);
+  if (recentUsageCache.size > 64) {
+    const oldest = recentUsageCache.keys().next().value;
+    if (oldest !== undefined) recentUsageCache.delete(oldest);
+  }
+}
+
 function TaskUsage({ taskId, active, ...identities }: UsageIdentities & { taskId: string; active: boolean }) {
-  const [usage, setUsage] = useState<MatterUsage | null>();
+  const [usage, setUsage] = useState<MatterUsage | null | undefined>(() => recentUsageCache.get(taskId));
   useEffect(() => {
+    setUsage(recentUsageCache.get(taskId));
     let disposed = false;
     let timer: number | undefined;
     async function refresh() {
+      if (typeof document !== "undefined" && document.hidden) {
+        if (!disposed && active) timer = window.setTimeout(refresh, 3000);
+        return;
+      }
       try {
         const data = await workspaceRpc<MatterUsage>("matter_usage", { taskId });
         if (disposed) return;
+        if (data) rememberUsage(taskId, data);
         setUsage(data ?? null);
         if (data && (data.running || data.waitingForHuman || active)) timer = window.setTimeout(refresh, 3000);
       } catch {
-        if (!disposed) setUsage(null);
+        if (!disposed) setUsage((prev) => prev ?? null);
       }
     }
     void refresh();

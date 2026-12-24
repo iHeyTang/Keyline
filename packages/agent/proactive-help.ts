@@ -63,7 +63,7 @@ const chat = `SELECT r.id, r.created_at AS at, r.updated_at finished, r.request_
   WHERE r.background_only=0 AND r.rewound_at IS NULL AND r.status='completed'
     AND NOT EXISTS (SELECT 1 FROM external_channel_links l WHERE l.channel_id=c.id)
     AND (r.topic_id IS NOT NULL OR NOT EXISTS (
-      SELECT 1 FROM conversation_restarts marker JOIN runs anchor ON anchor.id=marker.after_run_id
+      SELECT 1 FROM conversation_restarts marker CROSS JOIN runs anchor ON anchor.id=marker.after_run_id
       WHERE anchor.channel_id=r.channel_id AND anchor.rowid>=r.rowid))
     AND m.sender_type='user' AND m.external_origin_json IS NULL AND r.parent_run_id IS NULL
     AND (r.foreground_task_id IS NULL OR (t.org_id=c.org_id AND t.partner_creation_json IS NULL

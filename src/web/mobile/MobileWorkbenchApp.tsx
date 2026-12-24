@@ -24,6 +24,7 @@ import {
   MobileTabBar,
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
+import { isMobileChannelUnread, normalizeMobileNewTaskProjectId } from "./mobile-helpers.ts";
 import { personalFilesPage, useMobileNavigation, type MobileMePage } from "./mobile-navigation.ts";
 import { useMobileWorkspace } from "./mobile-workspace-store.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
@@ -82,14 +83,19 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     return total;
   }, [store.pendingApprovals]);
 
+  const partnersHasUnread = useMemo(
+    () => store.channels.some((ch) => !ch.archived && isMobileChannelUnread(ch)),
+    [store.channels],
+  );
+
   const partnersLive = useMemo(() => {
     const summary = summarizePartnersNavActivity({
       liveRuns: store.liveRuns,
       activeAsyncCommands: store.activeAsyncCommands,
       pendingChatApprovalCount: partnersApprovalBadge,
     });
-    return summary.status === "running";
-  }, [store.liveRuns, store.activeAsyncCommands, partnersApprovalBadge]);
+    return summary.status === "running" || partnersHasUnread;
+  }, [store.liveRuns, store.activeAsyncCommands, partnersApprovalBadge, partnersHasUnread]);
 
   const hasPushedPage = pages.length > 0;
 
@@ -129,6 +135,14 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     const link = agentInternalLink(href);
     if (link?.kind === "task") return handleOpenMatter(link.id);
     if (link?.kind === "task_new") return openCardTask(link);
+    if (link?.kind === "artifact") {
+      if (!store.workstationOnline) {
+        store.showToast(tr("请等「{name}」上线后再下载文件", "Wait for {name} to come online before downloading files", { name: store.workstationName }), "info");
+        return;
+      }
+      void store.downloadArtifact(link.id);
+      return;
+    }
     if (link?.kind === "agent" && link.view === "chat") {
       const agent = store.agents.find(a => !a.archived && (a.id === link.id || a.slug === link.id));
       if (agent) {
@@ -215,7 +229,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               store={store}
               attentionCounts={formatTasksAttentionCounts(tasksBadge, true)}
               onOpenMatter={handleOpenMatter}
-              onOpenNewTask={(projectId) => navigation.pushPage({ kind: "new-task", projectId })}
+              onOpenNewTask={(projectId) => navigation.pushPage({ kind: "new-task", projectId: normalizeMobileNewTaskProjectId(projectId) })}
               leading={menu}
             />
           )}

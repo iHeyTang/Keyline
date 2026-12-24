@@ -1,5 +1,6 @@
 #import <Cocoa/Cocoa.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreText/CoreText.h>
 #import <QuartzCore/QuartzCore.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -116,6 +117,80 @@ static CGPathRef keylineCreateIslandPath(
     return path;
 }
 
+static CTLineRef keylineCreateFittedPillLine(
+    NSString *text,
+    NSFont *font,
+    NSColor *color,
+    double maxW,
+    double *outWidth
+) {
+    if (outWidth) *outWidth = 0.0;
+    if (!text || text.length == 0 || !font || !color || maxW <= 1.0) {
+        return NULL;
+    }
+    NSDictionary *attrs = @{
+        (__bridge NSString *)kCTFontAttributeName: font,
+        (__bridge NSString *)kCTForegroundColorAttributeName: (__bridge id)color.CGColor,
+    };
+    NSAttributedString *attrStr = [[NSAttributedString alloc] initWithString:text attributes:attrs];
+    CTLineRef rawLine = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attrStr);
+    if (!rawLine) {
+        return NULL;
+    }
+    double width = CTLineGetTypographicBounds(rawLine, NULL, NULL, NULL);
+    CTLineRef finalLine = rawLine;
+    if (width > maxW + 0.5) {
+        NSAttributedString *ellAttr = [[NSAttributedString alloc] initWithString:@"…" attributes:attrs];
+        CTLineRef ellLine = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)ellAttr);
+        CTLineRef truncated = ellLine
+            ? CTLineCreateTruncatedLine(rawLine, maxW, kCTLineTruncationEnd, ellLine)
+            : NULL;
+        if (ellLine) CFRelease(ellLine);
+        if (truncated) {
+            CFRelease(rawLine);
+            finalLine = truncated;
+            width = CTLineGetTypographicBounds(finalLine, NULL, NULL, NULL);
+        } else {
+            CFRelease(rawLine);
+            return NULL;
+        }
+    }
+    if (outWidth) *outWidth = width;
+    return finalLine;
+}
+
+static double keylinePillOpticalBaselineY(CGContextRef ctx, double cy, NSFont *refFont) {
+    CGSize unitDev = CGContextConvertSizeToDeviceSpace(ctx, CGSizeMake(1.0, 1.0));
+    double scale = fabs(unitDev.width);
+    if (scale < 1.0) scale = 2.0;
+    double capH = (refFont && refFont.capHeight > 1.0) ? refFont.capHeight : 7.75;
+    return round((cy + capH * 0.5) * scale) / scale;
+}
+
+static void keylineDrawPillLine(
+    CGContextRef ctx,
+    CTLineRef line,
+    double x,
+    double baselineY,
+    double clipWidth,
+    double viewHeight
+) {
+    if (!ctx || !line) return;
+    CGContextSaveGState(ctx);
+    if (clipWidth > 0.0 && viewHeight > 0.0) {
+        CGContextClipToRect(ctx, CGRectMake(x - 1.0, 0.0, clipWidth + 2.0, viewHeight));
+    }
+    CGContextSetAllowsAntialiasing(ctx, true);
+    CGContextSetShouldAntialias(ctx, true);
+    CGContextSetShouldSmoothFonts(ctx, false);
+    // Flipped NSView context already has Y pointing down; invert text matrix Y so
+    // CoreText glyphs render upright with the typographic baseline anchored at baselineY.
+    CGContextSetTextMatrix(ctx, CGAffineTransformMakeScale(1.0, -1.0));
+    CGContextSetTextPosition(ctx, x, baselineY);
+    CTLineDraw(line, ctx);
+    CGContextRestoreGState(ctx);
+}
+
 @interface KeylineIslandPillView : NSView
 @property (nonatomic, assign) double pillWidth;
 @property (nonatomic, assign) double barHeight;
@@ -188,6 +263,11 @@ static CGPathRef keylineCreateIslandPath(
         ? MAX(36.0, (bodyW - self.notchWidth) * 0.5 - 16.0)
         : MAX(44.0, bodyW * 0.46 - 12.0);
 
+    NSFont *leftFont = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    NSFont *rightFont = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightMedium];
+    NSFont *labelFont = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    double baselineY = keylinePillOpticalBaselineY(ctx, cy, leftFont);
+
     // Left wing: glowing status dot + label
     NSColor *dotColor = keylineToneColor(self.leftTone);
     double dotCx = bodyX + 15.5;
@@ -200,20 +280,17 @@ static CGPathRef keylineCreateIslandPath(
 
     double leftEndX = dotCx + 5.5;
     if (self.leftText.length > 0) {
-        NSFont *leftFont = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
         BOOL isIdleBrand = (self.leftTone == 1 && [self.leftText isEqualToString:@"Keyline"]);
-        NSDictionary *attrs = @{
-            NSFontAttributeName: leftFont,
-            NSForegroundColorAttributeName: isIdleBrand ? keylineToneTextColor(0) : keylineToneTextColor(self.leftTone),
-        };
-        NSSize ts = [self.leftText sizeWithAttributes:attrs];
+        NSColor *leftColor = isIdleBrand ? keylineToneTextColor(0) : keylineToneTextColor(self.leftTone);
         double maxTextW = MAX(24.0, leftAvailW - 14.0);
-        double drawLeftW = MIN(ts.width + 1.0, maxTextW);
-        NSRect textRect = NSMakeRect(dotCx + 7.5, floor(cy - ts.height * 0.5) - 0.5, drawLeftW, ts.height);
-        [self.leftText drawWithRect:textRect
-                            options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
-                         attributes:attrs];
-        leftEndX = textRect.origin.x + drawLeftW;
+        double drawLeftW = 0.0;
+        CTLineRef leftLine = keylineCreateFittedPillLine(self.leftText, leftFont, leftColor, maxTextW, &drawLeftW);
+        if (leftLine) {
+            double textX = dotCx + 7.5;
+            keylineDrawPillLine(ctx, leftLine, textX, baselineY, maxTextW, h);
+            CFRelease(leftLine);
+            leftEndX = textX + drawLeftW;
+        }
     }
 
     // Right wing: optional mini progress ring + subtle engine label + tabular value
@@ -225,36 +302,34 @@ static CGPathRef keylineCreateIslandPath(
     double rightCursor = rightEdgeX;
     double valueW = 0.0;
     if (self.rightText.length > 0) {
-        NSFont *rightFont = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightMedium];
-        NSDictionary *attrs = @{
-            NSFontAttributeName: rightFont,
-            NSForegroundColorAttributeName: keylineToneTextColor(self.rightTone),
-        };
-        NSSize ts = [self.rightText sizeWithAttributes:attrs];
-        double drawW = MIN(ts.width + 1.0, MAX(24.0, rightAvailW - ringReserve));
-        rightCursor -= drawW;
-        valueW = drawW;
-        NSRect textRect = NSMakeRect(rightCursor, floor(cy - ts.height * 0.5) - 0.5, drawW, ts.height);
-        [self.rightText drawWithRect:textRect
-                             options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
-                          attributes:attrs];
+        double maxValueW = MAX(24.0, rightAvailW - ringReserve);
+        double drawW = 0.0;
+        CTLineRef valueLine = keylineCreateFittedPillLine(
+            self.rightText,
+            rightFont,
+            keylineToneTextColor(self.rightTone),
+            maxValueW,
+            &drawW
+        );
+        if (valueLine) {
+            rightCursor -= drawW;
+            valueW = drawW;
+            keylineDrawPillLine(ctx, valueLine, rightCursor, baselineY, maxValueW, h);
+            CFRelease(valueLine);
+        }
     }
 
     double labelGap = valueW > 0.0 ? 3.5 : 0.0;
     double labelBudget = rightAvailW - valueW - ringReserve - labelGap;
     if (self.rightLabel.length > 0 && labelBudget >= 18.0) {
-        NSFont *labelFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
-        NSDictionary *labelAttrs = @{
-            NSFontAttributeName: labelFont,
-            NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:235.0 / 255.0 green:235.0 / 255.0 blue:245.0 / 255.0 alpha:0.68],
-        };
-        NSSize ls = [self.rightLabel sizeWithAttributes:labelAttrs];
-        double drawLW = MIN(ls.width + 1.0, labelBudget);
-        rightCursor -= (labelGap + drawLW);
-        NSRect labelRect = NSMakeRect(rightCursor, floor(cy - ls.height * 0.5) - 0.5, drawLW, ls.height);
-        [self.rightLabel drawWithRect:labelRect
-                              options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
-                           attributes:labelAttrs];
+        NSColor *labelColor = [NSColor colorWithSRGBRed:235.0 / 255.0 green:235.0 / 255.0 blue:245.0 / 255.0 alpha:0.68];
+        double drawLW = 0.0;
+        CTLineRef labelLine = keylineCreateFittedPillLine(self.rightLabel, labelFont, labelColor, labelBudget, &drawLW);
+        if (labelLine) {
+            rightCursor -= (labelGap + drawLW);
+            keylineDrawPillLine(ctx, labelLine, rightCursor, baselineY, labelBudget, h);
+            CFRelease(labelLine);
+        }
     }
 
     if (self.rightPercent >= 0.0) {

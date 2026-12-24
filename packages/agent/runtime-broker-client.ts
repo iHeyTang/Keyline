@@ -680,6 +680,16 @@ export class RuntimeBrokerClient {
     return res.processes ?? [];
   }
 
+  async killProcess(procId: string): Promise<void> {
+    if (!this.isConnected()) return;
+    await this.call("proc.kill", { procId });
+  }
+
+  async releaseProcess(procId: string, opts?: { killIfAlive?: boolean }): Promise<void> {
+    if (!this.isConnected()) return;
+    await this.call("proc.release", { procId, ...(opts?.killIfAlive ? { killIfAlive: true } : {}) });
+  }
+
   /** Signals broker that the engine is doing a planned restart: keep all processes & queue MCP. */
   prepareForRestartSync(): void {
     if (!this.isConnected() || !this.socket) return;
