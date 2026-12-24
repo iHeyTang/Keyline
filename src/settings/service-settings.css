@@ -68,6 +68,71 @@
 .service-expiry { display: grid; gap: 2px; white-space: nowrap; }
 .service-expiry span { color: var(--keyline-text-secondary); }
 
+.service-balance-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.service-balance-value {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.service-history {
+  border-top: 1px solid var(--keyline-border-subtle);
+  padding: 10px 14px 12px;
+}
+
+.service-history summary {
+  cursor: pointer;
+  font-size: var(--keyline-font-size-label);
+  color: var(--keyline-text-secondary);
+  user-select: none;
+}
+
+.service-history-body {
+  display: grid;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.service-history-group {
+  display: grid;
+  gap: 6px;
+}
+
+.service-history-heading {
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-semibold);
+  color: var(--keyline-text-tertiary);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.service-history-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: var(--keyline-font-size-label);
+}
+
+.service-history-row > div {
+  display: grid;
+  gap: 2px;
+}
+
+.service-history-row span {
+  font-size: 11px;
+  color: var(--keyline-text-secondary);
+}
+
+.service-history-amount {
+  text-align: right;
+  white-space: nowrap;
+}
+
 @container (max-width: 430px) {
   .service-settings .settings-section .settings-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .service-settings .settings-section .settings-row-control { justify-content: flex-start; text-align: left; }

@@ -243,6 +243,7 @@ import {
   deviceDisplayName,
   deviceNameForId,
   evaluateLocalEngineConsistencyClient,
+  isRemoteAccessBlocked,
   pickOnlinePeerWorkstations,
   otherComputers,
   type CloudDeviceView,
@@ -1038,27 +1039,28 @@ export function AgentWorkspaceWindow({
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [teamHub, setTeamHub] = useState<{ id: string } | null>(null);
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
+  const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
   const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string } | null>(null);
-  const remoteDevice = remoteAccess && !cloudInactive && remoteAccess.account === teamAccount && cloudStatus
+  const remoteDevice = remoteAccess && !remoteBlocked && remoteAccess.account === teamAccount && cloudStatus
     ? otherComputers(cloudStatus).find(d => d.deviceId === remoteAccess.deviceId)
     : undefined;
   const openRemoteDevice = useCallback((device: CloudDeviceView) => {
-    if (cloudInactive) {
+    if (remoteBlocked) {
       setSettingsPage("services");
       setSection("settings");
       return;
     }
     if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount });
-  }, [teamAccount, cloudInactive, setSettingsPage, setSection]);
+  }, [teamAccount, remoteBlocked, setSettingsPage, setSection]);
   useEffect(() => {
     if (remoteAccess && !remoteDevice) {
       setRemoteAccess(null);
-      if (remoteAccess.account === teamAccount && !cloudInactive) {
+      if (remoteAccess.account === teamAccount && !remoteBlocked) {
         setError(trNow("所选电脑已不可用，已返回本机。", "The selected computer is unavailable. Returned to this computer."));
       }
     }
-  }, [remoteAccess, remoteDevice, teamAccount, cloudInactive]);
+  }, [remoteAccess, remoteDevice, teamAccount, remoteBlocked]);
   useEffect(() => {
     if (!isTauri() || !cloudStatus?.signedIn) return;
     const handleOpen = (event: Event) => {
@@ -1776,8 +1778,8 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const onlinePeerWorkstations = useMemo(
-    () => isTauri() && teamAccount && !cloudInactive ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
-    [cloudStatus?.devices, teamAccount, cloudInactive],
+    () => isTauri() && teamAccount && !remoteBlocked ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
+    [cloudStatus?.devices, teamAccount, remoteBlocked],
   );
 
   const primaryAgentEngineConsistency = useMemo(() => {
@@ -5996,12 +5998,12 @@ export function AgentWorkspaceWindow({
     [pendingApprovals, currentChannel?.id],
   );
   const visibleRemotePendingApprovals = useMemo(() => {
-    if (cloudInactive) return [];
+    if (remoteBlocked) return [];
     const remoteList = cloudStatus?.remotePendingApprovals;
     if (!Array.isArray(remoteList) || remoteList.length === 0) return [];
     const shownIds = new Set(currentChannelApprovals.map((ap) => ap.id));
     return remoteList.filter((ap) => !shownIds.has(ap.approvalId));
-  }, [cloudInactive, cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
+  }, [remoteBlocked, cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
   const { secretGuidanceIdsByRun, legacySecretGuidanceApprovals } = useMemo(() => {
     const byRun = new Map<string, Set<string>>();
     const legacy: ApprovalRequest[] = [];
