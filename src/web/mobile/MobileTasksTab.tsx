@@ -4,7 +4,7 @@ import { TaskProjectHeading, TaskProjectLabel } from "../../panels/TaskProjectLa
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
-import { matterAttention, pendingByMatter } from "../../shared/matter-attention.ts";
+import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import {
   filterMobileMatters,
@@ -46,7 +46,7 @@ export function MobileTasksTab({
 }: {
   store: MobileWorkspaceStore;
   attentionCounts: string;
-  onOpenMatter: (taskId: string) => void;
+  onOpenMatter: (taskId: string, target?: MatterAttentionTarget) => void;
   onOpenNewTask: (projectId?: string) => void;
   leading: ReactNode;
 }) {
@@ -229,7 +229,8 @@ export function MobileTasksTab({
             const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
             const owner = store.agentsById.get(ownerId);
             const approval = pendingApprovalsByMatter.get(matter.task.id);
-            const summary = mobileCardSummary(matterAttention(matter, approval)?.text || matter.bossSummary || "") || matter.task.text;
+            const attention = matterAttention(matter, approval);
+            const summary = mobileCardSummary(attention?.text || matter.bossSummary || "") || matter.task.text;
             const pendingCount = Math.max(matter.pendingDecisionCount ?? 0, approval ? 1 : 0);
             const phaseFallback = matter.task.status === "queued" ? tr("排队中", "Queued") : tr("推进中", "Running");
             const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
@@ -243,7 +244,8 @@ export function MobileTasksTab({
               <div
                 key={matter.task.id}
                 className="m-flat-row is-task"
-                onClick={() => onOpenMatter(matter.task.id)}
+                data-attention-target={attention?.target?.kind}
+                onClick={() => onOpenMatter(matter.task.id, attention?.target)}
               >
                 <span className="m-task-glyph-col">
                   <MatterStatusGlyph kind={showRecord ? "waiting" : sidebarStatus.iconKind} />

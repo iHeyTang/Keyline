@@ -202,7 +202,7 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
 
   // Pending approvals render at the bottom of the task thread so auto-scrolling to bottom reveals them
   const entriesIdx = matterDetailSrc.indexOf("threadModel?.entries.map");
-  const approvalsIdx = matterDetailSrc.indexOf("pendingDecisions.map((ap) =>");
+  const approvalsIdx = matterDetailSrc.indexOf("<MobileApprovalDeck");
   assert.ok(entriesIdx !== -1 && approvalsIdx > entriesIdx, "pending task approvals must render at the bottom of the thread");
 
   // MobilePartnerChat uses the same auto-scroll controller and keeps pending approvals at the bottom
@@ -213,7 +213,7 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(partnerChatSrc, /onScroll=\{history\.handleScroll\}/);
   assert.match(partnerChatSrc, /chatScroll\.showLatest[\s\S]*m-scroll-bottom-btn/);
   const activeRunsIdx = partnerChatSrc.indexOf("activeRuns.map((run) =>");
-  const channelApprovalsIdx = partnerChatSrc.indexOf("channelApprovals.map((ap) =>");
+  const channelApprovalsIdx = partnerChatSrc.indexOf("<MobileApprovalDeck");
   assert.ok(activeRunsIdx !== -1 && channelApprovalsIdx > activeRunsIdx, "pending chat approvals must render at the bottom of the stream");
 
   // Each history entry owns its view so backing out reveals the same parent screen.
@@ -242,6 +242,25 @@ test("mobile closing card actions are centered and mobile pills define accent an
   assert.match(mobileCss, /\.m-md-disclosure\s*\{/);
   assert.match(mobileCss, /\.m-recovery-card\s*\{/);
   assert.match(mobileCss, /\.m-queue-dock\s*\{/);
+  assert.match(mobileCss, /\.m-live-dock\s*\{/);
+  assert.match(mobileCss, /\.m-approval-deck\s*\{/);
+  assert.match(mobileCss, /\.m-ledger-wrap\s*\{/);
+  assert.match(mobileCss, /\.m-origin-pill\s*\{/);
+
+  // P1 A2UI & snippet mobile adaptations prevent fixed-column crush, drawer clipping, and iOS focus zoom
+  assert.match(cardsCss, /\.a2ui-grid\[data-cols\]:not\(\[data-cols="auto"\]\)/);
+  assert.match(cardsCss, /\.a2ui-drawer-backdrop\s*\{[^}]*position:\s*fixed;/);
+  assert.match(cardsCss, /\.a2ui-select-trigger\)/);
+  assert.match(cardsCss, /\.a2ui-choice-item\s*\{[^}]*min-height:\s*44px;/);
+  assert.match(cardsCss, /\.a2ui-slider-input\s*\{[^}]*min-height:\s*44px;/);
+  assert.match(cardsCss, /\.a2ui-json-path-copy\s*\{[^}]*opacity:\s*0\.85;/);
+  assert.match(cardsCss, /\.a2ui-diff-side-table\s*\{[^}]*min-width:\s*520px;/);
+  assert.match(cardsCss, /\.a2ui-codeblock-head\s+\.keyline-button:not\(\[data-icon-only\]\)/);
+  assert.match(cardsCss, /\.agent-table-search\s*\{[^}]*font-size:\s*16px;/);
+  assert.match(cardsCss, /\.agent-triage-group-select\s*\{[^}]*font-size:\s*16px;/);
+
+  const tasksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
+  assert.match(tasksSrc, /onOpenMatter\(matter\.task\.id,\s*attention\?\.target\)/, "mobile task rows must forward attention.target on tap");
 });
 
 test("filterMobileMatters partitions matters by interaction state, project, and search query", () => {

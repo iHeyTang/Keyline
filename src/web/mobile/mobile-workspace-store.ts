@@ -7,6 +7,8 @@ import type {
   Channel,
   LiveRunSummary,
   MatterDisposition,
+  MatterDocument,
+  MatterLedgerPatchInput,
   MatterSummary,
   MatterWaitingMeta,
   MatterXray,
@@ -14,6 +16,8 @@ import type {
   Snapshot,
   TaskProject,
 } from "../../../packages/agent/protocol.ts";
+import type { AsyncCommandInspectSnapshot } from "../../shared/async-command-presentation.ts";
+import type { WakeupWatchCheckNowResponse } from "../../shared/wakeup-watch-presentation.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { withPendingApprovals } from "../../shared/matter-attention.ts";
 import { useI18n } from "../../shared/i18n.ts";
@@ -246,6 +250,89 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
+  const prioritizeMatterFollowup = useCallback(async (taskId: string): Promise<MatterXray> => {
+    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_prioritize_followup", {
+      taskId,
+      threadPage: {},
+    });
+    showToast(tr("已切入执行该条队列消息", "Switched to queued follow-up"), "info");
+    void refreshWorkspace({ silent: true });
+    return xray;
+  }, [refreshWorkspace, showToast, tr]);
+
+  const cancelMatterFollowup = useCallback(async (taskId: string): Promise<MatterXray> => {
+    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_cancel_followup", {
+      taskId,
+      threadPage: {},
+    });
+    void refreshWorkspace({ silent: true });
+    return xray;
+  }, [refreshWorkspace]);
+
+  const fetchAsyncCommandStatus = useCallback(async (jobId: string): Promise<AsyncCommandInspectSnapshot | null> => {
+    return cloudBridge.invokeCloudWorkspaceRpc<AsyncCommandInspectSnapshot | null>("async_command_status", {
+      jobId,
+      tailChars: 4_000,
+    });
+  }, []);
+
+  const cancelAsyncCommand = useCallback(async (jobId: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("async_command_cancel", { jobId });
+    showToast(tr("已取消后台命令", "Background command cancelled"), "info");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
+  const checkWakeupWatchNow = useCallback(async (watchId: string): Promise<WakeupWatchCheckNowResponse | null> => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<WakeupWatchCheckNowResponse | null>("wakeup_watch_check_now", {
+      watchId,
+    });
+    void refreshWorkspace({ silent: true });
+    return res;
+  }, [refreshWorkspace]);
+
+  const triggerWakeupWatchNow = useCallback(async (watchId: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_trigger_now", { watchId });
+    showToast(tr("已立即触发唤醒", "Wakeup triggered"), "info");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
+  const cancelWakeupWatch = useCallback(async (watchId: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("wakeup_watch_cancel", { watchId });
+    showToast(tr("已取消异步监听", "Async watch cancelled"), "info");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
+  const patchMatterLedger = useCallback(async (taskId: string, patch: MatterLedgerPatchInput): Promise<MatterXray> => {
+    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_ledger_patch", {
+      taskId,
+      patch,
+      threadPage: {},
+    });
+    void refreshWorkspace({ silent: true });
+    return xray;
+  }, [refreshWorkspace]);
+
+  const reconcileMatterLedger = useCallback(async (taskId: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_ledger_reconcile", { taskId });
+    showToast(tr("已更新任务总览", "Task overview refreshed"), "ok");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
+  const fetchChannelDocuments = useCallback(async (channelId: string): Promise<MatterDocument[]> => {
+    const docs = await cloudBridge.invokeCloudWorkspaceRpc<MatterDocument[]>("doc_list", {
+      channelId,
+      limit: 60,
+    });
+    return Array.isArray(docs) ? docs : [];
+  }, []);
+
+  const fetchDocument = useCallback(async (id: string, rootTaskId?: string): Promise<MatterDocument | null> => {
+    return cloudBridge.invokeCloudWorkspaceRpc<MatterDocument | null>("doc_get", {
+      id,
+      ...(rootTaskId ? { rootTaskId } : {}),
+    });
+  }, []);
+
   const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => {
     await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", {
       taskId, disposition, source: "mobile",
@@ -315,6 +402,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     status: "approved" | "rejected";
     chosenOptionId?: string;
     note?: string;
+    rememberPreference?: boolean;
   }) => {
     const approvalId = params.approval.id;
     await cloudBridge.invokeCloudWorkspaceRpc("approval_resolve", {
@@ -322,6 +410,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       status: params.status,
       ...(params.chosenOptionId ? { chosenOptionId: params.chosenOptionId } : {}),
       ...(params.note?.trim() ? { note: params.note.trim() } : {}),
+      ...(params.rememberPreference ? { rememberPreference: true } : {}),
     });
     cloudBridge.markApprovalResolved(approvalId);
     setBundleApprovals((prev) => prev.filter((a) => a.id !== approvalId));
@@ -418,6 +507,17 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     instructMatter,
     stopMatter,
     retryTask,
+    prioritizeMatterFollowup,
+    cancelMatterFollowup,
+    fetchAsyncCommandStatus,
+    cancelAsyncCommand,
+    checkWakeupWatchNow,
+    triggerWakeupWatchNow,
+    cancelWakeupWatch,
+    patchMatterLedger,
+    reconcileMatterLedger,
+    fetchChannelDocuments,
+    fetchDocument,
     setMatterDisposition,
     markMatterViewed,
     markChannelViewed,
