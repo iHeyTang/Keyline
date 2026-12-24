@@ -436,6 +436,7 @@ export function buildMatterAutonomousWorkModel(params: {
   let current: CandidateChain | null = null;
   let pendingTriggers: PendingTriggerRecord[] = [];
   let pendingContinuity: PendingContinuityRecord[] = [];
+  let leadingTrigger: AutonomousRoundTrigger | null = null;
 
   const makeRound = (
     desc: LeadTurnDescriptor,
@@ -589,7 +590,7 @@ export function buildMatterAutonomousWorkModel(params: {
       if (pres?.kind === "hidden") continue;
 
       const triggerKind = detectAutonomousTriggerKind(entry.item);
-      if (triggerKind && current) {
+      if (triggerKind) {
         const noticePres = pres?.kind === "system_notice" ? pres : undefined;
         const fullLabel = noticePres?.label || entry.item.title || tr("已自动续跑", "Auto-resumed");
         const trigger: AutonomousRoundTrigger = {
@@ -604,7 +605,14 @@ export function buildMatterAutonomousWorkModel(params: {
           followupTaskId: asTrimmedString(entry.item.metadata?.followupTaskId),
           asyncSourceTaskId: asTrimmedString(entry.item.metadata?.asyncSourceTaskId),
         };
-        pendingTriggers.push({ trigger });
+        if (current) {
+          pendingTriggers.push({ trigger });
+        } else if (trigger.followupTaskId) {
+          // On a partial tail page, the oldest visible followup can be preceded by its
+          // own autonomous wake trigger before the previous page loads. Remember it so
+          // a multi-round chain absorbs it cleanly instead of flashing it away on prepend.
+          leadingTrigger = trigger;
+        }
         continue;
       }
 
@@ -661,15 +669,22 @@ export function buildMatterAutonomousWorkModel(params: {
 
       // Not an autonomous continuation of the current chain -> flush and begin a new candidate chain.
       flushChain();
+      const matchedLeading = leadingTrigger && entry.kind === "timeline" && leadingTrigger.followupTaskId === lead.taskId
+        ? leadingTrigger
+        : undefined;
+      leadingTrigger = null;
+      const absorbed = new Set<string>();
+      if (matchedLeading) absorbed.add(matchedLeading.entryId);
       current = {
         agentId: lead.agentId,
-        rounds: [makeRound(lead, 1)],
-        absorbedEntryIds: new Set<string>(),
+        rounds: [makeRound(lead, 1, matchedLeading)],
+        absorbedEntryIds: absorbed,
       };
       continue;
     }
 
     // Any other visible entry (user bubble, decision, collaborator turn, review, run_segment, etc.) breaks the chain.
+    leadingTrigger = null;
     flushChain();
   }
 

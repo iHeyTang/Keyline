@@ -7,6 +7,8 @@ export interface VirtualRow {
   spaceBefore?: boolean;
   taskId?: string;
   foldedTaskIds?: string[];
+  /** Row keys absorbed into this row (e.g. when a chain collapses), so scroll anchoring falls back smoothly. */
+  absorbsKeys?: string[];
 }
 
 export interface RowAnchor {
@@ -43,13 +45,47 @@ export function threadWindow(layout: ReturnType<typeof threadLayout>, top: numbe
   return { start, end, before: offsets[start]!, after: offsets[count]! - offsets[end]! };
 }
 
+/**
+ * Resolve the first surviving anchor from a priority list of visible rows.
+ * If the topmost anchor disappeared (e.g. a system notice absorbed on page prepend or a
+ * step collapsed into its chain tail), fall back to the next visible row or the absorbing row
+ * instead of resetting the viewport to the bottom.
+ */
+export function resolveVirtualAnchor(
+  layout: ReturnType<typeof threadLayout>,
+  anchors: RowAnchor | readonly RowAnchor[] | null | undefined,
+  rows?: readonly VirtualRow[],
+): { index: number; anchor: RowAnchor } | null {
+  const list = !anchors ? [] : Array.isArray(anchors) ? anchors : [anchors];
+  if (list.length === 0) return null;
+  for (const candidate of list) {
+    const index = layout.indices.get(candidate.key);
+    if (index !== undefined) return { index, anchor: candidate };
+  }
+  if (rows) {
+    for (const candidate of list) {
+      const absorber = rows.findIndex((row) => row.absorbsKeys?.includes(candidate.key));
+      if (absorber >= 0) {
+        return { index: absorber, anchor: { key: rows[absorber]!.key, top: candidate.top } };
+      }
+    }
+  }
+  return null;
+}
+
 // The browser can clamp a jump at either end of the stream. Use the same
 // bounded reading position for rendering and for checking the measured range.
-export function windowTop(layout: ReturnType<typeof threadLayout>, height: number, anchor: RowAnchor | null, focusKey?: string) {
+export function windowTop(
+  layout: ReturnType<typeof threadLayout>,
+  height: number,
+  anchor: RowAnchor | readonly RowAnchor[] | null,
+  focusKey?: string,
+  rows?: readonly VirtualRow[],
+) {
   const focus = focusKey ? layout.indices.get(focusKey) : undefined;
-  const position = anchor && layout.indices.get(anchor.key);
+  const resolved = resolveVirtualAnchor(layout, anchor, rows);
   const bottom = Math.max(0, layout.total - height);
   const top = focus !== undefined ? layout.offsets[focus]! - Math.min(100, height * 0.22)
-    : position != null && anchor ? layout.offsets[position]! - anchor.top : bottom;
+    : resolved ? layout.offsets[resolved.index]! - resolved.anchor.top : bottom;
   return Math.max(0, Math.min(top, bottom));
 }

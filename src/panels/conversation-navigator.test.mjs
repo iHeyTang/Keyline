@@ -306,4 +306,18 @@ test("top history loader ignores scrollTop clamping when content shrinks on coll
   streamEl.scrollTop = 0;
   streamEl.wheel({ deltaY: -120 });
   assert.equal(calls, 1);
+
+  // While VirtualThread still has unmounted earlier rows (data-virtual-start > 0), must NOT fetch earlier page prematurely
+  const unmountedTop = mount({
+    virtual: true,
+    loadEarlier: async () => { calls++; },
+  });
+  unmountedTop.thread.dataset = { virtualStart: "5" };
+  unmountedTop.streamEl.scrollHeight = 2000;
+  unmountedTop.streamEl.scrollTop = 300;
+  unmountedTop.render();
+  unmountedTop.streamEl.scrollTop = 20;
+  unmountedTop.streamEl.scroll();
+  unmountedTop.streamEl.wheel({ deltaY: -120 });
+  assert.equal(calls, 1, "must wait until virtualStart === 0 before requesting earlier page");
 });

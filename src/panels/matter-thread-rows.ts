@@ -70,7 +70,10 @@ export function matterThreadRows(
           promptId,
           item,
           taskId: round.taskId,
-          ...(collapsed ? { foldedTaskIds: group.taskIds } : {}),
+          ...(collapsed ? {
+            foldedTaskIds: group.taskIds,
+            absorbsKeys: group.rounds.map((r) => r.entry?.id).filter((id): id is string => Boolean(id)),
+          } : {}),
           estimate,
           autonomousStep: {
             groupId: group.tailTaskId,
