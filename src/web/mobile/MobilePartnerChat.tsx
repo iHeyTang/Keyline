@@ -1,25 +1,43 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { partnerCreationReply } from "../../../packages/agent/partner-creation-reply.ts";
 import type {
   AgentProfile,
   ApprovalRequest,
+  Artifact,
   ConversationMessage,
+  MatterDocument,
+  MatterSummary,
   Run,
   Snapshot,
 } from "../../../packages/agent/protocol.ts";
-import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
-import { MobileCardInteraction } from "./mobile-card-context.ts";
+import { agentInternalLink } from "../../panels/agent-links.ts";
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
+import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
+import {
+  formatLiveChatPhaseLabel,
+  reconcileEffectiveActiveAsyncCommands,
+  reconcileEffectiveLiveRuns,
+  resolveChannelLiveChatRun,
+} from "../../panels/partner-sidebar-status.ts";
 import { selectChannelPendingApprovals } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
+import { dedupeTurnArtifacts } from "../../shared/matter-artifacts.ts";
+import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
+import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import { buildDirectChatResumePrompt } from "../../shared/runtime-recovery.ts";
-import { formatLiveChatPhaseLabel, reconcileEffectiveLiveRuns, resolveChannelLiveChatRun } from "../../panels/partner-sidebar-status.ts";
-import { useMobileRefresh } from "./mobile-refresh.ts";
-import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
-import { formatMobileTime } from "./mobile-helpers.ts";
+import { MobileApprovalDeck } from "./MobileApprovalCard.tsx";
+import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-context.ts";
+import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
+import { MobileAssistantMessage } from "./MobileExecutionTrace.tsx";
+import { formatMobileTime, mobileCardSummary } from "./mobile-helpers.ts";
+import { MobileAsyncCommandDock, MobileWakeupWatchDock } from "./MobileLiveDocks.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   BackChevronIcon,
+  ChevronRightIcon,
+  FileIcon,
+  MobileBottomSheet,
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
@@ -27,10 +45,9 @@ import {
   RefreshIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
+import { useMobileRefresh } from "./mobile-refresh.ts";
+import { MobileUserBubbleRow } from "./MobileUserMessage.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
-
-import { MobileAssistantMessage } from "./MobileExecutionTrace.tsx";
-import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
 
 export function MobilePartnerChatStream({
   target,
@@ -38,6 +55,8 @@ export function MobilePartnerChatStream({
   store,
   messages,
   runsById,
+  runDocsByRunId,
+  runMattersByRunId,
   latestRun,
   latestRunId,
   activeRuns,
@@ -46,12 +65,17 @@ export function MobilePartnerChatStream({
   hasOptimistic,
   historyControl,
   onRecoverRun,
+  onOpenDocument,
+  onOpenMatter,
+  onOpenLink,
 }: {
   target: MobileChatTarget;
   agent?: AgentProfile;
   store: MobileWorkspaceStore;
   messages: readonly ConversationMessage[];
   runsById: ReadonlyMap<string, Run>;
+  runDocsByRunId?: ReadonlyMap<string, readonly MatterDocument[]>;
+  runMattersByRunId?: ReadonlyMap<string, readonly MatterSummary[]>;
   latestRun?: Run;
   latestRunId?: string;
   activeRuns: readonly Run[];
@@ -60,6 +84,9 @@ export function MobilePartnerChatStream({
   hasOptimistic: boolean;
   historyControl?: ReactNode;
   onRecoverRun?: (run: Run, originalUserText: string) => Promise<void> | void;
+  onOpenDocument?: (doc: MatterDocument) => void;
+  onOpenMatter?: (taskId: string) => void;
+  onOpenLink?: (href: string) => void;
 }) {
   const { tr } = useI18n();
   const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
@@ -71,6 +98,16 @@ export function MobilePartnerChatStream({
     tools: run.tools,
     thinking: run.thinking,
   });
+
+  const replyTextByRunId = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const msg of messages) {
+      if (msg.role !== "assistant" || !msg.runId) continue;
+      const prev = map.get(msg.runId);
+      map.set(msg.runId, prev ? `${prev}\n\n${msg.text}` : msg.text);
+    }
+    return map;
+  }, [messages]);
 
   const latestRunOriginalPrompt = useMemo(() => {
     if (!latestRun) return "";
@@ -93,24 +130,111 @@ export function MobilePartnerChatStream({
     && (latestRun!.status !== "stopped" || Boolean(latestRunOriginalPrompt)),
   );
 
+  const renderArtifactChips = (arts: readonly Artifact[]) => (
+    arts.length > 0 ? (
+      <div className="m-att-list">
+        {arts.map((art) => (
+          <button
+            key={art.id}
+            type="button"
+            className="m-att-chip"
+            disabled={!store.workstationOnline}
+            onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+          >
+            <span>📎 {art.name}</span>
+          </button>
+        ))}
+      </div>
+    ) : null
+  );
+
+  const renderRunOutputs = (run: Run | undefined, existingAttIds?: ReadonlySet<string>) => {
+    if (!run) return null;
+    const docs = runDocsByRunId?.get(run.id) ?? [];
+    const replyText = replyTextByRunId.get(run.id) ?? "";
+    const matters = (runMattersByRunId?.get(run.id) ?? []).filter((m) => !(
+      m.task.partnerCreation
+      && replyText.includes(partnerCreationReply(m.task.id, m.task.partnerCreation.replyRunId))
+    ));
+    const dedupedRunArts = dedupeTurnArtifacts(run.artifacts ?? [], {
+      replyText,
+      matterDocs: docs,
+    }).filter((a) => !existingAttIds?.has(a.id));
+
+    if (docs.length === 0 && matters.length === 0 && dedupedRunArts.length === 0) return null;
+
+    return (
+      <div className="m-chat-run-outputs">
+        {docs.length > 0 && (
+          <div className="m-inline-doc-list">
+            {docs.map((doc) => (
+              <button
+                key={doc.id}
+                type="button"
+                className="m-inline-entity-card"
+                onClick={() => onOpenDocument?.(doc)}
+              >
+                <FileIcon />
+                <div className="m-cell-body">
+                  <span className="m-cell-title">{doc.title}</span>
+                  <span className="m-cell-sub">
+                    {doc.kind === "plan" ? tr("方案文档", "Plan") : tr("文档", "Document")}
+                    {` · v${doc.currentRevision ?? 1}`}
+                  </span>
+                </div>
+                <ChevronRightIcon />
+              </button>
+            ))}
+          </div>
+        )}
+
+        {matters.length > 0 && (
+          <div className="m-inline-matter-list">
+            {matters.map((matter) => {
+              const owner = store.agentsById.get(matter.ownerAgentId || matter.task.ownerAgentId || "");
+              const status = resolveMatterSidebarStatus(matter);
+              const brief = mobileCardSummary(matter.bossSummary || "");
+              return (
+                <button
+                  key={matter.task.id}
+                  type="button"
+                  className="m-inline-entity-card is-matter"
+                  onClick={() => onOpenMatter?.(matter.task.id)}
+                >
+                  <span className="m-task-glyph-col">
+                    <MatterStatusGlyph kind={status.iconKind} />
+                  </span>
+                  <div className="m-cell-body">
+                    <div className="m-cell-top">
+                      <span className="m-cell-title">{matter.task.title}</span>
+                      <span className={`m-pill is-${status.statusTone}`}>{status.statusLabel}</span>
+                    </div>
+                    {brief && <span className="m-cell-sub">{brief}</span>}
+                    <span className="m-cell-sub">
+                      {owner ? tr("负责：{name}", "Lead: {name}", { name: owner.name }) : tr("关联任务", "Linked task")}
+                      {matter.progressTotal > 1
+                        ? ` · ${tr("子任务 {done}/{total}", "Subtasks {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}`
+                        : ""}
+                    </span>
+                  </div>
+                  <ChevronRightIcon />
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {renderArtifactChips(dedupedRunArts)}
+      </div>
+    );
+  };
+
   return (
     <>
       {historyControl}
       {messages.map((msg, idx) => {
-        const attachments = (msg.attachments?.length ?? 0) > 0 && (
-          <div className="m-att-list">
-            {msg.attachments.map((att) => (
-              <button
-                key={att.id}
-                type="button"
-                className="m-att-chip"
-                onClick={() => { void store.downloadArtifact(att.id, att.name); }}
-              >
-                <span>📎 {att.name}</span>
-              </button>
-            ))}
-          </div>
-        );
+        const msgAttachments = msg.attachments ?? [];
+        const attachments = renderArtifactChips(msgAttachments);
         const time = formatMobileTime(msg.createdAt);
         const run = msg.runId ? runsById.get(msg.runId) : undefined;
         const isLastMsgOfRun = Boolean(msg.runId) && messages[idx + 1]?.runId !== msg.runId;
@@ -123,20 +247,26 @@ export function MobilePartnerChatStream({
             || ((run.status === "interrupted" || run.status === "stopped") && msg.role === "user")
           ),
         );
+        const existingAttIds = new Set(msgAttachments.map((a) => a.id));
+        const runOutputs = isLastMsgOfRun ? renderRunOutputs(run, existingAttIds) : null;
 
         if (msg.role === "user") {
           return (
             <Fragment key={msg.id}>
-              <div className="m-msg-row is-user">
-                <div className="m-msg-meta">
-                  <strong>{tr("你", "You")}</strong>
-                  <time>{time}</time>
-                </div>
-                <div className="m-bubble-user">
-                  <div>{msg.text}</div>
-                  {attachments}
-                </div>
-              </div>
+              <MobileUserBubbleRow
+                text={msg.text}
+                externalOrigin={msg.externalOrigin}
+                hasAttachments={msgAttachments.length > 0}
+                meta={(
+                  <>
+                    <strong>{tr("你", "You")}</strong>
+                    <time>{time}</time>
+                  </>
+                )}
+                agents={store.agents}
+                attachments={attachments}
+              />
+              {runOutputs}
               {showHistoricalRunError && run && (run.status === "failed" || run.status === "interrupted" || run.status === "stopped") && (
                 <MobileRecoveryCard status={run.status} error={run.error} canRetry={false} />
               )}
@@ -161,8 +291,10 @@ export function MobilePartnerChatStream({
                 text={msg.text}
                 streaming={run?.status === "running" && msg === lastMsg}
                 superseded={msg.role !== "assistant" || msg !== lastMsg || msg.runId !== latestRunId}
+                onOpenLink={onOpenLink}
               />
               {attachments}
+              {runOutputs}
             </MobileAssistantMessage>
             {showHistoricalRunError && run && run.status === "failed" && (
               <MobileRecoveryCard status="failed" error={run.error} canRetry={false} />
@@ -196,7 +328,7 @@ export function MobilePartnerChatStream({
             trace={executionTraceForChat(run)}
           >
             {run.draftText?.trim() ? (
-              <MobileMarkdown text={run.draftText} streaming />
+              <MobileMarkdown text={run.draftText} streaming onOpenLink={onOpenLink} />
             ) : (
               <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
                 <span className="m-spinner is-sm" />
@@ -252,23 +384,69 @@ export function MobilePartnerChat({
 }) {
   const { tr } = useI18n();
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [channelDocs, setChannelDocs] = useState<MatterDocument[]>([]);
+  const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
+  const [docLoadFailed, setDocLoadFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
   const prefillRef = useRef<NonNullable<MatterReplyInteractionState["onPrefillPrompt"]>>(null);
+  const docRequest = useRef(0);
 
   const agent = target.agentId ? store.agentsById.get(target.agentId) : undefined;
+  const workspaceCard = useContext(MobileCardWorkspace);
 
-  const { fetchChannelSnapshot, showToast } = store;
+  const closeDocument = useCallback(() => {
+    docRequest.current += 1;
+    setActiveDoc(null);
+  }, []);
+
+  const openDocument = useCallback(async (doc: MatterDocument) => {
+    const request = ++docRequest.current;
+    setActiveDoc(doc);
+    setDocLoadFailed(false);
+    if (!doc.contentDeferred && doc.content) return;
+    try {
+      const full = await store.fetchDocument(doc.id);
+      if (docRequest.current !== request) return;
+      if (full?.id !== doc.id) throw new Error("Document is unavailable");
+      setActiveDoc(full);
+    } catch {
+      if (docRequest.current === request) setDocLoadFailed(true);
+    }
+  }, [store]);
+
+  const handleOpenChatLink = useCallback((href: string) => {
+    const link = agentInternalLink(href);
+    if (link?.kind === "doc") {
+      const matched = channelDocs.find((d) => d.id === link.id);
+      if (matched) {
+        void openDocument(matched);
+        return;
+      }
+    }
+    workspaceCard.onOpenLink(href);
+  }, [channelDocs, openDocument, workspaceCard]);
+
+  const workspaceCardValue = useMemo(
+    () => ({ ...workspaceCard, onOpenLink: handleOpenChatLink }),
+    [workspaceCard, handleOpenChatLink],
+  );
+
+  const { fetchChannelSnapshot, fetchChannelDocuments, showToast } = store;
   const mounted = useRef(true);
   const channel = useRef(target.channelId);
   channel.current = target.channelId;
   const readSnapshot = useCallback(async (silent = false) => {
     if (!silent) setRefreshing(true);
     try {
-      const next = await fetchChannelSnapshot(target.channelId);
+      const [next, docs] = await Promise.all([
+        fetchChannelSnapshot(target.channelId),
+        fetchChannelDocuments(target.channelId).catch(() => null),
+      ]);
       if (!mounted.current || channel.current !== target.channelId) return;
       setSnapshot((previous) => refreshSnapshot(previous, next));
+      if (docs !== null) setChannelDocs(docs);
       setOptimisticMsgs([]);
     } catch (err) {
       if (!mounted.current || channel.current !== target.channelId) return;
@@ -284,12 +462,21 @@ export function MobilePartnerChat({
         setRefreshing(false);
       }
     }
-  }, [fetchChannelSnapshot, showToast, target.channelId, tr]);
+  }, [fetchChannelSnapshot, fetchChannelDocuments, showToast, target.channelId, tr]);
 
   useEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; };
+    return () => {
+      mounted.current = false;
+      docRequest.current += 1;
+    };
   }, []);
+
+  useEffect(() => {
+    setChannelDocs([]);
+    closeDocument();
+  }, [target.channelId, closeDocument]);
+
   const { refresh: loadSnapshot, schedule: scheduleRefresh } = useMobileRefresh(
     { kind: "chat", channelId: target.channelId }, active, readSnapshot,
   );
@@ -302,9 +489,48 @@ export function MobilePartnerChat({
     return map;
   }, [snapshot?.runs]);
 
+  const runDocsByRunId = useMemo(() => {
+    const map = new Map<string, MatterDocument[]>();
+    for (const doc of channelDocs) {
+      if (!doc.sourceRunId) continue;
+      const list = map.get(doc.sourceRunId) ?? [];
+      list.push(doc);
+      map.set(doc.sourceRunId, list);
+    }
+    return map;
+  }, [channelDocs]);
+
+  const runMattersByRunId = useMemo(() => {
+    const map = new Map<string, MatterSummary[]>();
+    for (const matter of store.matters) {
+      const srcRunId = matter.task.sourceRunId;
+      if (!srcRunId) continue;
+      const list = map.get(srcRunId) ?? [];
+      list.push(matter);
+      map.set(srcRunId, list);
+    }
+    return map;
+  }, [store.matters]);
+
   const activeRuns = useMemo(
     () => store.workstationOnline ? (snapshot?.runs ?? []).filter((r) => r.status === "running") : [],
     [store.workstationOnline, snapshot?.runs],
+  );
+
+  const directAsyncCommands = useMemo(
+    () => reconcileEffectiveActiveAsyncCommands({
+      bundleCommands: store.activeAsyncCommands,
+      snapshotChannelId: snapshot?.channelId ?? target.channelId,
+      snapshotCommands: snapshot?.activeAsyncCommands,
+    }).filter((c) => !c.rootTaskId && c.channelId === target.channelId),
+    [store.activeAsyncCommands, snapshot?.channelId, snapshot?.activeAsyncCommands, target.channelId],
+  );
+
+  const directWakeupWatches = useMemo(
+    () => (snapshot?.activeWakeupWatches ?? []).filter(
+      (w) => w.status === "active" && !w.rootTaskId && w.channelId === target.channelId,
+    ),
+    [snapshot?.activeWakeupWatches, target.channelId],
   );
 
   const liveRuns = useMemo(
@@ -368,6 +594,7 @@ export function MobilePartnerChat({
     messages.length,
     lastMsg?.id ?? "",
     lastMsg?.text?.length ?? 0,
+    channelDocs.length,
     activeRunScrollSignature,
     channelApprovals.map((a) => a.id).join(","),
   ].join(":");
@@ -508,64 +735,71 @@ export function MobilePartnerChat({
         >
           <div ref={chatScroll.contentRef} className="m-chat-stream-inner">
             {loading ? (
-          <div className="m-empty">
-            <span className="m-spinner" />
-            <p>{tr("正在加载对话记录…", "Loading conversation…")}</p>
-          </div>
-        ) : messages.length === 0 && activeRuns.length === 0 && (snapshot?.runs?.length ?? 0) === 0 ? (
-          <div className="m-empty">
-            <PartnerAvatar agent={agent} size="lg" />
-            <h3>{target.title}</h3>
-            <p>
-              {agent?.roleTitle || agent?.description
-                || tr(
-                  "给「{name}」上的伙伴发送消息或照片。",
-                  "Send a message or photo to your partner on {name}.",
-                  { name: store.workstationName },
-                )}
-            </p>
-            <div className="m-quick-prompts">
-              {quickPrompts.map((sample) => (
-                <button
-                  key={sample}
-                  type="button"
-                  className="m-quick-prompt-btn"
-                  onClick={() => { void handleSend(sample, []).catch(err => {
-                    store.showToast(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), "error");
-                  }); }}
-                >
-                  {sample}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <MobileCardInteraction.Provider value={cardInteraction}>
-            <MobilePartnerChatStream
-              target={target}
-              agent={agent}
+              <div className="m-empty">
+                <span className="m-spinner" />
+                <p>{tr("正在加载对话记录…", "Loading conversation…")}</p>
+              </div>
+            ) : messages.length === 0 && activeRuns.length === 0 && (snapshot?.runs?.length ?? 0) === 0 ? (
+              <div className="m-empty">
+                <PartnerAvatar agent={agent} size="lg" />
+                <h3>{target.title}</h3>
+                <p>
+                  {agent?.roleTitle || agent?.description
+                    || tr(
+                      "给「{name}」上的伙伴发送消息或照片。",
+                      "Send a message or photo to your partner on {name}.",
+                      { name: store.workstationName },
+                    )}
+                </p>
+                <div className="m-quick-prompts">
+                  {quickPrompts.map((sample) => (
+                    <button
+                      key={sample}
+                      type="button"
+                      className="m-quick-prompt-btn"
+                      onClick={() => {
+                        void handleSend(sample, []).catch((err) => {
+                          store.showToast(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), "error");
+                        });
+                      }}
+                    >
+                      {sample}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <MobileCardWorkspace.Provider value={workspaceCardValue}>
+                <MobileCardInteraction.Provider value={cardInteraction}>
+                  <MobilePartnerChatStream
+                    target={target}
+                    agent={agent}
+                    store={store}
+                    messages={messages}
+                    runsById={runsById}
+                    runDocsByRunId={runDocsByRunId}
+                    runMattersByRunId={runMattersByRunId}
+                    latestRun={latestRun}
+                    latestRunId={latestRunId}
+                    activeRuns={activeRuns}
+                    channelApprovals={channelApprovals}
+                    isRunning={isRunning}
+                    hasOptimistic={optimisticMsgs.length > 0}
+                    historyControl={history.control}
+                    onRecoverRun={handleRecoverRun}
+                    onOpenDocument={(doc) => { void openDocument(doc); }}
+                    onOpenMatter={onOpenMatter}
+                    onOpenLink={handleOpenChatLink}
+                  />
+                </MobileCardInteraction.Provider>
+              </MobileCardWorkspace.Provider>
+            )}
+            <MobileApprovalDeck
+              approvals={channelApprovals}
               store={store}
-              messages={messages}
-              runsById={runsById}
-              latestRun={latestRun}
-              latestRunId={latestRunId}
-              activeRuns={activeRuns}
-              channelApprovals={channelApprovals}
-              isRunning={isRunning}
-              hasOptimistic={optimisticMsgs.length > 0}
-              historyControl={history.control}
-              onRecoverRun={handleRecoverRun}
+              contextTitle={target.title}
+              onOpenMatter={onOpenMatter}
             />
-          </MobileCardInteraction.Provider>
-        )}
-            {channelApprovals.map((ap) => (
-              <MobileApprovalCard
-                key={ap.id}
-                approval={ap}
-                store={store}
-                onOpenMatter={onOpenMatter}
-              />
-            ))}
           </div>
         </div>
 
@@ -580,6 +814,68 @@ export function MobilePartnerChat({
         )}
       </div>
 
+      {(directAsyncCommands.length > 0 || directWakeupWatches.length > 0) && (
+        <div className="m-composer-docks">
+          <MobileAsyncCommandDock
+            commands={directAsyncCommands}
+            partnerName={agent?.name ?? target.title}
+            workstationOnline={store.workstationOnline}
+            onFetchStatus={store.fetchAsyncCommandStatus}
+            onCancelCommand={async (jobId) => {
+              try {
+                await store.cancelAsyncCommand(jobId);
+                await loadSnapshot(true);
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("取消后台命令失败", "Failed to cancel background command"),
+                  "error",
+                );
+              }
+            }}
+          />
+          <MobileWakeupWatchDock
+            watches={directWakeupWatches}
+            partnerName={agent?.name ?? target.title}
+            workstationOnline={store.workstationOnline}
+            onCheckWatchNow={async (watchId) => {
+              try {
+                const res = await store.checkWakeupWatchNow(watchId);
+                await loadSnapshot(true);
+                return res;
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("立即检测失败", "Failed to check watch"),
+                  "error",
+                );
+                return null;
+              }
+            }}
+            onTriggerWatchNow={async (watchId) => {
+              try {
+                await store.triggerWakeupWatchNow(watchId);
+                await loadSnapshot(true);
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("立即唤醒失败", "Failed to trigger wakeup"),
+                  "error",
+                );
+              }
+            }}
+            onCancelWatch={async (watchId) => {
+              try {
+                await store.cancelWakeupWatch(watchId);
+                await loadSnapshot(true);
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("取消监听失败", "Failed to cancel watch"),
+                  "error",
+                );
+              }
+            }}
+          />
+        </div>
+      )}
+
       <MobileComposer
         prefillRef={prefillRef}
         draftSlot={store.draftSlot("chat", target.channelId)}
@@ -592,6 +888,21 @@ export function MobilePartnerChat({
         onStop={isRunning ? () => { void store.stopDirectRun(target.channelId); } : undefined}
         onUploadFiles={store.uploadFiles}
       />
+
+      <MobileBottomSheet
+        open={Boolean(activeDoc)}
+        tall
+        title={activeDoc ? `${activeDoc.title} · v${activeDoc.currentRevision ?? 1}` : undefined}
+        onClose={closeDocument}
+      >
+        {activeDoc && (activeDoc.contentDeferred && !activeDoc.content
+          ? docLoadFailed ? (
+            <button type="button" className="m-btn m-btn-secondary" onClick={() => { void openDocument(activeDoc); }}>
+              {tr("加载失败，点击重试", "Failed to load. Tap to retry.")}
+            </button>
+          ) : <p role="status">{tr("正在加载文档…", "Loading document…")}</p>
+          : <MobileMarkdown text={activeDoc.content} superseded onOpenLink={handleOpenChatLink} />)}
+      </MobileBottomSheet>
     </section>
   );
 }

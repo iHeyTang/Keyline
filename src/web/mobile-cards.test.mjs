@@ -12,10 +12,12 @@ const bundle = await build({
     contents: `
       export { MobileCardInteraction, MobileCardWorkspace } from "./mobile/mobile-card-context.ts";
       export { MobileMarkdown } from "./mobile/MobilePrimitives.tsx";
-      export { MobileApprovalCard } from "./mobile/MobileApprovalCard.tsx";
+      export { MobileApprovalCard, MobileApprovalDeck } from "./mobile/MobileApprovalCard.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { MobileMatterThread } from "./mobile/MobileMatterDetail.tsx";
       export { MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
+      export { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./mobile/MobileLiveDocks.tsx";
+      export { MobileMatterOverviewLedger } from "./mobile/MobileMatterOverview.tsx";
       export { mobileCardSummary } from "./mobile/mobile-helpers.ts";
       export { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
       export { collectFoldedRunApprovals } from "../shared/matter-thread-presentation.ts";
@@ -40,11 +42,16 @@ const bundle = await build({
 });
 const {
   MobileApprovalCard,
+  MobileApprovalDeck,
   MobileMarkdown,
   MobileCardInteraction,
   MobileCardWorkspace,
   MobileMatterThread,
   MobilePartnerChatStream,
+  MobileAsyncCommandDock,
+  MobileQueueTray,
+  MobileWakeupWatchDock,
+  MobileMatterOverviewLedger,
   mobileCardSummary,
   MobileTasksTab,
   buildMatterThreadModel,
@@ -528,4 +535,514 @@ test("mobile partner chat renders generic failed, interrupted, and stopped run r
     assert.match(html, scenario.expectTitle);
     assert.match(html, scenario.expectBtn);
   }
+});
+
+test("mobile user messages parse protocol directives, external origins, and scope root vs follow-up attachments", () => {
+  const lead = { id: "ag_lead", name: "Hey 研发", slug: "hey-dev" };
+  const store = {
+    workstationOnline: true,
+    agents: [lead],
+    agentsById: new Map([[lead.id, lead]]),
+    bridge: { devices: [] },
+    downloadArtifact: () => {},
+  };
+  const rootAtt = { id: "att-root", name: "spec.pdf", mimeType: "application/pdf", size: 2048, createdAt: 1000 };
+  const followupAtt = { id: "att-f1", name: "patch.diff", mimeType: "text/plain", size: 512, createdAt: 2000 };
+  const matter = {
+    task: {
+      id: "task-p1-msg",
+      title: "验证协议标记与附件隔离",
+      text: "[指令 /plan：制定方案]\n[调用技能：systematic-debugging]\n请 @Hey 研发 查看方案\n[附件：spec.pdf]",
+      attachmentIds: [rootAtt.id],
+      status: "completed",
+      ownerAgentId: lead.id,
+      createdAt: 1000,
+      updatedAt: 3000,
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    bossSummary: "",
+    pendingDecisionCount: 0,
+    progressDone: 0,
+    progressTotal: 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+  };
+  const timeline = [
+    {
+      id: "mail-f1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: matter.task.id,
+      title: "追问",
+      body: "[参考文档：mobile-audit.md (docId: doc-1)]\n补充这份补丁\n[附件：patch.diff]",
+      artifactIds: [followupAtt.id],
+      at: 2000,
+    },
+    {
+      id: "mail-f2-names",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: matter.task.id,
+      title: "追问2",
+      body: "再核对一下截图",
+      metadata: { attachmentNames: ["ios-safari.png"] },
+      at: 2500,
+    },
+  ];
+  const xray = {
+    matter,
+    timeline,
+    runsByTask: {},
+    decisions: [],
+    artifacts: [],
+    inputArtifacts: [rootAtt, followupAtt],
+    documents: [],
+    subtasks: [],
+  };
+  const threadModel = buildMatterThreadModel({ matter, timeline, runsByTask: {}, includeRoot: true });
+  const html = renderToStaticMarkup(
+    h(MobileCardWorkspace.Provider, { value: { agents: [lead], matters: [matter], onOpenLink: () => {} } },
+      h(MobileMatterThread, {
+        taskId: matter.task.id,
+        matter,
+        xray,
+        threadModel,
+        presentationCtx: { rootTaskId: matter.task.id, timeline, agentsById: store.agentsById },
+        inputArtifactsById: new Map([[rootAtt.id, rootAtt], [followupAtt.id, followupAtt]]),
+        artifactsById: new Map([[rootAtt.id, rootAtt], [followupAtt.id, followupAtt]]),
+        pendingDecisions: [],
+        interactionState: "needs_review",
+        queued: false,
+        isRunning: false,
+        summary: "",
+        store,
+      })),
+  );
+
+  // Directives render as structured chips and raw [指令 /...] / [附件：...] markers are stripped from visible text
+  const visibleText = html.replace(/<[^>]+>/g, " ");
+  assert.match(html, /class="m-user-directive-chip"[^>]*data-kind="command"/);
+  assert.match(html, /class="m-user-directive-chip"[^>]*data-kind="skill"/);
+  assert.match(html, /class="m-user-directive-chip"[^>]*data-kind="doc"/);
+  assert.match(html, /systematic-debugging/);
+  assert.match(html, /mobile-audit\.md/);
+  assert.doesNotMatch(visibleText, /\[指令 \/plan|\[调用技能：|\[参考文档：|docId:|\[附件：spec\.pdf\]|\[附件：patch\.diff\]/);
+  assert.doesNotMatch(html, /\[附件：spec\.pdf\]|\[附件：patch\.diff\]/);
+  // Root attachment appears ONLY once (not polluted by followupAtt), and fallback attachmentNames renders
+  assert.equal(html.match(/spec\.pdf/g)?.length, 1);
+  assert.equal(html.match(/patch\.diff/g)?.length, 1);
+  assert.match(html, /ios-safari\.png/);
+});
+
+test("mobile partner chat parses external origin badges and renders run artifacts, docs, and spawned matters", () => {
+  const agent = { id: "ag_1", name: "Hey 研发", slug: "hey-dev" };
+  const store = {
+    workstationOnline: true,
+    agents: [agent],
+    agentsById: new Map([[agent.id, agent]]),
+    downloadArtifact: () => {},
+  };
+  const target = { channelId: "ch_ext", agentId: agent.id, title: agent.name };
+  const run = {
+    id: "run-p1",
+    status: "completed",
+    createdAt: 1000,
+    updatedAt: 2000,
+    tools: [],
+    artifacts: [
+      { id: "art-run-1", name: "audit-bundle.zip", mimeType: "application/zip", size: 4096, createdAt: 2000 },
+    ],
+  };
+  const doc = {
+    id: "doc-p1",
+    docKey: "plan",
+    title: "P1 实施方案",
+    kind: "plan",
+    format: "markdown",
+    content: "# Plan",
+    status: "draft",
+    currentRevision: 2,
+    sourceRunId: run.id,
+    createdAt: 1900,
+    updatedAt: 1950,
+  };
+  const spawnedMatter = {
+    task: {
+      id: "task-spawn-1",
+      title: "落地 P1 移动端修复",
+      text: "执行 P1",
+      status: "running",
+      sourceRunId: run.id,
+      ownerAgentId: agent.id,
+      createdAt: 1800,
+      updatedAt: 1990,
+    },
+    ownerAgentId: agent.id,
+    collaboratorIds: [],
+    matterPhase: "running",
+    disposition: "in_progress",
+    bossSummary: "正在推进第二批修复",
+    pendingDecisionCount: 0,
+    progressDone: 1,
+    progressTotal: 3,
+    subtaskCount: 3,
+    artifactCount: 0,
+  };
+  const messages = [
+    {
+      id: "m-ext-u",
+      runId: run.id,
+      role: "user",
+      text: "[飞书 · 研发讨论群 · 发送者: 阿明]\n帮我整理一份 P1 方案并拉起任务",
+      attachments: [],
+      createdAt: 1000,
+      channelId: target.channelId,
+    },
+    {
+      id: "m-ext-a",
+      runId: run.id,
+      role: "assistant",
+      text: "方案已写好，任务也已同步派发。",
+      attachments: [],
+      createdAt: 2000,
+      channelId: target.channelId,
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    h(MobilePartnerChatStream, {
+      target,
+      agent,
+      store,
+      messages,
+      runsById: new Map([[run.id, run]]),
+      runDocsByRunId: new Map([[run.id, [doc]]]),
+      runMattersByRunId: new Map([[run.id, [spawnedMatter]]]),
+      latestRun: run,
+      latestRunId: run.id,
+      activeRuns: [],
+      channelApprovals: [],
+      isRunning: false,
+      hasOptimistic: false,
+      onOpenDocument: () => {},
+      onOpenMatter: () => {},
+    }),
+  );
+
+  // External origin pill parsed cleanly without leaking raw bracket prefix
+  assert.match(html, /class="m-origin-pill"/);
+  assert.match(html, /研发讨论群/);
+  assert.match(html, /阿明/);
+  assert.doesNotMatch(html, /\[飞书 · 研发讨论群/);
+  // Run docs, spawned matters, and run artifacts all render
+  assert.match(html, /P1 实施方案/);
+  assert.match(html, /v2/);
+  assert.match(html, /落地 P1 移动端修复/);
+  assert.match(html, /子任务 1\/3/);
+  assert.match(html, /audit-bundle\.zip/);
+});
+
+test("mobile live docks render interactive queue tray, active async commands, and wakeup watches", () => {
+  const agent = { id: "ag_1", name: "Hey 研发" };
+  const queueHtml = renderToStaticMarkup(h(MobileQueueTray, {
+    items: [
+      {
+        taskId: "f-1",
+        followupItemId: "tl-1",
+        text: "顺便检查 Safari 键盘弹起",
+        rawText: "顺便检查 Safari 键盘弹起",
+        displaySummary: "顺便检查 Safari 键盘弹起",
+        attachments: [],
+        attachmentNames: ["keyboard.png"],
+        createdAt: 1000,
+        interveningAgentId: agent.id,
+        isSynthetic: false,
+        canRestoreToComposer: true,
+      },
+      {
+        taskId: "f-2",
+        followupItemId: "tl-2",
+        text: "后台命令完成",
+        rawText: "【Keyline 异步后台命令完成通知】...",
+        displaySummary: "Run UI tests",
+        sourceBadge: { label: "命令完成", tone: "accent" },
+        metaHint: "耗时 12s",
+        attachments: [],
+        attachmentNames: [],
+        createdAt: 2000,
+        isSynthetic: true,
+        canRestoreToComposer: false,
+      },
+    ],
+    agentsById: new Map([[agent.id, agent]]),
+    workstationOnline: true,
+    onPrioritize: () => {},
+    onEditItem: () => {},
+    onCancel: () => {},
+  }));
+  assert.match(queueHtml, /待发队列 \(2\)/);
+  assert.match(queueHtml, /@Hey 研发/);
+  assert.match(queueHtml, /keyboard\.png/);
+  assert.match(queueHtml, /立即发送/);
+  assert.match(queueHtml, /回填编辑/);
+  assert.match(queueHtml, /立即续跑/);
+  assert.match(queueHtml, /取消排队/);
+
+  const asyncHtml = renderToStaticMarkup(h(MobileAsyncCommandDock, {
+    commands: [{
+      jobId: "acmd_99",
+      label: "npm run build:web",
+      command: "npm run build:web",
+      cwd: "/repo",
+      agentId: agent.id,
+      channelId: "ch_1",
+      startedAt: Date.now() - 8_000,
+      timeoutSec: 300,
+      logPath: "/tmp/acmd_99.log",
+      outputBytes: 1024,
+      wakeOnComplete: true,
+    }],
+    partnerName: agent.name,
+    workstationOnline: true,
+    onCancelCommand: () => {},
+    onFetchStatus: async () => null,
+  }));
+  assert.match(asyncHtml, /class="m-live-dock is-async-cmd"/);
+  assert.match(asyncHtml, /npm run build:web/);
+  assert.match(asyncHtml, /完成后自动唤醒Hey 研发/);
+
+  const watchHtml = renderToStaticMarkup(h(MobileWakeupWatchDock, {
+    watches: [{
+      watchId: "watch_1",
+      kind: "http_poll",
+      status: "active",
+      label: "等待 CI 绿灯",
+      agentId: agent.id,
+      targetAgentId: agent.id,
+      channelId: "ch_1",
+      maxTriggers: 1,
+      triggerCount: 0,
+      checkCount: 3,
+      consecutiveErrors: 0,
+      maxConsecutiveErrors: 5,
+      nextCheckAt: Date.now() + 45_000,
+      onTimeout: "wake",
+      cancelGroupOnTrigger: false,
+      wakePrompt: "CI 已通过，继续发布",
+      configSummary: "GET https://ci.example/status",
+      createdAt: Date.now() - 120_000,
+      updatedAt: Date.now() - 15_000,
+    }],
+    partnerName: agent.name,
+    workstationOnline: true,
+    onCheckWatchNow: async () => null,
+    onTriggerWatchNow: () => {},
+    onCancelWatch: () => {},
+  }));
+  assert.match(watchHtml, /class="m-live-dock is-wakeup-watch"/);
+  assert.match(watchHtml, /等待 CI 绿灯/);
+  assert.match(watchHtml, /立即检测/);
+});
+
+test("mobile rich blocks render Grid, Drawer, Select, CheckboxGroup, RadioGroup, Slider, JsonTree, DiffView, and CodeBlock safely", async () => {
+  const richSurface = {
+    type: "Column",
+    children: [
+      {
+        type: "Grid",
+        columns: 3,
+        children: [
+          { type: "Badge", label: "项 1", tone: "ok" },
+          { type: "Badge", label: "项 2", tone: "warn" },
+          { type: "Badge", label: "项 3", tone: "accent" },
+        ],
+      },
+      {
+        type: "Select",
+        label: "目标环境",
+        showLabel: true,
+        searchable: true,
+        multiple: true,
+        values: { path: "/envs" },
+        options: [{ value: "dev", label: "开发" }, { value: "prod", label: "生产" }],
+        changeAction: { name: "send_prompt", context: { prompt: "should-strip" } },
+      },
+      {
+        type: "CheckboxGroup",
+        label: "验收范围",
+        values: { path: "/checks" },
+        options: [{ value: "ios", label: "iOS Safari" }, { value: "android", label: "Android PWA" }],
+        changeAction: { name: "send_prompt", context: { prompt: "should-strip" } },
+      },
+      {
+        type: "RadioGroup",
+        label: "发布策略",
+        value: { path: "/mode" },
+        options: [{ value: "canary", label: "灰度" }, { value: "full", label: "全量" }],
+        changeAction: { name: "send_prompt", context: { prompt: "should-strip" } },
+      },
+      {
+        type: "Slider",
+        label: "并发数",
+        value: { path: "/conc" },
+        min: 1,
+        max: 8,
+        unit: "x",
+        changeAction: { name: "send_prompt", context: { prompt: "should-strip" } },
+      },
+      { type: "JsonTree", data: { status: "ok", items: [1, 2] }, rootLabel: "payload" },
+      { type: "DiffView", before: "line A\nline B", after: "line A\nline C", mode: "side-by-side" },
+      { type: "CodeBlock", language: "ts", title: "示例", code: "export const ok = true;" },
+      {
+        type: "Drawer",
+        open: true,
+        title: "明细抽屉",
+        side: "right",
+        closeAction: { name: "send_prompt", context: { prompt: "should-strip" } },
+        children: [{ type: "Text", text: "抽屉正文内容" }],
+      },
+    ],
+  };
+
+  const html = await render(fence(richSurface));
+  assert.match(html, /class="a2ui-grid/);
+  assert.match(html, /class="a2ui-select-trigger"/);
+  assert.match(html, /iOS Safari/);
+  assert.match(html, /Android PWA/);
+  assert.match(html, /灰度/);
+  assert.match(html, /class="a2ui-slider-input"/);
+  assert.match(html, /class="a2ui-json-tree"/);
+  // Static side-by-side DiffView switches to unified layout on mobile for narrow readability
+  assert.match(html, /class="a2ui-diff-uni-line"/);
+  assert.doesNotMatch(html, /class="a2ui-diff-side-table"/);
+  assert.match(html, /class="a2ui-codeblock"/);
+  // Drawer forced to bottom presentation on mobile
+  assert.match(html, /class="a2ui-drawer-backdrop"[^>]*data-side="bottom"/);
+  assert.match(html, /抽屉正文内容/);
+});
+
+test("mobile approvals support draft edit, rememberPreference, escalation/interception details, and multi-approval deck", () => {
+  const store = { agentsById: new Map(), bridge: { devices: [] }, workstationOnline: true };
+  const ap1 = {
+    id: "ap-escalate",
+    title: "确认执行生产发布脚本",
+    actionKind: "owner_escalation",
+    createdAt: 100,
+    summary: "自动审查提示需确认",
+    attempted: ["已核对 git status 干净", "已运行单测通过"],
+    options: [
+      { id: "go", label: "批准发布", tone: "primary", recommended: true },
+      { id: "decline", label: "暂不发布", tone: "destructive" },
+    ],
+    detail: {
+      source: "runtime_permission",
+      aiAutoReview: { decision: "ask", riskLevel: "high", reason: "涉及生产环境变更，需主人确认" },
+      interceptionReason: "命中高风险发布护栏规则",
+      aiCommandExplanation: { status: "pending" },
+      preferenceKey: "prod_deploy_guard",
+    },
+  };
+  const ap2 = {
+    id: "ap-send",
+    title: "发送飞书群通知",
+    actionKind: "external_send",
+    createdAt: 200,
+    summary: "外发确认",
+    options: [
+      { id: "approve_send", label: "批准发送", tone: "primary" },
+      { id: "reject", label: "取消发送", tone: "destructive" },
+    ],
+    detail: { endpointId: "ep1", externalChatId: "oc_1", text: "各位同学，P1 已上线" },
+  };
+
+  const singleHtml = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: ap1 }));
+  assert.match(singleHtml, /为什么需要你确认/);
+  assert.match(singleHtml, /涉及生产环境变更，需主人确认/);
+  assert.match(singleHtml, /拦截原因/);
+  assert.match(singleHtml, /命中高风险发布护栏规则/);
+  assert.match(singleHtml, /AI 深度解读中…/);
+  assert.match(singleHtml, /负责人已尝试 2 次排查恢复/);
+  assert.match(singleHtml, /记住我的选择，以后同类情况默认按此处理/);
+
+  const sendHtml = renderToStaticMarkup(h(MobileApprovalCard, { store, approval: ap2 }));
+  assert.match(sendHtml, /待发送正文/);
+  assert.match(sendHtml, /aria-label="(?:编辑发送正文|Edit message)"/);
+
+  const deckHtml = renderToStaticMarkup(h(MobileApprovalDeck, {
+    approvals: [ap1, ap2],
+    store,
+    focusedApprovalId: ap2.id,
+  }));
+  assert.match(deckHtml, /class="m-approval-deck-bar"/);
+  assert.match(deckHtml, /2\/2/);
+  assert.match(deckHtml, /各位同学，P1 已上线/);
+});
+
+test("mobile tasks tab exposes attention.target and overview ledger renders structured workingLedger", () => {
+  const store = {
+    workstationOnline: true,
+    agentsById: new Map(),
+    pendingApprovals: [{ id: "ap-jump-1", rootTaskId: "m-jump", status: "pending", title: "确认方案", actionKind: "owner_escalation", createdAt: 10, detail: {} }],
+    projects: [],
+    matters: [{
+      task: { id: "m-jump", title: "移动端整改", text: "修复 P1", status: "running", updatedAt: 10 },
+      disposition: "needs_action",
+      matterPhase: "needs_boss",
+      pendingDecisionCount: 1,
+    }],
+  };
+  const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, { store, onOpenMatter: () => {}, onOpenNewTask: () => {} }));
+  assert.match(tasksHtml, /data-attention-target="approval"/);
+
+  const ledgerHtml = renderToStaticMarkup(h(MobileMatterOverviewLedger, {
+    ledger: {
+      version: 3,
+      goalSummary: "完成云控制台移动端 P1 体验补齐与回归验证",
+      items: [
+        { id: "it-1", title: "接入活动队列与异步监听托盘", status: "in_progress", summary: "支持立即发送与取消" },
+        { id: "it-2", title: "排查真机 iOS 键盘兼容", status: "blocked", summary: "待线上部署后复测" },
+        { id: "it-3", title: "清理用户消息协议标记", status: "done" },
+        { id: "it-4", title: "P2 语法高亮增强", status: "deferred" },
+      ],
+      deliverables: [
+        { id: "mr-1", kind: "mr", label: "Keyline !108 P1 Fixes", scope: "Keyline", status: "open", href: "https://example.com/mr/108" },
+      ],
+      decisions: [
+        { id: "dec-1", kind: "decided", title: "先合并本地 dev 再统一发布线上", detail: "与用户确认节奏一致" },
+      ],
+      turnDeltas: [],
+      scopeDrift: {
+        id: "drift-1",
+        suggestedTitle: "独立优化桌面端侧栏性能",
+        reason: "超出本次移动端控制台排查主线",
+        suggestedBrief: "优化桌面端侧栏渲染性能",
+        itemIds: ["it-2"],
+        detectedAt: 1000,
+      },
+      curatedBy: { providerName: "Keyline AI", model: "gemini-3", curatedAt: 2000 },
+      updatedAt: 2000,
+    },
+    workstationOnline: true,
+    canSendPrompt: true,
+    onPatchLedger: async () => {},
+    onReconcileLedger: async () => {},
+    onContinueItem: () => {},
+    onSplitDrift: () => {},
+    onSendVerifyPrompt: () => {},
+    onOpenDeliverable: () => {},
+  }));
+  assert.match(ledgerHtml, /完成云控制台移动端 P1 体验补齐与回归验证/);
+  assert.match(ledgerHtml, /检测到支线偏离/);
+  assert.match(ledgerHtml, /独立优化桌面端侧栏性能/);
+  assert.match(ledgerHtml, /事项清单 \(2 待办\)/);
+  assert.match(ledgerHtml, /接入活动队列与异步监听托盘/);
+  assert.match(ledgerHtml, /排查真机 iOS 键盘兼容/);
+  assert.match(ledgerHtml, /已完成 \(1\)/);
+  assert.match(ledgerHtml, /已暂缓 \(1\)/);
+  assert.match(ledgerHtml, /Keyline !108 P1 Fixes/);
+  assert.match(ledgerHtml, /核对远端/);
+  assert.match(ledgerHtml, /决策记录 \(1\)/);
 });

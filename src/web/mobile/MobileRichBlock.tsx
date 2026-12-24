@@ -31,11 +31,25 @@ function mobileComponent(component: A2UIComponent): A2UIComponent {
     case "TextArea":
     case "Select":
     case "Switch":
+    case "CheckboxGroup":
+    case "RadioGroup":
+    case "Slider":
       return { ...component, changeAction: undefined };
     case "Tabs":
       return { ...component, action: undefined };
     case "List":
+      return { ...component, selectAction: undefined, activateAction: undefined };
+    case "Table":
       return { ...component, selectAction: undefined };
+    case "Drawer":
+      return { ...component, closeAction: undefined, side: "bottom" };
+    case "SplitPane":
+      return { ...component, resizable: false };
+    case "DiffView":
+      if (component.mode === undefined || component.mode === "side-by-side") {
+        return { ...component, mode: "unified" };
+      }
+      return component;
     case "FileDrop":
       return { id: component.id, type: "Text", variant: "muted", visible: component.visible,
         text: tr("请在电脑端添加文件", "Add files on your computer") };

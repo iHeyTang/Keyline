@@ -5,7 +5,11 @@ import type {
   BackgroundTask,
   MatterDocument,
   MatterInteractionState,
+  MatterLedgerDeliverable,
+  MatterLedgerItem,
+  MatterLedgerPatchInput,
   MatterRunSummary,
+  MatterScopeDriftSuggestion,
   MatterSummary,
   MatterXray,
 } from "../../../packages/agent/protocol.ts";
@@ -28,7 +32,7 @@ import {
   extractMatterQueueDockState,
   isSwitchingFollowupTimelineItem,
   resolveFollowupTimelineStatus,
-  stripLegacyAttachmentDisplayText,
+  type MatterQueuedFollowupItem,
 } from "../../shared/matter-queue-dock.ts";
 import {
   buildMatterThreadModel,
@@ -47,7 +51,10 @@ import {
 } from "../../shared/matter-thread-presentation.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { useMobileRefresh } from "./mobile-refresh.ts";
-import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
+import { MobileApprovalDeck } from "./MobileApprovalCard.tsx";
+import { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./MobileLiveDocks.tsx";
+import { MobileMatterOverviewLedger } from "./MobileMatterOverview.tsx";
+import { MobileUserBubbleRow } from "./MobileUserMessage.tsx";
 import {
   findProjectName,
   formatMobileBytes,
@@ -220,25 +227,53 @@ export function MobileMatterThread({
     ) : null
   );
 
-  const rootInputArtifacts = xray?.inputArtifacts ?? [];
-  const rootPromptText = matter?.task.text
-    ? stripLegacyAttachmentDisplayText(matter.task.text, rootInputArtifacts.length > 0)
-    : "";
+  const claimedFollowupAttachmentIds = useMemo(() => {
+    const claimed = new Set<string>();
+    for (const ev of xray?.timeline ?? []) {
+      if (ev.kind === "mail" && ev.subKind === "boss_instruction") {
+        for (const id of ev.artifactIds ?? []) claimed.add(id);
+      }
+    }
+    return claimed;
+  }, [xray?.timeline]);
+
+  const rootInputArtifacts = useMemo(() => {
+    if (Array.isArray(matter?.task.attachmentIds)) {
+      return matter.task.attachmentIds
+        .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
+        .filter((a): a is Artifact => Boolean(a));
+    }
+    return (xray?.inputArtifacts ?? []).filter((a) => !claimedFollowupAttachmentIds.has(a.id));
+  }, [matter?.task.attachmentIds, inputArtifactsById, artifactsById, xray?.inputArtifacts, claimedFollowupAttachmentIds]);
+
+  const renderFallbackAttachmentNames = (names: readonly string[]) => (
+    names.length > 0 ? (
+      <div className="m-att-list">
+        {names.map((name, idx) => (
+          <span key={`${name}-${idx}`} className="m-att-chip is-static">
+            <span>📎 {name}</span>
+          </span>
+        ))}
+      </div>
+    ) : null
+  );
 
   return (
     <>
       {historyControl}
-      {matter && (rootPromptText || rootInputArtifacts.length > 0) && xray?.threadPage?.rootTurnIncluded !== false && (
-        <div className="m-msg-row is-user">
-          <div className="m-msg-meta">
-            <span>{tr("你", "You")}</span>
-            <time>{formatMobileTime(matter.task.createdAt)}</time>
-          </div>
-          <div className="m-bubble-user">
-            {rootPromptText && <div>{rootPromptText}</div>}
-            {renderArtifactChips(rootInputArtifacts)}
-          </div>
-        </div>
+      {matter && xray?.threadPage?.rootTurnIncluded !== false && (
+        <MobileUserBubbleRow
+          text={matter.task.text ?? ""}
+          hasAttachments={rootInputArtifacts.length > 0}
+          meta={(
+            <>
+              <span>{tr("你", "You")}</span>
+              <time>{formatMobileTime(matter.task.createdAt)}</time>
+            </>
+          )}
+          agents={store.agents}
+          attachments={renderArtifactChips(rootInputArtifacts)}
+        />
       )}
 
       {threadModel?.entries.map((entry, entryIndex, entries) => {
@@ -400,31 +435,35 @@ export function MobileMatterThread({
             const userAttachments = (item.artifactIds ?? [])
               .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
               .filter((a): a is Artifact => Boolean(a));
-            const userText = stripLegacyAttachmentDisplayText(
-              item.body || item.title,
-              userAttachments.length > 0,
-              item.metadata?.emptyText === true,
-            );
+            const fallbackNames = userAttachments.length === 0 && Array.isArray(item.metadata?.attachmentNames)
+              ? item.metadata.attachmentNames.filter((n): n is string => typeof n === "string" && n.trim().length > 0)
+              : [];
+            const hasUserAttachments = userAttachments.length > 0 || fallbackNames.length > 0;
             const displayAt = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
             const deliveryMode = typeof item.metadata?.deliveryMode === "string" ? item.metadata.deliveryMode : undefined;
-            if (!userText.trim() && userAttachments.length === 0) return null;
             return (
-              <div key={entry.id} className="m-msg-row is-user">
-                <div className="m-msg-meta">
-                  <span>{tr("你", "You")}</span>
-                  {deliveryMode === "steer" && (
-                    <span className="m-pill is-accent">{tr("已实时插话", "Steered live")}</span>
-                  )}
-                  {deliveryMode === "interrupt" && (
-                    <span className="m-pill is-accent">{tr("已立即插入", "Inserted now")}</span>
-                  )}
-                  <time>{formatMobileTime(displayAt)}</time>
-                </div>
-                <div className="m-bubble-user">
-                  {userText.trim() && <div>{userText}</div>}
-                  {renderArtifactChips(userAttachments)}
-                </div>
-              </div>
+              <MobileUserBubbleRow
+                key={entry.id}
+                text={item.body || item.title}
+                hasAttachments={hasUserAttachments}
+                emptyTextFlag={item.metadata?.emptyText === true}
+                meta={(
+                  <>
+                    <span>{tr("你", "You")}</span>
+                    {deliveryMode === "steer" && (
+                      <span className="m-pill is-accent">{tr("已实时插话", "Steered live")}</span>
+                    )}
+                    {deliveryMode === "interrupt" && (
+                      <span className="m-pill is-accent">{tr("已立即插入", "Inserted now")}</span>
+                    )}
+                    <time>{formatMobileTime(displayAt)}</time>
+                  </>
+                )}
+                agents={store.agents}
+                attachments={userAttachments.length > 0
+                  ? renderArtifactChips(userAttachments)
+                  : renderFallbackAttachmentNames(fallbackNames)}
+              />
             );
           }
 
@@ -646,19 +685,14 @@ export function MobileMatterThread({
         return null;
       })}
 
-      {pendingDecisions.map((ap) => (
-        <div
-          key={ap.id}
-          ref={target?.kind === "approval" && target.id === ap.id ? approvalTarget : undefined}
-          data-approval-target={target?.kind === "approval" && target.id === ap.id || undefined}
-        >
-          <MobileApprovalCard
-            approval={ap}
-            store={store}
-            onResolved={() => onApprovalResolved?.(ap.id)}
-          />
-        </div>
-      ))}
+      <MobileApprovalDeck
+        approvals={pendingDecisions}
+        store={store}
+        contextTitle={matter?.task.title}
+        focusedApprovalId={target?.kind === "approval" ? target.id : undefined}
+        approvalTarget={approvalTarget}
+        onResolved={onApprovalResolved}
+      />
     </>
   );
 }
@@ -707,6 +741,8 @@ export function MobileMatterDetail({
   }, [taskId]);
   const prefillRef = useRef<NonNullable<MatterReplyInteractionState["onPrefillPrompt"]>>(null);
   const [updating, setUpdating] = useState(false);
+  const [busyFollowupId, setBusyFollowupId] = useState<string | null>(null);
+  const [ledgerBusy, setLedgerBusy] = useState(false);
   const approvalTarget = useRef<HTMLDivElement>(null);
   const artifactTarget = useRef<HTMLButtonElement>(null);
   const [revealedTarget, setRevealedTarget] = useState(false);
@@ -846,6 +882,14 @@ export function MobileMatterDetail({
   }, [xray?.artifacts, xray?.inputArtifacts]);
 
   const rawTimeline = xray?.timeline ?? [];
+  const activeAsyncCommands = useMemo(
+    () => xray?.activeAsyncCommands ?? matter?.activeAsyncCommands ?? [],
+    [xray?.activeAsyncCommands, matter?.activeAsyncCommands],
+  );
+  const activeWakeupWatches = useMemo(
+    () => (xray?.activeWakeupWatches ?? matter?.activeWakeupWatches ?? []).filter((w) => w.status === "active"),
+    [xray?.activeWakeupWatches, matter?.activeWakeupWatches],
+  );
   const queueDock = useMemo(() => extractMatterQueueDockState({
     timeline: rawTimeline,
     runsByTask: xray?.runsByTask,
@@ -960,6 +1004,128 @@ export function MobileMatterDetail({
     }
   }, [store, loadXray, tr]);
 
+  const handlePrioritizeFollowup = useCallback(async (followupTaskId: string) => {
+    if (busyFollowupId) return;
+    setBusyFollowupId(followupTaskId);
+    try {
+      const next = await store.prioritizeMatterFollowup(followupTaskId);
+      if (mountedRef.current && taskIdRef.current === taskId && next?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, next) : next));
+      } else {
+        await loadXray(true);
+      }
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("立即发送失败，请稍后重试", "Failed to send queued item"),
+        "error",
+      );
+    } finally {
+      setBusyFollowupId((curr) => (curr === followupTaskId ? null : curr));
+    }
+  }, [busyFollowupId, store, taskId, loadXray, tr]);
+
+  const handleCancelFollowup = useCallback(async (followupTaskId: string) => {
+    if (busyFollowupId) return;
+    setBusyFollowupId(followupTaskId);
+    try {
+      const next = await store.cancelMatterFollowup(followupTaskId);
+      if (mountedRef.current && taskIdRef.current === taskId && next?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, next) : next));
+      } else {
+        await loadXray(true);
+      }
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("取消排队失败，请稍后重试", "Failed to cancel queued item"),
+        "error",
+      );
+    } finally {
+      setBusyFollowupId((curr) => (curr === followupTaskId ? null : curr));
+    }
+  }, [busyFollowupId, store, taskId, loadXray, tr]);
+
+  const handleEditQueuedFollowup = useCallback(async (item: MatterQueuedFollowupItem) => {
+    if (busyFollowupId || !item.canRestoreToComposer) return;
+    setBusyFollowupId(item.taskId);
+    try {
+      const next = await store.cancelMatterFollowup(item.taskId);
+      if (mountedRef.current && taskIdRef.current === taskId && next?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, next) : next));
+      } else {
+        await loadXray(true);
+      }
+      prefillRef.current?.(item.text);
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("回填编辑失败，请稍后重试", "Failed to edit queued item"),
+        "error",
+      );
+    } finally {
+      setBusyFollowupId((curr) => (curr === item.taskId ? null : curr));
+    }
+  }, [busyFollowupId, store, taskId, loadXray, tr]);
+
+  const handlePatchLedger = useCallback(async (patch: MatterLedgerPatchInput) => {
+    if (ledgerBusy || !store.workstationOnline) return;
+    setLedgerBusy(true);
+    try {
+      const next = await store.patchMatterLedger(taskId, patch);
+      if (mountedRef.current && taskIdRef.current === taskId && next?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, next) : next));
+      } else {
+        await loadXray(true);
+      }
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("更新任务台账失败，请稍后重试", "Failed to update task ledger"),
+        "error",
+      );
+    } finally {
+      setLedgerBusy(false);
+    }
+  }, [ledgerBusy, store, taskId, loadXray, tr]);
+
+  const handleReconcileLedger = useCallback(async () => {
+    if (ledgerBusy || !store.workstationOnline) return;
+    setLedgerBusy(true);
+    try {
+      await store.reconcileMatterLedger(taskId);
+      await loadXray(true);
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("整理任务总览失败，请稍后重试", "Failed to organize overview"),
+        "error",
+      );
+    } finally {
+      setLedgerBusy(false);
+    }
+  }, [ledgerBusy, store, taskId, loadXray, tr]);
+
+  const handleContinueLedgerItem = useCallback((_item: MatterLedgerItem, promptText: string) => {
+    setTab("thread");
+    requestAnimationFrame(() => {
+      prefillRef.current?.(promptText);
+    });
+  }, []);
+
+  const handleSplitDrift = useCallback((drift: MatterScopeDriftSuggestion) => {
+    workspaceCard.onOpenNewTask?.({
+      title: drift.suggestedTitle,
+      text: drift.suggestedBrief,
+      projectId: drift.suggestedProjectId,
+      agentId: drift.suggestedAgentId,
+      sourceMatterId: taskId,
+      sourceMatterTitle: matter?.task.title,
+      sourceDriftId: drift.id,
+    });
+    void handlePatchLedger({ clearScopeDrift: true });
+  }, [workspaceCard, taskId, matter?.task.title, handlePatchLedger]);
+
+  const handleOpenLedgerDeliverable = useCallback((deliverable: MatterLedgerDeliverable) => {
+    if (!deliverable.href) return;
+    handleOpenMatterLink(deliverable.href);
+  }, [handleOpenMatterLink]);
+
   const jumpState = deliveryJumpState(target, xray, fallbackMatter);
   const missingJump = !revealedTarget && target && xray && (jumpState === "missing" || jumpState === "outdated"
     || (target.kind === "approval" && !pendingDecisions.some(ap => ap.id === target.id)));
@@ -1052,7 +1218,9 @@ export function MobileMatterDetail({
     projectId: matter?.task.projectId,
     matterClosed: interactionState === "closed",
     matterWaiting: interactionState === "waiting",
+    workingLedger: matter?.workingLedger,
     busy: cardBusy,
+    onPatchLedger: store.workstationOnline ? handlePatchLedger : undefined,
     onSendPrompt: prompt => handleInstruct(prompt, []),
     onPrefillPrompt: prompt => prefillRef.current?.(prompt),
     onOpenLedger: () => { setTab("overview"); setRevealedTarget(true); },
@@ -1241,6 +1409,20 @@ export function MobileMatterDetail({
               </div>
             </div>
 
+            <MobileMatterOverviewLedger
+              ledger={matter.workingLedger}
+              curating={Boolean(xray?.overviewCurating || matter.overviewCurating)}
+              busy={ledgerBusy || updating}
+              workstationOnline={store.workstationOnline}
+              canSendPrompt={!cardBusy}
+              onPatchLedger={handlePatchLedger}
+              onReconcileLedger={handleReconcileLedger}
+              onContinueItem={handleContinueLedgerItem}
+              onSplitDrift={workspaceCard.onOpenNewTask ? handleSplitDrift : undefined}
+              onSendVerifyPrompt={(prompt) => handleInstruct(prompt, [])}
+              onOpenDeliverable={handleOpenLedgerDeliverable}
+            />
+
             {matter.bossSummary && (
               <>
                 <div className="m-section-head">
@@ -1416,32 +1598,75 @@ export function MobileMatterDetail({
         </div>
       )}
 
-      {queueDock.queuedItems.length > 0 && (
-        <div className="m-queue-dock" role="region" aria-label={tr("待发队列", "Queued follow-ups")}>
-          <div className="m-queue-dock-head">
-            <span>{tr("待发队列 ({n})", "Queued ({n})", { n: queueDock.queuedItems.length })}</span>
-            <span>{tr("当前轮次结束后自动执行", "Runs after current turn")}</span>
-          </div>
-          <div className="m-queue-dock-list">
-            {queueDock.queuedItems.map((qItem) => (
-              <div key={qItem.taskId} className="m-queue-dock-row">
-                {qItem.sourceBadge && (
-                  <span
-                    className={`m-pill ${
-                      qItem.sourceBadge.tone === "warn"
-                        ? "is-warn"
-                        : qItem.sourceBadge.tone === "accent"
-                          ? "is-accent"
-                          : "is-muted"
-                    }`}
-                  >
-                    {qItem.sourceBadge.label}
-                  </span>
-                )}
-                <span className="m-queue-dock-text">{qItem.displaySummary}</span>
-              </div>
-            ))}
-          </div>
+      {(activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0 || queueDock.queuedItems.length > 0) && (
+        <div className="m-composer-docks">
+          <MobileAsyncCommandDock
+            commands={activeAsyncCommands}
+            partnerName={owner?.name}
+            workstationOnline={store.workstationOnline}
+            onFetchStatus={store.fetchAsyncCommandStatus}
+            onCancelCommand={async (jobId) => {
+              try {
+                await store.cancelAsyncCommand(jobId);
+                await loadXray(true);
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("取消后台命令失败", "Failed to cancel background command"),
+                  "error",
+                );
+              }
+            }}
+          />
+          <MobileWakeupWatchDock
+            watches={activeWakeupWatches}
+            partnerName={owner?.name}
+            workstationOnline={store.workstationOnline}
+            onCheckWatchNow={async (watchId) => {
+              try {
+                const res = await store.checkWakeupWatchNow(watchId);
+                await loadXray(true);
+                return res;
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("立即检测失败", "Failed to check watch"),
+                  "error",
+                );
+                return null;
+              }
+            }}
+            onTriggerWatchNow={async (watchId) => {
+              try {
+                await store.triggerWakeupWatchNow(watchId);
+                await loadXray(true);
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("立即唤醒失败", "Failed to trigger wakeup"),
+                  "error",
+                );
+              }
+            }}
+            onCancelWatch={async (watchId) => {
+              try {
+                await store.cancelWakeupWatch(watchId);
+                await loadXray(true);
+              } catch (err) {
+                store.showToast(
+                  err instanceof Error ? err.message : tr("取消监听失败", "Failed to cancel watch"),
+                  "error",
+                );
+              }
+            }}
+          />
+          <MobileQueueTray
+            items={queueDock.queuedItems}
+            agentsById={store.agentsById}
+            workstationOnline={store.workstationOnline}
+            busyTaskId={busyFollowupId}
+            onPrioritize={handlePrioritizeFollowup}
+            onEditItem={handleEditQueuedFollowup}
+            onCancel={handleCancelFollowup}
+            onDownloadArtifact={(art) => { void store.downloadArtifact(art.id, art.name); }}
+          />
         </div>
       )}
 
