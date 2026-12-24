@@ -126,6 +126,9 @@ test("pet and island retain display controls and link to notification settings w
     assert.match(html, /当前隐藏|On · (Desktop Pet|Dynamic Island) hidden/);
     assert.doesNotMatch(html, /id="(desktop-pet-bubble-notifications|desktop-notifications-enabled|dynamic-island-alerts)"|测试通知|Send Test/);
   }
+  const islandHtml = renderToStaticMarkup(createElement(DynamicIslandSettings, { onOpenNotifications() {} }));
+  assert.ok(islandHtml.includes('id="dynamic-island-quota-engine"'));
+  assert.match(islandHtml, /自动跟随主力引擎|Auto-follow active engine/);
 });
 
 test("notifications provides one test action and unique destinations for all alert settings", () => {

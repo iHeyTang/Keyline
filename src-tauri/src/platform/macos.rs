@@ -701,11 +701,13 @@ pub fn sync_dynamic_island_pill(
     left_tone: i32,
     left_text: String,
     right_tone: i32,
+    right_label: String,
     right_text: String,
     right_percent: f64,
 ) -> tauri::Result<()> {
     let apply = move || {
         let left_c = std::ffi::CString::new(left_text.replace('\0', "")).unwrap_or_default();
+        let right_label_c = std::ffi::CString::new(right_label.replace('\0', "")).unwrap_or_default();
         let right_c = std::ffi::CString::new(right_text.replace('\0', "")).unwrap_or_default();
         unsafe {
             keyline_island_sync_pill(
@@ -716,6 +718,7 @@ pub fn sync_dynamic_island_pill(
                 left_tone,
                 left_c.as_ptr(),
                 right_tone,
+                right_label_c.as_ptr(),
                 right_c.as_ptr(),
                 right_percent,
             );
@@ -881,6 +884,7 @@ extern "C" {
         left_tone: std::os::raw::c_int,
         left_text: *const std::os::raw::c_char,
         right_tone: std::os::raw::c_int,
+        right_label: *const std::os::raw::c_char,
         right_text: *const std::os::raw::c_char,
         right_percent: f64,
     );

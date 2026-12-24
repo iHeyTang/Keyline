@@ -584,6 +584,8 @@ interface ActiveRun {
   assistantId: string;
   channelId: string;
   agentId: string;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
   phase: RunPhase;
   startedAt: number;
   stopRequested: boolean;
@@ -2842,6 +2844,8 @@ export class AgentEngine {
       id: run.id,
       channelId: run.channelId,
       agentId: run.agentId,
+      ...(run.runtimeProviderId ? { runtimeProviderId: run.runtimeProviderId } : {}),
+      ...(run.runtimeModel ? { runtimeModel: run.runtimeModel } : {}),
       phase: run.phase,
       kind: run.backgroundTaskId ? "task" : "chat",
       ...(run.backgroundTaskId ? { backgroundTaskId: run.backgroundTaskId } : {}),
@@ -15760,6 +15764,8 @@ export class AgentEngine {
     const active: ActiveRun = {
       id: submission.id, assistantId: submission.assistantId,
       channelId: submission.channelId, agentId: submission.agentId,
+      runtimeProviderId: provider.id,
+      ...(failoverOptions?.targetChain?.[0]?.model ? { runtimeModel: failoverOptions.targetChain[0].model } : {}),
       phase: "thinking", startedAt: submission.at, stopRequested: false, backgroundTaskId,
       externalAbort: abort,
       scheduleOutput: failoverOptions?.scheduleOutput,
@@ -16465,6 +16471,8 @@ export class AgentEngine {
           currentAgent, currentTarget, boundProvider, poolSettings,
         );
         activeModel = attemptConfiguredModel;
+        active.runtimeProviderId = currentProvider.id;
+        active.runtimeModel = attemptConfiguredModel;
         if (currentProvider.id !== lastRecordedProviderId || attemptConfiguredModel !== lastRecordedModel) {
           const providerChanged = currentProvider.id !== lastRecordedProviderId;
           lastRecordedProviderId = currentProvider.id;
@@ -17027,6 +17035,7 @@ export class AgentEngine {
             case "session_bound":
               this.store.setRunExternalSession(runId, event.externalSessionId);
               if (event.model) {
+                if (event.model.trim()) active.runtimeModel = event.model.trim();
                 externalUsage = mergeUsage(externalUsage, { model: event.model });
                 if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
               }
@@ -17126,6 +17135,7 @@ export class AgentEngine {
               break;
             }
             case "usage":
+              if (event.usage?.model?.trim()) active.runtimeModel = event.usage.model.trim();
               externalUsage = mergeUsage(externalUsage, event.usage);
               if (externalUsage) this.store.event(runId, "run_usage", externalUsage);
               break;
@@ -20395,6 +20405,8 @@ export class AgentEngine {
       assistantId: record.assistantId,
       channelId: record.channelId,
       agentId: record.agentId,
+      runtimeProviderId: record.providerId,
+      ...(record.adapterState.model ? { runtimeModel: record.adapterState.model } : {}),
       phase: record.phase,
       startedAt: record.startedAt,
       stopRequested: false,

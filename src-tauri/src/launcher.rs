@@ -1385,6 +1385,17 @@ fn clamp_dynamic_island_expanded_width(width: u32) -> u32 {
     }
 }
 
+fn normalize_pinned_quota_provider_id(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.chars().take(160).collect())
+        }
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct DynamicIslandSettings {
@@ -1401,6 +1412,8 @@ struct DynamicIslandSettings {
     #[serde(default = "default_dynamic_island_expanded_width")]
     expanded_width: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned_quota_provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<Value>,
 }
 
@@ -1413,6 +1426,7 @@ impl Default for DynamicIslandSettings {
             alerts_enabled: default_dynamic_island_alerts_enabled(),
             follow_cursor_display: false,
             expanded_width: default_dynamic_island_expanded_width(),
+            pinned_quota_provider_id: None,
             layout: None,
         }
     }
@@ -1438,6 +1452,8 @@ fn load_dynamic_island_settings(app: &AppHandle) -> DynamicIslandSettings {
         .unwrap_or_default();
     parsed.hover_delay_ms = clamp_dynamic_island_hover_delay_ms(parsed.hover_delay_ms);
     parsed.expanded_width = clamp_dynamic_island_expanded_width(parsed.expanded_width);
+    parsed.pinned_quota_provider_id =
+        normalize_pinned_quota_provider_id(parsed.pinned_quota_provider_id);
     if let Some(cache) = app.try_state::<CachedDynamicIslandSettings>() {
         if let Ok(mut guard) = cache.0.write() {
             *guard = Some(parsed.clone());
@@ -1452,6 +1468,8 @@ fn store_dynamic_island_settings(
 ) -> Result<DynamicIslandSettings, String> {
     settings.hover_delay_ms = clamp_dynamic_island_hover_delay_ms(settings.hover_delay_ms);
     settings.expanded_width = clamp_dynamic_island_expanded_width(settings.expanded_width);
+    settings.pinned_quota_provider_id =
+        normalize_pinned_quota_provider_id(settings.pinned_quota_provider_id);
     if let Some(layout) = &settings.layout {
         if !layout.is_object() {
             return Err(crate::i18n::tr(
@@ -3627,6 +3645,7 @@ fn dynamic_island_sync_pill(
     left_tone: i32,
     left_text: String,
     right_tone: i32,
+    right_label: Option<String>,
     right_text: String,
     right_percent: f64,
 ) -> Result<(), String> {
@@ -3642,6 +3661,7 @@ fn dynamic_island_sync_pill(
         left_tone,
         left_text,
         right_tone,
+        right_label.unwrap_or_default(),
         right_text,
         right_percent,
     )
@@ -5459,6 +5479,18 @@ mod tests {
 
         let empty: DynamicIslandSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, fresh);
+        assert_eq!(fresh.pinned_quota_provider_id, None);
+
+        let pinned: DynamicIslandSettings =
+            serde_json::from_str(r#"{"pinnedQuotaProviderId":"  rt:codex  "}"#).unwrap();
+        assert_eq!(
+            super::normalize_pinned_quota_provider_id(pinned.pinned_quota_provider_id),
+            Some("rt:codex".to_owned())
+        );
+        assert_eq!(
+            super::normalize_pinned_quota_provider_id(Some("   ".to_owned())),
+            None
+        );
 
         assert_eq!(clamp_dynamic_island_hover_delay_ms(0), DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS);
         assert_eq!(clamp_dynamic_island_hover_delay_ms(20), DYNAMIC_ISLAND_MIN_HOVER_DELAY_MS);

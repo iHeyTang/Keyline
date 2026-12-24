@@ -120,10 +120,12 @@ static CGPathRef keylineCreateIslandPath(
 @property (nonatomic, assign) double pillWidth;
 @property (nonatomic, assign) double barHeight;
 @property (nonatomic, assign) double earRadius;
+@property (nonatomic, assign) double notchWidth;
 @property (nonatomic, assign) BOOL drawsPillBackground;
 @property (nonatomic, assign) int leftTone;
 @property (nonatomic, copy) NSString *leftText;
 @property (nonatomic, assign) int rightTone;
+@property (nonatomic, copy) NSString *rightLabel;
 @property (nonatomic, copy) NSString *rightText;
 @property (nonatomic, assign) double rightPercent;
 @end
@@ -181,6 +183,10 @@ static CGPathRef keylineCreateIslandPath(
     }
 
     double cy = h * 0.5;
+    BOOL hasNotch = self.notchWidth > 1.0;
+    double leftAvailW = hasNotch
+        ? MAX(36.0, (bodyW - self.notchWidth) * 0.5 - 16.0)
+        : MAX(44.0, bodyW * 0.46 - 12.0);
 
     // Left wing: glowing status dot + label
     NSColor *dotColor = keylineToneColor(self.leftTone);
@@ -192,6 +198,7 @@ static CGPathRef keylineCreateIslandPath(
     CGContextFillEllipseInRect(ctx, CGRectMake(dotCx - 3.2, cy - 3.2, 6.4, 6.4));
     CGContextRestoreGState(ctx);
 
+    double leftEndX = dotCx + 5.5;
     if (self.leftText.length > 0) {
         NSFont *leftFont = [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
         BOOL isIdleBrand = (self.leftTone == 1 && [self.leftText isEqualToString:@"Keyline"]);
@@ -200,15 +207,23 @@ static CGPathRef keylineCreateIslandPath(
             NSForegroundColorAttributeName: isIdleBrand ? keylineToneTextColor(0) : keylineToneTextColor(self.leftTone),
         };
         NSSize ts = [self.leftText sizeWithAttributes:attrs];
-        double maxTextW = MAX(24.0, bodyW * 0.44 - 16.0);
-        NSRect textRect = NSMakeRect(dotCx + 7.5, floor(cy - ts.height * 0.5) - 0.5, MIN(ts.width + 1.0, maxTextW), ts.height);
+        double maxTextW = MAX(24.0, leftAvailW - 14.0);
+        double drawLeftW = MIN(ts.width + 1.0, maxTextW);
+        NSRect textRect = NSMakeRect(dotCx + 7.5, floor(cy - ts.height * 0.5) - 0.5, drawLeftW, ts.height);
         [self.leftText drawWithRect:textRect
                             options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
                          attributes:attrs];
+        leftEndX = textRect.origin.x + drawLeftW;
     }
 
-    // Right wing: optional mini progress ring + tabular value
-    double rightCursor = bodyX + bodyW - 12.0;
+    // Right wing: optional mini progress ring + subtle engine label + tabular value
+    double rightEdgeX = bodyX + bodyW - 12.0;
+    double rightAvailW = hasNotch
+        ? MAX(36.0, (bodyW - self.notchWidth) * 0.5 - 16.0)
+        : MAX(40.0, rightEdgeX - (leftEndX + 10.0));
+    double ringReserve = self.rightPercent >= 0.0 ? 17.0 : 0.0;
+    double rightCursor = rightEdgeX;
+    double valueW = 0.0;
     if (self.rightText.length > 0) {
         NSFont *rightFont = [NSFont monospacedDigitSystemFontOfSize:11.0 weight:NSFontWeightMedium];
         NSDictionary *attrs = @{
@@ -216,12 +231,30 @@ static CGPathRef keylineCreateIslandPath(
             NSForegroundColorAttributeName: keylineToneTextColor(self.rightTone),
         };
         NSSize ts = [self.rightText sizeWithAttributes:attrs];
-        double drawW = MIN(ts.width + 1.0, MAX(24.0, bodyW * 0.42));
+        double drawW = MIN(ts.width + 1.0, MAX(24.0, rightAvailW - ringReserve));
         rightCursor -= drawW;
+        valueW = drawW;
         NSRect textRect = NSMakeRect(rightCursor, floor(cy - ts.height * 0.5) - 0.5, drawW, ts.height);
         [self.rightText drawWithRect:textRect
                              options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
                           attributes:attrs];
+    }
+
+    double labelGap = valueW > 0.0 ? 3.5 : 0.0;
+    double labelBudget = rightAvailW - valueW - ringReserve - labelGap;
+    if (self.rightLabel.length > 0 && labelBudget >= 18.0) {
+        NSFont *labelFont = [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium];
+        NSDictionary *labelAttrs = @{
+            NSFontAttributeName: labelFont,
+            NSForegroundColorAttributeName: [NSColor colorWithSRGBRed:235.0 / 255.0 green:235.0 / 255.0 blue:245.0 / 255.0 alpha:0.68],
+        };
+        NSSize ls = [self.rightLabel sizeWithAttributes:labelAttrs];
+        double drawLW = MIN(ls.width + 1.0, labelBudget);
+        rightCursor -= (labelGap + drawLW);
+        NSRect labelRect = NSMakeRect(rightCursor, floor(cy - ls.height * 0.5) - 0.5, drawLW, ls.height);
+        [self.rightLabel drawWithRect:labelRect
+                              options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingTruncatesLastVisibleLine
+                           attributes:labelAttrs];
     }
 
     if (self.rightPercent >= 0.0) {
@@ -726,6 +759,22 @@ static double keylineToEven(double val) {
     return (double)rounded;
 }
 
+static double keylineScreenNotchWidth(NSScreen *screen) {
+    if (!screen) return 0.0;
+    if (@available(macOS 12.0, *)) {
+        NSEdgeInsets safe = screen.safeAreaInsets;
+        NSRect auxLeft = screen.auxiliaryTopLeftArea;
+        NSRect auxRight = screen.auxiliaryTopRightArea;
+        if (safe.top > 0.5 && auxLeft.size.width > 0.5 && auxRight.size.width > 0.5) {
+            double gap = screen.frame.size.width - auxLeft.size.width - auxRight.size.width;
+            if (gap < 120.0) gap = 180.0;
+            if (gap > 320.0) gap = 320.0;
+            return gap;
+        }
+    }
+    return 0.0;
+}
+
 static double keylinePillCornerR(double barH, double earR) {
     return MAX(4.0, MIN(13.0, barH - earR));
 }
@@ -766,9 +815,11 @@ static void keylineEnsurePillWindow(void) {
     gPillView.pillWidth = gPillWidth;
     gPillView.barHeight = gPillBarH;
     gPillView.earRadius = gPillEarR;
+    gPillView.notchWidth = 0.0;
     gPillView.leftTone = 1;
     gPillView.leftText = @"Keyline";
     gPillView.rightTone = 0;
+    gPillView.rightLabel = @"";
     gPillView.rightText = @"";
     gPillView.rightPercent = -1.0;
     gPillWindow.contentView = gPillView;
@@ -819,8 +870,10 @@ static void keylineEnsureBackdropHierarchy(NSWindow *win) {
     backdrop.pillOverlayView.leftTone = gPillView.leftTone;
     backdrop.pillOverlayView.leftText = gPillView.leftText;
     backdrop.pillOverlayView.rightTone = gPillView.rightTone;
+    backdrop.pillOverlayView.rightLabel = gPillView.rightLabel;
     backdrop.pillOverlayView.rightText = gPillView.rightText;
     backdrop.pillOverlayView.rightPercent = gPillView.rightPercent;
+    backdrop.pillOverlayView.notchWidth = gPillView.notchWidth;
     keylineSyncPillViewProps(backdrop.pillOverlayView);
 
     backdrop.currentBodyW = gPillWidth;
@@ -842,16 +895,19 @@ static void keylineAnchorPillToScreen(NSScreen *screen) {
     double originY = NSMaxY(frame) - totalH;
     gPillWindow.level = NSMainMenuWindowLevel + 3;
     [gPillWindow setFrame:NSMakeRect(originX, originY, totalW, totalH) display:YES animate:NO];
+    double notchW = keylineScreenNotchWidth(screen);
     gPillView.frame = NSMakeRect(0.0, 0.0, totalW, totalH);
     gPillView.pillWidth = totalW - gPillEarR * 2.0;
     gPillView.barHeight = totalH;
     gPillView.earRadius = gPillEarR;
+    gPillView.notchWidth = notchW;
     [gPillView setNeedsDisplay:YES];
 
     if (gBackdropView) {
         gBackdropView.pillOverlayView.pillWidth = totalW - gPillEarR * 2.0;
         gBackdropView.pillOverlayView.barHeight = totalH;
         gBackdropView.pillOverlayView.earRadius = gPillEarR;
+        gBackdropView.pillOverlayView.notchWidth = notchW;
         [gBackdropView syncSublayerFrames];
         [gBackdropView.pillOverlayView setNeedsDisplay:YES];
     }
@@ -1443,6 +1499,7 @@ void keyline_island_sync_pill(
     int left_tone,
     const char *left_text,
     int right_tone,
+    const char *right_label,
     const char *right_text,
     double right_percent
 ) {
@@ -1456,12 +1513,14 @@ void keyline_island_sync_pill(
     }
 
     NSString *leftStr = left_text ? [NSString stringWithUTF8String:left_text] : @"";
+    NSString *rightLabelStr = right_label ? [NSString stringWithUTF8String:right_label] : @"";
     NSString *rightStr = right_text ? [NSString stringWithUTF8String:right_text] : @"";
 
     keylineEnsurePillWindow();
     gPillView.leftTone = left_tone;
     gPillView.leftText = leftStr;
     gPillView.rightTone = right_tone;
+    gPillView.rightLabel = rightLabelStr;
     gPillView.rightText = rightStr;
     gPillView.rightPercent = right_percent;
 
@@ -1469,6 +1528,7 @@ void keyline_island_sync_pill(
         gBackdropView.pillOverlayView.leftTone = left_tone;
         gBackdropView.pillOverlayView.leftText = leftStr;
         gBackdropView.pillOverlayView.rightTone = right_tone;
+        gBackdropView.pillOverlayView.rightLabel = rightLabelStr;
         gBackdropView.pillOverlayView.rightText = rightStr;
         gBackdropView.pillOverlayView.rightPercent = right_percent;
     }

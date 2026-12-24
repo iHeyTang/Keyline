@@ -54,19 +54,25 @@ import {
   convertSystemNotificationToIslandAlert,
   defaultDynamicIslandLayout,
   defaultDynamicIslandSettings,
+  estimateCompactWingWidth,
   formatIslandElapsedCompact,
   normalizeDynamicIslandLayout,
+  normalizePinnedQuotaProviderId,
+  orderQuotaRingsForIsland,
   reconcileIslandLayout,
   reorderIslandWidgets,
   resolveCompactPillSyncPayload,
   resolveCompactPresentation,
+  resolveCompactQuotaFocus,
   resolveIslandStageGeometry,
   shouldAutoExpandOnHover,
   summarizeRuntimeQuotaRings,
   toggleCompactWingPin,
   type DynamicIslandLayoutConfig,
   type DynamicIslandSettingsRecord,
+  type IslandLiveQuotaSignal,
   type IslandQuotaRingSummary,
+  type IslandRecentUsageSignal,
   type IslandScreenMetrics,
   type IslandUnifiedAlert,
   type IslandWindowMode,
@@ -94,6 +100,8 @@ interface TrackedLiveRun {
   id: string;
   channelId: string;
   agentId?: string;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
   phase: RunPhase;
   kind: "chat" | "task";
   backgroundTaskId?: string;
@@ -183,6 +191,25 @@ function IslandGlyph({ icon, size = 13 }: { icon?: string; size?: number }) {
   }
 }
 
+function PinGlyph({ filled = false, size = 11 }: { filled?: boolean; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 16 16"
+      fill={filled ? "currentColor" : "none"}
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M5.5 2.5h5l-.8 3.6 2.1 2.1v1.3H4.2V8.2l2.1-2.1L5.5 2.5Z" />
+      <path d="M8 9.5v4.3" />
+    </svg>
+  );
+}
+
 function MiniProgressRing({
   percent,
   tone,
@@ -228,6 +255,7 @@ function CompactIndicatorPill({ indicator }: { indicator: ResolvedCompactIndicat
     return (
       <span className="di-compact-chip" data-tone={tone} title={indicator.tooltip}>
         <MiniProgressRing percent={indicator.percent} tone={tone} size={13} strokeWidth={2} />
+        {indicator.label && <span className="di-compact-label">{indicator.label}</span>}
         <span className="di-compact-val">{indicator.value ?? `${indicator.percent}%`}</span>
       </span>
     );
@@ -461,6 +489,7 @@ export function DynamicIslandWindow() {
   const [authStates, setAuthStates] = useState<RuntimeAuthStateInfo[]>([]);
   const [pluginSnap, setPluginSnap] = useState<PluginIslandSnapshotResponse>({ widgets: [], alerts: [], updatedAt: 0 });
   const [liveRunsMap, setLiveRunsMap] = useState<Record<string, TrackedLiveRun>>({});
+  const [recentRuntimeSignals, setRecentRuntimeSignals] = useState<Record<string, IslandRecentUsageSignal>>({});
   const [systemAlerts, setSystemAlerts] = useState<IslandUnifiedAlert[]>([]);
   const [dismissedPluginAlertIds, setDismissedPluginAlertIds] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -495,6 +524,7 @@ export function DynamicIslandWindow() {
   const hoverCollapseTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const bundleThrottleRef = useRef<number | null>(null);
+  const quotaRefreshTimerRef = useRef<number | null>(null);
   const bundleInFlightRef = useRef(false);
   const bundlePendingRef = useRef(false);
   const lastBundleFetchRef = useRef(0);
@@ -582,6 +612,7 @@ export function DynamicIslandWindow() {
         setSettings({
           ...defaultDynamicIslandSettings(),
           ...loadedSettings,
+          pinnedQuotaProviderId: normalizePinnedQuotaProviderId(loadedSettings.pinnedQuotaProviderId),
           layout: normalizeDynamicIslandLayout(loadedSettings.layout),
         });
       }
@@ -603,23 +634,49 @@ export function DynamicIslandWindow() {
       if (!mountedRef.current || !next) return;
       setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
       if (Array.isArray(next.liveRuns)) {
+        const observedSignals: IslandRecentUsageSignal[] = [];
+        const now = Date.now();
         setLiveRunsMap((prev) => {
           const nextMap: Record<string, TrackedLiveRun> = {};
           for (const run of next.liveRuns!) {
             const existing = prev[run.id];
+            const runtimeProviderId = run.runtimeProviderId ?? existing?.runtimeProviderId;
+            const runtimeModel = run.runtimeModel ?? existing?.runtimeModel;
+            if (runtimeProviderId) {
+              observedSignals.push({
+                providerId: runtimeProviderId,
+                ...(runtimeModel ? { model: runtimeModel } : {}),
+                at: now,
+              });
+            }
             nextMap[run.id] = {
               id: run.id,
               channelId: run.channelId,
               agentId: run.agentId,
+              ...(runtimeProviderId ? { runtimeProviderId } : {}),
+              ...(runtimeModel ? { runtimeModel } : {}),
               phase: run.phase,
               kind: run.kind,
               backgroundTaskId: run.backgroundTaskId,
               activeToolLabel: run.phase === "tool" ? existing?.activeToolLabel : undefined,
-              startedAt: run.startedAt || existing?.startedAt || Date.now(),
+              startedAt: run.startedAt || existing?.startedAt || now,
             };
           }
           return nextMap;
         });
+        if (observedSignals.length > 0) {
+          setRecentRuntimeSignals((prev) => {
+            const updated = { ...prev };
+            for (const sig of observedSignals) {
+              updated[sig.providerId] = {
+                providerId: sig.providerId,
+                model: sig.model ?? prev[sig.providerId]?.model,
+                at: Math.max(sig.at, prev[sig.providerId]?.at ?? 0),
+              };
+            }
+            return updated;
+          });
+        }
       }
       return true;
     } catch (err) {
@@ -720,10 +777,23 @@ export function DynamicIslandWindow() {
     }
   }, [loadBundle]);
 
+  const scheduleQuotaSync = useCallback((delayMs = 600) => {
+    if (!visibleRef.current || quotaRefreshTimerRef.current !== null) return;
+    quotaRefreshTimerRef.current = window.setTimeout(() => {
+      quotaRefreshTimerRef.current = null;
+      if (mountedRef.current && visibleRef.current) {
+        void loadQuotas(false);
+      }
+    }, delayMs);
+  }, [loadQuotas]);
+
   const handleAgentSnapshot = useCallback((snapshot: Snapshot) => {
     if (!snapshot || !Array.isArray(snapshot.runs)) return;
     const channelId = snapshot.channelId || "default";
     let changedImmediate = false;
+    let anyFinished = false;
+    const observedSignals: IslandRecentUsageSignal[] = [];
+    const now = Date.now();
     setLiveRunsMap((prev) => {
       const next = { ...prev };
       let changed = false;
@@ -736,30 +806,74 @@ export function DynamicIslandWindow() {
               ? "answer"
               : "thinking";
           const cur = next[run.id];
+          const runtimeProviderId = run.runtimeProviderId ?? cur?.runtimeProviderId;
+          const runtimeModel = run.runtimeModel ?? run.usage?.model ?? cur?.runtimeModel;
+          if (runtimeProviderId) {
+            observedSignals.push({
+              providerId: runtimeProviderId,
+              ...(runtimeModel ? { model: runtimeModel } : {}),
+              at: now,
+            });
+          }
           if (!cur) changedImmediate = true;
-          if (!cur || cur.phase !== effectivePhase || cur.activeToolLabel !== (runningTool?.label || runningTool?.name)) {
+          if (
+            !cur
+            || cur.phase !== effectivePhase
+            || cur.activeToolLabel !== (runningTool?.label || runningTool?.name)
+            || cur.runtimeProviderId !== runtimeProviderId
+            || cur.runtimeModel !== runtimeModel
+          ) {
             next[run.id] = {
               id: run.id,
               channelId: run.channelId || channelId,
               agentId: run.agentId,
+              ...(runtimeProviderId ? { runtimeProviderId } : {}),
+              ...(runtimeModel ? { runtimeModel } : {}),
               phase: effectivePhase,
               kind: run.backgroundTaskId ? "task" : "chat",
               backgroundTaskId: run.backgroundTaskId,
               activeToolLabel: runningTool ? (runningTool.label || runningTool.name) : undefined,
-              startedAt: cur?.startedAt ?? run.createdAt ?? Date.now(),
+              startedAt: cur?.startedAt ?? run.createdAt ?? now,
             };
             changed = true;
           }
         } else if (next[run.id]) {
+          const prevRun = next[run.id]!;
+          const finishedProviderId = run.runtimeProviderId ?? prevRun.runtimeProviderId;
+          const finishedModel = run.runtimeModel ?? run.usage?.model ?? prevRun.runtimeModel;
+          if (finishedProviderId) {
+            observedSignals.push({
+              providerId: finishedProviderId,
+              ...(finishedModel ? { model: finishedModel } : {}),
+              at: now,
+            });
+          }
           delete next[run.id];
           changed = true;
           changedImmediate = true;
+          anyFinished = true;
         }
       }
       return changed ? next : prev;
     });
+    if (observedSignals.length > 0) {
+      setRecentRuntimeSignals((prev) => {
+        const updated = { ...prev };
+        for (const sig of observedSignals) {
+          updated[sig.providerId] = {
+            providerId: sig.providerId,
+            model: sig.model ?? prev[sig.providerId]?.model,
+            at: Math.max(sig.at, prev[sig.providerId]?.at ?? 0),
+          };
+        }
+        return updated;
+      });
+    }
+    if (anyFinished) {
+      scheduleQuotaSync(650);
+    }
     scheduleBundleSync(changedImmediate, changedImmediate ? 250 : 2_000);
-  }, [scheduleBundleSync]);
+  }, [scheduleBundleSync, scheduleQuotaSync]);
 
   const handleRefreshAll = useCallback(async () => {
     if (refreshing) return;
@@ -795,12 +909,44 @@ export function DynamicIslandWindow() {
         setSettings({
           ...defaultDynamicIslandSettings(),
           ...saved,
+          pinnedQuotaProviderId: normalizePinnedQuotaProviderId(saved.pinnedQuotaProviderId),
           layout: normalizeDynamicIslandLayout(saved.layout),
         });
       }
       if (notice) showToast(notice, 1600);
     } catch { /* ignore */ }
   }, [showToast]);
+
+  const persistPinnedQuotaProvider = useCallback(async (nextProviderId: string | undefined, notice: string) => {
+    const cleanId = normalizePinnedQuotaProviderId(nextProviderId);
+    const nextSettings: DynamicIslandSettingsRecord = {
+      ...settingsRef.current,
+      ...(cleanId ? { pinnedQuotaProviderId: cleanId } : {}),
+    };
+    if (!cleanId) delete nextSettings.pinnedQuotaProviderId;
+    setSettings(nextSettings);
+    settingsRef.current = nextSettings;
+    if (!isTauri()) {
+      showToast(notice, 1600);
+      return;
+    }
+    try {
+      const saved = await invoke<DynamicIslandSettingsRecord>("dynamic_island_save_settings", {
+        settings: nextSettings,
+      });
+      if (mountedRef.current && saved) {
+        setSettings({
+          ...defaultDynamicIslandSettings(),
+          ...saved,
+          pinnedQuotaProviderId: normalizePinnedQuotaProviderId(saved.pinnedQuotaProviderId),
+          layout: normalizeDynamicIslandLayout(saved.layout),
+        });
+      }
+      showToast(notice, 1600);
+    } catch {
+      showToast(tr("保存钉选设置失败", "Failed to save pin setting"), 2000, "error");
+    }
+  }, [showToast, tr]);
 
   const handleHoverPresence = useCallback((inside: boolean) => {
     if (hoveredRef.current === inside) return;
@@ -844,6 +990,7 @@ export function DynamicIslandWindow() {
           setSettings({
             ...defaultDynamicIslandSettings(),
             ...event.payload,
+            pinnedQuotaProviderId: normalizePinnedQuotaProviderId(event.payload.pinnedQuotaProviderId),
             layout: normalizeDynamicIslandLayout(event.payload.layout),
           });
           void invoke<IslandScreenMetrics>("dynamic_island_metrics")
@@ -989,6 +1136,7 @@ export function DynamicIslandWindow() {
       window.clearInterval(periodicRefresh);
       if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
       if (bundleThrottleRef.current !== null) window.clearTimeout(bundleThrottleRef.current);
+      if (quotaRefreshTimerRef.current !== null) window.clearTimeout(quotaRefreshTimerRef.current);
       if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
       if (morphSettleTimerRef.current !== null) window.clearTimeout(morphSettleTimerRef.current);
       if (passiveHoverRafRef.current !== 0) {
@@ -1255,20 +1403,103 @@ export function DynamicIslandWindow() {
 
   const effectiveLiveCount = Math.max(activeActivityCards.length, totalLiveProgress);
 
+  const liveQuotaSignals = useMemo<IslandLiveQuotaSignal[]>(() => {
+    const signals: IslandLiveQuotaSignal[] = [];
+    for (const run of liveRuns) {
+      const providerId = run.runtimeProviderId
+        || (run.agentId ? agentsById.get(run.agentId)?.runtimeProviderId : undefined);
+      if (!providerId) continue;
+      signals.push({
+        providerId,
+        ...(run.runtimeModel ? { model: run.runtimeModel } : {}),
+        startedAt: run.startedAt,
+      });
+    }
+    for (const matter of activeMatters) {
+      const owner = agentsById.get(matter.ownerAgentId);
+      const providerId = matter.task.runtimeProviderId || owner?.runtimeProviderId;
+      if (!providerId) continue;
+      signals.push({
+        providerId,
+        startedAt: matter.task.updatedAt || matter.task.createdAt || 0,
+      });
+    }
+    return signals;
+  }, [activeMatters, agentsById, liveRuns]);
+
+  const activeModelsByProvider = useMemo<Record<string, string>>(() => {
+    const map: Record<string, string> = {};
+    const providerById = new Map(providers.map((p) => [p.id, p]));
+    const recordModel = (providerId: string | undefined, model: string | undefined) => {
+      if (!providerId || !model?.trim()) return;
+      if (!map[providerId]) map[providerId] = model.trim();
+      const preset = providerById.get(providerId)?.preset?.toLowerCase();
+      if (preset && !map[`preset:${preset}`]) {
+        map[`preset:${preset}`] = model.trim();
+      }
+    };
+    const sortedLive = [...liveQuotaSignals].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+    for (const sig of sortedLive) {
+      recordModel(sig.providerId, sig.model);
+    }
+    const sortedRecent = Object.values(recentRuntimeSignals).sort((a, b) => b.at - a.at);
+    for (const sig of sortedRecent) {
+      recordModel(sig.providerId, sig.model);
+    }
+    return map;
+  }, [liveQuotaSignals, providers, recentRuntimeSignals]);
+
+  const preferredQuotaProviderIds = useMemo(() => {
+    const out: string[] = [];
+    const pinnedId = normalizePinnedQuotaProviderId(settings.pinnedQuotaProviderId);
+    if (pinnedId) out.push(pinnedId);
+    for (const sig of liveQuotaSignals) {
+      if (sig.providerId) out.push(sig.providerId);
+    }
+    return out;
+  }, [liveQuotaSignals, settings.pinnedQuotaProviderId]);
+
   const quotaRings = useMemo(
-    () => summarizeRuntimeQuotaRings(providers, quotas, 6, authStates),
-    [authStates, providers, quotas],
+    () => summarizeRuntimeQuotaRings(providers, quotas, Math.max(12, providers.length), authStates, {
+      preferredProviderIds: preferredQuotaProviderIds,
+      activeModelsByProvider,
+    }),
+    [activeModelsByProvider, authStates, preferredQuotaProviderIds, providers, quotas],
+  );
+
+  const agentProviderIds = useMemo(
+    () => (bundle?.agents ?? [])
+      .filter((a) => !a.archived && Boolean(a.runtimeProviderId))
+      .map((a) => a.runtimeProviderId),
+    [bundle?.agents],
+  );
+
+  const quotaFocus = useMemo(
+    () => resolveCompactQuotaFocus({
+      rings: quotaRings,
+      pinnedQuotaProviderId: settings.pinnedQuotaProviderId,
+      liveSignals: liveQuotaSignals,
+      recentSignals: Object.values(recentRuntimeSignals),
+      agentProviderIds,
+      providers,
+    }),
+    [agentProviderIds, liveQuotaSignals, providers, quotaRings, recentRuntimeSignals, settings.pinnedQuotaProviderId],
+  );
+
+  const orderedQuotaRings = useMemo(
+    () => orderQuotaRingsForIsland(quotaRings, quotaFocus),
+    [quotaFocus, quotaRings],
   );
 
   const allWidgets = useMemo<UnifiedIslandWidget[]>(() => {
     const builtins = buildBuiltinIslandWidgets({
       liveProgressCount: effectiveLiveCount,
       urgentCount,
-      topQuotaRing: quotaRings[0],
+      quotaFocus,
     });
     const pluginWidgets = (pluginSnap.widgets ?? []).map(adaptPluginIslandWidget);
     return [...builtins, ...pluginWidgets];
-  }, [effectiveLiveCount, pluginSnap.widgets, quotaRings, urgentCount]);
+  }, [effectiveLiveCount, pluginSnap.widgets, quotaFocus, urgentCount]);
 
   const reconciled = useMemo(
     () => reconcileIslandLayout(settings.layout, allWidgets, editMode),
@@ -1298,6 +1529,15 @@ export function DynamicIslandWindow() {
 
   const windowMode: IslandWindowMode = visualMode;
 
+  const leftWingMinWidth = useMemo(
+    () => estimateCompactWingWidth(compactPresentation.left),
+    [compactPresentation.left],
+  );
+  const rightWingMinWidth = useMemo(
+    () => estimateCompactWingWidth(compactPresentation.right),
+    [compactPresentation.right],
+  );
+
   const stageGeom = useMemo(
     () => resolveIslandStageGeometry({
       mode: windowMode,
@@ -1307,12 +1547,16 @@ export function DynamicIslandWindow() {
       expandedContentHeight: expandedMeasuredHeight,
       leftIndicatorCount: compactPresentation.left.length,
       rightIndicatorCount: compactPresentation.right.length,
+      leftWingMinWidth,
+      rightWingMinWidth,
     }),
     [
       compactPresentation.left.length,
       compactPresentation.right.length,
       expandedMeasuredHeight,
+      leftWingMinWidth,
       metrics,
+      rightWingMinWidth,
       settings.expandedWidth,
       windowMode,
     ],
@@ -1362,7 +1606,7 @@ export function DynamicIslandWindow() {
       collapsedShellWidth: stageGeom.collapsedShellWidth,
       barHeight: stageGeom.barHeight,
     });
-    const sig = `${payload.pillWidth}:${payload.barHeight}:${expandedPanelWidth}:${clampedExpandedHeight}:${payload.leftTone}:${payload.leftText}:${payload.rightTone}:${payload.rightText}:${payload.rightPercent}`;
+    const sig = `${payload.pillWidth}:${payload.barHeight}:${expandedPanelWidth}:${clampedExpandedHeight}:${payload.leftTone}:${payload.leftText}:${payload.rightTone}:${payload.rightLabel}:${payload.rightText}:${payload.rightPercent}`;
     if (sig === lastPillSyncSigRef.current) return;
     lastPillSyncSigRef.current = sig;
     void invoke("dynamic_island_sync_pill", {
@@ -1373,6 +1617,7 @@ export function DynamicIslandWindow() {
       leftTone: payload.leftTone,
       leftText: payload.leftText,
       rightTone: payload.rightTone,
+      rightLabel: payload.rightLabel,
       rightText: payload.rightText,
       rightPercent: payload.rightPercent,
     }).catch(() => {});
@@ -1651,8 +1896,25 @@ export function DynamicIslandWindow() {
     handleHoverPresence(false);
   };
 
+  const handleTogglePinQuota = useCallback((engine: IslandQuotaRingSummary) => {
+    const currentPinned = normalizePinnedQuotaProviderId(settingsRef.current.pinnedQuotaProviderId);
+    const isCurrentlyPinned = currentPinned === engine.providerId
+      || (quotaFocus.pinned && quotaFocus.ring?.providerId === engine.providerId);
+    if (isCurrentlyPinned) {
+      void persistPinnedQuotaProvider(
+        undefined,
+        tr("已恢复自动跟随主力引擎", "Restored auto-follow active engine"),
+      );
+    } else {
+      void persistPinnedQuotaProvider(
+        engine.providerId,
+        tr("顶栏已钉选「{name}」", "Pinned {name} to pill", { name: engine.shortName }),
+      );
+    }
+  }, [persistPinnedQuotaProvider, quotaFocus.pinned, quotaFocus.ring?.providerId, tr]);
+
   const renderQuotaRingsCard = (span: "half" | "full") => {
-    if (quotaRings.length === 0) {
+    if (orderedQuotaRings.length === 0) {
       return (
         <div className="di-apple-card di-empty-strip">
           <span>{tr("尚未配置执行引擎，前往设置接入", "No AI runtimes configured yet")}</span>
@@ -1667,8 +1929,9 @@ export function DynamicIslandWindow() {
       );
     }
 
-    const visibleEngines = span === "half" ? quotaRings.slice(0, 3) : quotaRings.slice(0, 6);
+    const visibleEngines = span === "half" ? orderedQuotaRings.slice(0, 3) : orderedQuotaRings.slice(0, 6);
     const cols = span === "half" || visibleEngines.length <= 1 ? 1 : 2;
+    const focusedProviderId = quotaFocus.ring?.providerId;
 
     return (
       <div className="di-quota-board">
@@ -1680,32 +1943,72 @@ export function DynamicIslandWindow() {
             const singleGroupWindows = hasPct && !isMultiPool ? (groups[0]?.windows ?? []) : [];
             const pct = engine.percent ?? 0;
             const singleBarWidth = pct > 0 ? Math.max(5, Math.min(100, pct)) : 0;
+            const isFocused = focusedProviderId === engine.providerId;
+            const isPinned = isFocused && quotaFocus.pinned;
+            const tileTitle = isFocused && quotaFocus.reasonLabel
+              ? `${engine.detail} · ${quotaFocus.reasonLabel}`
+              : engine.detail;
 
             return (
-              <button
+              <div
                 key={engine.providerId}
-                type="button"
+                role="button"
+                tabIndex={0}
                 className="di-qb-tile"
                 data-tone={engine.tone}
                 data-kind={hasPct ? "metered" : "status"}
-                title={engine.detail}
+                data-pill-focus={isFocused ? "true" : undefined}
+                data-pinned={isPinned ? "true" : undefined}
+                title={tileTitle}
                 onClick={() => openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" })}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openWorkspaceTarget({ section: "settings", settingsPage: "runtimes" });
+                  }
+                }}
               >
                 <div className="di-qb-head">
                   <span className="di-qb-engine">
                     <RuntimeEngineIcon provider={engine.provider} size={15} />
                     <span className="di-qb-name">{engine.shortName}</span>
+                    {isFocused && !isPinned && (
+                      <span
+                        className="di-qb-focus-dot"
+                        title={quotaFocus.reasonLabel || tr("当前显示在收起态顶栏", "Shown in compact pill")}
+                      />
+                    )}
                   </span>
-                  {hasPct ? (
-                    <span className="di-qb-pct" data-tone={engine.tone}>
-                      {engine.valueText}
-                    </span>
-                  ) : (
-                    <span className="di-qb-status-state" data-tone={engine.tone}>
-                      <span className="di-dot di-qb-status-dot" data-tone={engine.tone} />
-                      <span>{engine.valueText}</span>
-                    </span>
-                  )}
+                  <span className="di-qb-head-right">
+                    <button
+                      type="button"
+                      className="di-qb-pin-btn"
+                      data-pinned={isPinned ? "true" : undefined}
+                      aria-pressed={isPinned}
+                      aria-label={isPinned
+                        ? tr("取消钉选「{name}」", "Unpin {name}", { name: engine.shortName })
+                        : tr("钉选「{name}」到收起态顶栏", "Pin {name} to compact pill", { name: engine.shortName })}
+                      title={isPinned
+                        ? tr("已钉选到顶栏 · 点击恢复自动跟随", "Pinned to pill · Click to auto-follow")
+                        : tr("钉选到收起态顶栏", "Pin to compact pill")}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleTogglePinQuota(engine);
+                      }}
+                    >
+                      <PinGlyph filled={isPinned} size={11} />
+                    </button>
+                    {hasPct ? (
+                      <span className="di-qb-pct" data-tone={engine.tone}>
+                        {engine.valueText}
+                      </span>
+                    ) : (
+                      <span className="di-qb-status-state" data-tone={engine.tone}>
+                        <span className="di-dot di-qb-status-dot" data-tone={engine.tone} />
+                        <span>{engine.valueText}</span>
+                      </span>
+                    )}
+                  </span>
                 </div>
 
                 {!hasPct ? (
@@ -1795,7 +2098,7 @@ export function DynamicIslandWindow() {
                     </div>
                   </>
                 )}
-              </button>
+              </div>
             );
           })}
         </div>
