@@ -325,3 +325,68 @@ test("weekly AI quota is available before first use and independent of personal 
   await cloud.handleWsMessage(JSON.stringify({ type: "pong", personalCloudEnabled: true }));
   assert.ok(cloud.canUsePersonalCloud());
 });
+
+test("prepaid pay-as-you-go AI status exposes balance and optional free trial even when free quota is zero", async t => {
+  let payload = {
+    enabled: true,
+    billingModel: "prepaid_payg",
+    model: KEYLINE_AI_MODEL,
+    limitTokens: 50_200_000,
+    usedTokens: 100_000,
+    remainingTokens: 50_100_000,
+    usedRequests: 4,
+    resetsAt: null,
+    resetPeriodDays: 7,
+    prepaid: {
+      balanceTokens: 50_000_000,
+      balanceCny: 50,
+      paidTokens: 45_000_000,
+      paidCny: 45,
+      bonusTokens: 5_000_000,
+      bonusCny: 5,
+      expiringBonusTokens: 5_000_000,
+      nextBonusExpiresAt: Date.now() + 86_400_000,
+    },
+    freeAllowance: {
+      enabled: true,
+      limitTokens: 200_000,
+      usedTokens: 100_000,
+      remainingTokens: 100_000,
+      remainingPercent: 50,
+      resetPeriodDays: 7,
+      resetsAt: null,
+    },
+  };
+  const cloud = await signedIn(t, async () => Response.json(payload));
+  const ai = new KeylineAiAdapter(cloud);
+  const first = await ai.quota();
+  assert.equal(first.coverage, "live_quota");
+  assert.equal(first.billingMode, "mixed");
+  assert.equal(first.creditsBalance, "¥50.00");
+  assert.equal(first.prepaid.paidCny, 45);
+  assert.equal(first.prepaid.bonusCny, 5);
+  assert.equal(first.freeAllowance.enabled, true);
+  assert.equal(first.freeAllowance.remainingPercent, 50);
+
+  // When Ops sets free trial to 0 and balance is empty, status stays valid and reports exhausted.
+  payload = {
+    ...payload,
+    limitTokens: 0,
+    usedTokens: 0,
+    remainingTokens: 0,
+    prepaid: {
+      balanceTokens: 0, balanceCny: 0, paidTokens: 0, paidCny: 0,
+      bonusTokens: 0, bonusCny: 0, expiringBonusTokens: 0, nextBonusExpiresAt: null,
+    },
+    freeAllowance: {
+      enabled: false, limitTokens: 0, usedTokens: 0, remainingTokens: 0,
+      remainingPercent: 0, resetPeriodDays: 7, resetsAt: null,
+    },
+  };
+  const empty = await ai.quota();
+  assert.equal(empty.coverage, "live_quota");
+  assert.equal(empty.billingMode, "api_key");
+  assert.equal(empty.creditsBalance, "¥0.00");
+  assert.equal(empty.freeAllowance.enabled, false);
+  assert.equal(empty.windows[0].status, "limit_reached");
+});

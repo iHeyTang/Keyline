@@ -1,4 +1,9 @@
 import { ARTIFACT_BINARY, binaryArtifactResponse } from "../../src/shared/artifact-download.ts";
+import {
+  FREE_REMOTE_ACCESS_CAPABILITY,
+  isPersonalCloudWorkspaceRpc,
+  personalCloudFileTransferMessage,
+} from "../../src/shared/cloud-presentation.ts";
 import { cloudArtifactFrame } from "./cloud-artifact.ts";
 import {
   isCloudUploadFrame,
@@ -211,6 +216,7 @@ export interface KeylineCloudStatusSnapshot {
   supportsDeviceRemarks?: boolean;
   supportsPersonalSharing?: boolean;
   personalCloudEnabled?: boolean;
+  freeRemoteAccess?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;
@@ -442,9 +448,16 @@ export class KeylineCloudService {
     create: agentRtc,
     signal: frame => this.sendWsFrame(frame),
     allowed: () => !this.closed && this.ws?.readyState === 1 && this.isSignedIn()
-      && this.personalCloudEnabled === true && !!this.serverCapabilities?.has(PEER_CAPABILITY),
+      && (this.personalCloudEnabled === true || this.supportsFreeRemoteAccess())
+      && !!this.serverCapabilities?.has(PEER_CAPABILITY),
     execute: async (sourceDeviceId, reqId, method, args) => {
       if (!this.callbacks.onRpcRequest) throw new Error("当前桌面端尚未启用远程工作台隧道。");
+      if (isPersonalCloudWorkspaceRpc(method, args) && (
+        this.personalCloudEnabled === false
+        || (this.serverCapabilities?.has("personal_cloud.v1") && this.personalCloudEnabled !== true)
+      )) {
+        throw new Error(personalCloudFileTransferMessage());
+      }
       return this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName: sourceDeviceId, method, args });
     },
     event: frame => this.receiveRemoteEvent(frame),
@@ -462,6 +475,11 @@ export class KeylineCloudService {
   private mediaSessionId: string | undefined = randomUUID();
   // Ephemeral account state only. Older servers do not advertise a paid gate.
   private personalCloudEnabled?: boolean;
+  private entitlementFreeRemoteAccess = false;
+
+  supportsFreeRemoteAccess(): boolean {
+    return this.serverCapabilities?.has(FREE_REMOTE_ACCESS_CAPABILITY) === true || this.entitlementFreeRemoteAccess;
+  }
 
   canUsePersonalCloud(): boolean {
     return this.isSignedIn() && this.personalCloudEnabled !== false;
@@ -469,12 +487,13 @@ export class KeylineCloudService {
 
   private setPersonalCloudAccess(enabled: unknown): void {
     if (typeof enabled !== "boolean" || enabled === this.personalCloudEnabled) return;
-    if (!enabled) {
+    const freeRemote = this.supportsFreeRemoteAccess();
+    if (!enabled && !freeRemote) {
       this.clearRemoteWatch();
       this.peers.suspend();
     }
     this.personalCloudEnabled = enabled;
-    if (!enabled) {
+    if (!enabled && !freeRemote) {
       this.remotePendingApprovals.clear();
       this.clearPendingSnapshotTimer();
     }
@@ -610,6 +629,7 @@ export class KeylineCloudService {
       supportsDeviceRemarks: this.serverCapabilities?.has("device_remark.v1") ?? false,
       supportsPersonalSharing: this.serverCapabilities?.has("personal_sharing.v1") ?? false,
       personalCloudEnabled: this.personalCloudEnabled,
+      ...(this.supportsFreeRemoteAccess() ? { freeRemoteAccess: true } : {}),
       serverUrl: this.state.serverUrl,
       defaultServerUrl: DEFAULT_KEYLINE_CLOUD_SERVER_URL,
       deviceId: identity.deviceId,
@@ -731,6 +751,7 @@ export class KeylineCloudService {
     this.serverCompatibility = null;
     this.serverCapabilities = null;
     this.personalCloudEnabled = undefined;
+    this.entitlementFreeRemoteAccess = false;
     this.upgradeRequired = null;
     this.lastError = undefined;
     this.tokensLoadedForNs = null;
@@ -929,7 +950,7 @@ export class KeylineCloudService {
     if (regionMeta.registrationPolicy) {
       this.registrationPolicy = { ...regionMeta.registrationPolicy };
     }
-    if (epoch === this.authEpoch && norm === this.state.serverUrl) this.applyServerCompatibility(regionMeta);
+    if (epoch === this.authEpoch) this.applyServerCompatibility(regionMeta);
     return {
       ok: Boolean(regionMeta.ok),
       region: regionMeta.region,
@@ -1287,7 +1308,7 @@ export class KeylineCloudService {
     if (this.closed || !this.isSignedIn() || !this.state.user || this.state.user.id !== userId || this.state.serverUrl !== serverUrl) {
       throw new Error("账号已切换，请重新选择电脑。");
     }
-    if (this.personalCloudEnabled === false) throw new Error("请先开通个人云服务。");
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess()) throw new Error("请先开通个人云服务。");
     const device = this.devices.find(d => d.deviceId === targetDeviceId);
     if (!device || device.isCurrentDevice || device.deviceId === getOrCreateSyncDeviceIdentity(this.store).deviceId ||
       device.capabilities?.supportsWorkstation === false || device.capabilities?.isWebClient ||
@@ -1359,6 +1380,13 @@ export class KeylineCloudService {
     };
     if (typeof method !== "string") throw new Error("无法远程执行此操作。");
     const payload = remoteWorkspaceArgs(method, input.args);
+    const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, payload);
+    if (needsPersonalCloud && this.personalCloudEnabled === false) {
+      const err = new Error(personalCloudFileTransferMessage()) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 403;
+      err.code = "CLOUD_SERVICE_REQUIRED";
+      throw err;
+    }
     // Older servers interpret a target as a hint and can execute on another device.
     // Require an explicit capability even if no metadata has been fetched yet.
     if (!this.serverCapabilities?.has("workspace_device.v1")) {
@@ -1386,13 +1414,15 @@ export class KeylineCloudService {
       if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
       return response.result;
     };
+    const allowDirect = this.peers.isDirect(targetDeviceId)
+      && (!needsPersonalCloud || this.personalCloudEnabled === true || !this.serverCapabilities?.has("personal_cloud.v1"));
     // Keep large attachments inline only on the data channel. A confirmed
     // fallback materializes the original cloud upload immediately before HTTP.
-    if (payload.attachments !== undefined && this.peers.isDirect(targetDeviceId)) {
+    if (payload.attachments !== undefined && allowDirect) {
       payload.attachments = await remoteWorkspaceAttachments(payload.attachments);
       ensureTarget();
     }
-    const result = await (this.peers.request(targetDeviceId, method, payload, relay) ?? relay(method, payload));
+    const result = await ((allowDirect ? this.peers.request(targetDeviceId, method, payload, relay) : undefined) ?? relay(method, payload));
     ensureTarget();
     if (["send", "matter_create", "matter_instruct"].includes(method) && !result) {
       throw new Error("未收到发送确认，请刷新后检查。");
@@ -1418,7 +1448,10 @@ export class KeylineCloudService {
       this.supports(capability),
       path => this.authenticatedJson<ServiceSummary>(path),
     );
-    if (result.state === "ready") this.setPersonalCloudAccess(result.summary.cloud.enabled);
+    if (result.state === "ready") {
+      if (result.summary.cloud.freeRemoteAccess === true) this.entitlementFreeRemoteAccess = true;
+      this.setPersonalCloudAccess(result.summary.cloud.enabled);
+    }
     return result;
   }
 
@@ -1514,6 +1547,7 @@ export class KeylineCloudService {
     this.serverCompatibility = null;
     this.serverCapabilities = null;
     this.personalCloudEnabled = undefined;
+    this.entitlementFreeRemoteAccess = false;
     this.upgradeRequired = null;
     this.lastError = undefined;
     this.savePersistedState();
@@ -1612,7 +1646,10 @@ export class KeylineCloudService {
     data: Buffer;
   }, ensureCurrent?: () => void): Promise<CloudAttachmentRef> {
     if (!this.canUsePersonalCloud()) {
-      throw new Error("请先开通个人云服务后再使用远程附件传输。");
+      const err = new Error(personalCloudFileTransferMessage()) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 403;
+      err.code = "CLOUD_SERVICE_REQUIRED";
+      throw err;
     }
     const sha256 = sha256Hex(params.data);
     const total = params.data.byteLength;
@@ -1983,7 +2020,7 @@ export class KeylineCloudService {
   }
 
   sendWsFrame(frame: Record<string, unknown>): boolean {
-    if (this.personalCloudEnabled === false && /^(rpc|approval):/.test(String(frame.type))) return false;
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess() && /^(rpc|approval):/.test(String(frame.type))) return false;
     if (!this.ws || this.ws.readyState !== 1) return false;
     try {
       this.ws.send(JSON.stringify(frame));
@@ -2001,7 +2038,7 @@ export class KeylineCloudService {
       this.sendRpcResponse(frame.reqId, {
         ok: false,
         code: "CLOUD_SERVICE_REQUIRED",
-        error: "请先开通个人云服务。",
+        error: personalCloudFileTransferMessage(),
       });
       return;
     }
@@ -2036,6 +2073,7 @@ export class KeylineCloudService {
     }
 
     const type = String(msg.type || "");
+    if (type === "welcome") this.applyServerCompatibility(msg);
     if (type === "pong" || type === "welcome") this.setPersonalCloudAccess(msg.personalCloudEnabled);
     if (msg.code === "CLOUD_SERVICE_REQUIRED") this.setPersonalCloudAccess(false);
     if (type === "workspace:peer") {
@@ -2056,7 +2094,6 @@ export class KeylineCloudService {
     const identity = getOrCreateSyncDeviceIdentity(this.store);
 
     if (type === "welcome") {
-      this.applyServerCompatibility(msg);
       this.peers.configure(msg);
       if (Array.isArray(msg.devices)) {
         this.devices = (msg.devices as KeylineCloudDevice[]).map((d) => ({
@@ -2082,8 +2119,9 @@ export class KeylineCloudService {
 
     // Already queued frames may arrive after an entitlement change. Keep device
     // management and revocations working on the same socket.
-    if (this.personalCloudEnabled === false &&
-        /^(approval:request|rpc:request|plugin_webhook:event)$/.test(type)) return;
+    if (this.personalCloudEnabled === false && type === "plugin_webhook:event") return;
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess() &&
+        /^(approval:request|rpc:request)$/.test(type)) return;
 
     if (type === "plugin_webhook:event") {
       const subscriptionId = typeof msg.subscriptionId === "string" ? msg.subscriptionId.trim() : "";
@@ -2154,6 +2192,15 @@ export class KeylineCloudService {
         });
         return;
       }
+      const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, args);
+      if (this.personalCloudEnabled === false && needsPersonalCloud) {
+        this.sendRpcResponse(reqId, {
+          ok: false,
+          code: "CLOUD_SERVICE_REQUIRED",
+          error: personalCloudFileTransferMessage(),
+        });
+        return;
+      }
       const sourceSocket = this.ws;
       const wantsBytes = method === "artifact_read" && msg.binaryArtifact === true && sourceDeviceId === "keyline-cloud";
       void Promise.resolve(
@@ -2162,7 +2209,7 @@ export class KeylineCloudService {
           : this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
       ).then(
         (result) => {
-          if (sourceSocket !== this.ws || this.personalCloudEnabled === false) return;
+          if (sourceSocket !== this.ws || (this.personalCloudEnabled === false && (!this.supportsFreeRemoteAccess() || needsPersonalCloud))) return;
           if (wantsBytes && sourceSocket?.readyState === 1) {
             const frame = cloudArtifactFrame(reqId, args, result);
             if (frame) {

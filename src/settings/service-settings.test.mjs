@@ -269,3 +269,92 @@ test("entitlements gate missing sessions and capabilities, and reject stale acco
     assert.deepEqual(await readEntitlements(identity,true,async () => { throw {status}; }), {state});
   }
 });
+
+test("prepaid pay-as-you-go compute and free remote access render cleanly without exposing model or admin metadata", async () => {
+  for (const query of ["算力", "预付费", "余额", "充值", "compute", "prepaid"]) {
+    assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
+  }
+  const prepaidPayload = {
+    ...summary,
+    grants: [],
+    ai: {
+      enabled: true,
+      billingModel: "prepaid_payg",
+      remainingPercent: 100,
+      resetsAt: null,
+      resetPeriodDays: 7,
+      packRemainingPercent: null,
+      prepaid: {
+        balanceTokens: 50_000_000,
+        balanceCny: 50,
+        paidTokens: 40_000_000,
+        paidCny: 40,
+        bonusTokens: 10_000_000,
+        bonusCny: 10,
+        expiringBonusTokens: 10_000_000,
+        nextBonusExpiresAt: now + 86_400_000,
+      },
+      freeAllowance: {
+        enabled: true,
+        limitTokens: 200_000,
+        usedTokens: 50_000,
+        remainingTokens: 150_000,
+        remainingPercent: 75,
+        resetPeriodDays: 7,
+        resetsAt: null,
+      },
+      recentLedger: [{
+        id: "led-1",
+        kind: "topup",
+        deltaTokens: 40_000_000,
+        deltaCny: 40,
+        amountFen: 4000,
+        balanceAfterTokens: 40_000_000,
+        balanceAfterCny: 40,
+        expiresAt: null,
+        createdAt: now - 3600_000,
+        actor: "operator:secret-actor",
+        note: "internal-ops-note",
+        externalOrderId: "ext-999",
+      }],
+      recentUsage: [{
+        id: "req-1",
+        model: "secret-upstream-model-v9",
+        state: "settled",
+        chargedTokens: 12_000,
+        costCny: 0.012,
+        walletTokens: 12_000,
+        walletCny: 0.012,
+        packTokens: 0,
+        freeTokens: 0,
+        createdAt: now - 60_000,
+        finishedAt: now - 58_000,
+      }],
+    },
+    cloud: { enabled: false, freeRemoteAccess: true, hubItems: 0, usedHubItems: 0 },
+  };
+  const read = await readEntitlements(identity, true, async () => prepaidPayload);
+  assert.equal(read.state, "ready");
+  assert.equal(read.summary.cloud.freeRemoteAccess, true);
+  assert.equal(read.summary.ai.prepaid.balanceCny, 50);
+  assert.equal("actor" in read.summary.ai.recentLedger[0], false);
+  assert.equal("note" in read.summary.ai.recentLedger[0], false);
+  assert.equal("model" in read.summary.ai.recentUsage[0], false);
+
+  const official = html({ state: "ready", serverUrl: "https://keyline.iheytang.com", summary: read.summary });
+  assert.match(official, /¥50\.00/);
+  assert.match(official, /¥40\.00/);
+  assert.match(official, /¥10\.00/);
+  assert.match(official, /75%/);
+  assert.match(official, /href="https:\/\/keyline\.iheytang\.com\/services#compute"/);
+  assert.match(official, /基础远程协作（免费）|Base remote access \(Free\)/);
+  assert.match(official, /个人云服务未开通|Personal cloud is inactive/);
+  assert.match(official, /近期充值与消耗明细|Recent top-ups &amp; usage/);
+  assert.doesNotMatch(official, /secret-upstream-model|secret-actor|internal-ops-note|ext-999|Token/);
+
+  const officialUno = html({ state: "ready", serverUrl: "https://keyline.uno", summary: read.summary });
+  assert.match(officialUno, /href="https:\/\/keyline\.uno\/services#compute"/);
+
+  const customHost = html({ state: "ready", serverUrl, summary: read.summary });
+  assert.doesNotMatch(customHost, /keyline\.iheytang\.com|keyline\.uno/);
+});

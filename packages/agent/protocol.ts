@@ -1276,10 +1276,33 @@ export interface RuntimeRateLimitAlert {
 
 export type CodexQuotaAccess = "credits" | "included_only" | "blocked";
 
+export interface KeylinePrepaidSummary {
+  balanceTokens: number;
+  balanceCny: number;
+  paidTokens: number;
+  paidCny: number;
+  bonusTokens: number;
+  bonusCny: number;
+  expiringBonusTokens: number;
+  nextBonusExpiresAt: number | null;
+}
+
+export interface KeylineFreeAllowanceSummary {
+  enabled: boolean;
+  limitTokens: number;
+  usedTokens: number;
+  remainingTokens: number;
+  remainingPercent: number;
+  resetPeriodDays: number;
+  resetsAt: number | null;
+}
+
 export interface RuntimeQuotaSnapshot {
   /** Account usage only. Never included in quota or backup thresholds. */
   todayModelRequests?: number;
   modelCatalog?: RuntimeModelCatalog;
+  prepaid?: KeylinePrepaidSummary;
+  freeAllowance?: KeylineFreeAllowanceSummary;
   providerId: string;
   preset?: RuntimePreset;
   coverage: RuntimeQuotaCoverage;

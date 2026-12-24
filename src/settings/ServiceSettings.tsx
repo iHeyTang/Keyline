@@ -1,14 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { personalGrants, type ServicePlan, type ServiceResult, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
+import { personalGrants, type ComputeLedgerItem, type ComputeUsageItem, type ServicePlan, type ServiceResult, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { Button } from "../../packages/ui/index.js";
 import { PersonalFiles } from "../panels/TeamFiles";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
 import { useNotice } from "../shared/FloatingNotice";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, formatNumber, tr, useI18n } from "../shared/i18n";
-import { weeklyResetLabel } from "../shared/ai-allowance";
+import { formatCny, weeklyResetLabel } from "../shared/ai-allowance";
 import { isWebShellDocument } from "../shared/mobile-web";
 import { SettingsGroup, SettingsRow } from "./controls";
 import { formatQuotaPercent } from "./runtime-quota-presentation";
@@ -18,16 +18,21 @@ type ServiceNavigation = { resourceRequest?: object; view?: "usage" | "shared-re
 
 const OFFICIAL_SERVICE_ORIGINS = new Set(["https://keyline.iheytang.com", "https://keyline.uno"]);
 
-function OfficialServicesLink({ serverUrl }: { serverUrl: string }) {
-  const { tr } = useI18n();
-  const showError = useNotice("error");
+function officialServicesUrl(serverUrl: string, hash = ""): string | null {
   let origin: string;
   try {
     const server = new URL(serverUrl);
     if (server.protocol !== "https:" || !OFFICIAL_SERVICE_ORIGINS.has(server.origin)) return null;
     origin = server.origin;
   } catch { return null; }
-  const url = origin + "/services";
+  return origin + "/services" + hash;
+}
+
+function OfficialServicesLink({ serverUrl, hash = "", label }: { serverUrl: string; hash?: string; label?: string }) {
+  const { tr } = useI18n();
+  const showError = useNotice("error");
+  const url = officialServicesUrl(serverUrl, hash);
+  if (!url) return null;
   return (
     <a className="service-guide" href={url} target="_blank" rel="noopener noreferrer" onClick={event => {
       if (isWebShellDocument()) return;
@@ -35,7 +40,7 @@ function OfficialServicesLink({ serverUrl }: { serverUrl: string }) {
       void invoke("agent_runtime_open_url", { url }).catch(() =>
         showError(tr("无法打开 Keyline 官网。", "Could not open the Keyline website.")));
     }}>
-      {tr("官网服务", "Services website")}<span aria-hidden="true"> ↗</span>
+      {label ?? tr("官网服务", "Services website")}<span aria-hidden="true"> ↗</span>
     </a>
   );
 }
@@ -57,7 +62,7 @@ function aiBenefit(limits: Extract<ServicePlan, { kind: "ai" }>["limits"], weekl
 
 function cloudBenefit(limits: Extract<ServicePlan, { kind: "cloud" }>["limits"]) {
   return [
-    tr("P2P 直连 / 在线转发（服务端零留存）", "P2P direct & live relay (zero retention)"),
+    tr("跨设备附件与文件传输 / 团队主动分享（服务端零留存）", "Cross-device file transfers & team publishing (zero retention)"),
     limits.hubItems != null
       ? tr("{n} 项私有发布", limits.hubItems === 1 ? "{n} private publication" : "{n} private publications", { n: formatNumber(limits.hubItems) })
       : tr("私有发布数不限", "Unlimited private publications"),
@@ -81,45 +86,190 @@ function included(plan: ServicePlan, weekly: boolean) {
   }
 }
 
+function ledgerKindLabel(kind: ComputeLedgerItem["kind"]) {
+  if (kind === "topup") return tr("算力充值", "Compute top-up");
+  if (kind === "bonus") return tr("体验赠金", "Bonus credit");
+  return tr("余额调整", "Balance adjustment");
+}
+
+function usageSourceLabel(item: ComputeUsageItem) {
+  if (item.walletTokens > 0 && item.freeTokens > 0) return tr("免费体验 + 预付费余额", "Free trial + prepaid");
+  if (item.walletTokens > 0) return tr("预付费余额", "Prepaid balance");
+  if (item.packTokens > 0) return tr("历史加量包", "Legacy boost");
+  return tr("免费体验额度", "Free trial");
+}
+
+function ComputeHistory({ ledger, usage }: { ledger?: ComputeLedgerItem[]; usage?: ComputeUsageItem[] }) {
+  const { tr } = useI18n();
+  const hasLedger = (ledger?.length ?? 0) > 0;
+  const hasUsage = (usage?.length ?? 0) > 0;
+  if (!hasLedger && !hasUsage) return null;
+  return (
+    <details className="service-history">
+      <summary>{tr("近期充值与消耗明细", "Recent top-ups & usage")}</summary>
+      <div className="service-history-body">
+        {hasLedger && (
+          <div className="service-history-group">
+            <div className="service-history-heading">{tr("算力流水", "Credit ledger")}</div>
+            {ledger!.slice(0, 8).map(item => (
+              <div key={item.id} className="service-history-row">
+                <div>
+                  <strong>{ledgerKindLabel(item.kind)}</strong>
+                  <span>
+                    {formatDateTime(item.createdAt, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                    {item.expiresAt ? tr(" · {time} 到期", " · Expires {time}", {
+                      time: formatDateTime(item.expiresAt, { dateStyle: "medium" }),
+                    }) : ""}
+                  </span>
+                </div>
+                <div className="service-history-amount">
+                  <strong>{item.deltaCny >= 0 ? "+" : ""}{formatCny(item.deltaCny)}</strong>
+                  <span>{tr("余额 {amount}", "Bal {amount}", { amount: formatCny(item.balanceAfterCny) })}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+        {hasUsage && (
+          <div className="service-history-group">
+            <div className="service-history-heading">{tr("近期消耗", "Recent consumption")}</div>
+            {usage!.slice(0, 8).map(item => (
+              <div key={item.id} className="service-history-row">
+                <div>
+                  <strong>{usageSourceLabel(item)}</strong>
+                  <span>{formatDateTime(item.createdAt, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+                </div>
+                <div className="service-history-amount">
+                  <strong>{item.costCny > 0 ? "-" + formatCny(item.costCny) : formatCny(0)}</strong>
+                  {item.state === "reserved" && <span>{tr("计费中", "Pending")}</span>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
 function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "ready" }> }) {
   const { ai, cloud } = result.summary;
   const remaining = formatQuotaPercent(ai.remainingPercent);
+  const prepaid = ai.prepaid;
+  const freeAllowance = ai.freeAllowance;
+  const freeRemote = cloud.freeRemoteAccess === true;
   return (
     <>
-      <SettingsGroup title={serviceName("ai")}>
-        <SettingsRow
-          label={tr("Keyline AI 剩余额度", "Keyline AI remaining")}
-          description={ai.enabled
-            ? ai.resetPeriodDays === 7
-              ? weeklyResetLabel(ai.resetsAt)
-              : ai.resetsAt
-                ? tr("每日额度于 {time} 重置", "Daily allowance resets at {time}", { time: formatDateTime(ai.resetsAt, { hour: "2-digit", minute: "2-digit" }) })
-                : tr("每日额度", "Daily allowance")
-            : tr("当前云端未开通 AI", "AI is disabled on this server")}
-        >
-          {ai.enabled && (
-            <div className="service-meter">
-              <meter aria-label={tr("AI 剩余额度", "Remaining AI allowance")} min={0} max={100} value={ai.remainingPercent} />
-              <strong>{remaining}</strong>
+      {prepaid ? (
+        <SettingsGroup title={tr("Keyline 算力（按量预付费）", "Keyline Compute (Pay-as-you-go)")}>
+          <SettingsRow
+            label={tr("预付费算力余额", "Prepaid compute balance")}
+            description={!ai.enabled
+              ? tr("当前云端未开通内置 AI 与媒体算力", "Built-in AI and media compute are disabled on this server")
+              : prepaid.bonusCny > 0
+                ? tr(
+                  "含充值 {paid}（永久有效）+ 赠金 {bonus}{expiry}。按实际用量扣费，不绑定个人云。",
+                  "Includes {paid} top-up (never expires) + {bonus} bonus{expiry}. Pay-as-you-go, independent of Personal Cloud.",
+                  {
+                    paid: formatCny(prepaid.paidCny),
+                    bonus: formatCny(prepaid.bonusCny),
+                    expiry: prepaid.nextBonusExpiresAt
+                      ? tr("（最早 {time} 到期）", " (earliest expires {time})", {
+                        time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+                      })
+                      : "",
+                  },
+                )
+                : prepaid.paidCny > 0
+                  ? tr(
+                    "充值余额永久有效不清零，按实际用量实时扣费；不做月订阅，与个人云服务独立计费。",
+                    "Top-up balance never expires and deducts by actual usage. No monthly subscription; separate from Personal Cloud.",
+                  )
+                  : tr(
+                    "当前暂无预付费余额。不做月订阅、不绑定个人云，可前往官网按需充值，充值余额永久有效。",
+                    "No prepaid balance yet. No monthly subscription or cloud bundle — top up as needed on the website; balance never expires.",
+                  )}
+          >
+            <div className="service-balance-control">
+              <strong className="service-balance-value">{formatCny(prepaid.balanceCny)}</strong>
+              <OfficialServicesLink serverUrl={result.serverUrl} hash="#compute" label={tr("官网充值", "Top up")} />
             </div>
+          </SettingsRow>
+          {ai.enabled && freeAllowance?.enabled && (
+            <SettingsRow
+              label={tr("免费 AI 体验额度", "Free AI trial allowance")}
+              description={tr("{reset} · 超出后自动扣除预付费余额", "{reset} · Overflow deducts from prepaid balance", {
+                reset: weeklyResetLabel(freeAllowance.resetsAt),
+              })}
+            >
+              <div className="service-meter">
+                <meter
+                  aria-label={tr("免费 AI 体验剩余额度", "Remaining free AI trial allowance")}
+                  min={0}
+                  max={100}
+                  value={freeAllowance.remainingPercent}
+                />
+                <strong>{formatQuotaPercent(freeAllowance.remainingPercent)}</strong>
+              </div>
+            </SettingsRow>
           )}
-        </SettingsRow>
-      </SettingsGroup>
+          <ComputeHistory ledger={ai.recentLedger} usage={ai.recentUsage} />
+        </SettingsGroup>
+      ) : (
+        <SettingsGroup title={serviceName("ai")}>
+          <SettingsRow
+            label={tr("Keyline AI 剩余额度", "Keyline AI remaining")}
+            description={ai.enabled
+              ? ai.resetPeriodDays === 7
+                ? weeklyResetLabel(ai.resetsAt)
+                : ai.resetsAt
+                  ? tr("每日额度于 {time} 重置", "Daily allowance resets at {time}", { time: formatDateTime(ai.resetsAt, { hour: "2-digit", minute: "2-digit" }) })
+                  : tr("每日额度", "Daily allowance")
+              : tr("当前云端未开通 AI", "AI is disabled on this server")}
+          >
+            {ai.enabled && (
+              <div className="service-meter">
+                <meter aria-label={tr("AI 剩余额度", "Remaining AI allowance")} min={0} max={100} value={ai.remainingPercent} />
+                <strong>{remaining}</strong>
+              </div>
+            )}
+          </SettingsRow>
+        </SettingsGroup>
+      )}
       {cloud.enabled === false ? (
         <SettingsGroup title={serviceName("cloud")}>
+          {freeRemote && (
+            <SettingsRow
+              label={tr("基础远程协作（免费）", "Base remote access (Free)")}
+              description={tr(
+                "已免费包含 P2P 直连、在线转发文本操作与远程审批，服务端不留存个人业务数据。",
+                "Includes free P2P direct, live text relay and remote approvals with zero server retention of personal data.",
+              )}
+            />
+          )}
           <SettingsRow
             label={tr("个人云服务未开通", "Personal cloud is inactive")}
-            description={tr(
-              "跨设备远程访问、实时附件流式传输和团队主动分享暂不可用。仍可接收团队分享。",
-              "Remote access, live attachment streaming and team publishing are unavailable. You can still receive team shares.",
-            )}
+            description={freeRemote
+              ? tr(
+                "跨设备附件上传、远程文件/产物传输、团队主动分享与云端 Webhook 推送需开通个人云服务。仍可接收团队分享。",
+                "Cross-device attachment uploads, remote file/artifact transfers, team publishing and cloud webhooks require Personal Cloud. You can still receive team shares.",
+              )
+              : tr(
+                "跨设备远程访问、实时附件流式传输和团队主动分享暂不可用。仍可接收团队分享。",
+                "Remote access, live attachment streaming and team publishing are unavailable. You can still receive team shares.",
+              )}
           />
         </SettingsGroup>
       ) : (
         <SettingsGroup title={serviceName("cloud")}>
           <SettingsRow
             label={tr("多设备在线访问", "Live cross-device access")}
-            description={tr("优先通过 P2P 直连在线电脑，无法直连时由服务端实时转发；服务端不留存个人对话、任务和附件。多机同步请使用自带云盘。", "Connects to your online computer via P2P first or live relay. No personal chats, tasks or attachments are stored on the server. Use your own cloud drive for multi-device sync.")}
+            description={freeRemote
+              ? tr(
+                "已开通个人云服务：包含免费基础远程与跨设备附件上传、远程文件/产物传输、云端 Webhook，服务端不留存个人业务数据。多机同步请使用自带云盘。",
+                "Personal Cloud active: includes cross-device attachments, remote file/artifact transfers and cloud webhooks with zero server retention. Use your own cloud drive for multi-device sync.",
+              )
+              : tr("优先通过 P2P 直连在线电脑，无法直连时由服务端实时转发；服务端不留存个人对话、任务和附件。多机同步请使用自带云盘。", "Connects to your online computer via P2P first or live relay. No personal chats, tasks or attachments are stored on the server. Use your own cloud drive for multi-device sync.")}
           />
           {cloud.usedHubItems !== undefined && (
             <SettingsRow
@@ -143,7 +293,11 @@ function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
   return (
     <SettingsGroup title={tr("生效中的权益", "Active benefits")}>
       {!active.length && <p className="settings-note service-empty">{summary.cloud.enabled === false && summary.ai.enabled
-        ? tr("当前仅有免费 AI 额度。", "Only the free AI allowance is active.")
+        ? summary.cloud.freeRemoteAccess
+          ? summary.ai.prepaid && summary.ai.prepaid.balanceTokens > 0
+            ? tr("当前使用预付费算力余额与免费基础远程，暂未开通个人云服务。", "Using prepaid compute balance and free base remote access. Personal cloud is inactive.")
+            : tr("当前使用免费基础远程协作与默认体验额度。", "Using free base remote access and default trial allowance.")
+          : tr("当前仅有免费 AI 额度。", "Only the free AI allowance is active.")
         : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
       {active.map(({ id, plan, expiresAt, gift }) => (
         <SettingsRow key={id} label={plan.name}
