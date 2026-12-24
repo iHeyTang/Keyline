@@ -10124,7 +10124,10 @@ export class AgentEngine {
     return normalizeSystemAssistantSettings(saved);
   }
 
-  private resolveSystemAssistantRuntimeForEngine(preferredAgentId?: string) {
+  private resolveSystemAssistantRuntimeForEngine(
+    preferredAgentId?: string,
+    opts?: { allowKeylineFallback?: boolean },
+  ) {
     const settings = this.readSystemAssistantSettings();
     const activeOrgId = this.store.workspace.getActiveOrganizationId() ?? undefined;
     const providers = this.store.workspace.listProviders();
@@ -10146,6 +10149,7 @@ export class AgentEngine {
       providers,
       agents: allAgents,
       preferredAgentId,
+      ...(opts?.allowKeylineFallback ? { allowKeylineFallback: true } : {}),
     });
   }
 
@@ -10155,12 +10159,15 @@ export class AgentEngine {
     return { settings, resolved };
   }
 
-  private pickQuickExternalRuntime(preferredAgentId?: string): {
+  private pickQuickExternalRuntime(
+    preferredAgentId?: string,
+    opts?: { allowKeylineFallback?: boolean },
+  ): {
     agent: AgentProfile;
     provider: RuntimeProviderRecord;
     model?: string;
   } | null {
-    const resolved = this.resolveSystemAssistantRuntimeForEngine(preferredAgentId);
+    const resolved = this.resolveSystemAssistantRuntimeForEngine(preferredAgentId, opts);
     if (!resolved.provider || !resolved.agent) return null;
     return {
       agent: resolved.agent,
@@ -10182,13 +10189,16 @@ export class AgentEngine {
     return `${providerId}\0${model?.trim() ?? ""}`;
   }
 
-  private buildQuickExternalRuntimeCandidates(preferredAgentId?: string): {
+  private buildQuickExternalRuntimeCandidates(
+    preferredAgentId?: string,
+    opts?: { allowKeylineFallback?: boolean },
+  ): {
     agent: AgentProfile;
     provider: RuntimeProviderRecord;
     model?: string;
     key: string;
   }[] {
-    const primary = this.pickQuickExternalRuntime(preferredAgentId);
+    const primary = this.pickQuickExternalRuntime(preferredAgentId, opts);
     if (!primary) return [];
 
     const out: {
@@ -10229,8 +10239,8 @@ export class AgentEngine {
       agy: 4,
       dsh: 5,
     };
-    const fallbackProviders = this.store.workspace
-      .listProviders()
+    const allProviders = this.store.workspace.listProviders();
+    const fallbackProviders = allProviders
       .filter((p) =>
         p.available
         && getProviderSlotMeta(p).poolRole !== "disabled"
@@ -10244,11 +10254,30 @@ export class AgentEngine {
       pushCandidate(provider, buildSystemAssistantSyntheticAgent(provider, defaultModel), defaultModel);
     }
 
+    // For active approval safety review, pure Keyline AI users (and fallback when local CLIs are in cooldown)
+    // can also use signed-in Keyline AI as the last candidate.
+    if (opts?.allowKeylineFallback) {
+      const keylineFallback = allProviders.find((p) =>
+        p.id === KEYLINE_RUNTIME_ID
+        && p.available
+        && getProviderSlotMeta(p).poolRole !== "disabled");
+      if (keylineFallback) {
+        const defaultModel = typeof (keylineFallback.config as Record<string, unknown> | undefined)?.model === "string"
+          ? String((keylineFallback.config as Record<string, unknown>).model).trim() || undefined
+          : undefined;
+        pushCandidate(keylineFallback, buildSystemAssistantSyntheticAgent(keylineFallback, defaultModel), defaultModel);
+      }
+    }
+
     return out;
   }
 
-  private getHealthyQuickExternalRuntimes(preferredAgentId?: string, now = Date.now()) {
-    const candidates = this.buildQuickExternalRuntimeCandidates(preferredAgentId);
+  private getHealthyQuickExternalRuntimes(
+    preferredAgentId?: string,
+    now = Date.now(),
+    opts?: { allowKeylineFallback?: boolean },
+  ) {
+    const candidates = this.buildQuickExternalRuntimeCandidates(preferredAgentId, opts);
     const healthy = candidates.filter((candidate) => {
       if (getProviderSlotMeta(candidate.provider).poolRole === "disabled") return false;
       const quotaHealth = this.runtimeQuota.getQuickHealth(candidate.provider, now);
@@ -10295,7 +10324,13 @@ export class AgentEngine {
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
-    opts?: { timeoutMs?: number; keylineOnly?: boolean; usageToolId?: string; validate?: (text: string) => boolean },
+    opts?: {
+      timeoutMs?: number;
+      keylineOnly?: boolean;
+      allowKeylineFallback?: boolean;
+      usageToolId?: string;
+      validate?: (text: string) => boolean;
+    },
   ): Promise<{ text: string | null; providerName?: string; model?: string; allInCooldown?: boolean }> {
     // A user can explicitly choose Keyline for this single draft. Do not change global
     // system-assistant settings or retry this request through an unrequested provider.
@@ -10304,7 +10339,9 @@ export class AgentEngine {
       const only = [{ agent: buildSystemAssistantSyntheticAgent(provider), provider,
         key: this.quickRuntimeCandidateKey(provider.id), model: undefined }];
       return { candidates: only, healthy: only };
-    })() : this.getHealthyQuickExternalRuntimes(preferredAgentId);
+    })() : this.getHealthyQuickExternalRuntimes(preferredAgentId, Date.now(), {
+      allowKeylineFallback: opts?.allowKeylineFallback,
+    });
     if (candidates.length === 0) return { text: null };
     if (healthy.length === 0) return { text: null, allInCooldown: true };
 
@@ -10423,7 +10460,7 @@ export class AgentEngine {
     userPrompt: string,
     signal?: AbortSignal,
     preferredAgentId?: string,
-    opts?: { timeoutMs?: number; usageToolId?: string },
+    opts?: { timeoutMs?: number; allowKeylineFallback?: boolean; usageToolId?: string },
   ): Promise<string | null> {
     const res = await this.completeQuickExternalTextDetailed(systemPrompt, userPrompt, signal, preferredAgentId, opts);
     return res.text;
@@ -11147,7 +11184,7 @@ export class AgentEngine {
     const command = typeof detail.command === "string" ? detail.command.trim() : "";
     if (!command || detail.shouldAiExplain !== true) return {};
     if (detail.aiCommandExplanation && typeof detail.aiCommandExplanation === "object") return {};
-    if (!this.pickQuickExternalRuntime()) return {};
+    if (!this.pickQuickExternalRuntime(undefined, { allowKeylineFallback: true })) return {};
 
     const timeoutMs = 15_000;
     const controller = new AbortController();
@@ -11165,7 +11202,7 @@ export class AgentEngine {
 
     try {
       const result = await generateApprovalExplanationWithCompleter(
-        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs }),
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs, allowKeylineFallback: true }),
         {
           actionKind: input.actionKind,
           title: input.title,
@@ -11238,6 +11275,7 @@ export class AgentEngine {
     const toolName = typeof detail.toolName === "string" && detail.toolName.trim() ? detail.toolName.trim() : undefined;
     const toolInput = typeof detail.toolInput === "string" && detail.toolInput.trim() ? detail.toolInput.trim() : undefined;
     const requestType = typeof detail.requestType === "string" ? detail.requestType : undefined;
+    const mcpApprovalKind = typeof detail.mcpApprovalKind === "string" ? detail.mcpApprovalKind : undefined;
     const upstreamAutoReviewed = detail.upstreamAutoReviewed === true;
     const staticAutoApproveDecision = typeof detail.staticAutoApproveDecision === "string"
       ? detail.staticAutoApproveDecision
@@ -11294,6 +11332,7 @@ export class AgentEngine {
       safetyMode: input.safetyMode,
       actionKind: input.perm.actionKind,
       requestType,
+      mcpApprovalKind,
       command: command || undefined,
       paths,
       networkHost,
@@ -11390,7 +11429,11 @@ export class AgentEngine {
       this.aiAutoApproveCache.delete(cachedKey);
     }
 
-    const { candidates: quickCandidates, healthy: healthyQuickRuntimes } = this.getHealthyQuickExternalRuntimes(undefined, now);
+    const { candidates: quickCandidates, healthy: healthyQuickRuntimes } = this.getHealthyQuickExternalRuntimes(
+      undefined,
+      now,
+      { allowKeylineFallback: true },
+    );
     if (quickCandidates.length === 0) {
       return staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch && !upstreamAutoReviewed && !isHardRedlineCommand
         ? { decision: "approved" }
@@ -11452,6 +11495,7 @@ export class AgentEngine {
         async (sys, usr, sig) => {
           const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, {
             timeoutMs: reviewTimeoutMs,
+            allowKeylineFallback: true,
             validate: (raw) => parseAutoApprovalReviewOutput(raw) !== null,
           });
           if (detailed.providerName) pickedProviderName = detailed.providerName;
@@ -11479,6 +11523,7 @@ export class AgentEngine {
           signal: controller.signal,
           safetyMode: input.safetyMode,
           requestType,
+          mcpApprovalKind,
           upstreamAutoReviewed,
           allowSecondPassOverride,
         },
@@ -14377,18 +14422,25 @@ export class AgentEngine {
           engineLabel: input.providerName,
         });
       if (autoApproved) return autoApproved;
-      if (input.safetyMode === "auto_approve" && !networkHost) {
-        if (input.perm.detail?.inWorkspaceEdit === true) {
-          return { status: "approved", chosenOptionId: "accept" };
-        }
-        if (
-          command
-          && input.perm.actionKind !== "external_send"
-          && isStrictlySafeReadOnlyShellCommand(command)
-          && !hasUnownedShellRemoval(command, { cwd })
-        ) {
-          return { status: "approved", chosenOptionId: "accept" };
-        }
+      if (!networkHost && input.perm.detail?.readOnlyFastAllow === true) {
+        return { status: "approved", chosenOptionId: "accept" };
+      }
+      if (
+        (input.safetyMode === "auto_approve" || input.safetyMode === "workspace_write")
+        && !networkHost
+        && input.perm.detail?.inWorkspaceEdit === true
+      ) {
+        return { status: "approved", chosenOptionId: "accept" };
+      }
+      if (
+        input.safetyMode === "auto_approve"
+        && !networkHost
+        && command
+        && input.perm.actionKind !== "external_send"
+        && isStrictlySafeReadOnlyShellCommand(command)
+        && !hasUnownedShellRemoval(command, { cwd })
+      ) {
+        return { status: "approved", chosenOptionId: "accept" };
       }
     }
 
@@ -14995,10 +15047,13 @@ export class AgentEngine {
         };
       }
 
-      const { healthy } = this.getHealthyQuickExternalRuntimes();
+      const { healthy } = this.getHealthyQuickExternalRuntimes(undefined, Date.now(), { allowKeylineFallback: true });
       const completer = healthy.length > 0
         ? async (sys: string, usr: string, sig?: AbortSignal) => {
-            const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, { timeoutMs: curateTimeoutMs });
+            const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, {
+              timeoutMs: curateTimeoutMs,
+              allowKeylineFallback: true,
+            });
             return detailed.text;
           }
         : null;

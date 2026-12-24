@@ -1,7 +1,6 @@
 import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
@@ -31,7 +30,7 @@ import {
   hasUnownedShellRemoval,
   isAlwaysApprovalChoice,
   isExternalSendShellCommand,
-  isSensitiveReadOnlyPath,
+  isFileEditWithinAuthorizedWorkspace,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
@@ -269,7 +268,11 @@ export interface CodexAppServerLaunchOptions {
   safetyMode: ExecutionSafetyMode;
   signalProcessTree: (child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) => void;
   killGracefully: (child: ChildProcessWithoutNullStreams) => void;
-  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+  appendCodexMcpServerFlags: (
+    target: string[],
+    extraServers?: readonly AgentMcpServerConfig[],
+    safetyMode?: ExecutionSafetyMode,
+  ) => void;
   formatCliFailureMessage: (raw: unknown, exitCode?: number | null) => string;
   /** When set, reattaches to a still-running broker-hosted Codex App Server process after a planned restart. */
   reattachState?: BrokerAdapterAttachState;
@@ -286,9 +289,14 @@ export function buildCodexAppServerSpawnArgs(params: {
   mcpEndpoint?: RuntimeLaunchRequest["mcpEndpoint"];
   mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
   extraMcpServers?: readonly AgentMcpServerConfig[];
+  safetyMode?: ExecutionSafetyMode;
   quickMode?: boolean;
   reasoningEffort?: ReasoningEffortLevel;
-  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+  appendCodexMcpServerFlags: (
+    target: string[],
+    extraServers?: readonly AgentMcpServerConfig[],
+    safetyMode?: ExecutionSafetyMode,
+  ) => void;
 }): string[] {
   const args = [
     "app-server",
@@ -314,16 +322,9 @@ export function buildCodexAppServerSpawnArgs(params: {
     );
   }
   if (params.mcpInjectMode === "codex_config" && params.extraMcpServers?.length) {
-    params.appendCodexMcpServerFlags(args, params.extraMcpServers);
+    params.appendCodexMcpServerFlags(args, params.extraMcpServers, params.safetyMode);
   }
   return args;
-}
-
-function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
-  const absRoot = resolve(rootDir);
-  const absTarget = resolve(targetPath);
-  const rel = relative(absRoot, absTarget);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 /**
@@ -336,20 +337,7 @@ export function isCodexFileChangeWithinAuthorizedWorkspace(
   cwd: string,
   extraWritableDirs: readonly string[] = [],
 ): boolean {
-  const roots = [cwd, ...extraWritableDirs].map((d) => d.trim()).filter(Boolean);
-  if (roots.length === 0) return false;
-  const checkPath = (raw: string): boolean => {
-    const clean = raw.trim();
-    if (!clean || isSensitiveReadOnlyPath(clean)) return false;
-    const abs = isAbsolute(clean) ? resolve(clean) : resolve(cwd, clean);
-    if (isSensitiveReadOnlyPath(abs)) return false;
-    return roots.some((root) => isPathWithinRoot(abs, root));
-  };
-  if (grantRoot && !checkPath(grantRoot)) return false;
-  if (paths.length > 0) {
-    return paths.every(checkPath);
-  }
-  return Boolean(grantRoot);
+  return isFileEditWithinAuthorizedWorkspace(paths, grantRoot, cwd, extraWritableDirs);
 }
 
 export function mapSafetyModeToCodexAppServerPolicy(
@@ -825,6 +813,7 @@ export async function runCodexViaAppServer(
       mcpEndpoint: request.mcpEndpoint,
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
+      safetyMode,
       quickMode: request.quickMode,
       reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
@@ -847,6 +836,7 @@ export async function runCodexViaAppServer(
       mcpEndpoint: request.mcpEndpoint,
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
+      safetyMode,
       quickMode: request.quickMode,
       reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
@@ -1334,7 +1324,7 @@ export async function runCodexViaAppServer(
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const itemId = typeof params.itemId === "string" ? params.itemId.trim() : "";
         const itemPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
-        const inWorkspaceEdit = safetyMode === "auto_approve"
+        const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
           && activeApprovalsReviewer !== "auto_review"
           && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, extraWritableDirs);
         const title = grantRoot
@@ -1450,7 +1440,7 @@ export async function runCodexViaAppServer(
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const fileChanges = asRecord(params.fileChanges) ?? {};
         const paths = Object.keys(fileChanges);
-        const inWorkspaceEdit = safetyMode === "auto_approve"
+        const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
           && activeApprovalsReviewer !== "auto_review"
           && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, extraWritableDirs);
         const decision = await askUser({
@@ -1519,7 +1509,7 @@ export async function runCodexViaAppServer(
             ? `允许 MCP 工具 ${boundText(parsed.toolTitle, 64)} 继续操作`
             : `允许 MCP 服务 ${parsed.serverName} 继续操作`;
         const decision = await askUser({
-          actionKind: "system_change",
+          actionKind: parsed.approvalKind === "mcp_tool_call" ? "external_send" : "system_change",
           title,
           summary: parsed.message,
           allowSession: parsed.canPersistApproval,

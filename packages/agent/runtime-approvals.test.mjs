@@ -127,7 +127,12 @@ test("auto_approve routes Codex and Claude through Keyline unified approval brai
     safetyMode: "auto_approve",
   });
   const pmIdx = claudeArgs.indexOf("--permission-mode");
-  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "acceptEdits");
+  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "default");
+  const atIdx = claudeArgs.indexOf("--allowedTools");
+  assert.ok(atIdx >= 0);
+  assert.equal(claudeArgs[atIdx + 1].includes("Edit"), false);
+  assert.equal(claudeArgs[atIdx + 1].includes("Write"), false);
+  assert.equal(claudeArgs[atIdx + 1].includes("WebFetch"), false);
 
   // Regular non-destructive command allowed under auto_approve
   assert.equal(
@@ -2329,12 +2334,18 @@ rl.on("line", (line) => {
   const mixedCallbacks = [];
   await adapter.run({
     ...makeReq("mixed-qa", "SCENARIO_MIXED_NATIVE_QA", async request => {
-      mixedCallbacks.push(request.detail.command);
-      return "rejected";
+      mixedCallbacks.push({
+        command: request.detail.command,
+        staticAllow: request.detail.staticAutoApproveDecision === "allow",
+      });
+      return request.detail.staticAutoApproveDecision === "allow" ? "approved" : "rejected";
     }),
     executionSafetyMode: "auto_approve",
   }, event => mixedEvents.push(event));
-  assert.deepEqual(mixedCallbacks, ["rm -f DemoTests/TempSnapshot.swift"]);
+  assert.deepEqual(mixedCallbacks, [
+    { command: "xcodebuild -scheme Demo test", staticAllow: true },
+    { command: "rm -f DemoTests/TempSnapshot.swift", staticAllow: false },
+  ]);
   assert.deepEqual(JSON.parse(mixedEvents.find(event => event.type === "completed").finalText), {
     qa: { outcome: "selected", optionId: "allow_1" },
     cleanup: { outcome: "selected", optionId: "reject_1" },

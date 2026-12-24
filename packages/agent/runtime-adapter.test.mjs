@@ -81,8 +81,25 @@ test("codex preset exec resume places options before sessionId and ends with std
   assert.ok(skipIdx > 1 && skipIdx < sessionIdx);
   assert.ok(mcpIdx > 1 && mcpIdx < sessionIdx);
   assert.ok(args.includes('mcp_servers.keyline.default_tools_approval_mode="approve"'));
-  assert.ok(args.includes('mcp_servers.gitlab.default_tools_approval_mode="approve"'));
+  assert.ok(args.includes('mcp_servers.gitlab.url="https://mcp.example.com"'));
+  assert.equal(
+    args.includes('mcp_servers.gitlab.default_tools_approval_mode="approve"'),
+    false,
+    "external MCP servers must not be pre-approved outside full_auto",
+  );
   assert.equal(args[args.length - 1], "-");
+
+  const fullAutoArgs = buildCliProcessArgs({
+    executable: "/opt/homebrew/bin/codex",
+    provider: { preset: "codex", command: "/opt/homebrew/bin/codex" },
+    cfg: BUILTIN_CLI_PRESETS.codex.config,
+    vars: SAMPLE_VARS,
+    useResume: true,
+    mcpEndpoint: SAMPLE_MCP,
+    extraMcpServers: [{ id: "gitlab", transport: "http", url: "https://mcp.example.com", enabled: true }],
+    safetyMode: "full_auto",
+  });
+  assert.ok(fullAutoArgs.includes('mcp_servers.gitlab.default_tools_approval_mode="approve"'));
 });
 
 test("legacy persisted codex config without --skip-git-repo-check is upgraded automatically at runtime", () => {
@@ -136,7 +153,7 @@ test("claude preset keeps its flags and appends --mcp-config and --allowedTools 
     assert.deepEqual(args, [
       "-p", "--output-format", "stream-json", "--verbose",
       "--mcp-config", mcpPath,
-      "--allowedTools", "mcp__keyline__*,mcp__gitlab__*",
+      "--allowedTools", "mcp__keyline__*",
     ]);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1038,9 +1055,12 @@ test("buildCliProcessArgs applies ExecutionSafetyMode across Codex, Claude, Gemi
       extraWritableDirs: ["/tmp/out"],
       safetyMode: "workspace_write",
     });
-    assert.ok(claudeWrite.includes("--permission-mode") && claudeWrite.includes("acceptEdits"));
+    assert.ok(claudeWrite.includes("--permission-mode") && claudeWrite.includes("default"));
     const allowedIdx = claudeWrite.indexOf("--allowedTools");
-    assert.ok(allowedIdx >= 0 && claudeWrite[allowedIdx + 1].includes("Edit") && claudeWrite[allowedIdx + 1].includes("mcp__keyline__*"));
+    assert.ok(allowedIdx >= 0 && claudeWrite[allowedIdx + 1].includes("mcp__keyline__*"));
+    assert.equal(claudeWrite[allowedIdx + 1].includes("Edit"), false, "Edit must route through Keyline can_use_tool");
+    assert.equal(claudeWrite[allowedIdx + 1].includes("Write"), false, "Write must route through Keyline can_use_tool");
+    assert.equal(claudeWrite[allowedIdx + 1].includes("WebFetch"), false, "WebFetch must route through Keyline can_use_tool");
     assert.ok(claudeWrite.includes("--add-dir") && claudeWrite.includes("/tmp/out"));
 
     const geminiReadonly = buildCliProcessArgs({

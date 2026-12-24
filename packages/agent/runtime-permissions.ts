@@ -1,3 +1,4 @@
+import { isAbsolute, relative, resolve } from "node:path";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 import {
   boundText,
@@ -778,6 +779,9 @@ export function sanitizeRuntimePermissionDetail(
   if (typeof safe.inWorkspaceEdit === "boolean") {
     compact.inWorkspaceEdit = safe.inWorkspaceEdit;
   }
+  if (typeof safe.readOnlyFastAllow === "boolean") {
+    compact.readOnlyFastAllow = safe.readOnlyFastAllow;
+  }
   if (typeof safe.staticAutoApproveDecision === "string") {
     compact.staticAutoApproveDecision = safe.staticAutoApproveDecision;
   }
@@ -974,7 +978,13 @@ export function classifyRuntimePermissionAction(
   kindRaw = "",
   rawInput?: unknown,
   safetyMode: ExecutionSafetyMode = "workspace_write",
-  opts?: { editActionKind?: ApprovalActionKind; cwd?: string; foreignMcp?: boolean },
+  opts?: {
+    editActionKind?: ApprovalActionKind;
+    cwd?: string;
+    extraWritableDirs?: readonly string[];
+    paths?: readonly string[];
+    foreignMcp?: boolean;
+  },
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
@@ -983,36 +993,35 @@ export function classifyRuntimePermissionAction(
     : (rawInput !== undefined ? JSON.stringify(rawInput) : "");
   const haystack = `${titleLower} ${kind} ${inputText}`.toLowerCase();
 
-  const nativeMcpDecision = opts?.foreignMcp
-    ? undefined : classifyKeylineNativeMcpPermission(titleLower, safetyMode, rawInput, kind === "mcp");
+  if (opts?.foreignMcp) {
+    if (safetyMode === "readonly") return { decision: "reject", actionKind: "external_send" };
+    if (safetyMode === "full_auto") return { decision: "allow", actionKind: "external_send" };
+    return { decision: "ask", actionKind: "external_send" };
+  }
+
+  const nativeMcpDecision = classifyKeylineNativeMcpPermission(titleLower, safetyMode, rawInput, kind === "mcp");
   if (nativeMcpDecision) return nativeMcpDecision;
 
   const explicitShellCommand = extractShellCommandFromInput(rawInput);
   const effectiveShellCommand = explicitShellCommand
     ?? ((kind === "execute" || !kind) && looksLikeShellCommandTitle(title) ? title.trim() : undefined);
-  const isFileReadKind = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind);
+  const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
+  const isWebFetchOp = /^(?:fetch|webfetch)/.test(kind)
+    || (!effectiveShellCommand && !isExecKind && /\bwebfetch\b/.test(haystack));
+  const isFileReadKind = /^(read|search|list|glob|grep|inspect|think|websearch)/.test(kind);
   const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
 
   let isExternalSend = false;
   let isExtensionWrite = false;
   let isCrossChannel = false;
 
-  if (isFileReadKind) {
+  if (isFileReadKind || isWebFetchOp) {
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
   } else if (isFileEditKind) {
     // Only flag genuine system/host config edits (like /etc/hosts or settings_write/config_write),
     // NOT ordinary repo source files whose filenames contain `plugin`, `extension`, or `hosts`.
     // When no explicit file path is present in rawInput, fall back to title intent matching.
-    const hasExplicitFilePath = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
-      ? Boolean(
-          (rawInput as Record<string, unknown>).Path
-          ?? (rawInput as Record<string, unknown>).path
-          ?? (rawInput as Record<string, unknown>).file_path
-          ?? (rawInput as Record<string, unknown>).filePath
-          ?? (rawInput as Record<string, unknown>).TargetFile
-          ?? (rawInput as Record<string, unknown>).targetFile,
-        )
-      : false;
+    const hasExplicitFilePath = extractFileEditPathsFromInput(rawInput).length > 0 || Boolean(opts?.paths?.length);
     isExtensionWrite = /(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])|\b(?:install_package|settings_write|config_write)\b/.test(haystack)
       || (!hasExplicitFilePath && EXTENSION_WRITE_ACTION_RE.test(titleLower));
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
@@ -1036,17 +1045,25 @@ export function classifyRuntimePermissionAction(
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(haystack);
   }
 
-  const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
   const isReadOnlyOp = isFileReadKind
-    || (!effectiveShellCommand && !isExecKind
-      && /\b(read_file|view_file|list_dir|grep|glob|search|read|webfetch|websearch)\b/.test(haystack)
+    || (!effectiveShellCommand && !isExecKind && !isWebFetchOp
+      && /\b(read_file|view_file|list_dir|grep|glob|search|read|websearch)\b/.test(haystack)
       && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack));
   const isEditOp = isFileEditKind
     || (!effectiveShellCommand && !isExecKind
       && /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
       && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
 
-  const editActionKind = opts?.editActionKind ?? "outside_cwd_write";
+  const editPaths = isEditOp
+    ? [...new Set([...(opts?.paths ?? []), ...extractFileEditPathsFromInput(rawInput)])]
+    : [];
+  const isOutsideWorkspaceEdit = isEditOp && (
+    opts?.cwd
+      ? (editPaths.length > 0 && !isFileEditWithinAuthorizedWorkspace(editPaths, undefined, opts.cwd, opts.extraWritableDirs))
+      : editPaths.some((p) => /^(?:\/|\.\.(?:[\\/]|$)|~(?:[\\/]|$)|[A-Za-z]:[\\/])/.test(p))
+  );
+
+  const editActionKind = isOutsideWorkspaceEdit ? "outside_cwd_write" : (opts?.editActionKind ?? "outside_cwd_write");
   const actionKind: ApprovalActionKind = isExternalSend
     ? "external_send"
     : isExtensionWrite
@@ -1055,12 +1072,14 @@ export function classifyRuntimePermissionAction(
         ? "cross_channel_history"
         : isEditOp
           ? editActionKind
-          : "destructive_command";
+          : isWebFetchOp
+            ? "system_change"
+            : "destructive_command";
 
   // Check sensitive path access on file read/edit tools before fast-allowing
   const touchesSensitivePath = (isReadOnlyOp || isEditOp) && SENSITIVE_READONLY_PATH_RE.test(inputText);
   if (safetyMode === "readonly") {
-    if (isReadOnlyOp && !touchesSensitivePath && !isCrossChannel && !isExternalSend) {
+    if ((isReadOnlyOp || isWebFetchOp) && !touchesSensitivePath && !isCrossChannel && !isExternalSend) {
       return { decision: "allow", actionKind };
     }
     return { decision: "reject", actionKind };
@@ -1069,6 +1088,8 @@ export function classifyRuntimePermissionAction(
   if (touchesSensitivePath) return { decision: "ask", actionKind: isEditOp ? "system_change" : "destructive_command" };
   if (isReadOnlyOp) return { decision: "allow", actionKind };
   if (safetyMode === "full_auto") return { decision: "allow", actionKind };
+  if (isWebFetchOp) return { decision: "ask", actionKind: "system_change" };
+  if (isOutsideWorkspaceEdit) return { decision: "ask", actionKind: "outside_cwd_write" };
   if (safetyMode === "auto_approve") {
     const destructiveTarget = effectiveShellCommand ?? haystack;
     const destructiveRisk = classifyDestructiveCommandRisk(destructiveTarget, { cwd: opts?.cwd });
@@ -1629,11 +1650,88 @@ function extractStrictKeylineMcpEnvelope(rawInput?: unknown): { tool: string } |
   return { tool };
 }
 
+function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
+  const absRoot = resolve(rootDir);
+  const absTarget = resolve(targetPath);
+  const rel = relative(absRoot, absTarget);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function extractFileEditPathsFromInput(rawInput?: unknown): string[] {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return [];
+  const obj = rawInput as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of ["file_path", "filePath", "path", "Path", "TargetFile", "targetFile", "notebook_path", "notebookPath"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) out.push(val.trim());
+  }
+  if (Array.isArray(obj.paths)) {
+    for (const item of obj.paths) {
+      if (typeof item === "string" && item.trim()) out.push(item.trim());
+    }
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Verifies whether a file edit / patch approval request stays strictly inside
+ * Keyline's authorized workspace roots and avoids sensitive credential or OS config files.
+ */
+export function isFileEditWithinAuthorizedWorkspace(
+  paths: readonly string[],
+  grantRoot: string | undefined,
+  cwd: string,
+  extraWritableDirs: readonly string[] = [],
+): boolean {
+  const roots = [cwd, ...extraWritableDirs].map((d) => d.trim()).filter(Boolean);
+  if (roots.length === 0) return false;
+  const checkPath = (raw: string): boolean => {
+    const clean = raw.trim();
+    if (!clean || isSensitiveReadOnlyPath(clean)) return false;
+    if (/(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])/i.test(clean)) return false;
+    const abs = isAbsolute(clean) ? resolve(clean) : resolve(cwd, clean);
+    if (isSensitiveReadOnlyPath(abs)) return false;
+    if (/^\/(?:etc|system|usr\/local\/bin|library\/launch)(?:\/|$)/i.test(abs)) return false;
+    return roots.some((root) => isPathWithinRoot(abs, root));
+  };
+  if (grantRoot && !checkPath(grantRoot)) return false;
+  if (paths.length > 0) {
+    return paths.every(checkPath);
+  }
+  return Boolean(grantRoot);
+}
+
+export function isStrictKeylineMcpEnvelope(title: string, rawInput?: unknown): boolean {
+  const titleLower = title.toLowerCase();
+  if (extractShellCommandFromInput(rawInput) || !/^mcp tool\s/.test(titleLower)) {
+    return false;
+  }
+  const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
+  return Boolean(
+    strictEnvelope
+    && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`
+    && (
+      isKeylineOwnedTempTool(strictEnvelope.tool)
+      || strictEnvelope.tool === "workspace_read_command"
+      || strictEnvelope.tool === "call_mcp_tool"
+    ),
+  );
+}
+
 export function shouldDeferAutoApproveToAiReviewer(
   title: string,
   kindRaw = "",
   rawInput?: unknown,
+  opts?: {
+    cwd?: string;
+    extraWritableDirs?: readonly string[];
+    paths?: readonly string[];
+    foreignMcp?: boolean;
+  },
 ): boolean {
+  if (opts?.foreignMcp) {
+    return true;
+  }
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
   if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp")) {
@@ -1646,19 +1744,8 @@ export function shouldDeferAutoApproveToAiReviewer(
   // Keyline's LocalMcpBridge enforces strict ownership tokens, read-only sandboxes,
   // and host-side approval cards internally, so deferring these envelopes to the AI
   // reviewer causes truncation / opaque-ID false escalations.
-  if (!extractShellCommandFromInput(rawInput) && /^mcp tool\s/.test(titleLower)) {
-    const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
-    if (
-      strictEnvelope
-      && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`
-      && (
-        isKeylineOwnedTempTool(strictEnvelope.tool)
-        || strictEnvelope.tool === "workspace_read_command"
-        || strictEnvelope.tool === "call_mcp_tool"
-      )
-    ) {
-      return false;
-    }
+  if (isStrictKeylineMcpEnvelope(title, rawInput)) {
+    return false;
   }
   const inputText = typeof rawInput === "string"
     ? rawInput
@@ -1667,9 +1754,14 @@ export function shouldDeferAutoApproveToAiReviewer(
   const explicitShellCommand = extractShellCommandFromInput(rawInput);
   const effectiveShellCommand = explicitShellCommand
     ?? ((kind === "execute" || !kind) && looksLikeShellCommandTitle(title) ? title.trim() : undefined);
-  const isFileReadKind = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind);
-  const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
   const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
+  const isWebFetchOp = /^(?:fetch|webfetch)/.test(kind)
+    || (!effectiveShellCommand && !isExecKind && /\bwebfetch\b/.test(haystack));
+  if (isWebFetchOp) {
+    return true;
+  }
+  const isFileReadKind = /^(read|search|list|glob|grep|inspect|think|websearch)/.test(kind);
+  const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
 
   const touchesSensitivePath = (isFileReadKind || isFileEditKind) && SENSITIVE_READONLY_PATH_RE.test(inputText);
   if (touchesSensitivePath) {
@@ -1678,7 +1770,7 @@ export function shouldDeferAutoApproveToAiReviewer(
 
   const isReadOnlyOp = isFileReadKind
     || (!effectiveShellCommand && !isExecKind
-      && /\b(read_file|view_file|list_dir|grep|glob|search|read|webfetch|websearch)\b/.test(haystack)
+      && /\b(read_file|view_file|list_dir|grep|glob|search|read|websearch)\b/.test(haystack)
       && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack));
   if (isReadOnlyOp && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
     return false;
@@ -1690,6 +1782,13 @@ export function shouldDeferAutoApproveToAiReviewer(
       && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
   const isSensitiveEdit = /(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])|\b(?:install_package|settings_write|config_write)\b/.test(haystack);
   if (isEditOp && !isSensitiveEdit && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
+    const editPaths = [...new Set([...(opts?.paths ?? []), ...extractFileEditPathsFromInput(rawInput)])];
+    if (opts?.cwd) {
+      return !isFileEditWithinAuthorizedWorkspace(editPaths, undefined, opts.cwd, opts.extraWritableDirs);
+    }
+    if (editPaths.some((p) => /^(?:\/|\.\.(?:[\\/]|$)|~(?:[\\/]|$)|[A-Za-z]:[\\/])/.test(p))) {
+      return true;
+    }
     return false;
   }
 
