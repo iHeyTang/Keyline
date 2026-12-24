@@ -119,29 +119,124 @@ function DeviceRemarkEditor({ device, onClose, onSaved }: {
   );
 }
 
+export type AccountLoadPhase = "loading" | "ready" | "error";
+
+export async function loadAccountCloudStatus(params: {
+  hasSnapshot: () => boolean;
+  skipLocalSnapshot?: boolean;
+  fetchStatus: (args?: { refreshMeta?: boolean; refreshDevices?: boolean }) => Promise<CloudStatusSnapshotView>;
+  onSnapshot: (status: CloudStatusSnapshotView, source: "local" | "refresh") => boolean;
+}): Promise<void> {
+  if (!params.skipLocalSnapshot && !params.hasSnapshot()) {
+    const cached = await params.fetchStatus();
+    if (!params.onSnapshot(cached, "local")) return;
+  }
+  const fresh = await params.fetchStatus({ refreshMeta: true, refreshDevices: true });
+  params.onSnapshot(fresh, "refresh");
+}
+
+function didCloudAccountChange(
+  prev: CloudStatusSnapshotView | null,
+  next: CloudStatusSnapshotView,
+): boolean {
+  if (!prev) return false;
+  return (
+    prev.signedIn !== next.signedIn
+    || prev.user?.id !== next.user?.id
+    || prev.serverUrl !== next.serverUrl
+  );
+}
+
 export function AccountSettings({
+  initialCloudStatus,
   onOpenBackup,
   onOpenServices,
 }: {
+  initialCloudStatus?: CloudStatusSnapshotView | null;
   onOpenBackup?: () => void;
   onOpenServices?: () => void;
 }) {
   const { tr } = useI18n();
-  const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(() => initialCloudStatus ?? null);
+  const [loadPhase, setLoadPhase] = useState<AccountLoadPhase>(() => (initialCloudStatus ? "ready" : "loading"));
+  const [loadErrorMessage, setLoadErrorMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
   const [remarkTarget, setRemarkTarget] = useState<{ deviceId: string; account: string }>();
   const showNotice = useNotice();
   const setError = useNotice("error");
+  const cloudStatusRef = useRef<CloudStatusSnapshotView | null>(initialCloudStatus ?? null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const snapshotVersionRef = useRef(0);
+  const userActionVersionRef = useRef(0);
 
-  const load = useCallback(async () => {
-    try {
-      const status = await workspaceRpc<CloudStatusSnapshotView>("cloud_status_get", { refreshMeta: true, refreshDevices: true });
-      setCloudStatus(status);
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : trCurrent("读取账号状态失败。", "Failed to load account status."));
+  const applyCloudStatus = useCallback((
+    next: CloudStatusSnapshotView,
+    options?: { userAction?: boolean },
+  ) => {
+    const accountChanged = didCloudAccountChange(cloudStatusRef.current, next);
+    snapshotVersionRef.current += 1;
+    if (options?.userAction || accountChanged) {
+      userActionVersionRef.current += 1;
     }
+    cloudStatusRef.current = next;
+    setCloudStatus(next);
+    setLoadPhase("ready");
+    setLoadErrorMessage("");
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialCloudStatus || cloudStatusRef.current) return;
+    applyCloudStatus(initialCloudStatus);
+  }, [applyCloudStatus, initialCloudStatus]);
+
+  const load = useCallback(async (options?: { skipLocalSnapshot?: boolean }) => {
+    const seq = ++loadSeqRef.current;
+    const startSnapshotVersion = snapshotVersionRef.current;
+    const startUserActionVersion = userActionVersionRef.current;
+    if (!cloudStatusRef.current) {
+      setLoadPhase("loading");
+      setLoadErrorMessage("");
+    }
+    try {
+      await loadAccountCloudStatus({
+        hasSnapshot: () => Boolean(cloudStatusRef.current),
+        skipLocalSnapshot: options?.skipLocalSnapshot,
+        fetchStatus: (args) => workspaceRpc<CloudStatusSnapshotView>("cloud_status_get", args ?? {}),
+        onSnapshot: (status, source) => {
+          if (!mountedRef.current || loadSeqRef.current !== seq || userActionVersionRef.current !== startUserActionVersion) {
+            return false;
+          }
+          if (source === "local" && snapshotVersionRef.current !== startSnapshotVersion) {
+            return true;
+          }
+          applyCloudStatus(status);
+          return true;
+        },
+      });
+    } catch (failure) {
+      if (!mountedRef.current || loadSeqRef.current !== seq || userActionVersionRef.current !== startUserActionVersion) return;
+      const message = failure instanceof Error && failure.message
+        ? failure.message
+        : typeof failure === "string" && failure.trim()
+          ? failure
+          : trCurrent("读取账号状态失败。", "Failed to load account status.");
+      if (!cloudStatusRef.current) {
+        setLoadPhase("error");
+        setLoadErrorMessage(message);
+      } else {
+        setError(message);
+      }
+    }
+  }, [applyCloudStatus, setError]);
 
   useEffect(() => {
     void load();
@@ -152,7 +247,7 @@ export function AccountSettings({
     let dispose: UnlistenFn | undefined;
     void listen<CloudStatusSnapshotView>("cloud-state-update", ({ payload }) => {
       if (!mounted || !payload) return;
-      setCloudStatus(payload);
+      applyCloudStatus(payload);
     }).then((unlisten) => {
       if (mounted) dispose = unlisten;
       else unlisten();
@@ -161,7 +256,7 @@ export function AccountSettings({
       mounted = false;
       dispose?.();
     };
-  }, []);
+  }, [applyCloudStatus]);
 
   const handleRefreshDevices = async () => {
     setBusy(true);
@@ -169,7 +264,7 @@ export function AccountSettings({
     showNotice("");
     try {
       const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_devices_refresh");
-      if (res?.status) setCloudStatus(res.status);
+      if (res?.status) applyCloudStatus(res.status, { userAction: true });
       showNotice(tr("已刷新在线设备状态。", "Refreshed online device status."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("刷新设备列表失败。", "Failed to refresh device list."));
@@ -184,7 +279,7 @@ export function AccountSettings({
     showNotice("");
     try {
       const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_device_kick", { deviceId });
-      if (res?.status) setCloudStatus(res.status);
+      if (res?.status) applyCloudStatus(res.status, { userAction: true });
       showNotice(tr("已下线设备「{deviceName}」。", "Signed out device \"{deviceName}\".", { deviceName }));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("踢出设备失败。", "Failed to sign out device."));
@@ -211,7 +306,7 @@ export function AccountSettings({
         ...(chosenOptionId ? { chosenOptionId } : {}),
       });
       if (res?.status && typeof res.status === "object" && "signedIn" in res.status) {
-        setCloudStatus(res.status);
+        applyCloudStatus(res.status, { userAction: true });
       }
       showNotice(
         status === "approved"
@@ -237,7 +332,7 @@ export function AccountSettings({
     showNotice("");
     try {
       const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_logout");
-      setCloudStatus(next);
+      applyCloudStatus(next, { userAction: true });
       showNotice(tr("已退出 Keyline 账号，本机数据均完整保留。", "Signed out of your Keyline account. All local data remains intact."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("退出登录失败。", "Failed to sign out."));
@@ -257,7 +352,24 @@ export function AccountSettings({
 
   return (
     <div className="settings-page sync-page">
-      {!signedIn ? (
+      {!cloudStatus ? (
+        loadPhase === "error" ? (
+          <SettingsGroup>
+            <SettingsRow
+              label={tr("暂时无法读取账号状态", "Could not load account status")}
+              description={loadErrorMessage || tr("请检查连接后重试。", "Check your connection and try again.")}
+            >
+              <Button variant="capsule" size="small" onClick={() => void load()}>
+                {tr("重试", "Retry")}
+              </Button>
+            </SettingsRow>
+          </SettingsGroup>
+        ) : (
+          <p className="settings-note" role="status">
+            {tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}
+          </p>
+        )
+      ) : !signedIn ? (
         <SettingsGroup>
           <div className="account-welcome-card">
             <div className="account-welcome-head">
@@ -314,13 +426,13 @@ export function AccountSettings({
                 size="small"
                 onClick={() => openKeylineAccountAuthModal({
                   onSuccess: (next) => {
-                    setCloudStatus(next);
+                    applyCloudStatus(next, { userAction: true });
                     showNotice(
                       tr("欢迎使用 Keyline，{name}。", "Welcome to Keyline, {name}.", {
                         name: next.user?.displayName || next.user?.email || trCurrent("Keyline 用户", "Keyline User"),
                       }),
                     );
-                    void load();
+                    void load({ skipLocalSnapshot: true });
                   },
                 })}
               >
@@ -484,8 +596,12 @@ export function AccountSettings({
             <DeviceRemarkEditor
               device={editingDevice}
               onClose={() => setRemarkTarget(undefined)}
-              onSaved={status => setCloudStatus(current => current?.serverUrl === status.serverUrl
-                && current.user?.id === status.user?.id ? status : current)}
+              onSaved={status => {
+                const current = cloudStatusRef.current;
+                if (current?.serverUrl === status.serverUrl && current.user?.id === status.user?.id) {
+                  applyCloudStatus(status, { userAction: true });
+                }
+              }}
             />
           )}
 
