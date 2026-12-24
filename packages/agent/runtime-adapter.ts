@@ -2503,6 +2503,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     this.ownedAcpBridge?.dispose();
   }
 
+  evictProvider(providerId: string): void {
+    this.externalAcpBridge?.evictProvider(providerId);
+    this.ownedAcpBridge?.evictProvider(providerId);
+  }
+
   probe(provider: RuntimeProviderRecord): Promise<RuntimeProbeResult> {
     return probeLocalProvider(provider);
   }
@@ -3742,6 +3747,40 @@ function acpPromptStopReason(result: Record<string, unknown> | undefined): strin
   return typeof raw === "string" ? raw.trim().toLowerCase() : "";
 }
 
+export function formatAcpRpcError(err: Record<string, unknown>): string {
+  const rawMessage = typeof err.message === "string" ? err.message.trim() : "";
+  const code = typeof err.code === "number" && Number.isFinite(err.code) ? err.code : undefined;
+  let detail = "";
+  const data = err.data;
+  if (typeof data === "string") {
+    detail = data.trim();
+  } else if (data && typeof data === "object") {
+    const rec = data as Record<string, unknown>;
+    const picked = [rec.details, rec.message, rec.error, rec.reason]
+      .find((v): v is string => typeof v === "string" && v.trim().length > 0);
+    if (picked) {
+      detail = picked.trim();
+    } else {
+      try {
+        const serialized = JSON.stringify(data);
+        if (serialized && serialized !== "{}" && serialized !== "[]") {
+          detail = boundText(serialized, 500);
+        }
+      } catch { /* ignore */ }
+    }
+  }
+  const base = rawMessage || "ACP 请求失败。";
+  const parts: string[] = [];
+  if (detail && !base.includes(detail)) {
+    parts.push(code !== undefined ? `${base} (${code}): ${detail}` : `${base}: ${detail}`);
+  } else if (code !== undefined && /^(?:internal error|invalid params|method not found|server error)$/i.test(base)) {
+    parts.push(`${base} (${code})`);
+  } else {
+    parts.push(base);
+  }
+  return boundText(parts.join(" "), 800);
+}
+
 export function classifyAcpPermissionRequest(
   title: string,
   params: Record<string, unknown>,
@@ -3820,6 +3859,7 @@ interface AcpActiveTurn {
 
 interface AcpPooledProcess {
   key: string;
+  providerId?: string;
   child?: ChildProcessWithoutNullStreams;
   stdoutLines?: ReturnType<typeof createInterface>;
   stderrLines?: ReturnType<typeof createInterface>;
@@ -3856,6 +3896,16 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       this.destroyEntry(entry);
     }
     this.pool.clear();
+  }
+
+  evictProvider(providerId: string): void {
+    const target = providerId.trim();
+    if (!target) return;
+    for (const entry of [...this.pool.values()]) {
+      if (entry.providerId === target || entry.key.startsWith(`["${target}",`)) {
+        this.destroyEntry(entry);
+      }
+    }
   }
 
   clearSessionAllowedKeys(): void {
@@ -3993,7 +4043,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         entry.activeTurn?.touchTimeout();
         entry.pending.delete(frame.id);
         if (frame.error && typeof frame.error === "object") {
-          waiter.reject(new Error(String((frame.error as { message?: unknown }).message ?? "ACP 请求失败。")));
+          entry.activeTurn?.emit({
+            type: "cli_log",
+            stream: "stderr",
+            line: boundText(`[acp-error] ${line}`, MAX_LOG_LINE_BYTES),
+          });
+          waiter.reject(new Error(formatAcpRpcError(frame.error as Record<string, unknown>)));
         } else {
           waiter.resolve(frame.result);
         }
@@ -4324,20 +4379,32 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             options: splitNote ? options.filter(option => option.kind !== "reject_always") : options,
           });
         })();
+        return;
+      }
+      if (turn.acceptingPromptUpdates) {
+        turn.emit({ type: "cli_log", stream: "stdout", line: boundText(line, MAX_LOG_LINE_BYTES) });
       }
     };
 
-    const onError = () => {
+    const onError = (err?: unknown) => {
       if (entry.detachedForRestart) return;
       entry.alive = false;
       try { entry.sandboxCleanup?.(); } catch { /* ignore */ }
       entry.sandboxCleanup = undefined;
-      for (const waiter of entry.pending.values()) waiter.reject(new Error("ACP 进程启动失败。"));
+      const detail = err instanceof Error && err.message ? err.message : (typeof err === "string" && err.trim() ? err.trim() : "");
+      if (entry.activeTurn && entry.pending.size > 0) {
+        entry.activeTurn.emit({
+          type: "cli_log",
+          stream: "stderr",
+          line: boundText(`[acp-error] ACP 进程启动失败${detail ? `：${detail}` : "。"}`, MAX_LOG_LINE_BYTES),
+        });
+      }
+      for (const waiter of entry.pending.values()) waiter.reject(new Error(detail ? `ACP 进程启动失败：${detail}` : "ACP 进程启动失败。"));
       entry.pending.clear();
       if (this.pool.get(entry.key) === entry) this.pool.delete(entry.key);
     };
 
-    const onExit = () => {
+    const onExit = (code?: number | null, signal?: NodeJS.Signals | null) => {
       if (entry.detachedForRestart) return;
       entry.alive = false;
       try { entry.sandboxCleanup?.(); } catch { /* ignore */ }
@@ -4346,7 +4413,20 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         clearTimeout(entry.idleTimer);
         entry.idleTimer = undefined;
       }
-      for (const waiter of entry.pending.values()) waiter.reject(new Error("ACP 进程提前退出。"));
+      const suffix = typeof code === "number"
+        ? `（退出码 ${code}）`
+        : signal
+          ? `（信号 ${signal}）`
+          : "";
+      const exitMessage = `ACP 进程提前退出${suffix}。`;
+      if (entry.activeTurn && entry.pending.size > 0) {
+        entry.activeTurn.emit({
+          type: "cli_log",
+          stream: "stderr",
+          line: `[acp-exit] ${exitMessage}`,
+        });
+      }
+      for (const waiter of entry.pending.values()) waiter.reject(new Error(exitMessage));
       entry.pending.clear();
       if (this.pool.get(entry.key) === entry) this.pool.delete(entry.key);
     };
@@ -4355,8 +4435,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       entry.brokerHandle.setListeners({
         onStdoutLine,
         onStderrLine,
-        onError: () => onError(),
-        onExit: () => onExit(),
+        onError: (err) => onError(err),
+        onExit: (code, signal) => onExit(code, signal),
       });
     } else if (entry.child && entry.stdoutLines && entry.stderrLines) {
       entry.stderrLines.on("line", onStderrLine);
@@ -4368,6 +4448,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
   private async acquireOrSpawn(
     key: string,
+    providerId: string,
     executable: string,
     launchArgs: string[],
     cwd: string,
@@ -4417,6 +4498,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     if (brokerHandle) {
       entry = {
         key,
+        providerId,
         brokerHandle,
         pending: new Map(),
         nextRpcId: 1,
@@ -4441,6 +4523,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       const stderrLines = createInterface({ input: child.stderr, crlfDelay: Infinity });
       entry = {
         key,
+        providerId,
         child,
         stdoutLines,
         stderrLines,
@@ -4700,6 +4783,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
       entry = await this.acquireOrSpawn(
         poolKey,
+        request.provider.id,
         executable,
         launchArgs,
         request.cwd,
