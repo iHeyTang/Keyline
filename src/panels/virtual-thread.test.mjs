@@ -85,3 +85,38 @@ test("navigation to a clamped edge and measurement converge on the same render w
     assert.deepEqual(threadWindow(layout, y, 400), threadWindow(layout, windowTop(layout, 400, actual), 400));
   }
 });
+
+test("virtual rows omit folded autonomous rounds and anchor the tail with a stable group key", () => {
+  const entry = (id, taskId) => ({ kind: "entry", entry: { id, kind: "timeline", item: { id, taskId } } });
+  const items = [
+    { kind: "entry", entry: { kind: "root_report", id: "root-report" } },
+    entry("mail-cmd-1", "root"),
+    entry("followup:f2", "f2"),
+    entry("mail-cmd-2", "root"),
+    entry("followup:f3", "f3"),
+  ];
+  const presentations = new Map([
+    ["mail-cmd-1", { kind: "system_notice" }],
+    ["followup:f2", { kind: "followup" }],
+    ["mail-cmd-2", { kind: "system_notice" }],
+    ["followup:f3", { kind: "followup" }],
+  ]);
+  const group = {
+    id: "autowork:root",
+    anchorEntryId: "followup:f3",
+    phase: "delivered",
+    tailStreamingFinal: false,
+    taskIds: ["root", "f2", "f3"],
+    rounds: [{ taskId: "root" }, { taskId: "f2" }, { taskId: "f3" }],
+  };
+  const autonomousWork = {
+    groups: [group],
+    groupByAnchorEntryId: new Map([["followup:f3", group]]),
+    foldedEntryIds: new Set(["root-report", "mail-cmd-1", "followup:f2", "mail-cmd-2"]),
+    groupByTaskId: new Map([["root", group], ["f2", group], ["f3", group]]),
+  };
+  const visible = matterThreadRows(items, presentations, "root", true, autonomousWork);
+  assert.deepEqual(visible.map((row) => row.key), ["root", "autowork:root"]);
+  assert.equal(visible[1].taskId, "f3");
+  assert.deepEqual(visible[1].foldedTaskIds, ["root", "f2", "f3"]);
+});

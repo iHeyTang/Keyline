@@ -25,6 +25,14 @@ import { useConversationStreamScroll } from "../../panels/conversation-stream-sc
 import { useI18n } from "../../shared/i18n.ts";
 import { dedupeTurnArtifacts } from "../../shared/matter-artifacts.ts";
 import {
+  buildAutonomousWorkHeadline,
+  buildMatterAutonomousWorkModel,
+  formatAutonomousDurationLabel,
+  getAutonomousRecentRounds,
+  type MatterAutonomousWorkGroup,
+} from "../../shared/matter-autonomous-work.ts";
+import { formatCompactTokens } from "../../../packages/agent/execution-trace.ts";
+import {
   canMarkMatterComplete,
   canShelveMatter,
   formatWaitingSummary,
@@ -107,7 +115,7 @@ import {
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
-import { MobileAssistantMessage, MobileExecutionTrace } from "./MobileExecutionTrace.tsx";
+import { MobileAssistantMessage, MobileExecutionTrace, type MobileTraceProps } from "./MobileExecutionTrace.tsx";
 import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
 import { mergeMatterThreadPage, mergeMatterThreadRefresh } from "../../shared/matter-thread-page.ts";
 
@@ -181,6 +189,286 @@ function MobileSystemNoticeRow({ notice }: { notice: SystemNoticePresentation })
           {detailText}
         </div>
       )}
+    </div>
+  );
+}
+
+function MobileAutonomousWorkRow({
+  group,
+  sender,
+  authorName,
+  matterDocs,
+  artifactsById,
+  entryDocsById,
+  hasSubsequent,
+  interactionState,
+  workstationOnline,
+  executionTrace,
+  renderArtifactChips,
+  renderInlineDocs,
+  onOpenLink,
+  onRetryTask,
+}: {
+  group: MatterAutonomousWorkGroup;
+  sender?: ReturnType<MobileWorkspaceStore["agentsById"]["get"]>;
+  authorName: string;
+  matterDocs: readonly MatterDocument[];
+  artifactsById: ReadonlyMap<string, Artifact>;
+  entryDocsById?: ReadonlyMap<string, readonly MatterDocument[]>;
+  hasSubsequent: boolean;
+  interactionState: MatterInteractionState;
+  workstationOnline: boolean;
+  executionTrace: (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) => MobileTraceProps;
+  renderArtifactChips: (arts: readonly Artifact[]) => ReactNode;
+  renderInlineDocs: (docs: readonly MatterDocument[] | undefined) => ReactNode;
+  onOpenLink?: (href: string) => void;
+  onRetryTask?: (targetTaskId: string) => Promise<void> | void;
+}) {
+  const { tr } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+
+  const tail = group.rounds[group.rounds.length - 1]!;
+  const isRunningPhase = group.phase === "running";
+  const isWaitingPhase = group.phase === "waiting";
+  const isInProgress = isRunningPhase || isWaitingPhase;
+  const isDelivered = group.phase === "delivered";
+  const isIncomplete = group.phase === "incomplete";
+  const isTailFailed = tail.status === "failed";
+  const isTailInterrupted = tail.status === "interrupted";
+  const isTailStopped = tail.status === "stopped";
+
+  const headline = useMemo(() => buildAutonomousWorkHeadline(group), [group]);
+  const recentProgress = useMemo(() => getAutonomousRecentRounds(group, 2), [group]);
+
+  const chainDocs = useMemo(() => {
+    const seen = new Set<string>();
+    const docs: MatterDocument[] = [];
+    for (let i = group.rounds.length - 1; i >= 0; i -= 1) {
+      const list = entryDocsById?.get(group.rounds[i]!.entry.id);
+      if (!list?.length) continue;
+      for (const doc of list) {
+        if (seen.has(doc.id)) continue;
+        seen.add(doc.id);
+        docs.push(doc);
+      }
+    }
+    return docs;
+  }, [group.rounds, entryDocsById]);
+
+  const deliverableBody = useMemo(() => {
+    if (tail.body) return tail.body;
+    if (isDelivered && chainDocs.length === 0) {
+      for (let i = group.rounds.length - 2; i >= 0; i -= 1) {
+        if (group.rounds[i]!.body) return group.rounds[i]!.body;
+      }
+    }
+    return "";
+  }, [tail.body, isDelivered, chainDocs.length, group.rounds]);
+
+  const chainArtifacts = useMemo(() => {
+    const raw: Artifact[] = [];
+    const seen = new Set<string>();
+    for (let i = group.rounds.length - 1; i >= 0; i -= 1) {
+      for (const id of group.rounds[i]!.artifactIds) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        const art = artifactsById.get(id);
+        if (art) raw.push(art);
+      }
+    }
+    return dedupeTurnArtifacts(raw, { replyText: deliverableBody, matterDocs });
+  }, [group.rounds, artifactsById, deliverableBody, matterDocs]);
+
+  const showRecentCompactRail = !expanded && (isWaitingPhase || (isRunningPhase && !group.tailStreamingFinal));
+  const showMainBody = isDelivered || isIncomplete || (isRunningPhase && group.tailStreamingFinal);
+  const showRecovery = isIncomplete
+    && Boolean(tail.taskId)
+    && !hasSubsequent
+    && interactionState === "needs_review";
+
+  const incompletePill = isIncomplete && tail.body
+    ? (isTailInterrupted
+        ? { label: tr("中断前进展", "Before interruption"), tone: "is-warn" }
+        : isTailStopped
+          ? { label: tr("停止前输出", "Before stop"), tone: "is-muted" }
+          : { label: tr("失败前输出", "Before failure"), tone: "is-danger" })
+    : null;
+
+  return (
+    <div className="m-msg-row is-assistant m-autowork-row" data-autonomous-phase={group.phase}>
+      <div className="m-msg-meta">
+        <PartnerAvatar agent={sender} size="xs" />
+        <strong>{authorName}</strong>
+        {incompletePill && <span className={`m-pill ${incompletePill.tone}`}>{incompletePill.label}</span>}
+        {!isInProgress && <time>{formatMobileTime(tail.at)}</time>}
+      </div>
+      <div className="m-bubble-assistant">
+        <button
+          type="button"
+          className="m-autowork-trigger"
+          aria-expanded={expanded}
+          data-running={isInProgress || undefined}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {isInProgress && <span className="m-autowork-dot" aria-hidden="true" />}
+          <span className="m-autowork-headline">
+            <span className="m-autowork-primary">{headline.primary}</span>
+            {headline.secondary && <span className="m-autowork-secondary"> · {headline.secondary}</span>}
+          </span>
+          <span className="m-sys-notice-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+        </button>
+
+        {showRecentCompactRail && (
+          <div className="m-autowork-recent" role="status" aria-live="polite">
+            {recentProgress.hiddenEarlierCount > 0 && (
+              <button
+                type="button"
+                className="m-autowork-earlier"
+                onClick={() => setExpanded(true)}
+              >
+                {tr("已收起前 {count} 轮 · 点此展开全部", "{count} earlier rounds folded · Expand all", {
+                  count: recentProgress.hiddenEarlierCount,
+                })}
+              </button>
+            )}
+            {recentProgress.visibleRounds.map((round) => {
+              const isTailRound = round === tail;
+              const isLive = isTailRound && isInProgress;
+              const metaTag = isTailRound && isWaitingPhase
+                ? (group.activeCommands.length > 0 ? tr("后台运行中", "Running in bg") : tr("监听等待中", "Watching"))
+                : isTailRound && isRunningPhase
+                  ? (round.status === "queued" ? tr("排队中", "Queued") : tr("执行中", "Running"))
+                  : round.outcomeTrigger?.shortLabel ?? formatAutonomousDurationLabel(round.durationMs);
+              const lineText = round.previewText
+                || (isTailRound && isRunningPhase
+                  ? (round.status === "queued" ? tr("排队等待续跑…", "Queued to resume…") : tr("正在推进…", "Working…"))
+                  : isTailRound && isWaitingPhase && group.activeCommands[0]?.label
+                    ? tr("后台执行：{label}", "Running: {label}", { label: group.activeCommands[0].label })
+                    : round.wokenBy?.fullLabel || tr("正在推进…", "Working…"));
+              return (
+                <button
+                  key={round.entry.id}
+                  type="button"
+                  className="m-autowork-recent-item"
+                  data-live={isLive || undefined}
+                  onClick={() => setExpanded(true)}
+                >
+                  <span className="m-autowork-recent-top">
+                    <strong>{tr("第 {n} 轮", "Round {n}", { n: round.roundNumber })}</strong>
+                    {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                  </span>
+                  <span className="m-autowork-recent-text">{lineText}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {expanded && (
+          <div className="m-autowork-drawer" role="region" aria-label={tr("自主推进全过程", "Autonomous work rounds")}>
+            {group.rounds.map((round) => {
+              const isTailRound = round === tail;
+              const roundDur = formatAutonomousDurationLabel(round.durationMs);
+              const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
+              const suppressBody = isTailRound && (isDelivered || (isRunningPhase && group.tailStreamingFinal));
+              return (
+                <div key={round.entry.id} className="m-autowork-step">
+                  {round.wokenBy && (
+                    <div className="m-autowork-wake">
+                      <span>{round.wokenBy.fullLabel}</span>
+                      <time>{formatMobileTime(round.wokenBy.at)}</time>
+                    </div>
+                  )}
+                  <div className="m-autowork-round-card">
+                    <div className="m-autowork-round-head">
+                      <strong>{tr("第 {n} 轮", "Round {n}", { n: round.roundNumber })}</strong>
+                      {isTailRound && isDelivered && (
+                        <span className="m-pill is-ready">{tr("最终交付", "Final")}</span>
+                      )}
+                      <span className="m-autowork-round-stats">
+                        {formatMobileTime(round.at)}
+                        {roundDur ? ` · ${roundDur}` : ""}
+                        {roundTok ? ` · ${roundTok}` : ""}
+                      </span>
+                    </div>
+                    {round.runSummary && (
+                      <MobileExecutionTrace
+                        key={round.runSummary.runId}
+                        {...executionTrace(round.runSummary, round.entry.runSegment, round.entry.id)}
+                      />
+                    )}
+                    {round.body && !suppressBody && (
+                      <div className="m-autowork-round-body">
+                        <MobileMarkdown
+                          text={round.body}
+                          streaming={round.status === "running"}
+                          superseded={!isTailRound || hasSubsequent}
+                          onOpenLink={onOpenLink}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {showMainBody && (
+          <>
+            {deliverableBody ? (
+              <>
+                <MobileMarkdown
+                  text={deliverableBody}
+                  streaming={isRunningPhase}
+                  superseded={hasSubsequent}
+                  onOpenLink={onOpenLink}
+                />
+                {showRecovery ? (
+                  <div style={{ marginTop: 10 }}>
+                    <MobileRecoveryCard
+                      status={isTailFailed ? "failed" : isTailInterrupted ? "interrupted" : "stopped"}
+                      error={tail.error}
+                      canRetry={workstationOnline && Boolean(onRetryTask)}
+                      onRetry={onRetryTask ? () => onRetryTask(tail.taskId) : undefined}
+                    />
+                  </div>
+                ) : isIncomplete ? (
+                  <p className="m-terminal-note" role="status">
+                    {tail.error?.trim() || (
+                      isTailInterrupted
+                        ? tr("因应用关闭或重启而中断，以上为中断前的进展。", "Interrupted. Above is the progress before interruption.")
+                        : isTailStopped
+                          ? tr("已停止。", "Stopped.")
+                          : tr("未能完成，以上为失败前的输出。", "Could not complete. Above is the output before failure.")
+                    )}
+                  </p>
+                ) : null}
+              </>
+            ) : showRecovery ? (
+              <MobileRecoveryCard
+                status={isTailFailed ? "failed" : isTailInterrupted ? "interrupted" : "stopped"}
+                error={tail.error}
+                canRetry={workstationOnline && Boolean(onRetryTask)}
+                onRetry={onRetryTask ? () => onRetryTask(tail.taskId) : undefined}
+              />
+            ) : isIncomplete ? (
+              <p className="m-terminal-note" role="status">
+                {tail.error?.trim() || (
+                  isTailStopped
+                    ? tr("已停止", "Stopped")
+                    : isTailFailed
+                      ? tr("未能顺利完成", "Could not complete")
+                      : tr("运行已中断", "Run interrupted")
+                )}
+              </p>
+            ) : null}
+          </>
+        )}
+
+        {renderArtifactChips(chainArtifacts)}
+        {renderInlineDocs(chainDocs)}
+      </div>
     </div>
   );
 }
@@ -362,6 +650,46 @@ export function MobileMatterThread({
   );
   const allEntries = threadModel?.entries ?? [];
 
+  const entryPresentations = useMemo(() => {
+    const map = new Map<string, MatterTimelinePresentation>();
+    for (const entry of allEntries) {
+      if (entry.kind === "timeline") {
+        map.set(entry.item.id, classifyMatterTimelineItem(entry.item, presentationCtx));
+      }
+    }
+    return map;
+  }, [allEntries, presentationCtx]);
+
+  const autonomousWork = useMemo(() => (
+    matter && threadModel
+      ? buildMatterAutonomousWorkModel({
+          matter,
+          entries: allEntries,
+          presentations: entryPresentations,
+          runsByTask: xray?.runsByTask ?? {},
+          rootRunSummary: rootRun,
+          activeAsyncCommands: xray?.activeAsyncCommands ?? matter.activeAsyncCommands ?? [],
+          activeWakeupWatches: (xray?.activeWakeupWatches ?? matter.activeWakeupWatches ?? []).filter((w) => w.status === "active"),
+        })
+      : {
+          groups: [],
+          groupByAnchorEntryId: new Map<string, MatterAutonomousWorkGroup>(),
+          foldedEntryIds: new Set<string>(),
+          groupByTaskId: new Map<string, MatterAutonomousWorkGroup>(),
+        }
+  ), [
+    matter,
+    threadModel,
+    allEntries,
+    entryPresentations,
+    xray?.runsByTask,
+    rootRun,
+    xray?.activeAsyncCommands,
+    matter?.activeAsyncCommands,
+    xray?.activeWakeupWatches,
+    matter?.activeWakeupWatches,
+  ]);
+
   return (
     <>
       {historyControl}
@@ -398,6 +726,34 @@ export function MobileMatterThread({
 
         const { entry, entryIndex } = threadItem;
         const entries = allEntries;
+
+        if (autonomousWork.foldedEntryIds.has(entry.id)) {
+          return null;
+        }
+        const autonomousGroup = autonomousWork.groupByAnchorEntryId.get(entry.id);
+        if (autonomousGroup) {
+          const sender = store.agentsById.get(autonomousGroup.agentId) ?? owner;
+          const authorName = sender?.name ?? owner?.name ?? tr("负责伙伴", "Lead Partner");
+          return (
+            <MobileAutonomousWorkRow
+              key={autonomousGroup.id}
+              group={autonomousGroup}
+              sender={sender}
+              authorName={authorName}
+              matterDocs={matterDocs}
+              artifactsById={artifactsById}
+              entryDocsById={entryDocsById}
+              hasSubsequent={hasSubsequentConversationAfter(entries, entryIndex)}
+              interactionState={interactionState}
+              workstationOnline={store.workstationOnline}
+              executionTrace={executionTrace}
+              renderArtifactChips={renderArtifactChips}
+              renderInlineDocs={renderInlineDocs}
+              onOpenLink={onOpenLink}
+              onRetryTask={onRetryTask}
+            />
+          );
+        }
 
         if (entry.kind === "root_report" && matter?.task.result?.text) {
           const rootReportArtifacts = dedupeTurnArtifacts(
