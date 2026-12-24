@@ -2,9 +2,18 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { personalGrants, type ComputeLedgerItem, type ComputeUsageItem, type ServicePlan, type ServiceResult, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
+import {
+  formatMediaKindLabel,
+  formatMediaModelLabel,
+  formatMediaSourceEngineLabel,
+  type MediaCatalogCategorySnapshot,
+  type MediaCatalogSnapshot,
+  type OfficialMediaKind,
+} from "../../packages/agent/media-provenance.ts";
 import { Button } from "../../packages/ui/index.js";
 import { PersonalFiles } from "../panels/TeamFiles";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
+import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useNotice } from "../shared/FloatingNotice";
 import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, formatNumber, tr, useI18n } from "../shared/i18n";
@@ -99,6 +108,20 @@ function usageSourceLabel(item: ComputeUsageItem) {
   return tr("免费体验额度", "Free trial");
 }
 
+function usageTitleLabel(item: ComputeUsageItem) {
+  const sourceEngine = formatMediaSourceEngineLabel(item.mediaSource);
+  if (item.category && item.category !== "chat") {
+    const kindText = formatMediaKindLabel(item.category, tr);
+    const modelText = item.publicModel ? formatMediaModelLabel(item.publicModel) : tr("官方媒体", "Official Media");
+    const core = `${modelText} · ${kindText}`;
+    return sourceEngine ? `${core}（${sourceEngine}）` : core;
+  }
+  if (item.category === "chat") {
+    return tr("Keyline AI 对话", "Keyline AI Chat");
+  }
+  return usageSourceLabel(item);
+}
+
 function ComputeHistory({ ledger, usage }: { ledger?: ComputeLedgerItem[]; usage?: ComputeUsageItem[] }) {
   const { tr } = useI18n();
   const hasLedger = (ledger?.length ?? 0) > 0;
@@ -133,22 +156,101 @@ function ComputeHistory({ ledger, usage }: { ledger?: ComputeLedgerItem[]; usage
         {hasUsage && (
           <div className="service-history-group">
             <div className="service-history-heading">{tr("近期消耗", "Recent consumption")}</div>
-            {usage!.slice(0, 8).map(item => (
-              <div key={item.id} className="service-history-row">
-                <div>
-                  <strong>{usageSourceLabel(item)}</strong>
-                  <span>{formatDateTime(item.createdAt, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}</span>
+            {usage!.slice(0, 8).map(item => {
+              const title = usageTitleLabel(item);
+              const funding = usageSourceLabel(item);
+              const timeText = formatDateTime(item.createdAt, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+              return (
+                <div key={item.id} className="service-history-row">
+                  <div>
+                    <strong>{title}</strong>
+                    <span>{title === funding ? timeText : `${funding} · ${timeText}`}</span>
+                  </div>
+                  <div className="service-history-amount">
+                    <strong>{item.costCny > 0 ? "-" + formatCny(item.costCny) : formatCny(0)}</strong>
+                    {item.state === "reserved" && <span>{tr("计费中", "Pending")}</span>}
+                  </div>
                 </div>
-                <div className="service-history-amount">
-                  <strong>{item.costCny > 0 ? "-" + formatCny(item.costCny) : formatCny(0)}</strong>
-                  {item.state === "reserved" && <span>{tr("计费中", "Pending")}</span>}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
     </details>
+  );
+}
+
+function OfficialMediaCatalog({ catalog }: { catalog?: MediaCatalogSnapshot | null }) {
+  const { tr } = useI18n();
+  const [copiedModel, setCopiedModel] = useState("");
+  const copyTimer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+  }, []);
+
+  if (!catalog || !catalog.available) return null;
+
+  const categories: Array<{ kind: OfficialMediaKind; data: MediaCatalogCategorySnapshot }> = [
+    { kind: "image", data: catalog.images },
+    { kind: "video", data: catalog.videos },
+    { kind: "music", data: catalog.music },
+    { kind: "speech", data: catalog.speech },
+  ];
+
+  const handleCopyModel = (modelId: string) => {
+    void copyTextToClipboard(modelId).then(() => {
+      setCopiedModel(modelId);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => setCopiedModel(""), 1600);
+    }).catch(() => {});
+  };
+
+  return (
+    <SettingsGroup title={tr("Keyline 官方多媒体能力", "Keyline Official Media")}>
+      <div className="service-media-intro">
+        {tr(
+          "Keyline AI 直接可用；Codex、Claude Code、Antigravity 等支持 MCP 的外部引擎默认走各自能力，对话中点名以下模型（或引擎无对应能力）时会自动调用，共用当前账号算力。",
+          "Available directly in Keyline AI. External MCP engines (Codex, Claude Code, Antigravity, etc.) keep their own defaults and call these models when you name them or when the engine lacks that capability, sharing your Keyline compute balance.",
+        )}
+      </div>
+      {categories.map(({ kind, data }) => (
+        <SettingsRow
+          key={kind}
+          label={formatMediaKindLabel(kind, tr)}
+          description={data.enabled
+            ? tr("点击模型标签可复制名称，在任意引擎对话中点名即可使用", "Click a model badge to copy its ID and mention it in any engine")
+            : tr("当前云端暂未配置该品类上游模型", "No upstream models enabled on this server yet")}
+        >
+          {data.enabled ? (
+            <div className="service-media-chips">
+              {data.models.map((model) => {
+                const isDefault = data.defaultModel === model.id && data.models.length > 1;
+                const isCopied = copiedModel === model.id;
+                return (
+                  <button
+                    key={model.id}
+                    type="button"
+                    className="service-media-chip"
+                    data-default={isDefault || undefined}
+                    title={tr("点击复制模型 ID：{id}", "Click to copy model ID: {id}", { id: model.id })}
+                    onClick={() => handleCopyModel(model.id)}
+                  >
+                    <span>{model.displayName}</span>
+                    {isCopied ? (
+                      <small>{tr("已复制", "Copied")}</small>
+                    ) : isDefault ? (
+                      <small>{tr("默认", "Default")}</small>
+                    ) : null}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="service-media-empty">{tr("未启用", "Off")}</span>
+          )}
+        </SettingsRow>
+      ))}
+    </SettingsGroup>
   );
 }
 
@@ -313,8 +415,9 @@ function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
   );
 }
 
-export function ServiceOverview({ result, busy, resourceRequest, view, onRefresh, onLogin }: ServiceNavigation & {
+export function ServiceOverview({ result, mediaCatalog, busy, resourceRequest, view, onRefresh, onLogin }: ServiceNavigation & {
   result?: ServiceResult;
+  mediaCatalog?: MediaCatalogSnapshot | null;
   busy: boolean;
   onRefresh: () => void;
   onLogin: () => void;
@@ -379,6 +482,7 @@ export function ServiceOverview({ result, busy, resourceRequest, view, onRefresh
         {refresh}
       </div>
       <PersonalUsage result={result} />
+      <OfficialMediaCatalog catalog={mediaCatalog} />
       {view !== "usage" && files}
       <ActiveBenefits summary={summary} />
     </div>
@@ -388,6 +492,7 @@ export function ServiceOverview({ result, busy, resourceRequest, view, onRefresh
 export default function ServiceSettings(navigation: ServiceNavigation) {
   const { tr } = useI18n();
   const [result, setResult] = useState<ServiceResult>();
+  const [mediaCatalog, setMediaCatalog] = useState<MediaCatalogSnapshot | null>(null);
   const [busy, setBusy] = useState(true);
   const generation = useRef(0);
   const account = useRef<string | undefined>(undefined);
@@ -396,15 +501,21 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
   const refresh = useCallback(async () => {
     const current = ++generation.current;
     setBusy(true);
-    const next = await invoke<ServiceResult>("agent_workspace_rpc", { method: "cloud_entitlements_get", args: {} })
-      .catch(() => ({ state: "error" } as const));
+    const [next, nextMedia] = await Promise.all([
+      invoke<ServiceResult>("agent_workspace_rpc", { method: "cloud_entitlements_get", args: {} })
+        .catch(() => ({ state: "error" } as const)),
+      invoke<MediaCatalogSnapshot>("agent_workspace_rpc", { method: "cloud_media_catalog_get", args: {} })
+        .catch(() => null),
+    ]);
     if (generation.current !== current) return;
     if (next.state === "ready") {
       account.current = next.serverUrl + "|" + next.summary.account.id;
       cloudAccess.current = next.summary.cloud.enabled ?? cloudAccess.current;
+      setMediaCatalog(nextMedia);
     } else if (next.state === "signedOut") {
       account.current = "";
       cloudAccess.current = undefined;
+      setMediaCatalog(null);
     }
     setResult(next);
     setBusy(false);
@@ -460,7 +571,7 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
     }
   }, [result, refresh]);
 
-  return <ServiceOverview {...navigation} result={result} busy={busy} onRefresh={refresh}
+  return <ServiceOverview {...navigation} result={result} mediaCatalog={mediaCatalog} busy={busy} onRefresh={refresh}
     onLogin={() => openKeylineAccountAuthModal({
       contextHint: tr("登录后查看个人权益与用量。", "Sign in to view your benefits and usage."),
       onSuccess: accountChanged,

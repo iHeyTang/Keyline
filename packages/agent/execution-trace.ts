@@ -1,3 +1,4 @@
+import { formatMediaToolStepLabel } from "./media-provenance.ts";
 import {
   isCustomDecisionOptionId,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalStatus, type DecisionOption,
@@ -893,6 +894,9 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
         : "邀请伙伴协助";
     return subject ? `${prefix} · ${truncateText(subject, 48)}` : prefix;
   }
+
+  const officialMediaLabel = formatMediaToolStepLabel(name, rec);
+  if (officialMediaLabel) return officialMediaLabel.title;
 
   if (lower.startsWith("mcp__")) {
     const parts = name.split("__").filter(Boolean);
@@ -1793,6 +1797,32 @@ export function classifyToolExecution(
       kind: "plan",
       title,
       planItems: planItems.length > 0 ? planItems : undefined,
+      status: tool.status,
+      order,
+      startedAt: tool.startedAt,
+      finishedAt: tool.finishedAt,
+      input: tool.input,
+      output: tool.output,
+      error: tool.error,
+      tool,
+    };
+  }
+
+  // 5.5 Official Keyline Media tools (friendly source/model/cost labels across all engines)
+  const officialMediaStep = formatMediaToolStepLabel(
+    tool.name,
+    parsedInput,
+    parsedOutput,
+    tool.status,
+    tr,
+  );
+  if (officialMediaStep) {
+    return {
+      id: `tool-${tool.id}`,
+      kind: lower.startsWith("mcp__") ? "mcp" : "tool",
+      title: officialMediaStep.title,
+      ...(officialMediaStep.subtitle ? { subtitle: officialMediaStep.subtitle } : {}),
+      ...(stepImages ? { images: stepImages } : {}),
       status: tool.status,
       order,
       startedAt: tool.startedAt,

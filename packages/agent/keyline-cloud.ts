@@ -21,6 +21,11 @@ import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { remoteWorkspaceArgs, remoteWorkspaceAttachments, remoteWorkspaceUpdate } from "./remote-workspace.ts";
+import {
+  emptyMediaCatalogSnapshot,
+  parseMediaCatalogSnapshot,
+  type MediaCatalogSnapshot,
+} from "./media-provenance.ts";
 import { readEntitlements, type ServiceSummary } from "./service-entitlements.ts";
 import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";
 
@@ -492,6 +497,8 @@ export class KeylineCloudService {
   private serverCompatibility: CloudServerCompatibilityInfo | null = null;
   private serverCapabilities: Set<string> | null = null;
   private mediaSessionId: string | undefined = randomUUID();
+  private mediaCatalogCache: { accountId: string; snapshot: MediaCatalogSnapshot; fetchedAt: number } | null = null;
+  private mediaCatalogInFlight?: Promise<MediaCatalogSnapshot>;
   // Ephemeral account state only. Older servers do not advertise a paid gate.
   private personalCloudEnabled?: boolean;
   private entitlementFreeRemoteAccess = false;
@@ -619,6 +626,7 @@ export class KeylineCloudService {
       : undefined;
     if (caps) {
       this.serverCapabilities = new Set(caps);
+      this.mediaCatalogCache = null;
     }
     const next: CloudServerCompatibilityInfo = {
       ...(this.serverCompatibility ?? {}),
@@ -757,6 +765,8 @@ export class KeylineCloudService {
     }
     const epoch = ++this.authEpoch;
     this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     this.disconnectRealtime();
     this.state = {
       serverUrl: nextUrl,
@@ -839,6 +849,8 @@ export class KeylineCloudService {
   ): Promise<KeylineCloudStatusSnapshot> {
     const epoch = ++this.authEpoch;
     this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     if (this.state.user && this.state.user.id !== resp.user.id) this.disconnectRealtime();
     if (serverUrl !== this.state.serverUrl) this.serverCapabilities = null;
     this.personalCloudEnabled = undefined;
@@ -1252,6 +1264,49 @@ export class KeylineCloudService {
     return account && `${account}.${this.mediaSessionId}`;
   }
 
+  async getMediaCatalogSnapshot(opts?: { force?: boolean }): Promise<MediaCatalogSnapshot> {
+    await this.init();
+    if (!this.isSignedIn()) return emptyMediaCatalogSnapshot();
+    if (!this.serverCapabilities) {
+      await this.fetchServerMeta().catch(() => {});
+    }
+    const accountId = this.getMediaAccountId();
+    if (!accountId) return emptyMediaCatalogSnapshot();
+    const now = Date.now();
+    if (
+      !opts?.force
+      && this.mediaCatalogCache
+      && this.mediaCatalogCache.accountId === accountId
+      && now - this.mediaCatalogCache.fetchedAt < 60_000
+    ) {
+      return this.mediaCatalogCache.snapshot;
+    }
+    if (!opts?.force && this.mediaCatalogInFlight) {
+      return this.mediaCatalogInFlight;
+    }
+    const pending = (async (): Promise<MediaCatalogSnapshot> => {
+      try {
+        const res = await this.requestMedia(accountId, AbortSignal.timeout(8_000), { kind: "status" });
+        const raw = res.ok ? await res.json().catch(() => null) : null;
+        const snapshot = parseMediaCatalogSnapshot(raw);
+        if (accountId === this.getMediaAccountId()) {
+          this.mediaCatalogCache = { accountId, snapshot, fetchedAt: Date.now() };
+        }
+        return snapshot;
+      } catch {
+        return this.mediaCatalogCache?.accountId === accountId
+          ? this.mediaCatalogCache.snapshot
+          : emptyMediaCatalogSnapshot();
+      }
+    })();
+    this.mediaCatalogInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.mediaCatalogInFlight === pending) this.mediaCatalogInFlight = undefined;
+    }
+  }
+
   private resolveImageCapability(): string {
     return this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
       ? KEYLINE_MEDIA_CATALOG_CAPABILITY
@@ -1596,6 +1651,8 @@ export class KeylineCloudService {
   private async handleLocalSessionInvalidated(reason: string): Promise<void> {
     const epoch = ++this.authEpoch;
     this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     this.disconnectRealtime();
     try {
       await this.clearTokensInKeychain(this.state.serverUrl, epoch);
@@ -1618,6 +1675,8 @@ export class KeylineCloudService {
     const epoch = ++this.authEpoch;
     const serverUrl = this.state.serverUrl;
     this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     const tokens = await this.loadTokensFromKeychain();
     this.assertAuthEpoch(epoch);
     this.disconnectRealtime();

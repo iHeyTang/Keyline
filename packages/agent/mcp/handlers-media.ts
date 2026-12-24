@@ -9,6 +9,12 @@ import {
   KEYLINE_MEDIA_CATALOG_CAPABILITY,
   KEYLINE_MEDIA_VIDEO_CAPABILITY,
 } from "../keyline-cloud.ts";
+import {
+  formatMediaModelLabel,
+  type ArtifactMediaProvenance,
+  type OfficialMediaKind,
+} from "../media-provenance.ts";
+import type { Artifact } from "../protocol.ts";
 import { type McpRunGrant, type McpToolContext, UNHANDLED_MCP_TOOL } from "./types.ts";
 
 const IMAGE_TOOL_NAME = "keyline_generate_image";
@@ -100,6 +106,7 @@ interface SpeechModelSpec {
 
 interface ImageCallState {
   resolvedModel?: string;
+  resolvedDisplayName?: string;
   requestPayload?: Record<string, unknown>;
   sizeMode?: "exact_pixels" | "aspect_resolution";
   requestedSize?: string;
@@ -108,6 +115,7 @@ interface ImageCallState {
 
 interface SpeechCallState {
   resolvedModel?: string;
+  resolvedDisplayName?: string;
   requestPayload?: Record<string, unknown>;
   result?: Promise<unknown>;
 }
@@ -119,6 +127,7 @@ interface PersistedMediaJob {
   taskScope: string;
   requestHash: string;
   model: string;
+  modelLabel?: string;
   status: "queued" | "in_progress" | "completed" | "failed" | "expired";
   artifactId?: string;
   createdAt: number;
@@ -600,6 +609,37 @@ function parseSpeechCatalogStatus(status: Record<string, unknown> | null): {
   };
 }
 
+function resolveUsageCostCny(usage: unknown): number | undefined {
+  if (!usage || typeof usage !== "object" || Array.isArray(usage)) return undefined;
+  const u = usage as Record<string, unknown>;
+  if (typeof u.costCny === "number" && Number.isFinite(u.costCny) && u.costCny > 0) {
+    return Number(u.costCny.toFixed(6));
+  }
+  if (typeof u.chargedTokens === "number" && Number.isFinite(u.chargedTokens) && u.chargedTokens > 0) {
+    return Number((u.chargedTokens / 1_000_000).toFixed(6));
+  }
+  return undefined;
+}
+
+function attachOfficialMediaProvenance(
+  ctx: McpToolContext,
+  grant: McpRunGrant,
+  artifact: Artifact,
+  info: { kind: OfficialMediaKind; model: string; modelLabel?: string; usage?: unknown },
+): Artifact {
+  const costCny = resolveUsageCostCny(info.usage);
+  const provenance: ArtifactMediaProvenance = {
+    provider: "keyline",
+    kind: info.kind,
+    model: info.model,
+    modelLabel: formatMediaModelLabel(info.model, info.modelLabel),
+    ...(costCny !== undefined ? { costCny } : {}),
+    ...(grant.mediaSource ? { source: grant.mediaSource } : {}),
+  };
+  ctx.store.recordArtifactMediaProvenance(artifact.id, provenance);
+  return { ...artifact, mediaProvenance: provenance };
+}
+
 function findModel<T extends { id: string; aliases: string[] }>(models: T[], requested?: string): T | undefined {
   if (!requested) return undefined;
   return models.find(m => m.id === requested || m.aliases.includes(requested));
@@ -741,6 +781,7 @@ async function handleImageTool(
       }
 
       call.resolvedModel = spec.id;
+      call.resolvedDisplayName = spec.displayName;
       call.requestPayload = payload;
       call.sizeMode = spec.sizeMode;
       call.requestedSize = requestedSize;
@@ -782,8 +823,14 @@ async function handleImageTool(
       }
       assertActive();
       signal.throwIfAborted();
-      const artifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
+      const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
         ?? ctx.store.putArtifactFromFile(grant.runId, name, contentType, path);
+      const artifact = attachOfficialMediaProvenance(ctx, grant, rawArtifact, {
+        kind: "image",
+        model: call.resolvedModel ?? model,
+        modelLabel: call.resolvedDisplayName,
+        usage,
+      });
       return {
         id,
         model,
@@ -877,8 +924,14 @@ async function pollAndDeliverVideo(
         await assertMp4FileHeader(path, fileSize);
         assertActive();
         signal.throwIfAborted();
-        const artifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
+        const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
           ?? ctx.store.putArtifactFromFile(grant.runId, name, "video/mp4", path);
+        const artifact = attachOfficialMediaProvenance(ctx, grant, rawArtifact, {
+          kind: "video",
+          model,
+          modelLabel: persisted?.modelLabel,
+          usage: data?.usage,
+        });
         savePersistedJob(ctx, {
           jobId,
           mediaKind: "video",
@@ -886,6 +939,7 @@ async function pollAndDeliverVideo(
           taskScope: persisted?.taskScope ?? grant.rootTaskId ?? grant.taskId ?? grant.channelId,
           requestHash: persisted?.requestHash ?? jobId,
           model,
+          ...(persisted?.modelLabel ? { modelLabel: persisted.modelLabel } : {}),
           status: "completed",
           artifactId: artifact.id,
           createdAt: persisted?.createdAt ?? Date.now(),
@@ -1045,6 +1099,7 @@ async function handleVideoGenerateTool(
     taskScope,
     requestHash,
     model: spec.id,
+    modelLabel: spec.displayName,
     status: initialStatus,
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -1098,8 +1153,14 @@ async function downloadAndDeliverMusic(
     await assertAudioFileHeader(path, fileSize, contentType);
     assertActive();
     signal.throwIfAborted();
-    const artifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
+    const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
       ?? ctx.store.putArtifactFromFile(grant.runId, name, contentType, path);
+    const artifact = attachOfficialMediaProvenance(ctx, grant, rawArtifact, {
+      kind: "music",
+      model,
+      modelLabel: persisted?.modelLabel,
+      usage: data.usage,
+    });
     savePersistedJob(ctx, {
       jobId,
       mediaKind: "music",
@@ -1107,6 +1168,7 @@ async function downloadAndDeliverMusic(
       taskScope: persisted?.taskScope ?? grant.rootTaskId ?? grant.taskId ?? grant.channelId,
       requestHash: persisted?.requestHash ?? jobId,
       model,
+      ...(persisted?.modelLabel ? { modelLabel: persisted.modelLabel } : {}),
       status: "completed",
       artifactId: artifact.id,
       createdAt: persisted?.createdAt ?? Date.now(),
@@ -1345,6 +1407,7 @@ async function handleMusicGenerateTool(
     taskScope,
     requestHash,
     model: spec.id,
+    modelLabel: spec.displayName,
     status: status === "queued" ? "queued" : "in_progress",
     createdAt: Date.now(),
     updatedAt: Date.now(),
@@ -1484,6 +1547,7 @@ async function handleSpeechGenerateTool(
       payload.outputFormat = chosenFormat;
 
       call.resolvedModel = spec.id;
+      call.resolvedDisplayName = spec.displayName;
       call.requestPayload = payload;
     }
 
@@ -1519,8 +1583,14 @@ async function handleSpeechGenerateTool(
       await assertAudioFileHeader(path, fileSize, contentType);
       assertActive();
       signal.throwIfAborted();
-      const artifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
+      const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
         ?? ctx.store.putArtifactFromFile(grant.runId, name, contentType, path);
+      const artifact = attachOfficialMediaProvenance(ctx, grant, rawArtifact, {
+        kind: "speech",
+        model: call.resolvedModel ?? model,
+        modelLabel: call.resolvedDisplayName,
+        usage: receipt?.usage,
+      });
       return {
         id,
         model,

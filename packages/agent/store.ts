@@ -33,7 +33,7 @@ import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
   MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
-  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type ReasoningEffortLevel,
   type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
@@ -57,6 +57,8 @@ const MAX_IN_MEMORY_ARTIFACT_READ_BYTES = 64 * 1024 * 1024;
 const ABNORMAL_EXIT_RECOVERY_SETTING_KEY = "abnormal_exit_recovery_v1";
 const PLANNED_RESTART_CHECKPOINT_SETTING_KEY = "planned_restart_checkpoint_v1";
 const PLANNED_RESTART_CHECKPOINT_TTL_MS = 30 * 60 * 1000;
+const ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY = "keyline_media_artifact_provenance_v1";
+const MAX_MEDIA_PROVENANCE_ENTRIES = 500;
 
 export interface AgentStoreOptions {
   abnormalExitReason?: AbnormalExitReason | "none";
@@ -5331,18 +5333,46 @@ export class AgentStore {
       .all(JSON.stringify(sourceRuns), summary).map(({ artifact_id }) => String(artifact_id));
   }
 
+  private loadArtifactMediaProvenanceMap(): Record<string, ArtifactMediaProvenance> {
+    const raw = this.workspace.getWorkspaceSettingJson<unknown>(ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return raw as Record<string, ArtifactMediaProvenance>;
+  }
+
+  recordArtifactMediaProvenance(artifactId: string, provenance: ArtifactMediaProvenance): void {
+    if (!artifactId) return;
+    const map = { ...this.loadArtifactMediaProvenanceMap(), [artifactId]: provenance };
+    const keys = Object.keys(map);
+    if (keys.length > MAX_MEDIA_PROVENANCE_ENTRIES) {
+      for (const stale of keys.slice(0, keys.length - MAX_MEDIA_PROVENANCE_ENTRIES)) {
+        delete map[stale];
+      }
+    }
+    this.workspace.setWorkspaceSettingJson(ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY, map);
+  }
+
+  private hydrateArtifact<T extends Artifact>(artifact: T, map?: Record<string, ArtifactMediaProvenance>): T {
+    const provenance = (map ?? this.loadArtifactMediaProvenanceMap())[artifact.id];
+    if (!provenance || provenance.provider !== "keyline") return artifact;
+    return { ...artifact, mediaProvenance: provenance };
+  }
+
   artifact(id: string, orgId?: string | null): Artifact {
     const row = this.db.prepare(`
       SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt
       FROM artifacts WHERE id = ? AND (? IS NULL OR org_id IS NULL OR org_id = ?)
     `).get(id, orgId ?? null, orgId ?? null) as Artifact | undefined;
     if (!row) throw new Error("未找到附件。");
-    return row;
+    return this.hydrateArtifact(row);
   }
 
   runArtifacts(runId: string): Artifact[] {
-    return this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id = ? ORDER BY rowid")
+    const rows = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id = ? ORDER BY rowid")
       .all(runId) as unknown as ArtifactRecord[];
+    if (rows.length === 0) return rows;
+    const map = this.loadArtifactMediaProvenanceMap();
+    if (Object.keys(map).length === 0) return rows;
+    return rows.map((row) => this.hydrateArtifact(row, map));
   }
 
   getRunToolImageContext(runId: string): {
