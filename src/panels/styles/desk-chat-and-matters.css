@@ -3706,24 +3706,13 @@
 }
 
 /* ============================================================================
-   Lightweight Autonomous Work Unit (Node-Connected Vertical Timeline)
-   Shows all consecutive autonomous steps inline under one partner header,
-   connected by a vertical timeline running directly through the status dots.
+   Lightweight Autonomous Work Unit (Per-Row Node-Connected Vertical Timeline)
+   Each step is its own VirtualRow so upward pagination keeps exact scroll
+   anchors; adjacent steps in the same chain connect seamlessly across the gap.
    ============================================================================ */
 
 .pp-autowork-secondary {
   opacity: 0.72;
-}
-
-.pp-autowork-timeline {
-  display: flex;
-  flex-direction: column;
-  margin: 0;
-  margin-inline-start: var(--pp-turn-body-indent, 20px);
-  max-width: calc(100% - var(--pp-turn-body-indent, 20px));
-  padding: 0;
-  list-style: none;
-  min-width: 0;
 }
 
 .pp-autowork-tl-step {
@@ -3732,21 +3721,16 @@
   grid-template-columns: 16px minmax(0, 1fr);
   column-gap: 9px;
   align-items: start;
-  padding-bottom: 10px;
   min-width: 0;
 }
 
-.pp-autowork-tl-step:last-child {
-  padding-bottom: 0;
-}
-
-/* Vertical line running directly through the status nodes */
-.pp-autowork-tl-step:not(:last-child)::before {
+/* Vertical line running straight from this step's status node across the row gap to the next step's node */
+.pp-autowork-tl-step[data-has-next="true"]::before {
   content: "";
   position: absolute;
   inset-inline-start: 7.5px;
   top: 19px;
-  bottom: -2px;
+  bottom: calc(-1 * var(--pp-thread-gap, 22px));
   width: 1px;
   background: var(--pp-hairline-strong, rgba(127, 127, 127, 0.24));
   pointer-events: none;
@@ -3780,11 +3764,11 @@
   min-width: 0;
 }
 
-.pp-autowork-timeline .pp-trace-with-header {
+.pp-autowork-tl-content .pp-trace-with-header {
   gap: 4px;
 }
 
-.pp-autowork-timeline .pp-assistant-header,
+.pp-autowork-tl-content .pp-assistant-header,
 .pp-autowork-step-head {
   display: flex;
   align-items: center;
@@ -3794,7 +3778,7 @@
   min-width: 0;
 }
 
-.pp-autowork-timeline .pp-trace-with-header > .pp-trace-rail {
+.pp-autowork-tl-content .pp-trace-with-header > .pp-trace-rail {
   margin: 2px 0 4px 2px;
   padding: 2px 0 2px 12px;
 }

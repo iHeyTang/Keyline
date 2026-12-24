@@ -21,8 +21,8 @@ import {
   buildAutonomousWorkHeadline,
   formatAutonomousDurationLabel,
   formatAutonomousRoundTime,
+  type AutonomousRoundPlacement,
   type AutonomousRoundTrigger,
-  type MatterAutonomousWorkGroup,
 } from "../shared/matter-autonomous-work";
 import type { MatterRunTraceSegment } from "../shared/matter-thread-order";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
@@ -36,8 +36,11 @@ import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 
-export interface AutonomousWorkGroupRowProps {
-  group: MatterAutonomousWorkGroup;
+export interface AutonomousWorkStepRowProps {
+  placement: AutonomousRoundPlacement;
+  collapsed: boolean;
+  hasNext: boolean;
+  onToggleCollapse: (tailTaskId: string) => void;
   matterId: string;
   agent?: AgentProfile;
   owner?: AgentProfile;
@@ -102,8 +105,19 @@ function StepOutcomeTriggerChip({
   );
 }
 
-export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
-  group,
+/**
+ * Renders one step of a multi-round autonomous work chain as its own VirtualRow so
+ * VirtualThread maintains exact per-entry scroll anchoring across upward history prepends:
+ * - `head` (expanded): single Partner avatar + header toggle + first timeline step
+ * - `middle` (expanded): compact timeline step connected vertically to siblings
+ * - `tail` (expanded): final timeline step + final deliverable body + hoisted docs/artifacts + footer
+ * - `tail` (collapsed): single Partner avatar + collapsed header toggle + final deliverable + footer
+ */
+export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
+  placement,
+  collapsed,
+  hasNext,
+  onToggleCollapse,
   matterId,
   agent,
   owner,
@@ -134,13 +148,15 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
   onOpenLink,
   onPreviewArtifact,
   onPreviewToolImage,
-}: AutonomousWorkGroupRowProps) {
+}: AutonomousWorkStepRowProps) {
   const { tr } = useI18n();
-  // Default expanded so all rounds remain visible in a compact vertical timeline;
-  // user can still click the header summary to collapse/expand at any time.
-  const [timelineExpanded, setTimelineExpanded] = useState(true);
-  const [openTriggerIds, setOpenTriggerIds] = useState<Record<string, boolean>>({});
+  const { group, round, role } = placement;
+  const [outcomeDetailOpen, setOutcomeDetailOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const showPartnerHeader = (!collapsed && role === "head") || (collapsed && role === "tail");
+  const showTimelineStep = !collapsed;
+  const isTailRow = role === "tail";
 
   const isRunningPhase = group.phase === "running";
   const isWaitingPhase = group.phase === "waiting";
@@ -149,21 +165,20 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
   const isIncomplete = group.phase === "incomplete";
 
   useEffect(() => {
-    if (!isRunningPhase) return;
+    if (!isRunningPhase || !showPartnerHeader) return;
     setNowMs(Date.now());
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
     return () => window.clearInterval(timer);
-  }, [isRunningPhase]);
+  }, [isRunningPhase, showPartnerHeader]);
 
   const tail = group.rounds[group.rounds.length - 1]!;
   const tailRun = tail.runSummary ? buildRunForRound(tail.runSummary, tail.entry.runSegment) : undefined;
   const tailLogs = tail.runSummary ? logsByRun[tail.runSummary.runId] : undefined;
   const tailApprovals = entryApprovalsById.get(tail.entry.id);
 
-  // Only compute live step summary for the header when the timeline is collapsed
-  // (when expanded, the bottom running node already renders its live RunExecutionTrace).
+  // Live step summary is shown in the header only when the chain is collapsed.
   const collapsedLiveStepText = useMemo(() => {
-    if (!isRunningPhase || timelineExpanded) return undefined;
+    if (!isRunningPhase || !collapsed || !showPartnerHeader) return undefined;
     if (tail.status === "queued") {
       return tr("排队等待开始续跑…", "Queued to resume…");
     }
@@ -177,7 +192,7 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
     });
     const effectiveRun = tailRun.phase === "answer" ? { ...tailRun, phase: "thinking" as const } : tailRun;
     return summarizeExecutionTrace(effectiveRun, trace, nowMs, { includeDuration: false, translate: tr });
-  }, [isRunningPhase, timelineExpanded, tail.status, tail.body, tail.entry.hasPriorSegments, tailRun, tailLogs, tailApprovals, nowMs, tr]);
+  }, [isRunningPhase, collapsed, showPartnerHeader, tail.status, tail.body, tail.entry.hasPriorSegments, tailRun, tailLogs, tailApprovals, nowMs, tr]);
 
   const liveTotalDurationMs = useMemo(() => {
     if (!isRunningPhase || !tail.runSummary || tail.runSummary.status !== "running") {
@@ -185,20 +200,23 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
     }
     const priorDuration = group.rounds
       .slice(0, -1)
-      .reduce((sum, round) => sum + round.durationMs, 0);
+      .reduce((sum, item) => sum + item.durationMs, 0);
     return priorDuration + Math.max(0, nowMs - tail.runSummary.startedAt);
   }, [isRunningPhase, tail.runSummary, group.totalDurationMs, group.rounds, nowMs]);
 
   const headline = useMemo(
-    () => buildAutonomousWorkHeadline(group, {
-      liveStepText: collapsedLiveStepText,
-      totalDurationMsOverride: liveTotalDurationMs,
-    }),
-    [group, collapsedLiveStepText, liveTotalDurationMs],
+    () => (showPartnerHeader
+      ? buildAutonomousWorkHeadline(group, {
+          liveStepText: collapsedLiveStepText,
+          totalDurationMsOverride: liveTotalDurationMs,
+        })
+      : null),
+    [showPartnerHeader, group, collapsedLiveStepText, liveTotalDurationMs],
   );
 
-  // Hoist docs & artifacts produced by any round in the chain so deliverables never disappear.
+  // Hoist docs & artifacts produced across all rounds onto the tail row so deliverables never disappear.
   const chainDocs = useMemo(() => {
+    if (!isTailRow) return [];
     const seen = new Set<string>();
     const docs: MatterDocument[] = [];
     for (let i = group.rounds.length - 1; i >= 0; i -= 1) {
@@ -211,9 +229,10 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
       }
     }
     return docs;
-  }, [group.rounds, entryDocsById]);
+  }, [isTailRow, group.rounds, entryDocsById]);
 
   const deliverableBody = useMemo(() => {
+    if (!isTailRow) return "";
     if (tail.body) return tail.body;
     if (isDelivered && chainDocs.length === 0) {
       for (let i = group.rounds.length - 2; i >= 0; i -= 1) {
@@ -221,9 +240,10 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
       }
     }
     return "";
-  }, [tail.body, isDelivered, chainDocs.length, group.rounds]);
+  }, [isTailRow, tail.body, isDelivered, chainDocs.length, group.rounds]);
 
   const chainArtifacts = useMemo(() => {
+    if (!isTailRow) return [];
     const raw: Artifact[] = [];
     const seen = new Set<string>();
     for (let i = group.rounds.length - 1; i >= 0; i -= 1) {
@@ -235,7 +255,7 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
       }
     }
     return dedupeTurnArtifacts(raw, { replyText: deliverableBody, matterDocs });
-  }, [group.rounds, artifactsById, deliverableBody, matterDocs]);
+  }, [isTailRow, group.rounds, artifactsById, deliverableBody, matterDocs]);
 
   const displayAgent = agent ?? owner;
   const agentName = displayAgent?.name ?? group.agentId;
@@ -262,38 +282,84 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
           : { label: tr("失败前输出", "Before failure"), tone: "error" as const })
     : null;
 
-  const showMainBody = isDelivered || isIncomplete || (isRunningPhase && group.tailStreamingFinal);
-  const showRecoveryCard = isIncomplete
+  const showMainBody = isTailRow && (isDelivered || isIncomplete || (isRunningPhase && group.tailStreamingFinal));
+  const showRecoveryCard = isTailRow
+    && isIncomplete
     && (isTailFailed || isTailInterrupted)
     && Boolean(tail.taskId)
     && !hasSubsequentConversation
     && interactionState === "needs_review";
   const availableRetryProviders = runtimeProviders.filter((p) => p.available);
 
-  const footerDurationLabel = formatAutonomousDurationLabel(liveTotalDurationMs)
-    ?? (tailRun ? formatRunElapsedDuration(tailRun, tr) : undefined);
-  const copyKey = `autowork:${group.id}`;
-  const isHighlighted = Boolean(highlightedTurnTaskId && group.taskIds.includes(highlightedTurnTaskId));
+  const footerDurationLabel = isTailRow
+    ? (formatAutonomousDurationLabel(liveTotalDurationMs) ?? (tailRun ? formatRunElapsedDuration(tailRun, tr) : undefined))
+    : undefined;
+  const copyKey = `autowork:${group.tailTaskId}`;
+  const isHighlighted = Boolean(
+    highlightedTurnTaskId
+    && (highlightedTurnTaskId === round.taskId || (collapsed && group.taskIds.includes(highlightedTurnTaskId))),
+  );
 
-  const toggleTriggerDetail = (id: string) => {
-    setOpenTriggerIds((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
+  // Per-step timeline rendering data
+  const isLiveStep = isTailRow && isInProgress;
+  const isWarnStep = round.status === "failed"
+    || round.outcomeTrigger?.tone === "warn"
+    || round.outcomeTrigger?.tone === "error";
+  const roundRun = showTimelineStep && round.runSummary
+    ? buildRunForRound(round.runSummary, round.entry.runSegment)
+    : undefined;
+  const roundLogs = showTimelineStep && round.runSummary ? logsByRun[round.runSummary.runId] : undefined;
+  const roundApprovals = showTimelineStep ? entryApprovalsById.get(round.entry.id) : undefined;
+  const roundTime = showTimelineStep ? formatAutonomousRoundTime(round, { nowMs }) : "";
+  const outcomeTrigger = round.outcomeTrigger;
+  const waitingTag = isTailRow && isWaitingPhase
+    ? (group.activeCommands.length > 0
+        ? tr("后台运行中", "Running in bg")
+        : tr("监听等待中", "Watching"))
+    : undefined;
+  const suppressStepBody = isTailRow && showMainBody;
+
+  const stepHeaderLeading = (
+    <>
+      {roundTime && <time className="pp-autowork-step-time">{roundTime}</time>}
+      {outcomeTrigger && (
+        <StepOutcomeTriggerChip
+          trigger={outcomeTrigger}
+          detailOpen={outcomeDetailOpen}
+          onToggleDetail={() => setOutcomeDetailOpen((open) => !open)}
+        />
+      )}
+      {waitingTag && (
+        <span className="pp-autowork-step-tag" data-tone="accent">
+          {waitingTag}
+        </span>
+      )}
+      {round.status === "failed" && !outcomeTrigger && (
+        <span className="pp-autowork-step-tag" data-tone="error">
+          {tr("受阻", "Failed")}
+        </span>
+      )}
+    </>
+  );
 
   return (
     <article
-      data-turn-task-id={tail.taskId}
+      data-turn-task-id={round.taskId}
       data-turn-kind={isInterveningAgent ? "peer" : "owner"}
       data-autonomous-phase={group.phase}
+      data-autonomous-role={collapsed ? "collapsed" : role}
       data-ledger-highlighted={isHighlighted || undefined}
       className="pp-assistant-msg pp-autowork-msg"
-      aria-label={tr("{name}自主推进回复", "{name} autonomous work reply", { name: agentName })}
+      aria-label={showPartnerHeader
+        ? tr("{name}自主推进回复", "{name} autonomous work reply", { name: agentName })
+        : tr("{name}推进节点", "{name} progress step", { name: agentName })}
     >
-      <div
-        className="pp-trace pp-trace-with-header pp-autowork-header-wrap"
-        data-open={timelineExpanded || undefined}
-        data-running={isInProgress || undefined}
-      >
-        <div className="pp-assistant-header">
+      {showPartnerHeader && headline && (
+        <div
+          className="pp-assistant-header pp-autowork-partner-header"
+          data-open={!collapsed || undefined}
+          data-running={isInProgress || undefined}
+        >
           <PartnerAvatar
             agent={displayAgent}
             size="md"
@@ -310,9 +376,9 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
           <button
             type="button"
             className="pp-trace-trigger pp-autowork-trigger"
-            aria-expanded={timelineExpanded}
-            onClick={() => setTimelineExpanded((open) => !open)}
-            title={timelineExpanded
+            aria-expanded={!collapsed}
+            onClick={() => onToggleCollapse(group.tailTaskId)}
+            title={!collapsed
               ? tr("收起推进时间轴", "Collapse progress timeline")
               : tr("展开推进时间轴", "Expand progress timeline")}
           >
@@ -321,142 +387,89 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
             {headline.secondary && (
               <span className="pp-trace-summary pp-autowork-secondary">· {headline.secondary}</span>
             )}
-            <span className="pp-trace-chev" data-open={timelineExpanded || undefined} aria-hidden="true">›</span>
+            <span className="pp-trace-chev" data-open={!collapsed || undefined} aria-hidden="true">›</span>
           </button>
         </div>
+      )}
 
-        {/* All autonomous steps connected along a single compact vertical timeline (expanded by default) */}
-        {timelineExpanded && (
-          <ol
-            className="pp-autowork-timeline"
-            aria-label={tr("自主推进时间轴", "Autonomous work timeline")}
+      {showTimelineStep && (
+        <div
+          className="pp-autowork-tl-step"
+          data-live={isLiveStep || undefined}
+          data-has-next={hasNext || undefined}
+        >
+          <span
+            className="pp-autowork-tl-glyph"
+            data-state={isLiveStep ? "live" : isWarnStep ? "warn" : "done"}
+            aria-hidden="true"
           >
-            {group.rounds.map((round) => {
-              const isTailRound = round === tail;
-              const isLiveStep = isTailRound && isInProgress;
-              const isWarnStep = round.status === "failed"
-                || round.outcomeTrigger?.tone === "warn"
-                || round.outcomeTrigger?.tone === "error";
-              const roundRun = round.runSummary
-                ? buildRunForRound(round.runSummary, round.entry.runSegment)
-                : undefined;
-              const roundLogs = round.runSummary ? logsByRun[round.runSummary.runId] : undefined;
-              const roundApprovals = entryApprovalsById.get(round.entry.id);
-              const roundTime = formatAutonomousRoundTime(round, { nowMs });
-              const suppressDuplicateBody = isTailRound && showMainBody;
-              const outcomeTrigger = round.outcomeTrigger;
-              const outcomeDetailOpen = Boolean(outcomeTrigger && openTriggerIds[outcomeTrigger.entryId]);
-              const waitingTag = isTailRound && isWaitingPhase
-                ? (group.activeCommands.length > 0
-                    ? tr("后台运行中", "Running in bg")
-                    : tr("监听等待中", "Watching"))
-                : undefined;
+            {isLiveStep ? (
+              <span className="pp-trace-dot" />
+            ) : isWarnStep ? (
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="8" cy="8" r="5.8" />
+                <path d="M8 5.1v3.2" />
+                <circle cx="8" cy="11.1" r="0.6" fill="currentColor" stroke="none" />
+              </svg>
+            ) : (
+              <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3.5 8.4 6.6 11.4 12.6 4.8" />
+              </svg>
+            )}
+          </span>
 
-              const stepHeaderLeading = (
-                <>
-                  {roundTime && <time className="pp-autowork-step-time">{roundTime}</time>}
-                  {outcomeTrigger && (
-                    <StepOutcomeTriggerChip
-                      trigger={outcomeTrigger}
-                      detailOpen={outcomeDetailOpen}
-                      onToggleDetail={() => toggleTriggerDetail(outcomeTrigger.entryId)}
-                    />
-                  )}
-                  {waitingTag && (
-                    <span className="pp-autowork-step-tag" data-tone="accent">
-                      {waitingTag}
-                    </span>
-                  )}
-                  {round.status === "failed" && !outcomeTrigger && (
-                    <span className="pp-autowork-step-tag" data-tone="error">
-                      {tr("受阻", "Failed")}
-                    </span>
-                  )}
-                </>
-              );
+          <div className="pp-autowork-tl-content">
+            {round.continuityNotices.map((notice, idx) => (
+              <div key={`${round.entry.id}:cont:${idx}`} className="pp-autowork-continuity-note">
+                {notice.label}
+              </div>
+            ))}
 
-              return (
-                <li
-                  key={round.entry.id}
-                  className="pp-autowork-tl-step"
-                  data-live={isLiveStep || undefined}
-                >
-                  <span
-                    className="pp-autowork-tl-glyph"
-                    data-state={isLiveStep ? "live" : isWarnStep ? "warn" : "done"}
-                    aria-hidden="true"
-                  >
-                    {isLiveStep ? (
-                      <span className="pp-trace-dot" />
-                    ) : isWarnStep ? (
-                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-                        <circle cx="8" cy="8" r="5.8" />
-                        <path d="M8 5.1v3.2" />
-                        <circle cx="8" cy="11.1" r="0.6" fill="currentColor" stroke="none" />
-                      </svg>
-                    ) : (
-                      <svg width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                        <path d="M3.5 8.4 6.6 11.4 12.6 4.8" />
-                      </svg>
-                    )}
-                  </span>
+            {roundRun ? (
+              <RunExecutionTrace
+                run={roundRun}
+                matterTaskId={matterId}
+                cliLogs={roundLogs}
+                approvals={roundApprovals}
+                finalReplyText={round.body || undefined}
+                hasVisibleReply={Boolean(round.body)}
+                disableLogStepFallback={Boolean(round.entry.hasPriorSegments)}
+                onLoadLogs={onLoadLogs}
+                onOpenLink={onOpenLink}
+                onPreviewArtifact={onPreviewArtifact}
+                onPreviewToolImage={onPreviewToolImage}
+                headerLeading={stepHeaderLeading}
+              />
+            ) : (
+              <div className="pp-autowork-step-head">
+                {stepHeaderLeading}
+                {isTailRow && isRunningPhase && round.status === "queued" && (
+                  <span className="pp-autowork-step-status">{tr("排队等待续跑…", "Queued to resume…")}</span>
+                )}
+              </div>
+            )}
 
-                  <div className="pp-autowork-tl-content">
-                    {round.continuityNotices.map((notice, idx) => (
-                      <div key={`${round.entry.id}:cont:${idx}`} className="pp-autowork-continuity-note">
-                        {notice.label}
-                      </div>
-                    ))}
+            {outcomeTrigger && outcomeDetailOpen && outcomeTrigger.detail && (
+              <div className="pp-autowork-wake-detail" role="region" aria-label={tr("唤醒详情", "Wake details")}>
+                {outcomeTrigger.detail}
+              </div>
+            )}
 
-                    {roundRun ? (
-                      <RunExecutionTrace
-                        run={roundRun}
-                        matterTaskId={matterId}
-                        cliLogs={roundLogs}
-                        approvals={roundApprovals}
-                        finalReplyText={round.body || undefined}
-                        hasVisibleReply={Boolean(round.body)}
-                        disableLogStepFallback={Boolean(round.entry.hasPriorSegments)}
-                        onLoadLogs={onLoadLogs}
-                        onOpenLink={onOpenLink}
-                        onPreviewArtifact={onPreviewArtifact}
-                        onPreviewToolImage={onPreviewToolImage}
-                        headerLeading={stepHeaderLeading}
-                      />
-                    ) : (
-                      <div className="pp-autowork-step-head">
-                        {stepHeaderLeading}
-                        {isTailRound && isRunningPhase && round.status === "queued" && (
-                          <span className="pp-autowork-step-status">{tr("排队等待续跑…", "Queued to resume…")}</span>
-                        )}
-                      </div>
-                    )}
+            {round.body && !suppressStepBody && (
+              <div className="pp-autowork-step-body">
+                <AgentMarkdown
+                  text={round.body}
+                  incomplete={round.status === "running"}
+                  superseded={!isTailRow || hasSubsequentConversation}
+                  onOpenLink={onOpenLink}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
-                    {outcomeTrigger && outcomeDetailOpen && outcomeTrigger.detail && (
-                      <div className="pp-autowork-wake-detail" role="region" aria-label={tr("唤醒详情", "Wake details")}>
-                        {outcomeTrigger.detail}
-                      </div>
-                    )}
-
-                    {round.body && !suppressDuplicateBody && (
-                      <div className="pp-autowork-step-body">
-                        <AgentMarkdown
-                          text={round.body}
-                          incomplete={round.status === "running"}
-                          superseded={!isTailRound || hasSubsequentConversation}
-                          onOpenLink={onOpenLink}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        )}
-      </div>
-
-      {/* Main deliverable body (shown on final delivery, live streaming final reply, or incomplete error) */}
+      {/* Main deliverable body (shown only on tail row for final delivery, live streaming final reply, or incomplete error) */}
       {showMainBody && (
         <>
           {deliverableBody ? (
@@ -507,8 +520,8 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
         </>
       )}
 
-      {/* Deliverables (artifacts & inline matter docs) hoisted across all rounds */}
-      {chainArtifacts.length > 0 && (
+      {/* Deliverables (artifacts & inline matter docs) hoisted onto tail row */}
+      {isTailRow && chainArtifacts.length > 0 && (
         <div className="agent-artifacts">
           {chainArtifacts.map((art) => (
             <AgentArtifactCard
@@ -520,10 +533,10 @@ export const AutonomousWorkGroupRow = memo(function AutonomousWorkGroupRow({
           ))}
         </div>
       )}
-      {renderInlineMatterDocs(chainDocs)}
+      {isTailRow && renderInlineMatterDocs(chainDocs)}
 
-      {/* Footer: shown for final delivery, incomplete terminal state, or parallel stop control */}
-      {(!isInProgress || (isRunningPhase && hasParallelActiveTurns && Boolean(tail.taskId))) && (
+      {/* Footer: shown only on tail row */}
+      {isTailRow && (!isInProgress || (isRunningPhase && hasParallelActiveTurns && Boolean(tail.taskId))) && (
         <div className="pp-assistant-foot">
           <div className="pp-assistant-actions">
             {!isInProgress && deliverableBody && (

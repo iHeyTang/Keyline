@@ -86,7 +86,7 @@ test("navigation to a clamped edge and measurement converge on the same render w
   }
 });
 
-test("virtual rows omit folded autonomous rounds and anchor the tail with a stable group key", () => {
+test("virtual rows keep per-round keys across expanded autonomous chains and collapse cleanly to tail", () => {
   const entry = (id, taskId) => ({ kind: "entry", entry: { id, kind: "timeline", item: { id, taskId } } });
   const items = [
     { kind: "entry", entry: { kind: "root_report", id: "root-report" } },
@@ -102,7 +102,8 @@ test("virtual rows omit folded autonomous rounds and anchor the tail with a stab
     ["followup:f3", { kind: "followup" }],
   ]);
   const group = {
-    id: "autowork:root",
+    id: "autowork:f3",
+    tailTaskId: "f3",
     anchorEntryId: "followup:f3",
     phase: "delivered",
     tailStreamingFinal: false,
@@ -112,11 +113,29 @@ test("virtual rows omit folded autonomous rounds and anchor the tail with a stab
   const autonomousWork = {
     groups: [group],
     groupByAnchorEntryId: new Map([["followup:f3", group]]),
+    roundByEntryId: new Map([
+      ["root-report", { group, round: { taskId: "root" }, index: 0, role: "head" }],
+      ["followup:f2", { group, round: { taskId: "f2" }, index: 1, role: "middle" }],
+      ["followup:f3", { group, round: { taskId: "f3" }, index: 2, role: "tail" }],
+    ]),
+    foldedTriggerEntryIds: new Set(["mail-cmd-1", "mail-cmd-2"]),
     foldedEntryIds: new Set(["root-report", "mail-cmd-1", "followup:f2", "mail-cmd-2"]),
     groupByTaskId: new Map([["root", group], ["f2", group], ["f3", group]]),
   };
-  const visible = matterThreadRows(items, presentations, "root", true, autonomousWork);
-  assert.deepEqual(visible.map((row) => row.key), ["root", "autowork:root"]);
-  assert.equal(visible[1].taskId, "f3");
-  assert.deepEqual(visible[1].foldedTaskIds, ["root", "f2", "f3"]);
+
+  // Expanded (default): every round keeps its own permanent entry key so upward prepends preserve VirtualThread anchors
+  const expanded = matterThreadRows(items, presentations, "root", true, autonomousWork);
+  assert.deepEqual(expanded.map((row) => row.key), ["root", "root-report", "followup:f2", "followup:f3"]);
+  assert.equal(expanded[1].autonomousStep?.hasNext, true);
+  assert.equal(expanded[2].autonomousStep?.hasNext, true);
+  assert.equal(expanded[3].autonomousStep?.hasNext, false);
+  assert.equal(expanded[2].spaceBefore, undefined, "same-chain steps must not add extra assistant gap");
+  assert.equal(expanded[3].spaceBefore, undefined);
+
+  // Collapsed: only tail remains, keeping its permanent entry key and foldedTaskIds
+  const collapsed = matterThreadRows(items, presentations, "root", true, autonomousWork, new Set(["f3"]));
+  assert.deepEqual(collapsed.map((row) => row.key), ["root", "followup:f3"]);
+  assert.equal(collapsed[1].taskId, "f3");
+  assert.equal(collapsed[1].autonomousStep?.collapsed, true);
+  assert.deepEqual(collapsed[1].foldedTaskIds, ["root", "f2", "f3"]);
 });

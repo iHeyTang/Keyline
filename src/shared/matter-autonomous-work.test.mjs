@@ -144,7 +144,8 @@ test("collapses consecutive async_command_completed rounds into one delivered au
   assert.equal(autoModel.groups.length, 1);
 
   const group = autoModel.groups[0];
-  assert.equal(group.id, "autowork:root-1");
+  assert.equal(group.id, "autowork:f-3");
+  assert.equal(group.tailTaskId, "f-3");
   assert.equal(group.anchorEntryId, "followup:f-3");
   assert.equal(group.phase, "delivered");
   assert.equal(group.rounds.length, 3);
@@ -152,11 +153,15 @@ test("collapses consecutive async_command_completed rounds into one delivered au
   assert.equal(group.totalDurationMs, 780_000);
   assert.equal(group.totalTokens, 2_052_800);
 
-  // Prior rounds and autonomous wake triggers are folded; final deliverable entry stays visible as anchor
+  // Per-round placement maps every round entry ID while foldedTriggerEntryIds hides only wake trigger notices
+  assert.equal(autoModel.roundByEntryId.get("root-report")?.role, "head");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-2")?.role, "middle");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-3")?.role, "tail");
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-1"), true);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-2"), true);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("root-report"), false);
   assert.equal(autoModel.foldedEntryIds.has("root-report"), true);
-  assert.equal(autoModel.foldedEntryIds.has("mail-cmd-1"), true);
   assert.equal(autoModel.foldedEntryIds.has("followup:f-2"), true);
-  assert.equal(autoModel.foldedEntryIds.has("mail-cmd-2"), true);
   assert.equal(autoModel.foldedEntryIds.has("followup:f-3"), false);
 
   // Causal outcome trigger linking
@@ -390,7 +395,7 @@ test("merges wakeup watches, dependency/schedule auto-resumes, and signal flows,
   assert.equal(autoModel.groups.length, 2);
 
   // Chain 1: root -> f-2 (schedule) -> f-3 (watch) [delivered]
-  assert.equal(autoModel.groups[0].id, "autowork:root-1");
+  assert.equal(autoModel.groups[0].id, "autowork:f-3");
   assert.equal(autoModel.groups[0].phase, "delivered");
   assert.equal(autoModel.groups[0].rounds.length, 3);
   assert.equal(autoModel.groups[0].anchorEntryId, "followup:f-3");
@@ -399,7 +404,7 @@ test("merges wakeup watches, dependency/schedule auto-resumes, and signal flows,
   assert.equal(autoModel.foldedEntryIds.has("mail-user-1"), false);
 
   // Chain 2: f-4 -> f-5 (dependency) [running]
-  assert.equal(autoModel.groups[1].id, "autowork:f-4");
+  assert.equal(autoModel.groups[1].id, "autowork:f-5");
   assert.equal(autoModel.groups[1].phase, "running");
   assert.equal(autoModel.groups[1].rounds.length, 2);
   assert.equal(autoModel.groups[1].anchorEntryId, "followup:f-5");

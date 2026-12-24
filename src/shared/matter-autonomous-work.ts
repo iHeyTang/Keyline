@@ -78,15 +78,19 @@ export interface AutonomousWorkRound {
 }
 
 export interface MatterAutonomousWorkGroup {
-  /** Stable key anchored to the first round's taskId so UI expand state persists across new rounds. */
+  /** Stable key anchored to the tail round's taskId so upward history prepends never remount the group. */
   id: string;
-  /** Visible entry ID in `threadModel.entries` that anchors this group (always the tail round). */
+  /** Tail round taskId (stable across upward pagination). */
+  tailTaskId: string;
+  /** Visible entry ID in `threadModel.entries` that anchors this group's tail round. */
   anchorEntryId: string;
   anchorEntryIndex: number;
   agentId: string;
   phase: AutonomousWorkPhase;
   rounds: AutonomousWorkRound[];
-  /** Entry IDs absorbed into this group (prior rounds, wake triggers, continuity notices). */
+  /** Entry IDs of absorbed wake triggers and continuity notices (always omitted as standalone rows). */
+  foldedTriggerEntryIds: Set<string>;
+  /** All entry IDs absorbed when the group is collapsed (prior rounds + wake triggers + continuity notices). */
   foldedEntryIds: Set<string>;
   /** All taskIds belonging to rounds in this chain (head through tail). */
   taskIds: string[];
@@ -102,9 +106,21 @@ export interface MatterAutonomousWorkGroup {
   tailStreamingFinal: boolean;
 }
 
+export interface AutonomousRoundPlacement {
+  group: MatterAutonomousWorkGroup;
+  round: AutonomousWorkRound;
+  index: number;
+  role: "head" | "middle" | "tail";
+}
+
 export interface MatterAutonomousWorkModel {
   groups: MatterAutonomousWorkGroup[];
   groupByAnchorEntryId: Map<string, MatterAutonomousWorkGroup>;
+  /** Map every round entry ID (head, middle, and tail) to its placement within its group. */
+  roundByEntryId: Map<string, AutonomousRoundPlacement>;
+  /** Entry IDs of absorbed wake triggers and continuity notices (always hidden from standalone rows). */
+  foldedTriggerEntryIds: Set<string>;
+  /** Entry IDs hidden when chains are collapsed (prior rounds + absorbed triggers/notices). */
   foldedEntryIds: Set<string>;
   groupByTaskId: Map<string, MatterAutonomousWorkGroup>;
 }
@@ -412,6 +428,8 @@ export function buildMatterAutonomousWorkModel(params: {
 
   const groups: MatterAutonomousWorkGroup[] = [];
   const groupByAnchorEntryId = new Map<string, MatterAutonomousWorkGroup>();
+  const roundByEntryId = new Map<string, AutonomousRoundPlacement>();
+  const foldedTriggerEntryIds = new Set<string>();
   const foldedEntryIds = new Set<string>();
   const groupByTaskId = new Map<string, MatterAutonomousWorkGroup>();
 
@@ -506,6 +524,7 @@ export function buildMatterAutonomousWorkModel(params: {
           ? "incomplete"
           : "delivered";
 
+    const groupFoldedTriggers = new Set<string>(chain.absorbedEntryIds);
     const groupFolded = new Set<string>(chain.absorbedEntryIds);
     for (let i = 0; i < rounds.length - 1; i += 1) {
       groupFolded.add(rounds[i]!.entry.id);
@@ -529,12 +548,14 @@ export function buildMatterAutonomousWorkModel(params: {
       && !hasRunningToolCall(tail.runSummary);
 
     const group: MatterAutonomousWorkGroup = {
-      id: `autowork:${first.taskId}`,
+      id: `autowork:${tail.taskId}`,
+      tailTaskId: tail.taskId,
       anchorEntryId: tail.entry.id,
       anchorEntryIndex: tail.entryIndex,
       agentId: chain.agentId,
       phase,
       rounds,
+      foldedTriggerEntryIds: groupFoldedTriggers,
       foldedEntryIds: groupFolded,
       taskIds: rounds.map((r) => r.taskId),
       activeCommands: matchedCommands,
@@ -550,6 +571,12 @@ export function buildMatterAutonomousWorkModel(params: {
 
     groups.push(group);
     groupByAnchorEntryId.set(group.anchorEntryId, group);
+    for (let i = 0; i < rounds.length; i += 1) {
+      const round = rounds[i]!;
+      const role = i === 0 ? "head" : i === rounds.length - 1 ? "tail" : "middle";
+      roundByEntryId.set(round.entry.id, { group, round, index: i, role });
+    }
+    for (const id of groupFoldedTriggers) foldedTriggerEntryIds.add(id);
     for (const id of groupFolded) foldedEntryIds.add(id);
     for (const taskId of group.taskIds) groupByTaskId.set(taskId, group);
   };
@@ -651,6 +678,8 @@ export function buildMatterAutonomousWorkModel(params: {
   return {
     groups,
     groupByAnchorEntryId,
+    roundByEntryId,
+    foldedTriggerEntryIds,
     foldedEntryIds,
     groupByTaskId,
   };

@@ -50,7 +50,7 @@ import {
   buildMatterAutonomousWorkModel,
   type MatterAutonomousWorkModel,
 } from "../shared/matter-autonomous-work";
-import { AutonomousWorkGroupRow } from "./AutonomousWorkGroupRow";
+import { AutonomousWorkStepRow } from "./AutonomousWorkGroupRow";
 import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
@@ -1936,6 +1936,21 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const liveActiveAsyncCommands = xray?.activeAsyncCommands ?? matter?.activeAsyncCommands;
   const liveActiveWakeupWatches = xray?.activeWakeupWatches ?? matter?.activeWakeupWatches;
+  const [collapsedAutonomousChains, setCollapsedAutonomousChains] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    setCollapsedAutonomousChains({});
+  }, [matterId]);
+  const collapsedAutonomousChainSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const [key, isCollapsed] of Object.entries(collapsedAutonomousChains)) {
+      if (isCollapsed) set.add(key);
+    }
+    return set;
+  }, [collapsedAutonomousChains]);
+  const toggleAutonomousChainCollapse = useCallback((tailTaskId: string) => {
+    setCollapsedAutonomousChains((prev) => ({ ...prev, [tailTaskId]: !prev[tailTaskId] }));
+  }, []);
+
   const autonomousWork = useMemo<MatterAutonomousWorkModel>(
     () => (matter && threadModel && matterTurns
       ? buildMatterAutonomousWorkModel({
@@ -1950,6 +1965,8 @@ export const MatterXrayView = memo(function MatterXrayView({
       : {
           groups: [],
           groupByAnchorEntryId: new Map(),
+          roundByEntryId: new Map(),
+          foldedTriggerEntryIds: new Set(),
           foldedEntryIds: new Set(),
           groupByTaskId: new Map(),
         }),
@@ -2054,9 +2071,16 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const threadRows = useMemo(
     () => matterTurns && matterId
-      ? matterThreadRows(interleavedThreadItems, matterTurns.presentations, matterId, includeRootTurn, autonomousWork)
+      ? matterThreadRows(
+          interleavedThreadItems,
+          matterTurns.presentations,
+          matterId,
+          includeRootTurn,
+          autonomousWork,
+          collapsedAutonomousChainSet,
+        )
       : [],
-    [interleavedThreadItems, matterTurns, matterId, includeRootTurn, autonomousWork],
+    [interleavedThreadItems, matterTurns, matterId, includeRootTurn, autonomousWork, collapsedAutonomousChainSet],
   );
   // A loaded row may be outside the mounted window. Mount it before the
   // history effect checks its DOM anchor or asks for another page.
@@ -3347,7 +3371,8 @@ export const MatterXrayView = memo(function MatterXrayView({
             historyLimited={xray.historyLimited}
           />}
           <VirtualThread key={`thread:${matter.task.id}`} rows={threadRows} scroll={threadScroll} focusKey={focusKey}>
-          {({ item: threadItem }) => {
+          {(row) => {
+            const threadItem = row.item;
             if (threadItem.kind === "initial") {
               const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
               const brief = triggerBrief(matter.task.automationSource, initialText || matter.task.text);
@@ -3419,16 +3444,22 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
             }
             const { entry, entryIndex } = threadItem;
-            if (autonomousWork.foldedEntryIds.has(entry.id)) {
+            if (autonomousWork.foldedTriggerEntryIds.has(entry.id)) {
               return null;
             }
-            const autonomousGroup = autonomousWork.groupByAnchorEntryId.get(entry.id);
-            if (autonomousGroup) {
-              const groupAgent = agentsById.get(autonomousGroup.agentId) ?? owner;
+            const autonomousPlacement = autonomousWork.roundByEntryId.get(entry.id);
+            if (autonomousPlacement) {
+              const { group, role } = autonomousPlacement;
+              const isCollapsed = row.autonomousStep?.collapsed ?? collapsedAutonomousChainSet.has(group.tailTaskId);
+              if (isCollapsed && role !== "tail") return null;
+              const groupAgent = agentsById.get(group.agentId) ?? owner;
               return (
-                <AutonomousWorkGroupRow
-                  key={autonomousGroup.id}
-                  group={autonomousGroup}
+                <AutonomousWorkStepRow
+                  key={entry.id}
+                  placement={autonomousPlacement}
+                  collapsed={isCollapsed}
+                  hasNext={Boolean(row.autonomousStep?.hasNext)}
+                  onToggleCollapse={toggleAutonomousChainCollapse}
                   matterId={matter.task.id}
                   agent={groupAgent}
                   owner={owner}

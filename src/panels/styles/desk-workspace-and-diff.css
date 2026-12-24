@@ -2143,8 +2143,9 @@
 }
 
 .pp-xray-embedded .pp-task-thread-inner {
+  --pp-thread-gap: 16px;
   max-width: 100%;
-  gap: 16px;
+  gap: var(--pp-thread-gap);
 }
 
 .pp-xray-embedded .pp-task-thread-composer {
