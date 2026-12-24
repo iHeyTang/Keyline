@@ -4654,6 +4654,13 @@ export class AgentEngine {
             { ...summary, projects }, args.mobileVersion, JSON.stringify([serverUrl, user?.id, deviceId]),
           );
         }
+        if (args.hud === true) {
+          return {
+            ...summary,
+            inbox: this.store.listInboxItems(false, orgScope, baseMatters),
+            ...(args.includeAllTasks === true ? { allTasks: this.store.listAllBackgroundTasks(80, orgScope) } : {}),
+          };
+        }
         return {
           ...summary,
           providers: this.listExternalProviders(),
@@ -13607,6 +13614,7 @@ export class AgentEngine {
 
   private autoSnapshotInFlight = false;
   private lastAutoSnapshotCheckAt = 0;
+  private lastTracePruneAt = 0;
   private workspaceSyncInFlight = false;
   private workspaceSyncDirtyAt = 0;
   private lastAutoSyncPullAt = 0;
@@ -13943,6 +13951,22 @@ export class AgentEngine {
         .finally(() => {
           this.autoSnapshotInFlight = false;
         });
+    }
+    const isCompletelyIdle = this.activeCounts().total === 0;
+    const tracePruneIntervalMs = isCompletelyIdle ? 15 * 60 * 1000 : 2 * 60 * 60 * 1000;
+    if (now - this.lastTracePruneAt >= tracePruneIntervalMs) {
+      this.lastTracePruneAt = now;
+      try {
+        const prune = this.store.pruneHistoricalTraces({ now });
+        // If there is a large backlog of historical logs while idle, schedule another incremental pass in 60s.
+        if (isCompletelyIdle && prune.prunedRuns >= 100) {
+          this.lastTracePruneAt = now - (tracePruneIntervalMs - 60_000);
+        } else if (isCompletelyIdle && prune.prunedRuns === 0) {
+          this.store.compactDatabaseIfNeeded();
+        }
+      } catch {
+        // Non-fatal background maintenance
+      }
     }
     if (!this.workspaceSyncInFlight && process.env.KEYLINE_DISABLE_AUTO_SYNC !== "1") {
       const syncCfg = getBackupSyncConfig(this.store);
@@ -15885,6 +15909,20 @@ export class AgentEngine {
       lastPublish = Date.now();
     };
 
+    const publishStep = () => {
+      if (!backgroundTaskId) {
+        publish();
+        return;
+      }
+      const elapsed = Date.now() - lastPublish;
+      if (elapsed >= 350) {
+        publish();
+      } else if (!publishTimer) {
+        publishTimer = setTimeout(publish, Math.max(40, 350 - elapsed));
+        publishTimer.unref?.();
+      }
+    };
+
     const publishTextDelta = () => {
       clearTimeout(deltaTimer);
       deltaTimer = undefined;
@@ -17085,7 +17123,7 @@ export class AgentEngine {
                 this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
                 this.store.thinkingEnd(runId, thinkingOrdinal, boundText(event.detail, 1_600));
               }
-              publish();
+              publishStep();
               break;
             case "text_delta":
               closeOpenThinking();
@@ -17121,7 +17159,7 @@ export class AgentEngine {
               toolNamesById.set(event.id, event.name);
               active.phase = "tool";
               this.store.toolStart(runId, event.id, event.name, event.label, event.input);
-              publish();
+              publishStep();
               break;
             case "tool_end": {
               closeOpenThinking();
@@ -17131,7 +17169,7 @@ export class AgentEngine {
                 label: event.label,
                 input: event.input,
               });
-              publish();
+              publishStep();
               break;
             }
             case "usage":
@@ -20282,6 +20320,7 @@ export class AgentEngine {
     let reattachedLiveRunsCount = 0;
     const fallbackItems: AbnormalExitRecoveryItem[] = [];
 
+    const reattachedProcIds = new Set<string>();
     if (detachedRuns.length > 0 && this.brokerClient) {
       const connected = await this.brokerClient.connectExistingOnly().catch(() => false);
       if (connected && !this.closed) {
@@ -20289,6 +20328,7 @@ export class AgentEngine {
           const attached = await this.reattachDetachedBrokerRun(rec);
           if (attached) {
             reattachedLiveRunsCount += 1;
+            reattachedProcIds.add(rec.adapterState.brokerProcId);
           } else {
             this.convertMissingBrokerRunToFallback(rec, fallbackItems);
           }
@@ -20303,6 +20343,7 @@ export class AgentEngine {
         } catch {
           // Non-fatal
         }
+        void this.reapOrphanBrokerProcesses(reattachedProcIds).catch(() => {});
       } else {
         for (const rec of detachedRuns) {
           this.convertMissingBrokerRunToFallback(rec, fallbackItems);
@@ -20319,6 +20360,7 @@ export class AgentEngine {
         const upstream = await this.mcp.ensureStarted();
         const proxyUrl = await this.brokerClient.registerMcpUpstream(upstream).catch(() => null);
         if (proxyUrl) this.mcp.setExternalProxyUrl(proxyUrl);
+        await this.reapOrphanBrokerProcesses(reattachedProcIds);
         this.emitUpdateStateIfChanged();
       }).catch(() => {});
     }
@@ -20331,6 +20373,19 @@ export class AgentEngine {
       reattachedLiveRunsCount,
       fallbackItems,
     );
+  }
+
+  private async reapOrphanBrokerProcesses(claimedProcIds: ReadonlySet<string>): Promise<void> {
+    if (this.closed || !this.brokerClient?.isConnected()) return;
+    const processes = await this.brokerClient.listProcesses().catch(() => []);
+    for (const proc of processes) {
+      if (this.closed) return;
+      if (!proc.alive) continue;
+      if (claimedProcIds.has(proc.procId)) continue;
+      if (proc.runId && this.activeByRunId(proc.runId)) continue;
+      await this.brokerClient.killProcess(proc.procId).catch(() => {});
+      await this.brokerClient.releaseProcess(proc.procId).catch(() => {});
+    }
   }
 
   private convertMissingBrokerRunToFallback(
@@ -20525,6 +20580,20 @@ export class AgentEngine {
       this.publish(this.snapshot(undefined, active.channelId));
       lastPublish = Date.now();
     };
+
+    const publishStep = () => {
+      if (!backgroundTaskId) {
+        publish();
+        return;
+      }
+      const elapsed = Date.now() - lastPublish;
+      if (elapsed >= 350) {
+        publish();
+      } else if (!publishTimer) {
+        publishTimer = setTimeout(publish, Math.max(40, 350 - elapsed));
+        publishTimer.unref?.();
+      }
+    };
     const publishTextDelta = () => {
       clearTimeout(deltaTimer);
       deltaTimer = undefined;
@@ -20687,7 +20756,7 @@ export class AgentEngine {
                   this.store.event(runId, "model_request", { ordinal: thinkingOrdinal });
                   this.store.thinkingEnd(runId, thinkingOrdinal, boundText(event.detail, 1_600));
                 }
-                publish();
+                publishStep();
                 break;
               case "text_delta":
                 closeOpenThinking();
@@ -20722,7 +20791,7 @@ export class AgentEngine {
                 toolNamesById.set(event.id, event.name);
                 active.phase = "tool";
                 this.store.toolStart(runId, event.id, event.name, event.label, event.input);
-                publish();
+                publishStep();
                 break;
               case "tool_end": {
                 closeOpenThinking();
@@ -20732,7 +20801,7 @@ export class AgentEngine {
                   label: event.label,
                   input: event.input,
                 });
-                publish();
+                publishStep();
                 break;
               }
               case "usage":

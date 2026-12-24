@@ -630,6 +630,8 @@ export function DynamicIslandWindow() {
     try {
       const next = await workspaceRpc<GlobalIslandBundle>("channel_workspace_bundle", {
         channelId: "default",
+        hud: true,
+        includeAllTasks: true,
       });
       if (!mountedRef.current || !next) return;
       setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
@@ -872,7 +874,7 @@ export function DynamicIslandWindow() {
     if (anyFinished) {
       scheduleQuotaSync(650);
     }
-    scheduleBundleSync(changedImmediate, changedImmediate ? 250 : 2_000);
+    scheduleBundleSync(changedImmediate, changedImmediate ? 400 : 2_500);
   }, [scheduleBundleSync, scheduleQuotaSync]);
 
   const handleRefreshAll = useCallback(async () => {
