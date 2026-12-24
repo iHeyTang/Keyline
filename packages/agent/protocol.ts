@@ -1149,11 +1149,13 @@ export interface RuntimePoolSlotRuntimeState {
   status: "ok" | "warning" | "rate_limited" | "unavailable";
   detail?: string;
   maxUsedPercent?: number;
+  managedInstall?: boolean;
 }
 
 export interface RuntimePoolStateResponse {
   settings: RuntimePoolSettings;
   slotStates: Record<string, RuntimePoolSlotRuntimeState>;
+  dismissedPresets?: string[];
 }
 
 export interface RuntimeSlotCreateInput {
@@ -1193,8 +1195,24 @@ export interface RuntimeAuthSpec {
   statusArgs?: readonly string[];
   loginArgs?: readonly string[];
   qrLoginArgs?: readonly string[];
+  /** Non-interactive CLI logout command arguments (e.g. ["logout"], ["auth", "logout"]). */
+  logoutArgs?: readonly string[];
+  /** Fallback CLI logout arguments when `logoutArgs` exits non-zero across CLI versions. */
+  fallbackLogoutArgs?: readonly string[];
+  /** Interactive command opened in terminal when non-interactive logout is unavailable. */
+  logoutTerminalCommand?: string;
   hint: string;
   terminalCommand: string;
+}
+
+export interface RuntimeLogoutResult {
+  providerId: string;
+  preset?: RuntimePreset;
+  loggedOut: boolean;
+  requiresTerminal?: boolean;
+  terminalCommand?: string;
+  clearedIsolatedDir?: boolean;
+  detail?: string;
 }
 
 export type RuntimeAuthStatus = "authenticated" | "unauthenticated" | "unknown";

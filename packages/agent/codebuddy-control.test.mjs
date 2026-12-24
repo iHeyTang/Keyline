@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
-import { inspectCodeBuddy, signInCodeBuddy } from "./codebuddy-control.ts";
+import { inspectCodeBuddy, logoutCodeBuddy, signInCodeBuddy } from "./codebuddy-control.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import { trackChildProcesses } from "./test-child-processes.mjs";
 import { writeMockRuntime } from "./test-runtime-fixture.mjs";
@@ -25,16 +25,33 @@ input.on("line", line => {
   if (request.subtype === "initialize") {
     if (mode === "junk") return process.stdin.destroy();
     if (mode === "invalid") return reply({ account: "secret-do-not-forward" });
-    const account = mode === "ready" ? { email: "private@example.com", token: "secret-do-not-forward" } : null;
+    const account = (mode === "ready" || mode === "ready-reauth" || mode === "logout-fail")
+      ? { email: "private@example.com", token: "secret-do-not-forward" }
+      : null;
     return reply({
       account, currentModelId: "fast",
       models: [{ id: "fast", name: "Fast", key: "secret-do-not-forward" }, { id: "fast" }, { id: "" }],
     });
   }
+  if (request.subtype === "logout") {
+    if (mode === "logout-fail") {
+      send({ type: "control_response", response: { request_id, subtype: "error", response: { success: false } } });
+      input.close();
+      process.stdin.destroy();
+      return;
+    }
+    reply({ success: true });
+    if (mode !== "ready-reauth") {
+      input.close();
+      process.stdin.destroy();
+      process.exitCode = 0;
+    }
+    return;
+  }
   if (request.subtype !== "authenticate") process.exit(2);
   if (mode === "rejected") reply({ success: false, error: "secret-do-not-forward" });
   else if (mode === "denied") callback({ subtype: "auth_result_callback", success: false, error: "secret-do-not-forward" });
-  else if (mode === "pending" || mode === "links") {
+  else if (mode === "pending" || mode === "links" || mode === "ready-reauth") {
     send({ type: "log", authUrl: "https://unrelated.invalid/" });
     callback({ subtype: "other", authState: { authUrl: "https://unrelated.invalid/" } });
     for (const authUrl of ["file:///tmp/other", "http://insecure.invalid/", "https://", "https://login.example.com/authorize"]) {
@@ -61,7 +78,7 @@ function fixture(t, mode) {
   const service = new RuntimeLifecycleService({ dataDir: dir, onProviderUpsert: () => assert.fail("unexpected install") });
   onCleanup(() => service.shutdown());
   const requests = () => readFileSync(env.MOCK_BUDDY_TRACE, "utf8").trim().split("\n").map(line => JSON.parse(line));
-  const start = site => service.startLogin("codebuddy", provider, site);
+  const start = (site, options) => service.startLogin("codebuddy", provider, site, "mainland-cn", options);
   return { service, provider, command, env: { ...process.env, ...env }, requests, start, children };
 }
 
@@ -154,3 +171,27 @@ for (const mode of ["junk", "invalid"]) {
     assert.deepEqual(requests().map(r => r.subtype), ["initialize"]);
   });
 }
+
+test("WorkBuddy logout clears signed-in session and reauth forces logout before browser sign-in", async t => {
+  const readyFix = fixture(t, "ready");
+  await logoutCodeBuddy(readyFix.command, readyFix.env);
+  assert.deepEqual(readyFix.requests().map(r => r.subtype), ["initialize", "logout"]);
+
+  const serviceLogout = fixture(t, "ready");
+  const out = await serviceLogout.service.logout("codebuddy", serviceLogout.provider);
+  assert.equal(out.loggedOut, true);
+  assert.equal((await serviceLogout.service.checkAuthStatus(serviceLogout.provider)).status, "unauthenticated");
+  assert.deepEqual(serviceLogout.requests().map(r => r.subtype), ["initialize", "logout"]);
+
+  const failFix = fixture(t, "logout-fail");
+  await assert.rejects(() => logoutCodeBuddy(failFix.command, failFix.env), /退出登录失败/);
+
+  const reauthFix = fixture(t, "ready-reauth");
+  const job = await finished(reauthFix.service, reauthFix.start("external", { reauth: true }));
+  assert.equal(job.status, "succeeded", job.error);
+  assert.deepEqual(reauthFix.requests(), [
+    { type: "control_request", subtype: "initialize" },
+    { type: "control_request", subtype: "logout" },
+    { type: "control_request", subtype: "authenticate", methodId: "external", environment: "external" },
+  ]);
+});

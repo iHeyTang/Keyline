@@ -3769,6 +3769,8 @@ export class AgentEngine {
         if (args.id === KEYLINE_RUNTIME_ID || args.preset === "keyline") throw new Error("内置引擎由 Keyline 账号管理。");
         if (isRemovedRuntime(args)) throw new Error("此工具已下架，请选择当前支持的引擎。");
         const saved = this.store.workspace.upsertProvider(args as unknown as RuntimeProviderInput);
+        if (saved.preset) this.clearDismissedRuntimePreset(saved.preset);
+        this.evictRuntimeProviderProcesses(saved.id);
         this.quickRuntimeHealth.clear();
         this.runtimeLifecycle.invalidateAuthCache(saved.id);
         this.runtimeQuota.invalidate(saved.id);
@@ -3783,6 +3785,7 @@ export class AgentEngine {
         if (existing) {
           const meta = getProviderSlotMeta(existing);
           removeIsolatedSlotDirIfManaged(this.store.dataDir, meta.isolatedDir);
+          this.evictRuntimeProviderProcesses(id);
           this.runtimeLifecycle.invalidateAuthCache(id);
           this.runtimeQuota.purgeProviderState(id);
           this.runtimeModelCache.delete(id);
@@ -3798,6 +3801,18 @@ export class AgentEngine {
         return this.deleteRuntimeSlot(validation(args.providerId ?? args.id, "执行器标识", 64));
       case "runtime_slot_clear_cooldown":
         return this.clearRuntimeSlotCooldown(validation(args.providerId ?? args.id, "执行器标识", 64));
+      case "runtime_engine_reset":
+        return this.resetRuntimeEngine(
+          validation(args.providerId ?? args.id, "执行器标识", 64),
+          { logout: Boolean(args.logout) },
+        );
+      case "runtime_engine_remove":
+        return this.removeRuntimeEngine(
+          validation(args.providerId ?? args.id, "执行器标识", 64),
+          { uninstallManaged: Boolean(args.uninstallManaged) },
+        );
+      case "runtime_engine_restore":
+        return this.restoreRuntimeEngine(validation(args.preset, "引擎预设", 48));
       case "runtime_pool_settings_get":
         return this.getRuntimePoolState();
       case "runtime_pool_settings_update":
@@ -4486,6 +4501,7 @@ export class AgentEngine {
         });
       case "runtime_install_start": {
         const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
+        this.clearDismissedRuntimePreset(preset);
         const existing = this.listExternalProviders().find((p) => p.preset === preset || p.id === `rt:${preset}`);
         if (args.installOnly === true && existing?.available) {
           throw new Error("此工具已安装，请返回工具列表重新检查。");
@@ -4508,9 +4524,24 @@ export class AgentEngine {
         const providers = this.listExternalProviders();
         const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
           ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
-        return this.runtimeLifecycle.startLogin(preset, existing,
+        const reauth = Boolean(args.reauth);
+        if (reauth && existing) {
+          this.evictRuntimeProviderProcesses(existing.id);
+        }
+        return this.runtimeLifecycle.startLogin(
+          preset,
+          existing,
           args.codeBuddySite === "external" ? "external" : "internal",
-          args.kimiRegion === "global" ? "global" : "mainland-cn");
+          args.kimiRegion === "global" ? "global" : "mainland-cn",
+          { reauth },
+        );
+      }
+      case "runtime_logout": {
+        const preset = validation(args.preset, "引擎预设", 48).trim() as RuntimePreset;
+        const requestedProviderId = typeof args.providerId === "string" && args.providerId.trim()
+          ? args.providerId.trim()
+          : undefined;
+        return this.logoutRuntime(preset, requestedProviderId);
       }
       case "runtime_login_status":
         return this.runtimeLifecycle.getLoginJob(validation(args.jobId, "登录任务标识", 64));
@@ -4524,7 +4555,11 @@ export class AgentEngine {
         const providers = this.listExternalProviders();
         const existing = (requestedProviderId ? providers.find((p) => p.id === requestedProviderId) : undefined)
           ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
-        return this.runtimeLifecycle.resolveTerminalLoginCommand(preset, existing);
+        return this.runtimeLifecycle.resolveTerminalLoginCommand(
+          preset,
+          existing,
+          args.action === "logout" ? "logout" : "login",
+        );
       }
       case "runtime_keyline_model_set": {
         if (typeof args.model !== "string") throw new Error("请选择模型。");
@@ -9304,6 +9339,48 @@ export class AgentEngine {
     this.engineReserveQuotaTimer.unref();
   }
 
+  private readDismissedRuntimePresets(): string[] {
+    const raw = this.store.workspace.getWorkspaceSettingJson<unknown>("runtime.dismissedPresets");
+    if (!Array.isArray(raw)) return [];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of raw) {
+      if (typeof item !== "string") continue;
+      const clean = item.trim().toLowerCase();
+      if (!clean || clean === "keyline" || seen.has(clean)) continue;
+      seen.add(clean);
+      out.push(clean);
+    }
+    return out;
+  }
+
+  private addDismissedRuntimePreset(preset: string): void {
+    const clean = preset.trim().toLowerCase();
+    if (!clean || clean === "keyline") return;
+    const current = this.readDismissedRuntimePresets();
+    if (current.includes(clean)) return;
+    this.store.workspace.setWorkspaceSettingJson("runtime.dismissedPresets", [...current, clean]);
+  }
+
+  private clearDismissedRuntimePreset(preset?: string): void {
+    if (!preset) {
+      this.store.workspace.setWorkspaceSettingJson("runtime.dismissedPresets", []);
+      return;
+    }
+    const clean = preset.trim().toLowerCase();
+    const current = this.readDismissedRuntimePresets();
+    if (!current.includes(clean)) return;
+    this.store.workspace.setWorkspaceSettingJson(
+      "runtime.dismissedPresets",
+      current.filter((item) => item !== clean),
+    );
+  }
+
+  private evictRuntimeProviderProcesses(providerId: string): void {
+    this.cliAdapter.evictProvider(providerId);
+    this.acpAdapter.evictProvider(providerId);
+  }
+
   private getRuntimePoolState() {
     const settings = this.readRuntimePoolSettings();
     const providers = this.listExternalProviders();
@@ -9314,9 +9391,11 @@ export class AgentEngine {
       status: "ok" | "warning" | "rate_limited" | "unavailable";
       detail?: string;
       maxUsedPercent?: number;
+      managedInstall?: boolean;
     }> = {};
     for (const provider of providers) {
       const health = this.runtimeQuota.getQuickHealth(provider);
+      const managedInstall = this.runtimeLifecycle.isManagedInstall(provider);
       slotStates[provider.id] = {
         providerId: provider.id,
         inFlight: this.runtimePool.getInFlightCount(provider.id),
@@ -9324,9 +9403,15 @@ export class AgentEngine {
         status: health.status,
         ...(health.detail ? { detail: health.detail } : {}),
         ...(health.maxUsedPercent !== undefined ? { maxUsedPercent: health.maxUsedPercent } : {}),
+        ...(managedInstall ? { managedInstall: true } : {}),
       };
     }
-    return { settings, slotStates };
+    const dismissedPresets = this.readDismissedRuntimePresets();
+    return {
+      settings,
+      slotStates,
+      ...(dismissedPresets.length > 0 ? { dismissedPresets } : {}),
+    };
   }
 
   private recordProviderRateLimit(
@@ -9598,12 +9683,287 @@ export class AgentEngine {
       }, Date.now());
     }
 
+    this.evictRuntimeProviderProcesses(saved.id);
     this.runtimeLifecycle.invalidateAuthCache(saved.id);
     this.runtimeQuota.invalidate(saved.id);
     this.runtimeModelCache.delete(saved.id);
     this.quickRuntimeHealth.clear();
     this.publish(this.snapshot());
     return saved;
+  }
+
+  private async logoutRuntime(preset: RuntimePreset, providerId?: string) {
+    const providers = this.listExternalProviders();
+    const existing = (providerId ? providers.find((p) => p.id === providerId) : undefined)
+      ?? providers.find((p) => p.id === `rt:${preset}` || p.preset === preset);
+    const result = await this.runtimeLifecycle.logout(preset, existing);
+    if (result.loggedOut) {
+      const targetId = existing?.id ?? result.providerId;
+      this.evictRuntimeProviderProcesses(targetId);
+      this.store.workspace.resetProviderSessions(targetId);
+      this.runtimeQuota.invalidate(targetId);
+      this.runtimeModelCache.delete(targetId);
+      this.clearQuickRuntimeHealthForProvider(targetId);
+      this.publish(this.snapshot());
+    }
+    return result;
+  }
+
+  private async resetRuntimeEngine(
+    providerId: string,
+    options?: { logout?: boolean },
+  ) {
+    if (providerId === KEYLINE_RUNTIME_ID) throw new Error("内置引擎由 Keyline 账号管理，不支持重置。");
+    const existing = this.store.workspace.getProvider(providerId);
+    const entry = findRuntimeCatalogEntry(existing);
+    const preset = (existing.preset ?? entry?.preset) as RuntimePreset | undefined;
+    const isPrimary = isPrimaryCatalogProvider(existing);
+    const meta = getProviderSlotMeta(existing);
+    const defaults = preset ? BUILTIN_CLI_PRESETS[preset] : undefined;
+
+    const nextConfig: Record<string, unknown> = {
+      ...((defaults?.config as Record<string, unknown> | undefined) ?? {}),
+    };
+    delete nextConfig.env;
+    delete nextConfig.model;
+    delete nextConfig.manualCommand;
+    delete nextConfig.slotLabel;
+    delete nextConfig.poolRole;
+    delete nextConfig.poolOrder;
+
+    if (!isPrimary) {
+      if (meta.slotLabel) nextConfig.slotLabel = meta.slotLabel;
+      nextConfig.authMode = meta.authMode;
+      if (meta.authMode === "oauth_isolated" && entry?.multiSlotSpec?.oauthIsolation && meta.isolatedDir) {
+        removeIsolatedSlotDirIfManaged(this.store.dataDir, meta.isolatedDir);
+        const ensured = ensureIsolatedSlotDir({
+          dataDir: this.store.dataDir,
+          slotId: existing.id,
+          oauthSpec: entry.multiSlotSpec.oauthIsolation,
+          existingDir: meta.isolatedDir,
+        });
+        nextConfig.isolatedDir = ensured.isolatedDir;
+        nextConfig.isolationEnvVar = entry.multiSlotSpec.oauthIsolation.envVar;
+        nextConfig.env = ensured.env;
+      }
+    }
+
+    const baseCommand = isPrimary && entry?.command ? entry.command : existing.command;
+    const candidate: RuntimeProviderRecord = {
+      ...existing,
+      name: isPrimary && entry?.name ? entry.name : existing.name,
+      command: baseCommand,
+      config: nextConfig,
+    };
+    const probe = await probeLocalProvider(candidate);
+    const now = Date.now();
+    const saved = this.store.workspace.upsertProvider({
+      id: existing.id,
+      name: candidate.name,
+      kind: existing.kind,
+      preset: existing.preset,
+      command: probe.resolvedPath ?? baseCommand,
+      config: nextConfig,
+      available: probe.available,
+      detectedVersion: probe.available ? (probe.version ?? existing.detectedVersion) : undefined,
+      lastCheckedAt: now,
+    }, now);
+
+    this.evictRuntimeProviderProcesses(saved.id);
+    const { resetCount } = this.store.workspace.resetProviderSessions(saved.id, now);
+    this.runtimeQuota.clearRateLimitAlert(saved.id);
+    this.runtimeQuota.invalidate(saved.id);
+    this.runtimeLifecycle.invalidateAuthCache(saved.id);
+    this.runtimeModelCache.delete(saved.id);
+    this.clearQuickRuntimeHealthForProvider(saved.id);
+
+    let logoutResult: import("./protocol.ts").RuntimeLogoutResult | undefined;
+    let logoutError: string | undefined;
+    if (options?.logout && entry?.authSpec && saved.available && preset) {
+      try {
+        logoutResult = await this.runtimeLifecycle.logout(preset, saved);
+      } catch (err) {
+        logoutError = err instanceof Error ? err.message : "退出登录失败。";
+      }
+    }
+
+    this.publish(this.snapshot());
+    return {
+      provider: saved,
+      resetSessionCount: resetCount,
+      ...(logoutResult ? { logoutResult } : {}),
+      ...(logoutError ? { logoutError } : {}),
+    };
+  }
+
+  private pruneFailoverEngineKey(removedEngineKey: string): void {
+    const current = this.readRuntimePoolSettings();
+    const failoverByEngine = { ...(current.failoverByEngine ?? {}) };
+    let changed = false;
+    if (removedEngineKey in failoverByEngine) {
+      delete failoverByEngine[removedEngineKey];
+      changed = true;
+    }
+    for (const [engineKey, policy] of Object.entries(failoverByEngine)) {
+      const nextPolicy = { ...policy };
+      let policyChanged = false;
+      if (nextPolicy.preferredEngineKey === removedEngineKey) {
+        delete nextPolicy.preferredEngineKey;
+        policyChanged = true;
+      }
+      if (Array.isArray(nextPolicy.rules)) {
+        const filteredRules = nextPolicy.rules.map((rule) => {
+          const nextRule = { ...rule };
+          if (nextRule.preferredBackup?.engineKey === removedEngineKey) {
+            delete nextRule.preferredBackup;
+            policyChanged = true;
+          }
+          if (Array.isArray(nextRule.backups)) {
+            const kept = nextRule.backups.filter((b) => b.engineKey !== removedEngineKey);
+            if (kept.length !== nextRule.backups.length) {
+              nextRule.backups = kept;
+              policyChanged = true;
+            }
+          }
+          return nextRule;
+        }).filter((rule) => Boolean(rule.preferredBackup || (rule.backups && rule.backups.length > 0)));
+        if (filteredRules.length !== nextPolicy.rules.length) {
+          policyChanged = true;
+        }
+        if (filteredRules.length > 0) nextPolicy.rules = filteredRules;
+        else delete nextPolicy.rules;
+      }
+      if (policyChanged) {
+        changed = true;
+        if (getEngineFailoverRules(nextPolicy, engineKey).length > 0) {
+          failoverByEngine[engineKey] = nextPolicy;
+        } else {
+          delete failoverByEngine[engineKey];
+        }
+      }
+    }
+    if (changed) {
+      this.store.workspace.setWorkspaceSettingJson(RUNTIME_POOL_SETTING_KEY, {
+        ...current,
+        failoverByEngine,
+      });
+      this.updateEngineReserveQuotaRefresh();
+    }
+  }
+
+  private async removeRuntimeEngine(
+    providerId: string,
+    options?: { uninstallManaged?: boolean },
+  ) {
+    if (providerId === KEYLINE_RUNTIME_ID) throw new Error("内置引擎不能移除。");
+    const existing = this.store.workspace.getProvider(providerId);
+    const entry = findRuntimeCatalogEntry(existing);
+    const preset = (existing.preset ?? entry?.preset) as RuntimePreset | undefined;
+    const isPrimary = isPrimaryCatalogProvider(existing);
+    const allProviders = this.listExternalProviders();
+    const slotsToRemove = isPrimary && preset
+      ? getPresetPoolSlots(allProviders, preset)
+      : [existing];
+    if (!slotsToRemove.some((slot) => slot.id === existing.id)) {
+      slotsToRemove.unshift(existing);
+    }
+    const removedIdSet = new Set(slotsToRemove.map((s) => s.id));
+    const remaining = allProviders.filter((p) => !removedIdSet.has(p.id));
+    const replacement = remaining.find(
+      (p) => p.id !== KEYLINE_RUNTIME_ID && p.available && getProviderSlotMeta(p).poolRole !== "disabled",
+    )
+      ?? this.store.workspace.findProvider(KEYLINE_RUNTIME_ID)
+      ?? remaining[0];
+
+    let migratedAgentCount = 0;
+    const now = Date.now();
+    for (const slot of slotsToRemove) {
+      const meta = getProviderSlotMeta(slot);
+      const res = this.store.workspace.deleteProviderWithMigration(
+        slot.id,
+        replacement?.id,
+        now,
+        { clearModelOverride: true },
+      );
+      migratedAgentCount += res.migratedAgentCount;
+      removeIsolatedSlotDirIfManaged(this.store.dataDir, meta.isolatedDir);
+      this.evictRuntimeProviderProcesses(slot.id);
+      this.runtimeLifecycle.invalidateAuthCache(slot.id);
+      this.runtimeQuota.purgeProviderState(slot.id);
+      this.runtimeModelCache.delete(slot.id);
+      this.clearQuickRuntimeHealthForProvider(slot.id);
+    }
+
+    if (isPrimary) {
+      this.pruneFailoverEngineKey(runtimeEngineKey(existing));
+    }
+
+    let uninstalled = false;
+    if (options?.uninstallManaged && preset && isPrimary) {
+      const uninstallRes = await this.runtimeLifecycle.uninstallManaged(preset, existing);
+      uninstalled = uninstallRes.uninstalled;
+    }
+
+    let dismissed = false;
+    if (isPrimary && preset && preset !== "custom" && preset !== "acp") {
+      if (!uninstalled) {
+        this.addDismissedRuntimePreset(preset);
+        dismissed = true;
+      } else if (entry?.command) {
+        // Even after managed uninstall, a global binary might remain on PATH.
+        const stillOnPath = await probeLocalProvider({
+          id: entry.id,
+          name: entry.name,
+          kind: entry.kind,
+          preset: entry.preset,
+          command: entry.command,
+          config: {},
+          available: false,
+          createdAt: now,
+          updatedAt: now,
+        });
+        if (stillOnPath.available) {
+          this.addDismissedRuntimePreset(preset);
+          dismissed = true;
+        }
+      }
+    }
+
+    this.publish(this.snapshot());
+    return {
+      removedIds: [...removedIdSet],
+      migratedAgentCount,
+      ...(replacement ? { replacementProviderId: replacement.id } : {}),
+      uninstalled,
+      dismissed,
+    };
+  }
+
+  private async restoreRuntimeEngine(rawPreset: string) {
+    const preset = rawPreset.trim().toLowerCase() as RuntimePreset;
+    const entry = RUNTIME_CATALOG_BY_PRESET.get(preset);
+    if (!entry || entry.id === KEYLINE_RUNTIME_ID) {
+      throw new Error(`未找到引擎预设：${rawPreset}`);
+    }
+    this.clearDismissedRuntimePreset(preset);
+    clearLoginShellPathCache();
+    const discovered = await discoverKnownLocalProviders();
+    const match = discovered.find((item) => item.preset === preset || item.id === entry.id);
+    if (!match) {
+      this.publish(this.snapshot());
+      return { restored: false };
+    }
+    const existing = this.store.workspace.findProvider(match.id ?? entry.id);
+    const saved = this.store.workspace.upsertProvider({
+      ...match,
+      config: mergePreservedProviderConfig(match.config ?? {}, existing?.config),
+    }, Date.now());
+    this.runtimeLifecycle.invalidateAuthCache(saved.id);
+    this.runtimeQuota.invalidate(saved.id);
+    this.runtimeModelCache.delete(saved.id);
+    this.quickRuntimeHealth.clear();
+    this.publish(this.snapshot());
+    return { restored: true, provider: saved };
   }
 
   private deleteRuntimeSlot(providerId: string): { id: string; migratedAgentCount: number } {
@@ -9620,6 +9980,7 @@ export class AgentEngine {
     const meta = getProviderSlotMeta(existing);
     const result = this.store.workspace.deleteProviderWithMigration(providerId, replacement?.id);
     removeIsolatedSlotDirIfManaged(this.store.dataDir, meta.isolatedDir);
+    this.evictRuntimeProviderProcesses(providerId);
     this.runtimeLifecycle.invalidateAuthCache(providerId);
     this.runtimeQuota.purgeProviderState(providerId);
     this.runtimeModelCache.delete(providerId);
@@ -11958,6 +12319,8 @@ export class AgentEngine {
     const saved = this.store.workspace.upsertProvider({
       ...candidate, available: true, detectedVersion: probe.version, lastCheckedAt: Date.now(),
     });
+    this.clearDismissedRuntimePreset(entry.preset);
+    this.evictRuntimeProviderProcesses(saved.id);
     this.runtimeLifecycle.invalidateAuthCache(saved.id);
     this.runtimeQuota.invalidate(saved.id);
     this.runtimeModelCache.clear();
@@ -12000,12 +12363,14 @@ export class AgentEngine {
       discoverKnownLocalProviders(manualIds), this.keylineAI.auth(true),
     ]);
     this.saveAiAvailability(builtin.status === "authenticated");
+    const dismissedPresets = new Set(this.readDismissedRuntimePresets());
     const now = Date.now();
     const existingById = new Map(this.store.workspace.listProviders().map((p) => [p.id, p]));
     const discoveredIds = new Set<string>();
     const discoveredByPreset = new Map<string, RuntimeProviderRecord>();
     for (const entry of discovered) {
       const prior = entry.id ? existingById.get(entry.id) : undefined;
+      if (!prior && entry.preset && dismissedPresets.has(entry.preset.toLowerCase())) continue;
       if (prior?.config.manualCommand === true) continue; // Saved while discovery was running.
       const mergedConfig = mergePreservedProviderConfig(entry.config ?? {}, prior?.config);
       const saved = this.store.workspace.upsertProvider({

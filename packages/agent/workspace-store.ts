@@ -1780,6 +1780,7 @@ export class WorkspaceStore {
     id: string,
     replacementProviderId?: string,
     at = Date.now(),
+    options?: { clearModelOverride?: boolean },
   ): { id: string; migratedAgentCount: number } {
     const providerId = assertId(id, "执行器标识");
     this.getProvider(providerId);
@@ -1810,6 +1811,10 @@ export class WorkspaceStore {
               const parsed = JSON.parse(row.runtime_override_json) as Record<string, unknown>;
               if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
                 delete parsed.pinProviderSlot;
+                if (options?.clearModelOverride) {
+                  delete parsed.model;
+                  delete parsed.reasoningEffort;
+                }
                 nextOverride = Object.keys(parsed).length > 0 ? parsed : null;
               }
             } catch {
@@ -1833,6 +1838,14 @@ export class WorkspaceStore {
     }
 
     return { id: providerId, migratedAgentCount };
+  }
+
+  resetProviderSessions(providerId: string, at = Date.now()): { resetCount: number } {
+    const cleanId = assertId(providerId, "执行器标识");
+    const result = this.db
+      .prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE runtime_provider_id = ? AND status = 'active'")
+      .run(at, cleanId);
+    return { resetCount: Number(result.changes) };
   }
 
   // --- Agents ---
