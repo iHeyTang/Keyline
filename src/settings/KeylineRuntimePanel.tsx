@@ -5,7 +5,7 @@ import type { RuntimeAuthStateInfo, RuntimeProviderRecord, RuntimeQuotaSnapshot 
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
 import { formatCny, weeklyResetLabel } from "../shared/ai-allowance";
-import { useI18n } from "../shared/i18n";
+import { formatDateTime, useI18n } from "../shared/i18n";
 import { formatQuotaPercent, quotaWindowTone } from "./runtime-quota-presentation";
 
 export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy, onRefresh, resetText, refreshIcon }: {
@@ -80,12 +80,18 @@ export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy,
           <div className="rt-quota-head">
             <span className="rt-quota-head-label">{tr("预付费算力余额", "Prepaid compute")}</span>
             <span className="rt-quota-head-label">
-              {prepaid.bonusCny > 0
-                ? tr("含充值 {paid} + 赠金 {bonus}", "Paid {paid} + Bonus {bonus}", {
+              {prepaid.bonusCny > 0 && prepaid.paidCny > 0
+                ? tr("含充值 {paid} + 赠送 {bonus}", "Paid {paid} + Bonus {bonus}", {
                   paid: formatCny(prepaid.paidCny),
                   bonus: formatCny(prepaid.bonusCny),
                 })
-                : tr("永久有效 · 按量计费", "Never expires · Pay as you go")}
+                : prepaid.bonusCny > 0
+                  ? prepaid.nextBonusExpiresAt
+                    ? tr("赠送额度 · {time} 到期", "Bonus · Expires {time}", {
+                      time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+                    })
+                    : tr("赠送额度", "Bonus credit")
+                  : tr("永久有效 · 按量计费", "Never expires · Pay as you go")}
             </span>
           </div>
           <div className="rt-ai-counter">

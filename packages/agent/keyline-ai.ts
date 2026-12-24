@@ -200,7 +200,12 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     this.pending = this.load(this.identity).then((value) => {
       if (generation !== this.generation || this.identity !== this.cloud.getAiAccountId()) return signedOut;
       this.cached = { value, until: value.quota
-        ? Math.min(value.quota.resetsAt ?? Infinity, Date.now() + 30_000) : Date.now() + 5_000 };
+        ? Math.min(
+            value.quota.resetsAt ?? Infinity,
+            value.quota.prepaid?.nextBonusExpiresAt ?? Infinity,
+            Date.now() + 30_000,
+          )
+        : Date.now() + 5_000 };
       return value;
     }).finally(() => {
       if (generation === this.generation) this.pending = undefined;

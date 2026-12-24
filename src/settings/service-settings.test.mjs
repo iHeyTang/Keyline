@@ -357,4 +357,63 @@ test("prepaid pay-as-you-go compute and free remote access render cleanly withou
 
   const customHost = html({ state: "ready", serverUrl, summary: read.summary });
   assert.doesNotMatch(customHost, /keyline\.iheytang\.com|keyline\.uno/);
+
+  // New-user signup bonus only (¥5.00 expiring in 7d, no recurring 7d free allowance)
+  const bonusOnlyPayload = {
+    ...prepaidPayload,
+    ai: {
+      ...prepaidPayload.ai,
+      prepaid: {
+        balanceTokens: 5_000_000,
+        balanceCny: 5,
+        paidTokens: 0,
+        paidCny: 0,
+        bonusTokens: 5_000_000,
+        bonusCny: 5,
+        expiringBonusTokens: 5_000_000,
+        nextBonusExpiresAt: now + 7 * 86_400_000,
+      },
+      freeAllowance: {
+        enabled: false,
+        limitTokens: 0,
+        usedTokens: 0,
+        remainingTokens: 0,
+        remainingPercent: 0,
+        resetPeriodDays: 7,
+        resetsAt: null,
+      },
+      recentLedger: [{
+        id: "led-signup-bonus",
+        kind: "bonus",
+        deltaTokens: 5_000_000,
+        deltaCny: 5,
+        amountFen: 500,
+        balanceAfterTokens: 5_000_000,
+        balanceAfterCny: 5,
+        expiresAt: now + 7 * 86_400_000,
+        createdAt: now - 1000,
+      }],
+    },
+  };
+  const bonusRead = await readEntitlements(identity, true, async () => bonusOnlyPayload);
+  assert.equal(bonusRead.state, "ready");
+  const bonusView = html({ state: "ready", serverUrl: "https://keyline.uno", summary: bonusRead.summary });
+  assert.match(bonusView, /¥5\.00/);
+  assert.match(bonusView, /赠送额度|bonus credit/i);
+  assert.match(bonusView, /过期后自动失效|expires automatically/i);
+  assert.doesNotMatch(bonusView, /免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days/);
+
+  // Permanent manual bonus only (no expiry date) must NOT claim automatic expiration.
+  const permBonusPayload = {
+    ...bonusOnlyPayload,
+    ai: {
+      ...bonusOnlyPayload.ai,
+      prepaid: { ...bonusOnlyPayload.ai.prepaid, expiringBonusTokens: 0, nextBonusExpiresAt: null },
+    },
+  };
+  const permRead = await readEntitlements(identity, true, async () => permBonusPayload);
+  assert.equal(permRead.state, "ready");
+  const permView = html({ state: "ready", serverUrl: "https://keyline.uno", summary: permRead.summary });
+  assert.match(permView, /永久有效|permanent bonus/i);
+  assert.doesNotMatch(permView, /过期后自动失效|expires automatically/i);
 });
