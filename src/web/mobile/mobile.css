@@ -4515,6 +4515,63 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   overflow-wrap: anywhere;
 }
 
+.m-trace-tool-main {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.m-media-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.5px 6.5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 550;
+  line-height: 1.5;
+  white-space: nowrap;
+  border: 0.5px solid color-mix(in srgb, var(--m-accent) 30%, transparent);
+  background: color-mix(in srgb, var(--m-accent) 12%, transparent);
+  color: var(--m-text);
+}
+
+.m-media-pill[data-media-kind="image"] {
+  border-color: color-mix(in srgb, #d97706 32%, transparent);
+  background: color-mix(in srgb, #d97706 12%, transparent);
+}
+
+.m-media-pill[data-media-kind="video"] {
+  border-color: color-mix(in srgb, #6366f1 32%, transparent);
+  background: color-mix(in srgb, #6366f1 12%, transparent);
+}
+
+.m-media-pill[data-media-kind="music"] {
+  border-color: color-mix(in srgb, #e11d48 32%, transparent);
+  background: color-mix(in srgb, #e11d48 12%, transparent);
+}
+
+.m-media-pill[data-media-kind="speech"] {
+  border-color: color-mix(in srgb, #0d9488 32%, transparent);
+  background: color-mix(in srgb, #0d9488 12%, transparent);
+}
+
+.m-media-meta-line {
+  font-size: 11px;
+  color: var(--m-text-3);
+  margin-bottom: 4px;
+}
+
+.m-media-prompt {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--m-text);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 /* ---------- Composer State Strip & Running Delivery Mode (P2-2) ---------- */
 .m-composer-state-strip {
   display: flex;

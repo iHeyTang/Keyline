@@ -8,6 +8,7 @@ import {
   type A2UIToolEmbedSpec,
 } from "./a2ui.ts";
 import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
+import { parseMediaToolStep } from "./media-provenance.ts";
 import type { MicroToolA2UISessionManager } from "./micro-tool-runner.ts";
 import type { KeylinePluginRegistry } from "./plugins/plugin-registry.ts";
 import type {
@@ -417,9 +418,23 @@ function buildStepSummaries(
   }
   for (const t of tools ?? []) {
     if (t.name === "capability_overview") continue;
+    let parsedIn: Record<string, unknown> | undefined;
+    let parsedOut: Record<string, unknown> | undefined;
+    try {
+      const rawIn = t.input?.trim();
+      if (rawIn?.startsWith("{")) parsedIn = JSON.parse(rawIn) as Record<string, unknown>;
+    } catch { /* ignore */ }
+    try {
+      const rawOut = t.output?.trim();
+      if (rawOut?.startsWith("{")) parsedOut = JSON.parse(rawOut) as Record<string, unknown>;
+    } catch { /* ignore */ }
+    const media = parseMediaToolStep(t.name, parsedIn, parsedOut, t.status);
+    const label = media
+      ? `${media.title} [${media.meta.modelBadge}]`
+      : (t.label?.trim() || t.name);
     out.push({
       kind: "tool",
-      label: t.label?.trim() || t.name,
+      label,
       status: t.status,
       ...(t.error ? { detail: t.error.slice(0, 160) } : {}),
     });

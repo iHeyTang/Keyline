@@ -302,15 +302,32 @@ function MobileTraceStepRow({
     || (step.kind !== "command" && step.kind !== "file_change" && step.input?.trim()),
   );
   const dur = stepDurationShort(step);
-  const statusGlyph = step.status === "running" ? "…" : step.status === "failed" ? "×" : "✓";
+  const mediaMeta = step.kind === "media_gen" ? step.mediaMeta : undefined;
+  const mediaGlyph = mediaMeta?.kind === "video"
+    ? "▶"
+    : mediaMeta?.kind === "music"
+      ? "♪"
+      : mediaMeta?.kind === "speech"
+        ? "〰"
+        : "✦";
+  const statusGlyph = mediaMeta
+    ? mediaGlyph
+    : (step.status === "running" ? "…" : step.status === "failed" ? "×" : "✓");
 
   const rowInner = (
     <>
-      <span className="m-trace-tool-name" data-mono={step.kind === "command" || undefined}>
-        {step.kind === "command" ? `$ ${step.title}` : step.title}
+      <span className="m-trace-tool-main">
+        <span className="m-trace-tool-name" data-mono={step.kind === "command" || undefined}>
+          {step.kind === "command" ? `$ ${step.title}` : step.title}
+        </span>
+        {mediaMeta && (
+          <span className="m-media-pill" data-media-kind={mediaMeta.kind} title={mediaMeta.providerLabel}>
+            {mediaMeta.modelBadge}
+          </span>
+        )}
       </span>
       <span className="m-trace-row-right">
-        {step.status === "running" && <span className="m-pill is-busy">{tr("运行中", "Running")}</span>}
+        {step.status === "running" && <span className="m-pill is-busy">{mediaMeta ? tr("生成中", "Generating") : tr("运行中", "Running")}</span>}
         {step.status === "failed" && (
           <span className="m-pill is-danger">
             {step.exitCode !== undefined ? tr("退出 {code}", "Exit {code}", { code: step.exitCode }) : tr("失败", "Failed")}
@@ -324,10 +341,10 @@ function MobileTraceStepRow({
     </>
   );
 
-  const inputFormatted = expanded && step.kind !== "command" && step.kind !== "file_change"
+  const inputFormatted = expanded && !mediaMeta && step.kind !== "command" && step.kind !== "file_change"
     ? formatPrettyJson(step.input)
     : { text: "", isJson: false };
-  const outputFormatted = expanded ? formatPrettyJson(effectiveOutput) : { text: "", isJson: false };
+  const outputFormatted = expanded && !mediaMeta ? formatPrettyJson(effectiveOutput) : { text: "", isJson: false };
 
   return (
     <div className="m-trace-step" data-kind={step.kind} data-status={step.status}>
@@ -382,6 +399,21 @@ function MobileTraceStepRow({
 
         {expanded && hasDetails && (
           <div className="m-trace-io">
+            {mediaMeta && (
+              <div className="m-trace-detail-box">
+                <div className="m-media-meta-line">
+                  <span>{mediaMeta.providerLabel}</span>
+                  {mediaMeta.specs.length > 0 && <span> · {mediaMeta.specs.join(" · ")}</span>}
+                  {mediaMeta.costLabel && <span> · {mediaMeta.costLabel}</span>}
+                </div>
+                {mediaMeta.promptText && (
+                  <div className="m-media-prompt">{mediaMeta.promptText}</div>
+                )}
+                {mediaMeta.secondaryText && (
+                  <div className="m-media-prompt">{mediaMeta.secondaryText}</div>
+                )}
+              </div>
+            )}
             {step.kind === "command" && step.command && step.command.includes("\n") && (
               <div className="m-trace-io-block">
                 <span className="m-trace-io-label">{tr("命令", "Command")}</span>

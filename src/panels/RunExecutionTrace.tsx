@@ -8,12 +8,15 @@ import {
   formatCompactTokens,
   formatElapsedDuration,
   hasMeaningfulExecutionSteps,
+  parseMediaToolStep,
   stripAnsi,
   summarizeExecutionTrace,
   type ExecutionStep,
   type ExecutionStepImage,
   type ExecutionStepKind,
   type FileChangeItem,
+  type MediaStepCategory,
+  type MediaStepMetadata,
 } from "../../packages/agent/execution-trace.ts";
 import {
   AgentArtifactPreview,
@@ -77,8 +80,50 @@ export interface RunExecutionTraceProps {
   approvals?: readonly ApprovalRequest[];
 }
 
-function StepGlyph({ kind }: { kind: ExecutionStepKind }) {
+function MediaCategoryGlyph({ kind }: { kind: MediaStepCategory }) {
   switch (kind) {
+    case "image":
+      return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M8.4 2.1 9.65 5.45 13 6.7 9.65 7.95 8.4 11.3 7.15 7.95 3.8 6.7 7.15 5.45 8.4 2.1Z" />
+          <path d="M3.2 11.4 3.7 12.6 4.9 13.1 3.7 13.6 3.2 14.8 2.7 13.6 1.5 13.1 2.7 12.6 3.2 11.4Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "video":
+      return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="2" y="3.2" width="12" height="9.6" rx="2" />
+          <path d="M6.7 6.2 10.4 8 6.7 9.8V6.2Z" fill="currentColor" stroke="none" />
+        </svg>
+      );
+    case "music":
+      return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M6.2 11.6V4.2l6.8-1.4v7.4" />
+          <circle cx="4.5" cy="11.8" r="1.7" />
+          <circle cx="11.3" cy="10.4" r="1.7" />
+        </svg>
+      );
+    case "speech":
+      return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" aria-hidden="true">
+          <path d="M2.6 6.8v2.4M5.3 4.6v6.8M8 3.2v9.6M10.7 5.2v5.6M13.4 6.8v2.4" />
+        </svg>
+      );
+    default:
+      return (
+        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <circle cx="8" cy="8" r="5.3" />
+          <path d="M8 5v3.2l2.1 1.4" />
+        </svg>
+      );
+  }
+}
+
+function StepGlyph({ kind, mediaKind }: { kind: ExecutionStepKind; mediaKind?: MediaStepCategory }) {
+  switch (kind) {
+    case "media_gen":
+      return <MediaCategoryGlyph kind={mediaKind ?? "image"} />;
     case "thinking":
       return (
         <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -183,11 +228,369 @@ function fileChangeSymbol(kind: FileChangeItem["kind"]): { symbol: string; tone:
   }
 }
 
-function stepDurationShort(step: ExecutionStep): string | undefined {
-  if (step.startedAt === undefined || step.finishedAt === undefined) return undefined;
-  const secs = Math.floor(Math.max(0, step.finishedAt - step.startedAt) / 1000);
+function stepDurationShort(step: ExecutionStep, nowMs?: number, fallbackStartMs?: number): string | undefined {
+  const start = step.startedAt ?? (step.status === "running" ? fallbackStartMs : undefined);
+  const end = step.status === "running" ? nowMs : step.finishedAt;
+  if (start === undefined || end === undefined) return undefined;
+  const secs = Math.floor(Math.max(0, end - start) / 1000);
   if (secs < 1) return undefined;
   return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${secs % 60}s`;
+}
+
+function formatCompactFileBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2).replace(/\.?0+$/, "")} MB`;
+}
+
+function tryParseJsonRecordLocal(raw?: string): Record<string, unknown> | undefined {
+  if (!raw?.trim()) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? parsed as Record<string, unknown>
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function MediaModelBadge({ meta }: { meta: MediaStepMetadata }) {
+  return (
+    <span
+      className="pp-media-pill"
+      data-media-kind={meta.kind}
+      data-provider={meta.provider}
+      title={meta.providerLabel}
+    >
+      {meta.badgeProvider && meta.modelLabel ? (
+        <>
+          <span className="pp-media-pill-provider">{meta.badgeProvider}</span>
+          <span className="pp-media-pill-sep" aria-hidden="true">·</span>
+          <span className="pp-media-pill-model">{meta.modelLabel}</span>
+        </>
+      ) : (
+        <span className="pp-media-pill-model">{meta.modelBadge}</span>
+      )}
+    </span>
+  );
+}
+
+function MediaGenDetails({
+  runId,
+  step,
+  meta,
+  duration,
+  effectiveOutput,
+  loadingDeferred,
+  deferredError,
+  onRetryDeferred,
+  onOpenArtifact,
+  onOpenToolImage,
+}: {
+  runId: string;
+  step: ExecutionStep;
+  meta: MediaStepMetadata;
+  duration?: string;
+  effectiveOutput?: string;
+  loadingDeferred: boolean;
+  deferredError?: string;
+  onRetryDeferred: () => void;
+  onOpenArtifact: (artifact: AgentArtifactFile) => void;
+  onOpenToolImage: (target: ToolImageTarget) => void;
+}) {
+  const { tr } = useI18n();
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [showRaw, setShowRaw] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
+
+  const handleCopyPrompt = () => {
+    if (!meta.promptText) return;
+    const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
+    if (!clipboard?.writeText) return;
+    void clipboard.writeText(meta.promptText).then(() => {
+      setCopiedPrompt(true);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopiedPrompt(false), 1600);
+    }).catch(() => {});
+  };
+
+  const hasRawPayload = Boolean(step.input?.trim() || effectiveOutput?.trim());
+  const artifactSize = meta.artifact ? formatCompactFileBytes(meta.artifact.size) : "";
+  const isImageArtifact = Boolean(meta.artifact?.mimeType.startsWith("image/"));
+
+  return (
+    <div className="pp-media-details" data-media-kind={meta.kind}>
+      <div className="pp-media-meta-chips">
+        <span className="pp-media-meta-chip pp-media-meta-chip-source">{meta.providerLabel}</span>
+        {meta.specs.map((spec) => (
+          <span key={spec} className="pp-media-meta-chip">{spec}</span>
+        ))}
+        {meta.costLabel && (
+          <span className="pp-media-meta-chip pp-media-meta-chip-cost">{meta.costLabel}</span>
+        )}
+        {duration && (
+          <span className="pp-media-meta-chip">{tr("耗时 {dur}", "Took {dur}", { dur: duration })}</span>
+        )}
+        {meta.jobId && (
+          <span className="pp-media-meta-chip pp-media-meta-chip-mono" title={meta.jobId}>
+            #{meta.jobId.length > 14 ? `${meta.jobId.slice(0, 14)}…` : meta.jobId}
+          </span>
+        )}
+      </div>
+
+      {meta.promptText && (
+        <div className="pp-media-prompt-block">
+          <div className="pp-media-prompt-head">
+            <span className="pp-media-prompt-label">{meta.promptLabel ?? tr("提示词", "Prompt")}</span>
+            <button
+              type="button"
+              className="pp-media-copy-btn"
+              data-copied={copiedPrompt || undefined}
+              onClick={handleCopyPrompt}
+            >
+              <CopyActionIcon copied={copiedPrompt} />
+              <span>{copiedPrompt ? tr("已复制", "Copied") : tr("复制", "Copy")}</span>
+            </button>
+          </div>
+          <p className="pp-media-prompt-text">{meta.promptText}</p>
+        </div>
+      )}
+
+      {meta.secondaryText && (
+        <div className="pp-media-prompt-block">
+          <div className="pp-media-prompt-head">
+            <span className="pp-media-prompt-label">{meta.secondaryLabel ?? tr("附加说明", "Details")}</span>
+          </div>
+          <p className="pp-media-prompt-text">{meta.secondaryText}</p>
+        </div>
+      )}
+
+      {loadingDeferred && (
+        <div className="pp-trace-muted" role="status">{tr("正在读取生成详情…", "Loading generation details…")}</div>
+      )}
+
+      {deferredError && (
+        <div className="pp-trace-output pp-trace-output-inline">
+          <span>{deferredError}</span>
+          <Button variant="text" size="small" onClick={onRetryDeferred}>{tr("重试", "Retry")}</Button>
+        </div>
+      )}
+
+      {step.images && step.images.length > 0 ? (
+        <div className="pp-trace-images" data-count={step.images.length === 1 ? "1" : "many"}>
+          {step.images.map((img, idx) => (
+            <TraceStepImageThumb
+              key={`${idx}-${img.artifactId ?? img.path ?? img.name}`}
+              runId={runId}
+              toolCallId={step.tool?.id}
+              image={img}
+              single={step.images!.length === 1}
+              onOpenArtifact={onOpenArtifact}
+              onOpenToolImage={onOpenToolImage}
+            />
+          ))}
+        </div>
+      ) : meta.artifact && !isImageArtifact ? (
+        <button
+          type="button"
+          className="pp-media-artifact-btn"
+          data-media-kind={meta.kind}
+          onClick={() => onOpenArtifact(meta.artifact!)}
+        >
+          <span className="pp-media-artifact-icon" aria-hidden="true">
+            <MediaCategoryGlyph kind={meta.kind} />
+          </span>
+          <span className="pp-media-artifact-name">{meta.artifact.name}</span>
+          {artifactSize && <span className="pp-media-artifact-size">{artifactSize}</span>}
+          <span className="pp-media-artifact-cta">{tr("打开预览", "Preview")} ›</span>
+        </button>
+      ) : null}
+
+      {step.error?.trim() && (
+        <pre className="pp-trace-pre pp-trace-pre-err">{step.error.trim()}</pre>
+      )}
+
+      {hasRawPayload && (
+        <div className="pp-media-raw-wrap">
+          <button
+            type="button"
+            className="pp-trace-more-btn"
+            aria-expanded={showRaw}
+            onClick={() => setShowRaw((prev) => !prev)}
+          >
+            {showRaw ? tr("收起原始参数", "Hide raw parameters") : tr("查看原始参数", "View raw parameters")}
+          </button>
+          {showRaw && (
+            <div className="pp-trace-output">
+              {step.input?.trim() && <pre className="pp-trace-pre pp-trace-pre-muted">{formatPrettyJson(step.input)}</pre>}
+              {effectiveOutput?.trim() && <pre className="pp-trace-pre">{formatPrettyJson(effectiveOutput)}</pre>}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function MediaStepItem({
+  runId,
+  step,
+  nowMs,
+  fallbackStartMs,
+  inline = false,
+  onOpenArtifact,
+  onOpenToolImage,
+}: {
+  runId: string;
+  step: ExecutionStep;
+  nowMs?: number;
+  fallbackStartMs?: number;
+  inline?: boolean;
+  onOpenArtifact: (artifact: AgentArtifactFile) => void;
+  onOpenToolImage: (target: ToolImageTarget) => void;
+}) {
+  const { tr } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const [deferredRead, setDeferredRead] = useState<{ output: string } | { error: string } | undefined>();
+  const readingDeferred = useRef(false);
+
+  const isDeferredTool = Boolean(step.tool?.outputDeferred);
+  useEffect(() => {
+    if (!expanded || !isDeferredTool || !step.tool || deferredRead || readingDeferred.current) return;
+    readingDeferred.current = true;
+    void (async () => {
+      try {
+        const result = await invoke<{ output: string }>("agent_tool_output", {
+          runId,
+          toolCallId: step.tool!.id,
+        });
+        setDeferredRead(result);
+      } catch (err) {
+        setDeferredRead({ error: err instanceof Error ? err.message : String(err) });
+      } finally {
+        readingDeferred.current = false;
+      }
+    })();
+  }, [expanded, isDeferredTool, step.tool, deferredRead, runId]);
+
+  const loadedOutput = deferredRead && "output" in deferredRead ? deferredRead.output : undefined;
+  const effectiveOutput = loadedOutput !== undefined ? loadedOutput : step.output;
+
+  const resolvedMeta = useMemo<MediaStepMetadata>(() => {
+    if (loadedOutput !== undefined && step.tool && typeof parseMediaToolStep === "function") {
+      const reparsed = parseMediaToolStep(
+        step.tool.name,
+        tryParseJsonRecordLocal(step.input),
+        tryParseJsonRecordLocal(loadedOutput),
+        step.status,
+        tr,
+        step.tool.label,
+      );
+      if (reparsed?.meta) return reparsed.meta;
+    }
+    return step.mediaMeta ?? {
+      provider: "keyline",
+      kind: "image",
+      actionLabel: step.title,
+      modelBadge: "Keyline",
+      providerLabel: tr("由 Keyline 提供", "Provided by Keyline"),
+      specs: [],
+    };
+  }, [loadedOutput, step.input, step.mediaMeta, step.status, step.title, step.tool, tr]);
+
+  const duration = stepDurationShort(step, nowMs, fallbackStartMs);
+  const compactSpecs = resolvedMeta.specs.slice(0, 3).join(" · ");
+  const hasDetails = Boolean(
+    resolvedMeta.promptText
+    || resolvedMeta.secondaryText
+    || resolvedMeta.specs.length > 0
+    || resolvedMeta.artifact
+    || (step.images && step.images.length > 0)
+    || step.input?.trim()
+    || effectiveOutput?.trim()
+    || step.error?.trim()
+    || isDeferredTool,
+  );
+
+  const rowContent = (
+    <>
+      <span className="pp-media-row-main">
+        <span className="pp-media-row-title">{step.title}</span>
+        <MediaModelBadge meta={resolvedMeta} />
+      </span>
+      <span className="pp-trace-row-meta pp-media-row-meta">
+        {compactSpecs && <span className="pp-media-row-specs">{compactSpecs}</span>}
+        {resolvedMeta.costLabel && step.status === "completed" && (
+          <span className="pp-media-row-cost">{resolvedMeta.costLabel}</span>
+        )}
+        {step.status === "running" && (
+          <span className="pp-media-live-status" data-media-kind={resolvedMeta.kind}>
+            {duration
+              ? tr("生成中 · {elapsed}", "Generating · {elapsed}", { elapsed: duration })
+              : tr("生成中…", "Generating…")}
+          </span>
+        )}
+        {step.status === "failed" && (
+          <span className="pp-trace-state" data-tone="failed">{tr("失败", "Failed")}</span>
+        )}
+        {duration && step.status !== "running" && <span className="pp-trace-dur">{duration}</span>}
+        {hasDetails && (
+          <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+        )}
+      </span>
+    </>
+  );
+
+  return (
+    <li
+      className={inline ? "pp-trace-item pp-media-beat" : "pp-trace-item pp-media-trace-item"}
+      data-kind="media_gen"
+      data-media-kind={resolvedMeta.kind}
+      data-status={step.status}
+      data-open={expanded || undefined}
+    >
+      <span className="pp-trace-glyph pp-media-glyph" data-media-kind={resolvedMeta.kind}>
+        <MediaCategoryGlyph kind={resolvedMeta.kind} />
+      </span>
+      <div className="pp-trace-item-body">
+        {hasDetails ? (
+          <button
+            type="button"
+            className="pp-trace-row pp-trace-row-btn pp-media-row"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {rowContent}
+          </button>
+        ) : (
+          <div className="pp-trace-row pp-media-row">{rowContent}</div>
+        )}
+
+        {expanded && hasDetails && (
+          <MediaGenDetails
+            runId={runId}
+            step={step}
+            meta={resolvedMeta}
+            duration={duration}
+            effectiveOutput={effectiveOutput}
+            loadingDeferred={Boolean(isDeferredTool && deferredRead === undefined)}
+            deferredError={deferredRead && "error" in deferredRead ? deferredRead.error : undefined}
+            onRetryDeferred={() => setDeferredRead(undefined)}
+            onOpenArtifact={onOpenArtifact}
+            onOpenToolImage={onOpenToolImage}
+          />
+        )}
+      </div>
+    </li>
+  );
 }
 
 function TraceStepImageThumb({
@@ -569,7 +972,7 @@ function TraceStepItem({
   return (
     <li className="pp-trace-item" data-kind={step.kind} data-status={step.status}>
       <span className="pp-trace-glyph">
-        <StepGlyph kind={step.kind} />
+        <StepGlyph kind={step.kind} mediaKind={step.mediaMeta?.kind} />
       </span>
       <div className="pp-trace-item-body">
         {hasDetails ? (
@@ -775,6 +1178,11 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
     [trace.steps, run.status, showDiagnostics],
   );
 
+  const inlineMediaSteps = useMemo(
+    () => visibleSteps.filter((step) => step.kind === "media_gen"),
+    [visibleSteps],
+  );
+
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
   const canExpand = canLoadTrace || visibleSteps.length > 0 || trace.hasRawLogs;
   const showTraceTrigger = showLiveWorking
@@ -832,14 +1240,26 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
       {visibleSteps.length > 0 && (
         <ol className="pp-trace-list" role="list" aria-label={tr("执行步骤", "Execution steps")}>
           {visibleSteps.map((step) => (
-            <TraceStepItem
-              key={step.id}
-              runId={run.id}
-              step={step}
-              onOpenLink={onOpenLink}
-              onOpenArtifact={handleOpenArtifact}
-              onOpenToolImage={handleOpenToolImage}
-            />
+            step.kind === "media_gen" ? (
+              <MediaStepItem
+                key={`${run.id}:${step.id}`}
+                runId={run.id}
+                step={step}
+                nowMs={running ? now : undefined}
+                fallbackStartMs={run.createdAt}
+                onOpenArtifact={handleOpenArtifact}
+                onOpenToolImage={handleOpenToolImage}
+              />
+            ) : (
+              <TraceStepItem
+                key={step.id}
+                runId={run.id}
+                step={step}
+                onOpenLink={onOpenLink}
+                onOpenArtifact={handleOpenArtifact}
+                onOpenToolImage={handleOpenToolImage}
+              />
+            )
           ))}
         </ol>
       )}
@@ -874,6 +1294,23 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
         </div>
       )}
     </div>
+  ) : null;
+
+  const inlineMediaBeatsNode = !open && inlineMediaSteps.length > 0 ? (
+    <ol className="pp-media-beats" role="list" aria-label={tr("媒体生成记录", "Media generations")}>
+      {inlineMediaSteps.map((step) => (
+        <MediaStepItem
+          key={`${run.id}:${step.id}`}
+          runId={run.id}
+          step={step}
+          nowMs={running ? now : undefined}
+          fallbackStartMs={run.createdAt}
+          inline
+          onOpenArtifact={handleOpenArtifact}
+          onOpenToolImage={handleOpenToolImage}
+        />
+      ))}
+    </ol>
   ) : null;
 
   const localPreviewModalNode = (
@@ -951,6 +1388,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
             </span>
           )}
         </div>
+        {inlineMediaBeatsNode}
         {railNode}
         {localPreviewModalNode}
       </div>
@@ -984,6 +1422,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
         <span className="pp-trace-summary">{summaryText}</span>
         <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
       </button>
+      {inlineMediaBeatsNode}
       {railNode}
       {localPreviewModalNode}
     </div>

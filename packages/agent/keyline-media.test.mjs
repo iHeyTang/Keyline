@@ -1308,35 +1308,70 @@ test("media provenance hydrates artifacts, formats execution trace & billing lab
   const reloaded = store.runArtifacts(runId);
   assert.equal(reloaded.length, 1);
   assert.deepEqual(reloaded[0].mediaProvenance, receipt.artifact.mediaProvenance);
-  assert.match(formatArtifactDetails(reloaded[0]), /^Keyline 官方 · Seedream 5\.5 · PNG 图片/);
-  assert.equal(formatArtifactProvenanceTag(reloaded[0].mediaProvenance), "Keyline 官方 · Seedream 5.5");
-  assert.match(formatArtifactProvenanceTooltip(reloaded[0].mediaProvenance) ?? "", /Codex/);
+  assert.match(formatArtifactDetails(reloaded[0]), /^Keyline · Seedream 5\.5 · PNG 图片/);
+  assert.equal(formatArtifactProvenanceTag(reloaded[0].mediaProvenance), "Keyline · Seedream 5.5");
+  const tooltip = formatArtifactProvenanceTooltip(reloaded[0].mediaProvenance) ?? "";
+  assert.match(tooltip, /由 Keyline 提供的 Seedream 5\.5 生成/);
+  assert.match(tooltip, /Codex/);
+  assert.equal(tooltip.includes("Keyline 官方"), false);
 
-  // Plain non-official artifact (e.g. generated locally by edge-tts) must NOT carry Keyline Official provenance
+  // Plain non-official artifact (e.g. generated locally by edge-tts) must NOT carry Keyline provenance
   const plainArtifact = store.putArtifact(runId, "edge-voice.mp3", "audio/mpeg", Buffer.from("ID3plain"));
   assert.equal(plainArtifact.mediaProvenance, undefined);
   assert.equal(formatArtifactDetails(plainArtifact).includes("Keyline"), false);
 
-  // 2) Execution trace formats official Keyline media tools vs local CLI commands clearly
+  // 2) Execution trace formats Keyline media tools, AGY wrapped envelopes, and native image generators clearly
   const speechStep = classifyToolExecution({
     id: "t-media-1",
     name: "mcp__keyline__keyline_generate_speech",
-    input: JSON.stringify({ model: "doubao-tts-3.0", text: "你好" }),
-    output: JSON.stringify({ model: "doubao-tts-3.0", usage: { chargedTokens: 10_000 }, durationSec: 4 }),
+    input: JSON.stringify({ model: "doubao-tts-3.0", text: "你好，欢迎使用 Keyline 语音播报" }),
+    output: JSON.stringify({ model: "doubao-tts-3.0", usage: { chargedTokens: 10_000 }, durationMs: 7280, contentType: "audio/wav" }),
     status: "completed",
   }, 1);
-  assert.equal(speechStep.title, "Keyline 官方语音 · 豆包 TTS 3.0");
-  assert.equal(speechStep.subtitle, "¥0.01 · 4s");
-  assert.equal(summarizeToolCallLabel("mcp__keyline__keyline_generate_image", { model: "nano-banana-3" }), "Keyline 官方生图 · Nano Banana 3");
+  assert.equal(speechStep.kind, "media_gen");
+  assert.equal(speechStep.title, "合成语音 · 你好，欢迎使用 Keyline 语音播报");
+  assert.equal(speechStep.mediaMeta?.provider, "keyline");
+  assert.equal(speechStep.mediaMeta?.kind, "speech");
+  assert.equal(speechStep.mediaMeta?.modelBadge, "Keyline · 豆包 TTS 3.0");
+  assert.equal(speechStep.mediaMeta?.costLabel, "¥0.01");
+  assert.deepEqual(speechStep.mediaMeta?.specs, ["7.3s", "WAV"]);
+  assert.equal(speechStep.title.includes("Keyline 官方"), false);
+  assert.equal(
+    summarizeToolCallLabel("mcp__keyline__keyline_generate_image", { model: "nano-banana-3" }),
+    "生成图片 · Keyline · Nano Banana 3",
+  );
+
+  // AGY call_mcp_tool wrapped Arguments envelope unwraps model, prompt, and specs while running
+  const agyVideoRunningStep = classifyToolExecution({
+    id: "t-media-agy-vid",
+    name: "mcp__keyline__keyline_generate_video",
+    input: JSON.stringify({
+      ServerName: "keyline",
+      ToolName: "keyline_generate_video",
+      Arguments: {
+        prompt: "雨窗暖光木桌棱镜彩虹缓慢移动",
+        model: "seedance-2.6",
+        aspectRatio: "16:9",
+        resolution: "720p",
+        durationSec: 5,
+      },
+    }),
+    status: "running",
+  }, 2);
+  assert.equal(agyVideoRunningStep.kind, "media_gen");
+  assert.equal(agyVideoRunningStep.title, "生成视频 · 雨窗暖光木桌棱镜彩虹缓慢移动");
+  assert.equal(agyVideoRunningStep.mediaMeta?.modelBadge, "Keyline · Seedance 2.6");
+  assert.deepEqual(agyVideoRunningStep.mediaMeta?.specs, ["16:9", "720p", "5s"]);
+  assert.equal(agyVideoRunningStep.mediaMeta?.promptText, "雨窗暖光木桌棱镜彩虹缓慢移动");
 
   const localEdgeTtsStep = classifyToolExecution({
     id: "t-cmd-1",
     name: "command_execution",
     input: JSON.stringify({ command: "edge-tts --text hi --write-media out.mp3" }),
     status: "completed",
-  }, 2);
+  }, 3);
   assert.equal(localEdgeTtsStep.kind, "command");
-  assert.equal(localEdgeTtsStep.title.includes("Keyline 官方"), false);
+  assert.equal(localEdgeTtsStep.title.includes("Keyline"), false);
 
   // 3) Cached media catalog snapshot & routing prompt rules (external defaults preserved, mention lookup + no-native fallback)
   const statusCallsBefore = calls.filter(c => c.path === "/v1/media/status").length;
@@ -1352,13 +1387,15 @@ test("media provenance hydrates artifacts, formats execution trace & billing lab
   assert.match(externalPrompt, /默认尊重引擎自身能力/);
   assert.match(externalPrompt, /点名即直达/);
   assert.match(externalPrompt, /无原生能力时补位/);
-  assert.match(externalPrompt, /交付标明来源/);
+  assert.match(externalPrompt, /交付标明模型/);
   assert.match(externalPrompt, /Seedream 5\.5/);
   assert.match(externalPrompt, /豆包 TTS 3\.0/);
+  assert.equal(externalPrompt.includes("Keyline 官方多媒体"), false);
 
   const builtinPrompt = buildMediaRoutingPrompt(snap1, { builtin: true });
   assert.ok(builtinPrompt);
-  assert.match(builtinPrompt, /Keyline 官方多媒体能力/);
+  assert.match(builtinPrompt, /【Keyline 多媒体能力】/);
+  assert.equal(builtinPrompt.includes("Keyline 官方多媒体"), false);
   assert.equal(builtinPrompt.includes("默认尊重引擎自身能力"), false);
 
   await cloud.logout();

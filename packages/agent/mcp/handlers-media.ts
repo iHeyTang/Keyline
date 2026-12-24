@@ -153,7 +153,7 @@ const errors: Record<string, string> = {
 export const mediaImageTool = {
   name: IMAGE_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Generate one image with Keyline's enabled official image models using the current Keyline account allowance. Preserve any user-specified model and dimensions/aspect ratio/resolution/background; never silently downgrade or change them without confirming. The result is published as a native artifact. Reuse identical arguments within the same turn to safely retry.",
+  description: "Generate one image with Keyline's enabled image models using the current Keyline account allowance. Preserve any user-specified model and dimensions/aspect ratio/resolution/background; never silently downgrade or change them without confirming. The result is published as a native artifact. Reuse identical arguments within the same turn to safely retry.",
   inputSchema: {
     type: "object",
     properties: {
@@ -174,7 +174,7 @@ export const mediaImageTool = {
 export const mediaVideoTool = {
   name: VIDEO_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Generate a video clip with Keyline's enabled official async video models (for example Seedance, Gemini Omni Flash, Kling) using the current Keyline account allowance. Creates an async job, persists the job handle locally for crash/restart recovery without duplicate submission, polls until completion (or returns the resumable jobId), and publishes the MP4 as a native artifact.",
+  description: "Generate a video clip with Keyline's enabled async video models (for example Seedance, Gemini Omni Flash, Kling) using the current Keyline account allowance. Creates an async job, persists the job handle locally for crash/restart recovery without duplicate submission, polls until completion (or returns the resumable jobId), and publishes the MP4 as a native artifact.",
   inputSchema: {
     type: "object",
     properties: {
@@ -194,7 +194,7 @@ export const mediaVideoTool = {
 export const mediaMusicTool = {
   name: MUSIC_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Generate background music, instrumental tracks, or vocal songs with Keyline's enabled official music models (for example Seed-Audio 1.5 or Mureka) using the current Keyline account allowance. Handles both synchronous and asynchronous music models, persists async job handles for crash/restart recovery without duplicate submission, and publishes the verified audio file as a playable native artifact.",
+  description: "Generate background music, instrumental tracks, or vocal songs with Keyline's enabled music models (for example Seed-Audio 1.5 or Mureka) using the current Keyline account allowance. Handles both synchronous and asynchronous music models, persists async job handles for crash/restart recovery without duplicate submission, and publishes the verified audio file as a playable native artifact.",
   inputSchema: {
     type: "object",
     properties: {
@@ -215,7 +215,7 @@ export const mediaMusicTool = {
 export const mediaSpeechTool = {
   name: SPEECH_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Synthesize speech, voiceovers, or narration with Keyline's enabled official TTS models (for example OpenAI-compatible TTS, Seed-Audio 1.5 narration, or Doubao TTS 3.0) using the current Keyline account allowance. Publishes the verified audio file as a playable native artifact. Reuse identical arguments within the same turn to safely retry.",
+  description: "Synthesize speech, voiceovers, or narration with Keyline's enabled TTS models (for example OpenAI-compatible TTS, Seed-Audio 1.5 narration, or Doubao TTS 3.0) using the current Keyline account allowance. Publishes the verified audio file as a playable native artifact. Reuse identical arguments within the same turn to safely retry.",
   inputSchema: {
     type: "object",
     properties: {
@@ -654,7 +654,7 @@ async function handleImageTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaImage(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方生图。");
+    if (!canUseMediaImage(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 生图服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 生图服务不可用。");
@@ -715,7 +715,7 @@ async function handleImageTool(
       const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
       assertActive();
       const catalog = parseImageCatalogStatus(probe.ok ? rawStatus : null);
-      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方生图服务当前不可用。");
+      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 生图服务当前不可用。");
 
       const targetModelId = requestedModel ?? catalog.defaultModel;
       const spec = findModel(catalog.models, targetModelId);
@@ -869,7 +869,7 @@ async function pollAndDeliverVideo(
   const cloud = ctx.callbacks.mediaCloud!;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaVideo(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方视频生成。");
+    if (!canUseMediaVideo(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 视频生成服务。");
   };
   const deadline = Date.now() + waitSec * 1000;
   const accountScope = accountScopeOf(account);
@@ -982,7 +982,7 @@ async function handleVideoGenerateTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaVideo(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方视频生成。");
+    if (!canUseMediaVideo(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 视频生成服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 视频生成服务不可用。");
@@ -1021,7 +1021,7 @@ async function handleVideoGenerateTool(
   const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
   assertActive();
   const catalog = parseVideoCatalogStatus(probe.ok ? rawStatus : null);
-  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方视频生成服务当前不可用。");
+  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 视频生成服务当前不可用。");
 
   const targetModelId = requestedModel ?? catalog.defaultModel;
   const spec = findModel(catalog.models, targetModelId);
@@ -1206,7 +1206,7 @@ async function pollAndDeliverMusic(
   const cloud = ctx.callbacks.mediaCloud!;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方音乐生成。");
+    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 音乐生成服务。");
   };
   const deadline = Date.now() + waitSec * 1000;
 
@@ -1264,7 +1264,7 @@ async function handleMusicGenerateTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方音乐生成。");
+    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 音乐生成服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 音乐生成服务不可用。");
@@ -1306,7 +1306,7 @@ async function handleMusicGenerateTool(
   const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
   assertActive();
   const catalog = parseMusicCatalogStatus(probe.ok ? rawStatus : null);
-  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方音乐生成服务当前不可用。");
+  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 音乐生成服务当前不可用。");
 
   const targetModelId = requestedModel ?? catalog.defaultModel;
   const spec = findModel(catalog.models, targetModelId);
@@ -1455,7 +1455,7 @@ async function handleSpeechGenerateTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方语音合成。");
+    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 语音合成服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 语音合成服务不可用。");
@@ -1508,7 +1508,7 @@ async function handleSpeechGenerateTool(
       const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
       assertActive();
       const catalog = parseSpeechCatalogStatus(probe.ok ? rawStatus : null);
-      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方语音合成服务当前不可用。");
+      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 语音合成服务当前不可用。");
 
       const targetModelId = requestedModel ?? catalog.defaultModel;
       const spec = findModel(catalog.models, targetModelId);

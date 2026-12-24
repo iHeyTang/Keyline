@@ -89,3 +89,99 @@ test("expanding a paged trace uses native RPC only for local matters and keeps r
     assert.ok(render().some(props => props.step?.detail === "检查记录"));
   }
 });
+
+test("RunExecutionTrace surfaces inline media generation beats while collapsed and hides duplicates when expanded", () => {
+  const { code } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const run = {
+    id: "run-media-inline",
+    channelId: "chat",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 180_000,
+    tools: [
+      {
+        id: "vid-1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({
+          ServerName: "keyline",
+          ToolName: "keyline_generate_video",
+          Arguments: {
+            prompt: "雨窗暖光木桌玻璃棱镜折射彩虹",
+            model: "seedance-2.6",
+            aspectRatio: "16:9",
+            resolution: "720p",
+            durationSec: 5,
+          },
+        }),
+        output: JSON.stringify({
+          model: "seedance-2.6",
+          aspectRatio: "16:9",
+          resolution: "720p",
+          durationSec: 5,
+          usage: { costCny: 7.623 },
+          artifact: {
+            id: "art-vid-1",
+            name: "seedance-2-6-vid.mp4",
+            mimeType: "video/mp4",
+            size: 4_887_305,
+          },
+        }),
+        status: "completed",
+        startedAt: 1_000,
+        finishedAt: 180_000,
+      },
+    ],
+    artifacts: [],
+  };
+
+  let cursor;
+  const slots = [];
+  const rendered = [];
+  const element = (type, props) => { rendered.push({ type, props }); };
+  const stubs = {
+    react: {
+      memo: fn => fn, useContext: () => null, useCallback: fn => fn, useMemo: fn => fn(),
+      useRef(value) { return slots[cursor++] ??= { current: value }; },
+      useState(value) {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof value === "function" ? value() : value;
+        return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+      },
+      useEffect(fn, deps) {
+        const previous = slots[cursor];
+        slots[cursor++] = deps;
+        if (!previous || deps.some((d, i) => d !== previous[i])) fn();
+      },
+    },
+    "react/jsx-runtime": { jsx: element, jsxs: element },
+    "@tauri-apps/api/core": { async invoke() { return null; } },
+    "../../packages/agent/execution-trace.ts": execution,
+    "../shared/i18n": { useI18n: () => ({ tr: text => text }) },
+  };
+  const module = {};
+  runInNewContext(code, { module, require: name => stubs[name] ?? {} });
+  const render = () => {
+    cursor = 0;
+    rendered.length = 0;
+    module.exports.RunExecutionTrace({ run });
+    return [...rendered];
+  };
+
+  // Collapsed by default: inline media beat strip is shown, full trace rail is NOT open
+  const collapsed = render();
+  const beatList = collapsed.find(item => item.props?.className === "pp-media-beats");
+  assert.ok(beatList, "Expected inline .pp-media-beats strip while trace is collapsed");
+  assert.equal(collapsed.some(item => item.props?.className === "pp-trace-rail"), false);
+  const inlineMediaItem = collapsed.find(item => item.props?.inline === true && item.props?.step?.kind === "media_gen");
+  assert.ok(inlineMediaItem);
+  assert.equal(inlineMediaItem.props.step.mediaMeta.modelBadge, "Keyline · Seedance 2.6");
+  assert.equal(inlineMediaItem.props.step.title, "生成视频 · 雨窗暖光木桌玻璃棱镜折射彩虹");
+
+  // Expanding the main trace hides the collapsed inline beat strip to prevent duplicates
+  const toggle = collapsed.find(item => item.props?.className === "pp-trace-trigger");
+  assert.ok(toggle);
+  toggle.props.onClick();
+  const expanded = render();
+  assert.equal(expanded.some(item => item.props?.className === "pp-media-beats"), false);
+  assert.equal(expanded.some(item => item.props?.className === "pp-trace-rail"), true);
+});

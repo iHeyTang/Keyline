@@ -986,3 +986,182 @@ test("parseCliLogsToTrace does not demote streamed answer to thinking when a pre
   assert.ok(thinkingDetails.some((d) => d.includes("先启动后台扫描")), "pre-tool narration before tool_start should remain in thinking");
   assert.equal(thinkingDetails.some((d) => d.includes("本地 GA4 凭据可用")), false, "late tool_end must not demote final answer into thinking");
 });
+
+test("media generation steps classify Antigravity Nano Banana, Codex native image_generation, and Keyline media tools as media_gen", () => {
+  // 1) Antigravity ACP invoke_subagent(TypeName: "image-generator") -> Nano Banana native media_gen
+  const agyLogs = [
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 10_000,
+      line: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "agy-img-1",
+            kind: "execute",
+            name: "invoke_subagent",
+            title: "Indie Peeking Cat Illustrator",
+            rawInput: {
+              TypeName: "image-generator",
+              Role: "Indie Peeking Cat Illustrator",
+              Prompt: "Hand-drawn indie black cat peeking over edge, 1024x1024",
+            },
+          },
+        },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 48_000,
+      line: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "agy-img-1",
+            status: "completed",
+            rawOutput: { paths: ["/tmp/peeking-cat.png"] },
+          },
+        },
+      }),
+    },
+  ];
+  const agyTrace = parseCliLogsToTrace(agyLogs);
+  assert.equal(agyTrace.steps.length, 1);
+  assert.equal(agyTrace.steps[0].kind, "media_gen");
+  assert.equal(agyTrace.steps[0].title, "生成图片 · Indie Peeking Cat Illustrator");
+  assert.equal(agyTrace.steps[0].mediaMeta?.provider, "native");
+  assert.equal(agyTrace.steps[0].mediaMeta?.kind, "image");
+  assert.equal(agyTrace.steps[0].mediaMeta?.modelBadge, "Nano Banana");
+  assert.equal(agyTrace.steps[0].mediaMeta?.promptText, "Hand-drawn indie black cat peeking over edge, 1024x1024");
+  assert.equal(agyTrace.steps[0].images?.[0]?.path, "/tmp/peeking-cat.png");
+  assert.equal(
+    summarizeExecutionTrace({ status: "completed", createdAt: 10_000, updatedAt: 48_000 }, agyTrace, 48_000, { includeDuration: false }),
+    "生成 1 张图片",
+  );
+
+  // 2) Codex CLI image_generation_call -> GPT Image native media_gen
+  const codexLogs = [
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 1_000,
+      line: JSON.stringify({
+        type: "item.started",
+        item: {
+          id: "ig_1",
+          type: "image_generation_call",
+          prompt: "Minimalist glass studio desk",
+          size: "1024x1024",
+          quality: "high",
+          output_format: "image/png",
+        },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 15_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: {
+          id: "ig_1",
+          type: "image_generation_call",
+          status: "completed",
+          prompt: "Minimalist glass studio desk",
+          size: "1024x1024",
+          path: "/tmp/glass-desk.png",
+        },
+      }),
+    },
+  ];
+  const codexTrace = parseCliLogsToTrace(codexLogs);
+  assert.equal(codexTrace.steps.length, 1);
+  assert.equal(codexTrace.steps[0].kind, "media_gen");
+  assert.equal(codexTrace.steps[0].mediaMeta?.provider, "native");
+  assert.equal(codexTrace.steps[0].mediaMeta?.modelBadge, "GPT Image");
+  assert.deepEqual(codexTrace.steps[0].mediaMeta?.specs, ["1024×1024", "high", "PNG"]);
+  assert.equal(codexTrace.steps[0].images?.[0]?.path, "/tmp/glass-desk.png");
+
+  // 3) Keyline video + speech steps summarize cleanly (running & mixed completed)
+  const runningVideoRun = {
+    id: "run-vid-live",
+    status: "running",
+    phase: "tool",
+    createdAt: 1_000,
+    updatedAt: 13_000,
+    tools: [
+      {
+        id: "v1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "海边日落慢镜头", model: "seedance-2.6", aspectRatio: "16:9", resolution: "720p", durationSec: 5 }),
+        status: "running",
+        startedAt: 1_000,
+      },
+    ],
+    artifacts: [],
+  };
+  const runningVideoTrace = buildRunExecutionTrace(runningVideoRun);
+  assert.equal(runningVideoTrace.steps[0].kind, "media_gen");
+  assert.equal(runningVideoTrace.steps[0].mediaMeta?.modelBadge, "Keyline · Seedance 2.6");
+  assert.equal(summarizeExecutionTrace(runningVideoRun, runningVideoTrace, 13_000), "正在生成视频 · 12 秒");
+
+  const mixedCompletedRun = {
+    id: "run-media-mix",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 20_000,
+    tools: [
+      {
+        id: "v1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海边日落", model: "seedance-2.6" }),
+        status: "completed",
+      },
+      {
+        id: "s1",
+        name: "keyline_generate_speech",
+        input: JSON.stringify({ text: "傍晚的海风", model: "seed-audio-1.5-tts" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const mixedTrace = buildRunExecutionTrace(mixedCompletedRun);
+  assert.equal(
+    summarizeExecutionTrace(mixedCompletedRun, mixedTrace, 20_000, { includeDuration: false }),
+    "生成 2 项媒体",
+  );
+  assert.equal(
+    summarizeExecutionTrace(mixedCompletedRun, mixedTrace, 20_000, { includeDuration: false, translate: (_zh, en) => en }),
+    "Generated 2 media items",
+  );
+
+  // 4) Failed media step summarizes honestly instead of claiming success
+  const failedVideoRun = {
+    id: "run-media-fail",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "vf1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "雪山日出", model: "kling-4.5" }),
+        error: "未启用该模型",
+        status: "failed",
+      },
+    ],
+    artifacts: [],
+  };
+  const failedTrace = buildRunExecutionTrace(failedVideoRun);
+  assert.equal(
+    summarizeExecutionTrace(failedVideoRun, failedTrace, 4_000, { includeDuration: false }),
+    "视频生成失败",
+  );
+});
