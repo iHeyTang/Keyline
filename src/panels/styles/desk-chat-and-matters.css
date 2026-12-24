@@ -3336,7 +3336,7 @@
   transition: color 120ms ease;
 }
 
-.pp-trace-with-header > .pp-assistant-header > .pp-trace-trigger {
+.pp-assistant-header > .pp-trace-trigger {
   align-self: center;
   padding: 0;
 }
