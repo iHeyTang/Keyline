@@ -13,6 +13,7 @@ import {
   type DragEvent,
 } from "react";
 import { KEYLINE_APP_VERSION } from "../../packages/agent/app-version.ts";
+import { osCredentialStoreInline, osCredentialStoreShort } from "../shared/platform-copy";
 import { localizePluginManifest } from "../../packages/agent/plugins/plugin-i18n.ts";
 import type { PluginRuntimeEvent } from "../../packages/agent/plugins/types.ts";
 import {
@@ -325,8 +326,9 @@ function getCapabilityOverview(tr: TrFn): ReadonlyArray<{
       title: tr("外部连接器扩展", "External Connector Extensions"),
       badge: tr("外部连接器", "Connector"),
       description: tr(
-        "扩展更多第三方 IM 与协作通道，支持受控托管后台服务，凭据仅加密写入系统钥匙串。",
-        "Add third-party IM and collaboration channels with managed background services; credentials are stored encrypted only in your system Keychain.",
+        "扩展更多第三方 IM 与协作通道，支持受控托管后台服务，凭据仅加密写入{store}。",
+        "Add third-party IM and collaboration channels with managed background services; credentials are stored encrypted only in your {store}.",
+        { store: osCredentialStoreInline() },
       ),
     },
   ];
@@ -1313,9 +1315,9 @@ export function PluginsSettings({
                     : tr("版本回退提醒", "Version Downgrade Notice");
                 const calloutCopy = importVerState === "upgrade"
                   ? tr(
-                      "将从 v{from} 升级到 v{to}。既有配置、钥匙串凭据与隔离数据目录将保留。",
-                      "Upgrading from v{from} to v{to}. Existing settings, Keychain credentials, and isolated data remain intact.",
-                      { from: importPreview.existingVersion, to: importPreview.version },
+                      "将从 v{from} 升级到 v{to}。既有配置、{store}凭据与隔离数据目录将保留。",
+                      "Upgrading from v{from} to v{to}. Existing settings, {store} credentials, and isolated data remain intact.",
+                      { from: importPreview.existingVersion, to: importPreview.version, store: osCredentialStoreShort() },
                     )
                   : importVerState === "up_to_date"
                     ? tr(
@@ -1402,9 +1404,9 @@ export function PluginsSettings({
 
               <div className="kplugin-review-footnote">
                 {isEn ? (
-                  <>Plugins run in an isolated subprocess host. Persistent data is stored in <code>plugins-data/{importPreview.slug}</code>, and connector credentials are encrypted in the system Keychain.</>
+                  <>Plugins run in an isolated subprocess host. Persistent data is stored in <code>plugins-data/{importPreview.slug}</code>, and connector credentials are encrypted in the {osCredentialStoreInline()}.</>
                 ) : (
-                  <>插件运行于独立子进程宿主，持久化数据隔离托管在 <code>plugins-data/{importPreview.slug}</code>，外部连接凭据仅加密写入系统钥匙串。</>
+                  <>插件运行于独立子进程宿主，持久化数据隔离托管在 <code>plugins-data/{importPreview.slug}</code>，外部连接凭据仅加密写入{osCredentialStoreInline()}。</>
                 )}
               </div>
             </div>

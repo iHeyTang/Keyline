@@ -2222,7 +2222,8 @@ async function restoreParsedWorkspaceBackupV2(
     try {
       restored.encryptedSecrets = await input.secretCallbacks.restoreSecrets(decryptedSecrets);
     } catch (err) {
-      warnings.push(`部分凭据写回系统钥匙串失败：${err instanceof Error ? err.message : String(err)}`);
+      const storeLabel = process.platform === "darwin" ? "系统钥匙串" : "系统凭据库";
+      warnings.push(`部分凭据写回${storeLabel}失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

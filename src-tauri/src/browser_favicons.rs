@@ -8,14 +8,20 @@ use std::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
-use std::{path::Path, sync::Arc, thread, time::{Duration, Instant, SystemTime, UNIX_EPOCH}};
-#[cfg(any(target_os = "macos", test))]
+use std::path::Path;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use std::{
+    sync::Arc,
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use std::collections::HashSet;
 #[cfg(target_os = "macos")]
 use serde_json::{json, Value};
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 use sha2::{Digest, Sha256};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Emitter;
 use tauri::{AppHandle, Manager, Url};
 
@@ -23,15 +29,15 @@ use tauri::{AppHandle, Manager, Url};
 use std::ffi::{c_char, c_int, CStr, CString};
 
 const INDEX_VERSION: u32 = 1;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const FAILED_ORIGIN_TTL_MS: i64 = 6 * 60 * 60 * 1000;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 const MAX_ICON_BYTES: usize = 512 * 1024;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MAX_HTML_BYTES: usize = 128 * 1024;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MAX_CONCURRENT_FETCHES: usize = 4;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 const MAX_NETWORK_ORIGINS_PER_WAVE: usize = 120;
 
 #[cfg(target_os = "macos")]
@@ -90,7 +96,7 @@ pub struct FaviconBatchPayload {
     pub pages: HashMap<String, String>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl FaviconBatchPayload {
     fn is_empty(&self) -> bool {
         self.origins.is_empty() && self.pages.is_empty()
@@ -98,15 +104,15 @@ impl FaviconBatchPayload {
 }
 
 struct FaviconStore {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     root_dir: PathBuf,
     blobs_dir: PathBuf,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     index_path: PathBuf,
     index: FaviconIndex,
     #[cfg(target_os = "macos")]
     chromium_checked_origins: HashSet<String>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     in_flight_origins: HashSet<String>,
 }
 
@@ -114,7 +120,7 @@ static FAVICON_STORE: OnceLock<Mutex<FaviconStore>> = OnceLock::new();
 #[cfg(target_os = "macos")]
 static CHROMIUM_SCAN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn now_unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -239,15 +245,15 @@ impl FaviconStore {
             });
 
         Self {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             root_dir,
             blobs_dir,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             index_path,
             index,
             #[cfg(target_os = "macos")]
             chromium_checked_origins: HashSet::new(),
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             in_flight_origins: HashSet::new(),
         }
     }
@@ -263,7 +269,7 @@ impl FaviconStore {
         self.blob_path(hash).is_file()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn persist_index(&self) {
         let _ = fs::create_dir_all(&self.root_dir);
         if let Ok(serialized) = serde_json::to_string(&self.index) {
@@ -301,7 +307,7 @@ impl FaviconStore {
         hash.map(|h| self.blob_path(&h))
     }
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     fn store_normalized_png(
         &mut self,
         origin: &str,
@@ -391,7 +397,7 @@ impl FaviconStore {
         }
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn is_failed_recently(&self, origin: &str, now_ms: i64) -> bool {
         self.index
             .failed_origins
@@ -400,7 +406,7 @@ impl FaviconStore {
             .unwrap_or(false)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn mark_origin_failed(&mut self, origin: &str, now_ms: i64) {
         if !self.index.origins.contains_key(origin) {
             self.index.failed_origins.insert(origin.to_owned(), now_ms);
@@ -408,7 +414,7 @@ impl FaviconStore {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn hex_prefix_24(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let take = bytes.len().min(12);
@@ -445,7 +451,7 @@ fn get_store(app: &AppHandle) -> Result<&'static Mutex<FaviconStore>, String> {
     })
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn emit_favicons_updated(app: &AppHandle, payload: &FaviconBatchPayload) {
     if payload.is_empty() {
         return;
@@ -455,6 +461,43 @@ fn emit_favicons_updated(app: &AppHandle, payload: &FaviconBatchPayload) {
         "browser-favicons-updated",
         payload,
     );
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn normalize_favicon_to_png_rust(raw_bytes: &[u8]) -> Option<Vec<u8>> {
+    if raw_bytes.is_empty() || raw_bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    let decoded = image::load_from_memory(raw_bytes).ok()?;
+    let width = decoded.width();
+    let height = decoded.height();
+    if width == 0 || height == 0 || width > 4096 || height > 4096 {
+        return None;
+    }
+    let rgba = if width == height && width <= 64 {
+        decoded.to_rgba8()
+    } else {
+        const TARGET: u32 = 64;
+        let scaled = decoded.resize(TARGET, TARGET, image::imageops::FilterType::Lanczos3);
+        let scaled_rgba = scaled.to_rgba8();
+        let mut canvas = image::RgbaImage::from_pixel(TARGET, TARGET, image::Rgba([0, 0, 0, 0]));
+        let offset_x = i64::from((TARGET.saturating_sub(scaled_rgba.width())) / 2);
+        let offset_y = i64::from((TARGET.saturating_sub(scaled_rgba.height())) / 2);
+        image::imageops::overlay(&mut canvas, &scaled_rgba, offset_x, offset_y);
+        canvas
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    rgba.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    let bytes = out.into_inner();
+    if bytes.is_empty() || bytes.len() > MAX_ICON_BYTES {
+        return None;
+    }
+    Some(bytes)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn normalize_favicon_to_png(raw_bytes: &[u8]) -> Option<Vec<u8>> {
+    normalize_favicon_to_png_rust(raw_bytes)
 }
 
 #[cfg(target_os = "macos")]
@@ -483,12 +526,294 @@ pub(crate) fn normalize_favicon_to_png(raw_bytes: &[u8]) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 struct HttpResponse {
     status: i32,
     content_type: String,
     final_url: String,
     body: Vec<u8>,
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(input: &str) -> Vec<u16> {
+    input.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+struct WinHttpHandle(*mut core::ffi::c_void);
+
+#[cfg(target_os = "windows")]
+impl Drop for WinHttpHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Networking::WinHttp::WinHttpCloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn winhttp_query_wide_header(handle: *mut core::ffi::c_void, info_level: u32) -> String {
+    use windows_sys::Win32::Networking::WinHttp::WinHttpQueryHeaders;
+    let mut byte_len: u32 = 0;
+    unsafe {
+        let _ = WinHttpQueryHeaders(
+            handle,
+            info_level,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            &mut byte_len,
+            std::ptr::null_mut(),
+        );
+    }
+    if byte_len < 2 || byte_len > 16 * 1024 {
+        return String::new();
+    }
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let ok = unsafe {
+        WinHttpQueryHeaders(
+            handle,
+            info_level,
+            std::ptr::null(),
+            buf.as_mut_ptr().cast(),
+            &mut byte_len,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return String::new();
+    }
+    let units = (byte_len as usize / 2).min(buf.len());
+    let slice = &buf[..units];
+    let trimmed = slice
+        .iter()
+        .position(|&c| c == 0)
+        .map_or(slice, |idx| &slice[..idx]);
+    String::from_utf16_lossy(trimmed)
+}
+
+#[cfg(target_os = "windows")]
+fn winhttp_query_final_url(handle: *mut core::ffi::c_void, fallback: &str) -> String {
+    use windows_sys::Win32::Networking::WinHttp::{WinHttpQueryOption, WINHTTP_OPTION_URL};
+    let mut byte_len: u32 = 0;
+    unsafe {
+        let _ = WinHttpQueryOption(handle, WINHTTP_OPTION_URL, std::ptr::null_mut(), &mut byte_len);
+    }
+    if byte_len < 2 || byte_len > 16 * 1024 {
+        return fallback.to_owned();
+    }
+    let mut buf = vec![0u16; (byte_len as usize).div_ceil(2)];
+    let ok = unsafe {
+        WinHttpQueryOption(
+            handle,
+            WINHTTP_OPTION_URL,
+            buf.as_mut_ptr().cast(),
+            &mut byte_len,
+        )
+    };
+    if ok == 0 {
+        return fallback.to_owned();
+    }
+    let units = (byte_len as usize / 2).min(buf.len());
+    let slice = &buf[..units];
+    let trimmed = slice
+        .iter()
+        .position(|&c| c == 0)
+        .map_or(slice, |idx| &slice[..idx]);
+    let resolved = String::from_utf16_lossy(trimmed);
+    if resolved.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        resolved
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn http_get(
+    url: &str,
+    timeout_ms: i32,
+    max_bytes: usize,
+    allow_truncate: bool,
+    use_wk_cookies: bool,
+) -> Option<HttpResponse> {
+    use windows_sys::Win32::Networking::WinHttp::{
+        WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData,
+        WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+        WINHTTP_DECOMPRESSION_FLAG_DEFLATE, WINHTTP_DECOMPRESSION_FLAG_GZIP, WINHTTP_FLAG_SECURE,
+        WINHTTP_OPTION_DECOMPRESSION, WINHTTP_QUERY_CONTENT_TYPE, WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_QUERY_STATUS_CODE,
+    };
+
+    let _ = use_wk_cookies;
+    let parsed = Url::parse(url.trim()).ok()?;
+    let is_https = match parsed.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return None,
+    };
+    let host = parsed.host_str()?;
+    let port = parsed.port_or_known_default()?;
+    let mut path_and_query = parsed.path().to_owned();
+    if path_and_query.is_empty() {
+        path_and_query.push('/');
+    }
+    if let Some(q) = parsed.query() {
+        path_and_query.push('?');
+        path_and_query.push_str(q);
+    }
+
+    let agent_w = to_wide_null("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Keyline/1.0");
+    let host_w = to_wide_null(host);
+    let verb_w = to_wide_null("GET");
+    let path_w = to_wide_null(&path_and_query);
+
+    let session_raw = unsafe {
+        let h = WinHttpOpen(
+            agent_w.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if h.is_null() {
+            WinHttpOpen(
+                agent_w.as_ptr(),
+                WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+            )
+        } else {
+            h
+        }
+    };
+    if session_raw.is_null() {
+        return None;
+    }
+    let session = WinHttpHandle(session_raw);
+
+    let clamped_timeout = timeout_ms.clamp(500, 15_000);
+    unsafe {
+        let _ = WinHttpSetTimeouts(
+            session.0,
+            clamped_timeout,
+            clamped_timeout,
+            clamped_timeout,
+            clamped_timeout,
+        );
+    }
+
+    let connect_raw = unsafe { WinHttpConnect(session.0, host_w.as_ptr(), port, 0) };
+    if connect_raw.is_null() {
+        return None;
+    }
+    let connect = WinHttpHandle(connect_raw);
+
+    let flags = if is_https { WINHTTP_FLAG_SECURE } else { 0 };
+    let request_raw = unsafe {
+        WinHttpOpenRequest(
+            connect.0,
+            verb_w.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            flags,
+        )
+    };
+    if request_raw.is_null() {
+        return None;
+    }
+    let request = WinHttpHandle(request_raw);
+
+    let decompression = WINHTTP_DECOMPRESSION_FLAG_GZIP | WINHTTP_DECOMPRESSION_FLAG_DEFLATE;
+    unsafe {
+        let _ = WinHttpSetOption(
+            request.0,
+            WINHTTP_OPTION_DECOMPRESSION,
+            std::ptr::addr_of!(decompression).cast(),
+            std::mem::size_of_val(&decompression) as u32,
+        );
+    }
+
+    let sent = unsafe {
+        WinHttpSendRequest(
+            request.0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            0,
+            0,
+        )
+    };
+    if sent == 0 {
+        return None;
+    }
+    if unsafe { WinHttpReceiveResponse(request.0, std::ptr::null_mut()) } == 0 {
+        return None;
+    }
+
+    let mut status_code: u32 = 0;
+    let mut status_size = std::mem::size_of::<u32>() as u32;
+    let has_status = unsafe {
+        WinHttpQueryHeaders(
+            request.0,
+            WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+            std::ptr::null(),
+            std::ptr::addr_of_mut!(status_code).cast(),
+            &mut status_size,
+            std::ptr::null_mut(),
+        )
+    };
+    if has_status == 0 {
+        return None;
+    }
+
+    let content_type = winhttp_query_wide_header(request.0, WINHTTP_QUERY_CONTENT_TYPE);
+    let final_url = winhttp_query_final_url(request.0, url);
+
+    let mut body = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let mut read = 0u32;
+        let ok = unsafe {
+            WinHttpReadData(
+                request.0,
+                chunk.as_mut_ptr().cast(),
+                chunk.len() as u32,
+                &mut read,
+            )
+        };
+        if ok == 0 {
+            return None;
+        }
+        if read == 0 {
+            break;
+        }
+        let read_usize = read as usize;
+        if body.len().saturating_add(read_usize) > max_bytes {
+            if allow_truncate {
+                let remaining = max_bytes.saturating_sub(body.len());
+                body.extend_from_slice(&chunk[..remaining]);
+                break;
+            }
+            return None;
+        }
+        body.extend_from_slice(&chunk[..read_usize]);
+        if body.len() >= max_bytes && allow_truncate {
+            break;
+        }
+    }
+
+    Some(HttpResponse {
+        status: status_code as i32,
+        content_type,
+        final_url,
+        body,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -564,7 +889,7 @@ fn http_get(
     })
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn percent_decode_bytes(input: &str) -> Vec<u8> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -585,7 +910,7 @@ fn percent_decode_bytes(input: &str) -> Vec<u8> {
     out
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn decode_image_data_uri(uri: &str) -> Option<Vec<u8>> {
     let trimmed = uri.trim();
     let rest = trimmed
@@ -609,7 +934,7 @@ pub(crate) fn decode_image_data_uri(uri: &str) -> Option<Vec<u8>> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) struct HtmlIconCandidate {
     pub url: String,
     pub is_touch: bool,
@@ -617,7 +942,7 @@ pub(crate) struct HtmlIconCandidate {
     pub size_score: u32,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn unescape_html_attr(raw: &str) -> String {
     raw.replace("&amp;", "&")
         .replace("&quot;", "\"")
@@ -626,7 +951,7 @@ fn unescape_html_attr(raw: &str) -> String {
         .replace("&gt;", ">")
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn parse_html_tag_attrs(tag_body: &str) -> HashMap<String, String> {
     let mut attrs = HashMap::new();
     let bytes = tag_body.as_bytes();
@@ -694,7 +1019,7 @@ fn parse_html_tag_attrs(tag_body: &str) -> HashMap<String, String> {
     attrs
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn parse_sizes_score(raw: &str) -> u32 {
     let mut best = 0u32;
     for token in raw.split_whitespace() {
@@ -711,7 +1036,7 @@ fn parse_sizes_score(raw: &str) -> u32 {
     best
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn size_bucket_rank(dim: u32) -> u8 {
     if (32..=64).contains(&dim) {
         4
@@ -726,7 +1051,7 @@ fn size_bucket_rank(dim: u32) -> u8 {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) fn extract_html_icon_candidates(html: &str, page_url: &str) -> Vec<HtmlIconCandidate> {
     let head_slice = match html
         .to_ascii_lowercase()
@@ -885,7 +1210,7 @@ pub(crate) fn extract_html_icon_candidates(html: &str, page_url: &str) -> Vec<Ht
     candidates
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn fetch_and_normalize_icon_url(url: &str, allow_cookie_retry: bool) -> Option<Vec<u8>> {
     if url.to_ascii_lowercase().starts_with("data:") {
         let raw = decode_image_data_uri(url)?;
@@ -913,14 +1238,17 @@ fn fetch_and_normalize_icon_url(url: &str, allow_cookie_retry: bool) -> Option<V
     if first.is_some() {
         return first;
     }
+    #[cfg(target_os = "macos")]
     if allow_cookie_retry && should_retry_cookies {
         let (second, _) = try_once(true);
         return second;
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (allow_cookie_retry, should_retry_cookies);
     None
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 fn fetch_favicon_for_origin(origin: &str, sample_url: &str) -> Option<Vec<u8>> {
     // 1. Fast path: try <origin>/favicon.ico first.
     let default_ico = format!("{origin}/favicon.ico");
@@ -942,19 +1270,23 @@ fn fetch_favicon_for_origin(origin: &str, sample_url: &str) -> Option<Vec<u8>> {
     tried_icon_urls.insert(default_ico.clone());
 
     for page_url in html_urls {
+        #[allow(unused_mut)]
         let mut resp = http_get(&page_url, 4500, MAX_HTML_BYTES, true, false);
-        let need_cookie_retry = match &resp {
-            Some(r) => {
-                r.status == 401
-                    || r.status == 403
-                    || origin_key(&r.final_url).as_deref() != Some(origin)
-            }
-            None => false,
-        };
-        if need_cookie_retry {
-            if let Some(authed) = http_get(&page_url, 4500, MAX_HTML_BYTES, true, true) {
-                if authed.status >= 200 && authed.status < 400 && !authed.body.is_empty() {
-                    resp = Some(authed);
+        #[cfg(target_os = "macos")]
+        {
+            let need_cookie_retry = match &resp {
+                Some(r) => {
+                    r.status == 401
+                        || r.status == 403
+                        || origin_key(&r.final_url).as_deref() != Some(origin)
+                }
+                None => false,
+            };
+            if need_cookie_retry {
+                if let Some(authed) = http_get(&page_url, 4500, MAX_HTML_BYTES, true, true) {
+                    if authed.status >= 200 && authed.status < 400 && !authed.body.is_empty() {
+                        resp = Some(authed);
+                    }
                 }
             }
         }
@@ -996,8 +1328,15 @@ fn fetch_favicon_for_origin(origin: &str, sample_url: &str) -> Option<Vec<u8>> {
         }
     }
 
-    // 3. Final fallback: retry <origin>/favicon.ico with WKWebView cookies (for intranet SSO apps).
-    fetch_and_normalize_icon_url(&default_ico, true)
+    // 3. Final fallback on macOS: retry <origin>/favicon.ico with WKWebView cookies (for intranet SSO apps).
+    #[cfg(target_os = "macos")]
+    {
+        fetch_and_normalize_icon_url(&default_ico, true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1307,14 +1646,15 @@ fn hydrate_missing_from_local_chromium_sync(
     }
 }
 
-/// Hydrates missing URLs in background: first from local Chromium Favicons DBs, then via native HTTP(S).
+/// Hydrates missing URLs in background: on macOS checks local Chromium Favicons DBs first,
+/// then fetches via native HTTP(S) (URLSession on macOS, WinHTTP on Windows).
 fn spawn_background_hydration(app: AppHandle, urls: Vec<String>, force_refresh: bool) {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, urls, force_refresh);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         if urls.is_empty() {
             return;
@@ -1326,7 +1666,8 @@ fn spawn_background_hydration(app: AppHandle, urls: Vec<String>, force_refresh: 
                     return;
                 };
 
-                // Step 1: Hydrate missing URLs from local Chromium Favicons DBs first (offline, instant).
+                // Step 1 (macOS): Hydrate missing URLs from local Chromium Favicons DBs first (offline, instant).
+                #[cfg(target_os = "macos")]
                 hydrate_missing_from_local_chromium_sync(&app, &urls, force_refresh);
 
                 // Step 2: For any origins STILL missing, claim them for bounded-concurrency HTTP(S) fetch.
@@ -1456,18 +1797,69 @@ fn spawn_background_hydration(app: AppHandle, urls: Vec<String>, force_refresh: 
     }
 }
 
-/// Called when a live WKWebView tab finishes navigating and reports discovered `<link rel="icon">` URLs.
+/// Called when a live WebView2 tab on Windows provides its authenticated favicon PNG stream.
+#[cfg(target_os = "windows")]
+pub(crate) fn ingest_native_favicon_png(app: &AppHandle, page_url: String, raw_png: Vec<u8>) {
+    let Some(canonical) = canonical_page_url(&page_url) else {
+        return;
+    };
+    let Some(origin) = origin_key(&page_url) else {
+        return;
+    };
+    if raw_png.is_empty() || raw_png.len() > MAX_ICON_BYTES {
+        return;
+    }
+    let app_clone = app.clone();
+    let _ = thread::Builder::new()
+        .name("keyline-favicon-win".into())
+        .spawn(move || {
+            let Some(png_bytes) = normalize_favicon_to_png(&raw_png) else {
+                return;
+            };
+            let Ok(store_mutex) = get_store(&app_clone) else {
+                return;
+            };
+            let payload = {
+                let Ok(mut store) = store_mutex.lock() else {
+                    return;
+                };
+                if let Some((hash, changed)) =
+                    store.store_normalized_png(&origin, Some(&canonical), true, &png_bytes)
+                {
+                    if changed {
+                        store.persist_index();
+                    }
+                    let mut origins = HashMap::new();
+                    let mut pages = HashMap::new();
+                    if let Some(origin_hash) = store.index.origins.get(&origin) {
+                        origins.insert(origin.clone(), origin_hash.clone());
+                    }
+                    if store.index.pages.contains_key(&canonical) {
+                        pages.insert(canonical.clone(), hash);
+                    }
+                    Some(store.build_payload_for_keys(&origins, &pages))
+                } else {
+                    None
+                }
+            };
+            if let Some(payload) = payload {
+                emit_favicons_updated(&app_clone, &payload);
+            }
+        });
+}
+
+/// Called when a live WebView tab finishes navigating and reports discovered `<link rel="icon">` URLs.
 pub(crate) fn ingest_from_page_hints(
     app: &AppHandle,
     page_url: String,
     candidates: Vec<String>,
 ) {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = (app, page_url, candidates);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         let Some(canonical) = canonical_page_url(&page_url) else {
             return;
@@ -1792,6 +2184,35 @@ mod tests {
         assert_eq!(svg, b"<svg></svg>");
 
         assert!(decode_image_data_uri("data:text/html,<script>alert(1)</script>").is_none());
+    }
+
+    #[test]
+    fn rust_normalizer_handles_square_nonsquare_large_and_invalid_inputs() {
+        let make_png = |w: u32, h: u32, rgba: [u8; 4]| -> Vec<u8> {
+            let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+            let mut buf = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+            buf.into_inner()
+        };
+
+        let sq32 = normalize_favicon_to_png_rust(&make_png(32, 32, [10, 132, 255, 255]))
+            .expect("32x32 square");
+        let dec32 = image::load_from_memory_with_format(&sq32, image::ImageFormat::Png).unwrap();
+        assert_eq!((dec32.width(), dec32.height()), (32, 32));
+
+        let wide = normalize_favicon_to_png_rust(&make_png(60, 30, [255, 80, 0, 255]))
+            .expect("60x30 wide");
+        let dec_wide = image::load_from_memory_with_format(&wide, image::ImageFormat::Png).unwrap();
+        assert_eq!((dec_wide.width(), dec_wide.height()), (64, 64));
+
+        let large = normalize_favicon_to_png_rust(&make_png(256, 256, [30, 200, 90, 255]))
+            .expect("256x256 large");
+        let dec_large =
+            image::load_from_memory_with_format(&large, image::ImageFormat::Png).unwrap();
+        assert_eq!((dec_large.width(), dec_large.height()), (64, 64));
+
+        assert!(normalize_favicon_to_png_rust(b"<html><body>404</body></html>").is_none());
+        assert!(normalize_favicon_to_png_rust(&[]).is_none());
     }
 
     #[cfg(target_os = "macos")]

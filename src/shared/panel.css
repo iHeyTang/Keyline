@@ -31,8 +31,20 @@
   }
 }
 
+/* Unlayered overrides so explicit light/dark appearance beats :root { color-scheme: light dark }
+   and syncs Windows WebView2 native scrollbars and <select> dropdown menus. */
 :root[data-keyline-appearance="dark"] {
+  color-scheme: dark;
   --desktop-fallback: #28282d;
+}
+
+:root:not([data-window="dynamic-island"])[data-keyline-appearance="light"] {
+  color-scheme: light;
+}
+
+:root[data-desktop-platform="windows"] {
+  --keyline-font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --keyline-font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Microsoft YaHei UI", monospace;
 }
 
 * { box-sizing: border-box; }
@@ -40,6 +52,7 @@ html, body, #root { width: 100%; height: 100%; margin: 0; }
 :root[data-window="context"] #root { transform-origin: top left; }
 body { overflow: hidden; background: transparent; }
 input, button { font: inherit; }
+select, textarea { font-family: inherit; }
 button { -webkit-app-region: no-drag; }
 :where(button, a[href], summary, [role="button"], [role="menuitem"]):focus-visible:not(.keyline-button, :disabled) {
   background-color: var(--glass-focus-background);

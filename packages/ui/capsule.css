@@ -57,9 +57,10 @@ select.keyline-select:dir(rtl) { background-position: left 8px center; }
   -webkit-text-fill-color: transparent !important;
 }
 
-.keyline-capsule-select > select.keyline-select option {
+.keyline-capsule-select > select.keyline-select :is(option, optgroup) {
+  background-color: var(--keyline-surface-dialog);
   color: var(--keyline-text-primary);
-  -webkit-text-fill-color: initial;
+  -webkit-text-fill-color: var(--keyline-text-primary);
 }
 
 .keyline-capsule-select:has(> select:disabled) > .keyline-capsule-select-measure {

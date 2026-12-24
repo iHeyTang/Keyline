@@ -8,6 +8,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExt
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { tr, useI18n } from "../shared/i18n";
+import { osCredentialStoreInline, osCredentialStoreShort } from "../shared/platform-copy";
 import type {
   ConnectorEndpointStatus,
   ConnectorIdentityKind,
@@ -711,8 +712,9 @@ export function ConnectionsSettings({
                   <span className="pp-set-label">{t("暂未接入外部连接", "No connections yet")}</span>
                   <span className="pp-set-desc">
                     {t(
-                      "点击下方任意平台接入一次，密钥仅加密保存在本机系统钥匙串；接入后可用于系统通知、伙伴聊天或自动化仓库监听。",
-                      "Click any platform below to connect. Credentials are encrypted in your local system keychain and can be used for notifications, Partner chats, or automated repository watchers.",
+                      "点击下方任意平台接入一次，密钥仅加密保存在本机{store}；接入后可用于系统通知、伙伴聊天或自动化仓库监听。",
+                      "Click any platform below to connect. Credentials are encrypted in your local {store} and can be used for notifications, Partner chats, or automated repository watchers.",
+                      { store: osCredentialStoreInline() },
                     )}
                   </span>
                 </div>
@@ -861,7 +863,7 @@ export function ConnectionsSettings({
             <div className="pp-set-section-title-group">
               <h3>{t("添加连接", "Add Connection")}</h3>
               <span className="pp-set-hint">
-                {t("同一平台支持接入多个账号或机器人 · 密钥仅存系统钥匙串", "Multiple accounts or bots per platform supported · Secrets stored in system keychain only")}
+                {t("同一平台支持接入多个账号或机器人 · 密钥仅存{store}", "Multiple accounts or bots per platform supported · Secrets stored in {store} only", { store: osCredentialStoreInline() })}
               </span>
             </div>
           </div>
@@ -967,7 +969,7 @@ export function ConnectionsSettings({
                       "扫码直接接入软件连接池，接入后可用于通知或绑定任意伙伴",
                       "Scan QR to join the app connection pool — usable for notifications or binding to any Partner",
                     )
-                    : t("凭证加密保存在本机系统钥匙串", "Credentials are encrypted in your local system keychain"))}
+                    : t("凭证加密保存在本机{store}", "Credentials are encrypted in your local {store}", { store: osCredentialStoreInline() }))}
                 </span>
               </div>
             </div>
@@ -1276,11 +1278,11 @@ export function ConnectionsSettings({
             <p className="pp-set-desc" style={{ margin: 0, lineHeight: 1.6 }}>
               {isEn ? (
                 <>
-                  Permanently delete <strong>{confirmDeleteTarget.endpoint.label}</strong> and its keychain secrets?
+                  Permanently delete <strong>{confirmDeleteTarget.endpoint.label}</strong> and its {osCredentialStoreShort()} secrets?
                 </>
               ) : (
                 <>
-                  确定彻底删除「<strong>{confirmDeleteTarget.endpoint.label}</strong>」及其钥匙串中的密钥吗？
+                  确定彻底删除「<strong>{confirmDeleteTarget.endpoint.label}</strong>」及其{osCredentialStoreShort()}中的密钥吗？
                 </>
               )}
             </p>

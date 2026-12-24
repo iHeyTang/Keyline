@@ -28,6 +28,7 @@ import type { CloudSpaceSummary } from "../../packages/agent/space-client.ts";
 import { useNotice } from "../shared/FloatingNotice";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
+import { osCredentialStoreInline } from "../shared/platform-copy";
 import { arrayBufferToBase64 } from "./MicroToolModals";
 import "./marketplace.css";
 
@@ -1010,7 +1011,7 @@ export function TemplateShareModal({
                       {tr("：{preview}（×{count}）", ": {preview} (×{count})", { preview: f.preview, count: f.count })}
                     </li>
                   ))}
-                  <li>{tr("已自动排除：系统钥匙串、小工具密钥、个人长期记忆与连接器凭据。", "Automatically excluded: system Keychain, Micro-Tool secrets, personal long-term memory, and connection credentials.")}</li>
+                  <li>{tr("已自动排除：{store}、小工具密钥、个人长期记忆与连接器凭据。", "Automatically excluded: {store}, Micro-Tool secrets, personal long-term memory, and connection credentials.", { store: osCredentialStoreInline() })}</li>
                   {selectedSchedules.size > 0 && (
                     <li>{tr(
                       "指令正文会随包分享，请先检查其中的私人内容。工具输入、变量值、项目和通知对象由接收者设置。",

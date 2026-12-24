@@ -26,6 +26,14 @@
   color: var(--keyline-text-secondary);
 }
 
+/* Windows WebView2/Chromium draws native <select> popups using CSS option colors;
+   keep an opaque theme surface so dark mode and custom themes stay readable. */
+:where(select) :where(option, optgroup) {
+  background-color: var(--keyline-surface-dialog);
+  color: var(--keyline-text-primary);
+  -webkit-text-fill-color: var(--keyline-text-primary);
+}
+
 .keyline-editor-surface {
   border: 1px solid var(--keyline-surface-border);
   border-radius: var(--keyline-radius-surface);

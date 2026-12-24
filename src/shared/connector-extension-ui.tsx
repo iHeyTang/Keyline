@@ -24,6 +24,7 @@ import {
   formatElapsedClock,
 } from "../settings/runtime-install-presentation";
 import { tr, useI18n } from "./i18n";
+import { osCredentialStoreInline } from "./platform-copy";
 
 export function getSidecarManagerLabel(manager: ConnectorSidecarInstallManager): string {
   switch (manager) {
@@ -602,7 +603,7 @@ export function DynamicConnectorFields({
             value={secrets[field.key] ?? ""}
             placeholder={
               hasExistingSecret
-                ? tr("已加密保存在系统钥匙串（留空不变）", "Encrypted in system keychain (leave blank to keep)")
+                ? tr("已加密保存在{store}（留空不变）", "Encrypted in {store} (leave blank to keep)", { store: osCredentialStoreInline() })
                 : (field.placeholder || "")
             }
             onChange={(e) => onChangeSecret(field.key, e.target.value)}

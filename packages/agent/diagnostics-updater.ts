@@ -383,7 +383,7 @@ export function exportDiagnosticBundle(
     "  2. audit-recent.json — 最近 200 条经脱敏处理的安全审计事件",
     "  3. recent-runs.json — 最近 50 条运行记录的状态与脱敏错误摘要",
     "",
-    "本压缩包不包含任何 API Key、Token、钥匙串密钥、聊天正文、记忆正文或本地工作区源码。",
+    `本压缩包不包含任何 API Key、Token、${process.platform === "darwin" ? "钥匙串" : "系统凭据"}密钥、聊天正文、记忆正文或本地工作区源码。`,
   ].join("\n");
 
   const entries: ZipWriteEntry[] = [

@@ -23,6 +23,7 @@ import {
 } from "../panels/dynamic-island-model";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
+import { isMacPlatform } from "../shared/platform-copy";
 import { SettingsInfoTip } from "./controls";
 import "./dynamic-island-settings.css";
 
@@ -287,7 +288,9 @@ export function DynamicIslandSettings({
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="dynamic-island-visible">{tr("显示灵动岛", "Show Dynamic Island")}</label>
-              <SettingsInfoTip content={tr("贴合顶部刘海（或屏幕顶部居中）常驻展示全局额度、伙伴动态、提醒及插件扩展组件，与桌面宠物独立共存。", "Hugs the macOS notch (or top-center on non-notch displays) for live quotas, partner updates, alerts, and plugin widgets. Coexists independently with Desktop Pet.")} />
+              <SettingsInfoTip content={isMacPlatform()
+                ? tr("贴合顶部刘海（或屏幕顶部居中）常驻展示全局额度、伙伴动态、提醒及插件扩展组件，与桌面宠物独立共存。", "Hugs the macOS notch (or top-center on non-notch displays) for live quotas, partner updates, alerts, and plugin widgets. Coexists independently with Desktop Pet.")
+                : tr("贴合屏幕顶部居中常驻展示全局额度、伙伴动态、提醒及插件扩展组件，与桌面宠物独立共存。", "Hugs the top-center of your screen for live quotas, partner updates, alerts, and plugin widgets. Coexists independently with Desktop Pet.")} />
             </div>
             <div className="pp-set-control">
               <Switch
@@ -314,8 +317,10 @@ export function DynamicIslandSettings({
 
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
-              <label className="pp-set-label" htmlFor="dynamic-island-hover">{tr("悬停刘海自动展开", "Expand on notch hover")}</label>
-              <SettingsInfoTip content={tr("开启后将鼠标停留在灵动岛上片刻即自动展开，移出后平滑收起；关闭时需点击展开。", "Hovering briefly over the notch expands the panel automatically and collapses when leaving. Turn off to expand by click only.")} />
+              <label className="pp-set-label" htmlFor="dynamic-island-hover">{isMacPlatform() ? tr("悬停刘海自动展开", "Expand on notch hover") : tr("悬停灵动岛自动展开", "Expand on hover")}</label>
+              <SettingsInfoTip content={isMacPlatform()
+                ? tr("开启后将鼠标停留在灵动岛上片刻即自动展开，移出后平滑收起；关闭时需点击展开。", "Hovering briefly over the notch expands the panel automatically and collapses when leaving. Turn off to expand by click only.")
+                : tr("开启后将鼠标停留在灵动岛上片刻即自动展开，移出后平滑收起；关闭时需点击展开。", "Hovering briefly over the Dynamic Island expands the panel automatically and collapses when leaving. Turn off to expand by click only.")} />
             </div>
             <div className="pp-set-control di-set-inline">
               {settings.hoverToExpand && (
@@ -336,7 +341,7 @@ export function DynamicIslandSettings({
               <Switch
                 id="dynamic-island-hover"
                 checked={settings.hoverToExpand}
-                aria-label={tr("悬停刘海自动展开", "Expand on notch hover")}
+                aria-label={isMacPlatform() ? tr("悬停刘海自动展开", "Expand on notch hover") : tr("悬停灵动岛自动展开", "Expand on hover")}
                 onChange={(e) => void persist({ ...settings, hoverToExpand: e.target.checked })}
               />
             </div>
@@ -345,7 +350,9 @@ export function DynamicIslandSettings({
           <div className="pp-set-row">
             <div className="pp-set-label-wrap">
               <label className="pp-set-label" htmlFor="dynamic-island-follow-display">{tr("多屏时跟随鼠标所在显示器", "Follow cursor display on multi-monitor")}</label>
-              <SettingsInfoTip content={tr("关闭时固定吸附在主屏（MacBook 内置刘海屏）；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中，并自动适配有无刘海。", "Pins to the primary/notch screen when off. When on, automatically follows your cursor across displays and adapts notch vs non-notch bar height.")} />
+              <SettingsInfoTip content={isMacPlatform()
+                ? tr("关闭时固定吸附在主屏（MacBook 内置刘海屏）；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中，并自动适配有无刘海。", "Pins to the primary/notch screen when off. When on, automatically follows your cursor across displays and adapts notch vs non-notch bar height.")
+                : tr("关闭时固定吸附在主显示器顶部居中；开启后鼠标跨屏移动时灵动岛会实时跟随到当前显示器顶部居中。", "Pins to the primary display top-center when off. When on, automatically follows your cursor across displays.")} />
             </div>
             <div className="pp-set-control">
               <Switch

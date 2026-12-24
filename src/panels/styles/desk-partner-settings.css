@@ -1581,7 +1581,7 @@
 }
 
 .pp-skill-res-badge {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
 }
 
 .pp-skill-update-badge {
@@ -1650,7 +1650,7 @@
   border: 0.5px solid var(--keyline-surface-border);
   background: var(--keyline-surface-control);
   color: var(--pp-ink-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
   font-size: 11.5px;
   cursor: pointer;
   user-select: none;

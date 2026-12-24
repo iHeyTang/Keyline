@@ -29,6 +29,7 @@ import {
 } from "./project-wiki-layout";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, useI18n } from "../shared/i18n";
+import { fileManagerName, formatShortcutKey } from "../shared/platform-copy";
 import { captureToolViewContext, type ToolViewContext } from "../shared/tool-view-context";
 import type { ProjectWikiActiveView } from "./conversation-wiki-model";
 import "./project-wiki.css";
@@ -970,7 +971,7 @@ export function ProjectWikiView({
         relativePath: relativePath ?? (doc ? doc.relativePath : undefined),
       });
     } catch (err) {
-      showNotice(errorText(err, tr("无法在访达中打开", "Failed to reveal in Finder")), { tone: "error" });
+      showNotice(errorText(err, tr("无法在{fm}中打开", "Failed to reveal in {fm}", { fm: fileManagerName() })), { tone: "error" });
     }
   };
 
@@ -1487,7 +1488,7 @@ export function ProjectWikiView({
             <button
               type="button"
               className="pw-tree-foot-btn"
-              title={tree?.wikiRootPath || tr("在访达中打开项目资料库目录", "Reveal project library folder in Finder")}
+              title={tree?.wikiRootPath || tr("在{fm}中打开项目资料库目录", "Reveal project library folder in {fm}", { fm: fileManagerName() })}
               onClick={() => { void handleRevealInFinder("wiki", ""); }}
             >
               <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2147,8 +2148,9 @@ export function ProjectWikiView({
                 value={draftContent}
                 spellCheck={false}
                 placeholder={tr(
-                  "使用 Markdown 编写项目规范或 Wiki 文档，支持 [[文档名]] 双链，⌘S 保存…",
-                  "Write project conventions or Wiki docs in Markdown. Supports [[wikilinks]]; press ⌘S to save…",
+                  "使用 Markdown 编写项目规范或 Wiki 文档，支持 [[文档名]] 双链，{shortcut} 保存…",
+                  "Write project conventions or Wiki docs in Markdown. Supports [[wikilinks]]; press {shortcut} to save…",
+                  { shortcut: formatShortcutKey("S") },
                 )}
                 onChange={(e) => setDraftContent(e.target.value)}
                 onKeyDown={handleEditorKeyDown}
@@ -2162,7 +2164,7 @@ export function ProjectWikiView({
                   className="pw-editor-textarea"
                   value={draftContent}
                   spellCheck={false}
-                  placeholder={tr("Markdown 源码（⌘S 保存）…", "Markdown source (⌘S to save)…")}
+                  placeholder={tr("Markdown 源码（{shortcut} 保存）…", "Markdown source ({shortcut} to save)…", { shortcut: formatShortcutKey("S") })}
                   onChange={(e) => setDraftContent(e.target.value)}
                   onKeyDown={handleEditorKeyDown}
                 />

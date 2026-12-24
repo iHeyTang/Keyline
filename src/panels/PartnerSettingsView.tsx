@@ -28,6 +28,7 @@ import {
   detectPartnerCapabilityTier,
 } from "../shared/partner-presets";
 import { SettingsInfoTip } from "../settings/controls";
+import { osCredentialStoreInline } from "../shared/platform-copy";
 import { DeskHeader } from "./DeskHeader";
 import { MofliAvatarEditor } from "./MofliAvatarEditor";
 import {
@@ -3104,7 +3105,7 @@ export function PartnerSettingsView({
             </>
           )}
           <p className="pp-set-hint" style={{ margin: "2px 0 0" }}>
-            {tr("环境变量与请求头密钥会自动存入系统钥匙串（Keychain），不在本地数据库明文落盘。", "Environment variables and header secrets are stored securely in the system Keychain rather than in plaintext in the local database.")}
+            {tr("环境变量与请求头密钥会自动存入{store}，不在本地数据库明文落盘。", "Environment variables and header secrets are stored securely in the {store} rather than in plaintext in the local database.", { store: osCredentialStoreInline() })}
           </p>
           {mcpTestResult && (
             <div

@@ -13,6 +13,7 @@ import { SkillPackageModal, type SkillPackageInfo } from "./SkillPackageModal";
 import { CapabilityBoundaryButton } from "./CapabilityBoundaryButton";
 import { useNotice } from "./FloatingNotice";
 import { useI18n, tr } from "./i18n";
+import { fileManagerName } from "./platform-copy";
 import "../../packages/ui/modal.css";
 import "./skills-manager.css";
 
@@ -810,7 +811,7 @@ export function SkillsManagerPanel({
                   {tr("重新扫描目录", "Rescan directory")}
                 </button>
                 <button type="button" role="menuitem" onClick={() => { void handleRevealDir(); }}>
-                  {tr("在访达中打开技能目录", "Reveal skills folder in Finder")}
+                  {tr("在{fm}中打开技能目录", "Reveal skills folder in {fm}", { fm: fileManagerName() })}
                 </button>
               </div>
             )}

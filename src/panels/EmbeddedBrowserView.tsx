@@ -698,6 +698,8 @@ export function EmbeddedBrowserView({
     });
   }, [singleTab, boundTabId, allTabs, visibleTabs, stripLayout.groupByTabId, preferredTabId, selectedTabId, localSnapshot?.activeTabId, standalone]);
 
+  const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
+
   const activeGroupBarGroup = useMemo<ResolvedBrowserTabGroup | null>(() => {
     if (groupBar?.kind !== "group") return null;
     return stripLayout.groups.find((g) => g.id === groupBar.groupId)
@@ -1583,7 +1585,6 @@ export function EmbeddedBrowserView({
   // Handle the same shortcuts when the browser toolbar/header tabs have focus or the sidebar is fullscreen.
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
       if (occluded || domModalOpen) return;
       const activeEl = document.activeElement;
       const focusInsideBrowser = Boolean(
@@ -1595,6 +1596,39 @@ export function EmbeddedBrowserView({
         && (!activeEl || activeEl === document.body || activeEl === document.documentElement),
       );
       if (!fullscreen && !focusInsideBrowser && !focusNeutralInStandalone) return;
+      const isEditable = Boolean(
+        activeEl
+        && (activeEl.tagName === "INPUT"
+          || activeEl.tagName === "TEXTAREA"
+          || (activeEl as HTMLElement).isContentEditable),
+      );
+
+      // Windows/Linux standard browser accelerators: F5 reload, Alt+D address bar, Alt+←/→ history
+      if (!mac && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (!e.altKey && e.key === "F5" && activeTabHasLivePage) {
+          e.preventDefault();
+          void handleNavigate("reload");
+          return;
+        }
+        if (e.altKey && e.key.toLowerCase() === "d") {
+          e.preventDefault();
+          addressInputRef.current?.focus();
+          addressInputRef.current?.select();
+          return;
+        }
+        if (e.altKey && !isEditable && e.key === "ArrowLeft" && activeTab?.canGoBack) {
+          e.preventDefault();
+          void handleNavigate("back");
+          return;
+        }
+        if (e.altKey && !isEditable && e.key === "ArrowRight" && activeTab?.canGoForward) {
+          e.preventDefault();
+          void handleNavigate("forward");
+          return;
+        }
+      }
+
+      if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key === "l") {
         e.preventDefault();
@@ -1611,11 +1645,20 @@ export function EmbeddedBrowserView({
           e.preventDefault();
           void handleCloseTab(activeTab.tabId);
         }
+      } else if (key === "r" && activeTabHasLivePage) {
+        e.preventDefault();
+        void handleNavigate("reload");
+      } else if (mac && !isEditable && key === "[" && activeTab?.canGoBack) {
+        e.preventDefault();
+        void handleNavigate("back");
+      } else if (mac && !isEditable && key === "]" && activeTab?.canGoForward) {
+        e.preventDefault();
+        void handleNavigate("forward");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mac, standalone, headerSlot, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+  }, [mac, standalone, headerSlot, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, activeTabHasLivePage, handleNewTab, handleCloseTab, handleNavigate]);
 
   // Keep the active browser tab visible inside horizontally scrollable tab strips.
   useLayoutEffect(() => {
@@ -1902,7 +1945,6 @@ export function EmbeddedBrowserView({
     () => [...(activeTab?.actions ?? [])].reverse(),
     [activeTab?.actions],
   );
-  const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
   const showScopeToggle = allTabs.length > 0 && (allTabs.length !== scopedTabs.length || !splitFilterActive);
 
   const libraryDrawerButton = (

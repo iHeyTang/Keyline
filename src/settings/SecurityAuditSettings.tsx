@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr as translate, useI18n } from "../shared/i18n";
+import { osCredentialStoreShort } from "../shared/platform-copy";
 import {
   SettingsGroup,
   SettingsHeading,
@@ -769,8 +770,9 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
                 label={tr("学习模式", "Learning Mode")}
                 htmlFor="sec-adaptive-mode"
                 tooltip={tr(
-                  "L0 硬红线（如破坏系统目录、提权、读私钥/钥匙串、强推远端等）永远不会因学习而放宽。",
-                  "L0 hard redlines (destructive system wipes, sudo, reading SSH/Keychain secrets, force-push) are never relaxed.",
+                  "L0 硬红线（如破坏系统目录、提权、读私钥/{store}、强推远端等）永远不会因学习而放宽。",
+                  "L0 hard redlines (destructive system wipes, sudo, reading SSH/{store} secrets, force-push) are never relaxed.",
+                  { store: osCredentialStoreShort() },
                 )}
                 description={tr(
                   "低风险高频操作自动放宽，中风险边界先给建议，拒绝或在审计页点「下次问我」立即收敛。",
