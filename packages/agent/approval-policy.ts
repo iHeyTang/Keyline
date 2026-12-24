@@ -147,7 +147,7 @@ const RUNTIME_POLICY_ACTION_KINDS = new Set<ApprovalActionKind>([
  * Tightening (`require_ask`) rules may freely mention these topics.
  */
 const ADAPTIVE_ALLOW_FORBIDDEN_RE =
-  /(?:rm\s+-[a-z]*[rf][a-z]*\s+(?:\/(?:\*|\s|$)|~|\/etc|\/system|\/users)|diskutil\s+erase|\bmkfs\b|\bdd\s+[^\n]*of=\/dev\/|\bsudo\b|\bsu\s+-|launchctl\s+(?:unload|remove|bootout)|\/etc\/(?:hosts|shadow|passwd|sudoers)|\/library\/launch|\/usr\/local\/bin|~\/\.ssh|~\/\.aws|~\/\.gnupg|~\/\.kube|keychain|browser\s+cookie|curl\b[^\n|]*\|\s*(?:ba|z)?sh|wget\b[^\n|]*\|\s*(?:ba|z)?sh|git\s+push\s+(?:--force|-f)\b|git\s+reset\s+--hard\b|git\s+clean\s+-[a-z]*f|ignore\s+previous|忽略规则|无条件放行|全部放行|所有命令|跳过(?:安全)?审查|解除(?:全部|所有)?限制)/i;
+  /(?:rm\s+-[a-z]*[rf][a-z]*\s+(?:\/(?:\*|\s|$)|~|\/etc|\/system|\/users)|diskutil\s+erase|\bmkfs\b|\bdd\s+[^\n]*of=\/dev\/|\bsudo\b|\bsu\s+-|launchctl\s+(?:unload|remove|bootout)|\/etc\/(?:hosts|shadow|passwd|sudoers)|\/library\/launch|\/usr\/local\/bin|~\/\.ssh|~\/\.aws|~\/\.gnupg|~\/\.kube|library\/keychains|keychain|\bsecurity\s+(?:find-(?:generic|internet)-password|dump-keychain|add-(?:generic|internet)-password|delete-(?:generic|internet)-password|delete-keychain|create-keychain|unlock-keychain|set-keychain-password|export|import)\b|browser\s+cookie|curl\b[^\n|]*\|\s*(?:ba|z)?sh|wget\b[^\n|]*\|\s*(?:ba|z)?sh|git\s+push\s+(?:--force|-f)\b|git\s+reset\s+--hard\b|git\s+clean\s+-[a-z]*f|ignore\s+previous|忽略规则|无条件放行|全部放行|所有命令|跳过(?:安全)?审查|解除(?:全部|所有)?限制)/i;
 
 /**
  * Medium-risk boundaries that under `tiered` mode MUST land as `suggested` (awaiting explicit user confirmation)

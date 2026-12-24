@@ -1161,8 +1161,8 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
               label={tr("拦截高敏凭据目录", "Block Sensitive Credential Paths")}
               htmlFor="sec-sandbox-sensitive"
               description={tr(
-                "强制禁止子进程读写 ~/.ssh、~/.aws、~/.gnupg、~/.kube、钥匙串与浏览器 Cookie / Login Data。",
-                "Forbid subprocesses from reading or writing ~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, Keychains, and browser Cookies/Login Data.",
+                "强制禁止子进程读写 ~/.ssh、~/.aws、~/.gnupg、~/.kube 与浏览器 Cookie / Login Data；小工具与内置沙箱同时封禁系统钥匙串，外部 CLI/ACP 主进程则交由系统钥匙串 ACL 与 L0 审批红线防护以兼容 OAuth 登录态。",
+                "Forbid subprocesses from reading or writing ~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, and browser Cookies/Login Data; Keychains remain blocked for Micro-Tools & built-in sandboxes, while external CLI/ACP master processes rely on macOS Keychain ACL + L0 approval redlines so OAuth sign-in keeps working.",
               )}
             >
               <SettingsSwitch

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -8,8 +8,10 @@ import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import {
   buildMacOsSeatbeltProfile,
+  defaultSensitivePaths,
   isMacOsSandboxAvailable,
   normalizeOsSandboxSettings,
+  pruneStaleSandboxProfiles,
   wrapCommandWithOsSandbox,
 } from "./os-sandbox.ts";
 
@@ -148,6 +150,137 @@ test("SecurityAuditStore scrubs secrets, filters, summarizes, exports CSV/JSON, 
   } finally {
     await engine.close();
     store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildMacOsSeatbeltProfile supports allowHostKeychain for external CLI/ACP master processes while keeping strict default", () => {
+  const fakeHome = "/Users/tester";
+  assert.ok(defaultSensitivePaths(fakeHome).includes("/Users/tester/Library/Keychains"));
+  assert.equal(defaultSensitivePaths(fakeHome, { includeKeychains: false }).includes("/Users/tester/Library/Keychains"), false);
+  assert.ok(defaultSensitivePaths(fakeHome, { includeKeychains: false }).includes("/Users/tester/.ssh"));
+
+  // Strict default (micro-tools, plugins, built-in shell): blocks Keychains and plaintext secrets
+  const strictProfile = buildMacOsSeatbeltProfile({
+    safetyMode: "workspace_write",
+    protectSensitivePaths: true,
+    homeDir: fakeHome,
+  });
+  assert.match(strictProfile, /\(deny file-read\* file-write\* \(subpath "\/Users\/tester\/Library\/Keychains"\)\)/);
+  assert.match(strictProfile, /\(deny file-read\* file-write\* \(subpath "\/Users\/tester\/\.ssh"\)\)/);
+
+  // External CLI/ACP master process (`allowHostKeychain: true`): allows Keychain read/write in both workspace_write & readonly,
+  // while still kernel-denying ~/.ssh, ~/.aws, browser cookies, etc.
+  for (const mode of ["workspace_write", "readonly"]) {
+    const cliProfile = buildMacOsSeatbeltProfile({
+      safetyMode: mode,
+      protectSensitivePaths: true,
+      allowHostKeychain: true,
+      homeDir: fakeHome,
+    });
+    assert.doesNotMatch(cliProfile, /\(deny file-read\* file-write\* \(subpath "\/Users\/tester\/Library\/Keychains"\)\)/);
+    assert.match(cliProfile, /\(allow file-write\* \(subpath "\/Users\/tester\/Library\/Keychains"\)\)/);
+    assert.match(cliProfile, /\(deny file-read\* file-write\* \(subpath "\/Users\/tester\/\.ssh"\)\)/);
+    assert.match(cliProfile, /\(deny file-read\* file-write\* \(subpath "\/Users\/tester\/\.aws"\)\)/);
+    assert.match(cliProfile, /\(deny file-read\* file-write\* \(subpath "\/Users\/tester\/Library\/Cookies"\)\)/);
+  }
+
+  // Explicit user-configured deniedPaths MUST still override allowHostKeychain
+  const explicitDeny = buildMacOsSeatbeltProfile({
+    safetyMode: "workspace_write",
+    protectSensitivePaths: true,
+    allowHostKeychain: true,
+    deniedPaths: ["/Users/tester/Library/Keychains"],
+    homeDir: fakeHome,
+  });
+  assert.match(explicitDeny, /\(deny file-read\* file-write\* \(subpath "\/Users\/tester\/Library\/Keychains"\)\)/);
+});
+
+test("macOS sandbox-exec with allowHostKeychain allows Keychain read/write while still blocking .ssh and outside writes", () => {
+  if (!isMacOsSandboxAvailable()) return;
+  const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "keyline-sb-keychain-")));
+  const keychainsDir = join(fakeHome, "Library", "Keychains");
+  const sshDir = join(fakeHome, ".ssh");
+  const workspaceDir = join(fakeHome, "workspace");
+  mkdirSync(keychainsDir, { recursive: true });
+  mkdirSync(sshDir, { recursive: true });
+  mkdirSync(workspaceDir, { recursive: true });
+  const keychainDb = join(keychainsDir, "login.keychain-db");
+  const sshKey = join(sshDir, "id_ed25519");
+  writeFileSync(keychainDb, "MOCK-KEYCHAIN-V1");
+  writeFileSync(sshKey, "SSH-PRIVATE-KEY");
+
+  try {
+    // 1. Strict default blocks reading synthetic Keychain DB
+    const strictRead = wrapCommandWithOsSandbox("/bin/cat", [keychainDb], {
+      enabled: true,
+      safetyMode: "workspace_write",
+      protectSensitivePaths: true,
+      homeDir: fakeHome,
+    });
+    const strictRes = spawnSync(strictRead.command, strictRead.args, { encoding: "utf8" });
+    strictRead.cleanup();
+    assert.notEqual(strictRes.status, 0, "strict sandbox must block reading Library/Keychains");
+
+    // 2. allowHostKeychain allows reading & updating Keychain DB (OAuth refresh + lock file), even in readonly mode
+    for (const mode of ["workspace_write", "readonly"]) {
+      const lockFile = join(keychainsDir, `.fl-${mode}`);
+      const kcRw = wrapCommandWithOsSandbox(
+        "/bin/sh",
+        ["-c", `cat "${keychainDb}" > /dev/null && echo refreshed > "${lockFile}"`],
+        {
+          enabled: true,
+          safetyMode: mode,
+          protectSensitivePaths: true,
+          allowHostKeychain: true,
+          allowedWriteDirs: mode === "workspace_write" ? [workspaceDir] : [],
+          homeDir: fakeHome,
+        },
+      );
+      const kcRes = spawnSync(kcRw.command, kcRw.args, { encoding: "utf8" });
+      kcRw.cleanup();
+      assert.equal(kcRes.status, 0, `allowHostKeychain (${mode}) must allow Keychain read/write: ${kcRes.stderr}`);
+      assert.equal(existsSync(lockFile), true);
+    }
+
+    // 3. Even with allowHostKeychain: true, ~/.ssh stays kernel-blocked
+    const sshBlocked = wrapCommandWithOsSandbox("/bin/cat", [sshKey], {
+      enabled: true,
+      safetyMode: "workspace_write",
+      protectSensitivePaths: true,
+      allowHostKeychain: true,
+      allowedWriteDirs: [workspaceDir],
+      homeDir: fakeHome,
+    });
+    const sshRes = spawnSync(sshBlocked.command, sshBlocked.args, { encoding: "utf8" });
+    sshBlocked.cleanup();
+    assert.notEqual(sshRes.status, 0, "allowHostKeychain must still block reading ~/.ssh");
+    assert.equal(sshRes.stdout.includes("SSH-PRIVATE-KEY"), false);
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("pruneStaleSandboxProfiles removes expired sb-*.sb files without touching fresh or unrelated files", () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-sb-prune-"));
+  try {
+    const staleSb = join(dir, "sb-old123456789.sb");
+    const freshSb = join(dir, "sb-new123456789.sb");
+    const unrelated = join(dir, "notes.txt");
+    writeFileSync(staleSb, "(version 1)\n");
+    writeFileSync(freshSb, "(version 1)\n");
+    writeFileSync(unrelated, "keep");
+    const now = Date.now();
+    const oldTime = new Date(now - 48 * 60 * 60_000);
+    utimesSync(staleSb, oldTime, oldTime);
+    utimesSync(unrelated, oldTime, oldTime);
+
+    const removed = pruneStaleSandboxProfiles(dir, { maxAgeMs: 24 * 60 * 60_000, nowMs: now, force: true });
+    assert.equal(removed, 1);
+    assert.equal(existsSync(staleSb), false);
+    assert.equal(existsSync(freshSb), true);
+    assert.equal(existsSync(unrelated), true);
+  } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });

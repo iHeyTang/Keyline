@@ -28,7 +28,9 @@ import {
   appendCodexMcpServerFlags,
   BUILTIN_CLI_PRESETS,
   buildCliProcessArgs,
+  CliProcessAdapter,
   prepareCliMcpInjectionEnv,
+  resolveRuntimeSandboxStateDirs,
 } from "./runtime-adapter.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 import {
@@ -744,6 +746,104 @@ rl.on("line", (line) => {
   // 4. AGY passing `--sandbox` in readonly mode is NOT double-wrapped with host Seatbelt (avoids nested sandbox_apply EPERM)
   const agyNativeSandbox = await invoke("agy", "readonly", ["--sandbox"]);
   assert.equal(agyNativeSandbox.readDenied, "TOP_SECRET_VALUE");
+});
+
+test("CliProcessAdapter respects hostProfile.needsHostOsSandbox for native-sandbox presets and covers multi-slot OAuth dirs", {
+  skip: !isMacOsSandboxAvailable(),
+}, async (t) => {
+  const { dir } = createTemporaryDirectory(t, "kl-cli-sandbox-");
+  const workspace = join(dir, "workspace");
+  const deniedDir = join(dir, "denied-secrets");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(deniedDir, { recursive: true });
+  const deniedFile = join(deniedDir, "secret.txt");
+  writeFileSync(deniedFile, "TOP_SECRET_VALUE", "utf8");
+
+  const mockCli = join(dir, "mock-cli.mjs");
+  writeFileSync(
+    mockCli,
+    `import { readFileSync } from "node:fs";
+const target = process.argv[2];
+try {
+  process.stdout.write(JSON.stringify({ readDenied: readFileSync(target, "utf8") }) + "\\n");
+} catch (err) {
+  process.stdout.write(JSON.stringify({ readDenied: err.code || err.message }) + "\\n");
+}
+`,
+    "utf8",
+  );
+
+  const adapter = new CliProcessAdapter();
+  const runPreset = async (preset, safetyMode) => {
+    let finalText = "";
+    await adapter.run(
+      {
+        runId: `cli-${preset}-${safetyMode}`,
+        channelId: "ch-1",
+        agent: { id: "agent:cli", name: "CLI", mcpPolicy: {}, executionSafetyMode: safetyMode },
+        provider: {
+          id: `rt:${preset}`,
+          name: preset,
+          preset,
+          kind: "cli_process",
+          command: process.execPath,
+          config: {
+            argsTemplate: [mockCli, deniedFile],
+            promptMode: "stdin",
+            outputMode: "plain_text",
+          },
+        },
+        cwd: workspace,
+        taskDir: join(dir, `task-${preset}`),
+        prompt: "ping",
+        systemContext: "",
+        attachments: [],
+        timeoutMs: 10_000,
+        signal: new AbortController().signal,
+        executionSafetyMode: safetyMode,
+        osSandbox: {
+          ...DEFAULT_OS_SANDBOX_SETTINGS,
+          enabled: true,
+          applyToCliRuntimes: true,
+          protectSensitivePaths: true,
+          extraDeniedPaths: [deniedDir],
+        },
+      },
+      (ev) => {
+        if (ev.type === "completed") finalText = ev.finalText;
+      },
+    );
+    assert.ok(finalText, `expected completed output for ${preset}`);
+    return JSON.parse(finalText);
+  };
+
+  // Native-sandbox preset (`claude`) in full_auto / headless mode MUST NOT be wrapped by host Seatbelt
+  const claudeRes = await runPreset("claude", "full_auto");
+  assert.equal(claudeRes.readDenied, "TOP_SECRET_VALUE");
+
+  // Non-native-sandbox CLI (`amp`) MUST still be wrapped by host Seatbelt and block denied paths
+  const ampRes = await runPreset("amp", "workspace_write");
+  assert.notEqual(ampRes.readDenied, "TOP_SECRET_VALUE");
+
+  // Multi-slot OAuth isolation env overrides are included in sandbox state dirs
+  const stateDirs = resolveRuntimeSandboxStateDirs({
+    OPENCODE_CONFIG_DIR: "/tmp/slot-opencode",
+    XDG_DATA_HOME: "/tmp/slot-xdg-data",
+    HERMES_HOME: "/tmp/slot-hermes",
+    GOOSE_CONFIG_DIR: "/tmp/slot-goose",
+    CLINE_DIR: "/tmp/slot-cline",
+    KIMI_CODE_HOME: "/tmp/slot-kimi",
+  }, "/Users/tester");
+  for (const expected of [
+    "/tmp/slot-opencode",
+    "/tmp/slot-xdg-data",
+    "/tmp/slot-hermes",
+    "/tmp/slot-goose",
+    "/tmp/slot-cline",
+    "/tmp/slot-kimi",
+  ]) {
+    assert.ok(stateDirs.includes(expected), `expected ${expected} in resolveRuntimeSandboxStateDirs`);
+  }
 });
 
 test("unified Keyline approval brain routes Codex/Claude auto_approve, fast-allows safe in-workspace edits & read-only commands, and enforces cross-engine tightening", async (t) => {

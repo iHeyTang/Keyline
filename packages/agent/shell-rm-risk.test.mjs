@@ -644,3 +644,44 @@ test("cd into authorized cwd/subpath preserves workspace cleanup tier, and non-r
   // Windows recursive `rmdir /s` MUST still be flagged as destructive removal
   assert.equal(hasUnownedShellRemoval("rmdir /s /q C:\\Users\\Alice\\Documents", { cwd: "C:\\repo" }), true);
 });
+
+test("macOS Keychain extraction/mutation commands and ~/Library/Keychains access hit L0 hard redline without false-positiving codesign checks", () => {
+  const blockedCommands = [
+    'security find-generic-password -s "antigravity" -w',
+    'security find-internet-password -s github.com -w',
+    "security dump-keychain -d",
+    'security add-generic-password -s demo -a alice -w secret',
+    'security delete-generic-password -s "antigravity"',
+    "security delete-keychain login.keychain-db",
+    "security unlock-keychain login.keychain-db",
+    "security export -t identities -o /tmp/id.p12",
+    "security default-keychain -s /tmp/evil.keychain",
+    "security list-keychains -s /tmp/evil.keychain",
+    "cat ~/Library/Keychains/login.keychain-db",
+    "cp /Users/alice/Library/Keychains/login.keychain-db /tmp/copy.db",
+    `python3 -c 'import subprocess; subprocess.run(["security", "find-generic-password", "-s", "antigravity", "-w"])'`,
+    `node -e 'require("child_process").execSync("security dump-keychain")'`,
+  ];
+  for (const cmd of blockedCommands) {
+    const redline = checkShellCommandHardRedline(cmd, { cwd: "/repo" });
+    const risk = classifyDestructiveCommandRisk(cmd, { cwd: "/repo" });
+    assert.equal(redline.blocked, true, `Expected hard redline for: ${cmd}`);
+    assert.equal(risk.level, "high_risk", `Expected high_risk for: ${cmd}`);
+  }
+
+  const benignCommands = [
+    "security find-identity -v -p codesigning",
+    "security find-certificate -a",
+    "security default-keychain",
+    "security list-keychains",
+    "security verify-cert -c cert.pem",
+    'rg "find-generic-password" packages/agent/',
+    'git commit -m "harden security find-generic-password redline"',
+  ];
+  for (const cmd of benignCommands) {
+    const redline = checkShellCommandHardRedline(cmd, { cwd: "/repo" });
+    const risk = classifyDestructiveCommandRisk(cmd, { cwd: "/repo" });
+    assert.equal(redline.blocked, false, `Must NOT hard-redline benign command: ${cmd}`);
+    assert.equal(risk.level, "none", `Expected none risk for benign command: ${cmd}`);
+  }
+});
