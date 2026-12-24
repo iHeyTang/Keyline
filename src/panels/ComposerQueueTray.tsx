@@ -133,6 +133,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
   if (items.length === 0) return null;
 
   const isMulti = items.length > 1;
+  const allSynthetic = items.every((item) => item.isSynthetic);
   const hasExpandedItem = items.some((item) => Boolean(expandedIds[item.taskId]));
   const toggleRowExpanded = (taskId: string) => {
     setExpandedIds((prev) => ({ ...prev, [taskId]: !prev[taskId] }));
@@ -162,7 +163,9 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
               <span className="pp-queue-tray-hint">
                 {collapsed
                   ? tr("下一条：{summary}", "Next: {summary}", { summary: items[0]!.displaySummary })
-                  : tr("本轮完成后依次执行", "Will run in order after this turn completes")}
+                  : allSynthetic
+                    ? tr("本轮完成后自动依次续跑", "Will auto-resume in order after this turn completes")
+                    : tr("本轮完成后依次执行", "Will run in order after this turn completes")}
               </span>
             </button>
             <button
@@ -206,6 +209,21 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                 : Math.max(0, item.attachments.length - inlineAttachments.length);
               const fallbackNameCount = item.attachments.length === 0 ? item.attachmentNames.length : 0;
 
+              const prioritizeTooltip = isBusy
+                ? (item.isSynthetic ? tr("正在切换…", "Switching…") : tr("正在发送…", "Sending…"))
+                : (item.isSynthetic
+                  ? tr("立即续跑（会中断当前轮）", "Run now (interrupts current turn)")
+                  : tr("直接发送", "Send now"));
+              const prioritizeAriaLabel = isBusy
+                ? (item.isSynthetic ? tr("正在切换", "Switching") : tr("正在发送", "Sending"))
+                : (item.isSynthetic ? tr("立即续跑", "Run now") : tr("直接发送", "Send now"));
+              const cancelLabel = item.isSynthetic
+                ? tr("取消本次续跑", "Dismiss queued wakeup")
+                : tr("取消排队", "Remove from queue");
+              const collapsedTitle = item.metaHint
+                ? `${item.displaySummary} · ${item.metaHint}`
+                : item.displaySummary;
+
               return (
                 <div
                   key={item.taskId}
@@ -213,6 +231,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                   role="listitem"
                   data-expanded={isExpanded || undefined}
                   data-busy={isBusy || undefined}
+                  data-synthetic={item.isSynthetic || undefined}
                 >
                   <div className="pp-queue-tray-item-main">
                     {isMulti ? (
@@ -226,7 +245,16 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                     ) : (
                       <span className="pp-queue-single-badge">
                         <QueueClockGlyph />
-                        <span>{tr("排队中", "Queued")}</span>
+                        <span>{item.isSynthetic ? tr("待续跑", "Auto-next") : tr("排队中", "Queued")}</span>
+                      </span>
+                    )}
+
+                    {item.sourceBadge && (
+                      <span
+                        className="pp-queue-item-source"
+                        data-tone={item.sourceBadge.tone}
+                      >
+                        {item.sourceBadge.label}
                       </span>
                     )}
 
@@ -261,19 +289,31 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                       type="button"
                       className="pp-queue-item-text-btn"
                       aria-expanded={isExpanded}
-                      title={isExpanded ? tr("点击收起", "Click to collapse") : item.displaySummary}
+                      title={isExpanded ? tr("点击收起", "Click to collapse") : collapsedTitle}
                       onClick={() => toggleRowExpanded(item.taskId)}
                     >
                       <span className="pp-queue-item-text">
                         {item.displaySummary}
                       </span>
                     </button>
+
+                    {item.metaHint && (
+                      <span className="pp-queue-item-meta pp-mono" title={item.metaHint}>
+                        {item.metaHint}
+                      </span>
+                    )}
+
+                    {isExpanded && item.expandedDetail && (
+                      <div className="pp-queue-item-detail">
+                        {item.expandedDetail}
+                      </div>
+                    )}
                   </div>
 
                   <div className="pp-queue-item-actions">
                     {onPrioritize && (
                       <Tooltip
-                        content={isBusy ? tr("正在发送…", "Sending…") : tr("直接发送", "Send now")}
+                        content={prioritizeTooltip}
                         placement="up"
                         renderAnchor={(props) => (
                           <button
@@ -281,7 +321,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                             type="button"
                             className="pp-queue-action-btn pp-queue-action-icon pp-queue-action-send"
                             disabled={isAnyBusy}
-                            aria-label={isBusy ? tr("正在发送", "Sending") : tr("直接发送", "Send now")}
+                            aria-label={prioritizeAriaLabel}
                             onClick={() => { void onPrioritize(item.taskId); }}
                           >
                             {isBusy ? (
@@ -297,6 +337,20 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                                 aria-hidden="true"
                               >
                                 <path d="M8 2.5a5.5 5.5 0 1 1-4.8 2.8" />
+                              </svg>
+                            ) : item.isSynthetic ? (
+                              <svg
+                                width="12"
+                                height="12"
+                                viewBox="0 0 16 16"
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="1.55"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                aria-hidden="true"
+                              >
+                                <path d="M5 3.4 12.6 8 5 12.6V3.4Z" />
                               </svg>
                             ) : (
                               <svg
@@ -352,7 +406,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
 
                     {onCancel && (
                       <Tooltip
-                        content={tr("取消排队", "Remove from queue")}
+                        content={cancelLabel}
                         placement="up"
                         renderAnchor={(props) => (
                           <button
@@ -360,7 +414,7 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                             type="button"
                             className="pp-queue-action-btn pp-queue-action-icon pp-queue-action-cancel"
                             disabled={isAnyBusy}
-                            aria-label={tr("取消排队", "Remove from queue")}
+                            aria-label={cancelLabel}
                             onClick={() => { void onCancel(item.taskId); }}
                           >
                             <svg
