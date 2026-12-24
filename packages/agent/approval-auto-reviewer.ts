@@ -156,6 +156,7 @@ export function checkAutoReviewEligibility(input: {
   safetyMode?: ExecutionSafetyMode;
   actionKind: ApprovalActionKind;
   requestType?: string;
+  mcpApprovalKind?: string;
   command?: string;
   paths?: readonly string[];
   networkHost?: string;
@@ -173,7 +174,7 @@ export function checkAutoReviewEligibility(input: {
   }
   if (
     HUMAN_INTERACTIVE_ACTION_KINDS.has(input.actionKind)
-    || input.requestType === "mcp_elicitation"
+    || (input.requestType === "mcp_elicitation" && input.mcpApprovalKind !== "mcp_tool_call")
     || input.requestType === "user_input"
   ) {
     return { eligible: false, code: "action_kind_excluded" };
@@ -497,6 +498,7 @@ export async function reviewAutoApprovalWithCompleter(
     signal?: AbortSignal;
     safetyMode?: ExecutionSafetyMode;
     requestType?: string;
+    mcpApprovalKind?: string;
     upstreamAutoReviewed?: boolean;
     allowSecondPassOverride?: boolean;
   },
@@ -505,6 +507,7 @@ export async function reviewAutoApprovalWithCompleter(
     safetyMode: opts?.safetyMode ?? "auto_approve",
     actionKind: ctx.actionKind,
     requestType: opts?.requestType,
+    mcpApprovalKind: opts?.mcpApprovalKind,
     command: ctx.command,
     paths: ctx.paths,
     networkHost: ctx.networkHost,
