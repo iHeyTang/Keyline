@@ -1468,6 +1468,7 @@ export class AgentEngine {
       readWorkbenchContext: (grant, id) => this.workbenchReferences.read(grant, id),
       mediaCloud: {
         getMediaAccountId: () => this.cloudService.getMediaAccountId(),
+        hasMediaCapability: (capability) => this.cloudService.hasMediaCapability(capability),
         requestMedia: (account, signal, request) => this.cloudService.requestMedia(account, signal, request),
       },
       hostCall: host,
