@@ -115,6 +115,8 @@ export interface KeylineA2UIRendererProps {
   renderToolEmbed?: (spec: A2UIToolEmbedSpec) => ReactNode;
   busy?: boolean;
   inline?: boolean;
+  /** Read-only snapshot mode: keeps pure frontend inspection (table filter/sort/page, charts, collapsibles, JSON tree, diff, copy, external https links) active while disabling backend/mutating controls and keyline:// links. */
+  readOnly?: boolean;
   selectChartPoints?: boolean;
 }
 
@@ -1909,9 +1911,24 @@ export function KeylineA2UIRenderer({
   renderToolEmbed,
   busy = false,
   inline = false,
+  readOnly = false,
   selectChartPoints = false,
 }: KeylineA2UIRendererProps) {
   const { tr } = useI18n();
+  const readOnlyActionHint = tr("只读快照暂不支持触发后台操作", "Read-only snapshot: backend actions are disabled");
+  const isSafeReadOnlyAction = useCallback((
+    spec: A2UIActionSpec,
+    dataModel: Record<string, unknown>,
+    scopePath?: string,
+  ): boolean => {
+    const kind = classifyInlineA2UIAction(spec.name);
+    if (kind === "copy") return true;
+    if (kind === "link") {
+      const ctx = resolveActionContext(spec.context, dataModel, scopePath);
+      return Boolean(browserLinkHref(isSafeA2UIHref(ctx.href ?? ctx.url)));
+    }
+    return false;
+  }, []);
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const latestDataRef = useRef(surface.dataModel);
   latestDataRef.current = surface.dataModel;
@@ -1932,6 +1949,9 @@ export function KeylineA2UIRenderer({
     scopePath?: string,
   ) => {
     const dm = nextDataModel ?? latestDataRef.current;
+    if (readOnly && !isSafeReadOnlyAction(spec, dm, scopePath)) {
+      return;
+    }
     const context = {
       ...resolveActionContext(spec.context, dm, scopePath),
       ...(extraContext ?? {}),
@@ -1943,7 +1963,7 @@ export function KeylineA2UIRenderer({
       context,
       dataModel: dm,
     });
-  }, [onUserAction, surface.surfaceId]);
+  }, [isSafeReadOnlyAction, onUserAction, readOnly, surface.surfaceId]);
 
   const scheduleAction = useCallback((
     sourceComponentId: string,
@@ -2229,6 +2249,7 @@ export function KeylineA2UIRenderer({
         const boundPath = bound(comp.value);
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
+        const tabsLockedByReadOnly = readOnly && Boolean(comp.action);
         return (
           <div key={nodeKey} className="a2ui-tabs-wrap">
             <SegmentedCapsule>
@@ -2240,8 +2261,11 @@ export function KeylineA2UIRenderer({
                     key={optValue}
                     variant="capsule"
                     size="small"
+                    disabled={tabsLockedByReadOnly && activeVal !== optValue}
+                    title={tabsLockedByReadOnly && activeVal !== optValue ? readOnlyActionHint : undefined}
                     aria-pressed={activeVal === optValue}
                     onClick={() => {
+                      if (tabsLockedByReadOnly) return;
                       const nextDm = boundPath ? setDataAtPath(dm, boundPath, optValue) : dm;
                       if (boundPath) {
                         latestDataRef.current = nextDm;
@@ -2603,6 +2627,7 @@ export function KeylineA2UIRenderer({
         const boundSelected = bound(comp.selectedId);
 
         const selectItem = (item: A2UIListItem) => {
+          if (readOnly) return;
           const nextDm = boundSelected ? setDataAtPath(dm, boundSelected, item.id) : dm;
           if (boundSelected) {
             latestDataRef.current = nextDm;
@@ -2614,7 +2639,7 @@ export function KeylineA2UIRenderer({
         };
 
         const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-          if (!comp.keyboardNav || items.length === 0) return;
+          if (readOnly || !comp.keyboardNav || items.length === 0) return;
           const curIdx = Math.max(0, items.findIndex((it) => it.id === selectedId));
           if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -2670,7 +2695,7 @@ export function KeylineA2UIRenderer({
                   data-selected={selected ? "true" : undefined}
                   onClick={() => selectItem(item)}
                   onDoubleClick={() => {
-                    if (comp.activateAction) {
+                    if (!readOnly && comp.activateAction) {
                       fire(comp.activateAction, dm, { id: itemId, item });
                     }
                   }}
@@ -2714,23 +2739,25 @@ export function KeylineA2UIRenderer({
             </div>
             {actionLabel && comp.action && (() => {
               const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
-              const disabled = busy || Boolean(resolvedState?.disabled);
+              const blockedByReadOnly = readOnly && !isSafeReadOnlyAction(comp.action, dm, scopePath);
+              const disabled = busy || blockedByReadOnly || Boolean(resolvedState?.disabled);
               const label = resolvedState?.labelOverride ?? actionLabel;
               const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
               const linkHref = !disabled
                 ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
                 : undefined;
               const glyph = resolveButtonGlyph(effectiveKind, label, inline);
+              const disabledTitle = blockedByReadOnly ? readOnlyActionHint : resolvedState?.title;
               const tooltipContent = !disabled && resolvedState?.tooltip
                 ? renderActionTooltipContent(resolvedState.tooltip)
-                : (disabled && resolvedState?.title ? resolvedState.title : null);
+                : (disabled && disabledTitle ? disabledTitle : null);
               const renderBtn = (anchorProps?: Record<string, unknown>) => (
                 <Button
                   {...anchorProps}
                   variant="capsule"
                   size="small"
                   disabled={disabled}
-                  title={tooltipContent ? undefined : resolvedState?.title}
+                  title={tooltipContent ? undefined : disabledTitle}
                   data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
                   data-browser-link-href={linkHref}
                   onClick={() => fire(comp.action!)}
@@ -2764,23 +2791,25 @@ export function KeylineA2UIRenderer({
             {desc && <div className="a2ui-empty-desc">{desc}</div>}
             {actionLabel && comp.action && (() => {
               const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
-              const disabled = busy || Boolean(resolvedState?.disabled);
+              const blockedByReadOnly = readOnly && !isSafeReadOnlyAction(comp.action, dm, scopePath);
+              const disabled = busy || blockedByReadOnly || Boolean(resolvedState?.disabled);
               const label = resolvedState?.labelOverride ?? actionLabel;
               const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
               const linkHref = !disabled
                 ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
                 : undefined;
               const glyph = resolveButtonGlyph(effectiveKind, label, inline);
+              const disabledTitle = blockedByReadOnly ? readOnlyActionHint : resolvedState?.title;
               const tooltipContent = !disabled && resolvedState?.tooltip
                 ? renderActionTooltipContent(resolvedState.tooltip)
-                : (disabled && resolvedState?.title ? resolvedState.title : null);
+                : (disabled && disabledTitle ? disabledTitle : null);
               const renderBtn = (anchorProps?: Record<string, unknown>) => (
                 <Button
                   {...anchorProps}
                   variant="capsule"
                   size="small"
                   disabled={disabled}
-                  title={tooltipContent ? undefined : resolvedState?.title}
+                  title={tooltipContent ? undefined : disabledTitle}
                   data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
                   data-browser-link-href={linkHref}
                   onClick={() => fire(comp.action!)}
@@ -2814,6 +2843,7 @@ export function KeylineA2UIRenderer({
         const isPassword = comp.inputType === "password";
 
         const updateVal = (nextVal: string) => {
+          if (readOnly) return;
           const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
           if (boundPath) {
             latestDataRef.current = nextDm;
@@ -2829,15 +2859,16 @@ export function KeylineA2UIRenderer({
             type={isSearch ? "text" : (comp.inputType ?? "text")}
             value={textVal}
             disabled={disabled}
+            readOnly={readOnly}
             aria-invalid={errorMsg ? true : undefined}
-            autoFocus={comp.autoFocus}
+            autoFocus={!readOnly && comp.autoFocus}
             autoComplete={isPassword ? "new-password" : undefined}
             placeholder={placeholder}
             spellCheck={false}
             style={comp.mono ? { fontFamily: "var(--keyline-font-mono)" } : undefined}
             onChange={(e) => updateVal(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && comp.submitAction && !disabled) {
+              if (!readOnly && e.key === "Enter" && comp.submitAction && !disabled) {
                 e.preventDefault();
                 fire(comp.submitAction, latestDataRef.current, { value: textVal });
               }
@@ -2850,7 +2881,7 @@ export function KeylineA2UIRenderer({
             <div key={fieldLabel || errorMsg || comp.grow ? undefined : nodeKey} className="a2ui-search-box" data-invalid={errorMsg ? "true" : undefined}>
               <span className="a2ui-search-icon" aria-hidden="true">{renderGlyph("search")}</span>
               {inputNode}
-              {comp.clearable && textVal && !disabled && (
+              {comp.clearable && textVal && !disabled && !readOnly && (
                 <Tooltip className="a2ui-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
@@ -2877,7 +2908,7 @@ export function KeylineA2UIRenderer({
           );
         }
 
-        const fieldInput = comp.clearable && textVal && !disabled ? (
+        const fieldInput = comp.clearable && textVal && !disabled && !readOnly ? (
           <div className="a2ui-input-clearable-wrap">
             {inputNode}
             <Tooltip className="a2ui-search-clear-anchor" content={tr("清空输入", "Clear input")} placement="down" renderAnchor={(props) => (
@@ -2923,7 +2954,7 @@ export function KeylineA2UIRenderer({
             <textarea
               className="a2ui-textarea"
               rows={comp.rows ?? 5}
-              readOnly={comp.readOnly}
+              readOnly={comp.readOnly || readOnly}
               disabled={disabled}
               aria-invalid={errorMsg ? true : undefined}
               spellCheck={false}
@@ -2932,6 +2963,7 @@ export function KeylineA2UIRenderer({
               value={textVal}
               placeholder={placeholder}
               onChange={(e) => {
+                if (readOnly) return;
                 const nextVal = e.target.value;
                 const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
                 if (boundPath) {
@@ -2952,7 +2984,7 @@ export function KeylineA2UIRenderer({
         const isMulti = comp.multiple === true;
         const isEnhanced = isMulti || comp.searchable === true;
         const fieldLabel = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
@@ -3066,7 +3098,7 @@ export function KeylineA2UIRenderer({
       case "Switch": {
         const checked = Boolean(val<boolean>(comp.checked));
         const label = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const boundPath = bound(comp.checked);
         const switchNode = (
@@ -3107,7 +3139,7 @@ export function KeylineA2UIRenderer({
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
         const label = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const boundPath = bound(comp.values);
 
@@ -3169,7 +3201,7 @@ export function KeylineA2UIRenderer({
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
         const label = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const boundPath = bound(comp.value);
         const radioName = `${surface.surfaceId}-${nodeKey}`;
@@ -3229,7 +3261,7 @@ export function KeylineA2UIRenderer({
         const sliderVal = Number.isFinite(rawVal) ? Math.max(min, Math.min(max, rawVal)) : min;
         const label = txt(comp.label);
         const unit = coerceA2UIText(comp.unit) ?? "";
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const showValue = comp.showValue !== false;
         const boundPath = bound(comp.value);
@@ -3287,8 +3319,8 @@ export function KeylineA2UIRenderer({
               size={comp.size ?? "small"}
               tone={comp.tone ?? "default"}
               icon={comp.icon}
-              disabled={disabledBase}
-              tooltip={compTooltip}
+              disabled={disabledBase || readOnly}
+              tooltip={readOnly ? readOnlyActionHint : compTooltip}
               items={menuItems}
               onSelect={(item) => fire(item.action)}
             />
@@ -3297,16 +3329,18 @@ export function KeylineA2UIRenderer({
 
         if (!comp.action || typeof comp.action.name !== "string") return null;
         const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
+        const blockedByReadOnly = readOnly && !isSafeReadOnlyAction(comp.action, dm, scopePath);
         const label = resolvedState?.labelOverride ?? rawLabel;
-        const disabled = disabledBase || Boolean(resolvedState?.disabled);
+        const disabled = disabledBase || blockedByReadOnly || Boolean(resolvedState?.disabled);
         const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
         const linkHref = !disabled
           ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
           : undefined;
         const glyph = comp.icon ? renderGlyph(comp.icon, 13) : resolveButtonGlyph(effectiveKind, label, inline);
+        const disabledTitle = blockedByReadOnly ? readOnlyActionHint : resolvedState?.title;
         const tooltipContent = !disabled && resolvedState?.tooltip
           ? renderActionTooltipContent(resolvedState.tooltip)
-          : (disabled && resolvedState?.title ? resolvedState.title : (compTooltip ?? null));
+          : (disabled && disabledTitle ? disabledTitle : (compTooltip ?? null));
         const renderBtn = (anchorProps?: Record<string, unknown>) => (
           <Button
             {...anchorProps}
@@ -3314,7 +3348,7 @@ export function KeylineA2UIRenderer({
             variant={comp.variant ?? "capsule"}
             size={comp.size ?? "small"}
             disabled={disabled}
-            title={tooltipContent ? undefined : resolvedState?.title}
+            title={tooltipContent ? undefined : disabledTitle}
             data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
             data-browser-link-href={linkHref}
             className={comp.tone === "danger" ? "a2ui-btn-danger" : undefined}
@@ -3346,6 +3380,21 @@ export function KeylineA2UIRenderer({
         const footerNodes = (Array.isArray(comp.footerIds) ? comp.footerIds : [])
           .map((cid) => renderNode(cid, nextVisited, scopePath))
           .filter((node): node is Exclude<ReactNode, null | undefined | boolean> => Boolean(node));
+        if (readOnly) {
+          return (
+            <div key={nodeKey} className="a2ui-image-stage" data-readonly="true">
+              {previewSrc ? (
+                <img className="a2ui-image-img" src={previewSrc} alt={label || tr("预览图片", "Preview image")} />
+              ) : (
+                <div className="a2ui-empty" style={{ padding: "18px 12px" }}>
+                  <div className="a2ui-empty-title">{label || tr("文件区域", "File area")}</div>
+                  <div className="a2ui-empty-desc">{tr("只读快照暂不支持上传文件", "File uploads are disabled in read-only snapshots")}</div>
+                </div>
+              )}
+              {footerNodes.length > 0 && <div className="a2ui-stage-footer">{footerNodes}</div>}
+            </div>
+          );
+        }
         return (
           <A2UIFileDropView
             key={nodeKey}
@@ -3393,7 +3442,7 @@ export function KeylineA2UIRenderer({
             columns={columns}
             rows={rows}
             selectedId={txt(comp.selectedId)}
-            selectable={selectable}
+            selectable={!readOnly && selectable}
             selectedIds={selectedIds}
             pageSize={pageSize}
             rowHeight={typeof comp.rowHeight === "number" && Number.isFinite(comp.rowHeight) && comp.rowHeight >= 1
@@ -3407,7 +3456,7 @@ export function KeylineA2UIRenderer({
             grow={comp.grow}
             busy={busy}
             onOpenLink={onOpenLink}
-            onRowClick={comp.rowAction ? (row, index) => {
+            onRowClick={!readOnly && comp.rowAction ? (row, index) => {
               const rowId = typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : undefined;
               const nextDm = boundSelectedId && rowId !== undefined ? setDataAtPath(dm, boundSelectedId, rowId) : dm;
               if (boundSelectedId && rowId !== undefined) {
@@ -3416,7 +3465,7 @@ export function KeylineA2UIRenderer({
               }
               fire(comp.rowAction!, nextDm, { row, index });
             } : undefined}
-            onSelectionChange={selectable ? (nextIds, selectedRows) => {
+            onSelectionChange={!readOnly && selectable ? (nextIds, selectedRows) => {
               const nextDm = boundSelectedIds ? setDataAtPath(dm, boundSelectedIds, nextIds) : dm;
               if (boundSelectedIds) {
                 latestDataRef.current = nextDm;
@@ -3426,7 +3475,7 @@ export function KeylineA2UIRenderer({
                 fire(comp.selectAction, nextDm, { selectedIds: nextIds, selectedRows });
               }
             } : undefined}
-            onCellAction={(spec, row, index, column) => {
+            onCellAction={readOnly ? undefined : (spec, row, index, column) => {
               fire(spec, dm, { row, index, column });
             }}
             resolveCellActionHref={(spec, row) => resolveA2UIActionBrowserHref(
@@ -3578,7 +3627,7 @@ export function KeylineA2UIRenderer({
   };
 
   return (
-    <div className="a2ui-surface" data-surface-id={surface.surfaceId}>
+    <div className="a2ui-surface" data-surface-id={surface.surfaceId} data-readonly={readOnly ? "true" : undefined}>
       {renderNode(surface.rootId, new Set())}
     </div>
   );

@@ -164,6 +164,25 @@ import {
 import { prepareMarketplaceArchive } from "./marketplace-archive.ts";
 import { normalizeTeamCode, teamFilesRpc } from "./team-relay.ts";
 import { SpaceCloudClient } from "./space-client.ts";
+import {
+  ShareViewCloudClient,
+  getLocalShareBinding,
+  removeLocalShareBinding,
+  upsertLocalShareBinding,
+} from "./share-view-client.ts";
+import {
+  captureConversationPreflight,
+  captureToolSurfacePreflight,
+  inspectConversationForShare,
+} from "./share-view-capture.ts";
+import type {
+  ShareViewAssetUploadInput,
+  ShareViewConversationCaptureInput,
+  ShareViewKind,
+  ShareViewPayload,
+  ShareViewToolCaptureInput,
+  SharedViewSummaryDto,
+} from "../../src/shared/share-view.ts";
 import { FolderWatcherService, type DetectedWatcherFile } from "./folder-watcher.ts";
 import {
   designDistinctPartnerAppearance,
@@ -809,6 +828,7 @@ export class AgentEngine {
   readonly cloudService: KeylineCloudService;
   readonly spaceClient: SpaceCloudClient;
   readonly marketplaceClient: TemplateMarketplaceClient;
+  readonly shareViewClient: ShareViewCloudClient;
   private readonly mobileBundles = new MobileWorkspaceBundleCache(value => createHash("sha256").update(value).digest("base64url"));
   private readonly runtimeLifecycle: RuntimeLifecycleService;
   private readonly runtimeQuota: RuntimeQuotaService;
@@ -2518,6 +2538,7 @@ export class AgentEngine {
     });
     this.spaceClient = new SpaceCloudClient(this.cloudService);
     this.marketplaceClient = new TemplateMarketplaceClient(this.cloudService);
+    this.shareViewClient = new ShareViewCloudClient(this.cloudService);
     this.localCliServer = new LocalCliServer({
       dataDir: store.dataDir,
       version: KEYLINE_APP_VERSION,
@@ -7579,6 +7600,257 @@ export class AgentEngine {
             return this.cloudService.authenticatedJson(path, init);
           });
         })();
+      case "share_view_inspect_conversation": {
+        const sourceType = args.sourceType === "matter" ? "matter" : "channel";
+        const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
+        const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? args.rootTaskId.trim() : undefined;
+        return inspectConversationForShare(
+          {
+            store: this.store,
+            a2uiSessions: this.a2uiSessions,
+            plugins: this.plugins,
+            appVersion: KEYLINE_APP_VERSION,
+            resolveExistingShare: (sourceKey) => this.resolveExistingShareView(sourceKey),
+          },
+          { sourceType, channelId, rootTaskId },
+        );
+      }
+      case "share_view_preflight_tool": {
+        return captureToolSurfacePreflight(
+          {
+            store: this.store,
+            a2uiSessions: this.a2uiSessions,
+            plugins: this.plugins,
+            appVersion: KEYLINE_APP_VERSION,
+            resolveExistingShare: (sourceKey) => this.resolveExistingShareView(sourceKey),
+          },
+          args as unknown as ShareViewToolCaptureInput,
+        );
+      }
+      case "share_view_preflight_conversation": {
+        return captureConversationPreflight(
+          {
+            store: this.store,
+            a2uiSessions: this.a2uiSessions,
+            plugins: this.plugins,
+            appVersion: KEYLINE_APP_VERSION,
+            resolveExistingShare: (sourceKey) => this.resolveExistingShareView(sourceKey),
+          },
+          args as unknown as ShareViewConversationCaptureInput,
+        );
+      }
+      case "share_view_publish": {
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("分享快照前请先登录 Keyline 账号。");
+          }
+          const mode = args.mode === "update" ? "update" : "create";
+          const kind: ShareViewKind = args.kind === "conversation" ? "conversation" : "tool_surface";
+          const title = validation(args.title, "分享标题", 120).trim();
+          const summary = typeof args.summary === "string" ? args.summary.trim().slice(0, 500) : "";
+          const sourceKey = typeof args.sourceKey === "string" && args.sourceKey.trim()
+            ? args.sourceKey.trim().slice(0, 160)
+            : undefined;
+          const publicEnabled = args.publicEnabled === true;
+          const spaceIds = Array.isArray(args.spaceIds)
+            ? args.spaceIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
+            : [];
+          const expiresInDays = args.expiresInDays === null
+            ? null
+            : typeof args.expiresInDays === "number" && Number.isFinite(args.expiresInDays)
+              ? Math.max(1, Math.min(365, Math.floor(args.expiresInDays)))
+              : undefined;
+          const payload = args.payload as ShareViewPayload | undefined;
+          if (!payload || typeof payload !== "object" || payload.schema !== "keyline-share-view-v1") {
+            throw new Error("缺少有效的共享视图快照内容。");
+          }
+          const assets = Array.isArray(args.assets) ? (args.assets as ShareViewAssetUploadInput[]) : [];
+          // Sync user-edited title/summary into payload before uploading
+          const normalizedPayload: ShareViewPayload = {
+            ...payload,
+            title,
+            ...(summary ? { summary } : { summary: undefined }),
+          };
+          const shareId = typeof args.shareId === "string" && args.shareId.trim() ? args.shareId.trim() : undefined;
+
+          let share: SharedViewSummaryDto;
+          let quota: { used: number; limit: number; hasPersonalCloud: boolean } | undefined;
+          if (mode === "update" && shareId) {
+            share = await this.shareViewClient.updateShare(shareId, {
+              title,
+              summary,
+              publicEnabled,
+              spaceIds,
+              ...(expiresInDays !== undefined ? { expiresInDays } : {}),
+              payload: normalizedPayload,
+              assets,
+            });
+          } else {
+            const created = await this.shareViewClient.createShare({
+              kind,
+              title,
+              summary,
+              sourceKey,
+              publicEnabled,
+              spaceIds,
+              ...(expiresInDays !== undefined ? { expiresInDays } : {}),
+              payload: normalizedPayload,
+              assets,
+            });
+            share = created.share;
+            quota = created.quota;
+          }
+          if (sourceKey) {
+            upsertLocalShareBinding(this.store, {
+              sourceKey,
+              shareId: share.id,
+              serverUrl: this.shareViewClient.getServerUrl(),
+              kind: share.kind,
+              title: share.title,
+              publicEnabled: share.publicEnabled,
+              ...(share.publicUrl ? { publicUrl: share.publicUrl } : {}),
+              spaceIds: share.spaces.map((s) => s.spaceId),
+              updatedAt: share.updatedAt || Date.now(),
+            });
+          }
+          return { share, ...(quota ? { quota } : {}) };
+        })();
+      }
+      case "share_view_list_mine": {
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            return { signedIn: false, items: [], total: 0 };
+          }
+          const kind = args.kind === "tool_surface" || args.kind === "conversation" ? args.kind : undefined;
+          const sourceKey = typeof args.sourceKey === "string" && args.sourceKey.trim() ? args.sourceKey.trim() : undefined;
+          const res = await this.shareViewClient.listMyShares({
+            kind,
+            sourceKey,
+            includeExpired: args.includeExpired === true,
+            limit: typeof args.limit === "number" ? args.limit : undefined,
+            offset: typeof args.offset === "number" ? args.offset : undefined,
+          });
+          return { signedIn: true, ...res };
+        })();
+      }
+      case "share_view_update": {
+        const shareId = validation(args.shareId, "分享标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("请先登录 Keyline 账号。");
+          }
+          const spaceIds = Array.isArray(args.spaceIds)
+            ? args.spaceIds.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim())
+            : undefined;
+          const expiresInDays = args.expiresInDays === null
+            ? null
+            : typeof args.expiresInDays === "number" && Number.isFinite(args.expiresInDays)
+              ? Math.max(1, Math.min(365, Math.floor(args.expiresInDays)))
+              : undefined;
+          const share = await this.shareViewClient.updateShare(shareId, {
+            ...(typeof args.title === "string" ? { title: args.title.trim().slice(0, 120) } : {}),
+            ...(typeof args.summary === "string" ? { summary: args.summary.trim().slice(0, 500) } : {}),
+            ...(typeof args.publicEnabled === "boolean" ? { publicEnabled: args.publicEnabled } : {}),
+            ...(spaceIds !== undefined ? { spaceIds } : {}),
+            ...(expiresInDays !== undefined ? { expiresInDays } : {}),
+          });
+          if (share.sourceKey) {
+            upsertLocalShareBinding(this.store, {
+              sourceKey: share.sourceKey,
+              shareId: share.id,
+              serverUrl: this.shareViewClient.getServerUrl(),
+              kind: share.kind,
+              title: share.title,
+              publicEnabled: share.publicEnabled,
+              ...(share.publicUrl ? { publicUrl: share.publicUrl } : {}),
+              spaceIds: share.spaces.map((s) => s.spaceId),
+              updatedAt: share.updatedAt || Date.now(),
+            });
+          }
+          return { share };
+        })();
+      }
+      case "share_view_rotate_token": {
+        const shareId = validation(args.shareId, "分享标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("请先登录 Keyline 账号。");
+          }
+          const share = await this.shareViewClient.rotatePublicToken(shareId, {
+            ...(typeof args.enablePublic === "boolean" ? { enablePublic: args.enablePublic } : {}),
+          });
+          if (share.sourceKey) {
+            upsertLocalShareBinding(this.store, {
+              sourceKey: share.sourceKey,
+              shareId: share.id,
+              serverUrl: this.shareViewClient.getServerUrl(),
+              kind: share.kind,
+              title: share.title,
+              publicEnabled: share.publicEnabled,
+              ...(share.publicUrl ? { publicUrl: share.publicUrl } : {}),
+              spaceIds: share.spaces.map((s) => s.spaceId),
+              updatedAt: share.updatedAt || Date.now(),
+            });
+          }
+          return { share };
+        })();
+      }
+      case "share_view_delete": {
+        const shareId = validation(args.shareId, "分享标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("请先登录 Keyline 账号。");
+          }
+          const res = await this.shareViewClient.deleteShare(shareId);
+          removeLocalShareBinding(this.store, shareId);
+          return res;
+        })();
+      }
+      case "space_share_views_list": {
+        const spaceId = validation(args.spaceId, "团队标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("查看团队共享视图需要先登录 Keyline 账号。");
+          }
+          const kind = args.kind === "tool_surface" || args.kind === "conversation" ? args.kind : undefined;
+          return this.shareViewClient.listSpaceShares(spaceId, {
+            kind,
+            q: typeof args.q === "string" ? args.q : undefined,
+            pinnedOnly: args.pinnedOnly === true,
+            limit: typeof args.limit === "number" ? args.limit : undefined,
+            offset: typeof args.offset === "number" ? args.offset : undefined,
+          });
+        })();
+      }
+      case "space_share_view_pin": {
+        const spaceId = validation(args.spaceId, "团队标识", 128).trim();
+        const shareId = validation(args.shareId, "分享标识", 128).trim();
+        const spacePinned = args.spacePinned === true;
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("请先登录 Keyline 账号。");
+          }
+          return this.shareViewClient.setSpaceSharePinned(spaceId, shareId, spacePinned);
+        })();
+      }
+      case "space_share_view_revoke": {
+        const spaceId = validation(args.spaceId, "团队标识", 128).trim();
+        const shareId = validation(args.shareId, "分享标识", 128).trim();
+        return (async () => {
+          await this.cloudService.init().catch(() => {});
+          if (!this.cloudService.isSignedIn()) {
+            throw new Error("请先登录 Keyline 账号。");
+          }
+          return this.shareViewClient.revokeSpaceShare(spaceId, shareId);
+        })();
+      }
       case "space_sync_memberships": {
         return (async () => {
           await this.cloudService.init().catch(() => {});
@@ -22288,6 +22560,46 @@ export class AgentEngine {
     const organizations = this.store.workspace.listOrganizations();
     this.publish(this.snapshot());
     return { spaces: remoteSpaces, organizations };
+  }
+
+  private async resolveExistingShareView(sourceKey: string): Promise<SharedViewSummaryDto | null> {
+    await this.cloudService.init().catch(() => {});
+    if (!this.cloudService.isSignedIn()) return null;
+    const serverUrl = this.shareViewClient.getServerUrl();
+    const localBinding = getLocalShareBinding(this.store, sourceKey, serverUrl);
+    if (localBinding) {
+      try {
+        const share = await this.shareViewClient.getMyShare(localBinding.shareId);
+        if (share && !share.expired) return share;
+      } catch (err) {
+        const status = (err as { statusCode?: number } | null)?.statusCode;
+        if (status === 404) {
+          removeLocalShareBinding(this.store, localBinding.shareId);
+        } else {
+          return null;
+        }
+      }
+    }
+    try {
+      const listed = await this.shareViewClient.listMyShares({ sourceKey, limit: 1 });
+      const found = listed.items[0] ?? null;
+      if (found) {
+        upsertLocalShareBinding(this.store, {
+          sourceKey,
+          shareId: found.id,
+          serverUrl,
+          kind: found.kind,
+          title: found.title,
+          publicEnabled: found.publicEnabled,
+          ...(found.publicUrl ? { publicUrl: found.publicUrl } : {}),
+          spaceIds: found.spaces.map((s) => s.spaceId),
+          updatedAt: found.updatedAt || Date.now(),
+        });
+      }
+      return found;
+    } catch {
+      return null;
+    }
   }
 }
 

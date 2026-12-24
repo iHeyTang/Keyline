@@ -523,6 +523,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onChangeProject,
   onRequestOwnerChange,
   onRenameMatter,
+  onShareMatter,
   onCreateProject,
   headerLeading,
   headerExtraActions,
@@ -609,6 +610,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
   onRequestOwnerChange?: (matter: MatterSummary) => void;
   onRenameMatter?: (taskId: string, title: string) => Promise<void> | void;
+  onShareMatter?: (matter: MatterSummary) => void;
   onCreateProject?: () => void;
   headerLeading?: ReactNode;
   headerExtraActions?: ReactNode;
@@ -5679,6 +5681,20 @@ export const MatterXrayView = memo(function MatterXrayView({
               visibility: "menu_only",
               label: tr("重命名任务", "Rename task"),
               onSelect: () => { startTitleEdit(); },
+            });
+          }
+
+          if (onShareMatter) {
+            headerActionItems.push({
+              id: "matter.share",
+              group: "primary",
+              priority: 15,
+              collapsible: true,
+              visibility: "always",
+              label: tr("分享对话", "Share"),
+              menuLabel: tr("分享对话快照…", "Share conversation snapshot…"),
+              tooltip: tr("将本任务对话流与内嵌工具界面生成只读分享快照", "Create a read-only snapshot of this conversation and embedded tool views"),
+              onSelect: () => { onShareMatter(matter); },
             });
           }
 

@@ -2530,6 +2530,17 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "personal_resource_remove",
     "personal_resource_share",
     "personal_resource_unshare",
+    "share_view_inspect_conversation",
+    "share_view_preflight_tool",
+    "share_view_preflight_conversation",
+    "share_view_publish",
+    "share_view_list_mine",
+    "share_view_update",
+    "share_view_rotate_token",
+    "share_view_delete",
+    "space_share_views_list",
+    "space_share_view_pin",
+    "space_share_view_revoke",
     "team_files",
     "team_file_upload",
     "team_file_download",
@@ -2871,6 +2882,14 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
                     | "tool_data_info"
                     | "plugin_micro_tool_html"
                     | "plugin_rpc"
+                    | "cloud_status_get"
+                    | "team_list"
+                    | "share_view_preflight_tool"
+                    | "share_view_publish"
+                    | "share_view_list_mine"
+                    | "share_view_update"
+                    | "share_view_rotate_token"
+                    | "share_view_delete"
             ))
 }
 
