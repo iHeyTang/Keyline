@@ -171,6 +171,19 @@ test("classifies system-synthesized boss_instruction items (new metadata and leg
   assert.equal(asyncFailPres.tone, "warn");
   assert.match(asyncFailPres.label, /退出码 65/);
 
+  const asyncLegacy = {
+    id: "mail:async-legacy",
+    kind: "mail",
+    at: 3_470,
+    subKind: "boss_instruction",
+    title: "命令完成续跑：示例任务",
+    body: "【Keyline 异步后台命令完成通知】\n- 任务标签：历史构建\n- 执行结果：成功完成（exitCode=0）",
+  };
+  assert.equal(isSyntheticBossInstructionItem(asyncLegacy), true);
+  const asyncLegacyPres = classifyMatterTimelineItem(asyncLegacy, ctx);
+  assert.equal(asyncLegacyPres.kind, "system_notice");
+  assert.equal(asyncLegacyPres.tone, "accent");
+
   // A5: Plan document approval / changes requested (legacy + new)
   const planLegacy = {
     id: "mail:plan-legacy",

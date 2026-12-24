@@ -5909,9 +5909,24 @@ export class AgentEngine {
           this.prioritizedFollowupIds.add(task.id);
           this.store.background.boostTaskPriority(task.id, rootId, Date.now());
           this.interruptActiveMatterLeadTurns(rootId);
+          const linkedMail = this.store.workspace
+            .listMail({ rootTaskId: rootId, limit: 200 })
+            .find((mail) => mail.kind === "boss_instruction" && mail.metadata?.followupTaskId === task.id);
+          const triggerKind = typeof linkedMail?.metadata?.triggerKind === "string"
+            ? linkedMail.metadata.triggerKind.trim()
+            : "";
+          const linkedBody = linkedMail?.body?.trim() ?? "";
+          const isAsyncWakeup = triggerKind === "async_command_completed"
+            || triggerKind === "async_wakeup_triggered"
+            || linkedBody.startsWith("【Keyline 异步后台命令完成通知】")
+            || linkedBody.startsWith("【Keyline 长周期异步唤醒通知】");
           this.store.updateMatterMeta(rootId, {
             matterPhase: "running",
-            bossSummary: "已直接发送你的补充要求，正在执行…",
+            bossSummary: isAsyncWakeup
+              ? "已提前续跑异步唤醒通知，正在执行…"
+              : triggerKind
+                ? "已提前执行排队中的续跑任务，正在执行…"
+                : "已直接发送你的补充要求，正在执行…",
           });
           this.tickBackground();
           this.publish(this.snapshot(undefined, task.channelId));

@@ -655,3 +655,58 @@ test("A planned restart does not replay interrupted steps with unverified Window
   assert.doesNotMatch(xray.matter.bossSummary ?? "", /已取消/);
   assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
 });
+
+test("matter_prioritize_followup sets an automated-wakeup bossSummary for queued async command wakeups", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-prio-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  seedTestTeam(store.workspace);
+  const channelId = DEFAULT_SECRETARY_CHANNEL_ID;
+  const agentId = "agent:coder";
+  const matter = store.createBackgroundTask({
+    requestId: "matter-prio-async",
+    title: "发布打包",
+    text: "执行打包",
+    channelId,
+    assigneeAgentId: agentId,
+    ownerAgentId: agentId,
+    taskKind: "matter",
+  });
+  store.background.updateMatterMeta(matter.id, { status: "running", matterPhase: "running" }, Date.now());
+
+  engine.orchestrator.instructMatter(
+    matter.id,
+    "【Keyline 异步后台命令完成通知】\n\n- 任务标签：Glow 正式打包（jobId: acmd_prio1）\n\n- 执行结果：成功完成（exitCode=0），总耗时 12s",
+    [],
+    {
+      deferTick: true,
+      requestId: "async-cmd:acmd_prio1",
+      assigneeAgentId: agentId,
+      titlePrefix: "命令完成续跑",
+      triggerMeta: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Glow 正式打包，退出码 0，耗时 12s），已自动续跑",
+        asyncCommandJobId: "acmd_prio1",
+        asyncCommandLabel: "Glow 正式打包",
+        asyncCommandStatus: "completed",
+        asyncCommandExitCode: 0,
+      },
+    },
+  );
+
+  const [queuedWake] = store.listFollowupsForMatter(matter.id, false);
+  assert.equal(queuedWake?.status, "queued");
+
+  // Prevent background tick from spawning a real runtime while asserting bossSummary
+  engine.tickBackground = () => {};
+  engine.handle("matter_prioritize_followup", { taskId: queuedWake.id });
+
+  const updatedMatter = store.background.task(matter.id);
+  assert.equal(updatedMatter.bossSummary, "已提前续跑异步唤醒通知，正在执行…");
+});
