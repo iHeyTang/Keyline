@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Artifact } from "../../packages/agent/protocol.ts";
 import { formatArtifactProvenanceTooltip } from "../../packages/agent/media-provenance.ts";
@@ -37,6 +37,7 @@ import {
   canOpenArtifactExternally,
   canSniffAsPlainText,
   computeInlineMediaLayout,
+  computeMediaGalleryRows,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
   fileExtension,
@@ -49,10 +50,13 @@ import {
   parseDelimitedTable,
   parseTarArchive,
   parseZipDirectory,
+  partitionArtifactGallerySegments,
   pickSmartVideoPreviewTime,
   resolvePreviewTextForCopy,
   supportsNativeVideoPoster as supportsNativeVideoPosterForPlatform,
   type ArtifactPreviewKind,
+  type MediaGalleryItemInput,
+  type MediaGalleryTileFit,
   type TarEntryInfo,
   type ZipEntryInfo,
 } from "./artifact-preview-model";
@@ -123,15 +127,26 @@ interface MediaDimensions {
 
 const mediaDimensionsCache = new Map<string, MediaDimensions>();
 
-function sampleMediaFooterTone(media: HTMLImageElement | HTMLVideoElement, { width, height }: MediaDimensions) {
+function sampleMediaFooterTone(
+  media: HTMLImageElement | HTMLVideoElement,
+  { width, height }: MediaDimensions,
+  fit?: MediaGalleryTileFit,
+) {
   const { clientWidth, clientHeight } = media;
   if (!width || !height || !clientWidth || !clientHeight) return "dark";
 
-  // Sample the visible strip behind the controls, including any padding from object-fit: contain.
-  const scale = Math.min(clientWidth / width, clientHeight / height);
+  // Sample the visible bottom strip behind the overlay controls, matching contain or cover fit.
+  const isCover = fit === "exact" || fit === "cover-center" || fit === "cover-top";
+  const scale = isCover
+    ? Math.max(clientWidth / width, clientHeight / height)
+    : Math.min(clientWidth / width, clientHeight / height);
   const drawnWidth = width * scale;
   const drawnHeight = height * scale;
   const stripHeight = Math.min(40, clientHeight);
+  const drawX = (clientWidth - drawnWidth) / 2;
+  const drawY = fit === "cover-top"
+    ? stripHeight - clientHeight
+    : stripHeight - (clientHeight + drawnHeight) / 2;
   const canvas = document.createElement("canvas");
   canvas.width = 24;
   canvas.height = 8;
@@ -140,8 +155,7 @@ function sampleMediaFooterTone(media: HTMLImageElement | HTMLVideoElement, { wid
 
   try {
     context.scale(canvas.width / clientWidth, canvas.height / stripHeight);
-    context.drawImage(media, (clientWidth - drawnWidth) / 2,
-      stripHeight - (clientHeight + drawnHeight) / 2, drawnWidth, drawnHeight);
+    context.drawImage(media, drawX, drawY, drawnWidth, drawnHeight);
     const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
     let brightness = 0;
     for (let i = 0; i < data.length; i += 4) {
@@ -1538,15 +1552,26 @@ function ArtifactAudioPlayer({
   );
 }
 
+interface InlineMediaGalleryTileProps {
+  widthCss: string;
+  height: number;
+  fit: MediaGalleryTileFit;
+  marginInlineEnd?: string;
+}
+
 function InlineMediaArtifactCard({
   artifact,
   kind,
   active = false,
+  galleryTile,
+  onDimensionsChange,
   onOpenPreview,
 }: {
   artifact: AgentArtifactFile;
   kind: "video" | "audio" | "image";
   active?: boolean;
+  galleryTile?: InlineMediaGalleryTileProps;
+  onDimensionsChange?(artifactId: string, dims: MediaDimensions): void;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
   const { tr } = useI18n();
@@ -1579,14 +1604,17 @@ function InlineMediaArtifactCard({
 
   const handleDimensions = useCallback((dims: MediaDimensions) => {
     const saved = rememberMediaDimensions(artifact.id, dims.width, dims.height);
-    if (saved) setDimensions(saved);
-  }, [artifact.id]);
+    if (saved) {
+      setDimensions(saved);
+      onDimensionsChange?.(artifact.id, saved);
+    }
+  }, [artifact.id, onDimensionsChange]);
 
   const mediaLayout = useMemo(
-    () => (dimensions && (kind === "video" || kind === "image")
+    () => (!galleryTile && dimensions && (kind === "video" || kind === "image")
       ? computeInlineMediaLayout(dimensions.width, dimensions.height, kind)
       : null),
-    [dimensions, kind],
+    [galleryTile, dimensions, kind],
   );
 
   const visibleSource = showPosterCover ? posterUrl : url;
@@ -1604,7 +1632,7 @@ function InlineMediaArtifactCard({
       : { width: element.videoWidth, height: element.videoHeight };
     if (!dims.width || !dims.height) return;
     handleDimensions(dims);
-    setFooter({ source, tone: sampleMediaFooterTone(element, dims) });
+    setFooter({ source, tone: sampleMediaFooterTone(element, dims, galleryTile?.fit) });
   }
 
   function handleVisualError(source: string, onError: () => void) {
@@ -1614,19 +1642,38 @@ function InlineMediaArtifactCard({
   }
 
   if (kind === "video") {
-    const cardStyle: CSSProperties | undefined = mediaLayout
-      ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
-      : undefined;
-    const stageStyle: CSSProperties | undefined = mediaLayout
-      ? mediaLayout.exactFit
-        ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
-        : { height: `${mediaLayout.stageHeight}px` }
-      : undefined;
+    const cardStyle: CSSProperties | undefined = galleryTile
+      ? {
+          width: galleryTile.widthCss,
+          ...(galleryTile.marginInlineEnd ? { marginInlineEnd: galleryTile.marginInlineEnd } : undefined),
+        }
+      : mediaLayout
+        ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
+        : undefined;
+    const stageStyle: CSSProperties | undefined = galleryTile
+      ? { height: `${galleryTile.height}px` }
+      : mediaLayout
+        ? mediaLayout.exactFit
+          ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
+          : { height: `${mediaLayout.stageHeight}px` }
+        : undefined;
+    const isSized = Boolean(galleryTile || mediaLayout);
+    const showPosterBackdrop = galleryTile
+      ? galleryTile.fit === "contain"
+      : Boolean(mediaLayout && !mediaLayout.exactFit);
 
     return (
-      <Card className="agent-media-card" data-media="video" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={cardStyle}>
+      <Card
+        className="agent-media-card"
+        data-media="video"
+        data-active={active ? "true" : undefined}
+        data-sized={isSized || undefined}
+        data-gallery-tile={galleryTile ? "true" : undefined}
+        data-gallery-fit={galleryTile?.fit}
+        style={cardStyle}
+      >
         <div className="agent-media-visual" data-footer-tone={overlayTone}>
-          <div className="agent-media-stage" data-sized={Boolean(mediaLayout) || undefined} style={stageStyle}>
+          <div className="agent-media-stage" data-sized={isSized || undefined} style={stageStyle}>
             {showPosterCover && posterUrl ? (
               <button
                 type="button"
@@ -1634,7 +1681,7 @@ function InlineMediaArtifactCard({
                 aria-label={tr("播放视频 {name}", "Play video {name}", { name: artifact.name })}
                 onClick={() => setPlayingInline(true)}
               >
-                {posterLoaded && mediaLayout && !mediaLayout.exactFit && (
+                {posterLoaded && showPosterBackdrop && (
                   <img
                     className="agent-media-poster-backdrop"
                     src={posterUrl}
@@ -1734,22 +1781,38 @@ function InlineMediaArtifactCard({
   }
 
   // Image inline thumbnail card
-  const imageCardStyle: CSSProperties | undefined = mediaLayout
-    ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
-    : undefined;
-  const imageStageStyle: CSSProperties | undefined = mediaLayout
-    ? mediaLayout.exactFit
-      ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
-      : { height: `${mediaLayout.stageHeight}px` }
-    : undefined;
+  const imageCardStyle: CSSProperties | undefined = galleryTile
+    ? {
+        width: galleryTile.widthCss,
+        ...(galleryTile.marginInlineEnd ? { marginInlineEnd: galleryTile.marginInlineEnd } : undefined),
+      }
+    : mediaLayout
+      ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
+      : undefined;
+  const imageStageStyle: CSSProperties | undefined = galleryTile
+    ? { height: `${galleryTile.height}px` }
+    : mediaLayout
+      ? mediaLayout.exactFit
+        ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
+        : { height: `${mediaLayout.stageHeight}px` }
+      : undefined;
+  const imageIsSized = Boolean(galleryTile || mediaLayout);
 
   return (
-    <Card className="agent-media-card" data-media="image" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={imageCardStyle}>
+    <Card
+      className="agent-media-card"
+      data-media="image"
+      data-active={active ? "true" : undefined}
+      data-sized={imageIsSized || undefined}
+      data-gallery-tile={galleryTile ? "true" : undefined}
+      data-gallery-fit={galleryTile?.fit}
+      style={imageCardStyle}
+    >
       <div className="agent-media-visual" data-footer-tone={overlayTone}>
         <button
           type="button"
           className="agent-image-inline-stage"
-          data-sized={Boolean(mediaLayout) || undefined}
+          data-sized={imageIsSized || undefined}
           style={imageStageStyle}
           aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
           onClick={() => onOpenPreview(artifact)}
@@ -1843,6 +1906,188 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
         </StreamCardAction>
       )}
     />
+  );
+}
+
+const MEDIA_GALLERY_GAP = 8;
+const MEDIA_GALLERY_FALLBACK_WIDTH = 704;
+
+function AgentMediaGallery({
+  items,
+  isActive,
+  onOpenPreview,
+}: {
+  items: { artifact: AgentArtifactFile; kind: "image" | "video" }[];
+  isActive?: (artifactId: string) => boolean;
+  onOpenPreview(artifact: AgentArtifactFile): void;
+}) {
+  const galleryRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(MEDIA_GALLERY_FALLBACK_WIDTH);
+  const [dimsById, setDimsById] = useState<Record<string, MediaDimensions>>(() => {
+    const initial: Record<string, MediaDimensions> = {};
+    for (const item of items) {
+      const cached = mediaDimensionsCache.get(item.artifact.id);
+      if (cached) initial[item.artifact.id] = cached;
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    setDimsById((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of items) {
+        if (!next[item.artifact.id]) {
+          const cached = mediaDimensionsCache.get(item.artifact.id);
+          if (cached) {
+            next[item.artifact.id] = cached;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [items]);
+
+  useLayoutEffect(() => {
+    const el = galleryRef.current;
+    if (!el) return;
+    const measure = (rawWidth: number) => {
+      const floored = Math.floor(rawWidth);
+      if (floored > 0) {
+        setContainerWidth((prev) => (Math.abs(prev - floored) >= 1 ? floored : prev));
+      }
+    };
+    measure(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      measure(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const handleTileDimensions = useCallback((artifactId: string, dims: MediaDimensions) => {
+    setDimsById((prev) => {
+      const existing = prev[artifactId];
+      if (existing && existing.width === dims.width && existing.height === dims.height) {
+        return prev;
+      }
+      return { ...prev, [artifactId]: dims };
+    });
+  }, []);
+
+  const tilePropsById = useMemo(() => {
+    const inputs: MediaGalleryItemInput[] = items.map((item) => {
+      const dims = dimsById[item.artifact.id] ?? mediaDimensionsCache.get(item.artifact.id);
+      return {
+        id: item.artifact.id,
+        kind: item.kind,
+        width: dims?.width ?? null,
+        height: dims?.height ?? null,
+      };
+    });
+    const rows = computeMediaGalleryRows(inputs, containerWidth, { gap: MEDIA_GALLERY_GAP });
+    const map = new Map<string, InlineMediaGalleryTileProps>();
+
+    rows.forEach((row, rowIndex) => {
+      const count = row.items.length;
+      const ratioSum = row.items.reduce((sum, tile) => sum + tile.effectiveRatio, 0);
+      const gapTotal = MEDIA_GALLERY_GAP * Math.max(0, count - 1);
+      const rowUsedWidth = row.items.reduce((sum, tile) => sum + tile.width, 0) + gapTotal;
+      const isLastRow = rowIndex === rows.length - 1;
+
+      row.items.forEach((tile, tileIndex) => {
+        let widthCss: string;
+        if (row.justified) {
+          if (count === 1) {
+            widthCss = "calc(100% - 1px)";
+          } else {
+            const share = Math.floor((tile.effectiveRatio / ratioSum) * 1_000_000) / 1_000_000;
+            widthCss = `calc((100% - ${gapTotal + 1}px) * ${share})`;
+          }
+        } else {
+          widthCss = `min(100%, ${tile.width}px)`;
+        }
+
+        const marginInlineEnd = (!row.justified && !isLastRow && tileIndex === count - 1)
+          ? `${Math.max(0, Math.floor(containerWidth) - rowUsedWidth)}px`
+          : undefined;
+
+        map.set(tile.id, {
+          widthCss,
+          height: row.height,
+          fit: tile.fit,
+          marginInlineEnd,
+        });
+      });
+    });
+
+    return map;
+  }, [items, dimsById, containerWidth]);
+
+  return (
+    <div ref={galleryRef} className="agent-media-gallery">
+      {items.map((entry) => (
+        <InlineMediaArtifactCard
+          key={entry.artifact.id}
+          artifact={entry.artifact}
+          kind={entry.kind}
+          active={isActive ? isActive(entry.artifact.id) : false}
+          galleryTile={tilePropsById.get(entry.artifact.id)}
+          onDimensionsChange={handleTileDimensions}
+          onOpenPreview={onOpenPreview}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function AgentArtifactList<T extends AgentArtifactFile = AgentArtifactFile>({
+  artifacts,
+  onOpenPreview,
+  inlineMedia = true,
+  isActive,
+}: {
+  artifacts: readonly T[];
+  onOpenPreview(artifact: NoInfer<T>): void;
+  inlineMedia?: boolean;
+  isActive?: (artifactId: string) => boolean;
+}) {
+  const segments = useMemo(
+    () => partitionArtifactGallerySegments(artifacts, inlineMedia),
+    [artifacts, inlineMedia],
+  );
+  const handleOpenPreview = useCallback(
+    (artifact: AgentArtifactFile) => onOpenPreview(artifact as T),
+    [onOpenPreview],
+  );
+
+  if (artifacts.length === 0) return null;
+
+  return (
+    <div className="agent-artifacts">
+      {segments.map((segment) => (
+        segment.type === "gallery" ? (
+          <AgentMediaGallery
+            key={`gallery:${segment.items[0]!.artifact.id}`}
+            items={segment.items}
+            isActive={isActive}
+            onOpenPreview={handleOpenPreview}
+          />
+        ) : (
+          <AgentArtifactCard
+            key={segment.artifact.id}
+            artifact={segment.artifact}
+            inlineMedia={inlineMedia}
+            active={isActive ? isActive(segment.artifact.id) : false}
+            onOpenPreview={handleOpenPreview}
+          />
+        )
+      ))}
+    </div>
   );
 }
 

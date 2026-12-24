@@ -26,7 +26,7 @@ import {
 } from "../shared/matter-autonomous-work";
 import type { MatterRunTraceSegment } from "../shared/matter-thread-order";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
-import { AgentArtifactCard, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { AgentArtifactList, type AgentArtifactFile } from "./AgentArtifactPreview";
 import type { ToolImageTarget } from "./agent-image";
 import { AgentMarkdown } from "./AgentMarkdown";
 import type { PartnerCompanionScene } from "./mofli-partner";
@@ -522,16 +522,11 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
 
       {/* Deliverables (artifacts & inline matter docs) hoisted onto tail row */}
       {isTailRow && chainArtifacts.length > 0 && (
-        <div className="agent-artifacts">
-          {chainArtifacts.map((art) => (
-            <AgentArtifactCard
-              key={art.id}
-              artifact={art}
-              active={isSidebarArtifactActive(art.id)}
-              onOpenPreview={onPreviewArtifact}
-            />
-          ))}
-        </div>
+        <AgentArtifactList
+          artifacts={chainArtifacts}
+          isActive={isSidebarArtifactActive}
+          onOpenPreview={onPreviewArtifact}
+        />
       )}
       {isTailRow && renderInlineMatterDocs(chainDocs)}
 

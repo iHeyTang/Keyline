@@ -22,7 +22,7 @@ import {
   type InboxSourceMeta,
 } from "../shared/approval-presentation";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
-import { AgentArtifactCard, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { AgentArtifactList, AgentArtifactPreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { browserLinkHref } from "./browser-links";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ApprovalRichText } from "./ApprovalRichText";
@@ -917,16 +917,11 @@ export function InboxView({
                               <AgentMarkdown text={reportMarkdown} incomplete={false} onOpenLink={onOpenLink} />
                             </div>
                             {deliveryArtifacts.length > 0 && (
-                              <div className="agent-artifacts">
-                                {deliveryArtifacts.map((art) => (
-                                  <AgentArtifactCard
-                                    key={art.id}
-                                    artifact={art}
-                                    inlineMedia
-                                    onOpenPreview={setPreviewArtifact}
-                                  />
-                                ))}
-                              </div>
+                              <AgentArtifactList
+                                artifacts={deliveryArtifacts}
+                                inlineMedia
+                                onOpenPreview={setPreviewArtifact}
+                              />
                             )}
                             {(matter.signalOrigin || matter.automationOrigin) && (
                               <MatterTriggerSource
@@ -1340,16 +1335,11 @@ export function InboxView({
                         <div className="pp-inbox-section-kicker">
                           {t("交付文件（{count}）", "Deliverable Files ({count})", { count: selectedArtifacts.length })}
                         </div>
-                        <div className="agent-artifacts">
-                          {selectedArtifacts.map((art) => (
-                            <AgentArtifactCard
-                              key={art.id}
-                              artifact={art}
-                              inlineMedia
-                              onOpenPreview={setPreviewArtifact}
-                            />
-                          ))}
-                        </div>
+                        <AgentArtifactList
+                          artifacts={selectedArtifacts}
+                          inlineMedia
+                          onOpenPreview={setPreviewArtifact}
+                        />
                       </section>
                     )}
 
