@@ -16,13 +16,16 @@ import "./service-settings.css";
 
 type ServiceNavigation = { resourceRequest?: object; view?: "usage" | "shared-resources" };
 
+const OFFICIAL_SERVICE_ORIGINS = new Set(["https://keyline.iheytang.com", "https://keyline.uno"]);
+
 function OfficialServicesLink({ serverUrl }: { serverUrl: string }) {
   const { tr } = useI18n();
   const showError = useNotice("error");
-  const origin = "https://keyline.iheytang.com";
+  let origin: string;
   try {
     const server = new URL(serverUrl);
-    if (server.protocol !== "https:" || server.origin !== origin) return null;
+    if (server.protocol !== "https:" || !OFFICIAL_SERVICE_ORIGINS.has(server.origin)) return null;
+    origin = server.origin;
   } catch { return null; }
   const url = origin + "/services";
   return (

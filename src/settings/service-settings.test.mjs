@@ -212,12 +212,19 @@ test("active cloud gifts show their source and expiry", () => {
 
 test("services link opens only the official public site without client parameters", () => {
   const render = serverUrl => html({ state:"ready", serverUrl, summary });
-  const official = render("https://keyline.iheytang.com/app/?settings=services#private");
-  assert.match(official, /官网服务|Services website/);
-  assert.match(official, /href="https:\/\/keyline\.iheytang\.com\/services" target="_blank" rel="noopener noreferrer"/);
-  assert.doesNotMatch(official, /#private|settings=services|admin\/services/);
-  for (const host of [serverUrl, "https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://keyline.iheytang.com", "bad-url"]) {
-    assert.doesNotMatch(render(host), /官网服务|Services website|keyline\.iheytang\.com/);
+  for (const officialOrigin of ["https://keyline.iheytang.com", "https://keyline.uno"]) {
+    const official = render(`${officialOrigin}/app/?settings=services#private`);
+    assert.match(official, /官网服务|Services website/);
+    assert.ok(official.includes(`href="${officialOrigin}/services" target="_blank" rel="noopener noreferrer"`));
+    assert.doesNotMatch(official, /#private|settings=services|admin\/services/);
+  }
+  for (const host of [
+    serverUrl,
+    "https://keyline.iheytang.com.example.org", "https://keyline.iheytang.com:8443", "http://keyline.iheytang.com",
+    "https://keyline.uno.example.org", "https://keyline.uno:8443", "http://keyline.uno",
+    "bad-url",
+  ]) {
+    assert.doesNotMatch(render(host), /官网服务|Services website|keyline\.iheytang\.com|keyline\.uno/);
   }
 });
 
