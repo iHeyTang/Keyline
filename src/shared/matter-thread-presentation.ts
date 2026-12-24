@@ -474,6 +474,18 @@ function classifyBossInstruction(
     };
   }
 
+  if (triggerKind === "signal_flow_wake") {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    return {
+      kind: "system_notice",
+      icon: "spark",
+      tone: "accent",
+      label: triggerLabel || tr("订阅信号已触发，已自动续跑", "Signal flow triggered; auto-resumed"),
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
   // 5. Plan document approved / changes requested.
   if (triggerKind === "plan_approved" || triggerKind === "plan_changes_requested") {
     const approved = triggerKind === "plan_approved";

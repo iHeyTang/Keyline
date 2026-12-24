@@ -1418,3 +1418,210 @@ test("P2-3 & P2-7: mobile tasks tab collapses automated runs, normalizes new-tas
   assert.equal(partnersHtml.match(/class="m-unread-dot"/g)?.length, 2);
   assert.match(partnersHtml, /data-unread="true"/);
 });
+
+test("mobile matter thread collapses autonomous continuation rounds into recent 1-2 progress while waiting and final deliverable once done", () => {
+  const lead = { id: "ag_dev", name: "superun 开发工程师", slug: "superun-dev", roleTitle: "开发工程师", archived: false, updatedAt: 100 };
+  const store = {
+    workstationOnline: true,
+    agents: [lead],
+    agentsById: new Map([[lead.id, lead]]),
+    downloadArtifact: async () => {},
+  };
+
+  const baseMatter = {
+    task: {
+      id: "root-auto",
+      title: "排查锁屏录音",
+      text: "排查后台锁屏录音丢识别并修复",
+      status: "completed",
+      taskKind: "matter",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      finishedAt: 5_000,
+      result: { text: "ROUND_1_INTERIM_DIAG", artifacts: [] },
+    },
+    ownerAgentId: lead.id,
+    matterPhase: "running",
+    disposition: "in_progress",
+  };
+
+  const timeline = [
+    {
+      id: "cmd-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-auto",
+      title: "命令完成",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 6_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Cmd 1，退出码 0，耗时 46s），已自动续跑", followupTaskId: "f-2" },
+    },
+    {
+      id: "followup:f-2",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-2",
+      fromAgentId: lead.id,
+      title: "续跑",
+      body: "ROUND_2_INTERIM_PCM",
+      at: 8_000,
+      metadata: { status: "completed", displayAt: 8_000 },
+    },
+    {
+      id: "cmd-2",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-auto",
+      title: "命令完成",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 10_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Cmd 2，退出码 0，耗时 4.6s），已自动续跑", followupTaskId: "f-3" },
+    },
+    {
+      id: "followup:f-3",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-3",
+      fromAgentId: lead.id,
+      title: "续跑",
+      body: "ROUND_3_RECENT_CHECK",
+      at: 12_000,
+      metadata: { status: "completed", displayAt: 12_000 },
+    },
+    {
+      id: "cmd-3",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-auto",
+      title: "命令完成",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 14_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Cmd 3，退出码 0，耗时 12s），已自动续跑", followupTaskId: "f-4" },
+    },
+    {
+      id: "followup:f-4",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-4",
+      fromAgentId: lead.id,
+      title: "续跑",
+      body: "ROUND_4_FINAL_DELIVERABLE",
+      at: 18_000,
+      metadata: { status: "completed", displayAt: 18_000 },
+    },
+  ];
+
+  const runsByTask = {
+    "root-auto": { runId: "r1", taskId: "root-auto", status: "completed", startedAt: 1_000, updatedAt: 5_000, durationMs: 60_000, tools: [], cliLogCount: 0 },
+    "f-2": { runId: "r2", taskId: "f-2", status: "completed", startedAt: 6_000, updatedAt: 8_000, durationMs: 60_000, tools: [], cliLogCount: 0 },
+    "f-3": { runId: "r3", taskId: "f-3", status: "completed", startedAt: 10_000, updatedAt: 12_000, durationMs: 60_000, tools: [], cliLogCount: 0 },
+    "f-4": { runId: "r4", taskId: "f-4", status: "completed", startedAt: 14_000, updatedAt: 18_000, durationMs: 60_000, tools: [], cliLogCount: 0 },
+  };
+  const threadModel = buildMatterThreadModel({ matter: baseMatter, timeline, runsByTask });
+  const presentationCtx = { rootTaskId: baseMatter.task.id, matterTitle: baseMatter.task.title, timeline, agentsById: store.agentsById };
+
+  // 1. Waiting state (active async command on round 4): shows recent 2 rounds (3 & 4), folds rounds 1 & 2
+  const waitingHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: baseMatter.task.id,
+    matter: baseMatter,
+    xray: {
+      matter: baseMatter,
+      timeline,
+      runsByTask,
+      documents: [],
+      artifacts: [],
+      inputArtifacts: [],
+      decisions: [],
+      subtasks: [],
+      edges: [],
+      activeAsyncCommands: [{
+        jobId: "acmd_4",
+        label: "Phase 1 diag",
+        command: "python3 diag.py",
+        cwd: "/tmp",
+        agentId: lead.id,
+        channelId: "ch",
+        taskId: "f-4",
+        rootTaskId: "root-auto",
+        startedAt: 17_500,
+        timeoutSec: 300,
+        logPath: "/tmp/4.log",
+        outputBytes: 0,
+        wakeOnComplete: true,
+      }],
+    },
+    threadModel,
+    presentationCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    pendingDecisions: [],
+    interactionState: "running",
+    queued: false,
+    isRunning: true,
+    summary: "",
+    store,
+  }));
+  assert.match(waitingHtml, /data-autonomous-phase="waiting"/);
+  assert.match(waitingHtml, /已推进 4 轮/);
+  assert.match(waitingHtml, /已收起前 2 轮/);
+  assert.match(waitingHtml, /ROUND_3_RECENT_CHECK/);
+  assert.match(waitingHtml, /ROUND_4_FINAL_DELIVERABLE/);
+  assert.doesNotMatch(waitingHtml, /ROUND_1_INTERIM_DIAG/);
+  assert.doesNotMatch(waitingHtml, /ROUND_2_INTERIM_PCM/);
+
+  // 2. Delivered state (no active async commands): folds all intermediate rounds & shows only final deliverable + hoisted doc
+  const intermediateDoc = {
+    id: "doc-mid",
+    docKey: "diag-report",
+    title: "真机音频诊断报告",
+    kind: "report",
+    status: "published",
+    revision: 1,
+    sourceRunId: "r2",
+    updatedAt: 8_000,
+  };
+  const entryDocsById = groupMatterDocsByThreadEntry({
+    documents: [intermediateDoc],
+    entries: threadModel.entries,
+    rootTaskId: baseMatter.task.id,
+    rootRunId: "r1",
+    runsByTask,
+    presentationCtx,
+  });
+  const deliveredHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: baseMatter.task.id,
+    matter: { ...baseMatter, matterPhase: "completed" },
+    xray: {
+      matter: { ...baseMatter, matterPhase: "completed" },
+      timeline,
+      runsByTask,
+      documents: [intermediateDoc],
+      artifacts: [],
+      inputArtifacts: [],
+      decisions: [],
+      subtasks: [],
+      edges: [],
+      activeAsyncCommands: [],
+    },
+    threadModel,
+    presentationCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    entryDocsById,
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store,
+  }));
+  assert.match(deliveredHtml, /data-autonomous-phase="delivered"/);
+  assert.match(deliveredHtml, /自主推进 4 轮/);
+  assert.match(deliveredHtml, /ROUND_4_FINAL_DELIVERABLE/);
+  assert.match(deliveredHtml, /真机音频诊断报告/, "intermediate round document must be hoisted onto final deliverable");
+  assert.doesNotMatch(deliveredHtml, /ROUND_1_INTERIM_DIAG/);
+  assert.doesNotMatch(deliveredHtml, /ROUND_2_INTERIM_PCM/);
+  assert.doesNotMatch(deliveredHtml, /ROUND_3_RECENT_CHECK/);
+});

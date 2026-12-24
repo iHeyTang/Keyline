@@ -47,6 +47,11 @@ import {
   type MatterRunTraceSegment,
 } from "../shared/matter-thread-order";
 import {
+  buildMatterAutonomousWorkModel,
+  type MatterAutonomousWorkModel,
+} from "../shared/matter-autonomous-work";
+import { AutonomousWorkGroupRow } from "./AutonomousWorkGroupRow";
+import {
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
   hasSubsequentConversationAfter,
@@ -1929,6 +1934,37 @@ export const MatterXrayView = memo(function MatterXrayView({
     [matter, threadModel, presentationCtx, inputArtifactsById, artifactsById, includeRootTurn],
   );
 
+  const liveActiveAsyncCommands = xray?.activeAsyncCommands ?? matter?.activeAsyncCommands;
+  const liveActiveWakeupWatches = xray?.activeWakeupWatches ?? matter?.activeWakeupWatches;
+  const autonomousWork = useMemo<MatterAutonomousWorkModel>(
+    () => (matter && threadModel && matterTurns
+      ? buildMatterAutonomousWorkModel({
+          matter,
+          entries: threadModel.entries,
+          presentations: matterTurns.presentations,
+          runsByTask,
+          rootRunSummary,
+          activeAsyncCommands: liveActiveAsyncCommands ?? [],
+          activeWakeupWatches: (liveActiveWakeupWatches ?? []).filter((w) => w.status === "active"),
+        })
+      : {
+          groups: [],
+          groupByAnchorEntryId: new Map(),
+          foldedEntryIds: new Set(),
+          groupByTaskId: new Map(),
+        }),
+    [
+      matter,
+      threadModel,
+      matterTurns,
+      runsByTask,
+      rootRunSummary,
+      liveActiveAsyncCommands,
+      liveActiveWakeupWatches,
+      locale,
+    ],
+  );
+
   const navigationTurns = useMemo(
     () => mergeNavigationTurns(navigation, matterTurns?.turns ?? [], queueDock.hiddenTimelineItemIds),
     [navigation, matterTurns, queueDock.hiddenTimelineItemIds],
@@ -2018,22 +2054,27 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const threadRows = useMemo(
     () => matterTurns && matterId
-      ? matterThreadRows(interleavedThreadItems, matterTurns.presentations, matterId, includeRootTurn)
+      ? matterThreadRows(interleavedThreadItems, matterTurns.presentations, matterId, includeRootTurn, autonomousWork)
       : [],
-    [interleavedThreadItems, matterTurns, matterId, includeRootTurn],
+    [interleavedThreadItems, matterTurns, matterId, includeRootTurn, autonomousWork],
   );
   // A loaded row may be outside the mounted window. Mount it before the
   // history effect checks its DOM anchor or asks for another page.
   const focusKey = historyTarget && historyTarget.matterId === matterId && !historyTarget.error
     ? historyTarget.kind === "prompt"
       ? threadRows.find(row => row.key === historyTarget.taskId)?.key
-      : historyTarget.kind === "turn" ? threadRows.find(row => row.taskId === historyTarget.taskId)?.key : undefined
+      : historyTarget.kind === "turn"
+        ? threadRows.find(row => row.taskId === historyTarget.taskId || row.foldedTaskIds?.includes(historyTarget.taskId))?.key
+        : undefined
     : undefined;
   const threadEntryCount = threadModel?.entries.length ?? 0;
   const lastTimelineItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(runsByTask)
     .filter((r) => r.status === "running")
     .map((r) => `${r.runId}:${r.tools.length}:${r.cliLogCount}:${r.updatedAt}`)
+    .join(",");
+  const autonomousWorkScrollSignature = autonomousWork.groups
+    .map((g) => `${g.id}:${g.phase}:${g.rounds.length}:${g.tailStreamingFinal ? 1 : 0}`)
     .join(",");
   const threadContentVersion = [
     xray ? "xray" : "fallback",
@@ -2047,6 +2088,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     lastTimelineItem?.id ?? "",
     lastTimelineItem?.body?.length ?? 0,
     activeRunScrollSignature,
+    autonomousWorkScrollSignature,
   ].join(":");
   const threadScroll = useConversationStreamScroll({
     resetKey: `${matterId ?? ""}:${embedded ? (docSidebarOpen || embeddedPreviewArtifact ? "doc" : "thread") : "page"}`,
@@ -3377,6 +3419,49 @@ export const MatterXrayView = memo(function MatterXrayView({
               );
             }
             const { entry, entryIndex } = threadItem;
+            if (autonomousWork.foldedEntryIds.has(entry.id)) {
+              return null;
+            }
+            const autonomousGroup = autonomousWork.groupByAnchorEntryId.get(entry.id);
+            if (autonomousGroup) {
+              const groupAgent = agentsById.get(autonomousGroup.agentId) ?? owner;
+              return (
+                <AutonomousWorkGroupRow
+                  key={autonomousGroup.id}
+                  group={autonomousGroup}
+                  matterId={matter.task.id}
+                  agent={groupAgent}
+                  owner={owner}
+                  ownerProvider={ownerProvider ?? undefined}
+                  providersById={providersById}
+                  runtimeProviders={runtimeProviders}
+                  interactionState={interactionState}
+                  hasSubsequentConversation={hasSubsequentConversationAfter(threadModel.entries, entryIndex)}
+                  hasParallelActiveTurns={hasParallelActiveTurns}
+                  stoppingTaskId={stoppingTaskId}
+                  highlightedTurnTaskId={highlightedTurnTaskId}
+                  copiedId={copiedId}
+                  logsByRun={logsByRun}
+                  entryApprovalsById={entryApprovalsById}
+                  entryDocsById={entryDocsById}
+                  matterDocs={matterDocs}
+                  artifactsById={artifactsById}
+                  turnInputAttachmentsByTaskId={turnInputAttachmentsByTaskId}
+                  buildRunForRound={matterRunSummaryToRun}
+                  formatThreadTime={formatThreadTime}
+                  isSidebarArtifactActive={isSidebarArtifactActive}
+                  renderInlineMatterDocs={renderInlineMatterDocs}
+                  onCopyText={(id, text) => { void handleCopyText(id, text); }}
+                  onStopTask={(taskId) => { void handleStopTask(taskId); }}
+                  onRetryTask={onRetryTask}
+                  onRetryWithRuntime={onRetryWithRuntime}
+                  onLoadLogs={onLoadLogs}
+                  onOpenLink={onOpenLink}
+                  onPreviewArtifact={openArtifactPreview}
+                  onPreviewToolImage={setPreviewToolImage}
+                />
+              );
+            }
             if (entry.kind === "run_segment") {
               const segAgent = entry.agentId ? agentsById.get(entry.agentId) : owner;
               const segRun = matterRunSummaryToRun(entry.runSummary, entry.segment, true);
