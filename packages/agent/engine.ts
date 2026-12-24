@@ -11425,13 +11425,26 @@ export class AgentEngine {
       paths?.join("|") ?? "",
       actionFingerprint,
     ].join("\0");
+    // Reusable L2 low-risk reversible approvals can be shared across matters within the same project/cwd
+    // (still gated below by `!policyMatch.hasTightenMatch && !isHardRedlineCommand`).
+    const lowRiskScopeKey = [
+      `low:${effectiveProjectId ?? cwd}`,
+      cwd,
+      input.perm.actionKind,
+      toolName ?? "",
+      networkHost ?? "",
+      paths?.join("|") ?? "",
+      actionFingerprint,
+    ].join("\0");
     const intentHash = input.userIntent?.trim()
       ? createHash("sha256").update(input.userIntent.trim()).digest("base64url").slice(0, 16)
       : "";
     const intentCacheKey = intentHash ? `${baseCacheKey}\0intent:${intentHash}` : baseCacheKey;
     const cachedKey = this.aiAutoApproveCache.has(baseCacheKey)
       ? baseCacheKey
-      : (this.aiAutoApproveCache.has(intentCacheKey) ? intentCacheKey : baseCacheKey);
+      : (this.aiAutoApproveCache.has(lowRiskScopeKey)
+        ? lowRiskScopeKey
+        : (this.aiAutoApproveCache.has(intentCacheKey) ? intentCacheKey : baseCacheKey));
     const cached = this.aiAutoApproveCache.get(cachedKey);
     const targetPreview = boundText((command || actionFingerprint).replace(/\s+/g, " ").trim(), 240);
 
@@ -11610,7 +11623,9 @@ export class AgentEngine {
         recordPolicyHits();
         const reason = effectiveReview.reason ?? "安全可控操作，AI 安全审查通过";
         const effectiveRisk: "low" | "medium" = effectiveReview.riskLevel === "medium" ? "medium" : "low";
-        const storeCacheKey = effectiveRisk === "medium" ? intentCacheKey : baseCacheKey;
+        const storeCacheKey = effectiveRisk === "medium"
+          ? intentCacheKey
+          : (effectiveReview.reversible === true ? lowRiskScopeKey : baseCacheKey);
         if (this.aiAutoApproveCache.size >= 256) {
           const oldestKey = this.aiAutoApproveCache.keys().next().value;
           if (oldestKey) this.aiAutoApproveCache.delete(oldestKey);
