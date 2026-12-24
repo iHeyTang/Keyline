@@ -146,9 +146,11 @@ import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
   countPendingChatApprovalsByChannel,
   formatApprovalDisplayTitle,
+  isSideChatChannelId,
   normalizeApprovalRequests,
   pickRemoteApproveOptionId,
   pickRemoteRejectOptionId,
+  resolveApprovalSideChatParentTaskId,
   selectChannelPendingApprovals,
   type ApprovalResolveExtra,
   type ApprovalResolveOutcome,
@@ -1846,6 +1848,13 @@ export function AgentWorkspaceWindow({
     tabId?: string;
     nonce: number;
   } | null>(null);
+  const sideChatRevealNonceRef = useRef(0);
+  const [matterSideChatReveal, setMatterSideChatReveal] = useState<{
+    matterId: string;
+    channelId: string;
+    approvalId?: string;
+    nonce: number;
+  } | null>(null);
 
   const openBrowserSettings = useCallback(() => {
     setPartnerConfigMode(null);
@@ -2035,6 +2044,10 @@ export function AgentWorkspaceWindow({
   }, [bundle?.snapshot.runs, channelId, runningRun]);
 
   const pendingApprovals = useMemo(() => normalizeApprovalRequests(bundle?.approvals), [bundle?.approvals]);
+  const sideChatChannelsById = useMemo(
+    () => new Map((bundle?.sideChatChannels ?? []).map((c) => [c.id, c])),
+    [bundle?.sideChatChannels],
+  );
   const matters = useMemo(() => withPendingApprovals(bundle?.matters ?? [], pendingApprovals), [bundle?.matters, pendingApprovals]);
   const prevMattersBySourceRunRef = useRef<Map<string, MatterSummary[]>>(new Map());
   const mattersBySourceRun = useMemo(() => {
@@ -2587,8 +2600,55 @@ export function AgentWorkspaceWindow({
       }
       if (target.taskId) {
         await focusMatterByIdRef.current(target.taskId);
+        if (target.sideChatChannelId) {
+          setMatterSideChatReveal({
+            matterId: target.taskId,
+            channelId: target.sideChatChannelId,
+            ...(target.approvalId ? { approvalId: target.approvalId } : {}),
+            nonce: ++sideChatRevealNonceRef.current,
+          });
+        }
         if (target.approvalId) setFocusedApprovalId(target.approvalId);
         return;
+      }
+      if (target.channelId && isSideChatChannelId(target.channelId)) {
+        const scParent = sideChatChannelsById.get(target.channelId)?.parentTaskId
+          ?? (target.approvalId
+            ? resolveApprovalSideChatParentTaskId(
+                pendingApprovals.find((a) => a.id === target.approvalId),
+                sideChatChannelsById,
+              )
+            : undefined)
+          ?? resolveApprovalSideChatParentTaskId(
+            pendingApprovals.find((a) => a.channelId === target.channelId),
+            sideChatChannelsById,
+          );
+        if (scParent) {
+          await focusMatterByIdRef.current(scParent);
+          setMatterSideChatReveal({
+            matterId: scParent,
+            channelId: target.channelId,
+            ...(target.approvalId ? { approvalId: target.approvalId } : {}),
+            nonce: ++sideChatRevealNonceRef.current,
+          });
+          if (target.approvalId) setFocusedApprovalId(target.approvalId);
+          return;
+        }
+      }
+      if (target.section === "inbox" && target.approvalId) {
+        const matchedAp = pendingApprovals.find((a) => a.id === target.approvalId);
+        const scParent = resolveApprovalSideChatParentTaskId(matchedAp, sideChatChannelsById);
+        if (scParent && matchedAp?.channelId) {
+          await focusMatterByIdRef.current(scParent);
+          setMatterSideChatReveal({
+            matterId: scParent,
+            channelId: matchedAp.channelId,
+            approvalId: matchedAp.id,
+            nonce: ++sideChatRevealNonceRef.current,
+          });
+          setFocusedApprovalId(matchedAp.id);
+          return;
+        }
       }
       if (target.settingsPage) {
         setSettingsPage(target.settingsPage);
@@ -3273,7 +3333,7 @@ export function AgentWorkspaceWindow({
 
   const openMatterXray = useCallback((
     rootTaskId: string,
-    opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[] },
+    opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[]; sideChatChannelId?: string },
   ) => {
     const matchedMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId);
     if (matchedMatter) {
@@ -3298,6 +3358,14 @@ export function AgentWorkspaceWindow({
     setFocusedMatterFile(opts?.documentId || opts?.artifactId
       ? { matterId: rootTaskId, documentId: opts.documentId, artifactId: opts.artifactId }
       : null);
+    if (opts?.sideChatChannelId) {
+      setMatterSideChatReveal({
+        matterId: rootTaskId,
+        channelId: opts.sideChatChannelId,
+        ...(opts.approvalId ? { approvalId: opts.approvalId } : {}),
+        nonce: ++sideChatRevealNonceRef.current,
+      });
+    }
     setSection("tasks");
     void loadMatterXray(rootTaskId);
   }, [bundle?.matters, loadMatterXray, setSection, taskAgentFilter, taskProjectFilter]);
@@ -3308,6 +3376,27 @@ export function AgentWorkspaceWindow({
     approvalId?: string;
     documentId?: string;
   }) => {
+    if (target.channelId && isSideChatChannelId(target.channelId)) {
+      const sideChatParentTaskId = sideChatChannelsById.get(target.channelId)?.parentTaskId
+        ?? (target.approvalId
+          ? resolveApprovalSideChatParentTaskId(
+              pendingApprovals.find((a) => a.id === target.approvalId),
+              sideChatChannelsById,
+            )
+          : undefined)
+        ?? resolveApprovalSideChatParentTaskId(
+          pendingApprovals.find((a) => a.channelId === target.channelId),
+          sideChatChannelsById,
+        );
+      if (sideChatParentTaskId) {
+        openMatterXray(sideChatParentTaskId, {
+          sideChatChannelId: target.channelId,
+          ...(target.approvalId ? { approvalId: target.approvalId } : {}),
+          ...(target.documentId ? { documentId: target.documentId } : {}),
+        });
+        return;
+      }
+    }
     setPartnerConfigMode(null);
     setFocusedApprovalId(target.approvalId ?? null);
     setSection("chat");
@@ -3338,7 +3427,7 @@ export function AgentWorkspaceWindow({
       }
     }
     openDocIfNeeded();
-  }, [agentsById, bundle?.channels, ensureDirectChannel, setChannelId, setDocSidebarVisible, setSection]);
+  }, [agentsById, bundle?.channels, ensureDirectChannel, openMatterXray, pendingApprovals, setChannelId, setDocSidebarVisible, setSection, sideChatChannelsById]);
 
   const openMatterInSidebar = useCallback((rootTaskId: string) => {
     setSidebarTaskId(rootTaskId);
@@ -6279,12 +6368,17 @@ export function AgentWorkspaceWindow({
       for (const ap of pendingApprovals) {
         if (seen.has(ap.id)) continue;
         const agent = agentsById.get(ap.agentId);
-        const matterTitle = ap.rootTaskId
+        const sideChatParentId = resolveApprovalSideChatParentTaskId(ap, sideChatChannelsById);
+        const matterTitle = (ap.rootTaskId
           ? matters.find((m) => m.task.id === ap.rootTaskId)?.task.title?.trim()
-          : undefined;
+          : undefined)
+          || (sideChatParentId
+            ? matters.find((m) => m.task.id === sideChatParentId)?.task.title?.trim()
+            : undefined);
         const payload = buildApprovalNotificationPayload(ap, {
           agentName: agent?.name,
           matterTitle,
+          channelsById: sideChatChannelsById,
         });
         void invoke("desktop_notify", payload).catch(() => {});
       }
@@ -6295,7 +6389,7 @@ export function AgentWorkspaceWindow({
     if (bundle) {
       approvalsHydratedRef.current = true;
     }
-  }, [agentsById, bundle, matters, pendingApprovals]);
+  }, [agentsById, bundle, matters, pendingApprovals, sideChatChannelsById]);
 
   // Automatically clear matching Desktop Pet bubbles whenever the user actively views a task, chat, or browser tab in the focused workspace.
   useEffect(() => {
@@ -7492,6 +7586,10 @@ export function AgentWorkspaceWindow({
           matterBrowserReveal?.matterId === matterId ? matterBrowserReveal : null
         }
         onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
+        sideChatRevealRequest={
+          matterSideChatReveal?.matterId === matterId ? matterSideChatReveal : null
+        }
+        onConsumeSideChatReveal={() => setMatterSideChatReveal(null)}
         browserOccluded={browserOccluded}
         tools={bundle?.tools ?? []}
         companionToolRequest={companionToolRequest}
@@ -8337,6 +8435,7 @@ export function AgentWorkspaceWindow({
             playbooks={agentPlaybooks}
             agents={bundle?.agents ?? []}
             channels={bundle?.channels ?? []}
+            sideChatChannels={bundle?.sideChatChannels ?? []}
             externalChannelLinks={bundle?.externalChannelLinks ?? []}
             inboxItems={inboxItems}
             schedules={bundle?.schedules ?? []}

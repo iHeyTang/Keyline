@@ -201,3 +201,46 @@ test("partner sidebar status and nav activity surface active wake-on-complete as
   assert.equal(nav.activeAsyncCount, 1);
   assert.equal(nav.tooltipSuffix, "1 项后台执行中");
 });
+
+test("task side-chat runs and async commands do not pollute Partner nav activity or partner direct-chat badges", () => {
+  const sideChatRun = {
+    id: "run-side-1",
+    channelId: "sidechat:abc123def456",
+    agentId: "ag-1",
+    phase: "tool",
+    kind: "chat",
+    startedAt: 1000,
+  };
+  const sideChatAsync = {
+    jobId: "acmd_side_1",
+    label: "Inspect dev schema",
+    command: "git show dev:src/db/schema.ts",
+    cwd: "/tmp",
+    status: "running",
+    runId: "run-side-1",
+    channelId: "sidechat:abc123def456",
+    agentId: "ag-1",
+    startedAt: 1000,
+    timeoutSec: 180,
+    wakeOnComplete: true,
+    outputBytes: 128,
+  };
+
+  const nav = summarizePartnersNavActivity({
+    liveRuns: [sideChatRun],
+    activeAsyncCommands: [sideChatAsync],
+    pendingChatApprovalCount: 0,
+  });
+  assert.equal(nav.status, "idle");
+  assert.equal(nav.activeChatCount, 0);
+  assert.equal(nav.activeAsyncCount, 0);
+
+  const row = resolvePartnerRowLiveStatus({
+    agentId: "ag-1",
+    directChannelId: "ch-direct-1",
+    liveRuns: [sideChatRun],
+    activeAsyncCommands: [sideChatAsync],
+  });
+  assert.notEqual(row.badgeKind, "chat");
+  assert.equal(row.chatRun, undefined);
+});

@@ -279,6 +279,12 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(sideChatSrc, /id:\s*"sidechat"/);
   assert.match(sideChatSrc, /parentTaskId:\s*matterId/);
   assert.match(sideChatSrc, /renderTabIcon:[\s\S]*?<PartnerAvatar\b/);
+  assert.match(sideChatSrc, /<ChatTurnRow\b/);
+  assert.match(sideChatSrc, /<IsolatedAgentComposer\b/);
+  assert.match(sideChatSrc, /<ActiveAsyncCommandDock\b/);
+  assert.match(sideChatSrc, /<ActiveWakeupWatchDock\b/);
+  assert.match(sideChatSrc, /<CapabilityDock\b/);
+  assert.match(sideChatSrc, /focusedApprovalId=\{focusedApprovalId\}/);
   assert.match(sideChatSrc, /引用回主任务/);
   assert.match(sideChatSrc, /转为新任务/);
   assert.match(chatChannelModelSrc, /export function isSideChatChannel\(/);

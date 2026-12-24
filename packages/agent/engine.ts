@@ -1588,10 +1588,17 @@ export class AgentEngine {
               const rootTask = rootTaskId && rootTaskId !== input.taskId
                 ? this.store.background.findTask(rootTaskId)
                 : task;
+              const sideChatParentTask = !input.taskId && !rootTaskId && isSideChatChannelRef({ id: input.channelId })
+                ? (() => {
+                    const ch = this.store.workspace.findChannel(input.channelId);
+                    return ch?.parentTaskId ? this.store.background.findTask(ch.parentTaskId) : undefined;
+                  })()
+                : undefined;
               const liveSafetyMode = agent.executionSafetyMode === "readonly"
                 ? "readonly"
                 : (task?.executionSafetyMode
                   ?? rootTask?.executionSafetyMode
+                  ?? sideChatParentTask?.executionSafetyMode
                   ?? (input.taskId ? DEFAULT_EXECUTION_SAFETY_MODE : undefined)
                   ?? active.executionSafetyMode
                   ?? agent.executionSafetyMode
@@ -4711,6 +4718,7 @@ export class AgentEngine {
         });
         const summary = {
           organizations, activeOrgId, channels,
+          sideChatChannels: this.store.workspace.listSideChatChannels(false, orgScope),
           agents: this.store.workspace.listAgents(includeArchived, orgScope),
           ...(secretary ? { secretaryAgentId: secretary.id } : {}),
           approvals: this.store.workspace.listApprovals({ ...(orgScope ? { orgId: orgScope } : {}), status: "pending", limit: 50 }),
@@ -14899,6 +14907,7 @@ export class AgentEngine {
       taskId: input.taskId,
       rootTaskId: input.rootTaskId,
       runId: input.runId,
+      channelId: input.channelId,
     });
 
     // Precedence step 1: Check adaptive `require_ask` tightening BEFORE persisted/project/session grants!
@@ -15103,6 +15112,7 @@ export class AgentEngine {
         taskId: resolved.taskId,
         rootTaskId: resolved.rootTaskId,
         runId: resolved.runId,
+        channelId: resolved.channelId,
       });
       if (projMeta.projectId || cwd) {
         const nextGrants = upsertPersistedRuntimeCommandGrant(this.listPersistedRuntimeCommandGrants(), {
@@ -15155,7 +15165,7 @@ export class AgentEngine {
           const apProj = this.resolveProjectMetaForApproval(
             typeof apDetail.projectId === "string" ? apDetail.projectId : undefined,
             apCwd,
-            { taskId: ap.taskId, rootTaskId: ap.rootTaskId, runId: ap.runId },
+            { taskId: ap.taskId, rootTaskId: ap.rootTaskId, runId: ap.runId, channelId: ap.channelId },
           );
           if (matchesRuntimeCommandGrantTargets(nextGrants, {
             exactKey: apKey,
@@ -15324,7 +15334,7 @@ export class AgentEngine {
   private resolveProjectMetaForApproval(
     projectId?: string,
     cwd?: string,
-    opts?: { taskId?: string; rootTaskId?: string; runId?: string },
+    opts?: { taskId?: string; rootTaskId?: string; runId?: string; channelId?: string },
   ): { projectId?: string; projectName?: string; defaultCwd?: string; referencePaths?: readonly string[] } {
     const projects = this.store.workspace.listProjects(true);
     const activeProjects = projects.filter((p) => !p.archived);
@@ -15346,9 +15356,16 @@ export class AgentEngine {
     };
 
     const wsSession = opts?.runId ? this.workspaceSessions.get(opts.runId) : undefined;
+    const sideChatProjectId = opts?.channelId && isSideChatChannelRef({ id: opts.channelId })
+      ? (() => {
+          const ch = this.store.workspace.findChannel(opts.channelId);
+          return ch?.parentTaskId ? this.store.background.findTask(ch.parentTaskId)?.projectId : undefined;
+        })()
+      : undefined;
     const directId = projectId?.trim()
       || (opts?.taskId ? this.store.background.findTask(opts.taskId)?.projectId : undefined)
       || (opts?.rootTaskId ? this.store.background.findTask(opts.rootTaskId)?.projectId : undefined)
+      || sideChatProjectId
       || wsSession?.projectId;
     const byId = resolveFromProjectId(directId);
     if (byId) return byId;
@@ -16644,7 +16661,9 @@ export class AgentEngine {
         ? "readonly"
         : agent.executionSafetyMode === "readonly"
           ? "readonly"
-          : requestedSafetyMode ?? (backgroundTaskId ? DEFAULT_EXECUTION_SAFETY_MODE : agent.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE);
+          : requestedSafetyMode ?? (backgroundTaskId
+            ? DEFAULT_EXECUTION_SAFETY_MODE
+            : (sideChatRootTask?.executionSafetyMode ?? agent.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE));
 
       let currentAgent: AgentProfile = { ...agent, executionSafetyMode: effectiveSafetyMode };
 
@@ -20717,6 +20736,7 @@ export class AgentEngine {
           channelId: job.channelId,
           agentId: job.agentId,
           text: wakeupPrompt,
+          senderType: "system",
           connection: {
             provider: "compatible",
             model: "external-runtime",
@@ -20812,6 +20832,7 @@ export class AgentEngine {
           channelId: watch.channelId,
           agentId: watch.targetAgentId || watch.agentId,
           text: wakeupPrompt,
+          senderType: "system",
           connection: {
             provider: "compatible",
             model: "external-runtime",

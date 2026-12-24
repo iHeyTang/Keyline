@@ -123,4 +123,38 @@ test("task side-chat channels stay isolated from global channel lists, preserve 
   await engine.handle("channel_update", { id: sideChat2.id, archived: true });
   const afterArchive = await engine.handle("channels_list", { parentTaskId: matter.id });
   assert.deepEqual(afterArchive.map((c) => c.id), [sideChat1.id]);
+
+  // Workspace bundle exposes active sideChatChannels separately without polluting global channels
+  const bundle = await engine.handle("channel_workspace_bundle", { orgId: org.id });
+  assert.equal(bundle.channels.some((c) => c.id === sideChat1.id), false);
+  assert.equal(bundle.sideChatChannels.some((c) => c.id === sideChat1.id && c.parentTaskId === matter.id), true);
+
+  // Approvals created on a side-chat channel carry parent-task & project provenance in detail
+  // without mutating rootTaskId (so they never hijack the parent Matter's phase)
+  const sideApproval = store.workspace.createApproval({
+    channelId: sideChat1.id,
+    agentId: agent.id,
+    actionKind: "destructive_command",
+    title: "允许后台执行高风险命令：Inspect schema",
+    detail: { command: "git show dev:src/db/schema.ts" },
+  });
+  assert.equal(sideApproval.rootTaskId, undefined);
+  assert.equal(sideApproval.detail.sideChatParentTaskId, matter.id);
+  assert.equal(sideApproval.detail.sideChatChannelTitle, sideChat1.title);
+  assert.equal(sideApproval.detail.projectId, project.id);
+
+  // System-triggered wakeup turns persist senderType = "system" and surface it in snapshot
+  const sysText = "【Keyline 异步后台命令完成通知】\n- 任务标签：Inspect schema";
+  const sysSub = store.begin({
+    requestId: "async-cmd-wake:test-side-1",
+    channelId: sideChat1.id,
+    agentId: agent.id,
+    text: sysText,
+    senderType: "system",
+    connection: { provider: "compatible", model: "test", baseUrl: "", apiKey: null, primaryLanguage: "zh-CN" },
+  }, sysText);
+  const snap = store.snapshot(undefined, sideChat1.id);
+  const sysMsg = snap.messages.find((m) => m.id === sysSub.userId);
+  assert.ok(sysMsg);
+  assert.equal(sysMsg.senderType, "system");
 });

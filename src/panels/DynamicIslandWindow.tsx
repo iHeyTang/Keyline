@@ -41,6 +41,7 @@ import { isActionableUrgentInboxItem } from "../shared/matter-disposition";
 import { reconcileValue } from "../shared/structural-share";
 import { getActiveThemeBridgePayload, subscribeThemeRuntime } from "../shared/theme-runtime";
 import {
+  buildApprovalNotificationTarget,
   resolveApprovalDisplayOptions,
   type DesktopPetDismissCriteria,
   type DesktopPetNotificationPayload,
@@ -86,7 +87,8 @@ import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 import "./dynamic-island.css";
 
 interface GlobalIslandBundle {
-  channels?: { id: string; name?: string }[];
+  channels?: { id: string; name?: string; title?: string; parentTaskId?: string }[];
+  sideChatChannels?: { id: string; title?: string; parentTaskId?: string }[];
   agents: AgentProfile[];
   matters: MatterSummary[];
   allTasks?: BackgroundTask[];
@@ -1292,6 +1294,10 @@ export function DynamicIslandWindow() {
     () => new Map((bundle?.channels ?? []).map((c) => [c.id, c])),
     [bundle?.channels],
   );
+  const sideChatChannelsById = useMemo(
+    () => new Map((bundle?.sideChatChannels ?? []).map((c) => [c.id, c])),
+    [bundle?.sideChatChannels],
+  );
 
   const activeActivityCards = useMemo(() => {
     type RosterMember = { agent: AgentProfile; active: boolean };
@@ -1318,6 +1324,11 @@ export function DynamicIslandWindow() {
           const byParent = mattersByTaskId.get(task.parentTaskId);
           if (byParent) return byParent;
         }
+      }
+      const sideChat = sideChatChannelsById.get(run.channelId);
+      if (sideChat?.parentTaskId) {
+        const bySideChat = mattersByTaskId.get(sideChat.parentTaskId);
+        if (bySideChat) return bySideChat;
       }
       return mattersByChannelId.get(run.channelId);
     };
@@ -2193,7 +2204,7 @@ export function DynamicIslandWindow() {
               <button
                 type="button"
                 className="di-approval-main"
-                onClick={() => openWorkspaceTarget({ section: "inbox", approvalId: approval.id })}
+                onClick={() => openWorkspaceTarget(buildApprovalNotificationTarget(approval, sideChatChannelsById))}
               >
                 <span className="di-dot di-approval-dot" data-tone="danger" data-pulse="true" />
                 <span className="di-row-title">{formatApprovalDisplayTitle(approval)}</span>
@@ -2220,7 +2231,7 @@ export function DynamicIslandWindow() {
                       type="button"
                       className="di-act-pill"
                       data-tone="accent"
-                      onClick={() => openWorkspaceTarget({ section: "inbox", approvalId: approval.id })}
+                      onClick={() => openWorkspaceTarget(buildApprovalNotificationTarget(approval, sideChatChannelsById))}
                     >
                       {approval.actionKind === "secret_input"
                         ? tr("前往录入 →", "Enter →")

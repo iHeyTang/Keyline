@@ -10,6 +10,7 @@ import { inspectWorkspaceCommand } from "../workspace-inspection.ts";
 import { cleanupWorkspaceTemporaryFile, createWorkspaceTemporaryFile } from "../workspace-temporary-files.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import { isWakeupWatchKind } from "../async-wakeup-manager.ts";
+import { isSideChatChannelRef } from "../task-side-chat.ts";
 import {
   inferDecisionQuestionKind,
   isDecisionQuestionKind,
@@ -1670,12 +1671,18 @@ export async function handleWorkspaceMcpTool(
         const wakeNote = typeof args.wakeNote === "string" && args.wakeNote.trim() ? args.wakeNote.trim() : undefined;
         const wakeOnComplete = typeof args.wakeOnComplete === "boolean" ? args.wakeOnComplete : true;
 
+        const sideChatParentTask = !grant.taskId && isSideChatChannelRef({ id: grant.channelId })
+          ? (() => {
+              const ch = ws.findChannel(grant.channelId);
+              return ch?.parentTaskId ? ctx.store.background.findTask(ch.parentTaskId) : undefined;
+            })()
+          : undefined;
         const liveTaskSafety = grant.taskId
           ? (ctx.store.background.findTask(grant.taskId)?.executionSafetyMode
             ?? (grant.rootTaskId && grant.rootTaskId !== grant.taskId
               ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
               : undefined))
-          : undefined;
+          : sideChatParentTask?.executionSafetyMode;
         const safetyMode = liveTaskSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve";
         const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd });
         if (splitNote) throw new Error(splitNote);
