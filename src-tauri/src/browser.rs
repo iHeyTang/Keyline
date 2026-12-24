@@ -70,6 +70,11 @@ extern "C" {
         ctx: *mut c_void,
         cb: SnapshotCallback,
     );
+    fn keyline_browser_snapshot_poster(
+        tab_id_utf8: *const c_char,
+        ctx: *mut c_void,
+        cb: SnapshotCallback,
+    );
     fn keyline_browser_popup_bookmark_menu(
         host_wkwebview: *mut c_void,
         x: f64,
@@ -874,6 +879,49 @@ pub(crate) fn browser_viewport_sync(
         let _ = (app, visible, x, y, width, height, active_tab_id);
         Ok(())
     }
+}
+
+#[tauri::command]
+pub(crate) async fn browser_capture_poster(
+    app: AppHandle,
+    tab_id: String,
+) -> Result<Value, String> {
+    let trimmed = tab_id.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("Missing tabId".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = app;
+            let c_tab_id = CString::new(trimmed).map_err(|_| "Invalid tabId".to_owned())?;
+            let (tx, rx) = bounded::<Result<Vec<u8>, String>>(1);
+            let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+            unsafe {
+                keyline_browser_snapshot_poster(c_tab_id.as_ptr(), ctx, snapshot_trampoline);
+            }
+            let bytes = rx
+                .recv_timeout(Duration::from_millis(1500))
+                .map_err(|_| "Poster snapshot timed out".to_owned())??;
+            Ok(json!({
+                "base64": STANDARD.encode(&bytes),
+                "mimeType": "image/jpeg"
+            }))
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            crate::platform::webview_browser::tab_screenshot(&app, &trimmed)
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (app, trimmed);
+            Err("Poster snapshot unsupported on this platform".into())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[derive(Debug, Clone, serde::Serialize)]

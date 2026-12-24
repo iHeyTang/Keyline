@@ -4819,6 +4819,7 @@ pub fn run() {
             crate::table_ocr::tool_table_ocr,
             records::copy_image_base64,
             crate::browser::browser_viewport_sync,
+            crate::browser::browser_capture_poster,
             crate::browser::browser_popup_bookmark_menu,
             crate::browser_favicons::browser_favicons_resolve,
             crate::browser_import::browser_chrome_list_profiles,

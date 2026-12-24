@@ -6420,7 +6420,6 @@ export function AgentWorkspaceWindow({
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
   const browserOccluded = !!remoteAccess || commandPaletteOpen
     || guideModalTab !== null
-    || orgSwitcherOpen
     || teamOpen || joinSpaceModal.open || marketplaceShareOpen || Boolean(marketplaceInspectTarget)
     || Boolean(modal)
     || runtimeInstallModalOpen
