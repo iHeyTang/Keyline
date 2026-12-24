@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   buildRunExecutionTrace,
+  classifyMediaStepOutcome,
   formatCompactTokens,
   formatRunElapsedDuration,
+  parseMediaToolStep,
   summarizeExecutionTrace,
   type ExecutionStep,
   type ExecutionStepImage,
@@ -27,7 +29,7 @@ const TRACE_CACHE_MAX = 80;
 const TOOL_OUTPUT_CACHE_MAX = 120;
 
 const runTraceCache = new Map<string, RunTrace | null>();
-const toolOutputCache = new Map<string, string>();
+const toolOutputCache = new Map<string, { input?: string; output: string }>();
 
 function setBoundedCache<K, V>(map: Map<K, V>, key: K, value: V, max: number) {
   if (map.has(key)) map.delete(key);
@@ -143,7 +145,8 @@ function MobileTraceStepRow({
 }) {
   const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const [deferredOutput, setDeferredOutput] = useState<string | undefined>(() => (
+  const [showRawMedia, setShowRawMedia] = useState(false);
+  const [deferredDetail, setDeferredDetail] = useState<{ input?: string; output: string } | undefined>(() => (
     runId && step.tool?.id ? toolOutputCache.get(`${runId}:${step.tool.id}`) : undefined
   ));
   const [loadingDeferred, setLoadingDeferred] = useState(false);
@@ -156,20 +159,23 @@ function MobileTraceStepRow({
     const cacheKey = `${runId}:${step.tool.id}`;
     const hit = toolOutputCache.get(cacheKey);
     if (hit !== undefined) {
-      setDeferredOutput(hit);
+      setDeferredDetail(hit);
       return;
     }
     loadingRef.current = true;
     setLoadingDeferred(true);
     setDeferredError("");
     try {
-      const res = await cloudBridge.invokeCloudWorkspaceRpc<{ output: string }>("tool_output", {
+      const res = await cloudBridge.invokeCloudWorkspaceRpc<{ input?: string; output: string }>("tool_output", {
         runId,
         toolCallId: step.tool.id,
       });
-      const out = res?.output ?? "";
-      setBoundedCache(toolOutputCache, cacheKey, out, TOOL_OUTPUT_CACHE_MAX);
-      setDeferredOutput(out);
+      const detail = {
+        ...(typeof res?.input === "string" ? { input: res.input } : {}),
+        output: res?.output ?? "",
+      };
+      setBoundedCache(toolOutputCache, cacheKey, detail, TOOL_OUTPUT_CACHE_MAX);
+      setDeferredDetail(detail);
     } catch (err) {
       setDeferredError(err instanceof Error ? err.message : tr("读取工具输出失败", "Failed to load tool output"));
     } finally {
@@ -179,9 +185,9 @@ function MobileTraceStepRow({
   }, [runId, step.tool?.id, tr]);
 
   useEffect(() => {
-    if (!expanded || !isDeferredTool || deferredOutput !== undefined || !workstationOnline) return;
+    if (!expanded || !isDeferredTool || deferredDetail !== undefined || !workstationOnline) return;
     void loadDeferredOutput();
-  }, [expanded, isDeferredTool, deferredOutput, workstationOnline, loadDeferredOutput]);
+  }, [expanded, isDeferredTool, deferredDetail, workstationOnline, loadDeferredOutput]);
 
   const handleOpenStepImage = (img: ExecutionStepImage) => {
     if (img.kind === "artifact" && img.artifactId && onPreviewArtifact) {
@@ -291,18 +297,39 @@ function MobileTraceStepRow({
     );
   }
 
-  const effectiveOutput = deferredOutput !== undefined ? deferredOutput : step.output;
+  const effectiveInput = deferredDetail?.input !== undefined ? deferredDetail.input : step.input;
+  const effectiveOutput = deferredDetail !== undefined ? deferredDetail.output : step.output;
+  const mediaMeta = useMemo(() => {
+    if (step.kind !== "media_gen") return undefined;
+    if (deferredDetail !== undefined && step.tool) {
+      const reparsed = parseMediaToolStep(
+        step.tool.name,
+        effectiveInput,
+        effectiveOutput,
+        step.status,
+        tr,
+        step.tool.label,
+      );
+      if (reparsed?.meta) return reparsed.meta;
+    }
+    return step.mediaMeta;
+  }, [step.kind, step.mediaMeta, step.status, step.tool, deferredDetail, effectiveInput, effectiveOutput, tr]);
+
+  const mediaOutcome = mediaMeta ? classifyMediaStepOutcome(step.status, mediaMeta) : undefined;
   const hasImages = Boolean(step.images && step.images.length > 0);
+  const hasMediaStructuredInfo = Boolean(
+    mediaMeta && (mediaMeta.promptText || mediaMeta.secondaryText || mediaMeta.warning || mediaMeta.specs.length > 0 || mediaMeta.artifact || mediaMeta.jobId),
+  );
   const hasDetails = Boolean(
     hasImages
     || isDeferredTool
+    || hasMediaStructuredInfo
     || effectiveOutput?.trim()
     || step.error?.trim()
     || (step.kind === "command" && step.command && step.command.includes("\n"))
-    || (step.kind !== "command" && step.kind !== "file_change" && step.input?.trim()),
+    || (step.kind !== "command" && step.kind !== "file_change" && effectiveInput?.trim()),
   );
   const dur = stepDurationShort(step);
-  const mediaMeta = step.kind === "media_gen" ? step.mediaMeta : undefined;
   const mediaGlyph = mediaMeta?.kind === "video"
     ? "▶"
     : mediaMeta?.kind === "music"
@@ -313,6 +340,8 @@ function MobileTraceStepRow({
   const statusGlyph = mediaMeta
     ? mediaGlyph
     : (step.status === "running" ? "…" : step.status === "failed" ? "×" : "✓");
+  const isMediaFailed = mediaOutcome === "failed";
+  const isMediaQueued = mediaOutcome === "queued";
 
   const rowInner = (
     <>
@@ -327,8 +356,16 @@ function MobileTraceStepRow({
         )}
       </span>
       <span className="m-trace-row-right">
-        {step.status === "running" && <span className="m-pill is-busy">{mediaMeta ? tr("生成中", "Generating") : tr("运行中", "Running")}</span>}
-        {step.status === "failed" && (
+        {(step.status === "running" || isMediaQueued) && (
+          <span className="m-pill is-busy">
+            {isMediaQueued
+              ? (mediaMeta?.jobStatus === "in_progress" || mediaMeta?.jobStatus === "processing"
+                ? tr("云端生成中", "Processing")
+                : tr("排队中", "Queued"))
+              : (mediaMeta ? tr("生成中", "Generating") : tr("运行中", "Running"))}
+          </span>
+        )}
+        {(step.status === "failed" || isMediaFailed) && (
           <span className="m-pill is-danger">
             {step.exitCode !== undefined ? tr("退出 {code}", "Exit {code}", { code: step.exitCode }) : tr("失败", "Failed")}
           </span>
@@ -341,14 +378,17 @@ function MobileTraceStepRow({
     </>
   );
 
-  const inputFormatted = expanded && !mediaMeta && step.kind !== "command" && step.kind !== "file_change"
-    ? formatPrettyJson(step.input)
+  const hasRawMediaPayload = Boolean(mediaMeta && (effectiveInput?.trim() || effectiveOutput?.trim()));
+  const showRawPayloads = !mediaMeta || showRawMedia || !hasMediaStructuredInfo;
+  const inputFormatted = expanded && showRawPayloads && step.kind !== "command" && step.kind !== "file_change"
+    ? formatPrettyJson(effectiveInput)
     : { text: "", isJson: false };
-  const outputFormatted = expanded && !mediaMeta ? formatPrettyJson(effectiveOutput) : { text: "", isJson: false };
+  const outputFormatted = expanded && showRawPayloads ? formatPrettyJson(effectiveOutput) : { text: "", isJson: false };
+  const isNonImageMediaArtifact = Boolean(mediaMeta?.artifact && !mediaMeta.artifact.mimeType.startsWith("image/"));
 
   return (
-    <div className="m-trace-step" data-kind={step.kind} data-status={step.status}>
-      <span className={`m-trace-glyph${step.status === "failed" ? " is-danger" : ""}`} aria-hidden="true">
+    <div className="m-trace-step" data-kind={step.kind} data-status={isMediaFailed ? "failed" : step.status}>
+      <span className={`m-trace-glyph${step.status === "failed" || isMediaFailed ? " is-danger" : ""}`} aria-hidden="true">
         {statusGlyph}
       </span>
       <div className="m-trace-step-body">
@@ -404,13 +444,48 @@ function MobileTraceStepRow({
                 <div className="m-media-meta-line">
                   <span>{mediaMeta.providerLabel}</span>
                   {mediaMeta.specs.length > 0 && <span> · {mediaMeta.specs.join(" · ")}</span>}
-                  {mediaMeta.costLabel && <span> · {mediaMeta.costLabel}</span>}
+                  {mediaMeta.costLabel && mediaOutcome === "delivered" && <span> · {mediaMeta.costLabel}</span>}
+                  {mediaMeta.jobId && (
+                    <span className="m-media-job-id" title={mediaMeta.jobId}>
+                      {" "}· #{mediaMeta.jobId.length > 14 ? `${mediaMeta.jobId.slice(0, 14)}…` : mediaMeta.jobId}
+                    </span>
+                  )}
                 </div>
+                {mediaMeta.warning && (
+                  <div className="m-media-warning" role="note">{mediaMeta.warning}</div>
+                )}
                 {mediaMeta.promptText && (
                   <div className="m-media-prompt">{mediaMeta.promptText}</div>
                 )}
                 {mediaMeta.secondaryText && (
                   <div className="m-media-prompt">{mediaMeta.secondaryText}</div>
+                )}
+                {isNonImageMediaArtifact && mediaMeta.artifact && onPreviewArtifact && (
+                  <button
+                    type="button"
+                    className="m-att-chip m-media-artifact-btn"
+                    disabled={!workstationOnline}
+                    onClick={() => onPreviewArtifact({
+                      id: mediaMeta.artifact!.id,
+                      name: mediaMeta.artifact!.name,
+                      mimeType: mediaMeta.artifact!.mimeType,
+                      size: mediaMeta.artifact!.size,
+                      createdAt: 0,
+                      ...(mediaMeta.artifact!.mediaProvenance ? { mediaProvenance: mediaMeta.artifact!.mediaProvenance } : {}),
+                    })}
+                  >
+                    <span>{mediaGlyph} {mediaMeta.artifact.name}</span>
+                  </button>
+                )}
+                {hasRawMediaPayload && hasMediaStructuredInfo && (
+                  <button
+                    type="button"
+                    className="m-dock-link-btn m-media-raw-toggle"
+                    aria-expanded={showRawMedia}
+                    onClick={() => setShowRawMedia((prev) => !prev)}
+                  >
+                    {showRawMedia ? tr("收起原始参数", "Hide raw parameters") : tr("查看原始参数", "View raw parameters")}
+                  </button>
                 )}
               </div>
             )}

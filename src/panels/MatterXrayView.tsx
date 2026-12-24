@@ -234,6 +234,7 @@ function matterRunSummaryToRun(
       traceCount: summary.traceCount,
       ...(summary.thinking?.length ? { thinking: summary.thinking } : {}),
       tools: summary.tools,
+      ...(summary.mediaTools?.length ? { mediaTools: summary.mediaTools } : {}),
       artifacts: [],
     };
     entry.whole = built;
@@ -283,6 +284,7 @@ function matterRunSummaryToRun(
     traceCount: summary.traceCount,
     ...(thinking?.length ? { thinking } : {}),
     tools: segment.tools,
+    ...(summary.mediaTools?.length && segment.tools.length === 0 ? { mediaTools: summary.mediaTools } : {}),
     artifacts: [],
   };
   segCache.normal = built;

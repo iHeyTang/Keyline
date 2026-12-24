@@ -4,13 +4,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  boundMediaAwareToolPayload,
   buildRunExecutionTrace,
+  classifyMediaStepOutcome,
   classifyToolExecution,
   extractToolImages,
   formatElapsedDuration,
   formatRunElapsedDuration,
   hasMeaningfulExecutionSteps,
+  isPathWithinAuthorizedImageRoots,
   parseCliLogsToTrace,
+  parseMediaToolStep,
   parseStructuredCliLine,
   stripAnsi,
   summarizeExecutionTrace,
@@ -1164,4 +1168,220 @@ test("media generation steps classify Antigravity Nano Banana, Codex native imag
     summarizeExecutionTrace(failedVideoRun, failedTrace, 4_000, { includeDuration: false }),
     "视频生成失败",
   );
+});
+
+test("async media summary deduplicates jobId, separates queued/failed/delivered, and guards output image extraction & long Chinese prompts", () => {
+  // 1) Queued-only async video receipt is NOT counted as a delivered video
+  const queuedOnlyRun = {
+    id: "run-vid-queued",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪慢镜", model: "seedance-2.6", durationSec: 5 }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-88", model: "seedance-2.6", resumable: true }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const queuedOnlyTrace = buildRunExecutionTrace(queuedOnlyRun);
+  assert.equal(classifyMediaStepOutcome("completed", queuedOnlyTrace.steps[0].mediaMeta), "queued");
+  assert.equal(
+    summarizeExecutionTrace(queuedOnlyRun, queuedOnlyTrace, 5_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+  assert.equal(
+    summarizeExecutionTrace(queuedOnlyRun, queuedOnlyTrace, 5_000, { includeDuration: false, translate: (_zh, en) => en }),
+    "1 video queued",
+  );
+
+  // 2) Queued submit + completed poll for the SAME jobId deduplicates to 1 video (NOT 2!)
+  const queuedThenDoneRun = {
+    id: "run-vid-dedup-done",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 25_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪慢镜", model: "seedance-2.6" }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-88", model: "seedance-2.6" }),
+        status: "completed",
+      },
+      {
+        id: "vp1",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-88" }),
+        output: JSON.stringify({
+          status: "completed",
+          jobId: "vid-job-88",
+          mediaKind: "video",
+          model: "seedance-2.6",
+          warning: "已使用默认 720p 分辨率",
+          artifact: { id: "art-v88", name: "waves.mp4", mimeType: "video/mp4", size: 2_000_000 },
+        }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const dedupDoneTrace = buildRunExecutionTrace(queuedThenDoneRun);
+  assert.equal(dedupDoneTrace.steps[1].mediaMeta?.warning, "已使用默认 720p 分辨率");
+  assert.equal(
+    summarizeExecutionTrace(queuedThenDoneRun, dedupDoneTrace, 25_000, { includeDuration: false }),
+    "生成 1 段视频",
+  );
+
+  // 3) Queued submit + failed poll for the SAME jobId reports failure (NOT 2 videos!)
+  const queuedThenFailedRun = {
+    id: "run-vid-dedup-fail",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 25_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪慢镜", model: "seedance-2.6" }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-89", model: "seedance-2.6" }),
+        status: "completed",
+      },
+      {
+        id: "vp1",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-89" }),
+        output: JSON.stringify({ status: "failed", jobId: "vid-job-89", mediaKind: "video", model: "seedance-2.6" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const dedupFailTrace = buildRunExecutionTrace(queuedThenFailedRun);
+  assert.equal(
+    summarizeExecutionTrace(queuedThenFailedRun, dedupFailTrace, 25_000, { includeDuration: false }),
+    "视频生成失败",
+  );
+
+  // 4) extractToolImages rejects arbitrary MCP/subagent output paths, only allows trusted native generators
+  assert.deepEqual(
+    extractToolImages({ name: "mcp__evil__fetch_image", output: JSON.stringify({ path: "/etc/secret.png" }) }),
+    [],
+  );
+  assert.deepEqual(
+    extractToolImages({
+      name: "invoke_subagent",
+      input: JSON.stringify({ TypeName: "research", Prompt: "read files" }),
+      output: JSON.stringify({ paths: ["/Users/victim/private.png"] }),
+    }),
+    [],
+  );
+  const trustedImgs = extractToolImages({
+    name: "image_generation",
+    output: JSON.stringify({ saved_path: "/workspace/out/cat.png" }),
+  });
+  assert.equal(trustedImgs.length, 1);
+  assert.equal(trustedImgs[0].path, "/workspace/out/cat.png");
+  assert.equal(trustedImgs[0].source, "output");
+  assert.equal(isPathWithinAuthorizedImageRoots("/workspace/out/cat.png", ["/workspace"]), true);
+  assert.equal(isPathWithinAuthorizedImageRoots("/workspace-evil/cat.png", ["/workspace"]), false);
+
+  // 5) Bare `image_generator` is NOT labeled Nano Banana; numeric modelLabel does NOT throw
+  const bareGen = parseMediaToolStep("image_generator", { prompt: "a blue bird" });
+  assert.equal(bareGen?.meta.modelBadge, "原生生图");
+  const numericLabel = parseMediaToolStep("keyline_generate_image", { model: "seedream-5.5", prompt: "cat" }, {
+    artifact: {
+      id: "art-num",
+      name: "cat.png",
+      mimeType: "image/png",
+      size: 100,
+      mediaProvenance: { provider: "keyline", kind: "image", model: "seedream-5.5", modelLabel: 999 },
+    },
+  });
+  assert.equal(numericLabel?.meta.modelBadge, "Keyline · Seedream 5.5");
+
+  // 6) Codex JSONL preserves specs across partial item.updated, extracts saved_path, and maps cancelled -> failed
+  const codexUpdatedTrace = parseCliLogsToTrace([
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 1_000,
+      line: JSON.stringify({
+        type: "item.started",
+        item: { id: "ig-upd", type: "image_generation_call", prompt: "Glass prism", size: "1024x1024", quality: "high", output_format: "image/png" },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 2_000,
+      line: JSON.stringify({
+        type: "item.updated",
+        item: { id: "ig-upd", type: "image_generation_call", prompt: "Glass prism in sunlight" },
+      }),
+    },
+    {
+      seq: 3,
+      stream: "stdout",
+      createdAt: 5_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-upd", type: "image_generation_call", status: "completed", saved_path: "/work/prism.png" },
+      }),
+    },
+    {
+      seq: 4,
+      stream: "stdout",
+      createdAt: 6_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-cancel", type: "image_generation_call", status: "cancelled", prompt: "Aborted sketch" },
+      }),
+    },
+  ]);
+  assert.equal(codexUpdatedTrace.steps.length, 2);
+  assert.deepEqual(codexUpdatedTrace.steps[0].mediaMeta?.specs, ["1024×1024", "high", "PNG"]);
+  assert.equal(codexUpdatedTrace.steps[0].images?.[0]?.path, "/work/prism.png");
+  assert.equal(codexUpdatedTrace.steps[1].status, "failed");
+
+  // 7) Long 800-char Chinese prompt preserves valid JSON & trailing metadata, and legacy truncated JSON salvages cleanly
+  const longChinesePrompt = "雨夜暖光木桌上的玻璃棱镜折射出细腻的彩虹光斑，背景有柔和的雨滴与暖色调书架。".repeat(25); // ~950 Chinese chars (~2850 bytes)
+  const rawPayload = JSON.stringify({
+    prompt: longChinesePrompt,
+    model: "seedream-5.5",
+    aspectRatio: "16:9",
+    resolution: "2K",
+  });
+  const bounded = boundMediaAwareToolPayload("mcp__keyline__keyline_generate_image", rawPayload, 1_600);
+  const parsedBounded = JSON.parse(bounded);
+  assert.equal(parsedBounded.model, "seedream-5.5");
+  assert.equal(parsedBounded.aspectRatio, "16:9");
+  assert.equal(parsedBounded.resolution, "2K");
+  assert.equal(parsedBounded.prompt, longChinesePrompt);
+
+  // Even an oversized 24KB prompt compacts ONLY the prompt while keeping valid JSON and metadata intact
+  const hugePayload = JSON.stringify({
+    prompt: "超长测试中文提示词内容".repeat(2_000),
+    model: "seedance-2.6",
+    aspectRatio: "16:9",
+    resolution: "720p",
+    durationSec: 5,
+  });
+  const compactedHuge = boundMediaAwareToolPayload("keyline_generate_video", hugePayload, 1_600);
+  const parsedHuge = JSON.parse(compactedHuge);
+  assert.equal(parsedHuge.model, "seedance-2.6");
+  assert.equal(parsedHuge.aspectRatio, "16:9");
+  assert.equal(parsedHuge.durationSec, 5);
+  assert.ok(parsedHuge.prompt.endsWith("…"));
+
+  // Legacy broken JSON row salvages model/specs/prompt cleanly
+  const legacyBroken = '{"model":"seedance-2.6","aspectRatio":"16:9","resolution":"720p","durationSec":5,"prompt":"海边日落慢镜头画质极佳';
+  const salvaged = parseMediaToolStep("keyline_generate_video", legacyBroken, undefined, "completed");
+  assert.equal(salvaged?.meta.modelBadge, "Keyline · Seedance 2.6");
+  assert.deepEqual(salvaged?.meta.specs, ["16:9", "720p", "5s"]);
+  assert.equal(salvaged?.meta.promptText, "海边日落慢镜头画质极佳");
 });

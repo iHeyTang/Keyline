@@ -1462,4 +1462,91 @@ test("media provenance hydrates artifacts, formats execution trace & billing lab
     assert.equal(ent.summary.ai.recentUsage?.[1]?.publicModel, undefined);
     assert.equal("model" in (ent.summary.ai.recentUsage?.[1] ?? {}), false);
   }
+
+  // 5) Paged Matter X-Ray & remote conversation page hydrate compact mediaTools for first-paint beats
+  //    while non-paged reads and toolExecutionDetail preserve full long Chinese prompts without broken JSON.
+  const longScript = "欢迎收听本期播客，这是超过两千字字节长度的完整中文朗读文本，用来确认数据库分页摘要和按需展开均不会丢失模型名与原文。".repeat(45);
+  const mediaInputJson = JSON.stringify({
+    text: longScript,
+    model: "seed-audio-1.5-tts",
+    voice: "zh_warm_female",
+    speed: 1.1,
+  });
+  const mediaOutputJson = JSON.stringify({
+    model: "seed-audio-1.5-tts",
+    durationSec: 22,
+    warning: "超长文本已自动分段合成",
+    usage: { costCny: 0.08 },
+    artifact: {
+      id: "art-paged-speech-1",
+      name: "podcast.mp3",
+      mimeType: "audio/mpeg",
+      size: 180_000,
+    },
+  });
+
+  const matterTask = store.createBackgroundTask({
+    requestId: "req-paged-media-matter",
+    title: "播客语音生成",
+    text: "帮我生成一段长播客语音",
+    taskKind: "matter",
+    channelId: DEFAULT_CHANNEL_ID,
+  });
+  const matterRun = store.begin(
+    { requestId: "run-paged-media-matter", channelId: DEFAULT_CHANNEL_ID },
+    "帮我生成一段长播客语音",
+    matterTask.id,
+  );
+  store.toolStart(matterRun.id, "cmd-1", "command_execution", "ls", JSON.stringify({ command: "ls -la" }));
+  store.toolEnd(matterRun.id, "cmd-1", "command_execution", undefined, "ok", { status: "completed" });
+  store.toolStart(matterRun.id, "sp-1", "mcp__keyline__keyline_generate_speech", "合成语音", mediaInputJson);
+  store.toolEnd(matterRun.id, "sp-1", "mcp__keyline__keyline_generate_speech", undefined, mediaOutputJson, { status: "completed" });
+  store.saveAssistant(matterRun.id, matterRun.assistantId, "已生成播客语音。");
+  store.finish(matterRun.id, "completed");
+
+  const pagedXray = store.getMatterXray(matterTask.id, { page: true });
+  const pagedSummary = pagedXray.runsByTask[matterTask.id];
+  assert.ok(pagedSummary);
+  assert.equal(pagedSummary.tools.length, 0, "Paged Matter X-Ray keeps full tools deferred");
+  assert.equal(pagedSummary.traceCount, 2);
+  assert.equal(pagedSummary.mediaTools?.length, 1, "Paged Matter X-Ray hydrates compact mediaTools for first paint");
+  assert.equal(pagedSummary.mediaTools[0].outputDeferred, true);
+  const compactStep = classifyToolExecution(pagedSummary.mediaTools[0], 1);
+  assert.equal(compactStep.kind, "media_gen");
+  assert.equal(compactStep.mediaMeta?.modelBadge, "Keyline · Seed-Audio 1.5 旁白");
+  assert.equal(compactStep.mediaMeta?.warning, "超长文本已自动分段合成");
+  assert.equal(compactStep.mediaMeta?.artifact?.id, "art-paged-speech-1");
+
+  // On-demand detail lookup returns FULL uncompacted input and output
+  const fullDetail = store.toolExecutionDetail(matterRun.id, "sp-1");
+  assert.equal(JSON.parse(fullDetail.input).text, longScript);
+  assert.equal(JSON.parse(fullDetail.output).warning, "超长文本已自动分段合成");
+
+  // Non-paged X-Ray and runTrace also preserve valid JSON with full long Chinese script (no raw 1601-char SQL slice)
+  const fullXray = store.getMatterXray(matterTask.id);
+  const fullSpeechTool = fullXray.runsByTask[matterTask.id].tools.find((t) => t.id === "sp-1");
+  assert.equal(JSON.parse(fullSpeechTool.input).text, longScript);
+  assert.equal(JSON.parse(fullSpeechTool.input).model, "seed-audio-1.5-tts");
+
+  const traceDetail = store.runTrace(matterRun.id, { taskId: matterTask.id });
+  const traceSpeechTool = traceDetail.tools.find((t) => t.id === "sp-1");
+  assert.equal(JSON.parse(traceSpeechTool.input).text, longScript);
+
+  // Remote paged conversation snapshot also hydrates mediaTools while keeping tools: []
+  const chatRun = store.begin(
+    { requestId: "run-paged-chat-media", channelId: DEFAULT_CHANNEL_ID },
+    "直接对话生成语音",
+  );
+  store.toolStart(chatRun.id, "chat-sp-1", "keyline_generate_speech", "合成语音", mediaInputJson);
+  store.toolEnd(chatRun.id, "chat-sp-1", "keyline_generate_speech", undefined, mediaOutputJson, { status: "completed" });
+  store.saveAssistant(chatRun.id, chatRun.assistantId, "已合成。");
+  store.finish(chatRun.id, "completed");
+
+  const remotePagedSnap = store.snapshot(undefined, DEFAULT_CHANNEL_ID, true);
+  const pagedChatRun = remotePagedSnap.runs.find((r) => r.id === chatRun.id);
+  assert.ok(pagedChatRun);
+  assert.equal(pagedChatRun.tools.length, 0);
+  assert.equal(pagedChatRun.traceCount, 1);
+  assert.equal(pagedChatRun.mediaTools?.length, 1);
+  assert.equal(pagedChatRun.mediaTools[0].outputDeferred, true);
 });

@@ -185,3 +185,78 @@ test("RunExecutionTrace surfaces inline media generation beats while collapsed a
   assert.equal(expanded.some(item => item.props?.className === "pp-media-beats"), false);
   assert.equal(expanded.some(item => item.props?.className === "pp-trace-rail"), true);
 });
+
+test("RunExecutionTrace renders paged mediaTools on first paint while collapsed and avoids duplication on expand", () => {
+  const { code } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const pagedRun = {
+    id: "run-media-paged-1",
+    channelId: "chat",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 9_000,
+    traceCount: 2,
+    tools: [],
+    mediaTools: [
+      {
+        id: "vid-q-1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "云端日落延时摄影", model: "seedance-2.6", aspectRatio: "16:9", durationSec: 5 }),
+        output: JSON.stringify({ status: "queued", jobId: "job-q-1", model: "seedance-2.6", warning: "当前队列繁忙" }),
+        outputDeferred: true,
+        status: "completed",
+        startedAt: 1_000,
+        finishedAt: 3_000,
+      },
+    ],
+    artifacts: [],
+  };
+
+  let cursor;
+  const slots = [];
+  const rendered = [];
+  const element = (type, props) => { rendered.push({ type, props }); };
+  const stubs = {
+    react: {
+      memo: fn => fn, useContext: () => null, useCallback: fn => fn, useMemo: fn => fn(),
+      useRef(value) { return slots[cursor++] ??= { current: value }; },
+      useState(value) {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof value === "function" ? value() : value;
+        return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+      },
+      useEffect(fn, deps) {
+        const previous = slots[cursor];
+        slots[cursor++] = deps;
+        if (!previous || deps.some((d, i) => d !== previous[i])) fn();
+      },
+    },
+    "react/jsx-runtime": { jsx: element, jsxs: element },
+    "@tauri-apps/api/core": { async invoke() { return { tools: pagedRun.mediaTools }; } },
+    "../../packages/agent/execution-trace.ts": execution,
+    "../shared/i18n": { useI18n: () => ({ tr: text => text }) },
+  };
+  const module = {};
+  runInNewContext(code, { module, require: name => stubs[name] ?? {} });
+  const render = () => {
+    cursor = 0;
+    rendered.length = 0;
+    module.exports.RunExecutionTrace({ run: pagedRun, matterTaskId: "task-1" });
+    return [...rendered];
+  };
+
+  const firstPaint = render();
+  assert.ok(firstPaint.some(item => item.props?.className === "pp-media-beats"), "Paged first paint must surface inline media beats");
+  const beat = firstPaint.find(item => item.props?.inline === true && item.props?.step?.kind === "media_gen");
+  assert.ok(beat);
+  assert.equal(beat.props.step.mediaMeta.modelBadge, "Keyline · Seedance 2.6");
+  assert.equal(beat.props.step.mediaMeta.jobStatus, "queued");
+  assert.equal(beat.props.step.mediaMeta.warning, "当前队列繁忙");
+
+  const toggle = firstPaint.find(item => item.props?.className === "pp-trace-trigger");
+  assert.ok(toggle);
+  assert.equal(toggle.props["aria-expanded"], false);
+  toggle.props.onClick();
+  const opened = render();
+  assert.equal(opened.some(item => item.props?.className === "pp-media-beats"), false);
+  assert.equal(opened.some(item => item.props?.className === "pp-trace-rail"), true);
+});

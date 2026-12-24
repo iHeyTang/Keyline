@@ -41,6 +41,7 @@ import {
   extractToolImages,
   formatToolImageName,
   isDisplayableImageMime,
+  isPathWithinAuthorizedImageRoots,
   mergeUsage,
   parseCliLogsToTrace,
 } from "./execution-trace.ts";
@@ -6485,7 +6486,7 @@ export class AgentEngine {
           ...(typeof args.limit === "number" ? { limit: args.limit } : {}),
         });
       case "tool_output":
-        return this.store.webSearchOutput(validation(args.runId, "运行标识", 64),
+        return this.store.toolExecutionDetail(validation(args.runId, "运行标识", 64),
           validation(args.toolCallId, "工具调用标识", 8_192));
       case "request_lookup": {
         return this.store.findRequest(validation(args.requestId, "发送标识", 128)) ?? null;
@@ -12980,37 +12981,37 @@ export class AgentEngine {
     const ctx = this.store.getRunToolImageContext(runId);
     if (!ctx) throw new Error("未找到对应的运行记录。");
 
-    const matchedPaths = new Set<string>();
+    const matchedInputPaths = new Set<string>();
+    const matchedOutputPaths = new Set<string>();
+    const recordImagePath = (img: { kind: string; path?: string; source?: "input" | "output" }) => {
+      if (img.kind !== "path" || !img.path) return;
+      if (img.source === "output") matchedOutputPaths.add(img.path);
+      else matchedInputPaths.add(img.path);
+    };
     const scopedTools = toolCallId
       ? ctx.tools.filter((tool) => tool.id === toolCallId)
       : ctx.tools;
     for (const tool of scopedTools) {
-      for (const img of extractToolImages(tool)) {
-        if (img.kind === "path" && img.path) matchedPaths.add(img.path);
-      }
+      for (const img of extractToolImages(tool)) recordImagePath(img);
     }
     // If a specific toolCallId wasn't found in structured DB (e.g. reconstructed from CLI logs), check all tools & logs.
-    if (!matchedPaths.has(rawPath)) {
+    if (!matchedInputPaths.has(rawPath) && !matchedOutputPaths.has(rawPath)) {
       if (toolCallId) {
         for (const tool of ctx.tools) {
-          for (const img of extractToolImages(tool)) {
-            if (img.kind === "path" && img.path) matchedPaths.add(img.path);
-          }
+          for (const img of extractToolImages(tool)) recordImagePath(img);
         }
       }
-      if (!matchedPaths.has(rawPath)) {
+      if (!matchedInputPaths.has(rawPath) && !matchedOutputPaths.has(rawPath)) {
         const logs = this.store.runCliLogs(runId, 400);
         if (logs.length > 0) {
           const parsedTrace = parseCliLogsToTrace(logs);
           for (const step of parsedTrace.steps) {
-            for (const img of step.images ?? []) {
-              if (img.kind === "path" && img.path) matchedPaths.add(img.path);
-            }
+            for (const img of step.images ?? []) recordImagePath(img);
           }
         }
       }
     }
-    if (!matchedPaths.has(rawPath)) {
+    if (!matchedInputPaths.has(rawPath) && !matchedOutputPaths.has(rawPath)) {
       throw new Error("无权读取该图片路径。");
     }
 
@@ -13027,6 +13028,23 @@ export class AgentEngine {
         canonical = realpathSync(candidatePath);
       } catch {
         throw new Error("找不到该工具查看的图片文件。");
+      }
+      if (!matchedInputPaths.has(rawPath)) {
+        const authorizedRoots: string[] = [];
+        for (const rootCandidate of [
+          baseCwd,
+          this.store.dataDir,
+          join(homedir(), ".gemini", "antigravity-cli", "brain"),
+          join(homedir(), ".gemini", "antigravity", "brain"),
+        ]) {
+          if (!rootCandidate) continue;
+          try {
+            authorizedRoots.push(realpathSync(rootCandidate));
+          } catch { /* ignore non-existent optional root */ }
+        }
+        if (!isPathWithinAuthorizedImageRoots(canonical, authorizedRoots)) {
+          throw new Error("无权读取该图片路径。");
+        }
       }
       const stat = statSync(canonical);
       if (!stat.isFile()) throw new Error("目标不是有效的图片文件。");

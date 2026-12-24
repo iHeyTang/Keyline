@@ -2233,6 +2233,8 @@ export interface Run {
   usage?: RunUsage;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
+  /** Compact media-only tool rows hydrated for paged first-paint inline media beats. */
+  mediaTools?: ToolExecution[];
   artifacts: Artifact[];
   extensions?: ExtensionHandoff[];
 }
@@ -2663,6 +2665,8 @@ export interface MatterRunSummary {
   error?: string;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
+  /** Compact media-only tool rows hydrated for paged first-paint inline media beats. */
+  mediaTools?: ToolExecution[];
   cliLogCount: number;
   traceCount?: number;
 }

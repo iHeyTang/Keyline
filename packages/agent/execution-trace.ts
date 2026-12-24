@@ -1,10 +1,24 @@
 import {
+  boundMediaAwareToolPayload,
+  classifyMediaStepOutcome,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
   parseMediaToolStep,
   type MediaStepArtifactRef,
   type MediaStepCategory,
   type MediaStepMetadata,
+  type MediaStepOutcome,
 } from "./media-provenance.ts";
-export { parseMediaToolStep, type MediaStepArtifactRef, type MediaStepCategory, type MediaStepMetadata };
+export {
+  boundMediaAwareToolPayload,
+  classifyMediaStepOutcome,
+  isMediaToolName,
+  parseMediaToolStep,
+  type MediaStepArtifactRef,
+  type MediaStepCategory,
+  type MediaStepMetadata,
+  type MediaStepOutcome,
+};
 import {
   isCustomDecisionOptionId,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalStatus, type DecisionOption,
@@ -36,6 +50,8 @@ export interface ExecutionStepImage {
   artifactId?: string;
   name: string;
   mimeType?: string;
+  /** Distinguishes explicit input image reads from generated tool output paths. */
+  source?: "input" | "output";
 }
 
 export interface FileChangeItem {
@@ -327,6 +343,23 @@ function collectArtifactImagesFromValue(
   }
 }
 
+export function isPathWithinAuthorizedImageRoots(
+  canonicalPath: string,
+  authorizedRoots: readonly string[],
+): boolean {
+  const norm = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
+  const target = norm(canonicalPath);
+  if (!target) return false;
+  for (const rawRoot of authorizedRoots) {
+    const root = norm(rawRoot);
+    if (!root) continue;
+    if (target === root || target.startsWith(`${root}/`)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function extractToolImages(tool: Pick<ToolExecution, "name" | "label" | "input" | "output">): ExecutionStepImage[] {
   const lower = tool.name.trim().toLowerCase();
   const parsedInput = asRecord(tryParseJson(tool.input));
@@ -334,7 +367,7 @@ export function extractToolImages(tool: Pick<ToolExecution, "name" | "label" | "
   const out: ExecutionStepImage[] = [];
   const seen = new Set<string>();
 
-  const pushPath = (raw: string, requireImageExt: boolean) => {
+  const pushPath = (raw: string, requireImageExt: boolean, source: "input" | "output") => {
     const trimmed = raw.trim();
     if (!trimmed || trimmed.includes("\n") || trimmed.length > 4_096) return;
     if (requireImageExt && !isDisplayableImagePath(trimmed)) return;
@@ -344,6 +377,7 @@ export function extractToolImages(tool: Pick<ToolExecution, "name" | "label" | "
       kind: "path",
       path: trimmed,
       name: formatToolImageName(trimmed),
+      ...(source === "output" ? { source } : {}),
     });
   };
 
@@ -352,26 +386,26 @@ export function extractToolImages(tool: Pick<ToolExecution, "name" | "label" | "
     if (parsedInput) {
       for (const key of ["path", "file_path", "image_path", "filepath", "file"] as const) {
         const val = parsedInput[key];
-        if (typeof val === "string") pushPath(val, false);
+        if (typeof val === "string") pushPath(val, false, "input");
         else if (Array.isArray(val)) {
           for (const entry of val) {
-            if (typeof entry === "string") pushPath(entry, false);
+            if (typeof entry === "string") pushPath(entry, false, "input");
           }
         }
       }
     } else if (typeof tool.input === "string" && tool.input.trim()) {
-      pushPath(tool.input, false);
+      pushPath(tool.input, false, "input");
     }
     if (out.length === 0 && typeof tool.label === "string") {
       const m = tool.label.trim().match(/^查看图片\s+(.+)$/);
       if (m?.[1] && !m[1].endsWith("…") && !m[1].endsWith("...")) {
-        pushPath(m[1], false);
+        pushPath(m[1], false, "input");
       }
     }
   } else if (lower === "read" || lower === "read_file" || lower === "view_file" || lower === "fs_read") {
     const candidate = typeof parsedInput?.file_path === "string" ? parsedInput.file_path
       : typeof parsedInput?.path === "string" ? parsedInput.path : "";
-    if (candidate) pushPath(candidate, true);
+    if (candidate) pushPath(candidate, true, "input");
   } else if (lower === "reference_read" || lower === "keyline_read_reference" || lower.endsWith("__keyline_read_reference")) {
     const refId = typeof parsedInput?.id === "string" ? parsedInput.id.trim() : "";
     const outputRec = asRecord(parsedOutput);
@@ -391,19 +425,31 @@ export function extractToolImages(tool: Pick<ToolExecution, "name" | "label" | "
     }
   }
 
+  const subagentType = typeof parsedInput?.TypeName === "string"
+    ? parsedInput.TypeName.trim().toLowerCase()
+    : typeof parsedInput?.typeName === "string"
+      ? parsedInput.typeName.trim().toLowerCase()
+      : "";
+  const isTrustedNativeImageOutputTool =
+    lower === "image_generation"
+    || lower === "image_generation_call"
+    || lower === "image-generator"
+    || ((lower === "invoke_subagent" || lower === "subagent")
+      && (subagentType === "image-generator" || subagentType === "image_generator"));
+
   // Extract image artifacts returned in any tool output (e.g. browser_screenshot, artifact_publish, keyline_run_tool)
   if (parsedOutput !== undefined) {
     collectArtifactImagesFromValue(parsedOutput, out, seen, 0);
     const outputRec = asRecord(parsedOutput);
-    if (outputRec && (lower.includes("image") || lower === "invoke_subagent")) {
-      for (const key of ["path", "filePath", "file_path", "imagePath"] as const) {
-        if (typeof outputRec[key] === "string") pushPath(outputRec[key] as string, true);
+    if (outputRec && isTrustedNativeImageOutputTool) {
+      for (const key of ["saved_path", "savedPath", "path", "filePath", "file_path", "imagePath"] as const) {
+        if (typeof outputRec[key] === "string") pushPath(outputRec[key] as string, true, "output");
       }
       for (const key of ["paths", "files", "images"] as const) {
         const list = outputRec[key];
         if (Array.isArray(list)) {
           for (const entry of list) {
-            if (typeof entry === "string") pushPath(entry, true);
+            if (typeof entry === "string") pushPath(entry, true, "output");
           }
         }
       }
@@ -1331,18 +1377,29 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
     }
 
     if (itemType === "image_generation" || itemType === "image_generation_call") {
-      const prompt = typeof item.prompt === "string" && item.prompt.trim()
-        ? item.prompt.trim()
-        : (typeof item.revised_prompt === "string" ? item.revised_prompt.trim() : "");
+      const readField = (...vals: unknown[]): string => {
+        for (const v of vals) {
+          if (typeof v === "string" && v.trim()) return v.trim();
+        }
+        return "";
+      };
+      const prompt = readField(item.prompt, item.revised_prompt, item.revisedPrompt);
+      const model = readField(item.model);
+      const size = readField(item.size);
+      const quality = readField(item.quality);
+      const background = readField(item.background);
+      const outputFormat = readField(item.output_format, item.outputFormat);
       const inputObj: Record<string, unknown> = {
         ...(prompt ? { prompt } : {}),
-        ...(typeof item.model === "string" && item.model.trim() ? { model: item.model.trim() } : {}),
-        ...(typeof item.size === "string" && item.size.trim() ? { size: item.size.trim() } : {}),
-        ...(typeof item.quality === "string" && item.quality.trim() ? { quality: item.quality.trim() } : {}),
-        ...(typeof item.background === "string" && item.background.trim() ? { background: item.background.trim() } : {}),
-        ...(typeof item.output_format === "string" && item.output_format.trim() ? { output_format: item.output_format.trim() } : {}),
+        ...(model ? { model } : {}),
+        ...(size ? { size } : {}),
+        ...(quality ? { quality } : {}),
+        ...(background ? { background } : {}),
+        ...(outputFormat ? { output_format: outputFormat } : {}),
       };
-      const inputPayload = Object.keys(inputObj).length > 0 ? stringifyMaybe(inputObj) : undefined;
+      const inputPayload = Object.keys(inputObj).length > 0
+        ? boundMediaAwareToolPayload("image_generation", JSON.stringify(inputObj), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : undefined;
       const label = summarizeToolCallLabel("image_generation", inputObj);
       if (!isCompleted) {
         actions.push({
@@ -1353,15 +1410,29 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           ...(inputPayload ? { input: inputPayload } : {}),
         });
       } else {
-        const failed = item.status === "failed" || Boolean(item.error);
+        const statusRaw = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+        const failed = statusRaw === "failed"
+          || statusRaw === "cancelled"
+          || statusRaw === "canceled"
+          || statusRaw === "declined"
+          || statusRaw === "error"
+          || Boolean(item.error);
+        const revisedPrompt = readField(item.revised_prompt, item.revisedPrompt);
+        const rawResult = readField(item.result);
+        const resultAsPath = rawResult && rawResult.length <= 512 && !rawResult.startsWith("data:") && isDisplayableImagePath(rawResult)
+          ? rawResult
+          : "";
+        const savedPath = readField(item.saved_path, item.savedPath, item.path, resultAsPath);
         const outputObj: Record<string, unknown> = {
-          ...(typeof item.revised_prompt === "string" && item.revised_prompt.trim() ? { revised_prompt: item.revised_prompt.trim() } : {}),
-          ...(typeof item.model === "string" && item.model.trim() ? { model: item.model.trim() } : {}),
-          ...(typeof item.size === "string" && item.size.trim() ? { size: item.size.trim() } : {}),
-          ...(typeof item.path === "string" && item.path.trim() ? { path: item.path.trim() } : {}),
-          ...(typeof item.status === "string" ? { status: item.status } : {}),
+          ...(revisedPrompt ? { revised_prompt: revisedPrompt } : {}),
+          ...(model ? { model } : {}),
+          ...(size ? { size } : {}),
+          ...(savedPath ? { saved_path: savedPath, path: savedPath } : {}),
+          ...(typeof item.status === "string" && item.status.trim() ? { status: item.status.trim() } : {}),
         };
-        const outputPayload = Object.keys(outputObj).length > 0 ? stringifyMaybe(outputObj) : undefined;
+        const outputPayload = Object.keys(outputObj).length > 0
+          ? boundMediaAwareToolPayload("image_generation", JSON.stringify(outputObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+          : undefined;
         actions.push({
           type: "tool_end",
           id: itemId,
@@ -1900,8 +1971,8 @@ export function classifyToolExecution(
   // 5.5 Non-LLM media generation tools (Keyline media tools + native engine image generation)
   const mediaStep = parseMediaToolStep(
     tool.name,
-    parsedInput,
-    parsedOutput,
+    parsedInput ?? tool.input,
+    parsedOutput ?? tool.output,
     tool.status,
     tr,
     tool.label,
@@ -2048,19 +2119,30 @@ export function parseCliLogsToTrace(
           }
           case "tool_start": {
             promotePendingNarration();
+            const existingIdx = toolIndexById.get(action.id);
+            const prevStep = existingIdx !== undefined ? steps[existingIdx] : undefined;
+            const prevTool = prevStep?.tool;
+            const resolvedName = action.name || prevTool?.name || "tool";
+            let mergedInput = action.input || prevTool?.input;
+            if (prevTool?.input && action.input && (resolvedName === "image_generation" || isMediaToolName(resolvedName, action.input))) {
+              const prevObj = asRecord(tryParseJson(prevTool.input));
+              const nextObj = asRecord(tryParseJson(action.input));
+              if (prevObj && nextObj) {
+                mergedInput = boundMediaAwareToolPayload(resolvedName, JSON.stringify({ ...prevObj, ...nextObj }), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES);
+              }
+            }
             const toolExec: ToolExecution = {
               id: action.id,
-              name: action.name,
-              label: action.label,
-              input: action.input,
+              name: resolvedName,
+              label: action.label || prevTool?.label,
+              input: mergedInput,
               status: "running",
-              startedAt: entry.createdAt,
-              order: seq,
+              startedAt: prevTool?.startedAt ?? entry.createdAt,
+              order: prevStep?.order ?? seq,
             };
-            const existingIdx = toolIndexById.get(action.id);
-            const classified = classifyToolExecution(toolExec, seq, tr);
+            const classified = classifyToolExecution(toolExec, toolExec.order ?? seq, tr);
             if (existingIdx !== undefined) {
-              steps[existingIdx] = { ...steps[existingIdx]!, ...classified, order: steps[existingIdx]!.order };
+              steps[existingIdx] = classified;
             } else {
               toolIndexById.set(action.id, steps.length);
               steps.push(classified);
@@ -2083,11 +2165,11 @@ export function parseCliLogsToTrace(
             const prevTool = prevStep?.tool;
             const resolvedName = action.name || prevTool?.name || "tool";
             let mergedInput = action.input || prevTool?.input;
-            if (resolvedName === "image_generation" && prevTool?.input && action.input) {
+            if (prevTool?.input && action.input && (resolvedName === "image_generation" || isMediaToolName(resolvedName, action.input))) {
               const prevObj = asRecord(tryParseJson(prevTool.input));
               const nextObj = asRecord(tryParseJson(action.input));
               if (prevObj && nextObj) {
-                mergedInput = stringifyMaybe({ ...prevObj, ...nextObj });
+                mergedInput = boundMediaAwareToolPayload(resolvedName, JSON.stringify({ ...prevObj, ...nextObj }), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES);
               }
             }
             const mergedTool: ToolExecution = {
@@ -2400,12 +2482,7 @@ export function summarizeExecutionTrace(
   let fileChangeCount = 0;
   let fileReadCount = 0;
   let imageViewCount = 0;
-  let mediaImageCount = 0;
-  let mediaVideoCount = 0;
-  let mediaMusicCount = 0;
-  let mediaSpeechCount = 0;
-  let mediaJobCount = 0;
-  let mediaFailedCount = 0;
+  const logicalMedia = new Map<string, { kind: MediaStepCategory; outcome: MediaStepOutcome }>();
   let webSearchCount = 0;
   let otherToolCount = 0;
   let approvedApprovalCount = 0;
@@ -2419,16 +2496,32 @@ export function summarizeExecutionTrace(
       case "file_change": fileChangeCount += step.files?.length || 1; break;
       case "file_read": fileReadCount += 1; break;
       case "image_view": imageViewCount += 1; break;
-      case "media_gen":
-        if (step.status === "failed") mediaFailedCount += 1;
-        switch (step.mediaMeta?.kind) {
-          case "image": mediaImageCount += 1; break;
-          case "video": mediaVideoCount += 1; break;
-          case "music": mediaMusicCount += 1; break;
-          case "speech": mediaSpeechCount += 1; break;
-          default: mediaJobCount += 1; break;
+      case "media_gen": {
+        const meta = step.mediaMeta;
+        const stepKind: MediaStepCategory = meta?.kind ?? "job";
+        const stepOutcome = classifyMediaStepOutcome(step.status, meta);
+        const key = meta?.jobId
+          ? `job:${meta.jobId}`
+          : meta?.artifact?.id
+            ? `art:${meta.artifact.id}`
+            : `step:${step.id}`;
+        const prev = logicalMedia.get(key);
+        if (!prev) {
+          logicalMedia.set(key, { kind: stepKind, outcome: stepOutcome });
+        } else {
+          const mergedKind: MediaStepCategory = prev.kind === "job" && stepKind !== "job" ? stepKind : prev.kind;
+          const mergedOutcome: MediaStepOutcome =
+            prev.outcome === "delivered" || stepOutcome === "delivered"
+              ? "delivered"
+              : stepOutcome === "failed"
+                ? "failed"
+                : prev.outcome === "failed" && stepOutcome !== "running"
+                  ? "failed"
+                  : stepOutcome;
+          logicalMedia.set(key, { kind: mergedKind, outcome: mergedOutcome });
         }
         break;
+      }
       case "web_search": webSearchCount += 1; break;
       case "approval":
         if (step.approvalStatus === "rejected") rejectedApprovalCount += 1;
@@ -2447,29 +2540,63 @@ export function summarizeExecutionTrace(
   }
 
   const parts: string[] = [];
-  const totalMediaCount = mediaImageCount + mediaVideoCount + mediaMusicCount + mediaSpeechCount + mediaJobCount;
-  if (totalMediaCount > 0) {
-    const activeMediaKinds = [
-      mediaImageCount > 0,
-      mediaVideoCount > 0,
-      mediaMusicCount > 0,
-      mediaSpeechCount > 0,
-      mediaJobCount > 0,
-    ].filter(Boolean).length;
-    if (mediaFailedCount === totalMediaCount) {
-      if (activeMediaKinds === 1 && mediaVideoCount > 0) parts.push(tr("视频生成失败", "Video generation failed"));
-      else if (activeMediaKinds === 1 && mediaImageCount > 0) parts.push(tr("图片生成失败", "Image generation failed"));
-      else if (activeMediaKinds === 1 && mediaMusicCount > 0) parts.push(tr("音乐生成失败", "Music generation failed"));
-      else if (activeMediaKinds === 1 && mediaSpeechCount > 0) parts.push(tr("语音合成失败", "Speech synthesis failed"));
-      else parts.push(tr("媒体生成失败", "Media generation failed"));
-    } else if (activeMediaKinds === 1) {
-      if (mediaImageCount > 0) parts.push(tr(`生成 ${mediaImageCount} 张图片`, `Generated ${mediaImageCount} image${mediaImageCount === 1 ? "" : "s"}`));
-      else if (mediaVideoCount > 0) parts.push(tr(`生成 ${mediaVideoCount} 段视频`, `Generated ${mediaVideoCount} video${mediaVideoCount === 1 ? "" : "s"}`));
-      else if (mediaMusicCount > 0) parts.push(tr(`生成 ${mediaMusicCount} 首音乐`, `Generated ${mediaMusicCount} track${mediaMusicCount === 1 ? "" : "s"}`));
-      else if (mediaSpeechCount > 0) parts.push(tr(`合成 ${mediaSpeechCount} 段语音`, `Synthesized ${mediaSpeechCount} audio clip${mediaSpeechCount === 1 ? "" : "s"}`));
-      else parts.push(tr(`查询 ${mediaJobCount} 次媒体进度`, `Checked ${mediaJobCount} media job${mediaJobCount === 1 ? "" : "s"}`));
-    } else {
-      parts.push(tr(`生成 ${totalMediaCount} 项媒体`, `Generated ${totalMediaCount} media items`));
+  if (logicalMedia.size > 0) {
+    const deliveredCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
+    const queuedCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
+    const failedCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
+    let deliveredTotal = 0;
+    let queuedTotal = 0;
+    let failedTotal = 0;
+    for (const item of logicalMedia.values()) {
+      if (item.outcome === "delivered") {
+        deliveredCounts[item.kind] += 1;
+        deliveredTotal += 1;
+      } else if (item.outcome === "failed") {
+        failedCounts[item.kind] += 1;
+        failedTotal += 1;
+      } else {
+        queuedCounts[item.kind] += 1;
+        queuedTotal += 1;
+      }
+    }
+
+    if (deliveredTotal > 0) {
+      const deliveredKinds = (Object.values(deliveredCounts).filter((n) => n > 0)).length;
+      if (deliveredKinds === 1) {
+        if (deliveredCounts.image > 0) parts.push(tr(`生成 ${deliveredCounts.image} 张图片`, `Generated ${deliveredCounts.image} image${deliveredCounts.image === 1 ? "" : "s"}`));
+        else if (deliveredCounts.video > 0) parts.push(tr(`生成 ${deliveredCounts.video} 段视频`, `Generated ${deliveredCounts.video} video${deliveredCounts.video === 1 ? "" : "s"}`));
+        else if (deliveredCounts.music > 0) parts.push(tr(`生成 ${deliveredCounts.music} 首音乐`, `Generated ${deliveredCounts.music} track${deliveredCounts.music === 1 ? "" : "s"}`));
+        else if (deliveredCounts.speech > 0) parts.push(tr(`合成 ${deliveredCounts.speech} 段语音`, `Synthesized ${deliveredCounts.speech} audio clip${deliveredCounts.speech === 1 ? "" : "s"}`));
+        else parts.push(tr(`完成 ${deliveredCounts.job} 项媒体任务`, `Completed ${deliveredCounts.job} media job${deliveredCounts.job === 1 ? "" : "s"}`));
+      } else {
+        parts.push(tr(`生成 ${deliveredTotal} 项媒体`, `Generated ${deliveredTotal} media items`));
+      }
+    }
+
+    if (queuedTotal > 0) {
+      const queuedKinds = (Object.values(queuedCounts).filter((n) => n > 0)).length;
+      if (queuedKinds === 1) {
+        if (queuedCounts.video > 0) parts.push(tr(`${queuedCounts.video} 段视频排队生成中`, `${queuedCounts.video} video${queuedCounts.video === 1 ? "" : "s"} queued`));
+        else if (queuedCounts.music > 0) parts.push(tr(`${queuedCounts.music} 首音乐排队生成中`, `${queuedCounts.music} track${queuedCounts.music === 1 ? "" : "s"} queued`));
+        else if (queuedCounts.image > 0) parts.push(tr(`${queuedCounts.image} 张图片生成中`, `${queuedCounts.image} image${queuedCounts.image === 1 ? "" : "s"} generating`));
+        else if (queuedCounts.speech > 0) parts.push(tr(`${queuedCounts.speech} 段语音合成中`, `${queuedCounts.speech} audio clip${queuedCounts.speech === 1 ? "" : "s"} synthesizing`));
+        else parts.push(tr(`${queuedCounts.job} 项媒体排队生成中`, `${queuedCounts.job} media job${queuedCounts.job === 1 ? "" : "s"} queued`));
+      } else {
+        parts.push(tr(`${queuedTotal} 项媒体排队生成中`, `${queuedTotal} media items queued`));
+      }
+    }
+
+    if (failedTotal > 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0) {
+        const failedKinds = (Object.values(failedCounts).filter((n) => n > 0)).length;
+        if (failedKinds === 1 && failedCounts.video > 0) parts.push(tr("视频生成失败", "Video generation failed"));
+        else if (failedKinds === 1 && failedCounts.image > 0) parts.push(tr("图片生成失败", "Image generation failed"));
+        else if (failedKinds === 1 && failedCounts.music > 0) parts.push(tr("音乐生成失败", "Music generation failed"));
+        else if (failedKinds === 1 && failedCounts.speech > 0) parts.push(tr("语音合成失败", "Speech synthesis failed"));
+        else parts.push(tr("媒体生成失败", "Media generation failed"));
+      } else {
+        parts.push(tr(`${failedTotal} 项媒体失败`, `${failedTotal} media failed`));
+      }
     }
   }
   if (commandCount > 0) parts.push(tr(`运行 ${commandCount} 条命令`, `Ran ${commandCount} command${commandCount === 1 ? "" : "s"}`));

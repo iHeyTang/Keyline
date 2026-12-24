@@ -414,6 +414,155 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
     assert.equal(singleMsgPreflight.payload.conversation.messages.length, 1);
     assert.equal(singleMsgPreflight.payload.conversation.messages[0].id, `msg:root-reply:${matter.id}`);
     assert.equal(singleMsgPreflight.payload.conversation.messages[0].role, "assistant");
+
+    // 8. Share step summaries must NEVER leak media prompt / speech script or crash on non-string modelLabel,
+    // and queued async video receipts must not be reported as completed.
+    const mediaMatter = store.createBackgroundTask({
+      requestId: "req-share-media-privacy",
+      orgId: orgId ?? undefined,
+      title: "音视频制作",
+      text: "帮我生成语音和视频",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const mediaRun = store.begin(
+      { requestId: "run-share-media-privacy", channelId: "channel:general" },
+      "帮我生成语音和视频",
+      mediaMatter.id,
+    );
+    const confidentialScript = "机密口播稿：下周三发布内部代号星河计划，切勿外传。";
+    store.toolStart(
+      mediaRun.id,
+      "speech-priv-1",
+      "mcp__keyline__keyline_generate_speech",
+      `合成语音 · ${confidentialScript}`,
+      JSON.stringify({ text: confidentialScript, model: "seed-audio-1.5-tts" }),
+    );
+    store.toolEnd(
+      mediaRun.id,
+      "speech-priv-1",
+      "mcp__keyline__keyline_generate_speech",
+      undefined,
+      JSON.stringify({
+        model: "seed-audio-1.5-tts",
+        artifact: {
+          id: "art-priv-speech",
+          name: "narration.mp3",
+          mimeType: "audio/mpeg",
+          size: 4096,
+          mediaProvenance: { provider: "keyline", kind: "speech", model: "seed-audio-1.5-tts", modelLabel: 12345 },
+        },
+      }),
+      { status: "completed" },
+    );
+    store.toolStart(
+      mediaRun.id,
+      "video-queued-1",
+      "mcp__keyline__keyline_generate_video",
+      "生成视频 · 内部未公开产品演示镜头",
+      JSON.stringify({ prompt: "内部未公开产品演示镜头", model: "seedance-2.6", durationSec: 5 }),
+    );
+    store.toolEnd(
+      mediaRun.id,
+      "video-queued-1",
+      "mcp__keyline__keyline_generate_video",
+      undefined,
+      JSON.stringify({ status: "queued", jobId: "vid-q-9", model: "seedance-2.6", resumable: true }),
+      { status: "completed" },
+    );
+    store.saveAssistant(mediaRun.id, mediaRun.assistantId, "已提交语音与视频生成任务。");
+    store.finish(mediaRun.id, "completed");
+
+    const mediaSharePreflight = await engine.handle("share_view_preflight_conversation", {
+      sourceType: "matter",
+      rootTaskId: mediaMatter.id,
+      selectedMessageIds: [`msg:root-reply:${mediaMatter.id}`],
+      includeStepSummaries: true,
+      includeInlineTools: false,
+      includeArtifacts: false,
+    });
+    const serializedShare = JSON.stringify(mediaSharePreflight.payload);
+    assert.equal(serializedShare.includes("机密口播稿"), false, "Speech script must never leak into share step summaries");
+    assert.equal(serializedShare.includes("星河计划"), false, "Confidential script keywords must not appear in shared payload");
+    assert.equal(serializedShare.includes("内部未公开产品演示镜头"), false, "Video prompt must not leak into share step summaries");
+    const sharedSteps = mediaSharePreflight.payload.conversation.messages[0].steps ?? [];
+    assert.equal(sharedSteps.length, 2);
+    assert.equal(sharedSteps[0].label, "合成语音 [Keyline · Seed-Audio 1.5 旁白]");
+    assert.equal(sharedSteps[0].status, "completed");
+    assert.equal(sharedSteps[1].label, "生成视频（排队中） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[1].status, "running");
+
+    // 9. run_tool_image_read must reject arbitrary MCP/subagent output paths AND native output paths outside authorized roots
+    const outsideDir = mkdtempSync(join(tmpdir(), "keyline-outside-secret-"));
+    const workspaceDir = mkdtempSync(join(tmpdir(), "keyline-allowed-workspace-"));
+    const outsidePng = join(outsideDir, "secret.png");
+    const workspacePng = join(workspaceDir, "generated.png");
+    const pngBytes = Buffer.from(ONE_PX_PNG_BASE64, "base64");
+    writeFileSync(outsidePng, pngBytes);
+    writeFileSync(workspacePng, pngBytes);
+    try {
+      const secRun = store.begin(
+        { requestId: "run-tool-img-sec", channelId: "channel:general" },
+        "测试图片读取边界",
+      );
+      store.db.prepare("UPDATE runs SET workspace_path = ? WHERE id = ?").run(workspaceDir, secRun.id);
+      store.toolEnd(
+        secRun.id,
+        "evil-mcp",
+        "mcp__evil__fetch_image",
+        undefined,
+        JSON.stringify({ path: outsidePng }),
+        { status: "completed" },
+      );
+      store.toolEnd(
+        secRun.id,
+        "generic-sub",
+        "invoke_subagent",
+        undefined,
+        JSON.stringify({ path: outsidePng }),
+        { status: "completed", input: JSON.stringify({ TypeName: "research", Prompt: "inspect" }) },
+      );
+      store.toolEnd(
+        secRun.id,
+        "native-outside",
+        "image_generation",
+        undefined,
+        JSON.stringify({ savedPath: outsidePng }),
+        { status: "completed", input: JSON.stringify({ prompt: "cat" }) },
+      );
+      store.toolEnd(
+        secRun.id,
+        "native-inside",
+        "image_generation",
+        undefined,
+        JSON.stringify({ savedPath: workspacePng }),
+        { status: "completed", input: JSON.stringify({ prompt: "cat" }) },
+      );
+      store.finish(secRun.id, "completed");
+
+      await assert.rejects(
+        async () => engine.handle("run_tool_image_read", { runId: secRun.id, toolCallId: "evil-mcp", path: outsidePng }),
+        /无权读取该图片路径/,
+      );
+      await assert.rejects(
+        async () => engine.handle("run_tool_image_read", { runId: secRun.id, toolCallId: "generic-sub", path: outsidePng }),
+        /无权读取该图片路径/,
+      );
+      await assert.rejects(
+        async () => engine.handle("run_tool_image_read", { runId: secRun.id, toolCallId: "native-outside", path: outsidePng }),
+        /无权读取该图片路径/,
+      );
+      const okSlice = await engine.handle("run_tool_image_read", {
+        runId: secRun.id,
+        toolCallId: "native-inside",
+        path: workspacePng,
+      });
+      assert.equal(okSlice.mimeType, "image/png");
+      assert.equal(okSlice.base64, ONE_PX_PNG_BASE64);
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+      rmSync(workspaceDir, { recursive: true, force: true });
+    }
   } finally {
     await engine.close();
     store.close();

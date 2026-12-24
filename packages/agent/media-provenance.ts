@@ -1,6 +1,7 @@
 export type OfficialMediaKind = "image" | "video" | "music" | "speech";
 export type MediaStepCategory = OfficialMediaKind | "job";
 export type MediaStepProvider = "keyline" | "native";
+export type MediaStepOutcome = "running" | "queued" | "failed" | "delivered";
 
 export interface MediaStepArtifactRef {
   id: string;
@@ -42,6 +43,8 @@ export interface MediaStepMetadata {
   jobId?: string;
   jobStatus?: string;
   isJobPoll?: boolean;
+  /** Optional non-fatal warning message returned by the media service (e.g. fallback notice). */
+  warning?: string;
   /** Generated artifact metadata for direct open/play in details drawer. */
   artifact?: MediaStepArtifactRef;
 }
@@ -246,9 +249,9 @@ export function hasAnyEnabledMedia(catalog: MediaCatalogSnapshot | null | undefi
 }
 
 export function formatMediaModelLabel(modelId: string, displayName?: string): string {
-  const custom = displayName?.trim();
+  const custom = typeof displayName === "string" ? displayName.trim() : "";
   if (custom) return custom;
-  const clean = modelId.trim();
+  const clean = typeof modelId === "string" ? modelId.trim() : "";
   if (!clean) return "";
   const lower = clean.toLowerCase();
   if (KNOWN_MODEL_LABELS[lower]) return KNOWN_MODEL_LABELS[lower]!;
@@ -546,9 +549,28 @@ function extractMediaArtifactRef(output?: Record<string, unknown>): MediaStepArt
   const size = typeof art.size === "number" && Number.isFinite(art.size) ? Math.max(0, art.size) : 0;
   if (!id || !name || !mimeType) return undefined;
   const provRec = asRecord(art.mediaProvenance);
-  const mediaProvenance = provRec && provRec.provider === "keyline" && typeof provRec.model === "string"
-    ? provRec as unknown as ArtifactMediaProvenance
-    : undefined;
+  let mediaProvenance: ArtifactMediaProvenance | undefined;
+  if (provRec && provRec.provider === "keyline" && typeof provRec.model === "string" && provRec.model.trim()) {
+    const rawKind = provRec.kind;
+    const kind: OfficialMediaKind =
+      rawKind === "image" || rawKind === "video" || rawKind === "music" || rawKind === "speech"
+        ? rawKind
+        : (mimeType.startsWith("video/") ? "video" : mimeType.startsWith("audio/") ? "speech" : "image");
+    mediaProvenance = {
+      provider: "keyline",
+      kind,
+      model: provRec.model.trim(),
+      ...(typeof provRec.modelLabel === "string" && provRec.modelLabel.trim()
+        ? { modelLabel: provRec.modelLabel.trim() }
+        : {}),
+      ...(typeof provRec.costCny === "number" && Number.isFinite(provRec.costCny)
+        ? { costCny: provRec.costCny }
+        : {}),
+      ...(typeof provRec.source === "string" && provRec.source.trim()
+        ? { source: provRec.source.trim() }
+        : {}),
+    };
+  }
   return {
     id,
     name,
@@ -562,6 +584,360 @@ function pushUniqueSpec(specs: string[], value: string | undefined): void {
   if (!value?.trim()) return;
   const clean = value.trim();
   if (!specs.includes(clean)) specs.push(clean);
+}
+
+const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(text: string): number {
+  return utf8Encoder.encode(text).length;
+}
+
+function sliceUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  if (utf8ByteLength(text) <= maxBytes) return text;
+  if (maxBytes <= 3) return "…";
+  const targetBytes = maxBytes - 3;
+  let bytes = 0;
+  let endIdx = 0;
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)!;
+    const step = cp > 0xffff ? 2 : 1;
+    const charBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + charBytes > targetBytes) break;
+    bytes += charBytes;
+    i += step;
+    endIdx = i;
+  }
+  return `${text.slice(0, endIdx)}…`;
+}
+
+export const MEDIA_TOOL_MAX_PAYLOAD_BYTES = 16_384;
+export const MEDIA_TOOL_PAGE_PREVIEW_INPUT_BYTES = 1_200;
+export const MEDIA_TOOL_PAGE_PREVIEW_OUTPUT_BYTES = 1_600;
+
+export const MEDIA_TOOL_CANDIDATE_SQL_NAMES = [
+  "keyline_generate_image",
+  "keyline_generate_video",
+  "keyline_generate_music",
+  "keyline_generate_speech",
+  "keyline_get_media_job",
+  "mcp__keyline__keyline_generate_image",
+  "mcp__keyline__keyline_generate_video",
+  "mcp__keyline__keyline_generate_music",
+  "mcp__keyline__keyline_generate_speech",
+  "mcp__keyline__keyline_get_media_job",
+  "mcp_keyline_keyline_generate_image",
+  "mcp_keyline_keyline_generate_video",
+  "mcp_keyline_keyline_generate_music",
+  "mcp_keyline_keyline_generate_speech",
+  "mcp_keyline_keyline_get_media_job",
+  "image_generation",
+  "image_generation_call",
+  "image-generator",
+  "image_generator",
+  "generate_image",
+  "create_image",
+  "call_mcp_tool",
+  "invoke_subagent",
+  "subagent",
+] as const;
+
+const DIRECT_NATIVE_MEDIA_NAMES = new Set([
+  "image_generation",
+  "image_generation_call",
+  "image-generator",
+  "image_generator",
+  "generate_image",
+  "create_image",
+]);
+
+function decodeJsonStringLiteral(raw: string): string {
+  try {
+    return JSON.parse(`"${raw}"`) as string;
+  } catch {
+    return raw.replace(/\\n/g, "\n").replace(/\\"/g, "\"").replace(/\\\\/g, "\\");
+  }
+}
+
+function salvageJsonFieldString(raw: string, key: string): string | undefined {
+  const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
+  const m = re.exec(raw);
+  if (m?.[1] !== undefined) {
+    const decoded = decodeJsonStringLiteral(m[1]).trim();
+    if (decoded) return decoded;
+  }
+  return undefined;
+}
+
+function salvageTruncatedJsonFieldString(raw: string, key: string): string | undefined {
+  const exact = salvageJsonFieldString(raw, key);
+  if (exact) return exact;
+  // Recover truncated long prompt/text field whose closing quote was sliced off.
+  const openRe = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.){1,1600})`);
+  const m = openRe.exec(raw);
+  if (m?.[1]) {
+    const decoded = decodeJsonStringLiteral(m[1].replace(/\\$/, "")).trim();
+    if (decoded) return decoded;
+  }
+  return undefined;
+}
+
+function salvageJsonFieldNumber(raw: string, key: string): number | undefined {
+  const re = new RegExp(`"${key}"\\s*:\\s*(-?\\d+(?:\\.\\d+)?)`);
+  const m = re.exec(raw);
+  if (m?.[1]) {
+    const num = Number(m[1]);
+    if (Number.isFinite(num)) return num;
+  }
+  return undefined;
+}
+
+function salvageJsonFieldBoolean(raw: string, key: string): boolean | undefined {
+  const re = new RegExp(`"${key}"\\s*:\\s*(true|false)`);
+  const m = re.exec(raw);
+  if (m?.[1] === "true") return true;
+  if (m?.[1] === "false") return false;
+  return undefined;
+}
+
+/**
+ * Recovers key metadata fields from historical tool payloads that were raw-sliced
+ * mid-JSON by older fixed-byte truncation.
+ */
+export function salvageTruncatedMediaJson(raw: string): Record<string, unknown> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith("{")) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const key of [
+    "ServerName", "server", "ToolName", "tool", "TypeName", "typeName", "Role", "role",
+    "model", "Model", "aspectRatio", "aspect_ratio", "resolution", "size", "quality",
+    "background", "outputFormat", "output_format", "contentType", "voice", "jobId",
+    "mediaKind", "status", "warning", "saved_path", "savedPath", "path",
+  ]) {
+    const val = salvageJsonFieldString(trimmed, key);
+    if (val !== undefined) out[key] = val;
+  }
+  for (const key of ["prompt", "Prompt", "text", "lyrics", "instructions", "revised_prompt", "revisedPrompt", "brief"]) {
+    const val = salvageTruncatedJsonFieldString(trimmed, key);
+    if (val !== undefined) out[key] = val;
+  }
+  for (const key of ["durationSec", "durationMs", "speed", "charCount"]) {
+    const val = salvageJsonFieldNumber(trimmed, key);
+    if (val !== undefined) out[key] = val;
+  }
+  const instrumental = salvageJsonFieldBoolean(trimmed, "instrumental");
+  if (instrumental !== undefined) out.instrumental = instrumental;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseOrSalvageMediaRecord(value: Record<string, unknown> | string | undefined): Record<string, unknown> | undefined {
+  if (!value) return undefined;
+  if (typeof value === "string") {
+    return tryParseJsonRecord(value) ?? salvageTruncatedMediaJson(value);
+  }
+  return asRecord(value);
+}
+
+export function isMediaToolName(
+  rawName: string,
+  rawInput?: Record<string, unknown> | string,
+): boolean {
+  const lower = rawName.trim().toLowerCase();
+  if (!lower) return false;
+  if (DIRECT_NATIVE_MEDIA_NAMES.has(lower)) return true;
+  const parsedInput = parseOrSalvageMediaRecord(rawInput);
+  if (canonicalOfficialMediaToolName(rawName, parsedInput)) return true;
+  if (lower === "invoke_subagent" || lower === "subagent") {
+    const subType = readString(parsedInput, "TypeName", "typeName")?.toLowerCase();
+    if (subType === "image-generator" || subType === "image_generator") return true;
+  }
+  return false;
+}
+
+const LONG_MEDIA_TEXT_KEYS = new Set([
+  "prompt", "Prompt", "text", "lyrics", "instructions",
+  "revised_prompt", "revisedPrompt", "brief", "description",
+]);
+
+const HUGE_BINARY_MEDIA_KEYS = new Set([
+  "result", "b64_json", "b64Json", "data", "imageBase64", "audioBase64",
+]);
+
+const PRESERVED_MEDIA_META_KEYS = new Set([
+  "ServerName", "server", "ToolName", "tool", "TypeName", "typeName", "Role", "role",
+  "model", "Model", "aspectRatio", "aspect_ratio", "resolution", "size", "quality",
+  "background", "outputFormat", "output_format", "durationSec", "durationMs", "voice",
+  "speed", "instrumental", "jobId", "mediaKind", "status", "usage", "artifact",
+  "warning", "saved_path", "savedPath", "path", "paths", "charCount", "contentType", "error",
+]);
+
+function looksLikeShortLocalImagePath(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 512 || trimmed.startsWith("data:")) return false;
+  return /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i.test(trimmed);
+}
+
+function compactMediaValue(value: unknown, maxFieldChars: number, depth = 0): unknown {
+  if (depth > 4 || value === null || value === undefined) return value;
+  if (Array.isArray(value)) {
+    return value.slice(0, 12).map((item) => {
+      const rec = asRecord(item);
+      if (rec?.type === "text" && typeof rec.text === "string") {
+        const inner = tryParseJsonRecord(rec.text);
+        if (inner) {
+          return { ...rec, text: JSON.stringify(compactMediaValue(inner, maxFieldChars, depth + 1)) };
+        }
+        return {
+          ...rec,
+          text: rec.text.length > maxFieldChars ? `${rec.text.slice(0, Math.max(1, maxFieldChars - 1))}…` : rec.text,
+        };
+      }
+      return compactMediaValue(item, maxFieldChars, depth + 1);
+    });
+  }
+  const rec = asRecord(value);
+  if (!rec) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rec)) {
+    if (HUGE_BINARY_MEDIA_KEYS.has(key) && typeof val === "string" && val.length > 512 && !looksLikeShortLocalImagePath(val)) {
+      continue;
+    }
+    if ((key === "Arguments" || key === "arguments") && typeof val === "string") {
+      const parsedArgs = tryParseJsonRecord(val);
+      if (parsedArgs) {
+        out[key] = compactMediaValue(parsedArgs, maxFieldChars, depth + 1);
+        continue;
+      }
+    }
+    if (LONG_MEDIA_TEXT_KEYS.has(key) && typeof val === "string") {
+      out[key] = val.length > maxFieldChars
+        ? `${val.slice(0, Math.max(1, maxFieldChars - 1))}…`
+        : val;
+      continue;
+    }
+    if (typeof val === "string" && val.length > Math.max(maxFieldChars, 512) && !PRESERVED_MEDIA_META_KEYS.has(key)) {
+      out[key] = `${val.slice(0, Math.max(1, maxFieldChars - 1))}…`;
+      continue;
+    }
+    if (val && typeof val === "object") {
+      out[key] = compactMediaValue(val, maxFieldChars, depth + 1);
+      continue;
+    }
+    out[key] = val;
+  }
+  return out;
+}
+
+function buildMinimalMediaJsonFallback(rec: Record<string, unknown>, maxPromptChars = 80): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rec)) {
+    if (key === "Arguments" || key === "arguments") {
+      const argsRec = tryParseJsonRecord(val);
+      if (argsRec) out[key] = buildMinimalMediaJsonFallback(argsRec, maxPromptChars);
+      continue;
+    }
+    if (PRESERVED_MEDIA_META_KEYS.has(key)) {
+      out[key] = val;
+      continue;
+    }
+    if (LONG_MEDIA_TEXT_KEYS.has(key) && typeof val === "string") {
+      out[key] = val.length > maxPromptChars ? `${val.slice(0, Math.max(1, maxPromptChars - 1))}…` : val;
+    }
+  }
+  return out;
+}
+
+/**
+ * Bounds a tool's input or output string while keeping media-tool JSON valid and
+ * preserving all model/spec/cost/artifact metadata keys intact.
+ */
+export function boundMediaAwareToolPayload(
+  toolName: string,
+  rawText: string,
+  defaultMaxBytes: number,
+  mediaMaxBytes = MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+): string {
+  if (!rawText) return rawText;
+  if (!isMediaToolName(toolName, rawText)) {
+    return sliceUtf8Bytes(rawText, defaultMaxBytes);
+  }
+  if (utf8ByteLength(rawText) <= mediaMaxBytes) {
+    return rawText;
+  }
+  const parsed = tryParseJsonRecord(rawText);
+  if (parsed) {
+    const budgets = [
+      Math.min(2_400, Math.max(200, Math.floor(mediaMaxBytes / 4))),
+      600,
+      240,
+      120,
+      48,
+    ];
+    for (const maxFieldChars of budgets) {
+      const compacted = compactMediaValue(parsed, maxFieldChars, 0);
+      const serialized = JSON.stringify(compacted);
+      if (utf8ByteLength(serialized) <= mediaMaxBytes) {
+        return serialized;
+      }
+    }
+    const minimal = JSON.stringify(buildMinimalMediaJsonFallback(parsed, 80));
+    if (utf8ByteLength(minimal) <= mediaMaxBytes) {
+      return minimal;
+    }
+    return JSON.stringify(buildMinimalMediaJsonFallback(parsed, 0));
+  }
+  return sliceUtf8Bytes(rawText, mediaMaxBytes);
+}
+
+/**
+ * Produces a compact structured preview of a media tool execution for paged history
+ * first paint, marking `outputDeferred: true` whenever full input/output was trimmed.
+ */
+export function compactMediaToolForPagePreview<T extends { name: string; input?: string; output?: string; outputDeferred?: true }>(
+  tool: T,
+): T {
+  let trimmed = false;
+  let input = tool.input;
+  if (typeof input === "string" && input.length > 0) {
+    const compacted = boundMediaAwareToolPayload(tool.name, input, MEDIA_TOOL_PAGE_PREVIEW_INPUT_BYTES, MEDIA_TOOL_PAGE_PREVIEW_INPUT_BYTES);
+    if (compacted !== input) {
+      trimmed = true;
+      input = compacted;
+    }
+  }
+  let output = tool.output;
+  if (typeof output === "string" && output.length > 0) {
+    const compacted = boundMediaAwareToolPayload(tool.name, output, MEDIA_TOOL_PAGE_PREVIEW_OUTPUT_BYTES, MEDIA_TOOL_PAGE_PREVIEW_OUTPUT_BYTES);
+    if (compacted !== output) {
+      trimmed = true;
+      output = compacted;
+    }
+  }
+  return {
+    ...tool,
+    ...(input !== undefined ? { input } : {}),
+    ...(output !== undefined ? { output } : {}),
+    ...(trimmed || tool.outputDeferred ? { outputDeferred: true as const } : {}),
+  };
+}
+
+export function classifyMediaStepOutcome(
+  status: "running" | "completed" | "failed",
+  meta?: Pick<MediaStepMetadata, "jobStatus" | "isJobPoll" | "artifact">,
+): MediaStepOutcome {
+  if (status === "failed") return "failed";
+  const js = typeof meta?.jobStatus === "string" ? meta.jobStatus.trim().toLowerCase() : "";
+  if (js === "failed" || js === "expired" || js === "cancelled" || js === "canceled" || js === "declined" || js === "error") {
+    return "failed";
+  }
+  if (status === "running") return "running";
+  if (js === "queued" || js === "pending" || js === "in_progress" || js === "processing" || js === "running") {
+    return "queued";
+  }
+  if (meta?.isJobPoll && !meta?.artifact && js !== "completed" && js !== "succeeded") {
+    return "queued";
+  }
+  return "delivered";
 }
 
 export function canonicalOfficialMediaToolName(
@@ -609,15 +985,17 @@ function resolveJobActionLabel(
 
 export function parseMediaToolStep(
   rawName: string,
-  rawInput?: Record<string, unknown>,
-  rawOutput?: Record<string, unknown>,
+  rawInput?: Record<string, unknown> | string,
+  rawOutput?: Record<string, unknown> | string,
   status: "running" | "completed" | "failed" = "completed",
   tr: MediaTextTranslator = defaultMediaTranslator,
   fallbackLabel?: string,
 ): MediaToolStepPresentation | undefined {
-  const input = unwrapMediaInput(rawInput);
-  const output = unwrapMediaOutput(rawOutput);
-  const canonical = canonicalOfficialMediaToolName(rawName, rawInput);
+  const inputRecord = parseOrSalvageMediaRecord(rawInput);
+  const outputRecord = parseOrSalvageMediaRecord(rawOutput);
+  const input = unwrapMediaInput(inputRecord);
+  const output = unwrapMediaOutput(outputRecord);
+  const canonical = canonicalOfficialMediaToolName(rawName, inputRecord);
 
   if (canonical) {
     const spec = KEYLINE_MEDIA_TOOL_MAP[canonical]!;
@@ -632,15 +1010,19 @@ export function parseMediaToolStep(
       else if (jobKind === "video" || mime?.startsWith("video/")) kind = "video";
     }
 
-    const rawArtifactModel = artifact?.mediaProvenance?.model;
+    const rawArtifactModel = typeof artifact?.mediaProvenance?.model === "string"
+      ? artifact.mediaProvenance.model.trim()
+      : undefined;
     const rawOutputModel = readString(output, "model");
     const rawInputModel = readString(input, "model");
     const modelId = [rawArtifactModel, rawOutputModel, rawInputModel].find(
       (candidate) => candidate && !GENERIC_MODEL_PLACEHOLDERS.has(candidate.toLowerCase()),
     );
-    const modelLabel = artifact?.mediaProvenance?.modelLabel
+    const artifactModelLabel = typeof artifact?.mediaProvenance?.modelLabel === "string"
       ? artifact.mediaProvenance.modelLabel.trim()
-      : (modelId ? formatMediaModelLabel(modelId) : undefined);
+      : "";
+    const modelLabel = artifactModelLabel
+      || (modelId ? formatMediaModelLabel(modelId) : undefined);
     const modelBadge = modelLabel ? `Keyline · ${modelLabel}` : "Keyline";
     const badgeProvider = modelLabel ? "Keyline" : undefined;
     const providerLabel = modelLabel
@@ -725,6 +1107,7 @@ export function parseMediaToolStep(
     const costLabel = status === "completed" ? formatMediaCostCny(costCny, chargedTokens) : undefined;
     const jobId = readString(output, "jobId") ?? readString(input, "jobId");
     const jobStatus = readString(output, "status");
+    const warning = readString(output, "warning");
 
     const subtitleParts: string[] = [];
     if (costLabel) subtitleParts.push(costLabel);
@@ -747,6 +1130,7 @@ export function parseMediaToolStep(
       ...(jobId ? { jobId } : {}),
       ...(jobStatus ? { jobStatus } : {}),
       ...(isJobPoll ? { isJobPoll: true } : {}),
+      ...(warning ? { warning } : {}),
       ...(artifact ? { artifact } : {}),
     };
 
@@ -760,22 +1144,24 @@ export function parseMediaToolStep(
   // Native external engine media tools (Antigravity image-generator / Nano Banana, Codex image_generation, etc.)
   const lower = rawName.trim().toLowerCase();
   const subagentType = readString(input, "TypeName", "typeName")?.toLowerCase();
+  const hasAgySubagentSchema = Boolean(readString(input, "TypeName", "Role", "Prompt"));
   const isAgyImageSubagent =
     lower === "image-generator"
-    || lower === "image_generator"
     || ((lower === "invoke_subagent" || lower === "subagent")
-      && (subagentType === "image-generator" || subagentType === "image_generator"));
+      && (subagentType === "image-generator" || subagentType === "image_generator"))
+    || (lower === "image_generator" && hasAgySubagentSchema);
   const isCodexImageGen = lower === "image_generation" || lower === "image_generation_call";
-  const isGenericNativeImageGen = lower === "generate_image" || lower === "create_image";
+  const isGenericNativeImageGen = lower === "generate_image" || lower === "create_image" || lower === "image_generator";
 
   if (!isAgyImageSubagent && !isCodexImageGen && !isGenericNativeImageGen) {
     return undefined;
   }
 
   const promptText = readString(input, "Prompt", "prompt", "brief", "description")
-    ?? readString(output, "revised_prompt", "prompt");
+    ?? readString(output, "revised_prompt", "revisedPrompt", "prompt");
+  const cleanFallbackLabel = typeof fallbackLabel === "string" ? fallbackLabel.trim() : "";
   const roleTitle = isAgyImageSubagent
-    ? (readString(input, "Role", "role") ?? (fallbackLabel && !/^(?:invoke_subagent|image[-_]generator)$/i.test(fallbackLabel.trim()) ? fallbackLabel.trim() : undefined))
+    ? (readString(input, "Role", "role") ?? (cleanFallbackLabel && !/^(?:invoke_subagent|image[-_]generator)$/i.test(cleanFallbackLabel) ? cleanFallbackLabel : undefined))
     : undefined;
   const subject = cleanMediaSubject(roleTitle ?? promptText, 46);
 
@@ -807,8 +1193,12 @@ export function parseMediaToolStep(
   }
   if (quality && quality !== "auto") pushUniqueSpec(specs, quality);
   if (background === "transparent") pushUniqueSpec(specs, tr("透明背景", "Transparent"));
-  pushUniqueSpec(specs, formatMimeBadge(readString(output, "output_format", "contentType") ?? readString(input, "output_format", "outputFormat")));
+  pushUniqueSpec(specs, formatMimeBadge(
+    readString(output, "output_format", "outputFormat", "contentType")
+    ?? readString(input, "output_format", "outputFormat"),
+  ));
 
+  const warning = readString(output, "warning");
   const artifact = extractMediaArtifactRef(output);
   const meta: MediaStepMetadata = {
     provider: "native",
@@ -821,6 +1211,7 @@ export function parseMediaToolStep(
     providerLabel,
     specs,
     ...(promptText ? { promptText, promptLabel: tr("提示词", "Prompt") } : {}),
+    ...(warning ? { warning } : {}),
     ...(artifact ? { artifact } : {}),
   };
 

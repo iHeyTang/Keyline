@@ -42,6 +42,12 @@ import {
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
+import {
+  boundMediaAwareToolPayload,
+  compactMediaToolForPagePreview,
+  isMediaToolName,
+  MEDIA_TOOL_CANDIDATE_SQL_NAMES,
+} from "./media-provenance.ts";
 import { submissionAttachments } from "./engine-helpers.ts";
 import { assertStringArray, mailFromRow, parseJson, type MailboxRow } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
@@ -59,6 +65,7 @@ const PLANNED_RESTART_CHECKPOINT_SETTING_KEY = "planned_restart_checkpoint_v1";
 const PLANNED_RESTART_CHECKPOINT_TTL_MS = 30 * 60 * 1000;
 const ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY = "keyline_media_artifact_provenance_v1";
 const MAX_MEDIA_PROVENANCE_ENTRIES = 500;
+const MEDIA_TOOL_SQL_IN = MEDIA_TOOL_CANDIDATE_SQL_NAMES.map((name) => `'${name}'`).join(", ");
 
 export interface AgentStoreOptions {
   abnormalExitReason?: AbnormalExitReason | "none";
@@ -410,6 +417,7 @@ export class AgentStore {
   private readonly completedMatterRunCache = new Map<string, {
     sig: string;
     tools: ToolExecution[];
+    mediaTools?: ToolExecution[];
     cliLogCount: number;
     traceCount?: number;
     thinking: ThinkingStep[];
@@ -3318,6 +3326,7 @@ export class AgentStore {
 
       const cachedMetaByRun = new Map<string, {
         tools: ToolExecution[];
+        mediaTools?: ToolExecution[];
         cliLogCount: number;
         traceCount?: number;
         thinking: ThinkingStep[];
@@ -3347,6 +3356,7 @@ export class AgentStore {
         }
       }
       const traceCounts = page && uncachedRunIds.length > 0 ? this.readTraceCounts(uncachedRunIds) : undefined;
+      const pagedMediaToolsByRun = page && uncachedRunIds.length > 0 ? this.readPagedMediaTools(uncachedRunIds) : undefined;
 
       const activityByRun = new Map<string, ReturnType<typeof timeline>>();
       const toolsByRun = new Map<string, ToolExecution[]>();
@@ -3355,8 +3365,16 @@ export class AgentStore {
       if (uncachedRunIds.length > 0) {
         const uncachedJson = JSON.stringify(uncachedRunIds);
         const toolRows = page ? [] : this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
-          CASE WHEN input IS NULL THEN NULL ELSE substr(input, 1, 1601) END AS input,
-          CASE WHEN output IS NULL THEN NULL ELSE substr(output, 1, 2001) END AS output
+          CASE
+            WHEN input IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN input
+            ELSE substr(input, 1, 1601)
+          END AS input,
+          CASE
+            WHEN output IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN output
+            ELSE substr(output, 1, 2001)
+          END AS output
           FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
           .all(uncachedJson) as {
             runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
@@ -3389,6 +3407,13 @@ export class AgentStore {
         for (const tr of toolRows) {
           const list = toolsByRun.get(tr.runId) ?? [];
           const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
+          const isMedia = isMediaToolName(tr.name, tr.input ?? undefined);
+          const boundedInput = tr.input ? boundMediaAwareToolPayload(tr.name, tr.input, 1_600) : undefined;
+          const boundedOutput = tr.output ? boundMediaAwareToolPayload(tr.name, tr.output, 2_000) : undefined;
+          const mediaDeferred = Boolean(
+            isMedia
+            && ((tr.input && boundedInput !== tr.input) || (tr.output && boundedOutput !== tr.output)),
+          );
           list.push({
             id: tr.id,
             name: tr.name,
@@ -3396,8 +3421,9 @@ export class AgentStore {
             ...(tr.label ? { label: tr.label } : {}),
             status: tr.status,
             ...(tr.error ? { error: tr.error } : {}),
-            ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
-            ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
+            ...(boundedInput ? { input: boundedInput } : {}),
+            ...(boundedOutput ? { output: boundedOutput } : {}),
+            ...(mediaDeferred ? { outputDeferred: true as const } : {}),
           });
           toolsByRun.set(tr.runId, list);
         }
@@ -3432,10 +3458,12 @@ export class AgentStore {
         const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
+        const pagedMedia = pagedMediaToolsByRun?.get(r.id);
         const cacheKey = `${r.id}|${cacheVariant}`;
         const entry = {
           sig: `${r.status}|${r.updatedAt}|${r.error ?? ""}`,
           tools: toolsByRun.get(r.id) ?? [],
+          ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
           cliLogCount: cliCountByRun.get(r.id) ?? 0,
           ...(traceCounts ? { traceCount: traceCounts.get(r.id) ?? 0 } : {}),
           thinking,
@@ -3464,6 +3492,7 @@ export class AgentStore {
         const runtimeModel = cached ? cached.runtimeModel : (runActivity?.runtimeModel ?? runUsage?.model);
         const thinking = cached ? cached.thinking : (runActivity?.thinking ?? []);
         const tools = cached ? cached.tools : (toolsByRun.get(r.id) ?? []);
+        const mediaTools = cached ? cached.mediaTools : pagedMediaToolsByRun?.get(r.id);
         const cliLogCount = cached ? cached.cliLogCount : (cliCountByRun.get(r.id) ?? 0);
         // While a run is still running, runs.updated_at is not updated per tool/log;
         // reflect the latest recorded event timestamp so chronological placement tracks live progress.
@@ -3487,6 +3516,7 @@ export class AgentStore {
           ...(thinking.length ? { thinking } : {}),
           ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceCounts?.get(r.id) ?? 0) } : {}),
           tools,
+          ...(mediaTools?.length ? { mediaTools } : {}),
           cliLogCount,
         };
       }
@@ -5825,11 +5855,25 @@ export class AgentStore {
     });
   }
 
+  toolExecutionDetail(runId: string, toolCallId: string): { input?: string; output: string } {
+    const row = this.db.prepare(`SELECT name, input, output FROM tool_executions
+      WHERE run_id = ? AND id = ?`).get(runId, toolCallId) as { name?: string; input?: string | null; output?: string | null } | undefined;
+    if (!row?.name) throw new Error("找不到这次搜索的结果。");
+    if ((WEB_SEARCH_HISTORY_NAMES as readonly string[]).includes(row.name)) {
+      if (typeof row.output !== "string") throw new Error("找不到这次搜索的结果。");
+      return { output: row.output };
+    }
+    if (isMediaToolName(row.name, row.input ?? undefined)) {
+      return {
+        ...(typeof row.input === "string" ? { input: row.input } : {}),
+        output: typeof row.output === "string" ? row.output : "",
+      };
+    }
+    throw new Error("找不到这次搜索的结果。");
+  }
+
   webSearchOutput(runId: string, toolCallId: string) {
-    const row = this.db.prepare(`SELECT output FROM tool_executions
-      WHERE run_id = ? AND id = ? AND name IN (?, ?) AND output IS NOT NULL`).get(runId, toolCallId, ...WEB_SEARCH_HISTORY_NAMES);
-    if (typeof row?.output !== "string") throw new Error("找不到这次搜索的结果。");
-    return { output: row.output };
+    return this.toolExecutionDetail(runId, toolCallId);
   }
 
   lookupConversationBrowserTab(
@@ -6622,14 +6666,73 @@ export class AgentStore {
     if (!run) throw new Error("找不到此任务或对话的运行记录。");
     const { tools, thinking, cliLogCount } = this.readRuns([run]).runs[0]!;
     return {
-      tools: taskId ? tools.map((tool) => ({
-        ...tool,
-        ...(tool.input ? { input: boundText(tool.input, 1_600) } : {}),
-        ...(tool.output ? { output: boundText(tool.output, 2_000) } : {}),
-      })) : tools,
+      tools: taskId ? tools.map((tool) => {
+        const isMedia = isMediaToolName(tool.name, tool.input);
+        const boundedInput = tool.input ? boundMediaAwareToolPayload(tool.name, tool.input, 1_600) : undefined;
+        const boundedOutput = tool.output ? boundMediaAwareToolPayload(tool.name, tool.output, 2_000) : undefined;
+        const mediaDeferred = Boolean(
+          isMedia
+          && ((tool.input && boundedInput !== tool.input) || (tool.output && boundedOutput !== tool.output)),
+        );
+        return {
+          ...tool,
+          ...(boundedInput ? { input: boundedInput } : {}),
+          ...(boundedOutput ? { output: boundedOutput } : {}),
+          ...(mediaDeferred ? { outputDeferred: true as const } : {}),
+        };
+      }) : tools,
       ...(thinking?.length ? { thinking } : {}),
       ...(cliLogCount ? { cliLogCount } : {}),
     };
+  }
+
+  private readPagedMediaTools(runIds: readonly string[]): Map<string, ToolExecution[]> {
+    const byRun = new Map<string, ToolExecution[]>();
+    if (!runIds.length) return byRun;
+    const scope = JSON.stringify(runIds);
+    const rows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
+      FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND name IN (${MEDIA_TOOL_SQL_IN})
+      ORDER BY rowid ASC`).all(scope) as {
+        runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
+        error: string | null; input: string | null; output: string | null;
+      }[];
+    if (!rows.length) return byRun;
+    const mediaRunIds = [...new Set(rows.map((r) => r.runId))];
+    const timingEvents = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+      FROM events
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND kind IN ('tool_started', 'tool_finished')
+      ORDER BY seq ASC`).all(JSON.stringify(mediaRunIds)) as unknown as (ActivityEvent & { runId: string })[];
+    const evsByRun = new Map<string, ActivityEvent[]>();
+    for (const ev of timingEvents) {
+      const bucket = evsByRun.get(ev.runId);
+      if (bucket) bucket.push(ev);
+      else evsByRun.set(ev.runId, [ev]);
+    }
+    const timingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+    for (const [rid, evs] of evsByRun) {
+      timingByRun.set(rid, timeline(evs).toolTiming);
+    }
+    for (const row of rows) {
+      if (!isMediaToolName(row.name, row.input ?? undefined)) continue;
+      const timing = timingByRun.get(row.runId)?.get(row.id);
+      const compact = compactMediaToolForPagePreview({
+        id: row.id,
+        name: canonicalToolName(row.name),
+        ...(timing ?? {}),
+        ...(row.label ? { label: row.label } : {}),
+        status: row.status,
+        ...(row.error ? { error: row.error } : {}),
+        ...(row.input ? { input: row.input } : {}),
+        ...(row.output ? { output: row.output } : {}),
+      });
+      const list = byRun.get(row.runId);
+      if (list) list.push(compact);
+      else byRun.set(row.runId, [compact]);
+    }
+    return byRun;
   }
 
   private readTraceCounts(runIds: readonly string[]) {
@@ -6713,6 +6816,7 @@ export class AgentStore {
         .map((r) => r.id);
 
       const traceCounts = conversationPage ? this.readTraceCounts(detailIds) : undefined;
+      const pagedMediaToolsByRun = conversationPage ? this.readPagedMediaTools(detailIds) : undefined;
       const activitiesByRun = new Map<string, ActivityEvent[]>();
       const cliLogCountsByRun = new Map<string, number>();
       const toolsByRun = new Map<string, (ToolExecution & { deferred: number | null })[]>();
@@ -6850,6 +6954,7 @@ export class AgentStore {
             : activity.filter(({ detail }) => detail?.trim() && detail !== error);
           const artifacts = (artifactsByRun.get(run.id) ?? []).filter(({ id }) => !inputs.has(id));
           const extensions = extensionsByRun.get(run.id) ?? [];
+          const pagedMedia = pagedMediaToolsByRun?.get(run.id);
           builtRun = {
             ...summary,
             ...(filteredReplyId ? { filteredReplyId } : {}),
@@ -6860,6 +6965,7 @@ export class AgentStore {
             ...(traceCounts ? { traceCount: traceCounts.get(run.id) ?? 0 } : {}),
             ...(thinking.length ? { thinking } : {}),
             tools,
+            ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
             artifacts,
             ...(extensions.length ? { extensions } : {}),
           };
