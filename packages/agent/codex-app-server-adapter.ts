@@ -1323,7 +1323,28 @@ export async function runCodexViaAppServer(
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const itemId = typeof params.itemId === "string" ? params.itemId.trim() : "";
-        const itemPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
+        const directParamPaths: string[] = [];
+        if (Array.isArray(params.paths)) {
+          for (const p of params.paths) {
+            if (typeof p === "string" && p.trim()) directParamPaths.push(p.trim());
+          }
+        }
+        if (Array.isArray(params.changes)) {
+          for (const c of params.changes) {
+            if (c && typeof c === "object") {
+              const p = String((c as Record<string, unknown>).path ?? "").trim();
+              if (p) directParamPaths.push(p);
+            }
+          }
+        }
+        const directFileChanges = asRecord(params.fileChanges);
+        if (directFileChanges) {
+          for (const k of Object.keys(directFileChanges)) {
+            if (k.trim()) directParamPaths.push(k.trim());
+          }
+        }
+        const cachedPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
+        const itemPaths = [...new Set([...cachedPaths, ...directParamPaths])];
         const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
           && activeApprovalsReviewer !== "auto_review"
           && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, extraWritableDirs);
@@ -1657,24 +1678,31 @@ export async function runCodexViaAppServer(
 
     if (method === "item/started") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
-      if (!item) return;
-      const itemType = String(item.type ?? "");
-      const itemId = typeof item.id === "string" ? item.id.trim() : "";
-      if (itemType === "fileChange" && itemId) {
-        const changes = Array.isArray(item.changes) ? item.changes : [];
-        const paths = changes
-          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
-          .filter(Boolean);
-        if (paths.length > 0) {
-          itemFileChangePaths.set(itemId, paths);
-          if (itemFileChangePaths.size > 256) {
-            const oldest = itemFileChangePaths.keys().next().value;
-            if (oldest) itemFileChangePaths.delete(oldest);
+      if (item) {
+        const itemType = String(item.type ?? "");
+        const itemId = typeof item.id === "string" ? item.id.trim() : "";
+        // Record fileChange paths BEFORE filtering sub-agent threads: Codex sub-agents emit
+        // `item/started` on child threadIds and immediately send `item/fileChange/requestApproval`
+        // referencing that `itemId`, so dropping child notifications would blind the approval gate.
+        if (itemType === "fileChange" && itemId) {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const paths = changes
+            .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+            .filter(Boolean);
+          if (paths.length > 0) {
+            itemFileChangePaths.set(itemId, paths);
+            if (itemFileChangePaths.size > 256) {
+              const oldest = itemFileChangePaths.keys().next().value;
+              if (oldest) itemFileChangePaths.delete(oldest);
+            }
           }
         }
       }
+      if (isForeignNotification(params)) return;
+      if (!item) return;
+      const itemType = String(item.type ?? "");
+      const itemId = typeof item.id === "string" ? item.id.trim() : "";
       if (itemType === "agentMessage") {
         if (itemId && activeAgentMessageId && itemId !== activeAgentMessageId && collectedText.trim()) {
           promotePreToolNarration();
@@ -1708,24 +1736,28 @@ export async function runCodexViaAppServer(
 
     if (method === "item/completed") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
-      if (!item) return;
-      const itemType = String(item.type ?? "");
-      const itemId = typeof item.id === "string" ? item.id.trim() : "";
-      if (itemType === "fileChange" && itemId) {
-        const changes = Array.isArray(item.changes) ? item.changes : [];
-        const paths = changes
-          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
-          .filter(Boolean);
-        if (paths.length > 0) {
-          itemFileChangePaths.set(itemId, paths);
-          if (itemFileChangePaths.size > 256) {
-            const oldest = itemFileChangePaths.keys().next().value;
-            if (oldest) itemFileChangePaths.delete(oldest);
+      if (item) {
+        const itemType = String(item.type ?? "");
+        const itemId = typeof item.id === "string" ? item.id.trim() : "";
+        if (itemType === "fileChange" && itemId) {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const paths = changes
+            .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+            .filter(Boolean);
+          if (paths.length > 0) {
+            itemFileChangePaths.set(itemId, paths);
+            if (itemFileChangePaths.size > 256) {
+              const oldest = itemFileChangePaths.keys().next().value;
+              if (oldest) itemFileChangePaths.delete(oldest);
+            }
           }
         }
       }
+      if (isForeignNotification(params)) return;
+      if (!item) return;
+      const itemType = String(item.type ?? "");
+      const itemId = typeof item.id === "string" ? item.id.trim() : "";
       if (itemType === "agentMessage") {
         flushThought();
         const text = typeof item.text === "string" ? item.text : "";

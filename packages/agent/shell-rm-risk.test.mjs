@@ -614,3 +614,33 @@ test("Windows destructive commands, temp cleanup, workspace cleanup, and redline
     assert.equal(redline.blocked, false, `Expected not blocked for: ${cmd}`);
   }
 });
+
+test("cd into authorized cwd/subpath preserves workspace cleanup tier, and non-recursive POSIX rmdir is not unowned file deletion", () => {
+  // 1. Absolute `cd` to cwd itself or a strict subpath inside cwd keeps workspace context for `rm -rf build/...`
+  const cdToSelf = "cd /repo/.worktrees/task-a/app && rm -rf build/export-out && echo done";
+  assert.equal(classifyDestructiveCommandRisk(cdToSelf, { cwd: "/repo/.worktrees/task-a/app" }).level, "workspace_cleanup");
+  assert.equal(checkShellCommandHardRedline(cdToSelf, { cwd: "/repo/.worktrees/task-a/app" }).blocked, false);
+  assert.equal(hasUnownedShellRemoval(cdToSelf, { cwd: "/repo/.worktrees/task-a/app" }), false);
+
+  const cdToSubdir = "cd /repo/.worktrees/task-a/app && rm -rf build/export-out";
+  assert.equal(classifyDestructiveCommandRisk(cdToSubdir, { cwd: "/repo" }).level, "workspace_cleanup");
+  assert.equal(checkShellCommandHardRedline(cdToSubdir, { cwd: "/repo" }).blocked, false);
+  assert.equal(hasUnownedShellRemoval(cdToSubdir, { cwd: "/repo" }), false);
+
+  // Absolute `cd` outside cwd MUST still fail closed!
+  const cdOutside = "cd /etc && rm -rf build/export-out";
+  assert.equal(classifyDestructiveCommandRisk(cdOutside, { cwd: "/repo" }).level, "high_risk");
+  assert.equal(checkShellCommandHardRedline(cdOutside, { cwd: "/repo" }).blocked, true);
+  assert.equal(hasUnownedShellRemoval(cdOutside, { cwd: "/repo" }), true);
+
+  // 2. Non-recursive POSIX `rmdir` only removes empty directories (cannot delete files)
+  const worktreeRmdir = [
+    'WT_PARENT="/repo/.worktrees/merged-task"',
+    'git -C "/repo" worktree remove "$WT_PARENT/app"',
+    'rmdir "$WT_PARENT"',
+  ].join("\n");
+  assert.equal(hasUnownedShellRemoval(worktreeRmdir, { cwd: "/repo" }), false);
+
+  // Windows recursive `rmdir /s` MUST still be flagged as destructive removal
+  assert.equal(hasUnownedShellRemoval("rmdir /s /q C:\\Users\\Alice\\Documents", { cwd: "C:\\repo" }), true);
+});

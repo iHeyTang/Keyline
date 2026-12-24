@@ -600,6 +600,16 @@ test("adaptive policy prevents generic PATH/worktree hint poisoning on require_a
   }, { now });
   assert.equal(gitFetchMatch.hasTightenMatch, false, "worktree directory name alone must NOT trigger bin/deploy-pre.sh require_ask");
 
+  // Even when a bare worktree/directory token appears space-bounded in echo/ls output, it must stay weak context
+  // and NEVER trigger a require_ask rule that specifies a concrete script hint (`bin/deploy-pre.sh`).
+  const spaceBoundedDirMatch = selectRelevantAdaptivePolicies(legacyState, {
+    actionKind: "destructive_command",
+    projectId: "proj:superun",
+    cwd: "/Users/dev/CodeRepo",
+    command: 'ls -la /Users/dev/CodeRepo/.worktrees/fix-scroll && echo "=== WORKTREE 2: uxarts-glow-pre ==="',
+  }, { now });
+  assert.equal(spaceBoundedDirMatch.hasTightenMatch, false, "space-bounded bare worktree directory token must NOT trigger concrete script require_ask");
+
   // The actual deploy-pre.sh invocation MUST STILL match require_ask!
   const realDeployMatch = selectRelevantAdaptivePolicies(legacyState, {
     actionKind: "destructive_command",

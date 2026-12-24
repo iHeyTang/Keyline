@@ -712,9 +712,14 @@ function scoreHintOverlap(
       }
       continue;
     }
-    const isWeakGeneric = treatBroadAsWeak && BROAD_GENERIC_RUNTIME_HINTS.has(hint);
+    // For `require_ask` rules that already specify a concrete script, subcommand, path, or host,
+    // treat ANY non-high-specificity bare single token (generic runtime tools like `node`, or bare
+    // directory/worktree/branch names missing a `repo:` prefix) as weak context (+1) rather than a
+    // standalone action match (+2) so unrelated commands mentioning that directory/tool never misfire.
+    const isWeakContextHint = treatBroadAsWeak
+      && (BROAD_GENERIC_RUNTIME_HINTS.has(hint) || !isHighSpecificityActionHint(hint));
     if (bSet.has(hint)) {
-      if (isWeakGeneric) {
+      if (isWeakContextHint) {
         contextScore += 1;
       } else {
         actionScore += hint.includes(" ") || hint.includes("/") || hint.startsWith("host:") ? 4 : 2;
@@ -722,7 +727,7 @@ function scoreHintOverlap(
       continue;
     }
     if (hint.length >= 3 && actionTextLower.includes(hint)) {
-      if (isWeakGeneric) {
+      if (isWeakContextHint) {
         contextScore += 1;
       } else if (hint.includes(" ") || hint.includes("/")) {
         actionScore += 3;
