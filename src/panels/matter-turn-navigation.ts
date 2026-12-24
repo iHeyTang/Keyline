@@ -68,7 +68,6 @@ export function prepareMatterTurns(
     if (isTrigger) legacyTurn = undefined;
     if (presentation.kind !== "user_bubble") {
       presentations.set(ev.id, presentation);
-      if (presentation.kind === "hidden") continue;
       const autoTrigger = detectAutonomousTriggerKind(ev);
       if (autoTrigger) {
         const linkedFollowup = typeof ev.metadata?.followupTaskId === "string" && ev.metadata.followupTaskId.trim()
@@ -78,10 +77,11 @@ export function prepareMatterTurns(
         else pendingUnlinkedAutoTrigger = true;
         continue;
       }
+      if (presentation.kind === "hidden") continue;
       if (isQuietChainContinuityNotice(ev)) {
         continue;
       }
-      if (presentation.kind === "followup") {
+      if (presentation.kind === "followup" || ev.kind === "followup") {
         if (legacyTurn) {
           legacyTurn.reply = followupReply(ev);
           legacyTurn = undefined;

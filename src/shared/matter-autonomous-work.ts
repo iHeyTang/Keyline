@@ -27,7 +27,8 @@ export type AutonomousTriggerKind =
   | "async_wakeup_triggered"
   | "auto_resume_dependency"
   | "auto_resume_schedule"
-  | "signal_flow_wake";
+  | "signal_flow_wake"
+  | "silent_continuity_advance";
 
 export type AutonomousWorkPhase =
   | "running"
@@ -156,6 +157,9 @@ export function detectAutonomousTriggerKind(ev: MatterTimelineItem): AutonomousT
   if (ev.kind !== "mail" || ev.subKind !== "boss_instruction") return null;
   if (ev.metadata?.approvalId) return null;
   const triggerKind = asTrimmedString(ev.metadata?.triggerKind);
+  if (triggerKind === "silent_continuity_advance" || ev.metadata?.silentContinuity === true) {
+    return "silent_continuity_advance";
+  }
   if (
     triggerKind === "async_command_completed"
     || triggerKind === "async_wakeup_triggered"
@@ -288,6 +292,13 @@ export function formatAutonomousTriggerShortLabel(
     return tr("定时到期续跑", "Schedule due");
   }
 
+  if (kind === "silent_continuity_advance") {
+    const nextStepLabel = asTrimmedString(meta?.nextStepLabel);
+    return nextStepLabel
+      ? tr("自动衔接 · {step}", "Auto-continue · {step}", { step: truncateText(nextStepLabel, 18) })
+      : tr("自动衔接", "Auto-continued");
+  }
+
   return tr("订阅信号触发", "Signal wake");
 }
 
@@ -334,8 +345,9 @@ function extractLeadTurnDescriptor(params: {
   runsByTask: Record<string, MatterRunSummary>;
   rootRunSummary?: MatterRunSummary;
   presentations: ReadonlyMap<string, MatterTimelinePresentation>;
+  supersededFollowupTaskIds?: ReadonlySet<string>;
 }): LeadTurnDescriptor | null {
-  const { entry, entryIndex, matter, runsByTask, rootRunSummary, presentations } = params;
+  const { entry, entryIndex, matter, runsByTask, rootRunSummary, presentations, supersededFollowupTaskIds } = params;
   if (entry.kind === "root_report" || entry.kind === "root_terminal" || entry.kind === "root_interim") {
     const runSummary = runsByTask[matter.task.id] ?? rootRunSummary;
     const body = entry.kind === "root_report" ? (matter.task.result?.text?.trim() ?? "") : "";
@@ -358,7 +370,7 @@ function extractLeadTurnDescriptor(params: {
   }
   if (entry.kind === "timeline" && entry.item.kind === "followup" && entry.item.taskId) {
     const pres = presentations.get(entry.item.id);
-    if (pres && pres.kind !== "followup") return null;
+    if (pres && pres.kind !== "followup" && !supersededFollowupTaskIds?.has(entry.item.taskId)) return null;
     const ev = entry.item;
     const taskId = ev.taskId!;
     const runSummary = runsByTask[taskId];
@@ -432,6 +444,18 @@ export function buildMatterAutonomousWorkModel(params: {
   const foldedTriggerEntryIds = new Set<string>();
   const foldedEntryIds = new Set<string>();
   const groupByTaskId = new Map<string, MatterAutonomousWorkGroup>();
+
+  // Intermediate followups superseded by `silent_continuity_advance` are folded into a
+  // `system_notice` by `classifyMatterTimelineItem` (with the paired mail marked `hidden`).
+  // Track them here so they stay inside the same continuous autonomous work timeline instead
+  // of breaking the chain and leaking standalone divider strips.
+  const supersededFollowupTaskIds = new Set<string>();
+  for (const entry of entries) {
+    if (entry.kind !== "timeline") continue;
+    if (detectAutonomousTriggerKind(entry.item) !== "silent_continuity_advance") continue;
+    const supersededTaskId = asTrimmedString(entry.item.metadata?.supersededTaskId);
+    if (supersededTaskId) supersededFollowupTaskIds.add(supersededTaskId);
+  }
 
   let current: CandidateChain | null = null;
   let pendingTriggers: PendingTriggerRecord[] = [];
@@ -587,23 +611,28 @@ export function buildMatterAutonomousWorkModel(params: {
 
     if (entry.kind === "timeline") {
       const pres = presentations.get(entry.item.id);
-      if (pres?.kind === "hidden") continue;
-
       const triggerKind = detectAutonomousTriggerKind(entry.item);
       if (triggerKind) {
+        // Note: paired `silent_continuity_advance` mails are classified as `hidden` by
+        // `classifyMatterTimelineItem`, so detect autonomous triggers before skipping hidden items.
         const noticePres = pres?.kind === "system_notice" ? pres : undefined;
-        const fullLabel = noticePres?.label || entry.item.title || tr("已自动续跑", "Auto-resumed");
+        const metaTriggerLabel = asTrimmedString(entry.item.metadata?.triggerLabel);
+        const fullLabel = noticePres?.label || metaTriggerLabel || entry.item.title || tr("已自动续跑", "Auto-resumed");
+        const detail = noticePres?.detail
+          || asTrimmedString(entry.item.metadata?.continuityReason)
+          || asTrimmedString(entry.item.body);
         const trigger: AutonomousRoundTrigger = {
           entryId: entry.id,
           item: entry.item,
           kind: triggerKind,
           shortLabel: formatAutonomousTriggerShortLabel(entry.item, triggerKind, fullLabel),
           fullLabel,
-          tone: noticePres?.tone ?? "accent",
-          ...(noticePres?.detail ? { detail: noticePres.detail } : {}),
+          tone: noticePres?.tone ?? (triggerKind === "silent_continuity_advance" ? "muted" : "accent"),
+          ...(detail ? { detail } : {}),
           at: noticePres?.displayAt ?? entry.at,
           followupTaskId: asTrimmedString(entry.item.metadata?.followupTaskId),
-          asyncSourceTaskId: asTrimmedString(entry.item.metadata?.asyncSourceTaskId),
+          asyncSourceTaskId: asTrimmedString(entry.item.metadata?.asyncSourceTaskId)
+            ?? asTrimmedString(entry.item.metadata?.supersededTaskId),
         };
         if (current) {
           pendingTriggers.push({ trigger });
@@ -615,6 +644,8 @@ export function buildMatterAutonomousWorkModel(params: {
         }
         continue;
       }
+
+      if (pres?.kind === "hidden") continue;
 
       if (isQuietChainContinuityNotice(entry.item) && current && pres?.kind === "system_notice") {
         pendingContinuity.push({ entryId: entry.id, notice: pres });
@@ -629,6 +660,7 @@ export function buildMatterAutonomousWorkModel(params: {
       runsByTask,
       rootRunSummary,
       presentations,
+      supersededFollowupTaskIds,
     });
 
     if (lead) {

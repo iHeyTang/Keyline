@@ -307,7 +307,7 @@ const CONTINUITY_GATE_SYSTEM_PROMPT = `你是 Keyline 宿主层的「交球前�
   "nextStepLabel": "下一步的大白话名称（<=30字）",
   "executionMode": "owner_continue" | "fresh_verify" | "peer_handoff",
   "verifyFocus": "当 executionMode=fresh_verify 时填写复核重点（可选）",
-  "progressHeadline": "给界面顶部状态栏看的简短人话进度，如：代码修改已完成，正在跑本地测试（<=40字）",
+  "progressHeadline": "给界面进度条看的客观简短进展，如：代码修改已完成，正在跑本地测试（<=36字；只写客观执行状态与下一步动作，严禁写成「用户指出」「用户反馈」「老板要求」等归因给用户的表述，因为这是宿主自动衔接而非用户新发消息）",
   "instruction": "当 action != deliver_to_user 时，给伙伴的明确续跑指示（<=400字）",
   "suggestedNextAction": { "label": "交球时推进卡首选按钮文案（可选）", "prompt": "点击后指令（可选）" }
 }`;
@@ -357,7 +357,7 @@ function buildContinuityGateUserPrompt(ctx: ContinuityGateContext): string {
     `任务标题：${boundText(ctx.matterTitle, 140)}`,
     `原始需求：\n${boundText(ctx.matterBrief, 1_400)}`,
     ...(ctx.latestUserInstruction
-      ? [`本波次用户最新指令：\n${boundText(ctx.latestUserInstruction, 900)}`]
+      ? [`本波次较早的用户目标/补充要求（仅作验收标准参考，并非本轮刚发的新消息）：\n${boundText(ctx.latestUserInstruction, 900)}`]
       : []),
     `项目工作习惯：\n${routineSection}`,
     `当前任务轨迹：\n${trackSection}`,
@@ -388,6 +388,31 @@ const VALID_MODES = new Set<WorkingRoutineStepExecutionMode>([
   "fresh_verify",
   "peer_handoff",
 ]);
+
+const FALSE_USER_ATTRIBUTION_CLAUSE_RE =
+  /^(?:用户|老板)(?:刚|刚刚|再次|已)?(?:指出|反馈|提出|要求|确认|提到|认为|表示)[^，。；,;]*[，。；,;\s]+/;
+const FALSE_USER_ATTRIBUTION_PREFIX_RE =
+  /^(?:用户|老板)(?:刚|刚刚|再次|已)?(?:指出|反馈|提出|要求|确认|提到|认为|表示)[：:，,\s]*/;
+
+/**
+ * Strips misleading "用户指出…" / "老板要求…" attributions from ContinuityGate progress
+ * headlines so automatic host continuations never look like fresh user interjections.
+ */
+export function sanitizeContinuityProgressHeadline(
+  raw: string | undefined,
+  nextStepLabel?: string,
+): string | undefined {
+  if (!raw || !raw.trim()) return undefined;
+  let cleaned = raw.replace(/\s+/g, " ").trim();
+  if (FALSE_USER_ATTRIBUTION_CLAUSE_RE.test(cleaned)) {
+    const rest = cleaned.replace(FALSE_USER_ATTRIBUTION_CLAUSE_RE, "").trim();
+    if (rest) cleaned = rest;
+  } else if (FALSE_USER_ATTRIBUTION_PREFIX_RE.test(cleaned)) {
+    const rest = cleaned.replace(FALSE_USER_ATTRIBUTION_PREFIX_RE, "").trim();
+    cleaned = rest || (nextStepLabel ? `自动继续：${nextStepLabel}` : "");
+  }
+  return cleaned ? boundText(cleaned, 72) : undefined;
+}
 
 export function parseContinuityGateOutput(raw: string): ContinuityGateVerdict | null {
   const jsonText = extractBalancedJsonObject(raw);
@@ -432,8 +457,8 @@ export function parseContinuityGateOutput(raw: string): ContinuityGateVerdict | 
   const verifyFocus = typeof parsed.verifyFocus === "string" && parsed.verifyFocus.trim()
     ? boundText(parsed.verifyFocus.replace(/\s+/g, " ").trim(), 320)
     : undefined;
-  const progressHeadline = typeof parsed.progressHeadline === "string" && parsed.progressHeadline.trim()
-    ? boundText(parsed.progressHeadline.replace(/\s+/g, " ").trim(), 72)
+  const progressHeadline = typeof parsed.progressHeadline === "string"
+    ? sanitizeContinuityProgressHeadline(parsed.progressHeadline, nextStepLabel)
     : undefined;
   const instruction = typeof parsed.instruction === "string" && parsed.instruction.trim()
     ? boundText(parsed.instruction.trim(), 900)

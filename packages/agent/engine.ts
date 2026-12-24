@@ -15718,11 +15718,11 @@ export class AgentEngine {
     const mails = this.store.workspace.listMail({ rootTaskId: params.rootTaskId, limit: 30 });
     const latestUserMail = [...mails].reverse().find((m) => (
       m.kind === "boss_instruction"
-      && m.metadata?.triggerKind !== "silent_continuity_advance"
-      && m.metadata?.triggerKind !== "async_wakeup_triggered"
-      && m.metadata?.triggerKind !== "async_command_completed"
-      && m.metadata?.triggerKind !== "auto_resume_dependency"
-      && m.metadata?.triggerKind !== "auto_resume_schedule"
+      && !m.metadata?.approvalId
+      && !m.metadata?.triggerKind
+      && !m.metadata?.silentContinuity
+      && !m.metadata?.retryRuntimeProviderId
+      && !m.metadata?.retryRuntimeName
     ));
     const latestUserPrompt = latestUserMail?.body?.trim() || matter.text;
     const executionTrack = matter.workingLedger?.executionTrack;

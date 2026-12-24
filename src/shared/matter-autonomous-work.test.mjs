@@ -657,3 +657,90 @@ test("absorbs leading autonomous trigger on a partial tail page when followed by
   assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-5"), true);
   assert.equal(autoModel.groups[0].rounds[0].wokenBy?.entryId, "mail-cmd-4");
 });
+
+test("keeps silent_continuity_advance and superseded followups inside one continuous autonomous timeline", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-cmd-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "后台命令完成",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 2_500,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Final v4 build，退出码 0，耗时 12s），已自动续跑",
+        followupTaskId: "f-mid",
+        asyncSourceTaskId: "root-1",
+      },
+    },
+    {
+      id: "followup:f-mid",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-mid",
+      fromAgentId: "agent-dev",
+      title: "续跑",
+      body: "终轮构建完成，正在复核页面截图。",
+      at: 3_500,
+      metadata: { status: "completed", displayAt: 3_500 },
+    },
+    {
+      id: "mail-cont-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "自动衔接",
+      body: "【自动衔接下一步：修正黑猫视觉还原】继续修正粒子化问题",
+      at: 3_600,
+      metadata: {
+        triggerKind: "silent_continuity_advance",
+        silentContinuity: true,
+        supersededTaskId: "f-mid",
+        nextStepLabel: "修正黑猫视觉还原",
+        triggerLabel: "正在修正黑猫视觉还原",
+        followupTaskId: "f-next",
+      },
+    },
+    {
+      id: "followup:f-next",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-next",
+      fromAgentId: "agent-dev",
+      title: "自动衔接",
+      body: "已核对原图与截图，定位到两类根因并修复完毕。",
+      at: 5_000,
+      metadata: { status: "completed", displayAt: 5_000 },
+    },
+  ];
+
+  const { autoModel, presentations } = buildModel({
+    matter,
+    timeline,
+    runsByTask: {
+      "root-1": { runId: "r-root", status: "completed", startedAt: 1_000, updatedAt: 2_000, finishedAt: 2_000, durationMs: 30_000, tools: [] },
+      "f-mid": { runId: "r-mid", status: "completed", startedAt: 2_600, updatedAt: 3_500, finishedAt: 3_500, durationMs: 25_000, tools: [] },
+      "f-next": { runId: "r-next", status: "completed", startedAt: 3_700, updatedAt: 5_000, finishedAt: 5_000, durationMs: 40_000, tools: [] },
+    },
+  });
+
+  // `classifyMatterTimelineItem` still classifies `f-mid` as system_notice and `mail-cont-1` as hidden,
+  // yet `buildMatterAutonomousWorkModel` keeps all three rounds inside ONE continuous chain!
+  assert.equal(presentations.get("followup:f-mid")?.kind, "system_notice");
+  assert.equal(presentations.get("mail-cont-1")?.kind, "hidden");
+
+  assert.equal(autoModel.groups.length, 1, "must not split into two separate autonomous chains");
+  const group = autoModel.groups[0];
+  assert.deepEqual(group.taskIds, ["root-1", "f-mid", "f-next"]);
+  assert.equal(group.rounds.length, 3);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-1"), true, "async command trigger must not leak outside timeline");
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cont-1"), true);
+  assert.equal(group.rounds[0].outcomeTrigger?.kind, "async_command_completed");
+  assert.equal(group.rounds[1].outcomeTrigger?.kind, "silent_continuity_advance");
+  assert.equal(group.rounds[1].outcomeTrigger?.shortLabel, "自动衔接 · 修正黑猫视觉还原");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-mid")?.role, "middle");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-next")?.role, "tail");
+});
