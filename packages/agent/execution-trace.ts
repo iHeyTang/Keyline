@@ -730,10 +730,38 @@ export function unwrapShellCommand(rawCommand: string): string {
   return trimmed;
 }
 
-function extractToolResultContent(content: unknown): string | undefined {
+function serializeToolPayloadForTrace(
+  toolName: string,
+  value: unknown,
+  defaultMaxChars = 2_000,
+): string | undefined {
+  if (value === undefined || value === null) return undefined;
+  const rawInputHint = typeof value === "string" ? value : asRecord(value);
+  if (isMediaToolName(toolName, rawInputHint)) {
+    let raw: string;
+    if (typeof value === "string") {
+      raw = value.trim();
+    } else {
+      try {
+        raw = JSON.stringify(value);
+      } catch {
+        raw = String(value);
+      }
+    }
+    return raw ? boundMediaAwareToolPayload(toolName, raw, defaultMaxChars, MEDIA_TOOL_MAX_PAYLOAD_BYTES) : undefined;
+  }
+  return stringifyMaybe(value, defaultMaxChars);
+}
+
+const MEDIA_OUTPUT_HINT_RE = /"(?:mediaProvenance|mediaKind|jobId|revised_prompt|revisedPrompt|savedPath|saved_path)"/;
+
+function extractToolResultContent(content: unknown, maxChars = 2_400): string | undefined {
+  const effectiveCap = (text: string) => (
+    MEDIA_OUTPUT_HINT_RE.test(text) ? Math.max(maxChars, MEDIA_TOOL_MAX_PAYLOAD_BYTES) : maxChars
+  );
   if (typeof content === "string") {
     const trimmed = content.trim();
-    return trimmed ? truncateText(stripAnsi(trimmed), 2_400) : undefined;
+    return trimmed ? truncateText(stripAnsi(trimmed), effectiveCap(trimmed)) : undefined;
   }
   if (Array.isArray(content)) {
     const texts: string[] = [];
@@ -746,9 +774,11 @@ function extractToolResultContent(content: unknown): string | undefined {
       }
     }
     const joined = texts.join("\n").trim();
-    return joined ? truncateText(stripAnsi(joined), 2_400) : undefined;
+    return joined ? truncateText(stripAnsi(joined), effectiveCap(joined)) : undefined;
   }
-  return stringifyMaybe(content, 2_400);
+  const serialized = stringifyMaybe(content, Math.max(maxChars, MEDIA_TOOL_MAX_PAYLOAD_BYTES));
+  if (!serialized) return undefined;
+  return truncateText(serialized, effectiveCap(serialized));
 }
 
 function extractReasoningText(item: Record<string, unknown>): string {
@@ -978,14 +1008,16 @@ export function summarizeToolCallLabel(name: string, input?: unknown): string {
   return name;
 }
 
-function acpTraceToolOutput(update: Record<string, unknown>): string | undefined {
+function acpTraceToolOutput(update: Record<string, unknown>, toolName?: string): string | undefined {
+  const maxChars = toolName && isMediaToolName(toolName) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400;
   // Preserve structured rawOutput (e.g. exit_code) ahead of an ACP text preview.
-  const output = extractToolResultContent(update.content) ?? stringifyMaybe(update.rawOutput ?? update.output);
+  const output = extractToolResultContent(update.content, maxChars)
+    ?? (toolName ? serializeToolPayloadForTrace(toolName, update.rawOutput ?? update.output, maxChars) : stringifyMaybe(update.rawOutput ?? update.output, maxChars));
   if (output || !Array.isArray(update.content)) return output;
   return extractToolResultContent(update.content.flatMap((part) => {
     const nested = part?.type === "content" ? asRecord(part.content) : undefined;
     return nested?.type === "text" && typeof nested.text === "string" ? [nested.text] : [];
-  }));
+  }), maxChars);
 }
 
 function acpTraceToolName(update: Record<string, unknown>): string {
@@ -1076,7 +1108,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           id,
           name,
           label: title || summarizeToolCallLabel(name, update.rawInput),
-          input: stringifyMaybe(update.rawInput ?? update.locations),
+          input: serializeToolPayloadForTrace(name, update.rawInput ?? update.locations),
         });
       }
       // Fast calls can finish in the initial notification with no later update.
@@ -1091,7 +1123,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           ? "completed"
           : undefined;
       if (status) {
-        const output = acpTraceToolOutput(update);
+        const output = acpTraceToolOutput(update, name);
         actions.push({
           type: "tool_end",
           id,
@@ -1290,13 +1322,15 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       const tool = typeof item.tool === "string" ? item.tool.trim() : "mcp_tool_call";
       const name = server ? `mcp__${server}__${tool}` : tool;
       const label = server ? `${server} · ${tool}` : tool;
-      const inputPayload = stringifyMaybe(item.arguments);
+      const inputPayload = serializeToolPayloadForTrace(name, item.arguments);
       if (!isCompleted) {
         actions.push({ type: "tool_start", id: itemId, name, label, input: inputPayload });
       } else {
         const errText = item.error ? unwrapStructuredError(item.error) : undefined;
         const failed = item.status === "failed" || Boolean(errText);
-        const output = extractToolResultContent(asRecord(item.result)?.content) ?? stringifyMaybe(item.result);
+        const outBudget = isMediaToolName(name) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400;
+        const output = extractToolResultContent(asRecord(item.result)?.content, outBudget)
+          ?? serializeToolPayloadForTrace(name, item.result, outBudget);
         actions.push({
           type: "tool_end",
           id: itemId,
@@ -1510,13 +1544,16 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       const resultRec = asRecord(nestedCall?.result);
       const errRec = resultRec?.rejected ?? resultRec?.error ?? obj.error;
       const failed = subtype === "failed" || subtype === "error" || Boolean(errRec);
-      const output = extractToolResultContent(resultRec?.success ?? nestedCall?.result ?? obj.result ?? obj.output);
+      const output = extractToolResultContent(
+        resultRec?.success ?? nestedCall?.result ?? obj.result ?? obj.output,
+        isMediaToolName(name) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400,
+      );
       actions.push({
         type: "tool_end",
         id,
         name,
         label: summarizeToolCallLabel(name, params),
-        input: stringifyMaybe(params),
+        input: serializeToolPayloadForTrace(name, params),
         status: failed ? "failed" : "completed",
         ...(output ? { output } : {}),
         ...(failed ? { error: unwrapStructuredError(errRec) || output || "工具执行失败" } : {}),
@@ -1528,7 +1565,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       id,
       name,
       label: summarizeToolCallLabel(name, params),
-      input: stringifyMaybe(params),
+      input: serializeToolPayloadForTrace(name, params),
     });
     return actions;
   }
@@ -1542,7 +1579,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       id,
       name,
       label: summarizeToolCallLabel(name, obj.args),
-      input: stringifyMaybe(obj.args),
+      input: serializeToolPayloadForTrace(name, obj.args),
     });
     return actions;
   }
@@ -1551,7 +1588,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
     const name = typeof obj.toolName === "string" ? obj.toolName : (typeof obj.name === "string" ? obj.name : "tool");
     const id = typeof obj.toolCallId === "string" && obj.toolCallId.trim() ? obj.toolCallId.trim() : `pi-${name}`;
     const failed = obj.isError === true;
-    const output = extractToolResultContent(obj.result);
+    const output = extractToolResultContent(obj.result, isMediaToolName(name) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400);
     actions.push({
       type: "tool_end",
       id,
@@ -1638,7 +1675,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
           id,
           name: part.name,
           label: summarizeToolCallLabel(part.name, part.input),
-          input: stringifyMaybe(part.input),
+          input: serializeToolPayloadForTrace(part.name, part.input),
         });
       } else if (part.type === "text" && typeof part.text === "string" && part.text) {
         actions.push({ type: "text_delta", text: part.text, isAgentMessage: true });
@@ -1699,7 +1736,7 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
       id,
       name,
       label: summarizeToolCallLabel(name, params),
-      input: stringifyMaybe(params),
+      input: serializeToolPayloadForTrace(name, params),
     });
     return actions;
   }
@@ -1710,7 +1747,11 @@ export function parseStructuredCliLine(rawLine: string): ParsedStreamAction[] | 
         : typeof obj.tool_use_id === "string" ? obj.tool_use_id
           : typeof obj.id === "string" ? obj.id : "";
     const isError = obj.status === "error" || obj.status === "failed" || obj.is_error === true;
-    const output = extractToolResultContent(obj.output ?? obj.result ?? obj.content);
+    const toolName = typeof obj.tool_name === "string" ? obj.tool_name : "";
+    const output = extractToolResultContent(
+      obj.output ?? obj.result ?? obj.content,
+      toolName && isMediaToolName(toolName) ? MEDIA_TOOL_MAX_PAYLOAD_BYTES : 2_400,
+    );
     if (id) {
       actions.push({
         type: "tool_end",
@@ -2482,7 +2523,7 @@ export function summarizeExecutionTrace(
   let fileChangeCount = 0;
   let fileReadCount = 0;
   let imageViewCount = 0;
-  const logicalMedia = new Map<string, { kind: MediaStepCategory; outcome: MediaStepOutcome }>();
+  const logicalMedia = new Map<string, { kind: MediaStepCategory; outcome: MediaStepOutcome; terminalFailed?: boolean }>();
   let webSearchCount = 0;
   let otherToolCount = 0;
   let approvedApprovalCount = 0;
@@ -2500,6 +2541,16 @@ export function summarizeExecutionTrace(
         const meta = step.mediaMeta;
         const stepKind: MediaStepCategory = meta?.kind ?? "job";
         const stepOutcome = classifyMediaStepOutcome(step.status, meta);
+        const rawJobStatus = typeof meta?.jobStatus === "string" ? meta.jobStatus.trim().toLowerCase() : "";
+        const hasTerminalCloudFailure =
+          rawJobStatus === "failed"
+          || rawJobStatus === "expired"
+          || rawJobStatus === "cancelled"
+          || rawJobStatus === "canceled"
+          || rawJobStatus === "declined"
+          || rawJobStatus === "error"
+          || (!meta?.isJobPoll && step.status === "failed");
+        const isTransientPollError = Boolean(meta?.isJobPoll && step.status === "failed" && !hasTerminalCloudFailure);
         const key = meta?.jobId
           ? `job:${meta.jobId}`
           : meta?.artifact?.id
@@ -2507,18 +2558,31 @@ export function summarizeExecutionTrace(
             : `step:${step.id}`;
         const prev = logicalMedia.get(key);
         if (!prev) {
-          logicalMedia.set(key, { kind: stepKind, outcome: stepOutcome });
+          logicalMedia.set(key, {
+            kind: stepKind,
+            outcome: stepOutcome,
+            ...(hasTerminalCloudFailure ? { terminalFailed: true } : {}),
+          });
         } else {
           const mergedKind: MediaStepCategory = prev.kind === "job" && stepKind !== "job" ? stepKind : prev.kind;
-          const mergedOutcome: MediaStepOutcome =
-            prev.outcome === "delivered" || stepOutcome === "delivered"
-              ? "delivered"
-              : stepOutcome === "failed"
-                ? "failed"
-                : prev.outcome === "failed" && stepOutcome !== "running"
-                  ? "failed"
-                  : stepOutcome;
-          logicalMedia.set(key, { kind: mergedKind, outcome: mergedOutcome });
+          if (prev.outcome === "delivered" || stepOutcome === "delivered") {
+            logicalMedia.set(key, { kind: mergedKind, outcome: "delivered" });
+          } else if (hasTerminalCloudFailure) {
+            logicalMedia.set(key, { kind: mergedKind, outcome: "failed", terminalFailed: true });
+          } else if (isTransientPollError) {
+            // A transient HTTP/network poll error does not kill an already queued/running cloud media job.
+            const keptOutcome: MediaStepOutcome =
+              prev.outcome === "queued" || prev.outcome === "running" ? prev.outcome : "failed";
+            logicalMedia.set(key, {
+              kind: mergedKind,
+              outcome: keptOutcome,
+              ...(prev.terminalFailed ? { terminalFailed: true } : {}),
+            });
+          } else if (prev.terminalFailed) {
+            logicalMedia.set(key, { kind: mergedKind, outcome: "failed", terminalFailed: true });
+          } else {
+            logicalMedia.set(key, { kind: mergedKind, outcome: stepOutcome });
+          }
         }
         break;
       }

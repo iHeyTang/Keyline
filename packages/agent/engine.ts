@@ -13030,10 +13030,13 @@ export class AgentEngine {
         throw new Error("找不到该工具查看的图片文件。");
       }
       if (!matchedInputPaths.has(rawPath)) {
+        const codexHomeEnv = process.env.CODEX_HOME?.trim();
         const authorizedRoots: string[] = [];
         for (const rootCandidate of [
           baseCwd,
           this.store.dataDir,
+          ...(codexHomeEnv ? [join(codexHomeEnv, "generated_images")] : []),
+          join(homedir(), ".codex", "generated_images"),
           join(homedir(), ".gemini", "antigravity-cli", "brain"),
           join(homedir(), ".gemini", "antigravity", "brain"),
         ]) {
@@ -13086,11 +13089,14 @@ export class AgentEngine {
     }
 
     // Fallback: if a materialized run-input image was cleaned up, recover its stored Artifact by 8-hex prefix.
-    const inputMatch = rawPath.replace(/\\/g, "/").match(/(?:^|\/)runs\/[^/]+\/inputs\/([0-9a-f]{8})-([^/]+)$/i);
-    if (inputMatch?.[1] && inputMatch?.[2]) {
-      const artifact = this.store.findImageArtifactByPrefix(inputMatch[1], inputMatch[2]);
-      if (artifact) {
-        return { kind: "artifact", artifact };
+    // Strictly scoped to explicit input-image paths (never output-only paths).
+    if (matchedInputPaths.has(rawPath)) {
+      const inputMatch = rawPath.replace(/\\/g, "/").match(/(?:^|\/)runs\/[^/]+\/inputs\/([0-9a-f]{8})-([^/]+)$/i);
+      if (inputMatch?.[1] && inputMatch?.[2]) {
+        const artifact = this.store.findImageArtifactByPrefix(inputMatch[1], inputMatch[2]);
+        if (artifact) {
+          return { kind: "artifact", artifact };
+        }
       }
     }
     throw new Error("找不到该工具查看的图片文件。");

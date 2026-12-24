@@ -56,6 +56,7 @@ export interface MobileTraceProps {
   count?: number;
   cliLogCount?: number;
   tools?: readonly ToolExecution[];
+  mediaTools?: readonly ToolExecution[];
   thinking?: readonly ThinkingStep[];
   approvals?: readonly ApprovalRequest[];
   status?: Run["status"];
@@ -146,18 +147,24 @@ function MobileTraceStepRow({
   const { tr } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [showRawMedia, setShowRawMedia] = useState(false);
+  const deferredCacheKey = runId && step.tool?.id ? `${runId}:${step.tool.id}:${step.status}` : "";
   const [deferredDetail, setDeferredDetail] = useState<{ input?: string; output: string } | undefined>(() => (
-    runId && step.tool?.id ? toolOutputCache.get(`${runId}:${step.tool.id}`) : undefined
+    deferredCacheKey ? toolOutputCache.get(deferredCacheKey) : undefined
   ));
   const [loadingDeferred, setLoadingDeferred] = useState(false);
   const [deferredError, setDeferredError] = useState("");
   const loadingRef = useRef(false);
 
+  useEffect(() => {
+    setDeferredDetail(deferredCacheKey ? toolOutputCache.get(deferredCacheKey) : undefined);
+    setDeferredError("");
+    loadingRef.current = false;
+  }, [deferredCacheKey]);
+
   const isDeferredTool = Boolean(step.tool?.outputDeferred && runId && step.tool?.id);
   const loadDeferredOutput = useCallback(async () => {
     if (!runId || !step.tool?.id || loadingRef.current) return;
-    const cacheKey = `${runId}:${step.tool.id}`;
-    const hit = toolOutputCache.get(cacheKey);
+    const hit = deferredCacheKey ? toolOutputCache.get(deferredCacheKey) : undefined;
     if (hit !== undefined) {
       setDeferredDetail(hit);
       return;
@@ -174,7 +181,7 @@ function MobileTraceStepRow({
         ...(typeof res?.input === "string" ? { input: res.input } : {}),
         output: res?.output ?? "",
       };
-      setBoundedCache(toolOutputCache, cacheKey, detail, TOOL_OUTPUT_CACHE_MAX);
+      if (deferredCacheKey) setBoundedCache(toolOutputCache, deferredCacheKey, detail, TOOL_OUTPUT_CACHE_MAX);
       setDeferredDetail(detail);
     } catch (err) {
       setDeferredError(err instanceof Error ? err.message : tr("读取工具输出失败", "Failed to load tool output"));
@@ -182,12 +189,31 @@ function MobileTraceStepRow({
       loadingRef.current = false;
       setLoadingDeferred(false);
     }
-  }, [runId, step.tool?.id, tr]);
+  }, [runId, step.tool?.id, deferredCacheKey, tr]);
 
   useEffect(() => {
     if (!expanded || !isDeferredTool || deferredDetail !== undefined || !workstationOnline) return;
     void loadDeferredOutput();
   }, [expanded, isDeferredTool, deferredDetail, workstationOnline, loadDeferredOutput]);
+
+  const effectiveInput = deferredDetail?.input !== undefined ? deferredDetail.input : step.input;
+  const effectiveOutput = deferredDetail !== undefined ? deferredDetail.output : step.output;
+  // Keep useMemo unconditionally above all early returns to satisfy React Rules of Hooks.
+  const mediaMeta = useMemo(() => {
+    if (step.kind !== "media_gen") return undefined;
+    if (deferredDetail !== undefined && step.tool) {
+      const reparsed = parseMediaToolStep(
+        step.tool.name,
+        effectiveInput,
+        effectiveOutput,
+        step.status,
+        tr,
+        step.tool.label,
+      );
+      if (reparsed?.meta) return reparsed.meta;
+    }
+    return step.mediaMeta;
+  }, [step.kind, step.mediaMeta, step.status, step.tool, deferredDetail, effectiveInput, effectiveOutput, tr]);
 
   const handleOpenStepImage = (img: ExecutionStepImage) => {
     if (img.kind === "artifact" && img.artifactId && onPreviewArtifact) {
@@ -296,24 +322,6 @@ function MobileTraceStepRow({
       </div>
     );
   }
-
-  const effectiveInput = deferredDetail?.input !== undefined ? deferredDetail.input : step.input;
-  const effectiveOutput = deferredDetail !== undefined ? deferredDetail.output : step.output;
-  const mediaMeta = useMemo(() => {
-    if (step.kind !== "media_gen") return undefined;
-    if (deferredDetail !== undefined && step.tool) {
-      const reparsed = parseMediaToolStep(
-        step.tool.name,
-        effectiveInput,
-        effectiveOutput,
-        step.status,
-        tr,
-        step.tool.label,
-      );
-      if (reparsed?.meta) return reparsed.meta;
-    }
-    return step.mediaMeta;
-  }, [step.kind, step.mediaMeta, step.status, step.tool, deferredDetail, effectiveInput, effectiveOutput, tr]);
 
   const mediaOutcome = mediaMeta ? classifyMediaStepOutcome(step.status, mediaMeta) : undefined;
   const hasImages = Boolean(step.images && step.images.length > 0);
@@ -538,6 +546,7 @@ export function MobileExecutionTrace({
   count,
   cliLogCount,
   tools,
+  mediaTools,
   thinking,
   approvals,
   status,
@@ -604,6 +613,18 @@ export function MobileExecutionTrace({
     [parsedTrace.steps],
   );
 
+  const pagedMediaSteps = useMemo(() => {
+    if (!mediaTools?.length) return [];
+    const mediaRun: Run = { ...syntheticRun, tools: [...mediaTools], thinking: [], cliLogCount: 0 };
+    return buildRunExecutionTrace(mediaRun, undefined, undefined, { disableLogStepFallback: true, translate: tr })
+      .steps.filter((s) => s.kind === "media_gen");
+  }, [mediaTools, syntheticRun, tr]);
+
+  const inlineMediaSteps = useMemo(() => {
+    const fromVisible = visibleSteps.filter((s) => s.kind === "media_gen");
+    return fromVisible.length > 0 ? fromVisible : pagedMediaSteps;
+  }, [visibleSteps, pagedMediaSteps]);
+
   const total = count !== undefined
     ? Math.max(count + resolvedApprovals.length, visibleSteps.length)
     : visibleSteps.length;
@@ -627,7 +648,7 @@ export function MobileExecutionTrace({
     return items;
   }, [parsedTrace.model, parsedTrace.usage, model, usage, durationMs, syntheticRun, tr]);
 
-  if (total === 0 && effectiveCliLogCount === 0 && statsItems.length === 0) {
+  if (total === 0 && effectiveCliLogCount === 0 && statsItems.length === 0 && inlineMediaSteps.length === 0) {
     return children ? children({}) : null;
   }
 
@@ -689,7 +710,7 @@ export function MobileExecutionTrace({
     </button>
   );
 
-  const detail = open && (
+  const detail = open ? (
     <div className="m-trace-box" id={detailId}>
       {statsItems.length > 0 && (
         <div className="m-trace-stats" aria-label={tr("模型与耗时统计", "Model and timing stats")}>
@@ -724,7 +745,20 @@ export function MobileExecutionTrace({
         </div>
       )}
     </div>
-  );
+  ) : inlineMediaSteps.length > 0 ? (
+    <div className="m-media-beats" aria-label={tr("媒体生成记录", "Media generations")}>
+      {inlineMediaSteps.map((step) => (
+        <MobileTraceStepRow
+          key={`inline:${step.id}`}
+          runId={runId}
+          step={step}
+          workstationOnline={workstationOnline}
+          onPreviewArtifact={onPreviewArtifact}
+          onPreviewToolImage={onPreviewToolImage}
+        />
+      ))}
+    </div>
+  ) : null;
 
   return children ? children({ trigger, detail }) : <div>{trigger}{detail}</div>;
 }

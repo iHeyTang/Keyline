@@ -106,6 +106,7 @@ export function MobilePartnerChatStream({
     count: run.traceCount,
     cliLogCount: run.cliLogCount,
     tools: run.tools,
+    mediaTools: run.mediaTools,
     thinking: run.thinking,
     status: run.status,
     phase: run.phase,

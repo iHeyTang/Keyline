@@ -559,6 +559,55 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
       });
       assert.equal(okSlice.mimeType, "image/png");
       assert.equal(okSlice.base64, ONE_PX_PNG_BASE64);
+
+      // Default $CODEX_HOME/generated_images/ is authorized for native image_generation preview,
+      // while sibling files directly under $CODEX_HOME/ remain rejected.
+      const prevCodexHome = process.env.CODEX_HOME;
+      const fakeCodexHome = mkdtempSync(join(tmpdir(), "keyline-codex-home-"));
+      const codexGenDir = join(fakeCodexHome, "generated_images");
+      mkdirSync(codexGenDir, { recursive: true });
+      const codexGenPng = join(codexGenDir, "codex-default.png");
+      const codexRootPng = join(fakeCodexHome, "sibling-secret.png");
+      writeFileSync(codexGenPng, pngBytes);
+      writeFileSync(codexRootPng, pngBytes);
+      process.env.CODEX_HOME = fakeCodexHome;
+      try {
+        store.toolEnd(
+          secRun.id,
+          "native-codex-default",
+          "image_generation",
+          undefined,
+          JSON.stringify({ savedPath: codexGenPng }),
+          { status: "completed", input: JSON.stringify({ prompt: "codex cat" }) },
+        );
+        store.toolEnd(
+          secRun.id,
+          "native-codex-root",
+          "image_generation",
+          undefined,
+          JSON.stringify({ savedPath: codexRootPng }),
+          { status: "completed", input: JSON.stringify({ prompt: "codex secret" }) },
+        );
+        const codexOk = await engine.handle("run_tool_image_read", {
+          runId: secRun.id,
+          toolCallId: "native-codex-default",
+          path: codexGenPng,
+        });
+        assert.equal(codexOk.mimeType, "image/png");
+        assert.equal(codexOk.base64, ONE_PX_PNG_BASE64);
+        await assert.rejects(
+          async () => engine.handle("run_tool_image_read", {
+            runId: secRun.id,
+            toolCallId: "native-codex-root",
+            path: codexRootPng,
+          }),
+          /无权读取该图片路径/,
+        );
+      } finally {
+        if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = prevCodexHome;
+        rmSync(fakeCodexHome, { recursive: true, force: true });
+      }
     } finally {
       rmSync(outsideDir, { recursive: true, force: true });
       rmSync(workspaceDir, { recursive: true, force: true });

@@ -1787,6 +1787,11 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   white-space: nowrap;
 }
 
+.m-dock-link-btn:focus-visible {
+  background-color: var(--keyline-state-focus, rgb(127 127 127 / 14%));
+  border-radius: 5px;
+}
+
 .m-dock-link-btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -4365,6 +4370,11 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   padding: 2px 0;
   text-align: left;
   cursor: pointer;
+  border-radius: 6px;
+}
+
+.m-trace-row-btn:focus-visible {
+  background-color: var(--keyline-state-focus, rgb(127 127 127 / 14%));
 }
 
 .m-trace-row-right {
@@ -4587,8 +4597,23 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   word-break: break-word;
 }
 
+.m-media-beats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  background: var(--m-surface-subtle);
+  border: 0.5px solid var(--m-hairline);
+}
+
 .m-media-artifact-btn {
   margin-top: 6px;
+}
+
+.m-media-artifact-btn:focus-visible {
+  background-color: var(--keyline-state-focus, rgb(127 127 127 / 14%));
 }
 
 .m-media-raw-toggle {

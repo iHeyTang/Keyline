@@ -1549,4 +1549,45 @@ test("media provenance hydrates artifacts, formats execution trace & billing lab
   assert.equal(pagedChatRun.traceCount, 1);
   assert.equal(pagedChatRun.mediaTools?.length, 1);
   assert.equal(pagedChatRun.mediaTools[0].outputDeferred, true);
+
+  // 6) Contract-scale music prompt (3,000 Chinese chars) + lyrics (3,000 Chinese chars) survive full round-trip
+  //    AND store.toolEnd merges partial reconnect input without wiping earlier toolStart size/quality/model
+  const longMusicPrompt = "温暖细腻的雨夜室内原声民谣吉他与轻微黑胶底噪质感编曲。".repeat(120); // ~3,000 Chinese chars
+  const longMusicLyrics = "窗外细雨滴滴答答落在青石板巷口，屋里一盏暖黄台灯照亮纸页。".repeat(110); // ~3,000 Chinese chars
+  const musicInput = JSON.stringify({
+    prompt: longMusicPrompt,
+    lyrics: longMusicLyrics,
+    model: "mureka-song",
+    durationSec: 45,
+  });
+  store.toolStart(chatRun.id, "mus-long-1", "mcp__keyline__keyline_generate_music", "生成音乐", musicInput);
+  store.toolEnd(chatRun.id, "mus-long-1", "mcp__keyline__keyline_generate_music", undefined, JSON.stringify({ model: "mureka-song", durationSec: 45 }), { status: "completed" });
+  const musicDetail = store.toolExecutionDetail(chatRun.id, "mus-long-1");
+  const parsedMusicDetail = JSON.parse(musicDetail.input);
+  assert.equal(parsedMusicDetail.prompt, longMusicPrompt);
+  assert.equal(parsedMusicDetail.lyrics, longMusicLyrics);
+  assert.equal(parsedMusicDetail.model, "mureka-song");
+
+  // Reconnect-style partial toolEnd merges with earlier toolStart input for native image_generation
+  store.toolStart(
+    chatRun.id,
+    "ig-reconnect-1",
+    "image_generation",
+    "生成图片",
+    JSON.stringify({ prompt: "orig prompt", model: "gpt-image-1.5", size: "1024x1024", quality: "high" }),
+  );
+  store.toolEnd(
+    chatRun.id,
+    "ig-reconnect-1",
+    "image_generation",
+    undefined,
+    JSON.stringify({ savedPath: "/work/out.png", status: "completed" }),
+    { status: "completed", input: JSON.stringify({ prompt: "revised prompt" }) },
+  );
+  const reconnectedDetail = store.toolExecutionDetail(chatRun.id, "ig-reconnect-1");
+  const mergedReconnectIn = JSON.parse(reconnectedDetail.input);
+  assert.equal(mergedReconnectIn.prompt, "revised prompt");
+  assert.equal(mergedReconnectIn.size, "1024x1024");
+  assert.equal(mergedReconnectIn.quality, "high");
+  assert.equal(mergedReconnectIn.model, "gpt-image-1.5");
 });

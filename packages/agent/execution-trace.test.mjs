@@ -1384,4 +1384,70 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
   assert.equal(salvaged?.meta.modelBadge, "Keyline · Seedance 2.6");
   assert.deepEqual(salvaged?.meta.specs, ["16:9", "720p", "5s"]);
   assert.equal(salvaged?.meta.promptText, "海边日落慢镜头画质极佳");
+
+  // 8) Claude stream-json 2,400-char Chinese speech script survives parseStructuredCliLine without truncation
+  const claudeLongScript = "这是第二轮独立复核重点验证的两千四百字中文播客口播脚本，确保模型字段与全文都不被提前截断。".repeat(60); // 2,640 Chinese chars
+  const claudeActions = parseStructuredCliLine(JSON.stringify({
+    type: "assistant",
+    message: {
+      model: "claude-sonnet-4-6",
+      content: [
+        {
+          type: "tool_use",
+          id: "tu_speech_long",
+          name: "mcp__keyline__keyline_generate_speech",
+          input: { text: claudeLongScript, model: "seed-audio-1.5-tts", voice: "zh_warm" },
+        },
+      ],
+    },
+  }));
+  const claudeToolStart = claudeActions?.find((a) => a.type === "tool_start");
+  assert.ok(claudeToolStart, "Expected tool_start action from Claude stream-json assistant tool_use");
+  const parsedClaudeIn = JSON.parse(claudeToolStart.input);
+  assert.equal(parsedClaudeIn.text, claudeLongScript);
+  assert.equal(parsedClaudeIn.model, "seed-audio-1.5-tts");
+
+  // 9) Transient HTTP 503 poll failure followed by in_progress recovery does NOT misreport video failure
+  const pollRecoverRun = {
+    id: "run-vid-poll-recover",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 30_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪延时", model: "seedance-2.6" }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-503", model: "seedance-2.6" }),
+        status: "completed",
+      },
+      {
+        id: "vp503",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-503", mediaKind: "video" }),
+        error: "Keyline 媒体生成请求失败（HTTP 503）。",
+        status: "failed",
+      },
+      {
+        id: "vp2",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-503", mediaKind: "video" }),
+        output: JSON.stringify({ status: "in_progress", jobId: "vid-job-503", mediaKind: "video", model: "seedance-2.6" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const pollRecoverTrace = buildRunExecutionTrace(pollRecoverRun);
+  assert.equal(
+    summarizeExecutionTrace(pollRecoverRun, pollRecoverTrace, 30_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+  // Even before the follow-up poll succeeds, a transient poll failure after queued submit does not claim video failed
+  const pollTransientOnlyRun = { ...pollRecoverRun, tools: pollRecoverRun.tools.slice(0, 2) };
+  const pollTransientOnlyTrace = buildRunExecutionTrace(pollTransientOnlyRun);
+  assert.equal(
+    summarizeExecutionTrace(pollTransientOnlyRun, pollTransientOnlyTrace, 20_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
 });

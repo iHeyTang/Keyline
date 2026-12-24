@@ -2644,6 +2644,12 @@
     --pp-media-accent: #2dd4bf;
     --pp-media-pill-fg: #99f6e4;
   }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-copy-btn[data-copied="true"] {
+    color: #4ade80;
+  }
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-media-copy-btn[data-copy-error="true"] {
+    color: #fca5a5;
+  }
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-runtime-tile-icon {
@@ -2716,6 +2722,14 @@
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] :is(.pp-media-beat, .pp-media-trace-item, .pp-media-pill, .pp-media-glyph, .pp-media-details, .pp-media-live-status, .pp-media-artifact-btn)[data-media-kind="speech"] {
   --pp-media-accent: #2dd4bf;
   --pp-media-pill-fg: #99f6e4;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-copy-btn[data-copied="true"] {
+  color: #4ade80;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-media-copy-btn[data-copy-error="true"] {
+  color: #fca5a5;
 }
 
 .pp-onboard-dot-sep {

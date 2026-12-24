@@ -378,7 +378,7 @@ function MediaGenDetails({
               onClick={handleCopyPrompt}
             >
               <CopyActionIcon copied={copyState === "copied"} />
-              <span>
+              <span aria-live="polite">
                 {copyState === "copied"
                   ? tr("已复制", "Copied")
                   : copyState === "failed"
@@ -490,8 +490,19 @@ function MediaStepItem({
   const readingDeferred = useRef(false);
 
   const isDeferredTool = Boolean(step.tool?.outputDeferred);
+  const deferredKey = `${runId}:${step.tool?.id ?? ""}:${step.status}`;
+  const prevDeferredKeyRef = useRef(deferredKey);
+  useEffect(() => {
+    if (prevDeferredKeyRef.current !== deferredKey) {
+      prevDeferredKeyRef.current = deferredKey;
+      setDeferredRead(undefined);
+      readingDeferred.current = false;
+    }
+  }, [deferredKey]);
+
   useEffect(() => {
     if (!expanded || !isDeferredTool || !step.tool || deferredRead || readingDeferred.current) return;
+    let cancelled = false;
     readingDeferred.current = true;
     void (async () => {
       try {
@@ -499,14 +510,15 @@ function MediaStepItem({
           runId,
           toolCallId: step.tool!.id,
         });
-        setDeferredRead(result);
+        if (!cancelled) setDeferredRead(result);
       } catch (err) {
-        setDeferredRead({ error: err instanceof Error ? err.message : String(err) });
+        if (!cancelled) setDeferredRead({ error: err instanceof Error ? err.message : String(err) });
       } finally {
         readingDeferred.current = false;
       }
     })();
-  }, [expanded, isDeferredTool, step.tool, deferredRead, runId]);
+    return () => { cancelled = true; };
+  }, [expanded, isDeferredTool, step.tool, deferredRead, runId, deferredKey]);
 
   const loadedInput = deferredRead && "output" in deferredRead ? deferredRead.input : undefined;
   const loadedOutput = deferredRead && "output" in deferredRead ? deferredRead.output : undefined;

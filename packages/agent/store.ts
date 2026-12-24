@@ -5842,6 +5842,26 @@ export class AgentStore {
     this.invalidateRunCache(runId);
     this.transaction(() => {
       const status = opts?.status ?? (error ? "failed" : "completed");
+      let mergedInput = opts?.input ?? null;
+      if (mergedInput && isMediaToolName(name, mergedInput)) {
+        const existing = this.db.prepare(
+          "SELECT input FROM tool_executions WHERE run_id = ? AND id = ?",
+        ).get(runId, id) as { input?: string | null } | undefined;
+        if (typeof existing?.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(run_id, id) DO UPDATE SET
@@ -5850,7 +5870,7 @@ export class AgentStore {
           label = COALESCE(excluded.label, tool_executions.label),
           input = COALESCE(excluded.input, tool_executions.input),
           output = COALESCE(excluded.output, tool_executions.output)`)
-        .run(runId, id, name, opts?.label ?? null, status, error ?? null, opts?.input ?? null, output ?? null);
+        .run(runId, id, name, opts?.label ?? null, status, error ?? null, mergedInput, output ?? null);
       this.event(runId, "tool_finished", { id, name, status, error });
     });
   }

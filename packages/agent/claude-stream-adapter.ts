@@ -10,6 +10,7 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import { isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine } from "./execution-trace.ts";
+import { boundMediaAwareToolPayload } from "./media-provenance.ts";
 import {
   classifyDestructiveCommandRisk,
   classifyKeylineNativeMcpPermission,
@@ -302,6 +303,7 @@ export async function runClaudeStreamControl(
   let detachedForRestart = false;
   let bufferedThought = reattachState?.thoughtBuffer ?? "";
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
+  const toolNamesById = new Map<string, string>();
   let stdinClosed = false;
   let triggerForceSettle = () => {};
   let resolveDetached: (() => void) | undefined;
@@ -697,13 +699,16 @@ export async function runClaudeStreamControl(
         case "tool_start":
           flushThought();
           promotePreToolNarration();
-          if (action.id) seenToolCallIds.add(action.id);
+          if (action.id) {
+            seenToolCallIds.add(action.id);
+            if (action.name) toolNamesById.set(action.id, action.name);
+          }
           emit({
             type: "tool_start",
             id: action.id,
             name: action.name,
             ...(action.label ? { label: action.label } : {}),
-            ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+            ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
           });
           break;
         case "tool_end": {
@@ -720,15 +725,19 @@ export async function runClaudeStreamControl(
           if (isOneShotToolEnd) {
             promotePreToolNarration();
           }
-          if (action.id) seenToolCallIds.add(action.id);
+          const resolvedToolName = action.name || (action.id ? toolNamesById.get(action.id) : undefined) || "";
+          if (action.id) {
+            seenToolCallIds.add(action.id);
+            toolNamesById.delete(action.id);
+          }
           emit({
             type: "tool_end",
             id: action.id,
             ...(action.name ? { name: action.name } : {}),
             ...(action.label ? { label: action.label } : {}),
-            ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+            ...(action.input ? { input: boundMediaAwareToolPayload(resolvedToolName, action.input, 1_600) } : {}),
             status: action.status,
-            ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+            ...(action.output ? { output: boundMediaAwareToolPayload(resolvedToolName, action.output, 2_400) } : {}),
             ...(action.error ? { error: boundText(action.error, 800) } : {}),
           });
           break;

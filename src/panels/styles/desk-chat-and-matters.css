@@ -3876,11 +3876,11 @@
 }
 
 .pp-media-copy-btn[data-copied="true"] {
-  color: var(--keyline-status-success, #16a34a);
+  color: #15803d;
 }
 
 .pp-media-copy-btn[data-copy-error="true"] {
-  color: var(--keyline-status-error, #dc2626);
+  color: #b91c1c;
 }
 
 .pp-media-prompt-text {
@@ -4343,6 +4343,12 @@
 
 .pp-trace-more-btn:hover {
   color: var(--keyline-text-secondary);
+}
+
+.pp-trace-more-btn:focus-visible {
+  background-color: var(--keyline-state-focus);
+  color: var(--keyline-text-primary);
+  border-radius: 4px;
 }
 
 .pp-trace-files {

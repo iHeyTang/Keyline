@@ -611,7 +611,7 @@ function sliceUtf8Bytes(text: string, maxBytes: number): string {
   return `${text.slice(0, endIdx)}…`;
 }
 
-export const MEDIA_TOOL_MAX_PAYLOAD_BYTES = 16_384;
+export const MEDIA_TOOL_MAX_PAYLOAD_BYTES = 65_536;
 export const MEDIA_TOOL_PAGE_PREVIEW_INPUT_BYTES = 1_200;
 export const MEDIA_TOOL_PAGE_PREVIEW_OUTPUT_BYTES = 1_600;
 
@@ -867,7 +867,9 @@ export function boundMediaAwareToolPayload(
   const parsed = tryParseJsonRecord(rawText);
   if (parsed) {
     const budgets = [
-      Math.min(2_400, Math.max(200, Math.floor(mediaMaxBytes / 4))),
+      Math.min(12_000, Math.max(200, Math.floor(mediaMaxBytes / 4))),
+      4_000,
+      1_200,
       600,
       240,
       120,
