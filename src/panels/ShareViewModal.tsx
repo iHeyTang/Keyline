@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { A2UISurfaceState } from "../../packages/agent/a2ui.ts";
 import type { ToolSourceKind } from "../../packages/agent/protocol.ts";
 import type { CloudSpaceSummary } from "../../packages/agent/space-client.ts";
@@ -15,16 +15,22 @@ import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import {
   SHARE_VIEW_MAX_PAYLOAD_BYTES,
+  type ShareViewAssetRef,
   type ShareViewConversationInspectResult,
   type ShareViewPreflightResult,
   type ShareViewPublishResult,
   type ShareViewRedactionCategory,
   type ShareViewSchemaResultInput,
+  type SharedViewReadResult,
   type SharedViewSummaryDto,
 } from "../shared/share-view";
 import { sharingChanged } from "./PersonalResources";
 import { CreateTeam } from "./TeamHub";
 import "./share-view-modal.css";
+
+const LazyShareViewerContent = lazy(() =>
+  import("../share/ShareViewerContent").then((mod) => ({ default: mod.ShareViewerContent })),
+);
 
 function rpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -140,6 +146,14 @@ export function ShareViewModal({
 
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [redactionDetailOpen, setRedactionDetailOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewViewport, setPreviewViewport] = useState<"desktop" | "mobile">("desktop");
+  const [previewAppearance, setPreviewAppearance] = useState<"light" | "dark">(() => (
+    typeof document !== "undefined" && document.documentElement.dataset.keylineAppearance === "dark"
+      ? "dark"
+      : "light"
+  ));
+  const [previewAssetUrls, setPreviewAssetUrls] = useState<Map<string, string>>(() => new Map());
 
   const [creatingTeam, setCreatingTeam] = useState(false);
   const [publishing, setPublishing] = useState(false);
@@ -177,6 +191,11 @@ export function ShareViewModal({
     setIncludeMarketplaceOrigin(true);
     setAdvancedOpen(false);
     setRedactionDetailOpen(false);
+    setPreviewOpen(false);
+    setPreviewViewport("desktop");
+    setPreviewAppearance(
+      document.documentElement.dataset.keylineAppearance === "dark" ? "dark" : "light",
+    );
     editedMetaRef.current = { title: false, summary: false };
     initializedAudienceRef.current = false;
     setTitle(target.kind === "tool_surface" ? target.toolTitle : (target.defaultTitle ?? ""));
@@ -313,6 +332,97 @@ export function ShareViewModal({
   ]);
 
   const existingShare = preflight?.existingShare ?? inspectData?.existingShare ?? null;
+
+  // Materialize local Blob URLs for extracted images/attachments only while previewing
+  useEffect(() => {
+    if (!open || !previewOpen || !preflight?.assets.length) {
+      setPreviewAssetUrls(new Map());
+      return;
+    }
+    const created: string[] = [];
+    const next = new Map<string, string>();
+    for (const asset of preflight.assets) {
+      if (!asset.dataBase64) continue;
+      try {
+        const bin = atob(asset.dataBase64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) {
+          bytes[i] = bin.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: asset.mimeType || "application/octet-stream" });
+        const url = URL.createObjectURL(blob);
+        created.push(url);
+        next.set(asset.assetId, url);
+      } catch {
+        // Skip malformed base64
+      }
+    }
+    setPreviewAssetUrls(next);
+    return () => {
+      for (const u of created) URL.revokeObjectURL(u);
+    };
+  }, [open, previewOpen, preflight]);
+
+  const previewReadResult = useMemo<SharedViewReadResult | null>(() => {
+    if (!previewOpen || !preflight) return null;
+    const expiryObj = EXPIRY_OPTIONS.find((opt) => opt.value === expiryChoice);
+    const expiresAt = expiryObj?.days ? Date.now() + expiryObj.days * 86_400_000 : null;
+    const cleanTitle = title.trim() || preflight.title;
+    const cleanSummary = summary.trim();
+    const firstTeam = !publicEnabled && selectedSpaceIds.length > 0
+      ? teams.find((t) => t.id === selectedSpaceIds[0])
+      : undefined;
+    return {
+      share: {
+        id: existingShare?.id ?? "preview",
+        kind: preflight.kind,
+        title: cleanTitle,
+        summary: cleanSummary,
+        authorName: tr("我", "Me"),
+        ...(firstTeam ? { spaceId: firstTeam.id, spaceName: firstTeam.name } : {}),
+        meta: {},
+        viewCount: existingShare?.viewCount ?? 0,
+        expiresAt,
+        createdAt: preflight.payload.capturedAt,
+        updatedAt: preflight.payload.capturedAt,
+      },
+      payload: {
+        ...preflight.payload,
+        title: cleanTitle,
+        ...(cleanSummary ? { summary: cleanSummary } : { summary: undefined }),
+      },
+      assets: preflight.payload.assets.map((a) => ({
+        assetId: a.assetId,
+        name: a.name,
+        mimeType: a.mimeType,
+        sizeBytes: a.sizeBytes,
+        sha256: a.sha256,
+        url: previewAssetUrls.get(a.assetId) ?? "",
+      })),
+    };
+  }, [
+    previewOpen,
+    preflight,
+    expiryChoice,
+    title,
+    summary,
+    publicEnabled,
+    selectedSpaceIds,
+    teams,
+    existingShare,
+    previewAssetUrls,
+    tr,
+  ]);
+
+  const handlePreviewDownloadAsset = useCallback((asset: ShareViewAssetRef) => {
+    const url = previewAssetUrls.get(asset.assetId);
+    if (!url) return;
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = asset.name;
+    link.click();
+  }, [previewAssetUrls]);
+
   const payloadTooLarge = Boolean(preflight && preflight.estimatedPayloadBytes > SHARE_VIEW_MAX_PAYLOAD_BYTES);
   const hasAudience = publicEnabled || selectedSpaceIds.length > 0;
   const canPublish = Boolean(
@@ -351,6 +461,7 @@ export function ShareViewModal({
         assets: preflight.assets,
       });
       setPublished(res);
+      setPreviewOpen(false);
       sharingChanged();
       onPublished?.(res);
       showNotice(
@@ -443,6 +554,8 @@ export function ShareViewModal({
     return tr("生成只读网页链接，本机路径与密钥将自动隐藏。", "Creates a read-only web link with local paths and secrets automatically hidden.");
   }, [published, tr]);
 
+  const canPreview = Boolean(preflight && !preflightBusy && !published);
+
   if (!open || !target) return null;
 
   const docCount = inspectData?.documents.length ?? 0;
@@ -452,43 +565,156 @@ export function ShareViewModal({
     <>
       <Modal
         open={open}
-        className="kl-share-modal"
-        title={modalTitle}
-        description={modalDescription}
-        onCancel={() => { if (!publishing) onClose(); }}
+        className={previewOpen && !published ? "kl-share-modal kl-share-modal-preview" : "kl-share-modal"}
+        title={previewOpen && !published ? "" : modalTitle}
+        description={previewOpen && !published ? undefined : modalDescription}
+        onCancel={() => {
+          if (publishing) return;
+          if (previewOpen && !published) {
+            setPreviewOpen(false);
+            return;
+          }
+          onClose();
+        }}
         actions={
-          published ? (
+          previewOpen && !published ? undefined : published ? (
             <Button variant="filled" className="kl-share-accent-btn" onClick={onClose}>
               {tr("完成", "Done")}
             </Button>
           ) : (
-            <>
-              <Button variant="text" disabled={publishing} onClick={onClose}>
-                {tr("取消", "Cancel")}
+            <div className="kl-share-footer-bar">
+              <Button
+                variant="glass"
+                size="small"
+                disabled={!canPreview || publishing}
+                onClick={() => setPreviewOpen(true)}
+              >
+                <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <path d="M1.6 8s2.4-4.2 6.4-4.2S14.4 8 14.4 8 12 12.2 8 12.2 1.6 8 1.6 8Z" />
+                  <circle cx="8" cy="8" r="2" />
+                </svg>
+                <span>{tr("预览效果", "Preview")}</span>
               </Button>
-              {!cloudSignedIn ? (
-                <Button variant="filled" className="kl-share-accent-btn" onClick={() => onOpenCloudSignIn?.()}>
-                  {tr("登录后分享", "Sign in to Share")}
+              <div className="kl-share-footer-right">
+                <Button variant="text" disabled={publishing} onClick={onClose}>
+                  {tr("取消", "Cancel")}
                 </Button>
-              ) : (
-                <Button
-                  variant="filled"
-                  className="kl-share-accent-btn"
-                  disabled={!canPublish}
-                  onClick={() => { void handlePublish(); }}
-                >
-                  {publishing
-                    ? tr("生成中…", "Creating…")
-                    : publishMode === "update" && existingShare
-                      ? tr("更新链接", "Update Link")
-                      : tr("生成链接", "Create Link")}
-                </Button>
-              )}
-            </>
+                {!cloudSignedIn ? (
+                  <Button variant="filled" className="kl-share-accent-btn" onClick={() => onOpenCloudSignIn?.()}>
+                    {tr("登录后分享", "Sign in to Share")}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="filled"
+                    className="kl-share-accent-btn"
+                    disabled={!canPublish}
+                    onClick={() => { void handlePublish(); }}
+                  >
+                    {publishing
+                      ? tr("生成中…", "Creating…")
+                      : publishMode === "update" && existingShare
+                        ? tr("更新链接", "Update Link")
+                        : tr("生成链接", "Create Link")}
+                  </Button>
+                )}
+              </div>
+            </div>
           )
         }
       >
-        {published ? (
+        {previewOpen && !published && previewReadResult ? (
+          <div className="kl-share-preview-root">
+            <div className="kl-share-preview-bar">
+              <div className="kl-share-preview-bar-left">
+                <Button variant="glass" size="small" disabled={publishing} onClick={() => setPreviewOpen(false)}>
+                  {tr("← 返回设置", "← Back")}
+                </Button>
+                <span className="kl-share-preview-hint">
+                  {preflight && preflight.redaction.redactedCount > 0
+                    ? tr("发布前预览 · 已自动隐藏 {n} 处敏感信息", "Pre-publish preview · {n} redacted", { n: preflight.redaction.redactedCount })
+                    : tr("发布前预览 · 所见即发布后的网页效果", "Pre-publish preview · exact published page")}
+                </span>
+              </div>
+
+              <div className="kl-share-preview-bar-center">
+                <SegmentedCapsule aria-label={tr("预览设备尺寸", "Preview viewport")}>
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    aria-pressed={previewViewport === "desktop"}
+                    onClick={() => setPreviewViewport("desktop")}
+                  >
+                    {tr("桌面端", "Desktop")}
+                  </Button>
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    aria-pressed={previewViewport === "mobile"}
+                    onClick={() => setPreviewViewport("mobile")}
+                  >
+                    {tr("手机端", "Mobile")}
+                  </Button>
+                </SegmentedCapsule>
+
+                <Button
+                  variant="glass"
+                  size="small"
+                  onClick={() => setPreviewAppearance((a) => (a === "dark" ? "light" : "dark"))}
+                >
+                  {previewAppearance === "dark" ? tr("浅色", "Light") : tr("深色", "Dark")}
+                </Button>
+              </div>
+
+              <div className="kl-share-preview-bar-right">
+                {!cloudSignedIn ? (
+                  <Button variant="filled" size="small" className="kl-share-accent-btn" onClick={() => onOpenCloudSignIn?.()}>
+                    {tr("登录后分享", "Sign in")}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="filled"
+                    size="small"
+                    className="kl-share-accent-btn"
+                    disabled={!canPublish}
+                    onClick={() => { void handlePublish(); }}
+                  >
+                    {publishing
+                      ? tr("生成中…", "Creating…")
+                      : publishMode === "update" && existingShare
+                        ? tr("确认更新链接", "Update Link")
+                        : tr("确认生成链接", "Publish Link")}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {error && <p className="kl-share-error kl-share-preview-err" role="alert">{error}</p>}
+
+            <div className="kl-share-preview-stage" data-viewport={previewViewport}>
+              <div className="kl-share-preview-frame" data-viewport={previewViewport} data-appearance={previewAppearance}>
+                <Suspense
+                  fallback={(
+                    <div className="kl-share-preview-loading">
+                      {tr("正在渲染发布预览…", "Rendering preview…")}
+                    </div>
+                  )}
+                >
+                  <LazyShareViewerContent
+                    data={previewReadResult}
+                    assetUrlById={previewAssetUrls}
+                    onDownloadAsset={handlePreviewDownloadAsset}
+                    onOpenExternalLink={openExternalShareUrl}
+                    preview={{
+                      appearance: previewAppearance,
+                      viewport: previewViewport,
+                      onToggleAppearance: () => setPreviewAppearance((a) => (a === "dark" ? "light" : "dark")),
+                    }}
+                  />
+                </Suspense>
+              </div>
+            </div>
+          </div>
+        ) : published ? (
           <div className="kl-share-result">
             {published.share.publicEnabled && published.share.publicUrl && (
               <div className="kl-share-result-block">
