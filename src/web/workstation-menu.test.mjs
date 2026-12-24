@@ -132,9 +132,10 @@ test("team management opens on membership with shared resources independent of b
   const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams, current: "lab", ...props }));
   const detail = view();
   assert.match(detail, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
+  assert.match(detail, /aria-pressed="false"[^>]*>(共享视图|Shared views)/);
   assert.match(detail, /生成邀请链接|Invite Link/);
   assert.doesNotMatch(detail, /共享文件|>Files</);
-  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 2);
+  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 3);
   assert.doesNotMatch(detail, /席位|套餐|[Ss]eats|[Pp]lans/);
   assert.doesNotMatch(detail, /团队中转|Team transfer|团队容量|team storage/);
   const list = view({current: ""});

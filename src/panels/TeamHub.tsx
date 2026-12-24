@@ -253,11 +253,11 @@ function TeamDetail({
   onShare,
 }: HubProps & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<"views" | "resources" | "members">("views");
+  const [tab, setTab] = useState<"members" | "views" | "resources">("members");
   const tabs = {
+    members: tr("成员与权限", "Members & access"),
     views: tr("共享视图", "Shared views"),
     resources: tr("共享资源", "Resources"),
-    members: tr("成员与权限", "Members & access"),
   };
   return (
     <div className="kl-team-body">
