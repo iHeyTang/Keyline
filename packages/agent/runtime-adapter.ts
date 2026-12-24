@@ -2510,6 +2510,11 @@ export function resolveRuntimeSandboxStateDirs(
   ]);
   if (process.platform === "darwin") {
     dirs.add(join(home, "Library", "Application Support", "doubao_cli"));
+    dirs.add(join(home, "Library", "Application Support", "amazon-q"));
+    dirs.add(join(home, "Library", "Application Support", "kiro-cli"));
+    dirs.add(join(home, "Library", "Application Support", "Block", "goose"));
+    dirs.add(join(home, "Library", "Application Support", "Trae"));
+    dirs.add(join(home, "Library", "Application Support", "DeepSeek"));
   }
   const envOverrides = [
     extraEnv?.GEMINI_CLI_HOME?.trim() ? join(extraEnv.GEMINI_CLI_HOME.trim(), ".gemini") : undefined,
@@ -2517,6 +2522,14 @@ export function resolveRuntimeSandboxStateDirs(
     extraEnv?.CLAUDE_CONFIG_DIR?.trim(),
     extraEnv?.DSH_HOME?.trim(),
     extraEnv?.CODEBUDDY_CONFIG_DIR?.trim(),
+    extraEnv?.OPENCODE_CONFIG_DIR?.trim(),
+    extraEnv?.XDG_DATA_HOME?.trim(),
+    extraEnv?.XDG_CONFIG_HOME?.trim(),
+    extraEnv?.XDG_CACHE_HOME?.trim(),
+    extraEnv?.HERMES_HOME?.trim(),
+    extraEnv?.GOOSE_CONFIG_DIR?.trim(),
+    extraEnv?.CLINE_DIR?.trim(),
+    extraEnv?.KIMI_CODE_HOME?.trim(),
   ];
   for (const dir of envOverrides) {
     if (dir && isAbsolute(dir)) dirs.add(dir);
@@ -2929,12 +2942,21 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     }
 
     if (isAgy) emit = withAgyCreditCheck(emit);
+    const hostProfile = resolveRuntimeHostProfile(request.provider);
     const cliHasNativeSandbox = hasNativeSandboxLaunchFlag(args);
-    const sandboxWrapped = request.osSandbox?.enabled && request.osSandbox.applyToCliRuntimes && !cliHasNativeSandbox
+    const useHostOsSandbox = Boolean(
+      hostProfile.needsHostOsSandbox
+      && !cliHasNativeSandbox
+      && request.osSandbox?.enabled
+      && request.osSandbox.applyToCliRuntimes
+      && isMacOsSandboxAvailable(),
+    );
+    const sandboxWrapped = useHostOsSandbox
       ? wrapCommandWithOsSandbox(executable, args, {
           enabled: true,
           safetyMode,
-          protectSensitivePaths: request.osSandbox.protectSensitivePaths,
+          protectSensitivePaths: request.osSandbox!.protectSensitivePaths,
+          allowHostKeychain: true,
           allowedWriteDirs: [
             ...(request.privateChatTaskRouting ? [] : [
               request.cwd,
@@ -2943,11 +2965,11 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               ...(stableWritableDir ? [stableWritableDir] : []),
               ...(request.orgSharedDir ? [request.orgSharedDir] : []),
               ...extraWritableDirs,
-              ...request.osSandbox.extraAllowedWritePaths,
+              ...(request.osSandbox?.extraAllowedWritePaths ?? []),
             ]),
             ...resolveRuntimeSandboxStateDirs({ ...(cfg.env ?? {}), ...(request.extraEnv ?? {}) }),
           ],
-          deniedPaths: request.osSandbox.extraDeniedPaths,
+          deniedPaths: request.osSandbox!.extraDeniedPaths,
           networkPolicy: "allow",
         })
       : { command: executable, args, active: false, engine: "none" as const, cleanup: () => {} };
@@ -4868,6 +4890,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             enabled: true,
             safetyMode: effectiveSafetyMode,
             protectSensitivePaths: request.osSandbox!.protectSensitivePaths,
+            allowHostKeychain: true,
             allowedWriteDirs: [
               ...(effectiveSafetyMode === "readonly" || request.privateChatTaskRouting
                 ? []
@@ -4890,6 +4913,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       const osSandboxFingerprint = useHostOsSandbox
         ? {
             active: true,
+            allowHostKeychain: true,
             protectSensitivePaths: request.osSandbox!.protectSensitivePaths,
             extraAllowedWritePaths: [...(request.osSandbox!.extraAllowedWritePaths ?? [])].sort(),
             extraDeniedPaths: [...(request.osSandbox!.extraDeniedPaths ?? [])].sort(),

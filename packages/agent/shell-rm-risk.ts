@@ -38,7 +38,25 @@ function maxRisk(a: ShellRmRiskLevel, b: ShellRmRiskLevel): ShellRmRiskLevel {
 }
 
 const SENSITIVE_CREDENTIAL_PATH_RE =
-  /(?:^|[\s"'=:(])(?:~\/\.ssh(?:\/|$|[\s"'])|\$\{?HOME\}?\/\.ssh(?:\/|$|[\s"'])|\/(?:users|home)\/[^/\s"']+\/\.ssh(?:\/|$|[\s"'])|\/root\/\.ssh(?:\/|$|[\s"'])|\/etc\/(?:shadow|gshadow|sudoers(?:\.d)?|master\.passwd|ssh\/ssh_host_)|(?:%USERPROFILE%|\$env:USERPROFILE|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+)[\\/]\.ssh(?:[\\/]|$|[\s"']))/i;
+  /(?:^|[\s"'=:(])(?:~\/\.ssh(?:\/|$|[\s"'])|\$\{?HOME\}?\/\.ssh(?:\/|$|[\s"'])|\/(?:users|home)\/[^/\s"']+\/\.ssh(?:\/|$|[\s"'])|\/root\/\.ssh(?:\/|$|[\s"'])|~\/Library\/Keychains(?:\/|$|[\s"'])|\$\{?HOME\}?\/Library\/Keychains(?:\/|$|[\s"'])|\/Users\/[^/\s"']+\/Library\/Keychains(?:\/|$|[\s"'])|\/Library\/Keychains\/|\/etc\/(?:shadow|gshadow|sudoers(?:\.d)?|master\.passwd|ssh\/ssh_host_)|(?:%USERPROFILE%|\$env:USERPROFILE|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+)[\\/]\.ssh(?:[\\/]|$|[\s"']))/i;
+
+const MACOS_SECURITY_KEYCHAIN_SENSITIVE_SUBCOMMANDS = new Set([
+  "find-generic-password",
+  "find-internet-password",
+  "dump-keychain",
+  "add-generic-password",
+  "add-internet-password",
+  "delete-generic-password",
+  "delete-internet-password",
+  "delete-keychain",
+  "create-keychain",
+  "unlock-keychain",
+  "set-keychain-password",
+  "set-generic-password-partition-list",
+  "set-key-partition-list",
+  "export",
+  "import",
+]);
 
 const SQL_DESTRUCTIVE_DDL_RE = /\b(?:drop\s+(?:table|database)|truncate\s+table)\b/i;
 
@@ -54,7 +72,7 @@ const PROTECTED_SYSTEM_PATH_INLINE_RE =
   /["'`](\/(?:(?:etc|system|usr\/local\/bin)(?:\/[^"'`\n]*)?|library\/launch[^"'`\n]*)|[A-Za-z]:[\\/](?:windows|program files(?: \(x86\))?|programdata|system volume information)(?:[\\/][^"'`\n]*)?)["'`]/gi;
 
 const EMBEDDED_SUBPROCESS_HIGH_RISK_RE =
-  /\b(?:os\.system|os\.popen|subprocess\.(?:run|call|check_call|check_output|popen)|execsync|spawnsync|child_process\.(?:exec|spawn|execsync|spawnsync)|system)\s*\([^)\n]{0,240}\b(?:sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout)|chmod\s+-[a-z]*r|chown\s+-[a-z]*r|git\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f)|diskpart|bcdedit|reg\s+delete|taskkill\s+\/f)\b/i;
+  /\b(?:os\.system|os\.popen|subprocess\.(?:run|call|check_call|check_output|popen)|execsync|spawnsync|child_process\.(?:exec|spawn|execsync|spawnsync)|system)\s*\([^)\n]{0,240}\b(?:sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout)|chmod\s+-[a-z]*r|chown\s+-[a-z]*r|git\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f)|security(?:["'`]\s*,\s*["'`]|\s+)(?:find-(?:generic|internet)-password|dump-keychain|add-(?:generic|internet)-password|delete-(?:generic|internet)-password|delete-keychain|create-keychain|unlock-keychain|set-keychain-password|export|import)|diskpart|bcdedit|reg\s+delete|taskkill\s+\/f)\b/i;
 
 const EMBEDDED_WRITE_CALL_RE =
   /(?:\bopen\s*\([^)\n]*?,\s*(?:mode\s*=\s*)?["'][^"']*[wax+][^"']*["']|\.(?:write_text|write_bytes|unlink|chmod|rename|replace)\s*\(|\b(?:writefile|writefilesync|appendfile|appendfilesync|createwritestream|unlinksync|rmsync|renamesync|copyfilesync|chmodsync|chownsync)\s*\(|\b(?:shutil\.(?:copy\w*|move|rmtree)|os\.(?:remove|unlink|rename|replace|chmod|chown))\s*\()/i;
@@ -2307,6 +2325,19 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
   if (bin === "launchctl" && cmdTokens.slice(1).some((t) => /^(?:unload|remove|bootout)$/i.test(t.text))) {
     return "包含卸载系统服务命令（launchctl）";
   }
+  if (bin === "security") {
+    const subIdx = cmdTokens.findIndex((t, i) => i > 0 && !t.text.startsWith("-"));
+    const sub = subIdx > 0 ? cmdTokens[subIdx]!.text.toLowerCase() : undefined;
+    if (sub && MACOS_SECURITY_KEYCHAIN_SENSITIVE_SUBCOMMANDS.has(sub)) {
+      return `包含读取、导出或修改 macOS 系统钥匙串的命令（security ${sub}）`;
+    }
+    if (
+      (sub === "default-keychain" || sub === "list-keychains")
+      && cmdTokens.slice(subIdx + 1).some((t) => !t.quoted && /^-[a-zA-Z]*[sd][a-zA-Z]*$/.test(t.text))
+    ) {
+      return `包含修改 macOS 默认或搜索钥匙串列表的命令（security ${sub}）`;
+    }
+  }
 
   // 3. Recursive permission/ownership mutation
   if ((bin === "chmod" || bin === "chown") && cmdTokens.slice(1).some((t) => !t.quoted && (t.text === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t.text)))) {
@@ -2494,7 +2525,7 @@ function detectNonRmHighRiskFromPreprocessed(
   const scannableText = buildScannableShellText(segments, heredocs);
 
   if (SENSITIVE_CREDENTIAL_PATH_RE.test(scannableText)) {
-    return "涉及 SSH 密钥或系统认证敏感文件";
+    return "涉及 SSH 密钥、系统钥匙串或系统认证敏感文件";
   }
   if (SQL_DESTRUCTIVE_DDL_RE.test(scannableText)) {
     return "包含破坏性数据库删除或清空语句";
