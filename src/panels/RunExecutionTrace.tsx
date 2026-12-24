@@ -6,6 +6,8 @@ import type { ApprovalRequest, Artifact, Run, RunTrace, RuntimeProviderRecord } 
 import {
   buildRunExecutionTrace,
   classifyMediaStepOutcome,
+  filterThinkingForSegmentWindow,
+  filterToolsForSegmentWindow,
   formatCompactTokens,
   formatElapsedDuration,
   hasMeaningfulExecutionSteps,
@@ -288,6 +290,7 @@ function MediaGenDetails({
   duration,
   effectiveInput,
   effectiveOutput,
+  isPreviewPrompt,
   loadingDeferred,
   deferredError,
   onRetryDeferred,
@@ -300,6 +303,7 @@ function MediaGenDetails({
   duration?: string;
   effectiveInput?: string;
   effectiveOutput?: string;
+  isPreviewPrompt?: boolean;
   loadingDeferred: boolean;
   deferredError?: string;
   onRetryDeferred: () => void;
@@ -316,7 +320,7 @@ function MediaGenDetails({
   }, []);
 
   const handleCopyPrompt = () => {
-    if (!meta.promptText) return;
+    if (!meta.promptText || (isPreviewPrompt && loadingDeferred)) return;
     const writePromise = typeof copyTextToClipboard === "function"
       ? copyTextToClipboard(meta.promptText)
       : (typeof navigator !== "undefined" && navigator.clipboard?.writeText
@@ -373,17 +377,20 @@ function MediaGenDetails({
             <button
               type="button"
               className="pp-media-copy-btn"
+              disabled={Boolean(isPreviewPrompt && loadingDeferred)}
               data-copied={copyState === "copied" || undefined}
               data-copy-error={copyState === "failed" || undefined}
               onClick={handleCopyPrompt}
             >
               <CopyActionIcon copied={copyState === "copied"} />
               <span aria-live="polite">
-                {copyState === "copied"
-                  ? tr("已复制", "Copied")
-                  : copyState === "failed"
-                    ? tr("复制失败", "Copy failed")
-                    : tr("复制", "Copy")}
+                {isPreviewPrompt && loadingDeferred
+                  ? tr("加载全文中…", "Loading…")
+                  : copyState === "copied"
+                    ? (isPreviewPrompt ? tr("已复制摘要", "Preview copied") : tr("已复制", "Copied"))
+                    : copyState === "failed"
+                      ? tr("复制失败", "Copy failed")
+                      : (isPreviewPrompt ? tr("复制摘要", "Copy preview") : tr("复制", "Copy"))}
               </span>
             </button>
           </div>
@@ -570,7 +577,7 @@ function MediaStepItem({
     : (step.status === "failed" ? "failed" : step.status === "running" ? "running" : "delivered");
   const displayStatus = outcome === "failed"
     ? "failed"
-    : outcome === "poll_unavailable"
+    : (outcome === "poll_unavailable" || outcome === "auth_required" || outcome === "download_expired")
       ? "completed"
       : step.status;
   const duration = stepDurationShort(step, nowMs, fallbackStartMs);
@@ -617,6 +624,12 @@ function MediaStepItem({
         {outcome === "poll_unavailable" && (
           <span className="pp-trace-state" data-tone="warn">{tr("暂不可查", "Unavailable")}</span>
         )}
+        {outcome === "auth_required" && (
+          <span className="pp-trace-state" data-tone="warn">{tr("需重新登录", "Sign in required")}</span>
+        )}
+        {outcome === "download_expired" && (
+          <span className="pp-trace-state" data-tone="warn">{tr("取件已过期", "Expired")}</span>
+        )}
         {outcome === "failed" && (
           <span className="pp-trace-state" data-tone="failed">{tr("失败", "Failed")}</span>
         )}
@@ -662,6 +675,7 @@ function MediaStepItem({
             duration={duration}
             effectiveInput={effectiveInput}
             effectiveOutput={effectiveOutput}
+            isPreviewPrompt={Boolean(isDeferredTool && loadedInput === undefined)}
             loadingDeferred={Boolean(isDeferredTool && deferredRead === undefined)}
             deferredError={deferredRead && "error" in deferredRead ? deferredRead.error : undefined}
             onRetryDeferred={() => {
@@ -1205,7 +1219,14 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   }, [running]);
 
   const trace = useMemo(() => {
-    const tracedRun = deferredDetail ? { ...run, ...deferredDetail } : run;
+    const scopedDeferred = deferredDetail && run.segmentWindow
+      ? {
+          ...deferredDetail,
+          tools: filterToolsForSegmentWindow(deferredDetail.tools ?? [], run.segmentWindow),
+          thinking: filterThinkingForSegmentWindow(deferredDetail.thinking ?? [], run.segmentWindow, run.status),
+        }
+      : deferredDetail;
+    const tracedRun = scopedDeferred ? { ...run, ...scopedDeferred } : run;
     return buildRunExecutionTrace(tracedRun, cliLogs, finalReplyText, { disableLogStepFallback, approvals, translate: tr });
   }, [run, deferredDetail, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr]);
 

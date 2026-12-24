@@ -2,6 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNod
 import {
   buildRunExecutionTrace,
   classifyMediaStepOutcome,
+  filterThinkingForSegmentWindow,
+  filterToolsForSegmentWindow,
   formatCompactTokens,
   formatRunElapsedDuration,
   parseMediaToolStep,
@@ -16,6 +18,7 @@ import type {
   Run,
   RunPhase,
   RunTrace,
+  RunTraceSegmentWindow,
   RunUsage,
   ThinkingStep,
   ToolExecution,
@@ -57,6 +60,7 @@ export interface MobileTraceProps {
   cliLogCount?: number;
   tools?: readonly ToolExecution[];
   mediaTools?: readonly ToolExecution[];
+  segmentWindow?: RunTraceSegmentWindow;
   thinking?: readonly ThinkingStep[];
   approvals?: readonly ApprovalRequest[];
   status?: Run["status"];
@@ -373,7 +377,12 @@ function MobileTraceStepRow({
     : (step.status === "running" ? "…" : step.status === "failed" ? "×" : "✓");
   const isMediaFailed = mediaOutcome === "failed";
   const isMediaQueued = mediaOutcome === "queued";
-  const isMediaPollUnavailable = mediaOutcome === "poll_unavailable";
+  const isMediaWarnState = mediaOutcome === "poll_unavailable" || mediaOutcome === "auth_required" || mediaOutcome === "download_expired";
+  const mediaWarnLabel = mediaOutcome === "auth_required"
+    ? tr("需重新登录", "Sign in required")
+    : mediaOutcome === "download_expired"
+      ? tr("取件已过期", "Expired")
+      : tr("暂不可查", "Unavailable");
 
   const rowInner = (
     <>
@@ -397,8 +406,8 @@ function MobileTraceStepRow({
               : (mediaMeta ? tr("生成中", "Generating") : tr("运行中", "Running"))}
           </span>
         )}
-        {isMediaPollUnavailable && (
-          <span className="m-pill is-warn">{tr("暂不可查", "Unavailable")}</span>
+        {isMediaWarnState && (
+          <span className="m-pill is-warn">{mediaWarnLabel}</span>
         )}
         {((!mediaMeta && step.status === "failed") || isMediaFailed) && (
           <span className="m-pill is-danger">
@@ -422,7 +431,7 @@ function MobileTraceStepRow({
   const isNonImageMediaArtifact = Boolean(mediaMeta?.artifact && !mediaMeta.artifact.mimeType.startsWith("image/"));
 
   const rowStatus = mediaMeta
-    ? (isMediaFailed ? "failed" : isMediaPollUnavailable ? "completed" : step.status)
+    ? (isMediaFailed ? "failed" : isMediaWarnState ? "completed" : step.status)
     : step.status;
 
   return (
@@ -578,6 +587,7 @@ export function MobileExecutionTrace({
   cliLogCount,
   tools,
   mediaTools,
+  segmentWindow,
   thinking,
   approvals,
   status,
@@ -676,8 +686,18 @@ export function MobileExecutionTrace({
     }
   }, [cacheKey, isRunning, count, load]);
 
-  const effectiveTools = trace?.tools ?? tools ?? [];
-  const effectiveThinking = trace?.thinking ?? thinking ?? [];
+  const effectiveTools = useMemo(() => {
+    if (trace?.tools) {
+      return segmentWindow ? filterToolsForSegmentWindow(trace.tools, segmentWindow) : trace.tools;
+    }
+    return tools ?? [];
+  }, [trace?.tools, segmentWindow, tools]);
+  const effectiveThinking = useMemo(() => {
+    if (trace?.thinking) {
+      return segmentWindow ? filterThinkingForSegmentWindow(trace.thinking, segmentWindow, status) : trace.thinking;
+    }
+    return thinking ?? [];
+  }, [trace?.thinking, segmentWindow, status, thinking]);
   const effectiveCliLogCount = trace?.cliLogCount ?? cliLogCount ?? 0;
   const resolvedApprovals = useMemo(
     () => (approvals ?? []).filter((a) => a.status !== "pending"),

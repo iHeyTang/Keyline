@@ -1,7 +1,7 @@
 export type OfficialMediaKind = "image" | "video" | "music" | "speech";
 export type MediaStepCategory = OfficialMediaKind | "job";
 export type MediaStepProvider = "keyline" | "native";
-export type MediaStepOutcome = "running" | "queued" | "poll_unavailable" | "failed" | "delivered";
+export type MediaStepOutcome = "running" | "queued" | "poll_unavailable" | "auth_required" | "download_expired" | "failed" | "delivered";
 
 export interface MediaStepArtifactRef {
   id: string;
@@ -950,6 +950,8 @@ export function classifyMediaStepOutcome(
 ): MediaStepOutcome {
   const js = typeof meta?.jobStatus === "string" ? meta.jobStatus.trim().toLowerCase() : "";
   if (js === "poll_unavailable") return "poll_unavailable";
+  if (js === "auth_required") return "auth_required";
+  if (js === "download_expired") return "download_expired";
   if (js === "failed" || js === "expired" || js === "cancelled" || js === "canceled" || js === "declined" || js === "error") {
     return "failed";
   }

@@ -1628,6 +1628,14 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
 
   let createdSeq = 0;
   const pollHandlers = new Map();
+  const contentHandlers = new Map();
+  let refreshHandler = () => Response.json({
+    ok: true,
+    user,
+    device: { deviceId, name: "Mac" },
+    tokens: { ...tokens, accessToken: "refreshed-access-token", expiresAt: Date.now() + 3600_000 },
+    regionRouting: { region: "cn", apiBaseUrl: serverUrl, wsUrl: serverUrl, storageEndpoint: serverUrl },
+  });
   store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
   let savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
   const cloud = new KeylineCloudService({
@@ -1640,6 +1648,9 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
     fetchImpl: async (input, init) => {
       const req = new Request(input, init);
       const url = new URL(req.url);
+      if (url.pathname === "/v1/auth/refresh" && req.method === "POST") {
+        return refreshHandler();
+      }
       if (url.pathname === "/v1/media/status") return Response.json(videoStatusPayload);
       if (url.pathname === "/v1/media/videos" && req.method === "POST") {
         const id = `vid-p1-${++createdSeq}`;
@@ -1650,7 +1661,10 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
         const handler = pollHandlers.get(statusMatch[1]);
         if (handler) return handler();
       }
-      if (/^\/v1\/media\/videos\/[^/]+\/content$/.test(url.pathname)) {
+      const contentMatch = /^\/v1\/media\/videos\/([^/]+)\/content$/.exec(url.pathname);
+      if (contentMatch) {
+        const handler = contentHandlers.get(contentMatch[1]);
+        if (handler) return handler();
         return new Response(mp4, { headers: { "content-type": "video/mp4" } });
       }
       return Response.json({ error: "media_not_found" }, { status: 404 });
@@ -1883,4 +1897,303 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
     summarizeExecutionTrace(piDelivered.run, piDelivered.trace, Date.now(), { includeDuration: false }),
     "生成 1 段视频",
   );
+
+  // 4) P2-3: Pi per-field redaction keeps JSON valid, preserves specs, and never leaks secrets into label or input
+  const secretToken = "sk-secret-media-prompt-1234567890";
+  const piRedacted = await runPiTurn("pi-redact", "生成带占位令牌的测试视频。", [{
+    name: "keyline_generate_video",
+    arguments: { prompt: `画面标题 TOKEN: ${secretToken} 极光`, model: "seedance-2.6", durationSec: 5, waitForCompletion: false },
+  }]);
+  const redactedStep = piRedacted.trace.steps[0];
+  assert.ok(redactedStep);
+  assert.equal(redactedStep.title.includes(secretToken), false, "Secret token must not appear in step title/label");
+  assert.equal((redactedStep.input ?? "").includes(secretToken), false, "Secret token must not appear in step input");
+  const parsedRedactedInput = JSON.parse(redactedStep.input ?? "{}");
+  assert.equal(parsedRedactedInput.model, "seedance-2.6");
+  assert.equal(parsedRedactedInput.durationSec, 5);
+  assert.deepEqual(redactedStep.mediaMeta?.specs, ["16:9", "720p", "5s"]);
+
+  // 5) P2-4: HTTP 401 -> auth_required (not retryable poll_unavailable) and HTTP 410 on /content -> download_expired (not failed)
+  const auth401Ctx = await newEndpoint("mcp-auth-401");
+  pollHandlers.set("vid-auth-401", () => Response.json({ error: "unauthorized" }, { status: 401 }));
+  const auth401Packet = await rawMcpCall(auth401Ctx.endpoint, "keyline_get_media_job", {
+    jobId: "vid-auth-401", mediaKind: "video", waitForCompletion: false,
+  });
+  assert.equal(auth401Packet.result.isError, true);
+  const auth401Text = auth401Packet.result.content[0].text;
+  const auth401Json = JSON.parse(auth401Text);
+  assert.equal(auth401Json.status, "auth_required");
+  assert.equal(auth401Json.retryable, undefined);
+  assert.match(auth401Json.error, /重新登录/);
+  store.toolEnd(auth401Ctx.run.id, "poll-401", "mcp__keyline__keyline_get_media_job", auth401Json.error, auth401Text, {
+    status: "failed",
+    input: JSON.stringify({ jobId: "vid-auth-401", mediaKind: "video" }),
+  });
+  store.finish(auth401Ctx.run.id, "completed");
+  const auth401Run = store.snapshot(undefined, DEFAULT_CHANNEL_ID).runs.find((r) => r.id === auth401Ctx.run.id);
+  assert.equal(
+    summarizeExecutionTrace(auth401Run, buildRunExecutionTrace(auth401Run), Date.now(), { includeDuration: false }),
+    "需重新登录后查询媒体进度",
+  );
+
+  // HTTP 410 on completed video /content download reports download_expired, NOT generation failure
+  const exp410Ctx = await newEndpoint("mcp-exp-410");
+  pollHandlers.set("vid-exp-410", () => Response.json({
+    id: "vid-exp-410", model: "seedance-2.6", status: "completed", contentType: "video/mp4",
+  }));
+  contentHandlers.set("vid-exp-410", () => Response.json({ error: "media_result_expired" }, { status: 410 }));
+  const exp410Packet = await rawMcpCall(exp410Ctx.endpoint, "keyline_get_media_job", {
+    jobId: "vid-exp-410", mediaKind: "video", waitForCompletion: false,
+  });
+  assert.equal(exp410Packet.result.isError, true);
+  const exp410Text = exp410Packet.result.content[0].text;
+  const exp410Json = JSON.parse(exp410Text);
+  assert.equal(exp410Json.status, "download_expired");
+  store.toolEnd(exp410Ctx.run.id, "poll-410", "mcp__keyline__keyline_get_media_job", exp410Json.error, exp410Text, {
+    status: "failed",
+    input: JSON.stringify({ jobId: "vid-exp-410", mediaKind: "video" }),
+  });
+  store.finish(exp410Ctx.run.id, "completed");
+  const exp410Run = store.snapshot(undefined, DEFAULT_CHANNEL_ID).runs.find((r) => r.id === exp410Ctx.run.id);
+  assert.equal(
+    summarizeExecutionTrace(exp410Run, buildRunExecutionTrace(exp410Run), Date.now(), { includeDuration: false }),
+    "视频取件已过期",
+  );
+
+  // Refresh failure returning 401 (without clearing session) still classifies as auth_required
+  refreshHandler = () => Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
+  const refreshFailCtx = await newEndpoint("mcp-refresh-401");
+  pollHandlers.set("vid-refresh-401", () => Response.json({ error: "unauthorized" }, { status: 401 }));
+  const refreshFailPacket = await rawMcpCall(refreshFailCtx.endpoint, "keyline_get_media_job", {
+    jobId: "vid-refresh-401", mediaKind: "video", waitForCompletion: false,
+  });
+  assert.equal(refreshFailPacket.result.isError, true);
+  const refreshFailJson = JSON.parse(refreshFailPacket.result.content[0].text);
+  assert.equal(refreshFailJson.status, "auth_required");
+  assert.equal(refreshFailJson.retryable, undefined);
+
+  // HTTP 403 DEVICE_REVOKED invalidates local session and maps to auth_required (run last since it signs out cloud)
+  const revokedCtx = await newEndpoint("mcp-revoked-403");
+  pollHandlers.set("vid-revoked-403", () => Response.json({ code: "DEVICE_REVOKED" }, { status: 403 }));
+  const revokedPacket = await rawMcpCall(revokedCtx.endpoint, "keyline_get_media_job", {
+    jobId: "vid-revoked-403", mediaKind: "video", waitForCompletion: false,
+  });
+  assert.equal(revokedPacket.result.isError, true);
+  const revokedJson = JSON.parse(revokedPacket.result.content[0].text);
+  assert.equal(revokedJson.status, "auth_required");
+  assert.equal(revokedJson.retryable, undefined);
+  assert.match(revokedJson.error, /设备已被移除|重新登录/);
+});
+
+test("mismatched mediaKind on keyline_get_media_job preserves persisted job and prevents duplicate paid creation in both video and music directions", async t => {
+  const mp4 = makeMinimalMp4("bi-video");
+  const mp3 = makeMinimalMp3("bi-music");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-media-kind-guard-");
+  const store = new AgentStore(join(dir, "profile"));
+  onCleanup(() => store.close());
+
+  const dualStatus = {
+    supported: true,
+    enabled: false,
+    capability: KEYLINE_MEDIA_CAPABILITY,
+    capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY, KEYLINE_MEDIA_AUDIO_CAPABILITY],
+    model: "seedream",
+    sizes: [],
+    defaultSize: "2048x2048",
+    costTokens: 0,
+    images: { enabled: false, defaultModel: null, models: [] },
+    videos: {
+      enabled: true,
+      defaultModel: "seedance-2.6",
+      models: [{
+        id: "seedance-2.6",
+        aliases: [],
+        displayName: "Seedance 2.6",
+        kind: "video",
+        aspectRatios: ["16:9"],
+        defaultAspectRatio: "16:9",
+        resolutions: ["720p"],
+        defaultResolution: "720p",
+        durationSec: { min: 4, max: 12, default: 5 },
+        maxPromptLength: 4000,
+      }],
+    },
+    music: {
+      enabled: true,
+      defaultModel: "mureka-song",
+      models: [{
+        id: "mureka-song",
+        aliases: [],
+        displayName: "Mureka Song",
+        kind: "music",
+        async: true,
+        supportsLyrics: true,
+        supportsInstrumental: true,
+        maxPromptLength: 4000,
+        maxLyricsLength: 8000,
+        outputFormats: ["audio/mpeg"],
+        defaultOutputFormat: "audio/mpeg",
+      }],
+    },
+    speech: { enabled: false, defaultModel: null, models: [] },
+  };
+
+  let videoCreates = 0;
+  let musicCreates = 0;
+  let wrongEndpointPolls = 0;
+  let videoReady = false;
+  let musicReady = false;
+  let transient404Once = false;
+
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
+  let savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async () => savedLogin,
+      set: async (_, v) => { savedLogin = v; },
+      delete: async () => { savedLogin = null; },
+    },
+    fetchImpl: async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/media/status") return Response.json(dualStatus);
+      if (url.pathname === "/v1/media/videos" && req.method === "POST") {
+        videoCreates += 1;
+        return Response.json({ id: `vid-bi-${videoCreates}`, model: "seedance-2.6", status: "queued", pollAfterMs: 10 }, { status: 202 });
+      }
+      if (url.pathname === "/v1/media/music" && req.method === "POST") {
+        musicCreates += 1;
+        return Response.json({ id: `mus-bi-${musicCreates}`, model: "mureka-song", status: "queued", pollAfterMs: 10 }, { status: 202 });
+      }
+      if (url.pathname === "/v1/media/music/vid-bi-1" || url.pathname === "/v1/media/videos/mus-bi-1") {
+        wrongEndpointPolls += 1;
+        return Response.json({ error: "media_not_found" }, { status: 404 });
+      }
+      if (url.pathname === "/v1/media/videos/vid-bi-1") {
+        if (transient404Once) {
+          transient404Once = false;
+          return Response.json({ error: "media_not_found" }, { status: 404 });
+        }
+        if (!videoReady) {
+          return Response.json({ id: "vid-bi-1", model: "seedance-2.6", status: "in_progress", pollAfterMs: 10 }, { status: 202 });
+        }
+        return Response.json({
+          id: "vid-bi-1", model: "seedance-2.6", status: "completed",
+          contentType: "video/mp4", sizeBytes: mp4.length, durationSec: 5, aspectRatio: "16:9", resolution: "720p",
+          usage: { chargedTokens: 1_000_000 },
+        });
+      }
+      if (url.pathname === "/v1/media/videos/vid-bi-1/content") {
+        return new Response(mp4, { headers: { "content-type": "video/mp4" } });
+      }
+      if (url.pathname === "/v1/media/music/mus-bi-1") {
+        if (!musicReady) {
+          return Response.json({ id: "mus-bi-1", model: "mureka-song", status: "in_progress", pollAfterMs: 10 }, { status: 202 });
+        }
+        return Response.json({
+          id: "mus-bi-1", model: "mureka-song", status: "completed",
+          contentType: "audio/mpeg", sizeBytes: mp3.length, durationSec: 30,
+          usage: { chargedTokens: 300_000 },
+        });
+      }
+      if (url.pathname === "/v1/media/music/mus-bi-1/content") {
+        return new Response(mp3, { headers: { "content-type": "audio/mpeg" } });
+      }
+      return Response.json({ error: "media_not_found" }, { status: 404 });
+    },
+  });
+  onCleanup(() => cloud.close());
+  await cloud.getValidAccessToken();
+  cloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY, KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+  const bridge = new LocalMcpBridge(store, { mediaCloud: cloud, requestApproval: async () => "approved" });
+  onCleanup(() => bridge.close());
+
+  const agent = store.workspace.upsertAgent({
+    name: "Dual Media Agent",
+    executionSafetyMode: "workspace_write",
+    mcpPolicy: { artifacts: true },
+  });
+  const sharedMatterId = "matter-dual-guard";
+  const run = store.begin({
+    requestId: "req-dual-guard", text: "测试视频和音乐误查保护", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "测试视频和音乐误查保护");
+  const taskDir = join(dir, "dual-run");
+  mkdirSync(join(taskDir, "outputs"), { recursive: true });
+  const endpoint = await bridge.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run.id, taskId: sharedMatterId, rootTaskId: sharedMatterId,
+    role: "member", externalTrustScope: "owner", cwd: taskDir, taskDir, outputsDir: join(taskDir, "outputs"),
+    mediaAccountId: cloud.getMediaAccountId(), mediaSource: "codex",
+  });
+
+  async function rawCall(name, toolArgs) {
+    const res = await fetch(endpoint.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + endpoint.token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: toolArgs } }),
+    });
+    return await res.json();
+  }
+
+  // Direction A: Video job queried with wrong mediaKind="music" -> rejected without cloud 404 or overwriting persisted job
+  const vidSubmit = JSON.parse((await rawCall("keyline_generate_video", {
+    prompt: "星云航行", model: "seedance-2.6", durationSec: 5, waitForCompletion: false,
+  })).result.content[0].text);
+  assert.equal(vidSubmit.jobId, "vid-bi-1");
+  assert.equal(videoCreates, 1);
+
+  const wrongVidPoll = await rawCall("keyline_get_media_job", { jobId: "vid-bi-1", mediaKind: "music", waitForCompletion: false });
+  assert.equal(wrongVidPoll.result.isError, true);
+  assert.equal(JSON.parse(wrongVidPoll.result.content[0].text).errorCode, "media_kind_mismatch");
+  assert.equal(wrongEndpointPolls, 0, "Mismatched mediaKind must be rejected locally before hitting wrong cloud endpoint");
+
+  // Even a transient HTTP 404 from cloud does not overwrite persisted queued job to failed
+  transient404Once = true;
+  const poll404 = await rawCall("keyline_get_media_job", { jobId: "vid-bi-1", waitForCompletion: false });
+  assert.equal(poll404.result.isError, true);
+
+  // Subsequent poll omitting mediaKind still hits /v1/media/videos/vid-bi-1 and sees in_progress
+  const vidStillRunning = JSON.parse((await rawCall("keyline_get_media_job", {
+    jobId: "vid-bi-1", waitForCompletion: false,
+  })).result.content[0].text);
+  assert.equal(vidStillRunning.jobId, "vid-bi-1");
+  assert.equal(vidStillRunning.mediaKind, "video");
+  assert.equal(vidStillRunning.status, "in_progress");
+
+  // Same-params retry of keyline_generate_video recovers original job with ZERO second POST creation
+  videoReady = true;
+  const vidRecovered = JSON.parse((await rawCall("keyline_generate_video", {
+    prompt: "星云航行", model: "seedance-2.6", durationSec: 5, waitForCompletion: true, waitSec: 5,
+  })).result.content[0].text);
+  assert.equal(videoCreates, 1, "Same-params video retry must reuse original job instead of creating a duplicate paid job");
+  assert.equal(vidRecovered.jobId, "vid-bi-1");
+  assert.equal(vidRecovered.status, "completed");
+
+  // Direction B: Music job queried with wrong mediaKind="video" -> rejected locally; omitting mediaKind & same-params retry both recover original job
+  const musSubmit = JSON.parse((await rawCall("keyline_generate_music", {
+    prompt: "lo-fi rain", model: "mureka-song", instrumental: true, waitForCompletion: false,
+  })).result.content[0].text);
+  assert.equal(musSubmit.jobId, "mus-bi-1");
+  assert.equal(musicCreates, 1);
+
+  const wrongMusPoll = await rawCall("keyline_get_media_job", { jobId: "mus-bi-1", mediaKind: "video", waitForCompletion: false });
+  assert.equal(wrongMusPoll.result.isError, true);
+  assert.equal(JSON.parse(wrongMusPoll.result.content[0].text).errorCode, "media_kind_mismatch");
+  assert.equal(wrongEndpointPolls, 0);
+
+  const musStillRunning = JSON.parse((await rawCall("keyline_get_media_job", {
+    jobId: "mus-bi-1", waitForCompletion: false,
+  })).result.content[0].text);
+  assert.equal(musStillRunning.jobId, "mus-bi-1");
+  assert.equal(musStillRunning.mediaKind, "music");
+  assert.equal(musStillRunning.status, "in_progress");
+
+  musicReady = true;
+  const musRecovered = JSON.parse((await rawCall("keyline_generate_music", {
+    prompt: "lo-fi rain", model: "mureka-song", instrumental: true, waitForCompletion: true, waitSec: 5,
+  })).result.content[0].text);
+  assert.equal(musicCreates, 1, "Same-params music retry must reuse original job instead of creating a duplicate paid job");
+  assert.equal(musRecovered.jobId, "mus-bi-1");
+  assert.equal(musRecovered.status, "completed");
 });

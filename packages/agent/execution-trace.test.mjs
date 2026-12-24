@@ -1588,4 +1588,55 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
   assert.equal(claudeReattachActions?.length, 1);
   assert.equal(JSON.parse(claudeReattachActions[0].output).size, "2048x2048");
   assert.equal(JSON.parse(claudeReattachActions[0].output).summary, JSON.parse(longMediaText).summary);
+
+  // 14) Codex JSONL item.updated marks isUpdate=true and does NOT promote streamed narration into thinking
+  const updatedActions = parseStructuredCliLine(JSON.stringify({
+    type: "item.updated",
+    item: { id: "ig-upd-live", type: "image_generation_call", prompt: "Updated prism" },
+  }));
+  assert.equal(updatedActions?.[0]?.type, "tool_start");
+  assert.equal(updatedActions?.[0]?.isUpdate, true);
+  const replayWithNarration = parseCliLogsToTrace([
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 1_000,
+      line: JSON.stringify({
+        type: "item.started",
+        item: { id: "ig-nar", type: "image_generation_call", prompt: "Prism", size: "1024x1024" },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 2_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "msg-1", type: "agent_message", text: "正在继续为您渲染细节。" },
+      }),
+    },
+    {
+      seq: 3,
+      stream: "stdout",
+      createdAt: 3_000,
+      line: JSON.stringify({
+        type: "item.updated",
+        item: { id: "ig-nar", type: "image_generation_call", prompt: "Prism in warm light" },
+      }),
+    },
+    {
+      seq: 4,
+      stream: "stdout",
+      createdAt: 4_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-nar", type: "image_generation_call", status: "completed", saved_path: "/work/prism.png" },
+      }),
+    },
+  ]);
+  assert.equal(
+    replayWithNarration.steps.some((s) => s.kind === "thinking" && s.detail?.includes("正在继续为您渲染细节")),
+    false,
+    "item.updated for an already-started tool must not demote streamed assistant text into thinking",
+  );
 });

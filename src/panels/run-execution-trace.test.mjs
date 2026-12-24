@@ -404,5 +404,101 @@ test("MediaStepItem reuses in-flight deferred read when collapsed and re-expande
   const detailsEl = hydrated.find(e => e.props?.loadingDeferred !== undefined);
   assert.ok(detailsEl);
   assert.equal(detailsEl.props.loadingDeferred, false);
+  assert.equal(detailsEl.props.isPreviewPrompt, false);
   assert.equal(detailsEl.props.meta.promptText, "完整未截断的播客朗读全文");
+});
+
+test("RunExecutionTrace filters full-run deferred trace by segmentWindow on expand and marks preview copy state while deferred", async () => {
+  const { code } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const fullRunDetail = {
+    tools: [
+      {
+        id: "img-before-steer",
+        name: "mcp__keyline__keyline_generate_image",
+        input: JSON.stringify({ prompt: "插话前草图", model: "seedream-5.5" }),
+        output: JSON.stringify({ model: "seedream-5.5", artifact: { id: "art-1", name: "draft.png", mimeType: "image/png", size: 100 } }),
+        status: "completed",
+        startedAt: 2_000,
+        finishedAt: 3_000,
+      },
+      {
+        id: "img-after-steer",
+        name: "mcp__keyline__keyline_generate_image",
+        input: JSON.stringify({ prompt: "插话后终稿", model: "seedream-5.5" }),
+        output: JSON.stringify({ model: "seedream-5.5", artifact: { id: "art-2", name: "final.png", mimeType: "image/png", size: 100 } }),
+        status: "completed",
+        startedAt: 7_000,
+        finishedAt: 8_000,
+      },
+    ],
+    thinking: [
+      { id: 1, order: 1, detail: "前段思考", startedAt: 1_500, finishedAt: 2_000 },
+      { id: 2, order: 2, detail: "后段思考", startedAt: 6_000, finishedAt: 6_500 },
+    ],
+  };
+  const tailRun = {
+    id: "run-seg-filter-1",
+    channelId: "chat",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 10_000,
+    traceCount: 2,
+    tools: [],
+    mediaTools: [fullRunDetail.tools[1]],
+    segmentWindow: { afterAt: 5_000, isTail: true },
+    artifacts: [],
+  };
+
+  let cursor;
+  const slots = [];
+  const rendered = [];
+  const element = (type, props) => { rendered.push({ type, props }); };
+  const stubs = {
+    react: {
+      memo: fn => fn, useContext: () => null, useCallback: fn => fn, useMemo: fn => fn(),
+      useRef(value) { return slots[cursor++] ??= { current: value }; },
+      useState(value) {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof value === "function" ? value() : value;
+        return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+      },
+      useEffect(fn, deps) {
+        const previous = slots[cursor];
+        slots[cursor++] = deps;
+        if (!previous || deps.some((d, i) => d !== previous[i])) fn();
+      },
+    },
+    "react/jsx-runtime": { jsx: element, jsxs: element },
+    "@tauri-apps/api/core": { async invoke() { return fullRunDetail; } },
+    "../../packages/agent/execution-trace.ts": execution,
+    "../shared/i18n": { useI18n: () => ({ tr: text => text }) },
+  };
+  const module = {};
+  runInNewContext(code, { module, require: name => stubs[name] ?? {} });
+  const render = () => {
+    cursor = 0;
+    rendered.length = 0;
+    module.exports.RunExecutionTrace({ run: tailRun, matterTaskId: "task-seg" });
+    return [...rendered];
+  };
+
+  const collapsed = render();
+  const toggle = collapsed.find(item => item.props?.className === "pp-trace-trigger");
+  assert.ok(toggle);
+  toggle.props.onClick();
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  const expanded = render();
+  const stepIds = expanded
+    .filter(item => item.props?.step?.id)
+    .map(item => item.props.step.id);
+  assert.ok(stepIds.includes("tool-img-after-steer"), "Tail segment must include post-steer tool");
+  assert.equal(stepIds.includes("tool-img-before-steer"), false, "Tail segment must NOT leak pre-steer tool after expand");
+  assert.equal(
+    expanded.some(item => item.props?.step?.detail === "前段思考"),
+    false,
+    "Tail segment must NOT leak pre-steer thinking after expand",
+  );
+  assert.match(source, /isPreviewPrompt && loadingDeferred/);
+  assert.match(source, /复制摘要/);
 });

@@ -287,30 +287,43 @@ function mediaError(response: Response, data?: { error?: string; code?: string }
 }
 
 function pollHttpFailureError(
-  ctx: McpToolContext,
-  persisted: PersistedMediaJob | undefined,
   jobId: string,
   mediaKind: "video" | "music",
   model: string | undefined,
   response: Response,
   data?: { error?: string; code?: string } | null,
+  _phase: "status" | "content" = "status",
 ): McpStructuredToolError {
   const code = typeof data?.error === "string"
     ? data.error
     : (typeof data?.code === "string" ? data.code : undefined);
-  const message = mediaError(response, data).message;
-  const isExpired = response.status === 410 || code === "media_result_expired";
-  const isNotFound = response.status === 404 || code === "media_not_found";
-  const status = isExpired ? "expired" : isNotFound ? "failed" : "poll_unavailable";
-  if (persisted && (isExpired || isNotFound)) {
-    savePersistedJob(ctx, {
-      ...persisted,
+  if (response.status === 401 || response.status === 403) {
+    const authMessage = "Keyline 登录会话已失效或设备权限已撤销，请重新登录后再查询。";
+    return new McpStructuredToolError(authMessage, {
+      jobId,
       mediaKind,
       ...(model ? { model } : {}),
-      status: isExpired ? "expired" : "failed",
-      updatedAt: Date.now(),
+      status: "auth_required",
+      httpStatus: response.status,
+      ...(code ? { errorCode: code } : {}),
     });
   }
+  const isDownloadExpired = response.status === 410 || code === "media_result_expired";
+  if (isDownloadExpired) {
+    return new McpStructuredToolError(errors.media_result_expired, {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "download_expired",
+      httpStatus: response.status,
+      errorCode: "media_result_expired",
+    });
+  }
+  const message = mediaError(response, data).message;
+  const isNotFound = response.status === 404 || code === "media_not_found";
+  const status = isNotFound ? "failed" : "poll_unavailable";
+  // Never overwrite a persisted media job record on HTTP 404/401/403/5xx; only explicit
+  // terminal cloud status payloads (failed/expired) may mark the persisted job terminal.
   return new McpStructuredToolError(message, {
     jobId,
     mediaKind,
@@ -322,19 +335,60 @@ function pollHttpFailureError(
   });
 }
 
-function pollNetworkFailureError(
+function pollTransportFailureError(
+  err: unknown,
+  cloud: NonNullable<McpToolContext["callbacks"]["mediaCloud"]>,
+  account: string,
   jobId: string,
   mediaKind: "video" | "music",
   model: string | undefined,
-): McpStructuredToolError {
-  return new McpStructuredToolError("Keyline 媒体任务状态暂时无法查询，请稍后重试。", {
-    jobId,
-    mediaKind,
-    ...(model ? { model } : {}),
-    status: "poll_unavailable",
-    retryable: true,
-    errorCode: "media_poll_network_error",
-  });
+): Error {
+  const errMsg = err instanceof Error ? err.message : String(err ?? "");
+  const statusCode = err && typeof err === "object" && "statusCode" in err && typeof (err as { statusCode?: unknown }).statusCode === "number"
+    ? (err as { statusCode: number }).statusCode
+    : undefined;
+  const code = err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
+  const causeCode = err && typeof err === "object" && "cause" in err && (err as { cause?: unknown }).cause && typeof (err as { cause?: unknown }).cause === "object"
+    ? String(((err as { cause?: { code?: unknown } }).cause)?.code ?? "")
+    : "";
+  const sessionChanged = !cloud.getMediaAccountId() || cloud.getMediaAccountId() !== account;
+  const isAuthErr = sessionChanged
+    || statusCode === 401
+    || statusCode === 403
+    || /^(?:DEVICE_REVOKED|INVALID_REFRESH_TOKEN|REFRESH_TOKEN_EXPIRED|REFRESH_TOKEN_REUSE|DEVICE_MISMATCH|USER_NOT_FOUND|UNAUTHORIZED|FORBIDDEN)$/i.test(code)
+    || /登录|设备已被移除|会话已失效|刷新.*令牌|令牌.*失效|授权.*失效|unauthoriz|forbidden|revoked|device_revoked/i.test(errMsg);
+  if (isAuthErr) {
+    const cleanMsg = /请重新登录|登录已变更|设备已被移除/.test(errMsg)
+      ? errMsg
+      : "Keyline 登录会话已失效或设备权限已撤销，请重新登录后再查询。";
+    return new McpStructuredToolError(cleanMsg, {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "auth_required",
+      ...(statusCode ? { httpStatus: statusCode } : {}),
+      errorCode: code || "auth_required",
+    });
+  }
+  const isTransientHttp = statusCode !== undefined && (statusCode >= 500 || statusCode === 429 || statusCode === 408);
+  const isNetworkErr =
+    isTransientHttp
+    || err instanceof TypeError
+    || /^(?:ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_)/i.test(code)
+    || /^(?:ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_)/i.test(causeCode)
+    || /fetch failed|network|socket|timeout|timed out|ECONNRESET|ETIMEDOUT/i.test(errMsg);
+  if (isNetworkErr) {
+    return new McpStructuredToolError("Keyline 媒体任务状态暂时无法查询，请稍后重试。", {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "poll_unavailable",
+      retryable: true,
+      ...(statusCode ? { httpStatus: statusCode } : {}),
+      errorCode: isTransientHttp ? (code || "media_unavailable") : "media_poll_network_error",
+    });
+  }
+  return err instanceof Error ? err : new Error(errMsg || "Keyline 媒体任务查询失败。");
 }
 
 function accountScopeOf(mediaAccountId: string): string {
@@ -937,12 +991,12 @@ async function pollAndDeliverVideo(
       res = await cloud.requestMedia(account, signal, { kind: "video_status", id: jobId });
     } catch (err) {
       if (signal.aborted) throw err;
-      throw pollNetworkFailureError(jobId, "video", persisted?.model);
+      throw pollTransportFailureError(err, cloud, account, jobId, "video", persisted?.model);
     }
     const data = await res.json().catch(() => null) as Record<string, unknown> | null;
     assertActive();
     if (!res.ok && res.status !== 202) {
-      throw pollHttpFailureError(ctx, persisted, jobId, "video", persisted?.model, res, data);
+      throw pollHttpFailureError(jobId, "video", persisted?.model, res, data, "status");
     }
     const status = typeof data?.status === "string" ? data.status : undefined;
     const model = typeof data?.model === "string" ? data.model : (persisted?.model ?? "video");
@@ -983,10 +1037,10 @@ async function pollAndDeliverVideo(
           videoRes = await cloud.requestMedia(account, signal, { kind: "video_content", id: jobId });
         } catch (err) {
           if (signal.aborted) throw err;
-          throw pollNetworkFailureError(jobId, "video", model);
+          throw pollTransportFailureError(err, cloud, account, jobId, "video", model);
         }
         if (!videoRes.ok) {
-          throw pollHttpFailureError(ctx, persisted, jobId, "video", model, videoRes, await videoRes.json().catch(() => null));
+          throw pollHttpFailureError(jobId, "video", model, videoRes, await videoRes.json().catch(() => null), "content");
         }
         if (videoRes.headers.get("content-type")?.split(";")[0]?.trim() !== "video/mp4") {
           await videoRes.body?.cancel();
@@ -1228,10 +1282,10 @@ async function downloadAndDeliverMusic(
       audioRes = await cloud.requestMedia(account, signal, { kind: "music_content", id: jobId });
     } catch (err) {
       if (signal.aborted) throw err;
-      throw pollNetworkFailureError(jobId, "music", model);
+      throw pollTransportFailureError(err, cloud, account, jobId, "music", model);
     }
     if (!audioRes.ok) {
-      throw pollHttpFailureError(ctx, persisted, jobId, "music", model, audioRes, await audioRes.json().catch(() => null));
+      throw pollHttpFailureError(jobId, "music", model, audioRes, await audioRes.json().catch(() => null), "content");
     }
     if (audioRes.headers.get("content-type")?.split(";")[0]?.trim() !== contentType) {
       await audioRes.body?.cancel();
@@ -1306,12 +1360,12 @@ async function pollAndDeliverMusic(
       res = await cloud.requestMedia(account, signal, { kind: "music_status", id: jobId });
     } catch (err) {
       if (signal.aborted) throw err;
-      throw pollNetworkFailureError(jobId, "music", persisted?.model);
+      throw pollTransportFailureError(err, cloud, account, jobId, "music", persisted?.model);
     }
     const data = await res.json().catch(() => null) as Record<string, unknown> | null;
     assertActive();
     if (!res.ok && res.status !== 202) {
-      throw pollHttpFailureError(ctx, persisted, jobId, "music", persisted?.model, res, data);
+      throw pollHttpFailureError(jobId, "music", persisted?.model, res, data, "status");
     }
     const status = typeof data?.status === "string" ? data.status : undefined;
     const model = typeof data?.model === "string" ? data.model : (persisted?.model ?? "music");
@@ -1761,9 +1815,25 @@ async function handleGetMediaJobTool(
   if (persisted && persisted.accountScope !== accountScope) {
     throw new Error("该媒体任务不属于当前登录的 Keyline 账号。");
   }
+  const persistedKind: "video" | "music" | undefined = persisted
+    ? (persisted.mediaKind ?? "video")
+    : undefined;
+  if (persisted && persistedKind && requestedKind !== undefined && requestedKind !== persistedKind) {
+    throw new McpStructuredToolError(
+      `媒体任务 ${jobId} 属于 ${persistedKind} 类型，与请求的 mediaKind（${requestedKind}）不符，请省略 mediaKind 或传入正确类型查询。`,
+      {
+        jobId,
+        mediaKind: persistedKind,
+        ...(persisted.model ? { model: persisted.model } : {}),
+        status: "poll_unavailable",
+        retryable: true,
+        errorCode: "media_kind_mismatch",
+      },
+    );
+  }
 
-  const resolvedKind: "video" | "music" = requestedKind
-    ?? persisted?.mediaKind
+  const resolvedKind: "video" | "music" = persistedKind
+    ?? requestedKind
     ?? (canUseMediaVideo(ctx, grant) ? "video" : "music");
 
   const runSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);

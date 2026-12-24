@@ -364,6 +364,21 @@ function scrubPiTraceText(text: string, endpointToken?: string): string {
   return redactCommandOutput(cleaned);
 }
 
+function redactPiTraceValue(value: unknown, endpointToken?: string, depth = 0): unknown {
+  if (depth > 8 || value === null || value === undefined) return value;
+  if (typeof value === "string") return scrubPiTraceText(value, endpointToken);
+  if (typeof value === "number" || typeof value === "boolean") return value;
+  if (Array.isArray(value)) return value.map((item) => redactPiTraceValue(item, endpointToken, depth + 1));
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactPiTraceValue(v, endpointToken, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
 function safeToolTraceMeta(
   toolName: string,
   rawArgs: unknown,
@@ -390,13 +405,16 @@ function safeToolTraceMeta(
   }
 
   if (isMediaToolName(effectiveToolName)) {
-    const label = summarizeToolCallLabel(effectiveToolName, effectiveArgs);
+    const redactedArgs = effectiveArgs
+      ? redactPiTraceValue(effectiveArgs, endpointToken) as Record<string, unknown>
+      : undefined;
+    const label = summarizeToolCallLabel(effectiveToolName, redactedArgs);
     let safeInput: string | undefined;
-    if (effectiveArgs && Object.keys(effectiveArgs).length > 0) {
+    if (redactedArgs && Object.keys(redactedArgs).length > 0) {
       try {
         safeInput = boundMediaAwareToolPayload(
           effectiveToolName,
-          scrub(JSON.stringify(effectiveArgs)),
+          JSON.stringify(redactedArgs),
           1_600,
           MEDIA_TOOL_MAX_PAYLOAD_BYTES,
         );
@@ -690,6 +708,7 @@ export async function runPiHarness(
           const meta = traceMetaByCallId.get(event.toolCallId);
           traceMetaByCallId.delete(event.toolCallId);
           const resolvedName = meta?.canonicalName ?? event.toolName;
+          const executed = event.durationMs !== undefined;
           let mediaOutput: string | undefined;
           let mediaErrorText: string | undefined;
           if (meta?.isMedia) {
@@ -701,17 +720,32 @@ export async function runPiHarness(
                   .join("\n")
                   .trim()
               : "";
-            if (rawResultText) {
-              const scrubbedResult = scrubPiTraceText(rawResultText, request.mcpEndpoint?.token);
+            const isSdkPreExecFailure = event.isError
+              && !executed
+              && (rawResultText === `Tool ${event.toolName} not found`
+                || /^(?:Validation failed|Invalid arguments) for tool /.test(rawResultText));
+            if (rawResultText && !isSdkPreExecFailure) {
+              let serializedRedacted: string | undefined;
+              if (rawResultText.startsWith("{")) {
+                try {
+                  const parsed = JSON.parse(rawResultText) as unknown;
+                  if (parsed && typeof parsed === "object") {
+                    serializedRedacted = JSON.stringify(redactPiTraceValue(parsed, request.mcpEndpoint?.token));
+                  }
+                } catch {
+                  serializedRedacted = undefined;
+                }
+              }
+              const safePayload = serializedRedacted ?? scrubPiTraceText(rawResultText, request.mcpEndpoint?.token);
               mediaOutput = boundMediaAwareToolPayload(
                 resolvedName,
-                scrubbedResult,
+                safePayload,
                 2_400,
                 MEDIA_TOOL_MAX_PAYLOAD_BYTES,
               );
               if (event.isError) {
                 mediaErrorText = extractStructuredMediaErrorMessage(mediaOutput)
-                  ?? (!scrubbedResult.startsWith("{") ? boundText(scrubbedResult, 400) : undefined);
+                  ?? (!safePayload.startsWith("{") ? boundText(safePayload, 400) : undefined);
               }
             }
           }
@@ -726,7 +760,7 @@ export async function runPiHarness(
             ...(event.isError ? {
               error: tools.stopped
                 ?? mediaErrorText
-                ?? toolFailureReason(resolvedName, event.result?.content?.[0]?.text, event.durationMs !== undefined),
+                ?? toolFailureReason(resolvedName, event.result?.content?.[0]?.text, executed),
             } : {}),
           });
           break;

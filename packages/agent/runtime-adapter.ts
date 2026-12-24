@@ -185,7 +185,7 @@ export type RuntimeEvent =
   | { type: "thinking"; detail: string }
   | { type: "text_delta"; text: string }
   | { type: "cli_log"; stream: "stdout" | "stderr"; line: string }
-  | { type: "tool_start"; id: string; name: string; label?: string; input?: string }
+  | { type: "tool_start"; id: string; name: string; label?: string; input?: string; isUpdate?: boolean }
   | {
     type: "tool_end";
     id: string;
@@ -3125,9 +3125,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             }
             break;
           case "tool_start": {
-            flushThought();
-            const alreadySeen = Boolean(action.id && seenToolCallIds.has(action.id));
-            if (!alreadySeen) {
+            const isUpdate = Boolean(action.isUpdate || (action.id && seenToolCallIds.has(action.id)));
+            if (!isUpdate) {
+              flushThought();
               promotePreToolNarration();
             }
             if (action.id) {
@@ -3140,6 +3140,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               name: action.name,
               ...(action.label ? { label: action.label } : {}),
               ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
+              ...(isUpdate ? { isUpdate: true } : {}),
             });
             break;
           }
@@ -3574,9 +3575,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             }
             break;
           case "tool_start": {
-            flushThought();
-            const alreadySeen = Boolean(action.id && seenToolCallIds.has(action.id));
-            if (!alreadySeen) {
+            const isUpdate = Boolean(action.isUpdate || (action.id && seenToolCallIds.has(action.id)));
+            if (!isUpdate) {
+              flushThought();
               promotePreToolNarration();
             }
             if (action.id) {
@@ -3589,6 +3590,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               name: action.name,
               ...(action.label ? { label: action.label } : {}),
               ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
+              ...(isUpdate ? { isUpdate: true } : {}),
             });
             break;
           }

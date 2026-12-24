@@ -23,7 +23,7 @@ export {
 import {
   isCustomDecisionOptionId,
   type ApprovalActionKind, type ApprovalRequest, type ApprovalStatus, type DecisionOption,
-  type CodexQuotaAccess, type Run, type RuntimeQuotaWindow, type RunUsage, type ThinkingStep, type ToolExecution,
+  type CodexQuotaAccess, type Run, type RunTraceSegmentWindow, type RuntimeQuotaWindow, type RunUsage, type ThinkingStep, type ToolExecution,
 } from "./protocol.ts";
 
 // Presentation callers supply their locale-bound translator; agent consumers retain Chinese defaults.
@@ -172,6 +172,7 @@ export type ParsedStreamAction =
     name: string;
     label?: string;
     input?: string;
+    isUpdate?: boolean;
   }
   | {
     type: "tool_end";
@@ -754,7 +755,7 @@ function serializeToolPayloadForTrace(
   return stringifyMaybe(value, defaultMaxChars);
 }
 
-const MEDIA_OUTPUT_HINT_RE = /"(?:mediaProvenance|mediaKind|jobId|revised_prompt|revisedPrompt|savedPath|saved_path|poll_unavailable|errorCode)"/;
+const MEDIA_OUTPUT_HINT_RE = /"(?:mediaProvenance|mediaKind|jobId|revised_prompt|revisedPrompt|savedPath|saved_path|poll_unavailable|auth_required|download_expired|errorCode)"/;
 
 function extractToolResultContent(content: unknown, maxChars = 2_400): string | undefined {
   const effectiveCap = (text: string) => (
@@ -1254,6 +1255,7 @@ export function parseStructuredCliLine(
     const itemType = typeof item.type === "string" ? item.type : "";
     const itemId = typeof item.id === "string" && item.id.trim() ? item.id.trim() : `codex-${itemType}`;
     const isCompleted = type === "item.completed";
+    const isItemUpdate = type === "item.updated";
 
     if (itemType === "agent_message") {
       if (isCompleted && typeof item.text === "string" && item.text) {
@@ -1286,6 +1288,7 @@ export function parseStructuredCliLine(
           name: "command_execution",
           label,
           input: inputPayload,
+          ...(isItemUpdate ? { isUpdate: true } : {}),
         });
       } else {
         const failed = item.status === "failed" || item.status === "declined" || (exitCode !== undefined && exitCode !== 0);
@@ -1314,7 +1317,7 @@ export function parseStructuredCliLine(
           : "修改文件";
       const inputPayload = stringifyMaybe({ changes });
       if (!isCompleted) {
-        actions.push({ type: "tool_start", id: itemId, name: "file_change", label, input: inputPayload });
+        actions.push({ type: "tool_start", id: itemId, name: "file_change", label, input: inputPayload, ...(isItemUpdate ? { isUpdate: true } : {}) });
       } else {
         const failed = item.status === "failed";
         actions.push({
@@ -1337,7 +1340,7 @@ export function parseStructuredCliLine(
       const label = server ? `${server} · ${tool}` : tool;
       const inputPayload = serializeToolPayloadForTrace(name, item.arguments);
       if (!isCompleted) {
-        actions.push({ type: "tool_start", id: itemId, name, label, input: inputPayload });
+        actions.push({ type: "tool_start", id: itemId, name, label, input: inputPayload, ...(isItemUpdate ? { isUpdate: true } : {}) });
       } else {
         const errText = item.error ? unwrapStructuredError(item.error) : undefined;
         const resultRec = asRecord(item.result);
@@ -1368,7 +1371,7 @@ export function parseStructuredCliLine(
       const label = query ? truncateText(query, 72) : "搜索网页";
       const inputPayload = stringifyMaybe(query ? { query } : item.action);
       if (!isCompleted) {
-        actions.push({ type: "tool_start", id: itemId, name: "web_search", label, input: inputPayload });
+        actions.push({ type: "tool_start", id: itemId, name: "web_search", label, input: inputPayload, ...(isItemUpdate ? { isUpdate: true } : {}) });
       } else {
         actions.push({
           type: "tool_end",
@@ -1386,7 +1389,7 @@ export function parseStructuredCliLine(
       const items = normalizePlanItems(item.items);
       const outputPayload = stringifyMaybe({ items });
       if (!isCompleted) {
-        actions.push({ type: "tool_start", id: itemId, name: "todo_list", label: "更新任务清单" });
+        actions.push({ type: "tool_start", id: itemId, name: "todo_list", label: "更新任务清单", ...(isItemUpdate ? { isUpdate: true } : {}) });
       } else {
         actions.push({
           type: "tool_end",
@@ -1411,6 +1414,7 @@ export function parseStructuredCliLine(
           name: "image_view",
           label,
           ...(rawPath ? { input: rawPath } : {}),
+          ...(isItemUpdate ? { isUpdate: true } : {}),
         });
       } else {
         actions.push({
@@ -1457,6 +1461,7 @@ export function parseStructuredCliLine(
           name: "image_generation",
           label,
           ...(inputPayload ? { input: inputPayload } : {}),
+          ...(isItemUpdate ? { isUpdate: true } : {}),
         });
       } else {
         const statusRaw = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
@@ -2193,8 +2198,10 @@ export function parseCliLogsToTrace(
             break;
           }
           case "tool_start": {
-            promotePendingNarration();
             const existingIdx = toolIndexById.get(action.id);
+            if (!action.isUpdate && existingIdx === undefined) {
+              promotePendingNarration();
+            }
             const prevStep = existingIdx !== undefined ? steps[existingIdx] : undefined;
             const prevTool = prevStep?.tool;
             const resolvedName = action.name || prevTool?.name || "tool";
@@ -2316,6 +2323,35 @@ export function parseCliLogsToTrace(
     rawLogCount: logs.length,
     structuredFromLogs: structuredCount > 0,
   };
+}
+
+export function filterToolsForSegmentWindow(
+  tools: readonly ToolExecution[],
+  window?: RunTraceSegmentWindow,
+): ToolExecution[] {
+  if (!window) return [...tools];
+  return tools.filter((t) => {
+    const at = t.startedAt ?? t.finishedAt;
+    if (t.status === "running" || at === undefined) return Boolean(window.isTail);
+    if (window.afterAt !== undefined && at <= window.afterAt) return false;
+    if (window.untilAt !== undefined && at > window.untilAt) return false;
+    return true;
+  });
+}
+
+export function filterThinkingForSegmentWindow(
+  thinking: readonly ThinkingStep[],
+  window?: RunTraceSegmentWindow,
+  runStatus?: string,
+): ThinkingStep[] {
+  if (!window) return [...thinking];
+  return thinking.filter((s) => {
+    const isRunningThought = runStatus === "running" && s.finishedAt === undefined;
+    if (isRunningThought) return Boolean(window.isTail);
+    if (window.afterAt !== undefined && s.startedAt <= window.afterAt) return false;
+    if (window.untilAt !== undefined && s.startedAt > window.untilAt) return false;
+    return true;
+  });
 }
 
 export function buildRunExecutionTrace(
@@ -2602,14 +2638,20 @@ export function summarizeExecutionTrace(
             logicalMedia.set(key, { kind: mergedKind, outcome: "delivered" });
           } else if (hasTerminalCloudFailure) {
             logicalMedia.set(key, { kind: mergedKind, outcome: "failed", terminalFailed: true });
+          } else if (stepOutcome === "download_expired") {
+            logicalMedia.set(key, { kind: mergedKind, outcome: "download_expired" });
+          } else if (stepOutcome === "auth_required") {
+            logicalMedia.set(key, { kind: mergedKind, outcome: "auth_required" });
           } else if (stepOutcome === "poll_unavailable") {
             // A transient HTTP/network poll error does not kill an already queued/running cloud media job.
             const keptOutcome: MediaStepOutcome =
               prev.outcome === "queued" || prev.outcome === "running"
                 ? prev.outcome
-                : prev.terminalFailed
-                  ? "failed"
-                  : "poll_unavailable";
+                : prev.outcome === "download_expired" || prev.outcome === "auth_required"
+                  ? prev.outcome
+                  : prev.terminalFailed
+                    ? "failed"
+                    : "poll_unavailable";
             logicalMedia.set(key, {
               kind: mergedKind,
               outcome: keptOutcome,
@@ -2645,10 +2687,14 @@ export function summarizeExecutionTrace(
     const deliveredCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const queuedCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const unavailableCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
+    const authRequiredCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
+    const downloadExpiredCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const failedCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     let deliveredTotal = 0;
     let queuedTotal = 0;
     let unavailableTotal = 0;
+    let authRequiredTotal = 0;
+    let downloadExpiredTotal = 0;
     let failedTotal = 0;
     for (const item of logicalMedia.values()) {
       if (item.outcome === "delivered") {
@@ -2657,6 +2703,12 @@ export function summarizeExecutionTrace(
       } else if (item.outcome === "failed") {
         failedCounts[item.kind] += 1;
         failedTotal += 1;
+      } else if (item.outcome === "download_expired") {
+        downloadExpiredCounts[item.kind] += 1;
+        downloadExpiredTotal += 1;
+      } else if (item.outcome === "auth_required") {
+        authRequiredCounts[item.kind] += 1;
+        authRequiredTotal += 1;
       } else if (item.outcome === "poll_unavailable") {
         unavailableCounts[item.kind] += 1;
         unavailableTotal += 1;
@@ -2692,8 +2744,23 @@ export function summarizeExecutionTrace(
       }
     }
 
+    if (downloadExpiredTotal > 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0 && unavailableTotal === 0 && authRequiredTotal === 0) {
+        const expKinds = (Object.values(downloadExpiredCounts).filter((n) => n > 0)).length;
+        if (expKinds === 1 && downloadExpiredCounts.video > 0) parts.push(tr("视频取件已过期", "Video download expired"));
+        else if (expKinds === 1 && downloadExpiredCounts.music > 0) parts.push(tr("音乐取件已过期", "Music download expired"));
+        else parts.push(tr("媒体取件已过期", "Media download expired"));
+      } else {
+        parts.push(tr(`${downloadExpiredTotal} 项媒体取件已过期`, `${downloadExpiredTotal} media download expired`));
+      }
+    }
+
+    if (authRequiredTotal > 0) {
+      parts.push(tr("需重新登录后查询媒体进度", "Sign in required to check media status"));
+    }
+
     if (unavailableTotal > 0) {
-      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0 && downloadExpiredTotal === 0 && authRequiredTotal === 0) {
         const unavailableKinds = (Object.values(unavailableCounts).filter((n) => n > 0)).length;
         if (unavailableKinds === 1 && unavailableCounts.video > 0) parts.push(tr("视频进度暂不可查", "Video status temporarily unavailable"));
         else if (unavailableKinds === 1 && unavailableCounts.music > 0) parts.push(tr("音乐进度暂不可查", "Music status temporarily unavailable"));
@@ -2704,7 +2771,7 @@ export function summarizeExecutionTrace(
     }
 
     if (failedTotal > 0) {
-      if (deliveredTotal === 0 && queuedTotal === 0 && unavailableTotal === 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && unavailableTotal === 0 && downloadExpiredTotal === 0 && authRequiredTotal === 0) {
         const failedKinds = (Object.values(failedCounts).filter((n) => n > 0)).length;
         if (failedKinds === 1 && failedCounts.video > 0) parts.push(tr("视频生成失败", "Video generation failed"));
         else if (failedKinds === 1 && failedCounts.image > 0) parts.push(tr("图片生成失败", "Image generation failed"));

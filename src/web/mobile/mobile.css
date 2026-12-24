@@ -1145,6 +1145,23 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-warn);
 }
 
+.m-trace-step .m-pill.is-warn {
+  background: rgb(180 83 9 / 12%);
+  color: #92400e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .m-trace-step .m-pill.is-warn {
+    background: rgb(251 191 36 / 16%);
+    color: #fcd34d;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .m-trace-step .m-pill.is-warn {
+  background: rgb(251 191 36 / 16%);
+  color: #fcd34d;
+}
+
 .m-pill.is-ready,
 .m-pill.is-ok {
   background: var(--m-success-bg);

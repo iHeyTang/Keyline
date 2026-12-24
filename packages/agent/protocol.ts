@@ -2207,6 +2207,15 @@ export interface LiveRunSummary {
   startedAt: number;
 }
 
+export interface RunTraceSegmentWindow {
+  /** Exclusive lower timestamp bound (items must have timestamp > afterAt when set). */
+  afterAt?: number;
+  /** Inclusive upper timestamp bound (items must have timestamp <= untilAt when set). */
+  untilAt?: number;
+  /** True for the final/tail segment of a split run (captures running steps & steps without timestamps). */
+  isTail?: boolean;
+}
+
 export interface Run {
   id: string;
   filteredReplyId?: string;
@@ -2235,6 +2244,8 @@ export interface Run {
   tools: ToolExecution[];
   /** Compact media-only tool rows hydrated for paged first-paint inline media beats. */
   mediaTools?: ToolExecution[];
+  /** Optional chronological slice bounds when this Run represents a split mid-turn segment. */
+  segmentWindow?: RunTraceSegmentWindow;
   artifacts: Artifact[];
   extensions?: ExtensionHandoff[];
 }

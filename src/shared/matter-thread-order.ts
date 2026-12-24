@@ -1,6 +1,10 @@
 import type {
-  MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem, ThinkingStep, ToolExecution,
+  MatterPhase, MatterRunSummary, MatterSummary, MatterTimelineItem, RunTraceSegmentWindow, ThinkingStep, ToolExecution,
 } from "../../packages/agent/protocol.ts";
+export {
+  filterThinkingForSegmentWindow,
+  filterToolsForSegmentWindow,
+} from "../../packages/agent/execution-trace.ts";
 import { isQuietInTurnSystemTimelineItem } from "./matter-thread-presentation.ts";
 
 const INTERNAL_OVERVIEW_TOOL = "capability_overview";
@@ -52,6 +56,7 @@ export interface MatterRunTraceSegment {
   startedAt: number;
   endedAt: number;
   hasRunningStep: boolean;
+  window?: RunTraceSegmentWindow;
 }
 
 export type MatterThreadEntry =
@@ -383,6 +388,11 @@ export function buildMatterThreadModel(params: {
           startedAt: segStarts.length ? Math.min(...segStarts) : windowStart,
           endedAt: segEnds.length ? Math.max(...segEnds) : boundaries[b]!,
           hasRunningStep: false,
+          window: {
+            ...(b > 0 ? { afterAt: boundaries[b - 1]! } : {}),
+            untilAt: boundaries[b]!,
+            isTail: false,
+          },
         },
       });
       insertionsBefore.set(targetIndex, list);
@@ -409,6 +419,10 @@ export function buildMatterThreadModel(params: {
         startedAt: tailStarts.length ? Math.min(...tailStarts) : boundaries[boundaries.length - 1]!,
         endedAt: tailEnds.length ? Math.max(...tailEnds) : runSummary.updatedAt,
         hasRunningStep: tailTools.some((t) => t.status === "running") || tailMediaTools.some((t) => t.status === "running"),
+        window: {
+          afterAt: boundaries[boundaries.length - 1]!,
+          isTail: true,
+        },
       };
       entry.hasPriorSegments = true;
     }

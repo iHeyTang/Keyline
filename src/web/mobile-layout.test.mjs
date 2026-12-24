@@ -10,7 +10,7 @@ import {
   shouldCloseMobileListRailOnClick,
   shouldCloseMobileNavOnClick,
 } from "../shared/mobile-web.ts";
-import { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
+import { buildMatterThreadModel, filterToolsForSegmentWindow } from "../shared/matter-thread-order.ts";
 import {
   buildMobilePartnerRows,
   computeMobileSheetStatusBarColor,
@@ -537,14 +537,36 @@ test("paged matter mid-turn steer buckets mediaTools chronologically without lea
   assert.ok(priorSeg && priorSeg.kind === "run_segment", "Expected pre-steer segment");
   assert.ok(rootReport && rootReport.kind === "root_report", "Expected root_report tail segment");
   assert.equal(priorSeg.segment.mediaTools, undefined, "Later image must NOT appear in pre-steer segment");
+  assert.deepEqual(priorSeg.segment.window, { untilAt: 5_000, isTail: false });
   assert.equal(rootReport.runSegment?.mediaTools?.length, 1, "Later image must appear only in post-steer tail segment");
   assert.equal(rootReport.runSegment?.mediaTools?.[0]?.id, "img-after-steer");
+  assert.deepEqual(rootReport.runSegment?.window, { afterAt: 5_000, isTail: true });
 
-  // Also verify MobileMatterDetail and MobileExecutionTrace wire segmented mediaTools & sequence guards
+  // Filtering full-run RPC tools by each segment's window prevents cross-segment leakage on expand
+  const fullRpcTools = [
+    { id: "early-tool", name: "read_file", status: "completed", startedAt: 2_000, finishedAt: 2_500 },
+    rootRunSummary.mediaTools[0],
+  ];
+  assert.deepEqual(
+    filterToolsForSegmentWindow(fullRpcTools, priorSeg.segment.window).map((t) => t.id),
+    ["early-tool"],
+  );
+  assert.deepEqual(
+    filterToolsForSegmentWindow(fullRpcTools, rootReport.runSegment?.window).map((t) => t.id),
+    ["img-after-steer"],
+  );
+
+  // Also verify MobileMatterDetail, MobileExecutionTrace, and mobile.css wire segment windows, sequence guards & warn contrast
   const matterDetailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
   const execTraceSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExecutionTrace.tsx"), "utf8");
+  const mobileCssSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
   assert.match(matterDetailSrc, /mediaTools:\s*segment\s*\?\s*segment\.mediaTools\s*:\s*run\?\.mediaTools/);
+  assert.match(matterDetailSrc, /segmentWindow:\s*segment\?\.window/);
+  assert.match(execTraceSrc, /filterToolsForSegmentWindow/);
   assert.match(execTraceSrc, /traceLoadSeqRef/);
   assert.match(execTraceSrc, /deferredReqSeqRef/);
   assert.match(execTraceSrc, /poll_unavailable/);
+  assert.match(execTraceSrc, /download_expired/);
+  assert.match(execTraceSrc, /auth_required/);
+  assert.match(mobileCssSrc, /\.m-trace-step \.m-pill\.is-warn\s*\{[^}]*#92400e/);
 });

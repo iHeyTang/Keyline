@@ -429,13 +429,19 @@ function buildStepSummaries(
         ? `${media.meta.actionLabel}（排队中） [${media.meta.modelBadge}]`
         : mediaOutcome === "poll_unavailable"
           ? `${media.meta.actionLabel}（进度暂不可查） [${media.meta.modelBadge}]`
-          : `${media.meta.actionLabel} [${media.meta.modelBadge}]`)
+          : mediaOutcome === "auth_required"
+            ? `${media.meta.actionLabel}（需重新登录） [${media.meta.modelBadge}]`
+            : mediaOutcome === "download_expired"
+              ? `${media.meta.actionLabel}（取件已过期） [${media.meta.modelBadge}]`
+              : `${media.meta.actionLabel} [${media.meta.modelBadge}]`)
       : (t.label?.trim() || t.name);
     const stepStatus = mediaOutcome === "failed"
       ? "failed"
-      : (mediaOutcome === "queued" || mediaOutcome === "poll_unavailable")
+      : (mediaOutcome === "queued" || mediaOutcome === "poll_unavailable" || mediaOutcome === "auth_required")
         ? "running"
-        : t.status;
+        : mediaOutcome === "download_expired"
+          ? "completed"
+          : t.status;
     const cleanErr = extractStructuredMediaErrorMessage(t.error) ?? t.error;
     out.push({
       kind: "tool",

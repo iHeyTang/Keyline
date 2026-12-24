@@ -700,9 +700,9 @@ export async function runClaudeStreamControl(
           }
           break;
         case "tool_start": {
-          flushThought();
-          const alreadySeen = Boolean(action.id && seenToolCallIds.has(action.id));
-          if (!alreadySeen) {
+          const isUpdate = Boolean(action.isUpdate || (action.id && seenToolCallIds.has(action.id)));
+          if (!isUpdate) {
+            flushThought();
             promotePreToolNarration();
           }
           if (action.id) {
@@ -715,6 +715,7 @@ export async function runClaudeStreamControl(
             name: action.name,
             ...(action.label ? { label: action.label } : {}),
             ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
+            ...(isUpdate ? { isUpdate: true } : {}),
           });
           break;
         }
