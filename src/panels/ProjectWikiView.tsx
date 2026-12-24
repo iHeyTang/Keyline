@@ -8,6 +8,7 @@ import type {
   ProjectWikiTreeResult,
   StagedActionRecord,
   TaskProject,
+  WorkingRoutine,
 } from "../../packages/agent/protocol.ts";
 import {
   ProjectWikiHistoryDrawer,
@@ -410,6 +411,9 @@ export function ProjectWikiView({
   const [protectionOpen, setProtectionOpen] = useState(false);
   const [updatingProtection, setUpdatingProtection] = useState(false);
   const [pendingProposals, setPendingProposals] = useState<StagedActionRecord[]>([]);
+  const [projectRoutines, setProjectRoutines] = useState<WorkingRoutine[]>([]);
+  const [routinesOpen, setRoutinesOpen] = useState(false);
+  const [busyRoutineId, setBusyRoutineId] = useState<string | null>(null);
   const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null);
   const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -466,6 +470,56 @@ export function ProjectWikiView({
   useEffect(() => {
     void loadPendingProposals();
   }, [loadPendingProposals, historyRefreshKey, project.wikiRevision]);
+
+  const loadProjectRoutines = useCallback(async () => {
+    try {
+      const res = await invoke<{ routines: WorkingRoutine[] }>("agent_workspace_rpc", {
+        method: "working_routines_list",
+        args: { projectId: project.id, includePaused: true },
+      });
+      setProjectRoutines((res.routines ?? []).filter((r) => r.projectId === project.id));
+    } catch {
+      // Non-fatal
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    setRoutinesOpen(false);
+    void loadProjectRoutines();
+  }, [loadProjectRoutines, historyRefreshKey]);
+
+  const handleToggleRoutineStatus = useCallback(async (routine: WorkingRoutine) => {
+    if (busyRoutineId) return;
+    setBusyRoutineId(routine.id);
+    try {
+      const nextStatus = routine.status === "paused" ? "active" : "paused";
+      await invoke("agent_workspace_rpc", {
+        method: "working_routine_upsert",
+        args: { id: routine.id, status: nextStatus },
+      });
+      await loadProjectRoutines();
+    } catch {
+      // Non-fatal
+    } finally {
+      setBusyRoutineId(null);
+    }
+  }, [busyRoutineId, loadProjectRoutines]);
+
+  const handleDeleteRoutine = useCallback(async (routineId: string) => {
+    if (busyRoutineId) return;
+    setBusyRoutineId(routineId);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "working_routine_delete",
+        args: { id: routineId },
+      });
+      await loadProjectRoutines();
+    } catch {
+      // Non-fatal
+    } finally {
+      setBusyRoutineId(null);
+    }
+  }, [busyRoutineId, loadProjectRoutines]);
 
   const activeDocProposals = useMemo(() => {
     const targetPath = doc?.relativePath;
@@ -1480,6 +1534,66 @@ export function ProjectWikiView({
                     </div>
                   ))}
                 </div>
+              </div>
+            )}
+
+            {projectRoutines.length > 0 && (
+              <div className="pw-routines-box">
+                <button
+                  type="button"
+                  className="pw-routines-toggle"
+                  aria-expanded={routinesOpen}
+                  onClick={() => setRoutinesOpen((v) => !v)}
+                >
+                  <span>{tr("已记住的办事习惯（{n}）", "Remembered Habits ({n})", { n: projectRoutines.length })}</span>
+                  <span className="pw-routines-caret">{routinesOpen ? "▾" : "▸"}</span>
+                </button>
+                {routinesOpen && (
+                  <div className="pw-routines-list">
+                    {projectRoutines.map((routine) => {
+                      const stepLine = routine.steps
+                        .map((s) => {
+                          const mode = s.autonomy === "auto"
+                            ? tr("自动继续", "auto")
+                            : s.autonomy === "async_wait"
+                              ? tr("自动等结果", "wait")
+                              : tr("停下确认", "ask");
+                          return `${s.label}（${mode}）`;
+                        })
+                        .join(" → ");
+                      const isBusy = busyRoutineId === routine.id;
+                      return (
+                        <div key={routine.id} className="pw-routine-item" data-paused={routine.status === "paused" || undefined}>
+                          <div className="pw-routine-head">
+                            <span className="pw-routine-title">{routine.title}</span>
+                            {routine.status === "paused" && (
+                              <span className="pw-routine-tag">{tr("已暂停", "Paused")}</span>
+                            )}
+                          </div>
+                          <div className="pw-routine-steps">{stepLine}</div>
+                          <div className="pw-routine-actions">
+                            <button
+                              type="button"
+                              className="pw-routine-act"
+                              disabled={isBusy}
+                              onClick={() => { void handleToggleRoutineStatus(routine); }}
+                            >
+                              {routine.status === "paused" ? tr("恢复", "Resume") : tr("暂停", "Pause")}
+                            </button>
+                            <button
+                              type="button"
+                              className="pw-routine-act pw-routine-act--danger"
+                              disabled={isBusy}
+                              onClick={() => { void handleDeleteRoutine(routine.id); }}
+                            >
+                              {tr("忘记", "Forget")}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>

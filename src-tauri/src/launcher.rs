@@ -3645,6 +3645,8 @@ fn dynamic_island_sync_pill(
     left_tone: i32,
     left_text: String,
     right_tone: i32,
+    right_icon_key: Option<String>,
+    right_icon_png_base64: Option<String>,
     right_label: Option<String>,
     right_text: String,
     right_percent: f64,
@@ -3652,6 +3654,20 @@ fn dynamic_island_sync_pill(
     if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
         return Ok(());
     }
+    let clean_icon_key = right_icon_key.unwrap_or_default().trim().to_owned();
+    let icon_png_bytes = if clean_icon_key.is_empty() {
+        Vec::new()
+    } else if let Some(b64) = right_icon_png_base64 {
+        let trimmed = b64.trim();
+        if trimmed.is_empty() || trimmed.len() > 350_000 {
+            Vec::new()
+        } else {
+            use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+            BASE64_STANDARD.decode(trimmed).unwrap_or_default()
+        }
+    } else {
+        Vec::new()
+    };
     platform::sync_dynamic_island_pill(
         &window,
         pill_width,
@@ -3661,6 +3677,8 @@ fn dynamic_island_sync_pill(
         left_tone,
         left_text,
         right_tone,
+        clean_icon_key,
+        icon_png_bytes,
         right_label.unwrap_or_default(),
         right_text,
         right_percent,

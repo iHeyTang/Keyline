@@ -818,6 +818,8 @@ pub fn sync_dynamic_island_pill(
     _left_tone: i32,
     _left_text: String,
     _right_tone: i32,
+    _right_icon_key: String,
+    _right_icon_png: Vec<u8>,
     _right_label: String,
     _right_text: String,
     _right_percent: f64,

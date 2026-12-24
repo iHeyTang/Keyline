@@ -215,6 +215,110 @@ export interface MatterScopeDriftSuggestion {
   detectedAt: number;
 }
 
+export type WorkingRoutineRiskTier =
+  | "reversible"
+  | "external_collab"
+  | "irreversible_prod";
+
+export type WorkingRoutineStepAutonomy =
+  | "auto"
+  | "human_checkpoint"
+  | "async_wait";
+
+export type WorkingRoutineIntentKind =
+  | "bugfix"
+  | "feature_dev"
+  | "delivery"
+  | "ops"
+  | "qa_only"
+  | "other";
+
+export type WorkingRoutineSource =
+  | "observed"
+  | "user_stated"
+  | "hybrid";
+
+export type WorkingRoutineStatus =
+  | "learning"
+  | "active"
+  | "paused";
+
+export type WorkingRoutineStepExecutionMode =
+  | "owner_continue"
+  | "fresh_verify"
+  | "peer_handoff";
+
+export interface WorkingRoutineStepExecutionHint {
+  mode?: WorkingRoutineStepExecutionMode;
+  requireIndependentVerify?: boolean;
+  verifyCommandHint?: string;
+  wakeupHint?: string;
+}
+
+export interface WorkingRoutineStep {
+  id: string;
+  label: string;
+  goal: string;
+  condition?: string;
+  autonomy: WorkingRoutineStepAutonomy;
+  riskTier: WorkingRoutineRiskTier;
+  executionHint?: WorkingRoutineStepExecutionHint;
+  autoConfirmedCount: number;
+  userPinned?: boolean;
+  lastInterruptedAt?: number;
+}
+
+export interface WorkingRoutine {
+  id: string;
+  orgId: string;
+  projectId?: string;
+  title: string;
+  intentKinds: WorkingRoutineIntentKind[];
+  triggerSummary: string;
+  projectFacts?: Record<string, string>;
+  steps: WorkingRoutineStep[];
+  source: WorkingRoutineSource;
+  evidenceMatterIds: string[];
+  confidence: number;
+  status: WorkingRoutineStatus;
+  createdAt: number;
+  updatedAt: number;
+  lastMatchedAt?: number;
+}
+
+export type MatterExecutionTrackStepStatus =
+  | "pending"
+  | "active"
+  | "waiting_external"
+  | "waiting_human"
+  | "done"
+  | "skipped";
+
+export interface MatterExecutionTrackStep {
+  stepId: string;
+  label: string;
+  status: MatterExecutionTrackStepStatus;
+  autonomy: WorkingRoutineStepAutonomy;
+  attempts: number;
+  evidence?: string;
+  updatedAt: number;
+}
+
+export interface MatterExecutionTrack {
+  version: number;
+  routineId?: string;
+  routineTitle?: string;
+  intentKind: WorkingRoutineIntentKind;
+  activeStepId?: string;
+  steps: MatterExecutionTrackStep[];
+  waveStartedAt: number;
+  autoContinueCount: number;
+  lastEvaluatedTaskId?: string;
+  lastReplyFingerprint?: string;
+  stagnantCount?: number;
+  updatedAt: number;
+}
+
 export interface MatterWorkingLedger {
   version: number;
   activeFocusItemId?: string;
@@ -227,6 +331,8 @@ export interface MatterWorkingLedger {
   scopeDrift?: MatterScopeDriftSuggestion;
   /** Dismissed scope drift IDs so routine re-curations do not repeatedly re-surface the same alert. */
   dismissedDriftIds?: string[];
+  /** Silent runtime execution track for routine continuity and anti-premature-stop orchestration. */
+  executionTrack?: MatterExecutionTrack;
   /** True when ephemerally hydrated from historical turns before being explicitly persisted. */
   derived?: boolean;
   /** Metadata about the last System Assistant curation pass that converged this overview. */

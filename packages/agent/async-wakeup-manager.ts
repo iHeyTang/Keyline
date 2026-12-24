@@ -459,11 +459,11 @@ export function buildWakeupWatchPrompt(event: AsyncWakeupEvent): string {
   lines.push(`你挂起监听时留下的唤醒指令：\n${watch.wakePrompt}`);
 
   if (event.triggerReason === "timeout") {
-    lines.push("请先核查当前外部实际状态，并自主决定下一步：如仍需继续等待（例如先催办再续挂监听），可直接调用 `wakeup_watch_create` 挂载新一轮监听后结束本轮；若确认无法继续或需老板决策，再向老板汇报进展。");
+    lines.push("请先核查当前外部实际状态，并自主决定下一步：如仍需继续等待（例如先催办再续挂监听），调用 `wakeup_watch_create` 挂载新一轮监听后，只需用一句话简述当前进展与后续等待即可结束本轮；若确认无法继续或需老板决策，再向老板完整汇报。");
   } else if (event.triggerReason === "error_threshold") {
-    lines.push("请先排查探测失败原因（如凭据过期、命令报错或接口变化）；若可修复并改用更稳妥的监测方式，请重新调用 `wakeup_watch_create`；若确实需要老板介入，再向老板说明。");
+    lines.push("请先排查探测失败原因（如凭据过期、命令报错或接口变化）；若可修复并改用更稳妥的监测方式，重新调用 `wakeup_watch_create` 后一句话说明即可结束本轮；若确实需要老板介入，再向老板说明。");
   } else {
-    lines.push("请直接基于上述触发事实核实最新状态并继续推进后续步骤；若后续还有新的长周期外部等待，可再次调用 `wakeup_watch_create` 挂载监听后结束本轮。");
+    lines.push("请直接基于上述触发事实核实最新状态并继续推进后续步骤：若后续还有新的长周期外部等待，调用 `wakeup_watch_create` 挂载监听后只需用一句话交代当前进展与去向即可结束本轮；全部完成后再输出完整交付。");
   }
 
   return lines.join("\n\n");

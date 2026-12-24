@@ -1,3 +1,4 @@
+import type { MatterAutonomousWorkModel } from "../shared/matter-autonomous-work.ts";
 import type { MatterThreadEntry } from "../shared/matter-thread-order.ts";
 import type { MatterTimelinePresentation } from "../shared/matter-thread-presentation.ts";
 import type { InterleavedThreadItem } from "../shared/matter-thread-receipts.ts";
@@ -13,6 +14,7 @@ export function matterThreadRows(
   presentations: ReadonlyMap<string, MatterTimelinePresentation>,
   rootId: string,
   includeRoot: boolean,
+  autonomousWork?: MatterAutonomousWorkModel,
 ) {
   const rows: MatterThreadRow[] = [];
   let previousAssistant = false;
@@ -29,7 +31,21 @@ export function matterThreadRows(
       rows.push({ key: item.receipt.id, estimate: 56, promptId, item });
     } else if (item.kind === "entry") {
       const entry = item.entry;
-      if (entry.kind === "timeline") {
+      if (autonomousWork?.foldedEntryIds.has(entry.id)) continue;
+      const autoGroup = autonomousWork?.groupByAnchorEntryId.get(entry.id);
+      if (autoGroup) {
+        assistant = true;
+        const tailTaskId = autoGroup.rounds[autoGroup.rounds.length - 1]?.taskId;
+        const estimate = Math.min(1200, 96 + autoGroup.rounds.length * 100);
+        rows.push({
+          key: autoGroup.id,
+          promptId,
+          item,
+          taskId: tailTaskId,
+          foldedTaskIds: autoGroup.taskIds,
+          estimate,
+        });
+      } else if (entry.kind === "timeline") {
         const event = entry.item;
         const kind = presentations.get(event.id)?.kind;
         if (kind === "hidden") continue;

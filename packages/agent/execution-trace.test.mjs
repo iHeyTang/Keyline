@@ -348,6 +348,7 @@ test("Running turns never fabricate placeholder thinking text and settle cleanly
   assert.equal(waitingTrace.steps.length, 0);
   assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 2_000), "思考中…");
   assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 5_000), "思考中 · 4 秒");
+  assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 5_000, { includeDuration: false }), "思考中…");
 
   // 2. Real streaming thought arrives -> becomes an expandable thinking step
   const streamingRun = { ...waitingRun, draftText: "先检查配置文件结构。" };
