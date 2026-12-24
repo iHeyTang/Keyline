@@ -14,13 +14,18 @@ const bundle = await build({
       export { MobileMarkdown } from "./mobile/MobilePrimitives.tsx";
       export { MobileApprovalCard, MobileApprovalDeck } from "./mobile/MobileApprovalCard.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
+      export { MobilePartnersTab } from "./mobile/MobilePartnersTab.tsx";
       export { MobileMatterThread } from "./mobile/MobileMatterDetail.tsx";
       export { MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
+      export { MobileExecutionTrace } from "./mobile/MobileExecutionTrace.tsx";
       export { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./mobile/MobileLiveDocks.tsx";
       export { MobileMatterOverviewLedger } from "./mobile/MobileMatterOverview.tsx";
-      export { mobileCardSummary } from "./mobile/mobile-helpers.ts";
+      export { MobileDocumentSheet, MobileInlineDocCard, MobileThreadReceiptRow, getMobileDocStatusMeta } from "./mobile/MobileThreadExtras.tsx";
+      export { isMobilePreviewableArtifact } from "./mobile/MobileArtifactPreview.tsx";
+      export { mobileCardSummary, normalizeMobileNewTaskProjectId, isMobileChannelUnread } from "./mobile/mobile-helpers.ts";
       export { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
-      export { collectFoldedRunApprovals } from "../shared/matter-thread-presentation.ts";
+      export { collectFoldedRunApprovals, groupMatterDocsByThreadEntry } from "../shared/matter-thread-presentation.ts";
+      export { buildMatterThreadReceipts } from "../shared/matter-thread-receipts.ts";
       export { extractMatterQueueDockState } from "../shared/matter-queue-dock.ts";
       export { AI_ACCOUNT_LIMIT } from "../../packages/agent/service-entitlements.ts";
     `,
@@ -48,14 +53,25 @@ const {
   MobileCardWorkspace,
   MobileMatterThread,
   MobilePartnerChatStream,
+  MobileExecutionTrace,
   MobileAsyncCommandDock,
   MobileQueueTray,
   MobileWakeupWatchDock,
   MobileMatterOverviewLedger,
+  MobileDocumentSheet,
+  MobileInlineDocCard,
+  MobileThreadReceiptRow,
+  getMobileDocStatusMeta,
+  isMobilePreviewableArtifact,
   mobileCardSummary,
+  normalizeMobileNewTaskProjectId,
+  isMobileChannelUnread,
   MobileTasksTab,
+  MobilePartnersTab,
   buildMatterThreadModel,
   collectFoldedRunApprovals,
+  groupMatterDocsByThreadEntry,
+  buildMatterThreadReceipts,
   extractMatterQueueDockState,
   AI_ACCOUNT_LIMIT,
 } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
@@ -187,12 +203,21 @@ test("mobile reports render both A2UI fence names, KeyValue and nested Column wi
   assert.doesNotMatch(mobileCardSummary(fence(list)), /a2ui|KeyValue/);
 });
 
-test("mobile checks streaming fences before automatic Markdown completion and locks earlier actions", async () => {
+test("mobile checks streaming fences before automatic Markdown completion, previews progressive A2UI, and locks earlier actions", async () => {
+  // Early unclosed fragment (< 16 chars / no meaningful content) and non-a2ui rich fences stay in status state
+  for (const early of ['```a2ui\n{"type":"C', '```mermaid\ngraph TD\n  A-->B']) {
+    const partial = await render(early, { streaming: true });
+    assert.match(partial, /role="status"/);
+    assert.doesNotMatch(partial, /m-md-code-card|a2ui-root/);
+  }
+  // Substantive unclosed a2ui prefix progressively renders via parseStreamingA2UIBlock with streaming lock
   const open = fence(column).split("\n").slice(0, -1).join("\n");
   for (const text of [open, open.slice(0, -12)]) {
     const partial = await render(text, { streaming: true });
+    assert.match(partial, /data-streaming="true"/);
     assert.match(partial, /role="status"/);
-    assert.doesNotMatch(partial, /m-md-code-card|a2ui-root|Column/);
+    assert.match(partial, /三仓 MR 远端回读状态/);
+    assert.doesNotMatch(partial, /m-md-code-card/);
   }
   for (const props of [{ streaming: true }, { superseded: true }]) {
     const old = await render(fence(column), props);
@@ -1045,4 +1070,351 @@ test("mobile tasks tab exposes attention.target and overview ledger renders stru
   assert.match(ledgerHtml, /Keyline !108 P1 Fixes/);
   assert.match(ledgerHtml, /核对远端/);
   assert.match(ledgerHtml, /决策记录 \(1\)/);
+});
+
+test("P2-1 & P2-4: mobile matter thread renders inline docs, plan status, receipts, consistent user meta, and classifies previewable artifacts", () => {
+  const lead = { id: "ag_lead", name: "Hey 研发", slug: "hey-dev" };
+  const store = {
+    workstationOnline: true,
+    agents: [lead],
+    agentsById: new Map([[lead.id, lead]]),
+    bridge: { devices: [] },
+    downloadArtifact: () => {},
+  };
+  const matter = {
+    task: {
+      id: "task-p2-1",
+      title: "P2 内联文档与回执验证",
+      text: "制定方案并更新项目资料库",
+      status: "completed",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      projectId: "proj-1",
+      createdAt: 1000,
+      updatedAt: 5000,
+      finishedAt: 2000,
+      result: { text: "方案已起草完成，请审批。", artifacts: [] },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    bossSummary: "",
+    pendingDecisionCount: 0,
+    progressDone: 1,
+    progressTotal: 1,
+    subtaskCount: 0,
+    artifactCount: 0,
+  };
+  const planDoc = {
+    id: "doc-plan-1",
+    docKey: "plan",
+    title: "P2 实施计划",
+    kind: "plan",
+    format: "markdown",
+    content: "# 执行计划\n\n1. 落地 P2 全部 8 项",
+    status: "proposed",
+    currentRevision: 2,
+    sourceRunId: "run-root-p2",
+    createdAt: 1800,
+    updatedAt: 1900,
+  };
+  const reviewDoc = {
+    id: "doc-review-1",
+    docKey: "audit.md",
+    title: "排查报告",
+    kind: "review",
+    format: "markdown",
+    content: "# 排查报告",
+    status: "proposed",
+    currentRevision: 1,
+    sourceRunId: "run-root-p2",
+    createdAt: 1850,
+    updatedAt: 1950,
+  };
+  const timeline = [
+    {
+      id: "mail-f-p2",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: matter.task.id,
+      title: "补充",
+      body: "确认方案并顺便归档 wiki",
+      at: 3000,
+    },
+  ];
+  const runsByTask = {
+    "task-p2-1": {
+      runId: "run-root-p2",
+      taskId: "task-p2-1",
+      agentId: lead.id,
+      status: "completed",
+      startedAt: 1000,
+      updatedAt: 2000,
+      finishedAt: 2000,
+      durationMs: 12_500,
+      model: "gemini-2.5-pro",
+      usage: { inputTokens: 1200, outputTokens: 800, costUsd: 0.02 },
+      tools: [],
+      cliLogCount: 0,
+    },
+  };
+  const threadModel = buildMatterThreadModel({ matter, timeline, runsByTask, includeRoot: true });
+  const presentationCtx = { rootTaskId: matter.task.id, timeline, agentsById: store.agentsById };
+  const entryDocsById = groupMatterDocsByThreadEntry({
+    documents: [planDoc, reviewDoc],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: "run-root-p2",
+    runsByTask,
+    presentationCtx,
+  });
+  const receipts = buildMatterThreadReceipts({
+    projectId: "proj-1",
+    revisions: [{
+      seq: 12,
+      projectId: "proj-1",
+      matterId: matter.task.id,
+      actorType: "agent",
+      reason: "同步移动端架构说明",
+      changes: [{ relativePath: "wiki/mobile.md", action: "modified", linesAdded: 18, linesRemoved: 3 }],
+      createdAt: 2500,
+    }],
+    executedActions: [{
+      id: "sa-1",
+      orgId: "org-1",
+      matterId: matter.task.id,
+      actionType: "git_create_pr",
+      title: "创建移动端 P2 PR",
+      status: "executed",
+      params: { branch: "feat/mobile-console-p2-fixes" },
+      result: { prUrl: "https://github.com/example/pr/42" },
+      createdAt: 3500,
+      updatedAt: 3600,
+      executedAt: 3600,
+    }],
+    threadEntryTimes: [1000, 3000],
+  });
+
+  const html = renderToStaticMarkup(
+    h(MobileCardWorkspace.Provider, { value: { agents: [lead], matters: [matter], onOpenLink: () => {} } },
+      h(MobileMatterThread, {
+        taskId: matter.task.id,
+        matter,
+        xray: {
+          matter,
+          timeline,
+          runsByTask,
+          decisions: [],
+          artifacts: [],
+          inputArtifacts: [],
+          documents: [planDoc, reviewDoc],
+          subtasks: [],
+        },
+        threadModel,
+        presentationCtx,
+        inputArtifactsById: new Map(),
+        artifactsById: new Map(),
+        entryDocsById,
+        receipts,
+        pendingDecisions: [],
+        interactionState: "needs_review",
+        queued: false,
+        isRunning: false,
+        summary: "",
+        store,
+        onOpenLink: () => {},
+        onFetchWikiDiff: async () => ({ unified: "@@ -1 +1 @@\n-old\n+new" }),
+        onRollbackWiki: async () => ({ ok: true, conflicts: [], rolledBackPaths: [], skippedAssetPaths: [] }),
+      })),
+  );
+
+  // Inline PLAN & DOC cards render with correct status semantics (plan shows 待批准, review doc does NOT)
+  assert.match(html, /class="m-inline-doc-card is-plan"/);
+  assert.match(html, /P2 实施计划/);
+  assert.match(html, /待批准/);
+  assert.match(html, /排查报告/);
+  assert.equal(getMobileDocStatusMeta(planDoc)?.label, "待批准");
+  assert.equal(getMobileDocStatusMeta(reviewDoc), null);
+
+  // Interleaved wiki update & staged action receipts render inline
+  assert.match(html, /class="m-thread-receipt" data-kind="wiki_update"/);
+  assert.match(html, /wiki\/mobile\.md/);
+  assert.match(html, /\+18/);
+  assert.match(html, /-3/);
+  assert.match(html, /查看变更/);
+  assert.match(html, /撤销改动/);
+  assert.match(html, /class="m-thread-receipt" data-kind="staged_action"/);
+  assert.match(html, /创建移动端 P2 PR/);
+  assert.match(html, /查看 PR ↗/);
+
+  // P2-4: Root user prompt and follow-up user bubble share identical <strong>你</strong> + <time> meta
+  const youMetaCount = html.match(/<div class="m-msg-meta"><strong>(?:你|You)<\/strong><time>/g)?.length ?? 0;
+  assert.equal(youMetaCount, 2);
+
+  // Previewable artifact classification
+  assert.equal(isMobilePreviewableArtifact({ name: "shot.png", mimeType: "image/png", size: 120_000 }), true);
+  assert.equal(isMobilePreviewableArtifact({ name: "notes.md", mimeType: "text/markdown", size: 4_096 }), true);
+  assert.equal(isMobilePreviewableArtifact({ name: "config.json", mimeType: "application/json", size: 2_048 }), true);
+  assert.equal(isMobilePreviewableArtifact({ name: "installer.dmg", mimeType: "application/octet-stream", size: 4_096 }), false);
+  assert.equal(isMobilePreviewableArtifact({ name: "huge.log", mimeType: "text/plain", size: 5 * 1024 * 1024 }), false);
+});
+
+test("P2-5: mobile markdown highlights code, auto-formats compact JSON/SQL with toggle, and detects unfenced code inside disclosures", async () => {
+  const md = [
+    "```json",
+    '{"name":"keyline","mobile":true,"surface":"cloud-console","items":["p0","p1","p2"]}',
+    "```",
+    "",
+    "```json",
+    '{"short":true,"ok":1}',
+    "```",
+    "",
+    "```sql",
+    "select id, title, status, updated_at from matters where status = 'completed' and archived = 0 order by updated_at desc limit 20",
+    "```",
+    "",
+    "<details open>",
+    "<summary>SQL 查询</summary>",
+    "",
+    "SELECT id FROM tasks WHERE active = 1;",
+    "</details>",
+  ].join("\n");
+  const html = await render(md);
+  assert.match(html, /kl-tok-prop|kl-tok-str|kl-tok-kw/);
+  // Compact JSON (>=60 chars) & SQL (>=90 chars) default to formatted view with Raw ("原文") toggle
+  assert.match(html, /class="m-md-code-format">原文<\/button>/);
+  // Short single-line JSON (<60 chars) stays compact by default with manual Format ("格式化") toggle
+  assert.match(html, /class="m-md-code-format">格式化<\/button>/);
+  assert.match(html, /data-language="json"/);
+  assert.match(html, /data-language="sql"/);
+  // Unfenced SQL inside <details> is upgraded to a highlighted SQL code card
+  assert.match(html, /class="m-md-disclosure-body"><div class="m-md-code-card" data-language="sql">/);
+});
+
+test("P2-6: mobile execution trace renders folded approvals, tool steps, and model/duration/token stats", () => {
+  const html = renderToStaticMarkup(h(MobileExecutionTrace, {
+    runId: "run-trace-p2",
+    scope: { taskId: "t-1" },
+    status: "completed",
+    createdAt: 1000,
+    updatedAt: 16_000,
+    durationMs: 15_000,
+    model: "claude-sonnet-4",
+    usage: { inputTokens: 2400, outputTokens: 600, costUsd: 0.03 },
+    tools: [
+      {
+        id: "tc-1",
+        name: "run_command",
+        label: "npm test",
+        status: "completed",
+        input: JSON.stringify({ command: "npm test" }),
+        output: "all 42 tests passed",
+        startedAt: 2000,
+        finishedAt: 5000,
+      },
+    ],
+    approvals: [
+      {
+        id: "ap-fold-1",
+        channelId: "ch-1",
+        agentId: "ag-1",
+        actionKind: "destructive_command",
+        title: "执行构建脚本",
+        summary: "npm run build:web",
+        detail: {},
+        status: "approved",
+        createdAt: 1500,
+        resolvedAt: 1800,
+      },
+    ],
+  }));
+  // Trigger summarizes tool & folded approval cleanly
+  assert.match(html, /class="m-trace-toggle"/);
+  assert.match(html, /运行 1 条命令/);
+  assert.match(html, /1 次授权/);
+});
+
+test("P2-3 & P2-7: mobile tasks tab collapses automated runs, normalizes new-task project id, and partners tab shows unread dot", () => {
+  assert.equal(normalizeMobileNewTaskProjectId("all"), undefined);
+  assert.equal(normalizeMobileNewTaskProjectId("unassigned"), undefined);
+  assert.equal(normalizeMobileNewTaskProjectId("  "), undefined);
+  assert.equal(normalizeMobileNewTaskProjectId("proj-alpha"), "proj-alpha");
+
+  const lead = { id: "ag_1", name: "Hey 研发", slug: "hey-dev", roleTitle: "研发工程师", archived: false, updatedAt: 100 };
+  const store = {
+    workstationOnline: true,
+    loading: false,
+    refreshing: false,
+    agents: [lead],
+    agentsById: new Map([[lead.id, lead]]),
+    channels: [
+      { id: "ch_direct", kind: "direct", title: "Hey 研发", primaryAgentId: lead.id, archived: false, lastActivityAt: 500, lastReplyAt: 500, lastViewedAt: 200 },
+      { id: "channel:topic:t1", kind: "direct", title: "独立话题", primaryAgentId: lead.id, archived: false, lastActivityAt: 400, lastReplyAt: 400, lastViewedAt: 100 },
+    ],
+    liveRuns: [],
+    activeAsyncCommands: [],
+    activeRunCountsByAgent: {},
+    pendingApprovals: [],
+    projects: [],
+    matters: [
+      {
+        task: { id: "m-manual", title: "手动任务", text: "手工下发", status: "completed", ownerAgentId: lead.id, createdAt: 100, updatedAt: 300 },
+        ownerAgentId: lead.id,
+        collaboratorIds: [],
+        matterPhase: "completed",
+        disposition: "needs_action",
+        pendingDecisionCount: 0,
+      },
+      {
+        task: {
+          id: "m-auto-1",
+          title: "定时巡检任务",
+          text: "每小时巡检",
+          status: "completed",
+          ownerAgentId: lead.id,
+          scheduleId: "sched-1",
+          automationSource: { kind: "schedule", ruleId: "sched-1" },
+          createdAt: 100,
+          updatedAt: 400,
+        },
+        ownerAgentId: lead.id,
+        collaboratorIds: [],
+        matterPhase: "completed",
+        disposition: "needs_action",
+        pendingDecisionCount: 0,
+      },
+      {
+        task: {
+          id: "m-auto-promoted",
+          title: "已人工介入的巡检",
+          text: "追问过",
+          status: "completed",
+          ownerAgentId: lead.id,
+          scheduleId: "sched-2",
+          automationSource: { kind: "schedule", ruleId: "sched-2" },
+          createdAt: 100,
+          updatedAt: 450,
+        },
+        ownerAgentId: lead.id,
+        collaboratorIds: [],
+        userIntervened: true,
+        matterPhase: "completed",
+        disposition: "needs_action",
+        pendingDecisionCount: 0,
+      },
+    ],
+  };
+
+  const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, { store, onOpenMatter: () => {}, onOpenNewTask: () => {} }));
+  assert.match(tasksHtml, /手动任务/);
+  assert.match(tasksHtml, /已人工介入的巡检/);
+  assert.match(tasksHtml, /自动化执行 \(1\)/);
+  assert.doesNotMatch(tasksHtml, /定时巡检任务/, "collapsed automated run stays folded by default");
+
+  assert.equal(isMobileChannelUnread(store.channels[0]), true);
+  assert.equal(isMobileChannelUnread({ lastReplyAt: 200, lastViewedAt: 200 }), false);
+  const partnersHtml = renderToStaticMarkup(h(MobilePartnersTab, { store, onOpenChat: () => {} }));
+  assert.equal(partnersHtml.match(/class="m-unread-dot"/g)?.length, 2);
+  assert.match(partnersHtml, /data-unread="true"/);
 });

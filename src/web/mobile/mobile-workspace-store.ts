@@ -8,13 +8,17 @@ import type {
   LiveRunSummary,
   MatterDisposition,
   MatterDocument,
+  MatterDocumentStatus,
+  MatterInstructionDeliveryMode,
   MatterLedgerPatchInput,
   MatterSummary,
   MatterWaitingMeta,
   MatterXray,
   Organization,
   Snapshot,
+  StagedActionRecord,
   TaskProject,
+  WikiRevisionRecord,
 } from "../../../packages/agent/protocol.ts";
 import type { AsyncCommandInspectSnapshot } from "../../shared/async-command-presentation.ts";
 import type { WakeupWatchCheckNowResponse } from "../../shared/wakeup-watch-presentation.ts";
@@ -225,11 +229,13 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     taskId: string;
     text: string;
     attachments?: MobileUploadedAttachment[];
+    deliveryMode?: MatterInstructionDeliveryMode;
   }) => {
     const res = await cloudBridge.invokeCloudWorkspaceRpc<{ queued?: boolean }>("matter_instruct", {
       taskId: params.taskId,
       instruction: params.text,
       text: params.text,
+      ...(params.deliveryMode ? { deliveryMode: params.deliveryMode } : {}),
       ...(params.attachments && params.attachments.length > 0 ? { attachments: params.attachments } : {}),
     });
     if (res?.queued) {
@@ -237,6 +243,45 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     }
     void refreshWorkspace({ silent: true });
   }, [queuedMessage, refreshWorkspace, showToast]);
+
+  const renameMatter = useCallback(async (taskId: string, title: string) => {
+    const clean = title.trim();
+    if (!clean) return;
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_rename", { taskId, title: clean });
+    setMatters((prev) => prev.map((m) => (m.task.id === taskId ? { ...m, task: { ...m.task, title: clean } } : m)));
+    showToast(tr("任务已重命名", "Task renamed"), "ok");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
+  const setMatterProject = useCallback(async (taskId: string, projectId: string | null) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_project", { taskId, projectId });
+    setMatters((prev) => prev.map((m) => (
+      m.task.id === taskId ? { ...m, task: { ...m.task, projectId: projectId ?? undefined } } : m
+    )));
+    showToast(
+      projectId ? tr("已更新归属项目", "Project updated") : tr("已移出归属项目", "Removed from project"),
+      "ok",
+    );
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
+  const setMatterOwner = useCallback(async (taskId: string, ownerAgentId: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_set_owner", { taskId, ownerAgentId });
+    setMatters((prev) => prev.map((m) => (
+      m.task.id === taskId
+        ? { ...m, ownerAgentId, task: { ...m.task, ownerAgentId } }
+        : m
+    )));
+    showToast(tr("已更换负责伙伴", "Lead partner updated"), "ok");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
+  const deleteMatter = useCallback(async (taskId: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("matter_delete", { taskId });
+    setMatters((prev) => prev.filter((m) => m.task.id !== taskId));
+    showToast(tr("任务已删除", "Task deleted"), "info");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
 
   const stopMatter = useCallback(async (taskId: string) => {
     await cloudBridge.invokeCloudWorkspaceRpc("matter_stop_turn", { taskId });
@@ -332,6 +377,70 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       ...(rootTaskId ? { rootTaskId } : {}),
     });
   }, []);
+
+  const setDocumentStatus = useCallback(async (
+    documentId: string,
+    status: MatterDocumentStatus,
+    note?: string,
+  ): Promise<MatterDocument> => {
+    const updated = await cloudBridge.invokeCloudWorkspaceRpc<MatterDocument>("doc_set_status", {
+      documentId,
+      status,
+      ...(note?.trim() ? { note: note.trim() } : {}),
+    });
+    showToast(
+      status === "approved"
+        ? tr("已批准计划并通知负责人推进", "Plan approved; owner notified to proceed")
+        : status === "changes_requested"
+          ? tr("已退回修改并附带你的意见", "Changes requested with your feedback")
+          : tr("文档状态已更新", "Document status updated"),
+      "ok",
+    );
+    void refreshWorkspace({ silent: true });
+    return updated;
+  }, [refreshWorkspace, showToast, tr]);
+
+  const fetchMatterReceipts = useCallback(async (
+    matterId: string,
+    projectId?: string | null,
+  ): Promise<{ revisions: WikiRevisionRecord[]; executedActions: StagedActionRecord[] }> => {
+    const wikiPromise = projectId
+      ? cloudBridge.invokeCloudWorkspaceRpc<{ revisions?: WikiRevisionRecord[] }>("project_wiki_history", {
+          projectId,
+          matterId,
+          limit: 40,
+        }).then((res) => (Array.isArray(res?.revisions) ? res.revisions : [])).catch(() => [] as WikiRevisionRecord[])
+      : Promise.resolve([] as WikiRevisionRecord[]);
+    const actionsPromise = cloudBridge.invokeCloudWorkspaceRpc<StagedActionRecord[]>("staged_actions_list", {
+      matterId,
+      status: "executed",
+      limit: 50,
+    }).then((list) => (Array.isArray(list) ? list : [])).catch(() => [] as StagedActionRecord[]);
+    const [revisions, executedActions] = await Promise.all([wikiPromise, actionsPromise]);
+    return { revisions, executedActions };
+  }, []);
+
+  const fetchWikiDiff = useCallback(async (params: {
+    projectId: string;
+    relativePath: string;
+    fromRevision?: number;
+    toRevision?: number;
+  }): Promise<{ unified?: string } | null> => {
+    return cloudBridge.invokeCloudWorkspaceRpc<{ unified?: string } | null>("project_wiki_diff", params);
+  }, []);
+
+  const rollbackMatterWiki = useCallback(async (projectId: string, matterId: string, force = false) => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<{
+      ok: boolean;
+      conflicts: Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }>;
+      rolledBackPaths: string[];
+      skippedAssetPaths: string[];
+    }>("project_wiki_rollback_matter", { projectId, matterId, force });
+    if (res?.ok) {
+      showToast(tr("已撤销项目资料库改动", "Project Library changes reverted"), "ok");
+    }
+    return res;
+  }, [showToast, tr]);
 
   const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => {
     await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", {
@@ -505,6 +614,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     createMatter,
     fetchMatterXray,
     instructMatter,
+    renameMatter,
+    setMatterProject,
+    setMatterOwner,
+    deleteMatter,
     stopMatter,
     retryTask,
     prioritizeMatterFollowup,
@@ -518,6 +631,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     reconcileMatterLedger,
     fetchChannelDocuments,
     fetchDocument,
+    setDocumentStatus,
+    fetchMatterReceipts,
+    fetchWikiDiff,
+    rollbackMatterWiki,
     setMatterDisposition,
     markMatterViewed,
     markChannelViewed,

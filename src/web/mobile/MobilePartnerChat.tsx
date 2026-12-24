@@ -6,6 +6,7 @@ import type {
   Artifact,
   ConversationMessage,
   MatterDocument,
+  MatterDocumentStatus,
   MatterSummary,
   Run,
   Snapshot,
@@ -27,6 +28,12 @@ import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import { buildDirectChatResumePrompt } from "../../shared/runtime-recovery.ts";
 import { MobileApprovalDeck } from "./MobileApprovalCard.tsx";
+import {
+  isMobilePreviewableArtifact,
+  MobileArtifactPreviewSheet,
+  MobileToolImagePreviewSheet,
+  type MobileToolImageTarget,
+} from "./MobileArtifactPreview.tsx";
 import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-context.ts";
 import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
 import { MobileAssistantMessage } from "./MobileExecutionTrace.tsx";
@@ -36,8 +43,6 @@ import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   BackChevronIcon,
   ChevronRightIcon,
-  FileIcon,
-  MobileBottomSheet,
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
@@ -45,6 +50,7 @@ import {
   RefreshIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
+import { MobileDocumentSheet, MobileInlineDocCard } from "./MobileThreadExtras.tsx";
 import { useMobileRefresh } from "./mobile-refresh.ts";
 import { MobileUserBubbleRow } from "./MobileUserMessage.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
@@ -68,6 +74,8 @@ export function MobilePartnerChatStream({
   onOpenDocument,
   onOpenMatter,
   onOpenLink,
+  onPreviewArtifact,
+  onPreviewToolImage,
 }: {
   target: MobileChatTarget;
   agent?: AgentProfile;
@@ -87,6 +95,8 @@ export function MobilePartnerChatStream({
   onOpenDocument?: (doc: MatterDocument) => void;
   onOpenMatter?: (taskId: string) => void;
   onOpenLink?: (href: string) => void;
+  onPreviewArtifact?: (artifact: Artifact) => void;
+  onPreviewToolImage?: (target: MobileToolImageTarget) => void;
 }) {
   const { tr } = useI18n();
   const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
@@ -97,6 +107,15 @@ export function MobilePartnerChatStream({
     cliLogCount: run.cliLogCount,
     tools: run.tools,
     thinking: run.thinking,
+    status: run.status,
+    phase: run.phase,
+    createdAt: run.createdAt,
+    updatedAt: run.updatedAt,
+    model: run.runtimeModel,
+    usage: run.usage,
+    workstationOnline: store.workstationOnline,
+    onPreviewArtifact,
+    onPreviewToolImage,
   });
 
   const replyTextByRunId = useMemo(() => {
@@ -130,6 +149,14 @@ export function MobilePartnerChatStream({
     && (latestRun!.status !== "stopped" || Boolean(latestRunOriginalPrompt)),
   );
 
+  const handleArtifactClick = (art: Artifact) => {
+    if (onPreviewArtifact && isMobilePreviewableArtifact(art)) {
+      onPreviewArtifact(art);
+      return;
+    }
+    void store.downloadArtifact(art.id, art.name);
+  };
+
   const renderArtifactChips = (arts: readonly Artifact[]) => (
     arts.length > 0 ? (
       <div className="m-att-list">
@@ -139,7 +166,7 @@ export function MobilePartnerChatStream({
             type="button"
             className="m-att-chip"
             disabled={!store.workstationOnline}
-            onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+            onClick={() => handleArtifactClick(art)}
           >
             <span>📎 {art.name}</span>
           </button>
@@ -168,22 +195,11 @@ export function MobilePartnerChatStream({
         {docs.length > 0 && (
           <div className="m-inline-doc-list">
             {docs.map((doc) => (
-              <button
+              <MobileInlineDocCard
                 key={doc.id}
-                type="button"
-                className="m-inline-entity-card"
-                onClick={() => onOpenDocument?.(doc)}
-              >
-                <FileIcon />
-                <div className="m-cell-body">
-                  <span className="m-cell-title">{doc.title}</span>
-                  <span className="m-cell-sub">
-                    {doc.kind === "plan" ? tr("方案文档", "Plan") : tr("文档", "Document")}
-                    {` · v${doc.currentRevision ?? 1}`}
-                  </span>
-                </div>
-                <ChevronRightIcon />
-              </button>
+                doc={doc}
+                onOpen={(d) => onOpenDocument?.(d)}
+              />
             ))}
           </div>
         )}
@@ -387,6 +403,8 @@ export function MobilePartnerChat({
   const [channelDocs, setChannelDocs] = useState<MatterDocument[]>([]);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
   const [docLoadFailed, setDocLoadFailed] = useState(false);
+  const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
+  const [previewToolImage, setPreviewToolImage] = useState<MobileToolImageTarget | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [optimisticMsgs, setOptimisticMsgs] = useState<ConversationMessage[]>([]);
@@ -474,6 +492,8 @@ export function MobilePartnerChat({
 
   useEffect(() => {
     setChannelDocs([]);
+    setPreviewArtifact(null);
+    setPreviewToolImage(null);
     closeDocument();
   }, [target.channelId, closeDocument]);
 
@@ -790,6 +810,8 @@ export function MobilePartnerChat({
                     onOpenDocument={(doc) => { void openDocument(doc); }}
                     onOpenMatter={onOpenMatter}
                     onOpenLink={handleOpenChatLink}
+                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewToolImage={setPreviewToolImage}
                   />
                 </MobileCardInteraction.Provider>
               </MobileCardWorkspace.Provider>
@@ -889,20 +911,38 @@ export function MobilePartnerChat({
         onUploadFiles={store.uploadFiles}
       />
 
-      <MobileBottomSheet
-        open={Boolean(activeDoc)}
-        tall
-        title={activeDoc ? `${activeDoc.title} · v${activeDoc.currentRevision ?? 1}` : undefined}
+      <MobileDocumentSheet
+        doc={activeDoc}
+        loadFailed={docLoadFailed}
+        workstationOnline={store.workstationOnline}
         onClose={closeDocument}
-      >
-        {activeDoc && (activeDoc.contentDeferred && !activeDoc.content
-          ? docLoadFailed ? (
-            <button type="button" className="m-btn m-btn-secondary" onClick={() => { void openDocument(activeDoc); }}>
-              {tr("加载失败，点击重试", "Failed to load. Tap to retry.")}
-            </button>
-          ) : <p role="status">{tr("正在加载文档…", "Loading document…")}</p>
-          : <MobileMarkdown text={activeDoc.content} superseded onOpenLink={handleOpenChatLink} />)}
-      </MobileBottomSheet>
+        onRetryLoad={(doc) => { void openDocument(doc); }}
+        onSetStatus={async (doc, status: MatterDocumentStatus, note?: string) => {
+          try {
+            const updated = await store.setDocumentStatus(doc.id, status, note);
+            setActiveDoc((curr) => (curr?.id === updated.id ? { ...curr, ...updated } : curr));
+            setChannelDocs((prev) => prev.map((d) => (d.id === updated.id ? { ...d, ...updated } : d)));
+            await loadSnapshot(true);
+          } catch (err) {
+            store.showToast(err instanceof Error ? err.message : tr("更新文档状态失败", "Failed to update document status"), "error");
+          }
+        }}
+        onOpenLink={handleOpenChatLink}
+      />
+
+      <MobileArtifactPreviewSheet
+        artifact={previewArtifact}
+        workstationOnline={store.workstationOnline}
+        onClose={() => setPreviewArtifact(null)}
+        onDownload={store.downloadArtifact}
+        onOpenLink={handleOpenChatLink}
+      />
+
+      <MobileToolImagePreviewSheet
+        target={previewToolImage}
+        workstationOnline={store.workstationOnline}
+        onClose={() => setPreviewToolImage(null)}
+      />
     </section>
   );
 }

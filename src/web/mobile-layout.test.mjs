@@ -19,7 +19,9 @@ import {
   filterMobileMatters,
   formatMobileBytes,
   formatMobileTime,
+  isMobileChannelUnread,
   mergePendingApprovals,
+  normalizeMobileNewTaskProjectId,
   resolveAgentAvatarEmoji,
   sanitizeExternalHref,
 } from "./mobile/mobile-helpers.ts";
@@ -201,9 +203,30 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(matterDetailSrc, /threadScroll\.scrollToBottom\("instant"\)/);
 
   // Pending approvals render at the bottom of the task thread so auto-scrolling to bottom reveals them
-  const entriesIdx = matterDetailSrc.indexOf("threadModel?.entries.map");
+  const entriesIdx = matterDetailSrc.indexOf("interleavedItems.map");
   const approvalsIdx = matterDetailSrc.indexOf("<MobileApprovalDeck");
   assert.ok(entriesIdx !== -1 && approvalsIdx > entriesIdx, "pending task approvals must render at the bottom of the thread");
+
+  // P2-2 & P2-8: Full lifecycle sheets, status strip, running deliveryMode toggle, and thread-only composer
+  assert.match(matterDetailSrc, /shelveSheetOpen/);
+  assert.match(matterDetailSrc, /renameSheetOpen/);
+  assert.match(matterDetailSrc, /projectSheetOpen/);
+  assert.match(matterDetailSrc, /ownerSheetOpen/);
+  assert.match(matterDetailSrc, /deleteSheetOpen/);
+  assert.match(matterDetailSrc, /m-composer-state-strip/);
+  assert.match(matterDetailSrc, /m-delivery-mode-bar/);
+  assert.match(matterDetailSrc, /runningSendModeToDeliveryMode/);
+  assert.match(matterDetailSrc, /\{tab === "thread" && \(\s*<>[\s\S]*<MobileComposer/);
+
+  // P2-3 & P2-7: New-task draft slot normalization & unread partner indicator
+  const newTaskSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileNewTaskPage.tsx"), "utf8");
+  const partnersTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnersTab.tsx"), "utf8");
+  const execTraceSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExecutionTrace.tsx"), "utf8");
+  assert.match(newTaskSrc, /normalizeMobileNewTaskProjectId/);
+  assert.match(partnersTabSrc, /m-unread-dot/);
+  assert.match(execTraceSrc, /runTraceCache/);
+  assert.match(execTraceSrc, /tool_output/);
+  assert.match(execTraceSrc, /buildRunExecutionTrace/);
 
   // MobilePartnerChat uses the same auto-scroll controller and keeps pending approvals at the bottom
   assert.match(partnerChatSrc, /useConversationStreamScroll\(/);
@@ -330,6 +353,26 @@ test("filterMobileMatters partitions matters by interaction state, project, and 
   const statusAppr = describeMobileMatterStatus(matters[0], 1);
   assert.equal(statusAppr.state, "awaiting_approval");
   assert.equal(statusAppr.tone, "warn");
+
+  // P2-3: automated runs fold out of primary list until searched or userIntervened
+  const autoMatter = {
+    ...makeMatter({ id: "m_auto", title: "Hourly Digest", ownerAgentId: "ag_1" }),
+    task: {
+      ...makeMatter({ id: "m_auto", title: "Hourly Digest", ownerAgentId: "ag_1" }).task,
+      scheduleId: "sched-hourly",
+      automationSource: { kind: "schedule", ruleId: "sched-hourly" },
+    },
+  };
+  const foldedRes = filterMobileMatters({ matters: [...matters, autoMatter], filter: "all", projectId: "all", query: "", agentsById });
+  assert.equal(foldedRes.items.length, 3);
+  assert.equal(foldedRes.automatedItems.length, 1);
+  assert.equal(foldedRes.automatedItems[0].task.id, "m_auto");
+  const searchedAuto = filterMobileMatters({ matters: [...matters, autoMatter], filter: "all", projectId: "all", query: "hourly", agentsById });
+  assert.equal(searchedAuto.items.length, 1);
+  assert.equal(searchedAuto.automatedItems.length, 0);
+  assert.equal(normalizeMobileNewTaskProjectId("all"), undefined);
+  assert.equal(normalizeMobileNewTaskProjectId("unassigned"), undefined);
+  assert.equal(normalizeMobileNewTaskProjectId("p1"), "p1");
 });
 
 test("mergePendingApprovals deduplicates bridge and bundle records and drops non-pending entries", () => {
@@ -376,6 +419,9 @@ test("buildMobilePartnerRows prioritizes pending approvals and active runs", () 
   });
 
   assert.deepEqual(res.partners.map((p) => p.agent.id), ["a_appr", "a_busy", "a_idle"]);
+  assert.equal(res.partners[0].hasUnread, false);
+  assert.equal(isMobileChannelUnread({ lastReplyAt: 200, lastViewedAt: 100 }), true);
+  assert.equal(isMobileChannelUnread({ lastReplyAt: 200, lastViewedAt: 200 }), false);
   assert.equal(resolveAgentAvatarEmoji(agents[0]), undefined);
   assert.equal(resolveAgentAvatarEmoji(agents[1]), "🤖");
   assert.equal(resolveAgentAvatarEmoji(agents[2]), undefined);
