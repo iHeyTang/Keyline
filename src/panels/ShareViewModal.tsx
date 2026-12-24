@@ -297,7 +297,9 @@ export function ShareViewModal({
           if (cancelled) return;
           setPreflight(res);
           if (!editedMetaRef.current.title && res.title) setTitle(res.title);
-          if (!editedMetaRef.current.summary && res.summary) setSummary(res.summary);
+          if (!editedMetaRef.current.summary && target.kind === "tool_surface" && res.summary) {
+            setSummary(res.summary);
+          }
           applyExistingShareDefaults(res.existingShare);
         })
         .catch((err) => {
@@ -631,8 +633,8 @@ export function ShareViewModal({
                 </Button>
                 <span className="kl-share-preview-hint">
                   {preflight && preflight.redaction.redactedCount > 0
-                    ? tr("发布前预览 · 已自动隐藏 {n} 处敏感信息", "Pre-publish preview · {n} redacted", { n: preflight.redaction.redactedCount })
-                    : tr("发布前预览 · 所见即发布后的网页效果", "Pre-publish preview · exact published page")}
+                    ? tr("已自动隐藏 {n} 处敏感信息", "{n} sensitive items hidden", { n: preflight.redaction.redactedCount })
+                    : tr("发布前实景预览", "Pre-publish preview")}
                 </span>
               </div>
 
@@ -690,7 +692,7 @@ export function ShareViewModal({
 
             {error && <p className="kl-share-error kl-share-preview-err" role="alert">{error}</p>}
 
-            <div className="kl-share-preview-stage" data-viewport={previewViewport}>
+            <div className="kl-share-preview-stage" data-viewport={previewViewport} data-appearance={previewAppearance}>
               <div className="kl-share-preview-frame" data-viewport={previewViewport} data-appearance={previewAppearance}>
                 <Suspense
                   fallback={(
