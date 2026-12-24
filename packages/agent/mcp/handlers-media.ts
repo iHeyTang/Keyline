@@ -775,13 +775,13 @@ async function handleVideoGenerateTool(
   if (existing) {
     return pollAndDeliverVideo(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal);
   }
-  const priorCompletedCount = persistedJobs.filter(job =>
+  const priorTerminalCount = persistedJobs.filter(job =>
     job.accountScope === accountScope
     && job.requestHash === requestHash
-    && job.status === "completed",
+    && (job.status === "completed" || job.status === "failed" || job.status === "expired"),
   ).length;
-  const idempotencyKey = priorCompletedCount > 0
-    ? createHash("sha256").update(`${requestHash}:take:${priorCompletedCount}`).digest("hex")
+  const idempotencyKey = priorTerminalCount > 0
+    ? createHash("sha256").update(`${requestHash}:take:${priorTerminalCount}`).digest("hex")
     : requestHash;
 
   const body = JSON.stringify({

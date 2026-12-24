@@ -508,6 +508,7 @@ test("async video tool persists job across restart without duplicate submission 
   let createCalls = 0;
   let pollCalls = 0;
   let contentCalls = 0;
+  const createKeys = [];
 
   function makeCloud(activeUser, activeTokens) {
     store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user: activeUser });
@@ -525,7 +526,9 @@ test("async video tool persists job across restart without duplicate submission 
         if (url.pathname === "/v1/media/status") return Response.json(videoStatusPayload);
         if (url.pathname === "/v1/media/videos" && req.method === "POST") {
           createCalls++;
-          return Response.json({ id: "vid-job-101", model: "seedance-2.6", status: "queued", pollAfterMs: 10 }, { status: 202 });
+          createKeys.push(req.headers.get("idempotency-key"));
+          const jobId = `vid-job-${100 + createCalls}`;
+          return Response.json({ id: jobId, model: "seedance-2.6", status: "queued", pollAfterMs: 10 }, { status: 202 });
         }
         if (url.pathname === "/v1/media/videos/vid-job-101") {
           pollCalls++;
@@ -544,7 +547,28 @@ test("async video tool persists job across restart without duplicate submission 
             usage: { chargedTokens: 1_000_000 },
           });
         }
-        if (url.pathname === "/v1/media/videos/vid-job-101/content") {
+        if (url.pathname === "/v1/media/videos/vid-job-102") {
+          return Response.json({
+            id: "vid-job-102",
+            model: "seedance-2.6",
+            status: "failed",
+            error: "generation_rejected",
+          });
+        }
+        if (url.pathname === "/v1/media/videos/vid-job-103") {
+          return Response.json({
+            id: "vid-job-103",
+            model: "seedance-2.6",
+            status: "completed",
+            contentType: "video/mp4",
+            sizeBytes: mp4.length,
+            durationSec: 5,
+            aspectRatio: "16:9",
+            resolution: "720p",
+            usage: { chargedTokens: 1_000_000 },
+          });
+        }
+        if (url.pathname === "/v1/media/videos/vid-job-101/content" || url.pathname === "/v1/media/videos/vid-job-103/content") {
           contentCalls++;
           return new Response(mp4, { headers: { "content-type": "video/mp4" } });
         }
@@ -635,6 +659,24 @@ test("async video tool persists job across restart without duplicate submission 
   assert.equal(recovered.status, "completed");
   assert.equal(recovered.artifact.mimeType, "video/mp4");
   assert.deepEqual(readFileSync(store.resolveArtifactBlobPath(recovered.artifact.id).path), mp4);
+
+  // Submitting same prompt again after completion creates a fresh take (job 102, which fails),
+  // and retrying after that failure creates another fresh take (job 103, which succeeds) instead of replaying failed job 102.
+  await assert.rejects(
+    rpc(ep2, "tools/call", {
+      name: "keyline_generate_video",
+      arguments: { prompt: "Ocean waves", model: "seedance-2.6", durationSec: 5, waitSec: 5 },
+    }),
+    /拒绝/,
+  );
+  const thirdTake = JSON.parse((await rpc(ep2, "tools/call", {
+    name: "keyline_generate_video",
+    arguments: { prompt: "Ocean waves", model: "seedance-2.6", durationSec: 5, waitSec: 5 },
+  })).content[0].text);
+  assert.equal(createCalls, 3);
+  assert.equal(new Set(createKeys).size, 3, "Each attempt after a completed or failed job must use a distinct idempotency key");
+  assert.equal(thirdTake.jobId, "vid-job-103");
+  assert.equal(thirdTake.status, "completed");
 
   // Switching to a different Keyline account on the same store must block polling the first account's job
   await bridge2.close();
