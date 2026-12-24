@@ -198,20 +198,9 @@ import {
   type OverviewCuratorTurnInput,
 } from "./matter-overview-curator.ts";
 import {
-  applyExecutionTrackStepUpdate,
   buildWorkingRoutineRunwayBrief,
   resolveActiveWorkingRoutinesForContext,
 } from "./working-routines.ts";
-import {
-  buildSilentContinuityInstruction,
-  computeReplyFingerprint,
-  evaluateContinuityDeterministicFallback,
-  evaluateContinuityFastPath,
-  evaluateContinuityGateWithCompleter,
-  summarizeRunToolsForContinuity,
-  type ContinuityGateContext,
-  type ContinuityToolSummary,
-} from "./continuity-gate.ts";
 import {
   applyWorkingRoutineCuratorOperations,
   curateWorkingRoutinesWithCompleter,
@@ -731,14 +720,14 @@ export class AgentEngine {
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
   /**
-   * Async command completions that arrived while the originating (or same-partner Matter)
-   * run was still active. Flushed when that run finishes so same-run `async_command_status`
-   * checks can acknowledge the finished job and prevent redundant duplicate wakeup turns.
+   * Async command completions and wakeup watch triggers that arrived while the originating
+   * (or same-partner Matter) run was still active. Flushed when that run finishes so same-run
+   * status checks / cancellations / manual stops prevent redundant duplicate wakeup turns.
    */
-  private readonly deferredMatterAsyncWakeups = new Map<string, Array<{
-    job: AsyncCommandJobSnapshot;
-    rootId: string;
-  }>>();
+  private readonly deferredMatterAsyncWakeups = new Map<string, Array<
+    | { kind: "async_command"; job: AsyncCommandJobSnapshot; rootId: string }
+    | { kind: "wakeup_watch"; event: AsyncWakeupEvent; rootId: string }
+  >>();
   private readonly runtimeModelCache = new Map<string, {
     revision: string; expiresAt: number; catalog: Promise<RuntimeModelCatalog>;
   }>();
@@ -864,7 +853,6 @@ export class AgentEngine {
   private adaptivePolicyCurating = false;
   private adaptivePolicyPendingDecisions = 0;
   private lastAdaptivePolicyCurateAt = 0;
-  private readonly pendingContinuityChecks = new Map<string, { controller: AbortController; taskId: string }>();
   private readonly routineCurateTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly routineCurateControllers = new Map<string, AbortController>();
   private readonly pendingRoutineDirectives = new Map<string, WorkingRoutineExplicitDirectiveEvidence>();
@@ -1191,7 +1179,6 @@ export class AgentEngine {
         this.scheduleProjectWikiSignalForDeliveredMatter(matter.task.id);
         this.scheduleWorkingRoutineCurationForMatter(matter.task.id, { closed: false });
       },
-      evaluateContinuityBeforeDelivery: (params) => this.maybeStartContinuityCheck(params),
     });
     this.connectors = new ConnectorManager({
       ...(isolated ? { fetchImpl: isolated.connectorFetch } : {}),
@@ -6075,7 +6062,6 @@ export class AgentEngine {
         const target = this.store.background.task(targetId);
         if (legacyPartnerCreation(target.partnerCreation) && target.partnerCreation?.phase !== "saved") throw new Error("请在伙伴名片中取消任务。");
         const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
-        this.abortPendingContinuityCheck(rootId);
         const rootTask = this.store.background.task(rootId);
         const activeStreamRuns = this.findActiveMatterConversationRuns(rootId);
         const stoppedRunIds: string[] = [];
@@ -6174,7 +6160,6 @@ export class AgentEngine {
           }
         }
         for (const idToDelete of subtreeIds) {
-          this.abortPendingContinuityCheck(idToDelete);
           this.asyncCommands.cancelForMatter(idToDelete, "所属任务已删除");
           this.asyncWakeups.cancelForMatter(idToDelete, "所属任务已删除");
           void this.host("ephemeral.secret_purge", { taskId: idToDelete, rootTaskId: idToDelete }).catch(() => {});
@@ -6297,7 +6282,6 @@ export class AgentEngine {
           });
         }
         if (disposition === "closed") {
-          this.abortPendingContinuityCheck(rootId);
           this.asyncWakeups.cancelForMatter(rootId, "所属任务已标记完成");
           void this.host("ephemeral.secret_purge", { rootTaskId: rootId }).catch(() => {});
           this.scopeEphemeralSecretFiles.delete(`matter:${rootId}`);
@@ -13565,7 +13549,6 @@ export class AgentEngine {
       throw new Error("请选择当前工作区的伙伴。");
     }
     const intentText = withoutWorkbenchReference(rawInstruction);
-    this.abortPendingContinuityCheck(rootId);
     const isAutoFollowupTrigger = typeof triggerMeta?.triggerKind === "string" && (
       triggerMeta.triggerKind === "silent_continuity_advance"
       || triggerMeta.triggerKind === "async_wakeup_triggered"
@@ -15709,315 +15692,6 @@ export class AgentEngine {
         this.adaptivePolicyCurateController = undefined;
       }
       this.adaptivePolicyCurating = false;
-    }
-  }
-
-  private abortPendingContinuityCheck(rootTaskId: string): void {
-    const existing = this.pendingContinuityChecks.get(rootTaskId);
-    if (!existing) return;
-    existing.controller.abort();
-    this.pendingContinuityChecks.delete(rootTaskId);
-  }
-
-  private maybeStartContinuityCheck(params: {
-    rootTaskId: string;
-    completedTask: BackgroundTask;
-    resultText: string;
-    summaryFallback?: string;
-    runStartedAt?: number;
-    error?: string | null;
-    beforeDelivery?: () => void;
-  }): boolean {
-    if (this.closed) return false;
-    const matter = this.store.background.findTask(params.rootTaskId);
-    if (!matter || matter.matterPhase === "cancelled") return false;
-    const isQuietSchedule = Boolean(
-      matter.scheduleId
-      && (matter.scheduleListMode === "quiet" || this.store.background.isQuietScheduleRun(matter.id)),
-    );
-    const isPartnerCreation = Boolean(matter.partnerCreation);
-    const readOnly = matter.executionSafetyMode === "readonly"
-      || params.completedTask.executionSafetyMode === "readonly";
-    const isReviewTurn = params.completedTask.taskKind === "review";
-
-    const orgId = matter.orgId ?? this.store.workspace.getActiveOrganizationId() ?? "org:default";
-    const activeRoutines = resolveActiveWorkingRoutinesForContext({
-      allOrgRoutines: this.store.workspace.listWorkingRoutines({ orgId, includePaused: false }),
-      projectId: matter.projectId,
-      limit: 3,
-    });
-    const tools = params.completedTask.runId
-      ? (this.store.getRunToolImageContext(params.completedTask.runId)?.tools ?? [])
-      : [];
-    const toolSummary = summarizeRunToolsForContinuity(tools);
-    const mails = this.store.workspace.listMail({ rootTaskId: params.rootTaskId, limit: 30 });
-    const latestUserMail = [...mails].reverse().find((m) => (
-      m.kind === "boss_instruction"
-      && !m.metadata?.approvalId
-      && !m.metadata?.triggerKind
-      && !m.metadata?.silentContinuity
-      && !m.metadata?.retryRuntimeProviderId
-      && !m.metadata?.retryRuntimeName
-    ));
-    const latestUserPrompt = latestUserMail?.body?.trim() || matter.text;
-    const executionTrack = matter.workingLedger?.executionTrack;
-
-    const fastPath = evaluateContinuityFastPath({
-      readOnly,
-      isExternalNonOwner: false,
-      isQuietSchedule,
-      isPartnerCreation,
-      isReviewTurn,
-      assistantReply: params.resultText,
-      userPrompt: latestUserPrompt,
-      toolSummary,
-      routines: activeRoutines,
-      executionTrack,
-    });
-    if (fastPath.skip) return false;
-
-    const { healthy } = this.getHealthyQuickExternalRuntimes(undefined, Date.now(), { allowKeylineFallback: true });
-    if (healthy.length === 0) {
-      const fallback = evaluateContinuityDeterministicFallback({
-        matterTitle: matter.title,
-        matterBrief: matter.text,
-        latestUserInstruction: latestUserMail?.body?.trim(),
-        assistantReply: params.resultText,
-        routines: activeRoutines,
-        executionTrack,
-        toolSummary,
-        projectName: matter.projectId ? this.store.workspace.findProject(matter.projectId)?.name : undefined,
-        isFollowupWave: Boolean(latestUserMail),
-      });
-      if (!fallback) return false;
-    }
-
-    this.abortPendingContinuityCheck(params.rootTaskId);
-    const controller = new AbortController();
-    this.pendingContinuityChecks.set(params.rootTaskId, { controller, taskId: params.completedTask.id });
-    void this.runContinuityCheckAsync(params, {
-      controller,
-      matter,
-      orgId,
-      activeRoutines,
-      toolSummary,
-      latestUserInstruction: latestUserMail?.body?.trim(),
-      hasHealthyUtilityLlm: healthy.length > 0,
-    });
-    return true;
-  }
-
-  private async runContinuityCheckAsync(
-    params: {
-      rootTaskId: string;
-      completedTask: BackgroundTask;
-      resultText: string;
-      summaryFallback?: string;
-      runStartedAt?: number;
-      error?: string | null;
-      beforeDelivery?: () => void;
-    },
-    ctxInput: {
-      controller: AbortController;
-      matter: BackgroundTask;
-      orgId: string;
-      activeRoutines: ReturnType<typeof resolveActiveWorkingRoutinesForContext>;
-      toolSummary: ContinuityToolSummary;
-      latestUserInstruction?: string;
-      hasHealthyUtilityLlm: boolean;
-    },
-  ): Promise<void> {
-    const { controller, matter, orgId, activeRoutines, toolSummary, latestUserInstruction, hasHealthyUtilityLlm } = ctxInput;
-    const timeoutMs = 15_000;
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    timer.unref?.();
-
-    const finishDelivery = () => {
-      this.orchestrator.completeDeferredMatterDelivery(params.rootTaskId, {
-        sourceTaskId: params.completedTask.id,
-        resultText: params.resultText,
-        summaryFallback: params.summaryFallback,
-        error: params.error,
-        runStartedAt: params.runStartedAt,
-        beforeDelivery: params.beforeDelivery,
-      });
-    };
-
-    try {
-      const project = matter.projectId ? this.store.workspace.findProject(matter.projectId) : undefined;
-      const cwd = matter.workspacePath || project?.defaultCwd;
-      const gitStatusSummary = cwd
-        ? await captureWorkspaceGitStatusSummary(cwd).catch(() => undefined)
-        : undefined;
-      if (controller.signal.aborted || this.closed) return;
-
-      const ownerId = matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent(orgId).id;
-      const reviewerCandidate = this.selectBestIndependentReviewer(
-        orgId,
-        ownerId,
-        matter.title,
-        matter.text,
-      );
-      const hasExternalChannelPeers = this.store.connectors
-        .listPartnerConnectors()
-        .some((c) => c.binding.enabled && c.binding.agentId !== ownerId);
-
-      const gateCtx: ContinuityGateContext = {
-        matterTitle: matter.title,
-        matterBrief: matter.text,
-        latestUserInstruction,
-        assistantReply: params.resultText,
-        routines: activeRoutines,
-        executionTrack: matter.workingLedger?.executionTrack,
-        toolSummary,
-        gitStatusSummary,
-        projectName: project?.name,
-        hasAvailableReviewer: Boolean(reviewerCandidate),
-        hasExternalChannelPeers,
-        isFollowupWave: Boolean(latestUserInstruction),
-      };
-
-      const completer = hasHealthyUtilityLlm
-        ? async (sys: string, usr: string, sig?: AbortSignal) => {
-            const detailed = await this.completeQuickExternalTextDetailed(sys, usr, sig, undefined, {
-              timeoutMs,
-              allowKeylineFallback: true,
-            });
-            return detailed.text;
-          }
-        : null;
-
-      const verdict = await evaluateContinuityGateWithCompleter(completer, gateCtx, controller.signal);
-      if (
-        controller.signal.aborted
-        || this.closed
-        || this.pendingContinuityChecks.get(params.rootTaskId)?.controller !== controller
-      ) {
-        return;
-      }
-
-      const liveMatter = this.store.background.findTask(params.rootTaskId);
-      if (!liveMatter || liveMatter.matterPhase === "cancelled" || liveMatter.matterPhase === "needs_boss") {
-        return;
-      }
-      const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId: params.rootTaskId, status: "pending", limit: 1 });
-      if (pendingDecisions.length > 0 || this.store.hasActiveMatterWork(params.rootTaskId, params.completedTask.id)) {
-        return;
-      }
-
-      const matchedRoutine = verdict.matchedRoutineId
-        ? activeRoutines.find((r) => r.id === verdict.matchedRoutineId)
-        : (liveMatter.workingLedger?.executionTrack?.routineId
-          ? activeRoutines.find((r) => r.id === liveMatter.workingLedger!.executionTrack!.routineId)
-          : undefined);
-      if (matchedRoutine) {
-        this.store.workspace.touchWorkingRoutineMatched(matchedRoutine.id);
-      }
-
-      const replyFp = computeReplyFingerprint(params.resultText);
-      const prevTrack = liveMatter.workingLedger?.executionTrack;
-      const isStagnant = Boolean(
-        prevTrack?.lastReplyFingerprint
-        && prevTrack.lastReplyFingerprint === replyFp
-        && toolSummary.writeToolCount === 0
-        && toolSummary.commandToolCount === 0,
-      );
-      const nextTrack = applyExecutionTrackStepUpdate(prevTrack, {
-        routine: matchedRoutine,
-        intentKind: verdict.intentKind,
-        completedStepId: verdict.completedStepId,
-        activeStepId: verdict.nextStepId,
-        activeStepLabel: verdict.nextStepLabel,
-        activeStepStatus: verdict.action === "deliver_to_user"
-          ? "waiting_human"
-          : (verdict.action === "expect_async_wait" ? "waiting_external" : "active"),
-        evidence: verdict.completedEvidence,
-        incrementAutoContinue: verdict.action !== "deliver_to_user",
-        incrementActiveAttempts: verdict.action === "continue_current_step" || verdict.action === "expect_async_wait",
-        evaluatedTaskId: params.completedTask.id,
-        replyFingerprint: replyFp,
-        stagnant: isStagnant,
-      });
-
-      const baseLedger = liveMatter.workingLedger ?? this.store.getEffectiveMatterWorkingLedger(params.rootTaskId);
-      const cleanBaseLedger = (() => {
-        if (!baseLedger) {
-          return {
-            version: 1,
-            items: [],
-            deliverables: [],
-            decisions: [],
-            turnDeltas: [],
-            executionTrack: nextTrack,
-            updatedAt: Date.now(),
-          };
-        }
-        const { derived: _unused, ...rest } = baseLedger;
-        return { ...rest, executionTrack: nextTrack, updatedAt: Date.now() };
-      })();
-      this.store.updateMatterMeta(params.rootTaskId, { workingLedger: cleanBaseLedger });
-
-      if (verdict.action === "deliver_to_user") {
-        finishDelivery();
-        return;
-      }
-
-      const progressHeadline = verdict.progressHeadline
-        || (verdict.nextStepLabel ? `自动继续：${verdict.nextStepLabel}` : "正在自动推进下一步…");
-      const triggerMeta: Record<string, unknown> = {
-        triggerKind: "silent_continuity_advance",
-        silentContinuity: true,
-        supersededTaskId: params.completedTask.id,
-        continuityAction: verdict.action,
-        continuityReason: verdict.reason,
-        ...(verdict.nextStepLabel ? { nextStepLabel: verdict.nextStepLabel } : {}),
-        triggerLabel: progressHeadline,
-      };
-
-      if (verdict.executionMode === "fresh_verify" && reviewerCandidate) {
-        this.orchestrator.dispatchMatterReview({
-          rootTaskId: params.rootTaskId,
-          sourceTaskId: params.completedTask.id,
-          reviewerAgentId: reviewerCandidate.id,
-          requestedBy: "agent",
-          callerAgentId: ownerId,
-          returnToAgentId: ownerId,
-          objective: liveMatter.text,
-          deliverable: params.resultText,
-          focusPoints: verdict.verifyFocus || verdict.instruction,
-          triggerMeta,
-        });
-        this.store.updateMatterMeta(params.rootTaskId, {
-          matterPhase: "running",
-          disposition: "in_progress",
-          bossSummary: progressHeadline,
-        });
-        this.publish(this.snapshot(undefined, liveMatter.channelId));
-        this.tickBackground();
-        return;
-      }
-
-      this.orchestrator.enqueueMatterInstruction(
-        params.rootTaskId,
-        buildSilentContinuityInstruction(verdict),
-        [],
-        {
-          titlePrefix: "自动衔接",
-          bossSummary: progressHeadline,
-          triggerMeta,
-        },
-      );
-      this.publish(this.snapshot(undefined, liveMatter.channelId));
-      this.tickBackground();
-    } catch {
-      if (!controller.signal.aborted && !this.closed) {
-        finishDelivery();
-      }
-    } finally {
-      clearTimeout(timer);
-      if (this.pendingContinuityChecks.get(params.rootTaskId)?.controller === controller) {
-        this.pendingContinuityChecks.delete(params.rootTaskId);
-      }
     }
   }
 
@@ -20867,12 +20541,17 @@ export class AgentEngine {
     }
   }
 
-  private findActiveMatterRunForWakeup(job: AsyncCommandJobSnapshot, rootId: string): ActiveRun | undefined {
-    const direct = this.activeByRunId(job.runId);
-    if (direct) return direct;
+  private findActiveMatterRunForWakeupTarget(
+    target: { runId?: string; agentId: string; taskId?: string },
+    rootId: string,
+  ): ActiveRun | undefined {
+    if (target.runId) {
+      const direct = this.activeByRunId(target.runId);
+      if (direct) return direct;
+    }
     for (const run of this.backgroundRuns.values()) {
-      if (run.agentId !== job.agentId) continue;
-      if (run.rootTaskId === rootId || run.backgroundTaskId === rootId || (job.taskId && run.backgroundTaskId === job.taskId)) {
+      if (run.agentId !== target.agentId) continue;
+      if (run.rootTaskId === rootId || run.backgroundTaskId === rootId || (target.taskId && run.backgroundTaskId === target.taskId)) {
         return run;
       }
     }
@@ -20925,6 +20604,52 @@ export class AgentEngine {
     }
   }
 
+  private enqueueMatterWakeupWatch(
+    event: AsyncWakeupEvent,
+    rootId: string,
+    opts?: { deferTick?: boolean },
+  ): boolean {
+    if (this.closed) return false;
+    const { watch } = event;
+    const liveWatch = this.asyncWakeups.getSummary(watch.watchId);
+    if (liveWatch?.status === "cancelled") {
+      return false;
+    }
+    const matter = this.store.background.findTask(rootId);
+    if (!matter || matter.matterPhase === "cancelled" || matter.disposition === "closed") {
+      return false;
+    }
+    const wakeupPrompt = buildWakeupWatchPrompt(event);
+    const triggerLabel = buildWakeupWatchTriggerLabel(event);
+    try {
+      this.orchestrator.enqueueMatterInstruction(rootId, wakeupPrompt, [], {
+        assigneeAgentId: watch.targetAgentId || watch.agentId,
+        asyncSourceTaskId: watch.taskId,
+        requestId: `async-wakeup:${watch.watchId}:${event.triggerSequence}:${event.triggeredAt}`,
+        titlePrefix: event.triggerReason === "timeout"
+          ? "监听超时唤醒"
+          : event.triggerReason === "error_threshold"
+            ? "监听异常唤醒"
+            : "异步唤醒续跑",
+        promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的长周期异步监听已触发，Keyline 已自动唤醒你继续推进：`,
+        bossSummary: triggerLabel,
+        ...(opts?.deferTick ? { deferTick: true } : {}),
+        triggerMeta: {
+          triggerKind: "async_wakeup_triggered",
+          triggerLabel,
+          wakeupWatchId: watch.watchId,
+          wakeupWatchKind: watch.kind,
+          wakeupWatchLabel: watch.label,
+          wakeupTriggerReason: event.triggerReason,
+        },
+      });
+      return true;
+    } catch {
+      // Non-fatal if Matter was deleted concurrently
+      return false;
+    }
+  }
+
   private flushDeferredMatterAsyncWakeups(
     runId: string,
     opts?: { discard?: boolean; deferTick?: boolean },
@@ -20935,7 +20660,10 @@ export class AgentEngine {
     if (opts?.discard) return false;
     let enqueuedAny = false;
     for (const entry of queued) {
-      if (this.enqueueMatterAsyncCommandWakeup(entry.job, entry.rootId, { deferTick: opts?.deferTick })) {
+      const enqueued = entry.kind === "async_command"
+        ? this.enqueueMatterAsyncCommandWakeup(entry.job, entry.rootId, { deferTick: opts?.deferTick })
+        : this.enqueueMatterWakeupWatch(entry.event, entry.rootId, { deferTick: opts?.deferTick });
+      if (enqueued) {
         enqueuedAny = true;
       }
     }
@@ -20959,11 +20687,11 @@ export class AgentEngine {
     // firing a redundant duplicate wakeup turn.
     const rootId = job.rootTaskId ?? job.taskId;
     if (rootId) {
-      const activeRun = this.findActiveMatterRunForWakeup(job, rootId);
+      const activeRun = this.findActiveMatterRunForWakeupTarget(job, rootId);
       if (activeRun) {
         const list = this.deferredMatterAsyncWakeups.get(activeRun.id) ?? [];
-        if (!list.some((item) => item.job.jobId === job.jobId)) {
-          list.push({ job, rootId });
+        if (!list.some((item) => item.kind === "async_command" && item.job.jobId === job.jobId)) {
+          list.push({ kind: "async_command", job, rootId });
           this.deferredMatterAsyncWakeups.set(activeRun.id, list);
         }
         return;
@@ -21042,41 +20770,33 @@ export class AgentEngine {
   private handleAsyncWakeupTriggered(event: AsyncWakeupEvent) {
     if (this.closed) return;
     const { watch } = event;
-    const wakeupPrompt = buildWakeupWatchPrompt(event);
-    const triggerLabel = buildWakeupWatchTriggerLabel(event);
 
     const rootId = watch.rootTaskId ?? watch.taskId;
     if (rootId) {
-      const matter = this.store.background.findTask(rootId);
-      if (!matter || matter.matterPhase === "cancelled" || matter.disposition === "closed") {
+      const targetAgentId = watch.targetAgentId || watch.agentId;
+      const activeRun = this.findActiveMatterRunForWakeupTarget(
+        { agentId: targetAgentId, taskId: watch.taskId },
+        rootId,
+      );
+      if (activeRun) {
+        const list = this.deferredMatterAsyncWakeups.get(activeRun.id) ?? [];
+        const dup = list.some(
+          (item) => item.kind === "wakeup_watch"
+            && item.event.watch.watchId === watch.watchId
+            && item.event.triggerSequence === event.triggerSequence
+            && item.event.triggeredAt === event.triggeredAt,
+        );
+        if (!dup) {
+          list.push({ kind: "wakeup_watch", event, rootId });
+          this.deferredMatterAsyncWakeups.set(activeRun.id, list);
+        }
         return;
       }
-      try {
-        this.orchestrator.instructMatter(rootId, wakeupPrompt, [], {
-          assigneeAgentId: watch.targetAgentId || watch.agentId,
-          asyncSourceTaskId: watch.taskId,
-          requestId: `async-wakeup:${watch.watchId}:${event.triggerSequence}:${event.triggeredAt}`,
-          titlePrefix: event.triggerReason === "timeout"
-            ? "监听超时唤醒"
-            : event.triggerReason === "error_threshold"
-              ? "监听异常唤醒"
-              : "异步唤醒续跑",
-          promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的长周期异步监听已触发，Keyline 已自动唤醒你继续推进：`,
-          bossSummary: triggerLabel,
-          triggerMeta: {
-            triggerKind: "async_wakeup_triggered",
-            triggerLabel,
-            wakeupWatchId: watch.watchId,
-            wakeupWatchKind: watch.kind,
-            wakeupWatchLabel: watch.label,
-            wakeupTriggerReason: event.triggerReason,
-          },
-        });
-      } catch {
-        // Non-fatal if Matter was deleted concurrently
-      }
+      this.enqueueMatterWakeupWatch(event, rootId);
       return;
     }
+
+    const wakeupPrompt = buildWakeupWatchPrompt(event);
 
     // Direct foreground chat wakeup: wait for any active foreground turn on this channel to finish,
     // then immediately wake the partner in the same channel/session.
@@ -22701,10 +22421,6 @@ export class AgentEngine {
       clearTimeout(this.syncPullDebounceTimer);
       this.syncPullDebounceTimer = undefined;
     }
-    for (const entry of this.pendingContinuityChecks.values()) {
-      entry.controller.abort();
-    }
-    this.pendingContinuityChecks.clear();
     for (const timer of this.routineCurateTimers.values()) {
       clearTimeout(timer);
     }

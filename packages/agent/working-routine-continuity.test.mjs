@@ -13,18 +13,6 @@ import {
   resolveActiveWorkingRoutinesForContext,
 } from "./working-routines.ts";
 import {
-  buildSilentContinuityInstruction,
-  computeReplyFingerprint,
-  enforceContinuityVerdictGuardrails,
-  evaluateContinuityDeterministicFallback,
-  evaluateContinuityFastPath,
-  evaluateContinuityGateWithCompleter,
-  MAX_ATTEMPTS_PER_STEP,
-  MAX_AUTO_CONTINUES_PER_WAVE,
-  parseContinuityGateOutput,
-  summarizeRunToolsForContinuity,
-} from "./continuity-gate.ts";
-import {
   applyWorkingRoutineCuratorOperations,
   curateWorkingRoutinesWithCompleter,
   detectExplicitRoutineDirective,
@@ -178,163 +166,6 @@ test("executionTrack survives both MatterWorkingLedger patch and MatterOverviewC
   assert.deepEqual(curated.executionTrack, track);
 });
 
-test("ContinuityGate fast-path circuit breakers, fallback, and strict guardrail enforcement", async () => {
-  const toolSummaryWrite = summarizeRunToolsForContinuity([
-    { id: "t1", name: "edit_file", status: "completed", input: "src/app.ts" },
-  ]);
-  const toolSummaryEmpty = summarizeRunToolsForContinuity([]);
-
-  // Pure short Q&A bypasses immediately with zero LLM overhead.
-  assert.equal(
-    evaluateContinuityFastPath({
-      assistantReply: "这个函数用于计算摘要。",
-      userPrompt: "解释一下这个函数是干嘛的？",
-      toolSummary: toolSummaryEmpty,
-      routines: [],
-    }).skip,
-    true,
-  );
-
-  // Max auto-continues circuit breaker stops runaway loops.
-  const maxedTrack = {
-    ...createMatterExecutionTrack({ intentKind: "bugfix" }),
-    autoContinueCount: MAX_AUTO_CONTINUES_PER_WAVE,
-  };
-  assert.equal(
-    evaluateContinuityFastPath({
-      assistantReply: "已完成修改，要不要跑测试？",
-      userPrompt: "修一下登录超时问题",
-      toolSummary: toolSummaryWrite,
-      routines: [],
-      executionTrack: maxedTrack,
-    }).skip,
-    true,
-  );
-
-  // Deterministic fallback catches blatant premature test question when utility LLM is absent.
-  const routine = normalizeWorkingRoutineInput({
-    orgId: "org:default",
-    projectId: "proj-1",
-    title: "研发交付",
-    status: "active",
-    source: "user_stated",
-    steps: [
-      { id: "local-e2e", label: "本地端到端测试", goal: "运行本地 e2e", autonomy: "auto", riskTier: "reversible" },
-      { id: "staging-check", label: "预发验收", goal: "请用户确认预发", autonomy: "human_checkpoint", riskTier: "reversible" },
-      { id: "prod-deploy", label: "正式发布上线", goal: "正式部署生产", autonomy: "human_checkpoint", riskTier: "irreversible_prod" },
-    ],
-  }, { explicitUserAuthorized: true });
-  assert.ok(routine);
-
-  const fallback = evaluateContinuityDeterministicFallback({
-    matterTitle: "修复列表分页异常",
-    matterBrief: "修复分页越界问题",
-    assistantReply: "我已经把分页边界条件修好了。请问需要我帮你运行本地测试吗？",
-    routines: [routine],
-    toolSummary: toolSummaryWrite,
-  });
-  assert.ok(fallback);
-  assert.equal(fallback.action, "advance_next_step");
-  assert.equal(fallback.nextStepId, "local-e2e");
-
-  // Hard guardrail: even if evaluator LLM tries to auto-advance into a human_checkpoint or irreversible_prod step,
-  // enforceContinuityVerdictGuardrails overrides to deliver_to_user!
-  const blockedCheckpoint = enforceContinuityVerdictGuardrails(
-    {
-      action: "advance_next_step",
-      reason: "直接推进到预发验收",
-      matchedRoutineId: routine.id,
-      nextStepId: "staging-check",
-      nextStepLabel: "预发验收",
-      instruction: "继续预发验收",
-    },
-    {
-      matterTitle: "修复列表分页异常",
-      matterBrief: "修复分页越界问题",
-      assistantReply: "预发部署完成且 E2E 通过",
-      routines: [routine],
-      toolSummary: toolSummaryWrite,
-    },
-  );
-  assert.equal(blockedCheckpoint.action, "deliver_to_user");
-  assert.ok(blockedCheckpoint.suggestedNextAction);
-
-  // Hard guardrail: per-step retry limit forces delivery.
-  const exhaustedTrack = applyExecutionTrackStepUpdate(
-    createMatterExecutionTrack({ routine, intentKind: "bugfix" }),
-    { activeStepId: "local-e2e", incrementActiveAttempts: true },
-  );
-  const exhaustedTwice = applyExecutionTrackStepUpdate(exhaustedTrack, {
-    activeStepId: "local-e2e",
-    incrementActiveAttempts: true,
-  });
-  assert.equal(exhaustedTwice.steps[0].attempts, MAX_ATTEMPTS_PER_STEP);
-  const cappedVerdict = enforceContinuityVerdictGuardrails(
-    {
-      action: "continue_current_step",
-      reason: "再试一次",
-      matchedRoutineId: routine.id,
-      nextStepId: "local-e2e",
-      instruction: "重跑测试",
-    },
-    {
-      matterTitle: "修复列表分页异常",
-      matterBrief: "修复分页越界问题",
-      assistantReply: "测试仍有报错",
-      routines: [routine],
-      executionTrack: exhaustedTwice,
-      toolSummary: toolSummaryWrite,
-    },
-  );
-  assert.equal(cappedVerdict.action, "deliver_to_user");
-
-  // Full completer integration: intercepts premature stop & builds clean instruction.
-  const llmVerdict = await evaluateContinuityGateWithCompleter(
-    async () => JSON.stringify({
-      action: "advance_next_step",
-      reason: "代码已修完但未跑本地测试，按习惯直通",
-      intentKind: "bugfix",
-      matchedRoutineId: routine.id,
-      nextStepId: "local-e2e",
-      nextStepLabel: "本地端到端测试",
-      executionMode: "owner_continue",
-      progressHeadline: "代码修改已完成，正在跑本地端到端测试",
-      instruction: "直接运行本地 e2e 测试并验证通过。",
-    }),
-    {
-      matterTitle: "修复列表分页异常",
-      matterBrief: "修复分页越界问题",
-      assistantReply: "代码改好了，要不要跑测试？",
-      routines: [routine],
-      toolSummary: toolSummaryWrite,
-    },
-  );
-  assert.equal(llmVerdict.action, "advance_next_step");
-  const prompt = buildSilentContinuityInstruction(llmVerdict);
-  assert.match(prompt, /本地端到端测试/);
-  assert.equal(computeReplyFingerprint("hello   world"), computeReplyFingerprint("HELLO world"));
-
-  // Sanitize misleading user-attribution phrasing from progressHeadline so host continuations
-  // never appear as fresh "用户指出…" / "老板要求…" messages in the timeline.
-  const attributed = parseContinuityGateOutput(JSON.stringify({
-    action: "continue_current_step",
-    reason: "黑猫视觉还原尚未达到预期，继续修正",
-    nextStepLabel: "修正黑猫视觉还原",
-    progressHeadline: "用户指出粒子化偏离原图，正在修正黑猫视觉还原",
-    instruction: "核对原图与截图并修正视觉还原。",
-  }));
-  assert.equal(attributed?.progressHeadline, "正在修正黑猫视觉还原");
-
-  const prefixOnly = parseContinuityGateOutput(JSON.stringify({
-    action: "continue_current_step",
-    reason: "需要补跑回归测试",
-    nextStepLabel: "回归测试",
-    progressHeadline: "老板要求补跑回归测试",
-    instruction: "运行完整回归测试。",
-  }));
-  assert.equal(prefixOnly?.progressHeadline, "补跑回归测试");
-});
-
 test("WorkingRoutineCurator detects explicit habit directives, enforces safety, and tightens on approval rejection", async () => {
   assert.equal(detectExplicitRoutineDirective("以后改完代码直接跑完本地和预发测试再叫我，别中途问").matched, true);
   assert.equal(detectExplicitRoutineDirective("以后线上发布前必须先问我").isTighten, true);
@@ -406,7 +237,7 @@ test("WorkingRoutineCurator detects explicit habit directives, enforces safety, 
   assert.equal(tightened[0].steps[2].autonomy, "human_checkpoint");
 });
 
-test("WorkspaceStore CRUD + TeamOrchestrator deferred continuity delivery keeps Matter running without premature flash", () => {
+test("WorkspaceStore CRUD + TeamOrchestrator delivers immediately without outer-loop auto-relaunch", () => {
   const dir = mkdtempSync(join(tmpdir(), "keyline-working-routine-"));
   const store = new AgentStore(dir);
   try {
@@ -432,20 +263,11 @@ test("WorkspaceStore CRUD + TeamOrchestrator deferred continuity delivery keeps 
     assert.equal(store.workspace.getWorkingRoutine(saved.id)?.lastMatchedAt, 1234567890);
 
     let deliveredCount = 0;
-    let deferredCapture;
     const orchestrator = new TeamOrchestrator(store, {
       onStateChange: () => {},
       scheduleTick: () => {},
       onMatterDelivered: () => {
         deliveredCount += 1;
-      },
-      evaluateContinuityBeforeDelivery: (params) => {
-        deferredCapture = {
-          rootTaskId: params.rootTaskId,
-          taskId: params.completedTask.id,
-          resultText: params.resultText,
-        };
-        return true;
       },
     });
 
@@ -477,27 +299,19 @@ test("WorkspaceStore CRUD + TeamOrchestrator deferred continuity delivery keeps 
       matterPhase: "running",
     });
 
-    // Simulate Turn 1 ending: orchestrator defers to ContinuityGate, keeping Matter running (NO delivery flash!).
-    orchestrator.onTaskRunFinished(matter.id, "completed", "代码已修改，请问需要跑本地测试吗？");
-    assert.ok(deferredCapture);
-    assert.equal(deliveredCount, 0);
-    const midMatter = store.background.findTask(matter.id);
-    assert.ok(midMatter);
-    assert.equal(midMatter.matterPhase, "running");
-    assert.notEqual(midMatter.disposition, "needs_action");
-
-    // When ContinuityGate decides to deliver to user, completeDeferredMatterDelivery finalizes cleanly!
-    const finalized = orchestrator.completeDeferredMatterDelivery(matter.id, {
-      sourceTaskId: matter.id,
-      resultText: "已部署预发并验证通过，请验收。",
-      runStartedAt: matter.createdAt,
-    });
-    assert.equal(finalized, true);
+    // When the agent's own loop finishes normally, delivery completes immediately
+    // with zero extra outer-loop followup turns spawned.
+    store.background.updateMatterMeta(matter.id, { status: "completed", finishedAt: Date.now() }, Date.now());
+    orchestrator.onTaskRunFinished(matter.id, "completed", "已修复导出按钮报错并完成本地验证。");
     assert.equal(deliveredCount, 1);
-    assert.equal(store.background.findTask(matter.id)?.disposition, "needs_action");
+    const deliveredMatter = store.background.findTask(matter.id);
+    assert.ok(deliveredMatter);
+    assert.equal(deliveredMatter.matterPhase, "completed");
+    assert.equal(deliveredMatter.disposition, "needs_action");
+    assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
 
-    // Simulate ContinuityGate deciding to silently advance via enqueueMatterInstruction:
-    // Wave autoContinueCount must NOT be reset by silent_continuity_advance!
+    // Historical system auto-triggers keep autoContinueCount intact, while genuine user
+    // instructions reset executionTrack for the new wave.
     const seededTrack = applyExecutionTrackStepUpdate(
       createMatterExecutionTrack({ routine: saved, intentKind: "bugfix" }),
       { incrementAutoContinue: true },
@@ -513,12 +327,10 @@ test("WorkspaceStore CRUD + TeamOrchestrator deferred continuity delivery keeps 
         updatedAt: Date.now(),
       },
     });
-    orchestrator.enqueueMatterInstruction(matter.id, "请直接运行预发验证", [], {
+    orchestrator.enqueueMatterInstruction(matter.id, "异步监听已命中，继续推进", [], {
       deferTick: true,
       triggerMeta: {
-        triggerKind: "silent_continuity_advance",
-        silentContinuity: true,
-        supersededTaskId: matter.id,
+        triggerKind: "async_wakeup_triggered",
       },
     });
     assert.equal(store.background.findTask(matter.id)?.workingLedger?.executionTrack?.autoContinueCount, 1);
@@ -528,6 +340,18 @@ test("WorkspaceStore CRUD + TeamOrchestrator deferred continuity delivery keeps 
       deferTick: true,
     });
     assert.equal(store.background.findTask(matter.id)?.workingLedger?.executionTrack?.autoContinueCount, 0);
+
+    // Verify followup completion also delivers immediately without outer-layer re-launch.
+    const followups = store.listFollowupsForMatter(matter.id, false);
+    const latestFollowup = followups.at(-1);
+    assert.ok(latestFollowup);
+    for (const f of followups) {
+      store.background.updateMatterMeta(f.id, { status: "completed", finishedAt: Date.now() }, Date.now());
+    }
+    orchestrator.onTaskRunFinished(latestFollowup.id, "completed", "已合入 pre 并完成验证。");
+    assert.equal(deliveredCount, 2);
+    assert.equal(store.listFollowupsForMatter(matter.id, false).length, followups.length);
+    assert.equal(store.background.findTask(matter.id)?.matterPhase, "completed");
 
     // Verify resetExecutionTrackForNewUserWave helper directly as well.
     assert.equal(resetExecutionTrackForNewUserWave(seededTrack)?.autoContinueCount, 0);
