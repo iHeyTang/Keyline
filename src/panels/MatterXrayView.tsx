@@ -2992,6 +2992,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     )
                   : (assignee?.name ?? stMeta.label)}
               </span>
+              <span className="pp-trace-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
             </button>
             {expanded && (
               <div className="pp-subtask-side-body">

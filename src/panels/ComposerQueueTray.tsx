@@ -223,6 +223,16 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
               const collapsedTitle = item.metaHint
                 ? `${item.displaySummary} · ${item.metaHint}`
                 : item.displaySummary;
+              const canToggleExpand = Boolean(
+                isExpanded
+                || item.expandedDetail
+                || item.attachments.length > 2
+                || item.displaySummary.includes("\n")
+                || item.displaySummary.length > 24,
+              );
+              const expandTooltip = isExpanded
+                ? tr("收起", "Collapse")
+                : (item.expandedDetail ? tr("展开详情", "Expand details") : tr("展开全文", "Expand"));
 
               return (
                 <div
@@ -311,6 +321,43 @@ export const ComposerQueueTray = memo(function ComposerQueueTray({
                   </div>
 
                   <div className="pp-queue-item-actions">
+                    {canToggleExpand && (
+                      <Tooltip
+                        content={expandTooltip}
+                        placement="up"
+                        renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className={isExpanded
+                              ? "pp-queue-action-btn pp-queue-action-expand"
+                              : "pp-queue-action-btn pp-queue-action-icon pp-queue-action-expand"}
+                            data-expanded={isExpanded || undefined}
+                            aria-expanded={isExpanded}
+                            aria-label={expandTooltip}
+                            onClick={() => toggleRowExpanded(item.taskId)}
+                          >
+                            {isExpanded && <span>{tr("收起", "Collapse")}</span>}
+                            <svg
+                              className="pp-queue-item-chev"
+                              data-expanded={isExpanded || undefined}
+                              width="11"
+                              height="11"
+                              viewBox="0 0 12 12"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="1.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                              aria-hidden="true"
+                            >
+                              <path d="m3 4.5 3 3 3-3" />
+                            </svg>
+                          </button>
+                        )}
+                      />
+                    )}
+
                     {onPrioritize && (
                       <Tooltip
                         content={prioritizeTooltip}
