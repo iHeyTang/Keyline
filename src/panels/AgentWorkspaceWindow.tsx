@@ -9379,7 +9379,7 @@ export function AgentWorkspaceWindow({
                             </div>
                           ) : <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
                         ) : !bundle && !error ? (
-                          <AgentLoading label={tr("正在连接工作区…", "Connecting to workspace…")} />
+                          <AgentLoading variant="minimal" label={tr("正在连接工作区…", "Connecting to workspace…")} />
                         ) : !hasRuns ? (
                           <div className="agent-empty">
                             {renderHeroCompanion()}

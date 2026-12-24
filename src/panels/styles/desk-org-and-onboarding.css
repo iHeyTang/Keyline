@@ -426,8 +426,10 @@
 .pp-task-thread-loading {
   position: absolute;
   inset: 0;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 32px 28px;
+  overflow: hidden;
 }
 
 .pp-task-thread-inner {
@@ -847,7 +849,8 @@
   padding: 5px 8px;
 }
 
-.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-stream {
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-stream,
+.pp-task-thread-col[data-compact-stream="true"] .pp-task-thread-loading {
   padding: 18px 12px 22px;
 }
 
