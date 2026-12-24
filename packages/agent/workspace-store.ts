@@ -36,8 +36,9 @@ import {
   type QuickAction, type QuickActionAcceptsInput, type QuickActionInput, type QuickActionKind, type QuickActionRunMode, type QuickActionTransform,
   type ReviewVerdict, type RuntimeKind, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord,
   type TaskReview, type ToolEmbedRecord, type ToolRegistryInput, type ToolRegistryRecord, type ToolSourceKind,
-  type UsageLedgerRecord, type WorkspacePolicy,
+  type UsageLedgerRecord, type WorkingRoutine, type WorkingRoutineStatus, type WorkspacePolicy,
 } from "./protocol.ts";
+import { normalizeWorkingRoutineInput } from "./working-routines.ts";
 import {
   RUNTIME_KINDS,
   SAFETY_MODES,
@@ -679,6 +680,22 @@ export class WorkspaceStore {
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       ) STRICT;
+
+      CREATE TABLE IF NOT EXISTS working_routines (
+        id TEXT PRIMARY KEY,
+        org_id TEXT NOT NULL,
+        project_id TEXT,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        confidence REAL NOT NULL DEFAULT 0.65,
+        data_json TEXT NOT NULL,
+        last_matched_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      ) STRICT;
+
+      CREATE INDEX IF NOT EXISTS working_routines_org_proj_idx
+        ON working_routines(org_id, project_id, status, updated_at DESC);
 
       CREATE INDEX IF NOT EXISTS quick_actions_order_idx ON quick_actions(pinned DESC, sort_order ASC, created_at ASC);
       CREATE INDEX IF NOT EXISTS quick_actions_project_idx ON quick_actions(project_id, pinned DESC, sort_order ASC, created_at ASC);
@@ -4450,6 +4467,111 @@ export class WorkspaceStore {
 
   deleteWorkspaceSetting(key: string): void {
     this.db.prepare("DELETE FROM agent_workspace_settings WHERE key = ?").run(key);
+  }
+
+  listWorkingRoutines(filter?: {
+    orgId?: string | null;
+    projectId?: string | null;
+    status?: WorkingRoutineStatus;
+    includePaused?: boolean;
+    limit?: number;
+  }): WorkingRoutine[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    const orgId = filter?.orgId ?? this.getActiveOrganizationId();
+    if (orgId) {
+      clauses.push("org_id = ?");
+      params.push(orgId);
+    }
+    if (filter?.projectId === null) {
+      clauses.push("project_id IS NULL");
+    } else if (typeof filter?.projectId === "string" && filter.projectId.trim()) {
+      clauses.push("project_id = ?");
+      params.push(filter.projectId.trim());
+    }
+    if (filter?.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    } else if (filter?.includePaused === false) {
+      clauses.push("status != 'paused'");
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const cap = Math.max(1, Math.min(200, filter?.limit ?? 60));
+    params.push(cap);
+    const rows = this.db.prepare(
+      `SELECT data_json FROM working_routines ${where} ORDER BY CASE WHEN status = 'active' THEN 0 WHEN status = 'learning' THEN 1 ELSE 2 END, confidence DESC, updated_at DESC LIMIT ?`,
+    ).all(...params) as Array<{ data_json: string }>;
+    const out: WorkingRoutine[] = [];
+    for (const row of rows) {
+      try {
+        const parsed = JSON.parse(row.data_json) as WorkingRoutine;
+        if (parsed && typeof parsed === "object" && Array.isArray(parsed.steps)) {
+          out.push(parsed);
+        }
+      } catch { /* ignore malformed row */ }
+    }
+    return out;
+  }
+
+  getWorkingRoutine(id: string): WorkingRoutine | undefined {
+    const row = this.db.prepare("SELECT data_json FROM working_routines WHERE id = ?")
+      .get(id) as { data_json: string } | undefined;
+    if (!row?.data_json) return undefined;
+    try {
+      return JSON.parse(row.data_json) as WorkingRoutine;
+    } catch {
+      return undefined;
+    }
+  }
+
+  upsertWorkingRoutine(
+    input: Omit<Partial<WorkingRoutine>, "steps"> & { orgId?: string | null; title: string; steps: readonly unknown[] },
+    opts?: { explicitUserAuthorized?: boolean; now?: number },
+  ): WorkingRoutine | null {
+    const orgId = input.orgId?.trim() || this.getActiveOrganizationId() || "org:default";
+    const existing = input.id ? this.getWorkingRoutine(input.id) : undefined;
+    const normalized = normalizeWorkingRoutineInput(
+      { ...input, orgId },
+      { existing, now: opts?.now, explicitUserAuthorized: opts?.explicitUserAuthorized },
+    );
+    if (!normalized) return null;
+    this.db.prepare(`INSERT INTO working_routines (
+      id, org_id, project_id, title, status, confidence, data_json, last_matched_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      org_id = excluded.org_id,
+      project_id = excluded.project_id,
+      title = excluded.title,
+      status = excluded.status,
+      confidence = excluded.confidence,
+      data_json = excluded.data_json,
+      last_matched_at = COALESCE(excluded.last_matched_at, working_routines.last_matched_at),
+      updated_at = excluded.updated_at`).run(
+      normalized.id,
+      normalized.orgId,
+      normalized.projectId ?? null,
+      normalized.title,
+      normalized.status,
+      normalized.confidence,
+      JSON.stringify(normalized),
+      normalized.lastMatchedAt ?? null,
+      normalized.createdAt,
+      normalized.updatedAt,
+    );
+    return normalized;
+  }
+
+  touchWorkingRoutineMatched(id: string, at = Date.now()): void {
+    const existing = this.getWorkingRoutine(id);
+    if (!existing) return;
+    const next: WorkingRoutine = { ...existing, lastMatchedAt: at };
+    this.db.prepare("UPDATE working_routines SET last_matched_at = ?, data_json = ? WHERE id = ?")
+      .run(at, JSON.stringify(next), id);
+  }
+
+  deleteWorkingRoutine(id: string): boolean {
+    const res = this.db.prepare("DELETE FROM working_routines WHERE id = ?").run(id);
+    return Number(res.changes ?? 0) > 0;
   }
 }
 

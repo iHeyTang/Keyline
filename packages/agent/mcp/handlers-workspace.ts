@@ -17,6 +17,7 @@ import {
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
 import { normalizeMatterLedgerPatch } from "../matter-ledger.ts";
+import { formatWorkingRoutinesPlainLanguage } from "../working-routines.ts";
 import {
   auditMemoryHealth,
   buildMatterTraceForDistill,
@@ -1139,6 +1140,101 @@ export async function handleWorkspaceMcpTool(
         }
         ctx.callbacks.onMatterChanged?.(grant.channelId);
         return { saved: true, project: saved };
+      }
+
+      case "working_routine_inspect": {
+        if (grant.externalTrustScope && grant.externalTrustScope !== "owner") {
+          throw new Error("仅主人会话可查看已记住的工作习惯。");
+        }
+        const orgId = ctx.store.workspace.findAgent(grant.agentId)?.orgId ?? ws.getActiveOrganizationId() ?? "org:default";
+        const requestedProjectId = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim()
+          : (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined);
+        const includePaused = args.includePaused === true;
+        const all = ws.listWorkingRoutines({ orgId, includePaused });
+        const filtered = requestedProjectId
+          ? all.filter((r) => r.projectId === requestedProjectId || !r.projectId)
+          : all;
+        const projectNameById = new Map(ws.listProjects(true).map((p) => [p.id, p.name]));
+        return {
+          count: filtered.length,
+          summary: formatWorkingRoutinesPlainLanguage(filtered, projectNameById),
+          routines: filtered,
+        };
+      }
+
+      case "working_routine_update": {
+        if (grant.externalTrustScope && grant.externalTrustScope !== "owner") {
+          throw new Error("仅主人会话可调整工作习惯。");
+        }
+        if (grant.agent.executionSafetyMode === "readonly") {
+          throw new Error("只读模式下不能修改工作习惯。");
+        }
+        const action = typeof args.action === "string" ? args.action.trim() : "";
+        const orgId = ctx.store.workspace.findAgent(grant.agentId)?.orgId ?? ws.getActiveOrganizationId() ?? "org:default";
+        const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+
+        if (action === "delete") {
+          if (!id) throw new Error("请指定要删除的习惯 ID（可先调用 working_routine_inspect 查看）。");
+          const existing = ws.getWorkingRoutine(id);
+          if (!existing || existing.orgId !== orgId) throw new Error("未找到对应的工作习惯。");
+          const deleted = ws.deleteWorkingRoutine(id);
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { deleted, id };
+        }
+
+        if (action === "pause" || action === "activate") {
+          if (!id) throw new Error("请指定要调整的习惯 ID。");
+          const existing = ws.getWorkingRoutine(id);
+          if (!existing || existing.orgId !== orgId) throw new Error("未找到对应的工作习惯。");
+          const saved = ws.upsertWorkingRoutine(
+            { ...existing, status: action === "pause" ? "paused" : "active" },
+            { explicitUserAuthorized: true },
+          );
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { saved: Boolean(saved), routine: saved };
+        }
+
+        if (action === "upsert") {
+          const scope = args.scope === "org" ? "org" : "project";
+          const inferredProjectId = scope === "project"
+            ? (typeof args.projectId === "string" && args.projectId.trim()
+              ? args.projectId.trim()
+              : (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined))
+            : undefined;
+          const existing = id ? ws.getWorkingRoutine(id) : undefined;
+          const title = typeof args.title === "string" && args.title.trim()
+            ? args.title.trim()
+            : existing?.title;
+          const steps = Array.isArray(args.steps) && args.steps.length > 0
+            ? args.steps
+            : existing?.steps;
+          if (!title || !steps?.length) {
+            throw new Error("请提供习惯标题（title）及至少一个步骤（steps）。");
+          }
+          const saved = ws.upsertWorkingRoutine(
+            {
+              ...(id ? { id } : {}),
+              orgId,
+              ...(inferredProjectId ? { projectId: inferredProjectId } : {}),
+              title,
+              ...(typeof args.triggerSummary === "string" ? { triggerSummary: args.triggerSummary } : {}),
+              ...(Array.isArray(args.intentKinds) ? { intentKinds: args.intentKinds as never } : {}),
+              ...(args.projectFacts && typeof args.projectFacts === "object" && !Array.isArray(args.projectFacts)
+                ? { projectFacts: args.projectFacts as Record<string, string> }
+                : {}),
+              steps,
+              source: existing ? "hybrid" : "user_stated",
+              status: "active",
+            },
+            { explicitUserAuthorized: true },
+          );
+          if (!saved) throw new Error("工作习惯包含不允许保存的机密或无效内容。");
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { saved: true, routine: saved };
+        }
+
+        throw new Error(`不支持的操作：${action}`);
       }
 
       case "project_wiki_list": {
