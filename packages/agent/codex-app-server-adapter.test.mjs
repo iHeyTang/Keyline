@@ -1167,3 +1167,84 @@ rl.on("line", (line) => {
     reasoningTokens: 50,
   });
 });
+
+test("Codex App Server preserves fileChange paths from sub-agent threads so in-workspace edits are not blinded", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-subagent-fc-");
+  trackChildProcesses(t, dir, onCleanup);
+
+  const editedFile = join(dir, "src", "feature.ts");
+  const mockCodex = join(dir, "mock-codex-subagent-fc.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-main" }, model: "gpt-test" } });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-main-1", status: "inProgress", items: [] } } });
+    // Sub-agent thread emits item/started with a DIFFERENT threadId before requesting fileChange approval
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: {
+        threadId: "thr-subagent-99",
+        turnId: "turn-sub-1",
+        item: {
+          type: "fileChange",
+          id: "fc-sub-1",
+          changes: [{ path: ${JSON.stringify(editedFile)}, kind: { type: "update" }, diff: "@@ -1 +1 @@" }],
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 77,
+      method: "item/fileChange/requestApproval",
+      params: {
+        threadId: "thr-subagent-99",
+        turnId: "turn-sub-1",
+        itemId: "fc-sub-1",
+        reason: null,
+        grantRoot: null,
+      },
+    });
+  } else if (msg.id === 77 && msg.result) {
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-main", turnId: "turn-main-1", itemId: "m-1", delta: "subagent-edit-ok" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thr-main", turn: { id: "turn-main-1", status: "completed", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  const permissionRequests = [];
+  const events = [];
+  const { options } = makeBaseOptions(dir, mockCodex, {
+    request: {
+      executionSafetyMode: "auto_approve",
+      onPermissionRequest: async (perm) => {
+        permissionRequests.push(perm);
+        return { status: "approved", chosenOptionId: "accept" };
+      },
+    },
+  });
+  await runCodexViaAppServer(options, (e) => events.push(e));
+
+  assert.equal(permissionRequests.length, 1);
+  assert.deepEqual(permissionRequests[0].detail.paths, [editedFile]);
+  assert.equal(permissionRequests[0].detail.inWorkspaceEdit, true);
+  assert.equal(permissionRequests[0].detail.staticAutoApproveDecision, "allow");
+  assert.match(permissionRequests[0].title, /允许 Codex 修改工作区文件/);
+});

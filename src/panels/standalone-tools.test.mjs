@@ -126,21 +126,23 @@ test("the entire task row anchors a preview and the subtitle stays noninteractiv
 
 test("usage defaults to engine logos, keeps partner names in their own view and flags missing reports", async () => {
   const { TaskUsageSummary } = await views;
-  const usage = { durationMs: 0, totalTokens: 0, byProvider: [], byAgent: [], unreportedRuns: 0 };
+  const usage = { durationMs: 0, humanWaitMs: 0, totalTokens: 0, byProvider: [], byAgent: [], unreportedRuns: 0 };
   const summary = overrides => render(TaskUsageSummary, {
     usage: { ...usage, ...overrides },
     agentsById: new Map([["a", { id: "a", name: "主程" }]]),
     providersById: new Map([["p", { id: "p", name: "本地命令行", preset: "codex" }]]),
   });
-  assert.match(summary({}), /0 秒.*Token 总计.*>0<\/span>/);
+  assert.match(summary({}), /实际运行.*0 秒.*等待人工.*0 秒.*Token 总计.*>0<\/span>/);
+  assert.match(summary({ humanWaitMs: 450 }), /等待人工.*&lt; 1 秒/);
   assert.match(summary({ unreportedRuns: 1 }), /Token 总计.*未上报/);
   assert.doesNotMatch(summary({ unreportedRuns: 1 }), /keyline-segmented-capsule/);
+  assert.doesNotMatch(summary({ humanWaitMs: undefined }), /等待人工/);
   const byAgent = [{ id: "a", tokens: 13000 }, { id: "b", name: "验收", tokens: 567 }];
   const partial = summary({
-    durationMs: 151000, totalTokens: 13567, unreportedRuns: 2,
+    durationMs: 151000, humanWaitMs: 750000, totalTokens: 13567, unreportedRuns: 2,
     byProvider: [{ id: "p", tokens: 13567 }], byAgent,
   });
-  assert.match(partial, /2 分 31 秒.*Token 总计.*title="13,567".*>13\.6K</);
+  assert.match(partial, /2 分 31 秒.*等待人工.*12 分 30 秒.*Token 总计.*title="13,567".*>13\.6K</);
   assert.match(partial, /aria-pressed="true"[^>]*>引擎.*aria-pressed="false"[^>]*>伙伴/);
   assert.match(partial, /<svg[^>]*data-runtime-brand="codex"[^>]*><image href="data:image\/svg.*本地命令行.*>13\.6K<.*2 次运行未上报/);
   assert.doesNotMatch(partial, /主程|验收|pp-mofli-avatar/);

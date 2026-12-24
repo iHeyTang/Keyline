@@ -1,5 +1,6 @@
 import {
   deviceDisplayName,
+  isRemoteAccessBlocked,
   otherComputers,
   type CloudDeviceView,
   type CloudStatusSnapshotView,
@@ -54,7 +55,8 @@ export function nativeComputerMenu(
     online: account?.wsStatus === "connected",
     lastSeenAt: 0,
   };
-  const peers = account && account.personalCloudEnabled !== false ? otherComputers(account) : [];
+  const remoteBlocked = isRemoteAccessBlocked(account);
+  const peers = account && !remoteBlocked ? otherComputers(account) : [];
   const options = [local, ...peers];
   const active = remote ? peers.find(peer => peer.deviceId === remote.deviceId) : local;
   return {
@@ -63,7 +65,7 @@ export function nativeComputerMenu(
     shortName: active && shortComputerName(active, options),
     openInitially: false,
     options,
-    approvalDeviceIds: new Set(account?.personalCloudEnabled === false ? [] : account?.remotePendingApprovals?.map(a => a.requestDeviceId)),
+    approvalDeviceIds: new Set(remoteBlocked ? [] : account?.remotePendingApprovals?.map(a => a.requestDeviceId)),
     localStatus: account?.wsStatus ?? (status ? "signed-out" : "local"),
     select: id => {
       if (id === active?.deviceId) return;

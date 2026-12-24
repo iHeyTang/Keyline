@@ -16,10 +16,13 @@ import {
 } from "../../shared/approval-presentation.ts";
 import { getIntlLocale, tr } from "../../shared/i18n.ts";
 import {
+  isCollapsedAutomationMatter,
   isMatterUnseen,
   partitionTaskRailMatters,
   selectTaskRailMatters,
+  splitTaskRailActiveMatters,
   resolveMatterInteractionState,
+  type TaskRailAutomatedSummary,
 } from "../../shared/matter-disposition.ts";
 import {
   findCanonicalDirectChannel,
@@ -145,6 +148,17 @@ export function describeMobileMatterStatus(
   }
 }
 
+export function normalizeMobileNewTaskProjectId(projectId?: string | null): string | undefined {
+  const clean = (projectId ?? "").trim();
+  if (!clean || clean === "all" || clean === "unassigned") return undefined;
+  return clean;
+}
+
+export function isMobileChannelUnread(ch?: Pick<Channel, "lastReplyAt" | "lastViewedAt"> | null): boolean {
+  if (!ch?.lastReplyAt || !Number.isFinite(ch.lastReplyAt)) return false;
+  return ch.lastReplyAt > (ch.lastViewedAt ?? 0);
+}
+
 export function filterMobileMatters(params: {
   matters: readonly MatterSummary[];
   pendingApprovalsByMatter?: ReadonlyMap<string, ApprovalRequest>;
@@ -154,6 +168,8 @@ export function filterMobileMatters(params: {
   agentsById: ReadonlyMap<string, AgentProfile>;
 }): {
   items: MatterSummary[];
+  automatedItems: MatterSummary[];
+  automatedSummary: TaskRailAutomatedSummary;
   counts: Record<MobileTaskFilter, number>;
 } {
   const { filter, projectId, query, agentsById } = params;
@@ -175,35 +191,95 @@ export function filterMobileMatters(params: {
     : scopedByProject;
 
   const partitioned = partitionTaskRailMatters(searched);
+  const activeSplit = splitTaskRailActiveMatters(partitioned.activeOrdered);
+
+  // When searching, surface matching automated tasks directly so search results are never hidden behind a fold.
+  if (normalizedQuery) {
+    const counts: Record<MobileTaskFilter, number> = {
+      my_turn: partitioned.myTurn.allMyTurn.length,
+      in_progress: partitioned.inProgress.length,
+      waiting: partitioned.waiting.length,
+      closed: partitioned.closed.length,
+      all: searched.length,
+    };
+    let items: MatterSummary[];
+    switch (filter) {
+      case "my_turn": items = partitioned.myTurn.allMyTurn; break;
+      case "in_progress": items = partitioned.inProgress; break;
+      case "waiting": items = partitioned.waiting; break;
+      case "closed": items = partitioned.closed; break;
+      case "all":
+      default:
+        items = [...partitioned.activeOrdered, ...partitioned.waiting, ...partitioned.closed];
+        break;
+    }
+    return {
+      items,
+      automatedItems: [],
+      automatedSummary: {
+        total: 0,
+        decisionCount: 0,
+        interruptedCount: 0,
+        urgentCount: 0,
+        newReplyCount: 0,
+        viewedPendingCount: 0,
+        inProgressCount: 0,
+        reviewableCompletedIds: [],
+        hasUrgent: false,
+        topTone: null,
+      },
+      counts,
+    };
+  }
+
+  const primaryMyTurn = partitioned.myTurn.allMyTurn.filter((m) => !isCollapsedAutomationMatter(m));
+  const automatedMyTurn = partitioned.myTurn.allMyTurn.filter((m) => isCollapsedAutomationMatter(m));
+  const primaryInProgress = partitioned.inProgress.filter((m) => !isCollapsedAutomationMatter(m));
+  const automatedInProgress = partitioned.inProgress.filter((m) => isCollapsedAutomationMatter(m));
+  const primaryWaiting = partitioned.waiting.filter((m) => !isCollapsedAutomationMatter(m));
+  const automatedWaiting = partitioned.waiting.filter((m) => isCollapsedAutomationMatter(m));
+  const primaryClosed = partitioned.closed.filter((m) => !isCollapsedAutomationMatter(m));
+  const automatedClosed = partitioned.closed.filter((m) => isCollapsedAutomationMatter(m));
+
   const counts: Record<MobileTaskFilter, number> = {
-    my_turn: partitioned.myTurn.allMyTurn.length,
-    in_progress: partitioned.inProgress.length,
-    waiting: partitioned.waiting.length,
-    closed: partitioned.closed.length,
-    all: searched.length,
+    my_turn: primaryMyTurn.length,
+    in_progress: primaryInProgress.length,
+    waiting: primaryWaiting.length,
+    closed: primaryClosed.length,
+    all: activeSplit.primary.length + primaryWaiting.length + primaryClosed.length,
   };
 
   let items: MatterSummary[];
+  let automatedItems: MatterSummary[];
   switch (filter) {
     case "my_turn":
-      items = partitioned.myTurn.allMyTurn;
+      items = primaryMyTurn;
+      automatedItems = automatedMyTurn;
       break;
     case "in_progress":
-      items = partitioned.inProgress;
+      items = primaryInProgress;
+      automatedItems = automatedInProgress;
       break;
     case "waiting":
-      items = partitioned.waiting;
+      items = primaryWaiting;
+      automatedItems = automatedWaiting;
       break;
     case "closed":
-      items = partitioned.closed;
+      items = primaryClosed;
+      automatedItems = automatedClosed;
       break;
     case "all":
     default:
-      items = [...partitioned.activeOrdered, ...partitioned.waiting, ...partitioned.closed];
+      items = [...activeSplit.primary, ...primaryWaiting, ...primaryClosed];
+      automatedItems = [...activeSplit.automated, ...automatedWaiting, ...automatedClosed];
       break;
   }
 
-  return { items, counts };
+  const automatedSummary = filter === "all"
+    ? { ...activeSplit.automatedSummary, total: automatedItems.length }
+    : splitTaskRailActiveMatters(automatedItems).automatedSummary;
+
+  return { items, automatedItems, automatedSummary, counts };
 }
 
 export interface MobilePartnerRowViewModel {
@@ -212,6 +288,7 @@ export interface MobilePartnerRowViewModel {
   externalChannels: Channel[];
   lastActivityAt: number;
   pendingApprovalCount: number;
+  hasUnread: boolean;
   liveStatus: PartnerRowLiveStatus;
 }
 
@@ -274,12 +351,16 @@ export function buildMobilePartnerRows(params: {
       agent.updatedAt ?? 0,
     );
 
+    const hasUnread = isMobileChannelUnread(directChannel)
+      || externalChannels.some((ch) => isMobileChannelUnread(ch));
+
     partners.push({
       agent,
       ...(directChannel ? { directChannel } : {}),
       externalChannels,
       lastActivityAt,
       pendingApprovalCount,
+      hasUnread,
       liveStatus,
     });
   }
@@ -290,6 +371,9 @@ export function buildMobilePartnerRows(params: {
     }
     if (a.liveStatus.isBusy !== b.liveStatus.isBusy) {
       return a.liveStatus.isBusy ? -1 : 1;
+    }
+    if (a.hasUnread !== b.hasUnread) {
+      return a.hasUnread ? -1 : 1;
     }
     return b.lastActivityAt - a.lastActivityAt;
   });

@@ -315,3 +315,18 @@ test("explicit computer labels take priority, preserve model suffixes and leave 
   assert.match(popup({ ...data, devices: [labeled, { ...office, deviceId: "other-4321", remark: labeled.remark }] }, []), /4321/);
   assert.equal(shortComputerName(home, [home, { ...office, remark: "家里" }]), home.name);
 });
+
+test("freeRemoteAccess keeps peer computers and remote approval badges available even without Personal Cloud", () => {
+  const opened = [];
+  const menu = nativeComputerMenu({
+    ...localStatus,
+    personalCloudEnabled: false,
+    freeRemoteAccess: true,
+    devices: [home, office],
+    remotePendingApprovals: [{ requestDeviceId: office.deviceId }],
+  }, d => opened.push(d));
+  assert.deepEqual(menu.options.map(device => device.deviceId), ["home", "office"]);
+  assert.deepEqual([...menu.approvalDeviceIds], [office.deviceId]);
+  menu.select(office.deviceId);
+  assert.deepEqual(opened, [office]);
+});

@@ -3705,6 +3705,214 @@
   color: #d8b4fe;
 }
 
+/* ============================================================================
+   Lightweight Autonomous Work Unit (Node-Connected Vertical Timeline)
+   Shows all consecutive autonomous steps inline under one partner header,
+   connected by a vertical timeline running directly through the status dots.
+   ============================================================================ */
+
+.pp-autowork-secondary {
+  opacity: 0.72;
+}
+
+.pp-autowork-timeline {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  margin-inline-start: var(--pp-turn-body-indent, 20px);
+  max-width: calc(100% - var(--pp-turn-body-indent, 20px));
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.pp-autowork-tl-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 9px;
+  align-items: start;
+  padding-bottom: 10px;
+  min-width: 0;
+}
+
+.pp-autowork-tl-step:last-child {
+  padding-bottom: 0;
+}
+
+/* Vertical line running directly through the status nodes */
+.pp-autowork-tl-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 7.5px;
+  top: 19px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--pp-hairline-strong, rgba(127, 127, 127, 0.24));
+  pointer-events: none;
+}
+
+.pp-autowork-tl-glyph {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 19px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-autowork-tl-glyph[data-state="done"] {
+  color: var(--keyline-status-success, #22c55e);
+  opacity: 0.82;
+}
+
+.pp-autowork-tl-glyph[data-state="warn"] {
+  color: var(--keyline-status-warning, #f59e0b);
+  opacity: 0.9;
+}
+
+.pp-autowork-tl-content {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.pp-autowork-timeline .pp-trace-with-header {
+  gap: 4px;
+}
+
+.pp-autowork-timeline .pp-assistant-header,
+.pp-autowork-step-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-height: 19px;
+  min-width: 0;
+}
+
+.pp-autowork-timeline .pp-trace-with-header > .pp-trace-rail {
+  margin: 2px 0 4px 2px;
+  padding: 2px 0 2px 12px;
+}
+
+.pp-autowork-step-time {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-secondary);
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-autowork-step-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--pp-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.pp-autowork-step-tag-btn {
+  appearance: none;
+  border: 0;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.08));
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.pp-autowork-step-tag-btn:hover,
+.pp-autowork-step-tag-btn[data-open="true"] {
+  background: var(--pp-surface-subtle, rgba(127, 127, 127, 0.14));
+  color: var(--keyline-text-secondary);
+}
+
+.pp-autowork-step-tag[data-tone="accent"] {
+  color: var(--keyline-accent);
+  opacity: 0.88;
+}
+
+.pp-autowork-step-tag[data-tone="warn"] {
+  color: var(--keyline-status-warning, #f59e0b);
+}
+
+.pp-autowork-step-tag[data-tone="error"] {
+  color: var(--keyline-status-error, #ef4444);
+}
+
+.pp-autowork-step-status {
+  font-size: 11.5px;
+  color: var(--pp-ink-faint);
+}
+
+.pp-autowork-continuity-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--pp-ink-faint);
+}
+
+.pp-autowork-wake-detail {
+  margin: 2px 0 3px;
+  padding: 5px 10px;
+  border-inline-start: 1.5px solid var(--pp-hairline-strong, rgba(127, 127, 127, 0.22));
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--pp-ink-faint);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pp-autowork-step-body {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--keyline-text-secondary);
+  min-width: 0;
+}
+
+.pp-autowork-tl-step[data-live="true"] .pp-autowork-step-body {
+  color: var(--keyline-text-primary);
+  opacity: 0.9;
+}
+
+.pp-autowork-step-body p {
+  margin: 0.28em 0;
+}
+
+.pp-autowork-step-body p:first-child {
+  margin-top: 0;
+}
+
+.pp-autowork-step-body p:last-child {
+  margin-bottom: 0;
+}
+
+.pp-autowork-step-body ul,
+.pp-autowork-step-body ol {
+  margin: 0.25em 0;
+  padding-inline-start: 1.25em;
+}
+
+.pp-autowork-step-body li {
+  margin: 0.15em 0;
+}
+
 .pp-trace-thought-wrap {
   display: flex;
   flex-direction: column;

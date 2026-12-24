@@ -23,14 +23,26 @@ import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
+import {
+  detectUnfencedCodeBlock,
+  formatCode,
+  getCodeLanguageLabel,
+  normalizeCodeLanguage,
+  shouldAutoFormatCode,
+} from "../../../packages/agent/code-syntax.ts";
 import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
 import { A2UIErrorBoundary } from "../../a2ui/A2UIErrorBoundary";
+import { agentInternalLink } from "../../panels/agent-links.ts";
 import { isUnclosedFence, richFenceKind } from "../../panels/agent-markdown-fence.ts";
 import { pendingInlineBlockLabel } from "../../panels/agent-markdown-pending.ts";
+import { splitMarkdownDisclosures } from "../../panels/markdown-disclosure.ts";
+import { MobileCardWorkspace } from "./mobile-card-context.ts";
+import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft, type ComposerPrefillOutcome } from "../../shared/composer-prefill.ts";
 import { getClipboardFiles } from "../../shared/clipboard-files.ts";
 import { useNotice } from "../../shared/FloatingNotice";
 import { useI18n } from "../../shared/i18n.ts";
+import { classifyRuntimeAnomaly } from "../../shared/runtime-recovery.ts";
 import {
   getThemeRuntimeSnapshot,
   setMetaThemeColorOverride,
@@ -568,13 +580,42 @@ const MOBILE_REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remark
   [remarkGfm, { singleTilde: false }],
 ];
 
-function MobileCodeCard({ language, code }: { language: string; code: string }) {
+function MobileCodeCard({ language, code, streaming = false }: { language?: string; code: string; streaming?: boolean }) {
   const { tr } = useI18n();
   const [copied, setCopied] = useState(false);
 
+  const explicitLang = normalizeCodeLanguage(language);
+  const inferredLang = useMemo(
+    () => (explicitLang === "plain" && !streaming ? detectUnfencedCodeBlock(code)?.language : undefined),
+    [explicitLang, streaming, code],
+  );
+  const effectiveRawLang = explicitLang !== "plain" ? language : inferredLang;
+  const normalizedLang = normalizeCodeLanguage(effectiveRawLang);
+  const langLabel = getCodeLanguageLabel(effectiveRawLang) || language || "code";
+
+  const formattedCode = useMemo(
+    () => (!streaming ? formatCode(code, effectiveRawLang) : null),
+    [streaming, code, effectiveRawLang],
+  );
+  const defaultFormatted = useMemo(
+    () => Boolean(!streaming && formattedCode && shouldAutoFormatCode(code, effectiveRawLang)),
+    [streaming, formattedCode, code, effectiveRawLang],
+  );
+  const [formattedMode, setFormattedMode] = useState(defaultFormatted);
+
+  useEffect(() => {
+    setFormattedMode(defaultFormatted);
+  }, [defaultFormatted, code, language]);
+
+  const displayCode = formattedMode && formattedCode ? formattedCode : code;
+  const highlighted = useMemo(
+    () => (normalizedLang !== "plain" ? renderHighlightedCode(displayCode, normalizedLang) : displayCode),
+    [displayCode, normalizedLang],
+  );
+
   const handleCopy = () => {
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).then(() => {
+      void navigator.clipboard.writeText(displayCode).then(() => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);
       }).catch(() => {});
@@ -582,22 +623,79 @@ function MobileCodeCard({ language, code }: { language: string; code: string }) 
   };
 
   return (
-    <div className="m-md-code-card">
+    <div
+      className="m-md-code-card"
+      data-language={normalizedLang !== "plain" ? normalizedLang : undefined}
+    >
       <div className="m-md-code-head">
-        <span>{language || "code"}</span>
-        <button type="button" className="m-md-code-copy" onClick={handleCopy}>
-          {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
-        </button>
+        <span>{langLabel}</span>
+        <div className="m-md-code-actions">
+          {!streaming && formattedCode && (
+            <button
+              type="button"
+              className="m-md-code-format"
+              onClick={() => setFormattedMode((prev) => !prev)}
+            >
+              {formattedMode ? tr("原文", "Raw") : tr("格式化", "Format")}
+            </button>
+          )}
+          <button type="button" className="m-md-code-copy" onClick={handleCopy}>
+            {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
+          </button>
+        </div>
       </div>
       <pre>
-        <code>{code}</code>
+        <code className={normalizedLang !== "plain" ? `language-${normalizedLang}` : undefined}>
+          {highlighted}
+        </code>
       </pre>
     </div>
   );
 }
 
 const MobileRichBlock = lazy(() => import("./MobileRichBlock.tsx"));
-const MobileMarkdownContext = createContext<{ lines?: string[]; superseded: boolean }>({ superseded: true });
+const NOOP_MOBILE_OPEN_LINK = () => {};
+const MobileMarkdownContext = createContext<{
+  lines?: string[];
+  superseded: boolean;
+  onOpenLink: (href: string) => void;
+}>({
+  superseded: true,
+  onOpenLink: NOOP_MOBILE_OPEN_LINK,
+});
+
+function mobileMarkdownUrlTransform(url: string, key: string): string | undefined {
+  if (key !== "href") return undefined;
+  if (agentInternalLink(url)) return url;
+  return sanitizeExternalHref(url) ?? undefined;
+}
+
+const MobileMarkdownAnchor: Components["a"] = ({ node: _node, href, children, ...rest }) => {
+  const { onOpenLink } = useContext(MobileMarkdownContext);
+  if (!href) return <span>{children}</span>;
+  if (agentInternalLink(href)) {
+    return (
+      <a
+        {...rest}
+        href={href}
+        className="m-md-internal-link"
+        onClick={(ev) => {
+          ev.preventDefault();
+          onOpenLink(href);
+        }}
+      >
+        {children}
+      </a>
+    );
+  }
+  const safeHref = sanitizeExternalHref(href);
+  if (!safeHref) return <span>{children}</span>;
+  return (
+    <a {...rest} href={safeHref} target="_blank" rel="noopener noreferrer">
+      {children}
+    </a>
+  );
+};
 
 const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const { lines, superseded } = useContext(MobileMarkdownContext);
@@ -606,67 +704,187 @@ const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const classes = code.properties.className;
   const language = Array.isArray(classes) ? String(classes[0] ?? "").replace(/^language-/, "") : "";
   const source = code.children.map(part => part.type === "text" ? part.value : "").join("").replace(/\n$/, "");
-  const fallback = <MobileCodeCard language={language} code={source} />;
+  const line = node?.position?.start.line;
+  const unclosed = isUnclosedFence(lines, line, node?.position?.end.line);
+  const fallback = <MobileCodeCard language={language} code={source} streaming={unclosed} />;
   const kind = richFenceKind(language);
   if (!kind) return fallback;
 
   const pending = (
     <p role="status">{pendingInlineBlockLabel(kind === "mermaid" || kind === "vega-lite" ? "visual" : kind, source)}</p>
   );
-  const line = node?.position?.start.line;
-  if (isUnclosedFence(lines, line, node?.position?.end.line)) return pending;
+  if (unclosed && kind !== "a2ui") return pending;
   return (
-    <A2UIErrorBoundary resetKey={source} contextLabel="MobileRichBlock" fallback={fallback}>
+    <A2UIErrorBoundary resetKey={source} contextLabel="MobileRichBlock" fallback={unclosed ? pending : fallback}>
       <Suspense fallback={pending}>
-        <MobileRichBlock kind={kind} source={source} line={line} superseded={superseded} fallback={fallback} />
+        <MobileRichBlock
+          kind={kind}
+          source={source}
+          line={line}
+          unclosed={unclosed}
+          superseded={superseded}
+          fallback={unclosed ? pending : fallback}
+        />
       </Suspense>
     </A2UIErrorBoundary>
   );
 };
 
 const MOBILE_MD_COMPONENTS: Components = {
-  a: ({ href, children, ...rest }) => {
-    const safeHref = href ? sanitizeExternalHref(href) : null;
-    if (!safeHref) return <span>{children}</span>;
-    return (
-      <a {...rest} href={safeHref} target="_blank" rel="noopener noreferrer">
-        {children}
-      </a>
-    );
-  },
+  a: MobileMarkdownAnchor,
   pre: MobileMarkdownPre,
-  table: ({ children, ...props }) => (
+  table: ({ node: _node, children, ...props }) => (
     <div className="m-md-table-wrap">
       <table {...props}>{children}</table>
     </div>
   ),
 };
 
-export const MobileMarkdown = memo(function MobileMarkdown({
+const MobileMarkdownChunk = memo(function MobileMarkdownChunk({
   text,
-  streaming = false,
-  superseded = false,
+  streaming,
+  superseded,
+  onOpenLink,
 }: {
   text: string;
-  streaming?: boolean;
-  superseded?: boolean;
+  streaming: boolean;
+  superseded: boolean;
+  onOpenLink: (href: string) => void;
 }) {
-  const stripped = useMemo(() => stripAgentDirectives(text || "", streaming), [text, streaming]);
-  const cleaned = useMemo(() => streaming ? remend(stripped) : stripped, [stripped, streaming]);
+  const cleaned = useMemo(
+    () => (streaming ? remend(text, { katex: false, linkMode: "text-only", singleTilde: false }) : text),
+    [text, streaming],
+  );
   const context = useMemo(() => ({
-    lines: streaming ? stripped.split("\n") : undefined,
+    lines: streaming ? text.split("\n") : undefined,
     superseded: superseded || streaming,
-  }), [stripped, streaming, superseded]);
+    onOpenLink,
+  }), [text, streaming, superseded, onOpenLink]);
 
   if (!cleaned.trim()) return null;
 
   return (
+    <MobileMarkdownContext.Provider value={context}>
+      <Markdown
+        skipHtml
+        remarkPlugins={MOBILE_REMARK_PLUGINS}
+        urlTransform={mobileMarkdownUrlTransform}
+        components={MOBILE_MD_COMPONENTS}
+      >
+        {cleaned}
+      </Markdown>
+    </MobileMarkdownContext.Provider>
+  );
+});
+
+const MobileMarkdownDisclosure = memo(function MobileMarkdownDisclosure({
+  summary,
+  body,
+  defaultOpen,
+  unclosed,
+  streaming,
+  superseded,
+  onOpenLink,
+}: {
+  summary: string;
+  body: string;
+  defaultOpen: boolean;
+  unclosed: boolean;
+  streaming: boolean;
+  superseded: boolean;
+  onOpenLink: (href: string) => void;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const isExpanded = open || (unclosed && streaming);
+  const detectedCode = useMemo(
+    () => (!(streaming && unclosed) ? detectUnfencedCodeBlock(body, summary) : null),
+    [streaming, unclosed, body, summary],
+  );
+
+  return (
+    <div className="m-md-disclosure" data-open={isExpanded ? "true" : undefined}>
+      <button
+        type="button"
+        className="m-md-disclosure-trigger"
+        aria-expanded={isExpanded}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <span className="m-md-disclosure-chevron" aria-hidden="true">›</span>
+        <span className="m-md-disclosure-title">{summary}</span>
+      </button>
+      {isExpanded && body && (
+        <div className="m-md-disclosure-body">
+          {detectedCode ? (
+            <MobileCodeCard language={detectedCode.language} code={detectedCode.code} />
+          ) : (
+            <MobileMarkdown
+              text={body}
+              streaming={streaming && unclosed}
+              superseded={superseded}
+              onOpenLink={onOpenLink}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
+export const MobileMarkdown = memo(function MobileMarkdown({
+  text,
+  streaming = false,
+  superseded = false,
+  onOpenLink,
+}: {
+  text: string;
+  streaming?: boolean;
+  superseded?: boolean;
+  onOpenLink?: (href: string) => void;
+}) {
+  const workspace = useContext(MobileCardWorkspace);
+  const resolvedOpenLink = onOpenLink ?? workspace.onOpenLink;
+  const stripped = useMemo(() => stripAgentDirectives(text || "", streaming), [text, streaming]);
+  const disclosureSegments = useMemo(() => splitMarkdownDisclosures(stripped), [stripped]);
+
+  if (!stripped.trim()) return null;
+
+  return (
     <div className="m-md">
-      <MobileMarkdownContext.Provider value={context}>
-        <Markdown remarkPlugins={MOBILE_REMARK_PLUGINS} components={MOBILE_MD_COMPONENTS}>
-          {cleaned}
-        </Markdown>
-      </MobileMarkdownContext.Provider>
+      {disclosureSegments ? (
+        disclosureSegments.map((seg, index) => {
+          const isLast = index === disclosureSegments.length - 1;
+          if (seg.kind === "disclosure") {
+            return (
+              <MobileMarkdownDisclosure
+                key={`disc-${index}-${seg.summary}`}
+                summary={seg.summary}
+                body={seg.body}
+                defaultOpen={seg.defaultOpen}
+                unclosed={seg.unclosed}
+                streaming={streaming && isLast}
+                superseded={superseded}
+                onOpenLink={resolvedOpenLink}
+              />
+            );
+          }
+          return (
+            <MobileMarkdownChunk
+              key={`md-${index}`}
+              text={seg.text}
+              streaming={streaming && isLast}
+              superseded={superseded}
+              onOpenLink={resolvedOpenLink}
+            />
+          );
+        })
+      ) : (
+        <MobileMarkdownChunk
+          text={stripped}
+          streaming={streaming}
+          superseded={superseded}
+          onOpenLink={resolvedOpenLink}
+        />
+      )}
     </div>
   );
 });
@@ -690,6 +908,7 @@ export function MobileComposer({
   disabled,
   running,
   hintText,
+  topAccessory,
   onSend,
   onStop,
   onUploadFiles,
@@ -700,6 +919,7 @@ export function MobileComposer({
   disabled?: boolean;
   running?: boolean;
   hintText?: string;
+  topAccessory?: ReactNode;
   onSend: (text: string, attachments: MobileUploadedAttachment[]) => Promise<void> | void;
   onStop?: () => void;
   onUploadFiles: (files: FileList | File[]) => Promise<MobileUploadedAttachment[]>;
@@ -780,6 +1000,7 @@ export function MobileComposer({
 
   return (
     <form className="m-composer-dock" onSubmit={(e) => { void handleSubmit(e); }}>
+      {topAccessory}
       {hintText && <div className="m-composer-hint"><span>{hintText}</span></div>}
 
       {attachments.length > 0 && (
@@ -871,5 +1092,92 @@ export function MobileComposer({
         )}
       </div>
     </form>
+  );
+}
+
+/* ============================================================================
+   Shared Mobile Run Recovery / Terminal Status Card
+   ============================================================================ */
+
+export function MobileRecoveryCard({
+  status,
+  error,
+  busy = false,
+  canRetry = false,
+  onRetry,
+}: {
+  status: "failed" | "interrupted" | "stopped";
+  error?: string | null;
+  busy?: boolean;
+  canRetry?: boolean;
+  onRetry?: () => Promise<void> | void;
+}) {
+  const { tr } = useI18n();
+  const [retrying, setRetrying] = useState(false);
+
+  const handleRetry = () => {
+    if (!onRetry || busy || retrying) return;
+    setRetrying(true);
+    void Promise.resolve(onRetry()).finally(() => setRetrying(false));
+  };
+
+  if (status === "stopped") {
+    return (
+      <div className="m-recovery-card is-muted" role="status">
+        <div className="m-recovery-head">
+          <span className="m-pill is-muted">{tr("已停止", "Stopped")}</span>
+          <span className="m-recovery-desc">
+            {error?.trim() || tr("已停止本轮回复，可继续补充或重试。", "Stopped this reply. You can add instructions or retry.")}
+          </span>
+        </div>
+        {canRetry && onRetry && (
+          <div className="m-recovery-actions">
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              disabled={busy || retrying}
+              onClick={handleRetry}
+            >
+              {retrying ? tr("重试中…", "Retrying…") : tr("重试", "Retry")}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const info = classifyRuntimeAnomaly(status, error);
+  return (
+    <section
+      className="m-recovery-card"
+      data-tone={info.severity}
+      aria-label={info.title}
+    >
+      <div className="m-recovery-head">
+        <span className={`m-pill ${info.severity === "error" ? "is-danger" : "is-warn"}`}>
+          {info.pillLabel}
+        </span>
+        <strong className="m-recovery-title">{info.title}</strong>
+      </div>
+      <p className="m-recovery-desc">{info.description}</p>
+      {info.technicalDetail && (
+        <details className="m-recovery-details">
+          <summary>{tr("查看技术详情", "View technical details")}</summary>
+          <pre>{info.technicalDetail}</pre>
+        </details>
+      )}
+      {canRetry && onRetry && (
+        <div className="m-recovery-actions">
+          <button
+            type="button"
+            className="m-btn m-btn-primary m-btn-sm"
+            disabled={busy || retrying}
+            onClick={handleRetry}
+          >
+            {retrying ? tr("恢复中…", "Resuming…") : info.primaryLabel}
+          </button>
+        </div>
+      )}
+    </section>
   );
 }

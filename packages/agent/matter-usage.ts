@@ -1,8 +1,23 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { MatterTokenBreakdown, MatterUsage, RunStatus, RunUsage } from "./protocol.ts";
+import {
+  CROSS_TURN_RESUMABLE_APPROVAL_KINDS,
+  type ApprovalActionKind,
+  type ApprovalStatus,
+  type MatterTokenBreakdown,
+  type MatterUsage,
+  type RunStatus,
+  type RunUsage,
+} from "./protocol.ts";
 
 type Interval = { start: number; end: number };
 type RunRow = Interval & { id: string; agentId: string | null; status: RunStatus; lastActivity: number | null };
+type ApprovalRow = {
+  runId: string | null;
+  actionKind: ApprovalActionKind;
+  status: ApprovalStatus;
+  start: number;
+  resolvedAt: number | null;
+};
 type LedgerRow = {
   runId: string | null;
   agentId: string | null;
@@ -36,7 +51,7 @@ function breakdown(db: DatabaseSync, totals: Totals, table: "agents" | "runtime_
 /** Read only the hovered tree. The conversation page omits older turns and superseded attempts. */
 export function readMatterUsage(
   db: DatabaseSync, rootId: string, now: number,
-  readActivity: (runId: string) => { runtimeProviderId?: string; usage?: RunUsage },
+  readActivities: (runIds: string[]) => Map<string, { runtimeProviderId?: string; usage?: RunUsage }>,
 ): MatterUsage {
   const runs = db.prepare(`WITH tree AS (
       SELECT id, run_id FROM background_tasks WHERE id = ? OR root_task_id = ?
@@ -53,17 +68,26 @@ export function readMatterUsage(
   const ledger = db.prepare(`SELECT run_id AS runId, agent_id AS agentId, provider_id AS providerId,
       input_tokens + output_tokens AS tokens, duration_ms AS duration, created_at AS end
     FROM usage_ledger WHERE root_task_id = ? ORDER BY created_at, rowid`).all(rootId) as LedgerRow[];
-  const approvals = db.prepare(`SELECT run_id AS runId, created_at AS start, COALESCE(resolved_at, ?) AS end
-    FROM approval_requests WHERE root_task_id = ? AND run_id IS NOT NULL ORDER BY created_at`)
-    .all(now, rootId) as (Interval & { runId: string })[];
+  const approvals = db.prepare(`WITH tree AS (
+      SELECT id FROM background_tasks WHERE id = ? OR root_task_id = ?
+    )
+    SELECT run_id AS runId, action_kind AS actionKind, status, created_at AS start, resolved_at AS resolvedAt
+    FROM approval_requests
+    WHERE root_task_id = ? OR task_id IN (SELECT id FROM tree)
+    ORDER BY created_at`)
+    .all(rootId, rootId, rootId) as ApprovalRow[];
   const waits = new Map<string, Interval[]>();
   for (const row of approvals) {
+    if (!row.runId) continue;
+    const end = row.resolvedAt ?? now;
+    if (end <= row.start) continue;
     const list = waits.get(row.runId) ?? [];
-    list.push(row);
+    list.push({ start: row.start, end });
     waits.set(row.runId, list);
   }
 
   const intervals: Interval[] = [];
+  const runState = new Map<string, { status: RunStatus; end: number }>();
   const providers: Totals = new Map();
   const agents: Totals = new Map();
   let totalTokens = 0;
@@ -84,11 +108,22 @@ export function readMatterUsage(
     if (entry.runId && !entry.tokens && byRun.has(entry.runId)) continue;
     byRun.set(entry.runId ?? byRun.size, entry);
   }
+  // Batch-load activity events for all runs that lack complete ledger token/provider attribution.
+  const missingActivityRunIds: string[] = [];
+  for (const run of runs) {
+    const entry = byRun.get(run.id);
+    if (!(entry?.tokens && entry.providerId)) missingActivityRunIds.push(run.id);
+  }
+  const activityByRun = missingActivityRunIds.length > 0
+    ? readActivities(missingActivityRunIds)
+    : new Map<string, { runtimeProviderId?: string; usage?: RunUsage }>();
+
   for (const run of runs) {
     const entry = byRun.get(run.id);
     byRun.delete(run.id);
     // Crash recovery stamps updated_at at next launch. A normal interruption has a final ledger entry.
     const end = run.status === "interrupted" && !entry ? run.lastActivity ?? run.start : run.end;
+    runState.set(run.id, { status: run.status, end });
     // Remove only this run's pauses before merging parallel work. A sibling can keep working.
     let start = run.start;
     for (const wait of waits.get(run.id) ?? []) {
@@ -99,7 +134,7 @@ export function readMatterUsage(
     if (end > start) intervals.push({ start, end });
 
     // Live runs have no ledger yet. Reuse the turn's cumulative snapshots, never add them together.
-    const activity = entry?.tokens && entry.providerId ? undefined : readActivity(run.id);
+    const activity = entry?.tokens && entry.providerId ? undefined : activityByRun.get(run.id);
     const tokens = entry?.tokens || ((activity?.usage?.inputTokens ?? 0) + (activity?.usage?.outputTokens ?? 0));
     record(tokens, entry?.providerId || activity?.runtimeProviderId || "", entry?.agentId || run.agentId || "");
   }
@@ -107,9 +142,43 @@ export function readMatterUsage(
     record(entry.tokens, entry.providerId ?? "", entry.agentId ?? "");
     if (entry.duration > 0) intervals.push({ start: entry.end - entry.duration, end: entry.end });
   }
+
+  // Measure only explicit human-intervention waits (approvals, decisions, takeovers, secrets, capability grants),
+  // never idle gaps between normally completed turns or crash-to-restart recovery gaps.
+  const humanWaitIntervals: Interval[] = [];
+  let waitingForHuman = false;
+  for (const row of approvals) {
+    const runMeta = row.runId ? runState.get(row.runId) : undefined;
+    if (row.status === "approved" || row.status === "rejected") {
+      if (row.resolvedAt !== null && row.resolvedAt > row.start) {
+        humanWaitIntervals.push({ start: row.start, end: row.resolvedAt });
+      }
+      continue;
+    }
+    if (row.status === "pending") {
+      const live = !runMeta
+        || runMeta.status === "running"
+        || CROSS_TURN_RESUMABLE_APPROVAL_KINDS.has(row.actionKind);
+      const end = live ? now : Math.min(now, runMeta.end);
+      if (live) waitingForHuman = true;
+      if (end > row.start) humanWaitIntervals.push({ start: row.start, end });
+      continue;
+    }
+    // `expired`: skip legacy migration-expired budget overrides, and clamp crash-interrupted or
+    // run-bound expirations to the run's effective end while keeping cross-turn stop-while-waiting time.
+    if (row.actionKind === "budget_override" || row.resolvedAt === null) continue;
+    const clampToRunEnd = Boolean(
+      runMeta && (runMeta.status === "interrupted" || !CROSS_TURN_RESUMABLE_APPROVAL_KINDS.has(row.actionKind)),
+    );
+    const end = clampToRunEnd ? Math.min(row.resolvedAt, runMeta!.end) : row.resolvedAt;
+    if (end > row.start) humanWaitIntervals.push({ start: row.start, end });
+  }
+
   return {
     durationMs: coveredTime(intervals),
+    humanWaitMs: coveredTime(humanWaitIntervals),
     running: runs.some(run => run.status === "running"),
+    waitingForHuman,
     totalTokens, unreportedRuns,
     byProvider: breakdown(db, providers, "runtime_providers"),
     byAgent: breakdown(db, agents, "agents"),

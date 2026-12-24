@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
@@ -659,9 +659,169 @@ else {
     actionKind: "external_send",
     title: "允许伙伴在 www.superun.com 向「搜索框」输入内容并提交？",
     summary: "此次操作将作用于元素 e1600。",
-    detail: { toolName: "browser_type", tabId: "tab_1", networkHost: "www.superun.com", ref: "e1600", submit: true },
+    detail: {
+      toolName: "browser_type",
+      tabId: "tab_1",
+      networkHost: "www.superun.com",
+      ref: "e1600",
+      submit: true,
+      elementLabel: "搜索框",
+      pageTitle: "工作台",
+      pageUrl: "https://www.superun.com/projects",
+    },
   });
   const submitAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.match(String(submitAp.detail.toolInput ?? ""), /"elementLabel":"搜索框"/);
+  assert.match(String(submitAp.detail.toolInput ?? ""), /"pageTitle":"工作台"/);
   engine.handle("approval_resolve", { approvalId: submitAp.id, status: "rejected", chosenOptionId: "decline" });
   assert.equal(await submitPromise, "rejected");
+});
+
+test("AgentEngine propagates host-issued ephemeral secret paths to AI reviewer and routes async_command_start through unified gate once", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-ephemeral-and-async-gate-");
+  const seenPrompts = [];
+  const promptLog = join(dir, "prompts.log");
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
+  process.exit(0);
+}
+const pArg = args.find((a) => a.startsWith("-p="))?.slice(3) || "";
+let stdinBuf = "";
+const finish = (prompt) => {
+  appendFileSync(${JSON.stringify(promptLog)}, prompt + "\\n===PROMPT_SEP===\\n");
+  process.stdout.write(JSON.stringify({
+    type: "result",
+    result: JSON.stringify({
+      decision: "allow",
+      riskLevel: "low",
+      reversible: true,
+      reason: "本轮刚授权的临时密钥校验与后台测试命令安全可控。",
+      whatItDoes: "校验临时凭据并运行后台测试。",
+      impact: "仅限本机测试，无明文输出。",
+      checkFocus: "确认不打印明文密钥。",
+    }),
+  }) + "\\n");
+  process.exit(0);
+};
+if (pArg) finish(pArg);
+else {
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (c) => { stdinBuf += c; });
+  process.stdin.on("end", () => finish(stdinBuf));
+}
+`);
+
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:dev",
+    slug: "dev",
+    name: "研发伙伴",
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "auto_approve",
+  });
+  const ch = engine.handle("channel_create", { kind: "team", title: "临时密钥与后台命令测试", primaryAgentId: agent.id });
+  const { id: runId } = store.begin(
+    { requestId: "req-eph-1", channelId: ch.id, agentId: agent.id },
+    "验收临时 API Key 并执行后台测试命令",
+  );
+  const ac = new AbortController();
+  engine.foregroundRuns.set(ch.id, {
+    id: runId,
+    channelId: ch.id,
+    agentId: agent.id,
+    executionSafetyMode: "auto_approve",
+    externalAbort: ac,
+    latestIntentText: "验收临时 API Key 并执行后台测试命令",
+    authorizedDirs: [dir],
+  });
+  onCleanup(() => {
+    ac.abort();
+    engine.foregroundRuns.delete(ch.id);
+  });
+
+  // 1. User fulfills a secret_input card with an ephemeral secret file
+  const secretCard = engine.orchestrator.requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "secret_input",
+    title: "录入测试模型 API Key",
+    detail: { fields: [{ key: "model_api_key", label: "API Key" }] },
+  });
+  const secretAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  const ephemeralPath = join(dir, "ephemeral-model-key.secret");
+  engine.handle("approval_resolve", {
+    approvalId: secretAp.id,
+    status: "approved",
+    chosenOptionId: "secret_saved",
+    secretFulfilled: {
+      targetKind: "ephemeral_secret",
+      ephemeralHandleId: "eph-handle-1",
+      secretFiles: { model_api_key: ephemeralPath },
+      expiresInSeconds: 600,
+    },
+  });
+  assert.equal(await secretCard, "approved");
+
+  // 2. Calling async_command_start via LocalMcpBridge during the active run routes through unified gate ONCE
+  //    and passes the host-authorized ephemeral secret path to the AI reviewer!
+  const issued = await engine.mcp.issueToken({
+    runId,
+    channelId: ch.id,
+    agentId: agent.id,
+    role: "member",
+    agent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const rpcRes = await fetch(issued.url, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${issued.token}` },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "async_command_start",
+        arguments: {
+          command: `test -r "${ephemeralPath}" && echo OK`,
+          label: "Verify ephemeral secret readiness",
+          wakeOnComplete: false,
+        },
+      },
+    }),
+  });
+  const rpcJson = await rpcRes.json();
+  assert.equal(rpcJson.error, undefined, `expected async_command_start to succeed: ${JSON.stringify(rpcJson)}`);
+  const toolResult = JSON.parse(rpcJson.result.content[0].text);
+  assert.equal(toolResult.ok, true);
+
+  // Confirm the AI reviewer ran once and received the host-issued ephemeral secret path
+  const rawPrompts = readFileSync(promptLog, "utf8").split("===PROMPT_SEP===").map((s) => s.trim()).filter(Boolean);
+  seenPrompts.push(...rawPrompts);
+  assert.equal(seenPrompts.length, 1, "async_command_start should be evaluated by AI reviewer exactly once");
+  assert.match(seenPrompts[0], /本轮用户刚授权的临时凭据路径/);
+  assert.ok(seenPrompts[0].includes(ephemeralPath), "AI reviewer prompt must include the exact ephemeral secret path");
+  // Wait briefly for the short background echo command to exit cleanly before tempdir cleanup
+  await new Promise((r) => setTimeout(r, 150));
 });

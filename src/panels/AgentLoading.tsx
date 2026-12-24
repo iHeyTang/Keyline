@@ -31,12 +31,12 @@ export function AgentLoading({
             <span className="agent-loading-bone is-name" />
           </div>
           <div className="agent-loading-lines">
-            <span className="agent-loading-bone" style={{ width: "86%" }} />
-            <span className="agent-loading-bone" style={{ width: "95%" }} />
-            <span className="agent-loading-bone" style={{ width: "56%" }} />
+            <span className="agent-loading-bone" style={{ width: "84%" }} />
+            <span className="agent-loading-bone" style={{ width: "93%" }} />
+            <span className="agent-loading-bone" style={{ width: "54%" }} />
           </div>
         </div>
-        <div className="agent-loading-turn is-user is-secondary" style={{ "--agent-shimmer-delay": "180ms" } as CSSProperties}>
+        <div className="agent-loading-turn is-user" style={{ "--agent-shimmer-delay": "180ms" } as CSSProperties}>
           <span className="agent-loading-bone is-bubble-sm" />
         </div>
         <div className="agent-loading-turn is-assistant is-secondary" style={{ "--agent-shimmer-delay": "270ms" } as CSSProperties}>
@@ -45,17 +45,12 @@ export function AgentLoading({
             <span className="agent-loading-bone is-name-sm" />
           </div>
           <div className="agent-loading-lines">
-            <span className="agent-loading-bone" style={{ width: "74%" }} />
+            <span className="agent-loading-bone" style={{ width: "72%" }} />
             <span className="agent-loading-bone" style={{ width: "42%" }} />
           </div>
         </div>
       </div>
-      <div className="agent-loading-caption">
-        <span className="agent-loading-dots" aria-hidden="true">
-          <i /><i /><i />
-        </span>
-        <span className="agent-loading-label">{label}</span>
-      </div>
+      <span className="agent-loading-sr">{label}</span>
     </div>
   );
 }

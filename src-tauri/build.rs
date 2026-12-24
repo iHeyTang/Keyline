@@ -36,6 +36,7 @@ fn main() {
             .compile("keyline_pointer_color");
         println!("cargo:rustc-link-lib=sqlite3");
         println!("cargo:rustc-link-lib=framework=CoreImage");
+        println!("cargo:rustc-link-lib=framework=CoreText");
         println!("cargo:rustc-link-lib=framework=Vision");
         println!("cargo:rustc-link-lib=framework=ImageIO");
         println!("cargo:rustc-link-lib=framework=ScreenCaptureKit");

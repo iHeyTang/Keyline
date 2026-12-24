@@ -6,6 +6,7 @@ export interface VirtualRow {
   promptId?: string;
   spaceBefore?: boolean;
   taskId?: string;
+  foldedTaskIds?: string[];
 }
 
 export interface RowAnchor {

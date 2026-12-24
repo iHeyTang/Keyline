@@ -32,7 +32,7 @@ function matter(row: Row) {
   // ledgers, full turns and documents are fetched with matter_xray / doc_get.
   summary.task = pick(task, [
     "id", "orgId", "projectId", "title", "text", "status", "createdAt", "updatedAt", "finishedAt",
-    "channelId", "ownerAgentId", "assigneeAgentId", "partnerCreation", "cloudQueued",
+    "channelId", "sourceRunId", "ownerAgentId", "assigneeAgentId", "partnerCreation", "cloudQueued",
     "scheduleId", "scheduleListMode", "scheduledAt", "automationSource",
   ]);
   if (Array.isArray(row.activeAsyncCommands)) summary.activeAsyncCommands = rows(row.activeAsyncCommands).map(command);

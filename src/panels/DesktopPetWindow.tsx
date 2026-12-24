@@ -355,6 +355,7 @@ export function DesktopPetWindow() {
     try {
       const next = await workspaceRpc<GlobalPetBundle>("channel_workspace_bundle", {
         channelId: "default",
+        hud: true,
       });
       if (!petMountedRef.current) return null;
       setBundle((prev) => (prev ? reconcileValue(prev, next) : next));
@@ -588,7 +589,7 @@ export function DesktopPetWindow() {
       && snapshotSig === lastPetSnapshotSigRef.current;
     lastPetSnapshotSigRef.current = snapshotSig;
     const hasUrgentOrQueued = bubbleQueueRef.current.length > 0 || pendingApprovalsCountRef.current > 0;
-    scheduleBundleSync(shouldRefreshImmediate, isPureTextDelta && !hasUrgentOrQueued ? 3_000 : 320);
+    scheduleBundleSync(shouldRefreshImmediate, isPureTextDelta && !hasUrgentOrQueued ? 3_500 : 800);
   }, [pushRecentCompletion, scheduleBundleSync, triggerCelebration, triggerFailureAlert]);
 
   const showTransientNotice = useCallback((msg: string) => {

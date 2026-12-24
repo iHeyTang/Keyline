@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
-import { buildMobilePartnerRows, formatMobileTime } from "./mobile-helpers.ts";
+import { buildMobilePartnerRows, formatMobileTime, isMobileChannelUnread } from "./mobile-helpers.ts";
 import {
   MobileNavBar,
   PartnersTabIcon,
@@ -129,7 +129,7 @@ export function MobilePartnersTab({
       ) : (
         <div className="m-flat-list">
           {partners.map((row) => {
-            const { agent, directChannel, liveStatus, lastActivityAt } = row;
+            const { agent, directChannel, liveStatus, lastActivityAt, hasUnread } = row;
             const channelId = directChannel?.id || `channel:${agent.id}`;
             const dotState = liveStatus.isBusy ? "busy" : undefined;
 
@@ -138,6 +138,7 @@ export function MobilePartnersTab({
                 key={agent.id}
                 type="button"
                 className="m-flat-row has-avatar"
+                data-unread={hasUnread || undefined}
                 onClick={() =>
                   onOpenChat({
                     channelId,
@@ -156,7 +157,15 @@ export function MobilePartnersTab({
                 <div className="m-cell-body">
                   <div className="m-cell-top">
                     <span className="m-cell-title">{agent.name}</span>
-                    <span className="m-cell-time">{formatMobileTime(lastActivityAt)}</span>
+                    <span className="m-cell-time-group">
+                      {hasUnread && (
+                        <span
+                          className="m-unread-dot"
+                          aria-label={tr("有未读回复", "Unread reply")}
+                        />
+                      )}
+                      <span className="m-cell-time">{formatMobileTime(lastActivityAt)}</span>
+                    </span>
                   </div>
                   <div className="m-cell-top" style={{ gap: 6 }}>
                     <span className="m-cell-sub">
@@ -191,11 +200,13 @@ export function MobilePartnersTab({
           <div className="m-list-group">
             {topicChannels.slice(0, 20).map((ch) => {
               const ag = ch.primaryAgentId ? store.agentsById.get(ch.primaryAgentId) : undefined;
+              const unread = isMobileChannelUnread(ch);
               return (
                 <button
                   key={ch.id}
                   type="button"
                   className="m-list-cell"
+                  data-unread={unread || undefined}
                   onClick={() =>
                     onOpenChat({
                       channelId: ch.id,
@@ -208,7 +219,15 @@ export function MobilePartnersTab({
                   <div className="m-cell-body">
                     <div className="m-cell-top">
                       <span className="m-cell-title">{ch.title || tr("未命名对话", "Untitled Topic")}</span>
-                      <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
+                      <span className="m-cell-time-group">
+                        {unread && (
+                          <span
+                            className="m-unread-dot"
+                            aria-label={tr("有未读回复", "Unread reply")}
+                          />
+                        )}
+                        <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
+                      </span>
                     </div>
                     {ag && <span className="m-cell-sub">@{ag.name}</span>}
                   </div>

@@ -143,3 +143,46 @@ test("Built-in settings show one shared percentage and run counts without exposi
     assert.doesNotMatch(old, /101|Vista|额度已用完|Limit reached/);
   }
 });
+
+test("Built-in settings display prepaid compute balance and optional free trial without exposing cloud models", async () => {
+  const { KeylineRuntimePanel } = await loadUi();
+  const baseQuota = {
+    coverage: "live_quota",
+    modelCatalog: { cloudDefault: "v", models: [{ id: "v", displayName: "Vista" }] },
+    localUsage: { todayRuns: 2, monthRuns: 8 },
+    windows: [{ id: "weekly-tokens", used: 0, remaining: 50_000_000, limit: 50_000_000, remainingPercent: 100 }],
+    prepaid: {
+      balanceTokens: 50_000_000, balanceCny: 50,
+      paidTokens: 40_000_000, paidCny: 40,
+      bonusTokens: 10_000_000, bonusCny: 10,
+      expiringBonusTokens: 0, nextBonusExpiresAt: null,
+    },
+    freeAllowance: {
+      enabled: true, limitTokens: 200_000, usedTokens: 50_000, remainingTokens: 150_000,
+      remainingPercent: 75, resetPeriodDays: 7, resetsAt: null,
+    },
+  };
+  const render = (patch = {}) => renderToStaticMarkup(React.createElement(KeylineRuntimePanel, {
+    provider: available, quota: { ...baseQuota, ...patch }, busy: false, resetText: "08:00",
+  }));
+  const withTrial = render();
+  assert.match(withTrial, /¥50\.00/);
+  assert.match(withTrial, /¥40\.00/);
+  assert.match(withTrial, /¥10\.00/);
+  assert.match(withTrial, /75%/);
+  assert.doesNotMatch(withTrial, /Vista|Token|余额不足|Low balance/);
+
+  const noTrialExhausted = render({
+    prepaid: {
+      balanceTokens: 0, balanceCny: 0, paidTokens: 0, paidCny: 0,
+      bonusTokens: 0, bonusCny: 0, expiringBonusTokens: 0, nextBonusExpiresAt: null,
+    },
+    freeAllowance: {
+      enabled: false, limitTokens: 0, usedTokens: 0, remainingTokens: 0,
+      remainingPercent: 0, resetPeriodDays: 7, resetsAt: null,
+    },
+  });
+  assert.match(noTrialExhausted, /¥0\.00/);
+  assert.match(noTrialExhausted, /余额不足|Low balance/);
+  assert.doesNotMatch(noTrialExhausted, /role="meter"/);
+});

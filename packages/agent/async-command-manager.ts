@@ -341,7 +341,7 @@ export function buildAsyncCommandWakeupPrompt(job: AsyncCommandJobSnapshot): str
   } else {
     sections.push("（命令未产生标准输出或错误输出。）");
   }
-  sections.push("请直接基于本次命令结果继续推进后续步骤并向用户汇报进展；如还有新的长耗时命令需要等待，可再次调用 `async_command_start` 后结束本轮。");
+  sections.push("请直接基于本次命令结果继续推进后续步骤：若还有新的长耗时命令需要等待，调用 `async_command_start` 后只需用一句话简述当前进展与正在执行的任务即可结束本轮（无需展开长篇阶段汇报）；全部完成后再向用户输出完整交付。");
   return sections.join("\n\n");
 }
 

@@ -1,5 +1,5 @@
 import type { RunTrace, Snapshot } from "../../packages/agent/protocol.ts";
-import { deviceDisplayName, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation.ts";
+import { deviceDisplayName, isRemoteAccessBlocked, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation.ts";
 import { tr } from "../shared/i18n.ts";
 import { DIRECT_WORKSPACE_COMMAND_MAP, OFFLINE_WORKSPACE_METHODS, downloadArtifactInBrowser, pickBrowserFiles } from "../shared/remote-commands.ts";
 import { nativeComputerMenu } from "../shared/workstation-presentation.ts";
@@ -99,7 +99,7 @@ export class RemoteSession {
   update(props: RemoteWorkbenchProps) {
     const { status, device } = props;
     const { serverUrl, userId, targetDeviceId } = this.target;
-    if (!status.signedIn || status.personalCloudEnabled === false || status.serverUrl !== serverUrl
+    if (!status.signedIn || isRemoteAccessBlocked(status) || status.serverUrl !== serverUrl
       || status.user?.id !== userId || device.deviceId !== targetDeviceId
       || !otherComputers(status).some(d => d.deviceId === targetDeviceId)) {
       this.dispose();

@@ -68,6 +68,8 @@ const AUTO_RESUME_SCHEDULE_LEGACY_RE = /^已到约定时间(?:（备注：(.+?)�
 const PLAN_REVIEW_LEGACY_RE = /^老板(已批准|退回修改)文档「(.+?)」\(v(\d+)\)(?:[，,]?\s*(?:补充说明|修改意见)：([\s\S]+))?/;
 const RETRY_RUNTIME_LEGACY_RE = /^换用「(.+?)」(?:基于同一上下文重新推进|重做：([\s\S]+))/;
 const DECISION_ECHO_LEGACY_RE = /^针对决策卡「(.+?)」，老板选择了「(.+?)」(?:\(([^)]+)\))?/;
+const ASYNC_COMMAND_LEGACY_RE = /^【Keyline 异步后台命令完成通知】/;
+const ASYNC_WAKEUP_LEGACY_RE = /^【Keyline 长周期异步唤醒通知】/;
 const SYSTEM_REVIEW_PROMPT_LEGACY_RE = /^(?:请审校任务「|你正在以独立审校身份执行「)/;
 
 function asTrimmedString(val: unknown): string | undefined {
@@ -140,6 +142,8 @@ export function isSyntheticBossInstructionItem(ev: MatterTimelineItem): boolean 
     || CONTINUE_AFTER_DEP_LEGACY_RE.test(body)
     || RETRY_RUNTIME_LEGACY_RE.test(body)
     || DECISION_ECHO_LEGACY_RE.test(body)
+    || ASYNC_COMMAND_LEGACY_RE.test(body)
+    || ASYNC_WAKEUP_LEGACY_RE.test(body)
   );
 }
 
@@ -402,11 +406,29 @@ function classifyBossInstruction(
     };
   }
 
-  // 4. Waiting auto-resume (dependency completed, scheduled reminder arrived, async wakeup watch, or host async command finished).
-  if (triggerKind === "async_wakeup_triggered") {
+  // 4. Waiting auto-resume (dependency completed, scheduled reminder arrived, async wakeup watch, host async command finished, or silent routine continuity).
+  if (triggerKind === "silent_continuity_advance" || meta?.silentContinuity === true) {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    const nextStepLabel = asTrimmedString(meta?.nextStepLabel);
+    return {
+      kind: "system_notice",
+      icon: "spark",
+      tone: "muted",
+      label: triggerLabel || (
+        nextStepLabel
+          ? tr("已自动衔接：{step}", "Auto-continued: {step}", { step: nextStepLabel })
+          : tr("已自动衔接下一步", "Auto-continued to next step")
+      ),
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
+  if (triggerKind === "async_wakeup_triggered" || ASYNC_WAKEUP_LEGACY_RE.test(body)) {
     const triggerLabel = asTrimmedString(meta?.triggerLabel);
     const reason = asTrimmedString(meta?.wakeupTriggerReason);
-    const isWarn = reason === "timeout" || reason === "error_threshold";
+    const isWarn = reason === "timeout" || reason === "error_threshold"
+      || (!reason && /超时唤醒|探测异常/.test(body));
     return {
       kind: "system_notice",
       icon: isWarn ? "alert" : "clock",
@@ -421,10 +443,11 @@ function classifyBossInstruction(
     };
   }
 
-  if (triggerKind === "async_command_completed") {
+  if (triggerKind === "async_command_completed" || ASYNC_COMMAND_LEGACY_RE.test(body)) {
     const triggerLabel = asTrimmedString(meta?.triggerLabel);
     const cmdStatus = asTrimmedString(meta?.asyncCommandStatus);
-    const isAbnormal = cmdStatus === "failed" || cmdStatus === "timed_out";
+    const isAbnormal = cmdStatus === "failed" || cmdStatus === "timed_out"
+      || (!cmdStatus && /执行失败|超时终止/.test(body));
     return {
       kind: "system_notice",
       icon: isAbnormal ? "alert" : "clock",
@@ -463,6 +486,18 @@ function classifyBossInstruction(
       icon: "clock",
       tone: "accent",
       label: triggerLabel || fallbackLabel,
+      ...(body ? { detail: body } : {}),
+      displayAt,
+    };
+  }
+
+  if (triggerKind === "signal_flow_wake") {
+    const triggerLabel = asTrimmedString(meta?.triggerLabel);
+    return {
+      kind: "system_notice",
+      icon: "spark",
+      tone: "accent",
+      label: triggerLabel || tr("订阅信号已触发，已自动续跑", "Signal flow triggered; auto-resumed"),
       ...(body ? { detail: body } : {}),
       displayAt,
     };
@@ -561,6 +596,34 @@ export function classifyMatterTimelineItem(
   };
 
   if (ev.kind === "followup") {
+    // When a completed intermediate follow-up turn was intercepted by silent routine continuity,
+    // fold it into a quiet, click-to-expand milestone hairline so the user sees one clean final delivery.
+    const isCompletedFollowup = ev.subKind === "followup_completed" || ev.metadata?.status === "completed";
+    if (isCompletedFollowup && ev.taskId) {
+      const supersedingMail = timeline.find((other) => (
+        other.kind === "mail"
+        && other.subKind === "boss_instruction"
+        && other.metadata?.triggerKind === "silent_continuity_advance"
+        && asTrimmedString(other.metadata?.supersededTaskId) === ev.taskId
+      ));
+      if (supersedingMail) {
+        const triggerLabel = asTrimmedString(supersedingMail.metadata?.triggerLabel);
+        const nextStepLabel = asTrimmedString(supersedingMail.metadata?.nextStepLabel);
+        const label = triggerLabel || (
+          nextStepLabel
+            ? tr("阶段已完成 · 自动继续：{step}", "Step done · continuing: {step}", { step: nextStepLabel })
+            : tr("阶段已完成 · 已自动衔接下一步", "Step done · auto-continued")
+        );
+        return {
+          kind: "system_notice",
+          icon: "spark",
+          tone: "muted",
+          label,
+          ...(ev.body?.trim() ? { detail: ev.body.trim() } : {}),
+          displayAt: ev.at,
+        };
+      }
+    }
     return { kind: "followup" };
   }
 
@@ -697,6 +760,19 @@ export function classifyMatterTimelineItem(
 
   // `ev.kind === "mail"`
   if (ev.subKind === "boss_instruction") {
+    if (ev.metadata?.triggerKind === "silent_continuity_advance") {
+      const supersededTaskId = asTrimmedString(ev.metadata?.supersededTaskId);
+      if (supersededTaskId && supersededTaskId !== ctx.rootTaskId) {
+        const alreadyFoldedIntoFollowup = timeline.some((other) => (
+          other.kind === "followup"
+          && other.taskId === supersededTaskId
+          && (other.subKind === "followup_completed" || other.metadata?.status === "completed")
+        ));
+        if (alreadyFoldedIntoFollowup) {
+          return { kind: "hidden" };
+        }
+      }
+    }
     return classifyBossInstruction(ev, decisionById, decisions);
   }
 

@@ -22,7 +22,7 @@ const directory = new URL("./runtime-icons/", import.meta.url);
 const artwork = readdirSync(directory).filter(name => /\.(svg|png)$/.test(name));
 const component = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), component, component.exports);
-const { RuntimeEngineIcon, resolveRuntimeEngineBrand } = component.exports;
+const { RuntimeEngineIcon, resolveRuntimeEngineBrand, resolveRuntimeEngineIconDescriptor } = component.exports;
 const render = (provider, props) => renderToStaticMarkup(React.createElement(RuntimeEngineIcon, { provider, ...props }));
 
 test("every catalog tool renders distinct, locally bundled artwork at picker and setup sizes", () => {
@@ -58,10 +58,28 @@ test("Grok Build, Antigravity, Kimi Code and generic providers resolve by identi
   }
 });
 
-test("SVG artwork has no letter badges, active content or external dependencies", () => {
+test("resolveRuntimeEngineIconDescriptor covers all catalog and inline icons with dark-surface metadata", () => {
+  for (const entry of ACTIVE_RUNTIME_CATALOG) {
+    const desc = resolveRuntimeEngineIconDescriptor(entry);
+    assert.equal(desc.brand, entry.preset);
+    assert.ok(desc.src.startsWith("data:image/"), `${entry.preset} should resolve to bundled asset`);
+  }
+  assert.equal(resolveRuntimeEngineIconDescriptor({ preset: "agy" }).viewBox, "2.5 2.5 19 19");
+  assert.equal(resolveRuntimeEngineIconDescriptor({ preset: "dsh" }).ink, true);
+  assert.equal(resolveRuntimeEngineIconDescriptor({ preset: "qwen" }).mutedInDark, true);
+  for (const preset of ["keyline", "acp", "custom"]) {
+    const desc = resolveRuntimeEngineIconDescriptor({ preset });
+    assert.equal(desc.brand, preset);
+    assert.match(desc.src, /^data:image\/svg\+xml;charset=utf-8,/);
+  }
+});
+
+test("SVG artwork has explicit dimensions, viewBox, and no letter badges, active content or external dependencies", () => {
   for (const file of artwork.filter(name => name.endsWith(".svg"))) {
     const svg = readFileSync(new URL(file, directory), "utf8");
     assert.match(svg, /<svg\b[^>]*\bviewBox=/, file);
+    assert.match(svg, /<svg\b[^>]*\bwidth=/, file);
+    assert.match(svg, /<svg\b[^>]*\bheight=/, file);
     assert.doesNotMatch(svg, /<(?:text|script|foreignObject|iframe|object)\b|\son\w+=|@import/i, file);
     assert.doesNotMatch(svg, /\bhref=["'](?!#|data:image\/png;base64,)|url\((?!#)/i, file);
   }

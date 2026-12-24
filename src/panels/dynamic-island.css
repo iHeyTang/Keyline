@@ -4,6 +4,12 @@
    -------------------------------------------------------------------------- */
 
 :root[data-window="dynamic-island"],
+:root[data-window="dynamic-island"][data-keyline-appearance] {
+  --runtime-icon-ink: invert(1);
+  --runtime-icon-muted: contrast(.72) brightness(1.65);
+}
+
+:root[data-window="dynamic-island"],
 :root[data-window="dynamic-island"] body,
 :root[data-window="dynamic-island"] #root {
   width: 100%;
@@ -250,7 +256,15 @@
 }
 
 .di-dot[data-pulse="true"] {
+  will-change: transform, opacity;
   animation: diPulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .di-dot[data-pulse="true"],
+  .di-spin {
+    animation: none !important;
+  }
 }
 
 @keyframes diPulse {
@@ -325,6 +339,15 @@
   color: rgba(245, 247, 250, 0.92);
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.di-compact-chip-engine {
+  gap: 4px;
+}
+
+.di-compact-engine-icon {
+  display: block;
+  flex-shrink: 0;
 }
 
 .di-compact-label {
@@ -1054,6 +1077,18 @@
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
 }
 
+.di-qb-tile[data-pill-focus="true"] {
+  box-shadow:
+    inset 0 1px 0 rgba(100, 210, 255, 0.24),
+    inset 0 0 0 0.5px rgba(100, 210, 255, 0.18);
+}
+
+.di-qb-tile[data-pill-focus="true"]:is(:hover, [data-passive-hover="true"]) {
+  box-shadow:
+    inset 0 1px 0 rgba(100, 210, 255, 0.34),
+    inset 0 0 0 0.5px rgba(100, 210, 255, 0.28);
+}
+
 .di-qb-head {
   display: flex;
   align-items: center;
@@ -1061,6 +1096,57 @@
   gap: 8px;
   min-width: 0;
   flex-shrink: 0;
+}
+
+.di-qb-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.di-qb-focus-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #64d2ff;
+  box-shadow: 0 0 6px rgba(100, 210, 255, 0.65);
+  flex-shrink: 0;
+}
+
+.di-qb-pin-btn {
+  border: none;
+  background: transparent;
+  color: rgba(235, 235, 245, 0.42);
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.di-qb-tile:is(:hover, [data-passive-hover="true"]) .di-qb-pin-btn {
+  color: rgba(235, 235, 245, 0.72);
+}
+
+.di-qb-pin-btn:is(:hover, [data-passive-hover="true"]) {
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+}
+
+.di-qb-pin-btn[data-pinned="true"] {
+  background: rgba(10, 132, 255, 0.22);
+  color: #64d2ff;
+}
+
+.di-qb-pin-btn[data-pinned="true"]:is(:hover, [data-passive-hover="true"]) {
+  background: rgba(10, 132, 255, 0.36);
+  color: #ffffff;
 }
 
 .di-qb-engine {
@@ -1316,6 +1402,11 @@
   fill: none;
   stroke: rgba(255, 255, 255, 0.12);
 }
+
+.di-compact-chip .di-ring-track[data-tone="ok"] { stroke: rgba(48, 209, 88, 0.22); }
+.di-compact-chip .di-ring-track[data-tone="accent"] { stroke: rgba(10, 132, 255, 0.22); }
+.di-compact-chip .di-ring-track[data-tone="warn"] { stroke: rgba(255, 159, 10, 0.22); }
+.di-compact-chip .di-ring-track[data-tone="danger"] { stroke: rgba(255, 69, 58, 0.22); }
 
 .di-ring-arc {
   fill: none;

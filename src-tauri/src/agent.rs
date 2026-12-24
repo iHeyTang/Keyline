@@ -1558,7 +1558,15 @@ impl Client {
                 .is_some_and(|runs| {
                     runs.iter()
                         .any(|run| run.get("status").and_then(Value::as_str) == Some("running"))
-                });
+                })
+                || payload
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tasks| {
+                        tasks
+                            .iter()
+                            .any(|task| task.get("status").and_then(Value::as_str) == Some("running"))
+                    });
             let is_visible = |label: &str| {
                 self.app
                     .get_webview_window(label)
@@ -2333,6 +2341,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "approval_create",
     "approval_resolve",
     "approvals_list",
+    "working_routines_list",
+    "working_routine_upsert",
+    "working_routine_delete",
     "run_logs",
     "run_trace",
     "run_tool_image_resolve",

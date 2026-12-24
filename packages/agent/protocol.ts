@@ -215,6 +215,110 @@ export interface MatterScopeDriftSuggestion {
   detectedAt: number;
 }
 
+export type WorkingRoutineRiskTier =
+  | "reversible"
+  | "external_collab"
+  | "irreversible_prod";
+
+export type WorkingRoutineStepAutonomy =
+  | "auto"
+  | "human_checkpoint"
+  | "async_wait";
+
+export type WorkingRoutineIntentKind =
+  | "bugfix"
+  | "feature_dev"
+  | "delivery"
+  | "ops"
+  | "qa_only"
+  | "other";
+
+export type WorkingRoutineSource =
+  | "observed"
+  | "user_stated"
+  | "hybrid";
+
+export type WorkingRoutineStatus =
+  | "learning"
+  | "active"
+  | "paused";
+
+export type WorkingRoutineStepExecutionMode =
+  | "owner_continue"
+  | "fresh_verify"
+  | "peer_handoff";
+
+export interface WorkingRoutineStepExecutionHint {
+  mode?: WorkingRoutineStepExecutionMode;
+  requireIndependentVerify?: boolean;
+  verifyCommandHint?: string;
+  wakeupHint?: string;
+}
+
+export interface WorkingRoutineStep {
+  id: string;
+  label: string;
+  goal: string;
+  condition?: string;
+  autonomy: WorkingRoutineStepAutonomy;
+  riskTier: WorkingRoutineRiskTier;
+  executionHint?: WorkingRoutineStepExecutionHint;
+  autoConfirmedCount: number;
+  userPinned?: boolean;
+  lastInterruptedAt?: number;
+}
+
+export interface WorkingRoutine {
+  id: string;
+  orgId: string;
+  projectId?: string;
+  title: string;
+  intentKinds: WorkingRoutineIntentKind[];
+  triggerSummary: string;
+  projectFacts?: Record<string, string>;
+  steps: WorkingRoutineStep[];
+  source: WorkingRoutineSource;
+  evidenceMatterIds: string[];
+  confidence: number;
+  status: WorkingRoutineStatus;
+  createdAt: number;
+  updatedAt: number;
+  lastMatchedAt?: number;
+}
+
+export type MatterExecutionTrackStepStatus =
+  | "pending"
+  | "active"
+  | "waiting_external"
+  | "waiting_human"
+  | "done"
+  | "skipped";
+
+export interface MatterExecutionTrackStep {
+  stepId: string;
+  label: string;
+  status: MatterExecutionTrackStepStatus;
+  autonomy: WorkingRoutineStepAutonomy;
+  attempts: number;
+  evidence?: string;
+  updatedAt: number;
+}
+
+export interface MatterExecutionTrack {
+  version: number;
+  routineId?: string;
+  routineTitle?: string;
+  intentKind: WorkingRoutineIntentKind;
+  activeStepId?: string;
+  steps: MatterExecutionTrackStep[];
+  waveStartedAt: number;
+  autoContinueCount: number;
+  lastEvaluatedTaskId?: string;
+  lastReplyFingerprint?: string;
+  stagnantCount?: number;
+  updatedAt: number;
+}
+
 export interface MatterWorkingLedger {
   version: number;
   activeFocusItemId?: string;
@@ -227,6 +331,8 @@ export interface MatterWorkingLedger {
   scopeDrift?: MatterScopeDriftSuggestion;
   /** Dismissed scope drift IDs so routine re-curations do not repeatedly re-surface the same alert. */
   dismissedDriftIds?: string[];
+  /** Silent runtime execution track for routine continuity and anti-premature-stop orchestration. */
+  executionTrack?: MatterExecutionTrack;
   /** True when ephemerally hydrated from historical turns before being explicitly persisted. */
   derived?: boolean;
   /** Metadata about the last System Assistant curation pass that converged this overview. */
@@ -301,6 +407,17 @@ export type ApprovalActionKind =
   | "browser_takeover"
   | "secret_input"
   | "capability_grant";
+
+/**
+ * Approval kinds that intentionally remain pending after a turn exits so the user can
+ * finish logging in, entering secrets, granting capabilities, or deciding and resume in a new turn.
+ */
+export const CROSS_TURN_RESUMABLE_APPROVAL_KINDS: ReadonlySet<ApprovalActionKind> = new Set([
+  "owner_escalation",
+  "browser_takeover",
+  "secret_input",
+  "capability_grant",
+]);
 
 export function isRepositoryMaintenanceApproval(approval: Pick<ApprovalRequestInput, "actionKind" | "detail">) {
   return approval.actionKind === "schedule_write" && approval.detail?.approvalScope === "repository_maintenance";
@@ -1265,10 +1382,33 @@ export interface RuntimeRateLimitAlert {
 
 export type CodexQuotaAccess = "credits" | "included_only" | "blocked";
 
+export interface KeylinePrepaidSummary {
+  balanceTokens: number;
+  balanceCny: number;
+  paidTokens: number;
+  paidCny: number;
+  bonusTokens: number;
+  bonusCny: number;
+  expiringBonusTokens: number;
+  nextBonusExpiresAt: number | null;
+}
+
+export interface KeylineFreeAllowanceSummary {
+  enabled: boolean;
+  limitTokens: number;
+  usedTokens: number;
+  remainingTokens: number;
+  remainingPercent: number;
+  resetPeriodDays: number;
+  resetsAt: number | null;
+}
+
 export interface RuntimeQuotaSnapshot {
   /** Account usage only. Never included in quota or backup thresholds. */
   todayModelRequests?: number;
   modelCatalog?: RuntimeModelCatalog;
+  prepaid?: KeylinePrepaidSummary;
+  freeAllowance?: KeylineFreeAllowanceSummary;
   providerId: string;
   preset?: RuntimePreset;
   coverage: RuntimeQuotaCoverage;
@@ -2043,6 +2183,8 @@ export interface LiveRunSummary {
   id: string;
   channelId: string;
   agentId: string;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
   phase: RunPhase;
   kind: "chat" | "task";
   backgroundTaskId?: string;
@@ -2481,7 +2623,9 @@ export interface MatterTokenBreakdown {
 /** All execution attempts in one task tree, independent of conversation pagination. */
 export interface MatterUsage {
   durationMs: number;
+  humanWaitMs: number;
   running: boolean;
+  waitingForHuman: boolean;
   totalTokens: number;
   unreportedRuns: number;
   byProvider: MatterTokenBreakdown[];

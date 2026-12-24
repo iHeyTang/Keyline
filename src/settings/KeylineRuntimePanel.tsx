@@ -3,7 +3,7 @@ import { Tooltip } from "../../packages/ui/index.js";
 import type { RuntimeAuthStateInfo, RuntimeProviderRecord, RuntimeQuotaSnapshot } from "../../packages/agent/protocol.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
-import { weeklyResetLabel } from "../shared/ai-allowance";
+import { formatCny, weeklyResetLabel } from "../shared/ai-allowance";
 import { useI18n } from "../shared/i18n";
 import { formatQuotaPercent, quotaWindowTone } from "./runtime-quota-presentation";
 
@@ -20,11 +20,16 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
   const ready = provider.available && auth?.status !== "unauthenticated";
   const live = ready && quota?.coverage === "live_quota";
   const tokens = live ? quota.windows.find(win => win.id === "weekly-tokens" || win.id === "daily-tokens") : undefined;
+  const prepaid = live ? quota.prepaid : undefined;
+  const freeAllowance = live ? quota.freeAllowance : undefined;
   const weekly = tokens?.id === "weekly-tokens";
   const requests = live ? quota.todayModelRequests : undefined;
   const local = quota?.localUsage;
   const count = (n: number) => n.toLocaleString();
   const refreshLabel = tr("刷新额度", "Refresh quota");
+  const exhausted = prepaid
+    ? prepaid.balanceTokens === 0 && (!freeAllowance?.enabled || freeAllowance.remainingTokens === 0)
+    : tokens?.remaining === 0;
   return (
     <div className="rt-installed-row rt-ai-panel">
       <div className="rt-installed-main">
@@ -39,7 +44,11 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
               </svg>
             </button>
           )} />
-          {tokens?.remaining === 0 && <span className="rt-badge" data-tone="warn">{tr("额度已用完", "Limit reached")}</span>}
+          {exhausted && (
+            <span className="rt-badge" data-tone="warn">
+              {prepaid ? tr("余额不足", "Low balance") : tr("额度已用完", "Limit reached")}
+            </span>
+          )}
         </div>
         {!ready
           ? <KeylineAiAccess compact provider={provider} auth={auth} refreshing={busy} onRefresh={onRefresh} />
@@ -51,7 +60,61 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
               )} />
             </div>}
       </div>
-      {tokens ? (
+      {prepaid ? (
+        <div className="rt-quota-strip">
+          <div className="rt-quota-head">
+            <span className="rt-quota-head-label">{tr("预付费算力余额", "Prepaid compute")}</span>
+            <span className="rt-quota-head-label">
+              {prepaid.bonusCny > 0
+                ? tr("含充值 {paid} + 赠金 {bonus}", "Paid {paid} + Bonus {bonus}", {
+                  paid: formatCny(prepaid.paidCny),
+                  bonus: formatCny(prepaid.bonusCny),
+                })
+                : tr("永久有效 · 按量计费", "Never expires · Pay as you go")}
+            </span>
+          </div>
+          <div className="rt-ai-counter">
+            <span className="rt-quota-row-label">{tr("余额", "Balance")}</span>
+            <strong className="rt-quota-row-pct" data-tone={exhausted ? "danger" : "ok"}>
+              {formatCny(prepaid.balanceCny)}
+            </strong>
+          </div>
+          {freeAllowance?.enabled && (
+            <>
+              <div className="rt-quota-head">
+                <span className="rt-quota-head-label">{tr("免费体验额度", "Free trial")}</span>
+                <span className="rt-quota-head-label">{weeklyResetLabel(freeAllowance.resetsAt)}</span>
+              </div>
+              <div className="rt-ai-counter">
+                <span className="rt-quota-row-label">{tr("7 天", "7 days")}</span>
+                <div
+                  className="rt-quota-bar-track"
+                  role="meter"
+                  aria-label={tr("免费体验剩余额度", "Remaining free trial quota")}
+                  aria-valuenow={Number(freeAllowance.remainingPercent.toFixed(2))}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                >
+                  <div
+                    className="rt-quota-bar-fill"
+                    data-tone={quotaWindowTone({
+                      id: "free-trial",
+                      label: "7d",
+                      usedPercent: 100 - freeAllowance.remainingPercent,
+                      remainingPercent: freeAllowance.remainingPercent,
+                      status: freeAllowance.remainingPercent <= 0 ? "limit_reached" : freeAllowance.remainingPercent <= 10 ? "warning" : "ok",
+                    })}
+                    style={{ width: freeAllowance.remainingPercent + "%" }}
+                  />
+                </div>
+                <span className="rt-quota-row-pct">
+                  {formatQuotaPercent(freeAllowance.remainingPercent)}
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      ) : tokens ? (
         <div className="rt-quota-strip">
           <div className="rt-quota-head">
             <span className="rt-quota-head-label">{tr("剩余额度", "Remaining quota")}</span>

@@ -243,6 +243,7 @@ import {
   deviceDisplayName,
   deviceNameForId,
   evaluateLocalEngineConsistencyClient,
+  isRemoteAccessBlocked,
   pickOnlinePeerWorkstations,
   otherComputers,
   type CloudDeviceView,
@@ -335,6 +336,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
+import { resolveWorkspaceShellVisibility } from "./workspace-shell-visibility";
 import {
   DEFAULT_CHANNEL,
   DEFAULT_SECRETARY_CHANNEL_ID,
@@ -1043,27 +1045,28 @@ export function AgentWorkspaceWindow({
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [teamHub, setTeamHub] = useState<{ id: string } | null>(null);
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
+  const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
   const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string } | null>(null);
-  const remoteDevice = remoteAccess && !cloudInactive && remoteAccess.account === teamAccount && cloudStatus
+  const remoteDevice = remoteAccess && !remoteBlocked && remoteAccess.account === teamAccount && cloudStatus
     ? otherComputers(cloudStatus).find(d => d.deviceId === remoteAccess.deviceId)
     : undefined;
   const openRemoteDevice = useCallback((device: CloudDeviceView) => {
-    if (cloudInactive) {
+    if (remoteBlocked) {
       setSettingsPage("services");
       setSection("settings");
       return;
     }
     if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount });
-  }, [teamAccount, cloudInactive, setSettingsPage, setSection]);
+  }, [teamAccount, remoteBlocked, setSettingsPage, setSection]);
   useEffect(() => {
     if (remoteAccess && !remoteDevice) {
       setRemoteAccess(null);
-      if (remoteAccess.account === teamAccount && !cloudInactive) {
+      if (remoteAccess.account === teamAccount && !remoteBlocked) {
         setError(trNow("所选电脑已不可用，已返回本机。", "The selected computer is unavailable. Returned to this computer."));
       }
     }
-  }, [remoteAccess, remoteDevice, teamAccount, cloudInactive]);
+  }, [remoteAccess, remoteDevice, teamAccount, remoteBlocked]);
   useEffect(() => {
     if (!isTauri() || !cloudStatus?.signedIn) return;
     const handleOpen = (event: Event) => {
@@ -1781,8 +1784,8 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const onlinePeerWorkstations = useMemo(
-    () => isTauri() && teamAccount && !cloudInactive ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
-    [cloudStatus?.devices, teamAccount, cloudInactive],
+    () => isTauri() && teamAccount && !remoteBlocked ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
+    [cloudStatus?.devices, teamAccount, remoteBlocked],
   );
 
   const primaryAgentEngineConsistency = useMemo(() => {
@@ -6001,12 +6004,12 @@ export function AgentWorkspaceWindow({
     [pendingApprovals, currentChannel?.id],
   );
   const visibleRemotePendingApprovals = useMemo(() => {
-    if (cloudInactive) return [];
+    if (remoteBlocked) return [];
     const remoteList = cloudStatus?.remotePendingApprovals;
     if (!Array.isArray(remoteList) || remoteList.length === 0) return [];
     const shownIds = new Set(currentChannelApprovals.map((ap) => ap.id));
     return remoteList.filter((ap) => !shownIds.has(ap.approvalId));
-  }, [cloudInactive, cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
+  }, [remoteBlocked, cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
   const { secretGuidanceIdsByRun, legacySecretGuidanceApprovals } = useMemo(() => {
     const byRun = new Map<string, Set<string>>();
     const legacy: ApprovalRequest[] = [];
@@ -7039,6 +7042,20 @@ export function AgentWorkspaceWindow({
     schedIssues.push({ target: "sched-connector", message: tr("请重新选择通知去向", "Reselect a notification destination") });
   }
 
+  const {
+    isWorkspaceLoading,
+    isOnboardingCard,
+    hideSidebar,
+  } = resolveWorkspaceShellVisibility({
+    hasBundle: Boolean(bundle),
+    hasError: Boolean(error),
+    section,
+    showOrgOnboarding,
+    showFirstAgentOnboarding,
+    needsFirstOrg,
+    needsFirstAgent,
+  });
+
   useEffect(() => {
     const mac = navigator.platform.toLowerCase().includes("mac");
     const onKeyDown = (event: KeyboardEvent) => {
@@ -7047,7 +7064,7 @@ export function AgentWorkspaceWindow({
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
       if (event.shiftKey) {
-        if (key === "o" && !showOrgOnboarding && !showFirstAgentOnboarding) {
+        if (key === "o" && !isWorkspaceLoading && !showOrgOnboarding && !showFirstAgentOnboarding) {
           event.preventDefault();
           openTeams();
         }
@@ -7057,7 +7074,7 @@ export function AgentWorkspaceWindow({
         event.preventDefault();
         setSettingsPage("general");
         setSection("settings");
-      } else if (showOrgOnboarding || showFirstAgentOnboarding) {
+      } else if (isWorkspaceLoading || showOrgOnboarding || showFirstAgentOnboarding) {
         return;
       } else if (key === "1") {
         event.preventDefault();
@@ -7092,12 +7109,9 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
-  const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
-  const hideSidebar = isOnboardingCard
-    || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
   const exploreProgress = useMemo(() => resolveWorkspaceExploreProgress(workspaceExploreState, {
     hasChatTurn: hasRuns,
@@ -7599,6 +7613,7 @@ export function AgentWorkspaceWindow({
       data-windows-layout={winNav.layout}
       data-full-bleed={hideSidebar ? "true" : undefined}
       data-onboarding-canvas={isOnboardingCard ? "true" : undefined}
+      data-workspace-loading={isWorkspaceLoading ? "true" : undefined}
     >
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
@@ -7609,7 +7624,7 @@ export function AgentWorkspaceWindow({
                 className="pp-sidebar-dev-anchor"
                 placement="down"
                 content={platformCaps.yieldingToRelease
-                  ? tr("Keyline Dev · 共存避让中（闪派热键、右键手势与剪贴板由正式版接管，数据目录独立隔离）", "Keyline Dev · Yielding to Release (Quick Dispatch hotkeys, context gestures, and clipboard are handled by the release app; data directory is isolated)")
+                  ? tr("Keyline Dev · 共存避让中（闪派热键与右键手势由正式版接管，数据目录独立隔离）", "Keyline Dev · Yielding to Release (Quick Dispatch hotkeys and context gestures are handled by the release app; data directory is isolated)")
                   : tr("Keyline Dev · 独立运行中（独立数据目录 dev.keyline.launcher.dev，不影响正式版）", "Keyline Dev · Standalone Mode (isolated data directory dev.keyline.launcher.dev; does not affect the release app)")}
                 renderAnchor={(tooltipProps) => (
                   <span
@@ -8102,7 +8117,7 @@ export function AgentWorkspaceWindow({
           </header>
 
           {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
-          <main className="pp-main">
+          <main className="pp-main" data-tauri-drag-region={isWorkspaceLoading ? "" : undefined}>
             <DeskHeaderProvider slot={headerSlotEl}>
               <ToolWorkbenchProvider orgId={activeOrgId} transfer={workbenchTransfer}>
         {isOnboardingCard && (
@@ -8288,7 +8303,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!bundle && !error && section !== "settings" && section !== "tools" && <WorkspaceLoading />}
+        {isWorkspaceLoading && <WorkspaceLoading />}
 
         {!bundle && error && section !== "settings" && (
           <div
@@ -8319,6 +8334,7 @@ export function AgentWorkspaceWindow({
         {section === "settings" && (
           <SettingsView
             location={settingsLocation}
+            cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
             partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
               setPartnerConfigMode({ mode: "edit", agentId, initialSection: "connectors" });
@@ -8441,7 +8457,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!showOrgOnboarding && (section === "tools" || section === "browser" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
+        {bundle && !showOrgOnboarding && (section === "tools" || section === "browser" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
           const embedded = section === "tools" || section === "browser";
           if (section === "tools" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== toolPartner?.id)) {
             return renderToolsWorkspace();
@@ -8449,7 +8465,6 @@ export function AgentWorkspaceWindow({
           if (section === "browser" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== browserPartner?.id)) {
             return renderBrowserWorkspace();
           }
-          if (!bundle) return null;
           const editingPartner = partnerConfigMode?.mode === "edit"
             ? (agentsById.get(partnerConfigMode.agentId) ?? primaryAgent)
             : undefined;

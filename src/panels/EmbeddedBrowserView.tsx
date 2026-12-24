@@ -291,6 +291,29 @@ function hasVisibleModalOverlay(): boolean {
   return false;
 }
 
+export function resolveBrowserStageLayout({
+  stageWidth,
+  fullscreen,
+  standalone,
+}: {
+  stageWidth: number | null;
+  fullscreen: boolean;
+  standalone: boolean;
+}): {
+  isWideStage: boolean;
+  drawerUsesOverlay: boolean;
+} {
+  if (fullscreen) {
+    return { isWideStage: true, drawerUsesOverlay: false };
+  }
+  const hasMeasuredWidth = typeof stageWidth === "number" && stageWidth > 0;
+  const isWideStage = hasMeasuredWidth ? stageWidth >= 600 : standalone;
+  return {
+    isWideStage,
+    drawerUsesOverlay: !isWideStage,
+  };
+}
+
 export function EmbeddedBrowserView({
   snapshot: externalSnapshot,
   onSnapshotChange,
@@ -341,7 +364,7 @@ export function EmbeddedBrowserView({
   const lastHandledPreferredRef = useRef<string | null>(null);
   const defaultScopeIsolated = !standalone && library.prefs.isolateTabsByConversation !== false;
   const [splitFilterActive, setSplitFilterActive] = useState<boolean>(defaultScopeIsolated);
-  const [stageWidth, setStageWidth] = useState(0);
+  const [stageWidth, setStageWidth] = useState<number | null>(null);
   const [urlDraft, setUrlDraft] = useState("");
   const [omniboxFocused, setOmniboxFocused] = useState(false);
   const [omniboxEdited, setOmniboxEdited] = useState(false);
@@ -407,17 +430,20 @@ export function EmbeddedBrowserView({
     };
   }, [designModeTabId]);
 
-  // Track stage width to switch cleanly between narrow overlay drawer and side-by-side drawer
-  useEffect(() => {
+  // Track stage width before paint so wide/narrow layout and drawer mode never flash on mount
+  useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     let rafId = 0;
     let pendingWidth = Math.round(el.getBoundingClientRect().width);
-    setStageWidth((curr) => (curr === pendingWidth ? curr : pendingWidth));
+    if (pendingWidth > 0) {
+      setStageWidth((curr) => (curr === pendingWidth ? curr : pendingWidth));
+    }
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       const next = rect ? Math.round(rect.width) : Math.round(el.getBoundingClientRect().width);
-      if (next === pendingWidth) return;
+      if (next <= 0 || next === pendingWidth) return;
       pendingWidth = next;
       if (rafId !== 0) return;
       rafId = requestAnimationFrame(() => {
@@ -432,8 +458,11 @@ export function EmbeddedBrowserView({
     };
   }, []);
 
-  const isWideStage = fullscreen || stageWidth >= 600;
-  const drawerUsesOverlay = !isWideStage;
+  const { isWideStage, drawerUsesOverlay } = resolveBrowserStageLayout({
+    stageWidth,
+    fullscreen,
+    standalone,
+  });
 
   // Keep default tab isolation preference in sync with Settings -> 浏览器 and conversation switches
   const scopeIdentity = `${scope.kind}:${scope.taskId ?? ""}:${scope.channelId ?? ""}:${scope.agentId ?? ""}`;
@@ -2700,6 +2729,7 @@ export function EmbeddedBrowserView({
         </div>
 
         <div
+          key={drawerUsesOverlay ? "overlay" : "inline"}
           className="eb-drawer-wrap"
           data-open={drawerTab ? "true" : "false"}
           data-overlay={drawerUsesOverlay ? "true" : undefined}

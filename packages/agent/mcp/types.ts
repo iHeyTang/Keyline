@@ -250,6 +250,8 @@ export interface McpBridgeCallbacks {
     options?: DecisionOption[];
     detail: Record<string, unknown>;
   }) => Promise<"approved" | "rejected">;
+  /** Returns true when `requestApproval` for `runId` is backed by Keyline's unified runtime permission gate (AI review + grants + policies). */
+  hasUnifiedRuntimePermissionGate?: (runId: string) => boolean;
   requestDecisionCard?: (
     input: {
       channelId: string;
@@ -662,6 +664,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "independent_verify",
   "memory_search",
   "memory_audit_conflicts",
+  "working_routine_inspect",
   "matter_get_trace_for_distill",
   "partner_list_channel_threads",
   "partner_search_channel_history",
