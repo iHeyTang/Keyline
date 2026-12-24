@@ -261,6 +261,14 @@ function buildSyntheticQueuedPresentation(
     return withDetail(displaySummary, sourceBadge);
   }
 
+  if (triggerKind === "silent_continuity_advance" || meta?.silentContinuity === true) {
+    const nextStepLabel = asTrimmedString(meta?.nextStepLabel);
+    const displaySummary = (triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : "")
+      || (nextStepLabel ? tr("自动继续：{step}", "Continue: {step}", { step: nextStepLabel }) : "")
+      || tr("自动衔接下一步", "Auto-continuing next step");
+    return withDetail(displaySummary, { label: tr("自动衔接", "Auto next"), tone: "muted" });
+  }
+
   if (triggerKind === "auto_resume_dependency" || triggerKind === "auto_resume_schedule") {
     const pres = classifyMatterTimelineItem(linkedMail, { rootTaskId: linkedMail.taskId ?? "" });
     const rawLabel = (pres.kind === "system_notice" ? pres.label : undefined)

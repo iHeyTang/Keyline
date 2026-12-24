@@ -32,6 +32,7 @@ import {
   type MatterRelayWaveState,
 } from "./matter-relay.ts";
 import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./matter-ledger.ts";
+import { resetExecutionTrackForNewUserWave } from "./working-routines.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 import { currentHandoffMail, handoffExcerpt, INLINE_HANDOFF_BYTES } from "./handoff-brief.ts";
@@ -67,6 +68,20 @@ export interface OrchestratorCallbacks {
   onApprovalResolved?: (approval: ApprovalRequest, meta?: { source?: "desktop" | "mobile"; resumedLiveRun?: boolean }) => void;
   onSubtaskCompleted?: (params: { rootTaskId: string; subtask: BackgroundTask; resultText: string }) => void;
   onMatterDelivered?: (matter: MatterSummary) => void;
+  /**
+   * Optional pre-delivery hook for silent continuity evaluation.
+   * Return `true` to defer `finalizeMatterDelivery` while the host asynchronously checks
+   * whether to silently continue to the next authorized routine step.
+   */
+  evaluateContinuityBeforeDelivery?: (params: {
+    rootTaskId: string;
+    completedTask: BackgroundTask;
+    resultText: string;
+    summaryFallback?: string;
+    runStartedAt?: number;
+    error?: string | null;
+    beforeDelivery?: () => void;
+  }) => boolean;
 }
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
@@ -1039,11 +1054,29 @@ export class TeamOrchestrator {
       },
     }, followup.createdAt);
 
+    const triggerKind = typeof options?.triggerMeta?.triggerKind === "string"
+      ? options.triggerMeta.triggerKind
+      : undefined;
+    const isSystemAutoTrigger = triggerKind === "silent_continuity_advance"
+      || triggerKind === "async_wakeup_triggered"
+      || triggerKind === "async_command_completed"
+      || triggerKind === "auto_resume_dependency"
+      || triggerKind === "auto_resume_schedule"
+      || triggerKind === "retry_with_runtime";
+    const resetLedgerForUserWave = !isSystemAutoTrigger && matter.workingLedger?.executionTrack
+      ? {
+          ...matter.workingLedger,
+          executionTrack: resetExecutionTrackForNewUserWave(matter.workingLedger.executionTrack, followup.createdAt),
+          updatedAt: followup.createdAt,
+        }
+      : undefined;
+
     // If the root matter was previously interrupted/failed/stopped, cleanly close its stale
     // interrupted status because this follow-up turn is now taking over execution on the Matter.
     const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped";
     this.store.updateMatterMeta(rootId, {
       ...(supersedeStaleRoot ? { status: "completed" as const, error: null, finishedAt: matter.finishedAt ?? followup.createdAt } : {}),
+      ...(resetLedgerForUserWave ? { workingLedger: resetLedgerForUserWave } : {}),
       matterPhase: "running",
       disposition: "in_progress",
       waitingMeta: null,
@@ -2411,6 +2444,93 @@ export class TeamOrchestrator {
   }
 
   /**
+   * Either defer Matter delivery to the host's async ContinuityGate (keeping `matterPhase="running"`
+   * so there is no UI flash or premature notification), or finalize delivery immediately.
+   */
+  private finalizeOrEvaluateContinuity(
+    rootTaskId: string,
+    completedTask: BackgroundTask,
+    opts: {
+      resultText?: string;
+      summaryFallback?: string;
+      error?: string | null;
+      runStartedAt?: number;
+      beforeDelivery?: () => void;
+    },
+  ) {
+    if (this.callbacks.evaluateContinuityBeforeDelivery) {
+      const deferred = this.callbacks.evaluateContinuityBeforeDelivery({
+        rootTaskId,
+        completedTask,
+        resultText: opts.resultText ?? "",
+        summaryFallback: opts.summaryFallback,
+        runStartedAt: opts.runStartedAt,
+        error: opts.error,
+        beforeDelivery: opts.beforeDelivery,
+      });
+      if (deferred) {
+        this.store.updateMatterMeta(rootTaskId, {
+          matterPhase: "running",
+          disposition: "in_progress",
+        });
+        return;
+      }
+    }
+    this.finalizeMatterDelivery(rootTaskId, {
+      resultText: opts.resultText,
+      summaryFallback: opts.summaryFallback,
+      matterPhase: "completed",
+      ...(opts.error !== undefined ? { error: opts.error } : {}),
+      runStartedAt: opts.runStartedAt,
+      sourceTaskId: completedTask.id,
+      beforeDelivery: opts.beforeDelivery,
+    });
+  }
+
+  /**
+   * Called by the host engine when an async ContinuityGate decides to hand control to the user
+   * (or fails open / times out). Safely no-ops if a newer turn, approval, or cancellation superseded it.
+   */
+  completeDeferredMatterDelivery(
+    rootTaskId: string,
+    opts: {
+      sourceTaskId: string;
+      resultText?: string;
+      summaryFallback?: string;
+      error?: string | null;
+      runStartedAt?: number;
+      beforeDelivery?: () => void;
+    },
+  ): boolean {
+    if (this.closed) return false;
+    const matter = this.store.background.findTask(rootTaskId);
+    if (!matter || matter.matterPhase === "cancelled" || matter.matterPhase === "needs_boss") {
+      return false;
+    }
+    const pendingDecisions = this.store.workspace.listApprovals({ rootTaskId, status: "pending", limit: 1 });
+    if (pendingDecisions.length > 0) return false;
+    const hasLiveWork = this.store.hasActiveMatterWork(rootTaskId, opts.sourceTaskId);
+    const activeAsyncCommands = this.callbacks.getActiveAsyncCommandsForMatter?.(rootTaskId) ?? [];
+    const activeWakeupWatches = this.callbacks.getActiveWakeupWatchesForMatter?.(rootTaskId) ?? [];
+    if (hasLiveWork || activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0) {
+      return false;
+    }
+    this.finalizeMatterDelivery(rootTaskId, {
+      resultText: opts.resultText,
+      summaryFallback: opts.summaryFallback,
+      matterPhase: "completed",
+      ...(opts.error !== undefined ? { error: opts.error } : {}),
+      runStartedAt: opts.runStartedAt,
+      sourceTaskId: opts.sourceTaskId,
+      beforeDelivery: opts.beforeDelivery,
+    });
+    const channelId = matter.channelId ?? DEFAULT_CHANNEL_ID;
+    this.callbacks.onStateChange(channelId);
+    this.callbacks.scheduleTick();
+    return true;
+  }
+
+  /**
    * Wake any `waiting` matters whose dependency list (`waitForMatterIds`) is now satisfied
    * because `completedMatterId` was delivered (`needs_action`) or closed (`closed`).
    */
@@ -3012,12 +3132,10 @@ export class TeamOrchestrator {
             : `等待唤醒中（${activeWakeupWatches.length} 项监听，命中后自动续跑）`,
         });
       } else {
-        this.finalizeMatterDelivery(task.id, {
+        this.finalizeOrEvaluateContinuity(task.id, task, {
           resultText,
-          matterPhase: "completed",
           error: null,
           runStartedAt: task.createdAt,
-          sourceTaskId: task.id,
           beforeDelivery,
         });
       }
@@ -3044,13 +3162,11 @@ export class TeamOrchestrator {
             }
             this.syncMatterAfterSubtaskProgress(rootId, summaryLine);
           } else {
-            this.finalizeMatterDelivery(rootId, {
+            this.finalizeOrEvaluateContinuity(rootId, task, {
               resultText,
               summaryFallback: summaryLine,
-              matterPhase: "completed",
               ...(matter.status === "completed" ? { error: null } : {}),
               runStartedAt: task.createdAt,
-              sourceTaskId: task.id,
             });
           }
         } else {
@@ -3359,14 +3475,23 @@ export class TeamOrchestrator {
 
     const summaryLine = extractReadableSummary(resultText, 120)
       || `「${actorName}」已完成处理`;
-    this.finalizeMatterDelivery(rootId, {
-      resultText,
-      summaryFallback: summaryLine,
-      matterPhase: "completed",
-      ...(matter.status === "completed" ? { error: null } : {}),
-      runStartedAt: task.createdAt,
-      sourceTaskId: task.id,
-    });
+    if (!isReview && task.assigneeAgentId === (matter.ownerAgentId ?? matter.assigneeAgentId)) {
+      this.finalizeOrEvaluateContinuity(rootId, task, {
+        resultText,
+        summaryFallback: summaryLine,
+        ...(matter.status === "completed" ? { error: null } : {}),
+        runStartedAt: task.createdAt,
+      });
+    } else {
+      this.finalizeMatterDelivery(rootId, {
+        resultText,
+        summaryFallback: summaryLine,
+        matterPhase: "completed",
+        ...(matter.status === "completed" ? { error: null } : {}),
+        runStartedAt: task.createdAt,
+        sourceTaskId: task.id,
+      });
+    }
     return true;
   }
 

@@ -25,7 +25,7 @@ const reads = new Set([
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
   "background_snapshot", "background_detail", "background_request_lookup", "workspace_fulltext_search",
   "workspace_files_list", "workspace_files_search", "workspace_file_read", "artifact_get", "artifact_read",
-  "run_tool_image_read", "run_tool_image_resolve", "memory_list", "memory_graph", "memory_graph_versions",
+  "run_tool_image_read", "run_tool_image_resolve", "memory_list", "memory_graph", "memory_graph_versions", "working_routines_list",
   "skills_list", "tools_list", "plugins_list", "quick_actions_list", "staged_actions_list", "approvals_list",
 ]);
 const writes = new Set(["send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed", "channel_mark_viewed"]);
