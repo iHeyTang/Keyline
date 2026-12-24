@@ -23,6 +23,13 @@ import { createPortal } from "react-dom";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remend from "remend";
+import {
+  detectUnfencedCodeBlock,
+  formatCode,
+  getCodeLanguageLabel,
+  normalizeCodeLanguage,
+  shouldAutoFormatCode,
+} from "../../../packages/agent/code-syntax.ts";
 import { stripAgentDirectives } from "../../../packages/agent/text-sanitize.ts";
 import { A2UIErrorBoundary } from "../../a2ui/A2UIErrorBoundary";
 import { agentInternalLink } from "../../panels/agent-links.ts";
@@ -30,6 +37,7 @@ import { isUnclosedFence, richFenceKind } from "../../panels/agent-markdown-fenc
 import { pendingInlineBlockLabel } from "../../panels/agent-markdown-pending.ts";
 import { splitMarkdownDisclosures } from "../../panels/markdown-disclosure.ts";
 import { MobileCardWorkspace } from "./mobile-card-context.ts";
+import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
 import { applyPrefillFocusToComposer, mergePrefillIntoDraft, type ComposerPrefillOutcome } from "../../shared/composer-prefill.ts";
 import { getClipboardFiles } from "../../shared/clipboard-files.ts";
 import { useNotice } from "../../shared/FloatingNotice";
@@ -572,13 +580,42 @@ const MOBILE_REMARK_PLUGINS: NonNullable<ComponentProps<typeof Markdown>["remark
   [remarkGfm, { singleTilde: false }],
 ];
 
-function MobileCodeCard({ language, code }: { language: string; code: string }) {
+function MobileCodeCard({ language, code, streaming = false }: { language?: string; code: string; streaming?: boolean }) {
   const { tr } = useI18n();
   const [copied, setCopied] = useState(false);
 
+  const explicitLang = normalizeCodeLanguage(language);
+  const inferredLang = useMemo(
+    () => (explicitLang === "plain" && !streaming ? detectUnfencedCodeBlock(code)?.language : undefined),
+    [explicitLang, streaming, code],
+  );
+  const effectiveRawLang = explicitLang !== "plain" ? language : inferredLang;
+  const normalizedLang = normalizeCodeLanguage(effectiveRawLang);
+  const langLabel = getCodeLanguageLabel(effectiveRawLang) || language || "code";
+
+  const formattedCode = useMemo(
+    () => (!streaming ? formatCode(code, effectiveRawLang) : null),
+    [streaming, code, effectiveRawLang],
+  );
+  const defaultFormatted = useMemo(
+    () => Boolean(!streaming && formattedCode && shouldAutoFormatCode(code, effectiveRawLang)),
+    [streaming, formattedCode, code, effectiveRawLang],
+  );
+  const [formattedMode, setFormattedMode] = useState(defaultFormatted);
+
+  useEffect(() => {
+    setFormattedMode(defaultFormatted);
+  }, [defaultFormatted, code, language]);
+
+  const displayCode = formattedMode && formattedCode ? formattedCode : code;
+  const highlighted = useMemo(
+    () => (normalizedLang !== "plain" ? renderHighlightedCode(displayCode, normalizedLang) : displayCode),
+    [displayCode, normalizedLang],
+  );
+
   const handleCopy = () => {
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(code).then(() => {
+      void navigator.clipboard.writeText(displayCode).then(() => {
         setCopied(true);
         window.setTimeout(() => setCopied(false), 1400);
       }).catch(() => {});
@@ -586,15 +623,31 @@ function MobileCodeCard({ language, code }: { language: string; code: string }) 
   };
 
   return (
-    <div className="m-md-code-card">
+    <div
+      className="m-md-code-card"
+      data-language={normalizedLang !== "plain" ? normalizedLang : undefined}
+    >
       <div className="m-md-code-head">
-        <span>{language || "code"}</span>
-        <button type="button" className="m-md-code-copy" onClick={handleCopy}>
-          {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
-        </button>
+        <span>{langLabel}</span>
+        <div className="m-md-code-actions">
+          {!streaming && formattedCode && (
+            <button
+              type="button"
+              className="m-md-code-format"
+              onClick={() => setFormattedMode((prev) => !prev)}
+            >
+              {formattedMode ? tr("原文", "Raw") : tr("格式化", "Format")}
+            </button>
+          )}
+          <button type="button" className="m-md-code-copy" onClick={handleCopy}>
+            {copied ? tr("已复制", "Copied") : tr("复制", "Copy")}
+          </button>
+        </div>
       </div>
       <pre>
-        <code>{code}</code>
+        <code className={normalizedLang !== "plain" ? `language-${normalizedLang}` : undefined}>
+          {highlighted}
+        </code>
       </pre>
     </div>
   );
@@ -651,19 +704,27 @@ const MobileMarkdownPre: Components["pre"] = ({ node, children, ...props }) => {
   const classes = code.properties.className;
   const language = Array.isArray(classes) ? String(classes[0] ?? "").replace(/^language-/, "") : "";
   const source = code.children.map(part => part.type === "text" ? part.value : "").join("").replace(/\n$/, "");
-  const fallback = <MobileCodeCard language={language} code={source} />;
+  const line = node?.position?.start.line;
+  const unclosed = isUnclosedFence(lines, line, node?.position?.end.line);
+  const fallback = <MobileCodeCard language={language} code={source} streaming={unclosed} />;
   const kind = richFenceKind(language);
   if (!kind) return fallback;
 
   const pending = (
     <p role="status">{pendingInlineBlockLabel(kind === "mermaid" || kind === "vega-lite" ? "visual" : kind, source)}</p>
   );
-  const line = node?.position?.start.line;
-  if (isUnclosedFence(lines, line, node?.position?.end.line)) return pending;
+  if (unclosed && kind !== "a2ui") return pending;
   return (
-    <A2UIErrorBoundary resetKey={source} contextLabel="MobileRichBlock" fallback={fallback}>
+    <A2UIErrorBoundary resetKey={source} contextLabel="MobileRichBlock" fallback={unclosed ? pending : fallback}>
       <Suspense fallback={pending}>
-        <MobileRichBlock kind={kind} source={source} line={line} superseded={superseded} fallback={fallback} />
+        <MobileRichBlock
+          kind={kind}
+          source={source}
+          line={line}
+          unclosed={unclosed}
+          superseded={superseded}
+          fallback={unclosed ? pending : fallback}
+        />
       </Suspense>
     </A2UIErrorBoundary>
   );
@@ -735,6 +796,10 @@ const MobileMarkdownDisclosure = memo(function MobileMarkdownDisclosure({
 }) {
   const [open, setOpen] = useState(defaultOpen);
   const isExpanded = open || (unclosed && streaming);
+  const detectedCode = useMemo(
+    () => (!(streaming && unclosed) ? detectUnfencedCodeBlock(body, summary) : null),
+    [streaming, unclosed, body, summary],
+  );
 
   return (
     <div className="m-md-disclosure" data-open={isExpanded ? "true" : undefined}>
@@ -749,12 +814,16 @@ const MobileMarkdownDisclosure = memo(function MobileMarkdownDisclosure({
       </button>
       {isExpanded && body && (
         <div className="m-md-disclosure-body">
-          <MobileMarkdown
-            text={body}
-            streaming={streaming && unclosed}
-            superseded={superseded}
-            onOpenLink={onOpenLink}
-          />
+          {detectedCode ? (
+            <MobileCodeCard language={detectedCode.language} code={detectedCode.code} />
+          ) : (
+            <MobileMarkdown
+              text={body}
+              streaming={streaming && unclosed}
+              superseded={superseded}
+              onOpenLink={onOpenLink}
+            />
+          )}
         </div>
       )}
     </div>
@@ -839,6 +908,7 @@ export function MobileComposer({
   disabled,
   running,
   hintText,
+  topAccessory,
   onSend,
   onStop,
   onUploadFiles,
@@ -849,6 +919,7 @@ export function MobileComposer({
   disabled?: boolean;
   running?: boolean;
   hintText?: string;
+  topAccessory?: ReactNode;
   onSend: (text: string, attachments: MobileUploadedAttachment[]) => Promise<void> | void;
   onStop?: () => void;
   onUploadFiles: (files: FileList | File[]) => Promise<MobileUploadedAttachment[]>;
@@ -929,6 +1000,7 @@ export function MobileComposer({
 
   return (
     <form className="m-composer-dock" onSubmit={(e) => { void handleSubmit(e); }}>
+      {topAccessory}
       {hintText && <div className="m-composer-hint"><span>{hintText}</span></div>}
 
       {attachments.length > 0 && (
