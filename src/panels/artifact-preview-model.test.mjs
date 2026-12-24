@@ -185,6 +185,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 208,
     aspectRatio: "1080 / 1920",
     exactFit: false,
+    fit: "contain",
   });
 
   // 3:4 portrait video (1080x1440) -> 156x208 exact fit
@@ -195,6 +196,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 208,
     aspectRatio: "1080 / 1440",
     exactFit: true,
+    fit: "exact",
   });
 
   // 16:9 landscape video (1920x1080) -> 288x162 exact fit
@@ -205,6 +207,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 162,
     aspectRatio: "1920 / 1080",
     exactFit: true,
+    fit: "exact",
   });
 
   // 1:1 square video -> 184x184 exact fit
@@ -215,6 +218,7 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
     stageHeight: 184,
     aspectRatio: "1080 / 1080",
     exactFit: true,
+    fit: "exact",
   });
 
   // Ultra-tall 9:21 video caps height at 208 and keeps minimum card width
@@ -223,21 +227,50 @@ test("computeInlineMediaLayout sizes portrait, square, and landscape media compa
   assert.equal(ultraTall.stageWidth, 89);
   assert.equal(ultraTall.stageHeight, 208);
   assert.equal(ultraTall.exactFit, false);
+  assert.equal(ultraTall.fit, "contain");
 
-  // Compact image bounds
+  // Single images share the 228px max height and [0.56, 3.6] ratio clamp with cover fallback
   assert.deepEqual(computeInlineMediaLayout(1920, 1080, "image"), {
-    cardWidth: 272,
-    stageWidth: 272,
-    stageHeight: 153,
+    cardWidth: 405,
+    stageWidth: 405,
+    stageHeight: 228,
     aspectRatio: "1920 / 1080",
     exactFit: true,
+    fit: "exact",
   });
   assert.deepEqual(computeInlineMediaLayout(1080, 1920, "image"), {
-    cardWidth: 148,
-    stageWidth: 110,
-    stageHeight: 196,
+    cardWidth: 128,
+    stageWidth: 128,
+    stageHeight: 228,
     aspectRatio: "1080 / 1920",
-    exactFit: false,
+    exactFit: true,
+    fit: "exact",
+  });
+  assert.deepEqual(computeInlineMediaLayout(2880, 900, "image"), {
+    cardWidth: 480,
+    stageWidth: 480,
+    stageHeight: 150,
+    aspectRatio: "2880 / 900",
+    exactFit: true,
+    fit: "exact",
+  });
+  // Ultra-tall full-page capture clamps to 0.56 with top-aligned cover crop
+  assert.deepEqual(computeInlineMediaLayout(1280, 5000, "image"), {
+    cardWidth: 128,
+    stageWidth: 128,
+    stageHeight: 228,
+    aspectRatio: "0.56",
+    exactFit: true,
+    fit: "cover-top",
+  });
+  // Ultra-wide ribbon clamps to 3.6 with centered cover crop
+  assert.deepEqual(computeInlineMediaLayout(4000, 400, "image"), {
+    cardWidth: 480,
+    stageWidth: 480,
+    stageHeight: 133,
+    aspectRatio: "3.6",
+    exactFit: true,
+    fit: "cover-center",
   });
 
   // Invalid dimensions
@@ -612,10 +645,11 @@ test("AgentArtifactList and gallery CSS wire justified equal-height multi-media 
   assert.match(previewSrc, /partitionArtifactGallerySegments/);
   assert.match(previewSrc, /data-gallery-tile=/);
   assert.match(previewSrc, /data-gallery-fit=/);
+  assert.match(previewSrc, /data-media-fit=/);
 
   assert.match(agentCss, /\.agent-artifacts\s*>\s*\.agent-media-gallery\s*\{[^}]*flex:\s*0\s+0\s+100%/s);
   assert.match(artifactCss, /\.agent-media-card\[data-gallery-tile="true"\]/);
-  assert.match(artifactCss, /\[data-gallery-fit="cover-top"\]\s+\.agent-media-image\s*\{[^}]*object-position:\s*top center/s);
+  assert.match(artifactCss, /\[data-media-fit="cover-top"\][^}]*object-position:\s*top center/s);
 
   assert.match(chatTurnSrc, /<AgentArtifactList\b/);
   assert.match(matterSrc, /<AgentArtifactList\b/);

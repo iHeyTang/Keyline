@@ -1632,7 +1632,11 @@ function InlineMediaArtifactCard({
       : { width: element.videoWidth, height: element.videoHeight };
     if (!dims.width || !dims.height) return;
     handleDimensions(dims);
-    setFooter({ source, tone: sampleMediaFooterTone(element, dims, galleryTile?.fit) });
+    const resolvedFit = galleryTile?.fit
+      ?? (kind === "video" || kind === "image"
+        ? computeInlineMediaLayout(dims.width, dims.height, kind)?.fit
+        : undefined);
+    setFooter({ source, tone: sampleMediaFooterTone(element, dims, resolvedFit) });
   }
 
   function handleVisualError(source: string, onError: () => void) {
@@ -1797,6 +1801,7 @@ function InlineMediaArtifactCard({
         : { height: `${mediaLayout.stageHeight}px` }
       : undefined;
   const imageIsSized = Boolean(galleryTile || mediaLayout);
+  const imageFit = galleryTile?.fit ?? mediaLayout?.fit;
 
   return (
     <Card
@@ -1806,6 +1811,7 @@ function InlineMediaArtifactCard({
       data-sized={imageIsSized || undefined}
       data-gallery-tile={galleryTile ? "true" : undefined}
       data-gallery-fit={galleryTile?.fit}
+      data-media-fit={imageFit}
       style={imageCardStyle}
     >
       <div className="agent-media-visual" data-footer-tone={overlayTone}>
