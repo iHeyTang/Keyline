@@ -129,6 +129,14 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     const link = agentInternalLink(href);
     if (link?.kind === "task") return handleOpenMatter(link.id);
     if (link?.kind === "task_new") return openCardTask(link);
+    if (link?.kind === "artifact") {
+      if (!store.workstationOnline) {
+        store.showToast(tr("请等「{name}」上线后再下载文件", "Wait for {name} to come online before downloading files", { name: store.workstationName }), "info");
+        return;
+      }
+      void store.downloadArtifact(link.id);
+      return;
+    }
     if (link?.kind === "agent" && link.view === "chat") {
       const agent = store.agents.find(a => !a.archived && (a.id === link.id || a.slug === link.id));
       if (agent) {

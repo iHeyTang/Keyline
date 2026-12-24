@@ -228,6 +228,22 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(mobileCss, /\.m-scroll-bottom-btn\s*\{[\s\S]*bottom:\s*12px;/);
 });
 
+test("mobile closing card actions are centered and mobile pills define accent and error tones", () => {
+  const cardsCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-cards.css"), "utf8");
+  const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+
+  assert.match(cardsCss, /\[data-action-group\]\s+button\.keyline-button:not\(\[data-icon-only\]\)\s*\{[^}]*justify-content:\s*center;[^}]*text-align:\s*center;/);
+  assert.doesNotMatch(cardsCss, /\[data-action-group\][\s\S]*justify-content:\s*flex-start/);
+  assert.doesNotMatch(cardsCss, /\[data-action-group\][\s\S]*text-align:\s*left/);
+  assert.doesNotMatch(cardsCss, /\[data-action-kind="send"\]\s*>\s*svg\s*\{\s*display:\s*none;/);
+  assert.match(mobileCss, /\.m-pill\.is-accent\s*\{/);
+  assert.match(mobileCss, /\.m-pill\.is-error\s*\{/);
+  assert.match(mobileCss, /\.m-sys-notice\s*\{/);
+  assert.match(mobileCss, /\.m-md-disclosure\s*\{/);
+  assert.match(mobileCss, /\.m-recovery-card\s*\{/);
+  assert.match(mobileCss, /\.m-queue-dock\s*\{/);
+});
+
 test("filterMobileMatters partitions matters by interaction state, project, and search query", () => {
   const now = Date.now();
   const makeMatter = (overrides) => ({

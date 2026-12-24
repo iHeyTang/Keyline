@@ -240,6 +240,12 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
+  const retryTask = useCallback(async (taskId: string) => {
+    await cloudBridge.invokeCloudWorkspaceRpc("background_retry", { taskId });
+    showToast(tr("已重新发起执行", "Retry started"), "info");
+    void refreshWorkspace({ silent: true });
+  }, [refreshWorkspace, showToast, tr]);
+
   const setMatterDisposition = useCallback(async (taskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => {
     await cloudBridge.invokeCloudWorkspaceRpc("matter_set_disposition", {
       taskId, disposition, source: "mobile",
@@ -411,6 +417,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     fetchMatterXray,
     instructMatter,
     stopMatter,
+    retryTask,
     setMatterDisposition,
     markMatterViewed,
     markChannelViewed,
