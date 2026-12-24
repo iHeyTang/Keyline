@@ -97,17 +97,23 @@ export interface SelectableMessageFrameProps {
   active: boolean;
   selected: boolean;
   onToggle: () => void;
+  /** Hides the check circle while keeping matching left gutter alignment (e.g. autonomous timeline continuations). */
+  hideCheck?: boolean;
+  /** Position within a multi-row autonomous work chain so continuous vertical rails stay unbroken. */
+  groupPart?: "head" | "middle" | "tail";
   children: ReactNode;
 }
 
 /**
- * Wraps a message bubble in the conversation stream when in-stream share selection
+ * Wraps a message in the conversation stream when in-stream share selection
  * mode is active. Renders children transparently with zero extra DOM when inactive.
  */
 export function SelectableMessageFrame({
   active,
   selected,
   onToggle,
+  hideCheck = false,
+  groupPart,
   children,
 }: SelectableMessageFrameProps) {
   const { tr } = useI18n();
@@ -117,10 +123,11 @@ export function SelectableMessageFrame({
     <div
       className="kl-share-sel-row"
       data-selected={selected || undefined}
-      role="checkbox"
-      aria-checked={selected}
-      aria-label={selected ? tr("已选择此条对话", "Message selected") : tr("选择此条对话", "Select message")}
-      tabIndex={0}
+      data-group-part={groupPart}
+      role={hideCheck ? undefined : "checkbox"}
+      aria-checked={hideCheck ? undefined : selected}
+      aria-label={hideCheck ? undefined : (selected ? tr("已选择此条对话", "Message selected") : tr("选择此条对话", "Select message"))}
+      tabIndex={hideCheck ? -1 : 0}
       onClickCapture={(e) => {
         e.preventDefault();
         e.stopPropagation();
@@ -134,13 +141,17 @@ export function SelectableMessageFrame({
         }
       }}
     >
-      <span className="kl-share-sel-check" aria-hidden="true">
-        {selected && (
-          <svg width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M2.2 6.3 4.8 8.9 9.8 3.4" />
-          </svg>
-        )}
-      </span>
+      {hideCheck ? (
+        <span className="kl-share-sel-spacer" aria-hidden="true" />
+      ) : (
+        <span className="kl-share-sel-check" aria-hidden="true">
+          {selected && (
+            <svg width="10.5" height="10.5" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.15" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.2 6.3 4.8 8.9 9.8 3.4" />
+            </svg>
+          )}
+        </span>
+      )}
       <div className="kl-share-sel-body">
         {children}
       </div>

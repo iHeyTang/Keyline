@@ -57,3 +57,20 @@ test("ShareViewerApp parses public and team routes, handles authenticated team b
   assert.match(modalSrc, /URL\.createObjectURL\(blob\)/);
   assert.match(modalSrc, /URL\.revokeObjectURL/);
 });
+
+test("in-stream share selection stays borderless and keeps autonomous work chains unified as one selectable reply", () => {
+  const selBarSrc = readFileSync(join(repoRoot, "src/panels/ConversationShareSelectBar.tsx"), "utf8");
+  const selCss = readFileSync(join(repoRoot, "src/panels/conversation-share-select.css"), "utf8");
+  const xraySrc = readFileSync(join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+
+  assert.match(selBarSrc, /hideCheck\?:\s*boolean/);
+  assert.match(selBarSrc, /groupPart\?:\s*"head"\s*\|\s*"middle"\s*\|\s*"tail"/);
+  assert.match(selBarSrc, /kl-share-sel-spacer/);
+  // Borderless paper selection: no full-row blue box border on selected messages
+  assert.doesNotMatch(selCss, /\.kl-share-sel-row\[data-selected="true"\]\s*\{[\s\S]*box-shadow:/);
+  assert.match(selCss, /\.kl-share-sel-body\s*\{[\s\S]*opacity:\s*0\.44/);
+  assert.match(selCss, /\.kl-share-sel-row\[data-selected="true"\]\s+\.kl-share-sel-body\s*\{[\s\S]*opacity:\s*1/);
+  // Autonomous work chain exposes a single checkbox on the partner-header row only
+  assert.match(xraySrc, /hideCheck:\s*!showPartnerHeader/);
+  assert.match(xraySrc, /data-share-select=\{shareSelectMode \|\| undefined\}/);
+});

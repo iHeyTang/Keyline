@@ -2110,7 +2110,12 @@ export const MatterXrayView = memo(function MatterXrayView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [shareSelectMode]);
 
-  const resolveRowShareMessageId = useCallback((row: (typeof threadRows)[number]): { msgId: string; isUser: boolean } | null => {
+  const resolveRowShareMessageId = useCallback((row: (typeof threadRows)[number]): {
+    msgId: string;
+    isUser: boolean;
+    hideCheck?: boolean;
+    groupPart?: "head" | "middle" | "tail";
+  } | null => {
     if (!matterId || !matterTurns) return null;
     const threadItem = row.item;
     if (threadItem.kind === "initial") {
@@ -2121,26 +2126,38 @@ export const MatterXrayView = memo(function MatterXrayView({
     if (autonomousWork.foldedTriggerEntryIds.has(entry.id)) return null;
     const autonomousPlacement = autonomousWork.roundByEntryId.get(entry.id);
     if (autonomousPlacement) {
-      const { group, round, role } = autonomousPlacement;
+      const { group, role } = autonomousPlacement;
       const isCollapsed = row.autonomousStep?.collapsed ?? collapsedAutonomousChainSet.has(group.tailTaskId);
       if (isCollapsed && role !== "tail") return null;
-      const targetRound = isCollapsed
-        ? (() => {
-            const tail = group.rounds[group.rounds.length - 1]!;
-            if (tail.body) return tail;
-            for (let i = group.rounds.length - 2; i >= 0; i -= 1) {
-              if (group.rounds[i]!.body) return group.rounds[i]!;
-            }
-            return tail;
-          })()
-        : round;
-      if (targetRound.entry.kind === "root_report") {
-        return { msgId: `msg:root-reply:${matterId}`, isUser: false };
+      // Treat an entire autonomous work chain as ONE selectable partner reply unit
+      // anchored to its final deliverable message, showing a single checkmark next to the PartnerAvatar
+      // and preserving unbroken vertical timeline rails across head/middle/tail rows.
+      const deliverableRound = (() => {
+        const tail = group.rounds[group.rounds.length - 1]!;
+        if (tail.body.trim() || tail.artifactIds.length > 0) return tail;
+        for (let i = group.rounds.length - 2; i >= 0; i -= 1) {
+          const candidate = group.rounds[i]!;
+          if (candidate.body.trim() || candidate.artifactIds.length > 0) return candidate;
+        }
+        return tail;
+      })();
+      let msgId: string | null = null;
+      if (deliverableRound.entry.kind === "root_report") {
+        msgId = `msg:root-reply:${matterId}`;
+      } else if (
+        deliverableRound.entry.kind === "timeline"
+        && (deliverableRound.body.trim() || deliverableRound.artifactIds.length > 0)
+      ) {
+        msgId = `msg:${deliverableRound.entry.item.id}`;
       }
-      if (targetRound.entry.kind === "timeline" && (targetRound.body.trim() || targetRound.artifactIds.length > 0)) {
-        return { msgId: `msg:${targetRound.entry.item.id}`, isUser: false };
-      }
-      return null;
+      if (!msgId) return null;
+      const showPartnerHeader = (!isCollapsed && role === "head") || (isCollapsed && role === "tail");
+      return {
+        msgId,
+        isUser: false,
+        hideCheck: !showPartnerHeader,
+        groupPart: isCollapsed ? undefined : role,
+      };
     }
     if (entry.kind === "root_report") {
       return matter?.task.result?.text?.trim()
@@ -3504,7 +3521,11 @@ export const MatterXrayView = memo(function MatterXrayView({
           tabIndex={0}
           onScroll={threadScroll.handleScroll}
         >
-          <div ref={threadScroll.contentRef} className="pp-task-thread-inner">
+          <div
+            ref={threadScroll.contentRef}
+            className="pp-task-thread-inner"
+            data-share-select={shareSelectMode || undefined}
+          >
           {xray?.threadPage && (onLoadEarlier || xray.historyLimited) && <ConversationHistoryTop
             key={`history:${matter.task.id}`}
             scroll={threadScroll}
@@ -3520,6 +3541,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <SelectableMessageFrame
                   active={shareSelectMode}
                   selected={shareSelectedIdSet.has(shareRowInfo.msgId)}
+                  hideCheck={shareRowInfo.hideCheck}
+                  groupPart={shareRowInfo.groupPart}
                   onToggle={() => toggleShareMsgId(shareRowInfo.msgId)}
                 >
                   {node}
