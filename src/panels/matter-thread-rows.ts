@@ -36,9 +36,7 @@ export function matterThreadRows(
       if (autoGroup) {
         assistant = true;
         const tailTaskId = autoGroup.rounds[autoGroup.rounds.length - 1]?.taskId;
-        const estimate = autoGroup.phase === "running" || autoGroup.phase === "waiting"
-          ? (autoGroup.tailStreamingFinal ? 186 : 112)
-          : 228;
+        const estimate = Math.min(1200, 96 + autoGroup.rounds.length * 100);
         rows.push({
           key: autoGroup.id,
           promptId,

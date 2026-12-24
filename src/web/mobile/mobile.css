@@ -4744,46 +4744,36 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   opacity: 0.78;
 }
 
-.m-autowork-recent {
+.m-autowork-timeline {
   display: flex;
   flex-direction: column;
-  margin: 0;
+  margin: 0 0 8px;
   padding: 0;
   list-style: none;
 }
 
-.m-autowork-recent-li {
+.m-autowork-tl-step {
   position: relative;
-  padding-bottom: 8px;
-}
-
-.m-autowork-recent-li:last-child {
-  padding-bottom: 0;
-}
-
-.m-autowork-recent-li:not(:last-child)::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 7.5px;
-  top: 20px;
-  bottom: -2px;
-  width: 1px;
-  background: var(--m-hairline);
-  pointer-events: none;
-}
-
-.m-autowork-recent-item {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 2px 0;
-  width: 100%;
   display: grid;
   grid-template-columns: 16px minmax(0, 1fr);
   column-gap: 8px;
   align-items: start;
-  text-align: left;
-  cursor: pointer;
+  padding-bottom: 9px;
+}
+
+.m-autowork-tl-step:last-child {
+  padding-bottom: 0;
+}
+
+.m-autowork-tl-step:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 7.5px;
+  top: 19px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--m-hairline);
+  pointer-events: none;
 }
 
 .m-autowork-glyph {
@@ -4793,7 +4783,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   align-items: center;
   justify-content: center;
   width: 16px;
-  height: 18px;
+  height: 19px;
   font-size: 11px;
   font-weight: 700;
   color: var(--m-text-2);
@@ -4802,17 +4792,19 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-autowork-glyph[data-state="done"] { color: var(--m-success); }
 .m-autowork-glyph[data-state="warn"] { color: var(--m-warn); }
 
-.m-autowork-recent-body {
+.m-autowork-step-content {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
-.m-autowork-recent-top {
+.m-autowork-step-head {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-height: 19px;
   font-size: 11.5px;
   color: var(--m-text-2);
 }
@@ -4829,111 +4821,19 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   opacity: 0.85;
 }
 
-.m-autowork-recent-text {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  font-size: 12.5px;
-  line-height: 1.48;
-  color: var(--m-text-2);
-}
-
-.m-autowork-recent-item[data-live="true"] .m-autowork-recent-text {
-  color: var(--m-text);
-}
-
-.m-autowork-drawer {
-  display: flex;
-  flex-direction: column;
-  margin-bottom: 10px;
-}
-
-.m-autowork-tl-node {
-  position: relative;
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  column-gap: 8px;
-  align-items: start;
-  padding-bottom: 8px;
-}
-
-.m-autowork-tl-node:last-child {
-  padding-bottom: 0;
-}
-
-.m-autowork-tl-node:not(:last-child)::before {
-  content: "";
-  position: absolute;
-  inset-inline-start: 7.5px;
-  top: 24px;
-  bottom: -6px;
-  width: 1px;
-  background: var(--m-hairline);
-  pointer-events: none;
-}
-
-.m-autowork-tl-event:not(:last-child)::before {
-  top: 14px;
-  bottom: -6px;
-}
-
-.m-autowork-tl-event-dot {
-  position: relative;
-  z-index: 1;
-  justify-self: center;
-  width: 5px;
-  height: 5px;
-  margin-top: 7px;
-  border-radius: 999px;
-  background: var(--m-text-3, var(--m-text-2));
-  opacity: 0.5;
-}
-
-.m-autowork-step > .m-autowork-glyph {
-  margin-top: 8px;
-}
-
-.m-autowork-wake {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  color: var(--m-text-3, var(--m-text-2));
-}
-
-.m-autowork-wake time {
-  flex: none;
-  opacity: 0.78;
-}
-
-.m-autowork-round-card {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 8px 10px;
-  border-radius: 9px;
-  background: var(--m-surface-subtle);
-}
-
-.m-autowork-round-head {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--m-text-2);
-}
-
 .m-autowork-round-stats {
   margin-inline-start: auto;
   font-size: 11px;
-  opacity: 0.8;
+  opacity: 0.78;
+  font-variant-numeric: tabular-nums;
 }
 
-.m-autowork-round-body {
+.m-autowork-step-body {
   font-size: 12.5px;
-  line-height: 1.55;
+  line-height: 1.52;
   color: var(--m-text-2);
+}
+
+.m-autowork-tl-step[data-live="true"] .m-autowork-step-body {
+  color: var(--m-text);
 }

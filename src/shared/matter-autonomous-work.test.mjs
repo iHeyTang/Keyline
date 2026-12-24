@@ -167,7 +167,7 @@ test("collapses consecutive async_command_completed rounds into one delivered au
 
   const headline = buildAutonomousWorkHeadline(group);
   assert.equal(headline.tone, "delivered");
-  assert.equal(headline.primary, "查看推进过程");
+  assert.equal(headline.primary, "推进过程");
   assert.doesNotMatch(headline.primary, /轮/);
   assert.match(headline.secondary ?? "", /13 分钟/);
   assert.match(headline.secondary ?? "", /2\.1M tok/);
@@ -405,12 +405,12 @@ test("merges wakeup watches, dependency/schedule auto-resumes, and signal flows,
   assert.equal(autoModel.groups[1].anchorEntryId, "followup:f-5");
 });
 
-test("leaves normal single-turn conversation untouched, but activates lightweight waiting mode when round 1 has active async command", () => {
+test("leaves single-round turns in standard presentation even while waiting on a background command", () => {
   const matter = makeMatter();
   const normal = buildModel({ matter, timeline: [] });
   assert.equal(normal.autoModel.groups.length, 0);
 
-  const waiting = buildModel({
+  const singleWaiting = buildModel({
     matter,
     timeline: [],
     activeAsyncCommands: [
@@ -431,10 +431,7 @@ test("leaves normal single-turn conversation untouched, but activates lightweigh
       },
     ],
   });
-  assert.equal(waiting.autoModel.groups.length, 1);
-  assert.equal(waiting.autoModel.groups[0].phase, "waiting");
-  assert.equal(waiting.autoModel.groups[0].anchorEntryId, "root-report");
-  assert.equal(waiting.autoModel.groups[0].rounds.length, 1);
+  assert.equal(singleWaiting.autoModel.groups.length, 0);
 });
 
 test("does not absorb orphan trigger notices followed by a user message without a followup", () => {

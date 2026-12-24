@@ -1419,7 +1419,7 @@ test("P2-3 & P2-7: mobile tasks tab collapses automated runs, normalizes new-tas
   assert.match(partnersHtml, /data-unread="true"/);
 });
 
-test("mobile matter thread collapses autonomous continuation rounds into recent 1-2 progress while waiting and final deliverable once done", () => {
+test("mobile matter thread links multi-round autonomous steps along one default-expanded vertical timeline", () => {
   const lead = { id: "ag_dev", name: "superun 开发工程师", slug: "superun-dev", roleTitle: "开发工程师", archived: false, updatedAt: 100 };
   const store = {
     workstationOnline: true,
@@ -1522,7 +1522,7 @@ test("mobile matter thread collapses autonomous continuation rounds into recent 
   const threadModel = buildMatterThreadModel({ matter: baseMatter, timeline, runsByTask });
   const presentationCtx = { rootTaskId: baseMatter.task.id, matterTitle: baseMatter.task.title, timeline, agentsById: store.agentsById };
 
-  // 1. Waiting state (active async command on round 4): shows recent 2 rounds (3 & 4), folds rounds 1 & 2
+  // 1. Waiting state (active async command on round 4): all 4 steps stay visible along one connected timeline
   const waitingHtml = renderToStaticMarkup(h(MobileMatterThread, {
     taskId: baseMatter.task.id,
     matter: baseMatter,
@@ -1566,12 +1566,12 @@ test("mobile matter thread collapses autonomous continuation rounds into recent 
   assert.match(waitingHtml, /data-autonomous-phase="waiting"/);
   assert.match(waitingHtml, /自主推进中/);
   assert.doesNotMatch(waitingHtml, /第 \d+ 轮|已推进 \d+ 轮|已收起前/);
+  assert.match(waitingHtml, /ROUND_1_INTERIM_DIAG/);
+  assert.match(waitingHtml, /ROUND_2_INTERIM_PCM/);
   assert.match(waitingHtml, /ROUND_3_RECENT_CHECK/);
   assert.match(waitingHtml, /ROUND_4_FINAL_DELIVERABLE/);
-  assert.doesNotMatch(waitingHtml, /ROUND_1_INTERIM_DIAG/);
-  assert.doesNotMatch(waitingHtml, /ROUND_2_INTERIM_PCM/);
 
-  // 2. Delivered state (no active async commands): folds all intermediate rounds & shows only final deliverable + hoisted doc
+  // 2. Delivered state: all intermediate steps remain visible in timeline, final deliverable renders once below + hoisted doc
   const intermediateDoc = {
     id: "doc-mid",
     docKey: "diag-report",
@@ -1618,11 +1618,11 @@ test("mobile matter thread collapses autonomous continuation rounds into recent 
     store,
   }));
   assert.match(deliveredHtml, /data-autonomous-phase="delivered"/);
-  assert.match(deliveredHtml, /查看推进过程/);
+  assert.match(deliveredHtml, /推进过程/);
   assert.doesNotMatch(deliveredHtml, /第 \d+ 轮|自主推进 \d+ 轮/);
-  assert.match(deliveredHtml, /ROUND_4_FINAL_DELIVERABLE/);
+  assert.match(deliveredHtml, /ROUND_1_INTERIM_DIAG/);
+  assert.match(deliveredHtml, /ROUND_2_INTERIM_PCM/);
+  assert.match(deliveredHtml, /ROUND_3_RECENT_CHECK/);
+  assert.equal(deliveredHtml.match(/ROUND_4_FINAL_DELIVERABLE/g)?.length, 1, "final deliverable renders once below timeline");
   assert.match(deliveredHtml, /真机音频诊断报告/, "intermediate round document must be hoisted onto final deliverable");
-  assert.doesNotMatch(deliveredHtml, /ROUND_1_INTERIM_DIAG/);
-  assert.doesNotMatch(deliveredHtml, /ROUND_2_INTERIM_PCM/);
-  assert.doesNotMatch(deliveredHtml, /ROUND_3_RECENT_CHECK/);
 });
