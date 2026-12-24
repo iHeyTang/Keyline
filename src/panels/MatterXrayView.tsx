@@ -167,6 +167,7 @@ import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { AgentLoading } from "./AgentLoading";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
+import { ConversationShareSelectBar, SelectableMessageFrame } from "./ConversationShareSelectBar";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
@@ -610,7 +611,10 @@ export const MatterXrayView = memo(function MatterXrayView({
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
   onRequestOwnerChange?: (matter: MatterSummary) => void;
   onRenameMatter?: (taskId: string, title: string) => Promise<void> | void;
-  onShareMatter?: (matter: MatterSummary) => void;
+  onShareMatter?: (
+    matter: MatterSummary,
+    options?: { selectedMessageIds?: string[]; onReselect?: () => void },
+  ) => void;
   onCreateProject?: () => void;
   headerLeading?: ReactNode;
   headerExtraActions?: ReactNode;
@@ -2084,6 +2088,141 @@ export const MatterXrayView = memo(function MatterXrayView({
       : [],
     [interleavedThreadItems, matterTurns, matterId, includeRootTurn, autonomousWork, collapsedAutonomousChainSet],
   );
+
+  // In-stream multi-select mode for conversation sharing
+  const [shareSelectMode, setShareSelectMode] = useState(false);
+  const [shareSelectedIds, setShareSelectedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    setShareSelectMode(false);
+    setShareSelectedIds([]);
+  }, [matterId]);
+
+  useEffect(() => {
+    if (!shareSelectMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setShareSelectMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shareSelectMode]);
+
+  const resolveRowShareMessageId = useCallback((row: (typeof threadRows)[number]): { msgId: string; isUser: boolean } | null => {
+    if (!matterId || !matterTurns) return null;
+    const threadItem = row.item;
+    if (threadItem.kind === "initial") {
+      return { msgId: `msg:root-user:${matterId}`, isUser: true };
+    }
+    if (threadItem.kind !== "entry") return null;
+    const entry = threadItem.entry;
+    if (autonomousWork.foldedTriggerEntryIds.has(entry.id)) return null;
+    const autonomousPlacement = autonomousWork.roundByEntryId.get(entry.id);
+    if (autonomousPlacement) {
+      const { group, round, role } = autonomousPlacement;
+      const isCollapsed = row.autonomousStep?.collapsed ?? collapsedAutonomousChainSet.has(group.tailTaskId);
+      if (isCollapsed && role !== "tail") return null;
+      const targetRound = isCollapsed
+        ? (() => {
+            const tail = group.rounds[group.rounds.length - 1]!;
+            if (tail.body) return tail;
+            for (let i = group.rounds.length - 2; i >= 0; i -= 1) {
+              if (group.rounds[i]!.body) return group.rounds[i]!;
+            }
+            return tail;
+          })()
+        : round;
+      if (targetRound.entry.kind === "root_report") {
+        return { msgId: `msg:root-reply:${matterId}`, isUser: false };
+      }
+      if (targetRound.entry.kind === "timeline" && (targetRound.body.trim() || targetRound.artifactIds.length > 0)) {
+        return { msgId: `msg:${targetRound.entry.item.id}`, isUser: false };
+      }
+      return null;
+    }
+    if (entry.kind === "root_report") {
+      return matter?.task.result?.text?.trim()
+        ? { msgId: `msg:root-reply:${matterId}`, isUser: false }
+        : null;
+    }
+    if (entry.kind !== "timeline") return null;
+    const ev = entry.item;
+    const pres = matterTurns.presentations.get(ev.id);
+    if (!pres) return null;
+    if (pres.kind === "user_bubble") {
+      return { msgId: `msg:${ev.id}`, isUser: true };
+    }
+    if (pres.kind === "followup") {
+      return (ev.body.trim() || (ev.artifactIds?.length ?? 0) > 0)
+        ? { msgId: `msg:${ev.id}`, isUser: false }
+        : null;
+    }
+    if (pres.kind === "agent_message") {
+      return (ev.body.trim() || ev.title.trim())
+        ? { msgId: `msg:${ev.id}`, isUser: false }
+        : null;
+    }
+    return null;
+  }, [matterId, matterTurns, autonomousWork, collapsedAutonomousChainSet, matter?.task.result?.text]);
+
+  const { allShareMsgIds, latestShareMsgIds } = useMemo(() => {
+    const items: Array<{ msgId: string; isUser: boolean }> = [];
+    const seen = new Set<string>();
+    for (const row of threadRows) {
+      const info = resolveRowShareMessageId(row);
+      if (!info || seen.has(info.msgId)) continue;
+      seen.add(info.msgId);
+      items.push(info);
+    }
+    const allIds = items.map((x) => x.msgId);
+    let lastUserIdx = -1;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.isUser) {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const latestIds = lastUserIdx >= 0
+      ? items.slice(lastUserIdx).map((x) => x.msgId)
+      : allIds.slice(-2);
+    return { allShareMsgIds: allIds, latestShareMsgIds: latestIds };
+  }, [threadRows, resolveRowShareMessageId]);
+
+  const shareSelectedIdSet = useMemo(() => new Set(shareSelectedIds), [shareSelectedIds]);
+  const validShareSelectedCount = useMemo(
+    () => allShareMsgIds.reduce((n, id) => n + (shareSelectedIdSet.has(id) ? 1 : 0), 0),
+    [allShareMsgIds, shareSelectedIdSet],
+  );
+
+  const toggleShareMsgId = useCallback((msgId: string) => {
+    setShareSelectedIds((prev) => (
+      prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId]
+    ));
+  }, []);
+
+  const enterShareSelectMode = useCallback(() => {
+    const initial = allShareMsgIds.length <= 6
+      ? allShareMsgIds
+      : (latestShareMsgIds.length > 0 ? latestShareMsgIds : allShareMsgIds.slice(-2));
+    setShareSelectedIds(initial);
+    setShareSelectMode(true);
+  }, [allShareMsgIds, latestShareMsgIds]);
+
+  const confirmShareSelection = useCallback(() => {
+    if (!matter || !onShareMatter) return;
+    const ordered = allShareMsgIds.filter((id) => shareSelectedIdSet.has(id));
+    if (ordered.length === 0) return;
+    setShareSelectMode(false);
+    onShareMatter(matter, {
+      selectedMessageIds: ordered,
+      onReselect: () => {
+        setShareSelectedIds(ordered);
+        setShareSelectMode(true);
+      },
+    });
+  }, [matter, onShareMatter, allShareMsgIds, shareSelectedIdSet]);
   // A loaded row may be outside the mounted window. Mount it before the
   // history effect checks its DOM anchor or asks for another page.
   const focusKey = historyTarget && historyTarget.matterId === matterId && !historyTarget.error
@@ -3374,12 +3513,25 @@ export const MatterXrayView = memo(function MatterXrayView({
           />}
           <VirtualThread key={`thread:${matter.task.id}`} rows={threadRows} scroll={threadScroll} focusKey={focusKey}>
           {(row) => {
+            const shareRowInfo = shareSelectMode ? resolveRowShareMessageId(row) : null;
+            const wrapShareSelectable = (node: ReactNode): ReactNode => {
+              if (!shareRowInfo || !node) return node;
+              return (
+                <SelectableMessageFrame
+                  active={shareSelectMode}
+                  selected={shareSelectedIdSet.has(shareRowInfo.msgId)}
+                  onToggle={() => toggleShareMsgId(shareRowInfo.msgId)}
+                >
+                  {node}
+                </SelectableMessageFrame>
+              );
+            };
             const threadItem = row.item;
             if (threadItem.kind === "initial") {
               const { attachments: initialAttachments, text: initialText } = matterTurns.initial;
               const brief = triggerBrief(matter.task.automationSource, initialText || matter.task.text);
               const showBrief = !!brief && !fullTriggerInput;
-              return (
+              return wrapShareSelectable(
                 <article className="pp-user-msg-wrap" data-nav-turn={matter.task.id} aria-label={tr("任务要求", "Task brief")}>
                   {initialAttachments.length > 0 && (
                     <UserMessageAttachments
@@ -3455,7 +3607,7 @@ export const MatterXrayView = memo(function MatterXrayView({
               const isCollapsed = row.autonomousStep?.collapsed ?? collapsedAutonomousChainSet.has(group.tailTaskId);
               if (isCollapsed && role !== "tail") return null;
               const groupAgent = agentsById.get(group.agentId) ?? owner;
-              return (
+              return wrapShareSelectable(
                 <AutonomousWorkStepRow
                   key={entry.id}
                   placement={autonomousPlacement}
@@ -3714,7 +3866,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 && !threadModel.hasFollowupAfterRoot
                 && interactionState === "needs_review";
               const availableRetryProviders = runtimeProviders.filter((p) => p.available);
-              return (
+              return wrapShareSelectable(
                 <article
                   key={entry.id}
                   data-turn-task-id={matter.task.id}
@@ -3859,7 +4011,7 @@ export const MatterXrayView = memo(function MatterXrayView({
             if (presentation.kind === "user_bubble") {
               const { attachments: bossAttachments, text: bossText, at: bossDisplayAt } = presentation;
               const deliveryMode = typeof ev.metadata?.deliveryMode === "string" ? ev.metadata.deliveryMode : undefined;
-              return (
+              return wrapShareSelectable(
                 <article key={ev.id} className="pp-user-msg-wrap" data-nav-turn={ev.id} aria-label={tr("补充说明", "Follow-up message")}>
                   {bossAttachments.length > 0 && (
                     <UserMessageAttachments
@@ -4004,7 +4156,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </>
               );
 
-              return (
+              return wrapShareSelectable(
                 <article
                   key={ev.id}
                   data-turn-task-id={ev.taskId}
@@ -4251,7 +4403,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 )}
               </>
             );
-            return (
+            return wrapShareSelectable(
               <article
                 key={ev.id}
                 data-turn-task-id={ev.taskId}
@@ -4769,7 +4921,18 @@ export const MatterXrayView = memo(function MatterXrayView({
             }
             return undefined;
           })();
-          return (
+          return shareSelectMode ? (
+            <ConversationShareSelectBar
+              selectedCount={validShareSelectedCount}
+              totalCount={allShareMsgIds.length}
+              hasLatestPreset={latestShareMsgIds.length > 0 && latestShareMsgIds.length < allShareMsgIds.length}
+              onSelectAll={() => setShareSelectedIds(allShareMsgIds)}
+              onSelectLatest={() => setShareSelectedIds(latestShareMsgIds)}
+              onClear={() => setShareSelectedIds([])}
+              onCancel={() => setShareSelectMode(false)}
+              onConfirm={confirmShareSelection}
+            />
+          ) : (
         <>
           {hasComposerLifecycleActions || hasTriggerSource ? (
             <div className="pp-composer-top-rail" data-has-source={hasTriggerSource || undefined}>
@@ -5722,10 +5885,18 @@ export const MatterXrayView = memo(function MatterXrayView({
               priority: 15,
               collapsible: true,
               visibility: "always",
-              label: tr("分享对话", "Share"),
-              menuLabel: tr("分享对话快照…", "Share conversation snapshot…"),
-              tooltip: tr("将本任务对话流与内嵌工具界面生成只读分享快照", "Create a read-only snapshot of this conversation and embedded tool views"),
-              onSelect: () => { onShareMatter(matter); },
+              label: shareSelectMode ? tr("取消选择", "Cancel") : tr("分享对话", "Share"),
+              menuLabel: shareSelectMode ? tr("退出分享选择", "Exit selection") : tr("选择对话并分享…", "Select messages to share…"),
+              tooltip: shareSelectMode
+                ? tr("退出多选模式", "Exit selection mode")
+                : tr("在对话流中勾选内容并生成只读分享链接", "Select messages from this conversation to share"),
+              onSelect: () => {
+                if (shareSelectMode) {
+                  setShareSelectMode(false);
+                } else {
+                  enterShareSelectMode();
+                }
+              },
             });
           }
 

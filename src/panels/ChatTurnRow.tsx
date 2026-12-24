@@ -48,6 +48,7 @@ import {
   InlinePlanSidebarButton,
 } from "./DocumentSidebar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
+import { SelectableMessageFrame } from "./ConversationShareSelectBar";
 import { TurnDetailsButton } from "./TurnDetailsButton";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { useI18n } from "../shared/i18n";
@@ -100,6 +101,11 @@ export interface ChatTurnRowProps {
   onOpenDocumentInSidebar: (doc: MatterDocument) => void;
   onOpenMatterInSidebar: (rootTaskId: string) => void;
   onRequestExternalSend: (payload: ExternalSendRequestPayload) => void;
+  shareSelect?: {
+    active: boolean;
+    selectedIds: ReadonlySet<string>;
+    onToggle: (messageId: string) => void;
+  };
 }
 
 export const ChatTurnRow = memo(function ChatTurnRow({
@@ -140,6 +146,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   onOpenDocumentInSidebar,
   onOpenMatterInSidebar,
   onRequestExternalSend,
+  shareSelect,
 }: ChatTurnRowProps) {
   const { tr } = useI18n();
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
@@ -209,7 +216,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
         const display = resolveExternalMessageDisplay(msg, currentExternalLink);
         const originBadge = display.badge;
         const cleanBody = display.bodyText;
-        return (
+        const article = (
           <article
             key={msg.id}
             data-message-id={msg.id}
@@ -401,6 +408,16 @@ export const ChatTurnRow = memo(function ChatTurnRow({
             </div>
           </article>
         );
+        return (
+          <SelectableMessageFrame
+            key={msg.id}
+            active={Boolean(shareSelect?.active)}
+            selected={Boolean(shareSelect?.selectedIds.has(msg.id))}
+            onToggle={() => shareSelect?.onToggle(msg.id)}
+          >
+            {article}
+          </SelectableMessageFrame>
+        );
       })}
 
       {hasAssistantTurn && (
@@ -424,7 +441,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
               && !isGuidanceMsg
               && replyIdx === visibleReplies.length - 1;
             const showMessageFoot = run.status !== "running" || isGuidanceMsg || replyIdx < visibleReplies.length - 1;
-            return (
+            const replyArticle = (
               <article
                 key={msg.id}
                 data-message-id={msg.id}
@@ -522,6 +539,16 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                 </div>
               )}
               </article>
+            );
+            return (
+              <SelectableMessageFrame
+                key={msg.id}
+                active={Boolean(shareSelect?.active)}
+                selected={Boolean(shareSelect?.selectedIds.has(msg.id))}
+                onToggle={() => shareSelect?.onToggle(msg.id)}
+              >
+                {replyArticle}
+              </SelectableMessageFrame>
             );
           })}
 

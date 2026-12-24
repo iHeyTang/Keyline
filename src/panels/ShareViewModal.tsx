@@ -3,7 +3,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { A2UISurfaceState } from "../../packages/agent/a2ui.ts";
 import type { ToolSourceKind } from "../../packages/agent/protocol.ts";
 import type { CloudSpaceSummary } from "../../packages/agent/space-client.ts";
-import { Button, Modal, Switch } from "../../packages/ui/index.js";
+import {
+  Button,
+  CapsuleSelect,
+  Modal,
+  SegmentedCapsule,
+  Switch,
+} from "../../packages/ui/index.js";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
@@ -12,6 +18,7 @@ import {
   type ShareViewConversationInspectResult,
   type ShareViewPreflightResult,
   type ShareViewPublishResult,
+  type ShareViewRedactionCategory,
   type ShareViewSchemaResultInput,
   type SharedViewSummaryDto,
 } from "../shared/share-view";
@@ -40,6 +47,10 @@ export type ShareViewModalTarget =
       channelId?: string;
       rootTaskId?: string;
       defaultTitle?: string;
+      /** Exact messages selected directly inside the conversation stream. */
+      selectedMessageIds?: string[];
+      /** Re-opens in-stream selection preserving the user's current selection. */
+      onReselect?: () => void;
     };
 
 export interface ShareViewModalProps {
@@ -55,15 +66,17 @@ export interface ShareViewModalProps {
 
 const EXPIRY_OPTIONS: ReadonlyArray<{ value: string; days: number | null; zh: string; en: string }> = [
   { value: "7", days: 7, zh: "7 天", en: "7 days" },
-  { value: "30", days: 30, zh: "30 天（推荐）", en: "30 days (Recommended)" },
+  { value: "30", days: 30, zh: "30 天", en: "30 days" },
   { value: "90", days: 90, zh: "90 天", en: "90 days" },
   { value: "never", days: null, zh: "永久有效", en: "Never expires" },
 ];
 
-function formatKb(bytes: number): string {
+type FallbackRangePreset = "recent5" | "recent10" | "all";
+
+function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 function openExternalShareUrl(url: string): void {
@@ -74,6 +87,21 @@ function openExternalShareUrl(url: string): void {
     return;
   }
   window.open(url, "_blank", "noopener,noreferrer");
+}
+
+function categoryHumanLabel(category: ShareViewRedactionCategory, tr: (zh: string, en: string) => string): string {
+  switch (category) {
+    case "local_path":
+      return tr("本机路径", "Local paths");
+    case "secret":
+      return tr("密钥或令牌", "API keys & tokens");
+    case "private_key":
+      return tr("私钥内容", "Private keys");
+    case "webhook":
+      return tr("Webhook 地址", "Webhook URLs");
+    default:
+      return tr("敏感信息", "Sensitive items");
+  }
 }
 
 export function ShareViewModal({
@@ -92,12 +120,10 @@ export function ShareViewModal({
   const [inspectData, setInspectData] = useState<ShareViewConversationInspectResult | null>(null);
   const [inspectBusy, setInspectBusy] = useState(false);
 
-  const [selectedTurnIds, setSelectedTurnIds] = useState<string[]>([]);
+  const [fallbackRange, setFallbackRange] = useState<FallbackRangePreset>("recent10");
   const [includeInlineTools, setIncludeInlineTools] = useState(true);
   const [includeArtifacts, setIncludeArtifacts] = useState(true);
-  const [selectedArtifactIds, setSelectedArtifactIds] = useState<string[] | null>(null);
   const [includeDocuments, setIncludeDocuments] = useState(false);
-  const [selectedDocKeys, setSelectedDocKeys] = useState<string[]>([]);
   const [includeStepSummaries, setIncludeStepSummaries] = useState(false);
   const [includeMarketplaceOrigin, setIncludeMarketplaceOrigin] = useState(true);
 
@@ -112,6 +138,9 @@ export function ShareViewModal({
   const [selectedSpaceIds, setSelectedSpaceIds] = useState<string[]>([]);
   const [expiryChoice, setExpiryChoice] = useState<string>("30");
 
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [redactionDetailOpen, setRedactionDetailOpen] = useState(false);
+
   const [creatingTeam, setCreatingTeam] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [rotating, setRotating] = useState(false);
@@ -121,7 +150,14 @@ export function ShareViewModal({
 
   const initializedAudienceRef = useRef(false);
 
-  // Reset modal state whenever opened for a new target
+  const hasExplicitSelection = Boolean(
+    target?.kind === "conversation" && target.selectedMessageIds && target.selectedMessageIds.length > 0,
+  );
+  const explicitSelectionKey = target?.kind === "conversation" && target.selectedMessageIds?.length
+    ? target.selectedMessageIds.join(",")
+    : "";
+
+  // Reset state whenever opened for a new target
   useEffect(() => {
     if (!open || !target) return;
     setInspectData(null);
@@ -133,13 +169,14 @@ export function ShareViewModal({
     setPublicEnabled(true);
     setSelectedSpaceIds([]);
     setExpiryChoice("30");
+    setFallbackRange("recent10");
     setIncludeInlineTools(true);
     setIncludeArtifacts(true);
-    setSelectedArtifactIds(null);
     setIncludeDocuments(false);
-    setSelectedDocKeys([]);
     setIncludeStepSummaries(false);
     setIncludeMarketplaceOrigin(true);
+    setAdvancedOpen(false);
+    setRedactionDetailOpen(false);
     editedMetaRef.current = { title: false, summary: false };
     initializedAudienceRef.current = false;
     setTitle(target.kind === "tool_surface" ? target.toolTitle : (target.defaultTitle ?? ""));
@@ -156,12 +193,11 @@ export function ShareViewModal({
     if (!editedMetaRef.current.summary && existing.summary) setSummary(existing.summary);
   }, []);
 
-  // Step 1 (Conversation): inspect available turns, artifacts, documents
+  // Inspect conversation metadata (documents count, existing share, fallback turn range)
   useEffect(() => {
     if (!open || !target || target.kind !== "conversation") return;
     let cancelled = false;
     setInspectBusy(true);
-    setError(null);
     void rpc<ShareViewConversationInspectResult>("share_view_inspect_conversation", {
       sourceType: target.sourceType,
       channelId: target.channelId,
@@ -170,17 +206,11 @@ export function ShareViewModal({
       .then((res) => {
         if (cancelled) return;
         setInspectData(res);
-        // Default select recent up to 20 turns
-        const defaultTurns = res.turns.slice(-20).map((t) => t.turnId);
-        setSelectedTurnIds(defaultTurns);
-        setSelectedArtifactIds(res.artifacts.filter((a) => a.supported).map((a) => a.id));
-        setSelectedDocKeys(res.documents.map((d) => d.docKey));
-        if (!editedMetaRef.current.title) setTitle(res.defaultTitle);
-        if (!editedMetaRef.current.summary) setSummary(res.defaultSummary);
+        if (!editedMetaRef.current.title && res.defaultTitle) setTitle(res.defaultTitle);
         applyExistingShareDefaults(res.existingShare);
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && !hasExplicitSelection) {
           setError(err instanceof Error ? err.message : String(err));
         }
       })
@@ -190,14 +220,20 @@ export function ShareViewModal({
     return () => {
       cancelled = true;
     };
-  }, [open, target, applyExistingShareDefaults]);
+  }, [open, target, hasExplicitSelection, applyExistingShareDefaults]);
 
-  // Step 2: Run local sanitization preflight whenever target / selection changes
+  const fallbackTurnIds = useMemo(() => {
+    if (!inspectData?.turns.length) return [];
+    if (fallbackRange === "recent5") return inspectData.turns.slice(-5).map((t) => t.turnId);
+    if (fallbackRange === "recent10") return inspectData.turns.slice(-10).map((t) => t.turnId);
+    return inspectData.turns.map((t) => t.turnId);
+  }, [inspectData, fallbackRange]);
+
+  // Run local sanitization preflight whenever target / options change
   useEffect(() => {
     if (!open || !target || published) return;
-    if (target.kind === "conversation") {
-      if (!inspectData) return;
-      if (selectedTurnIds.length === 0) {
+    if (target.kind === "conversation" && !hasExplicitSelection) {
+      if (!inspectData || fallbackTurnIds.length === 0) {
         setPreflight(null);
         return;
       }
@@ -224,12 +260,15 @@ export function ShareViewModal({
             sourceType: target.sourceType,
             channelId: target.channelId,
             rootTaskId: target.rootTaskId,
-            selectedTurnIds,
+            ...(hasExplicitSelection
+              ? { selectedMessageIds: target.selectedMessageIds }
+              : { selectedTurnIds: fallbackTurnIds }),
             includeInlineTools,
             includeArtifacts,
-            ...(selectedArtifactIds ? { selectedArtifactIds } : {}),
             includeDocuments,
-            ...(includeDocuments ? { selectedDocKeys } : {}),
+            ...(includeDocuments && inspectData?.documents.length
+              ? { selectedDocKeys: inspectData.documents.map((d) => d.docKey) }
+              : {}),
             includeStepSummaries,
             themeHint: { appearance },
           });
@@ -251,7 +290,7 @@ export function ShareViewModal({
         .finally(() => {
           if (!cancelled) setPreflightBusy(false);
         });
-    }, target.kind === "conversation" ? 180 : 0);
+    }, target.kind === "conversation" && !hasExplicitSelection ? 120 : 0);
 
     return () => {
       cancelled = true;
@@ -261,13 +300,13 @@ export function ShareViewModal({
     open,
     target,
     published,
+    hasExplicitSelection,
+    explicitSelectionKey,
     inspectData,
-    selectedTurnIds,
+    fallbackTurnIds,
     includeInlineTools,
     includeArtifacts,
-    selectedArtifactIds,
     includeDocuments,
-    selectedDocKeys,
     includeStepSummaries,
     includeMarketplaceOrigin,
     applyExistingShareDefaults,
@@ -285,12 +324,6 @@ export function ShareViewModal({
     && hasAudience
     && title.trim().length > 0,
   );
-
-  const toggleTurn = (turnId: string) => {
-    setSelectedTurnIds((prev) => (
-      prev.includes(turnId) ? prev.filter((id) => id !== turnId) : [...prev, turnId]
-    ));
-  };
 
   const toggleSpace = (spaceId: string) => {
     setSelectedSpaceIds((prev) => (
@@ -322,8 +355,8 @@ export function ShareViewModal({
       onPublished?.(res);
       showNotice(
         publishMode === "update" && existingShare
-          ? tr("已同步更新原链接快照", "Snapshot updated on existing link")
-          : tr("已生成只读分享链接", "Read-only share link created"),
+          ? tr("已更新原分享链接", "Existing share link updated")
+          : tr("分享链接已生成", "Share link created"),
         { tone: "success" },
       );
     } catch (err) {
@@ -344,7 +377,7 @@ export function ShareViewModal({
       });
       setPublished((prev) => (prev ? { ...prev, share: res.share } : prev));
       sharingChanged();
-      showNotice(tr("已生成新的公开链接，旧链接立即失效", "Public link rotated; previous link revoked"), { tone: "success" });
+      showNotice(tr("已重置公开链接，旧链接立即失效", "Public link rotated; previous link revoked"), { tone: "success" });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -355,19 +388,65 @@ export function ShareViewModal({
   const handleCopy = (key: string, text: string) => {
     void copyTextToClipboard(text).then(() => {
       setCopiedKey(key);
-      showNotice(tr("链接已复制到剪贴板", "Link copied to clipboard"), { tone: "success" });
+      showNotice(tr("链接已复制", "Link copied"), { tone: "success" });
       window.setTimeout(() => setCopiedKey((curr) => (curr === key ? null : curr)), 1600);
     }).catch(() => {});
   };
 
+  const selectedExpiry = EXPIRY_OPTIONS.find((opt) => opt.value === expiryChoice) ?? EXPIRY_OPTIONS[1]!;
+  const selectedExpiryLabel = tr(selectedExpiry.zh, selectedExpiry.en);
+
+  const selectedMessageCount = useMemo(() => {
+    if (target?.kind !== "conversation") return 0;
+    if (preflight?.payload.kind === "conversation") {
+      return preflight.payload.conversation.messages.length;
+    }
+    return target.selectedMessageIds?.length ?? 0;
+  }, [target, preflight]);
+
+  const redactionSummaryLines = useMemo(() => {
+    if (!preflight) return [];
+    const cats = Object.entries(preflight.redaction.categories ?? {})
+      .filter(([, count]) => typeof count === "number" && count > 0) as Array<[ShareViewRedactionCategory, number]>;
+    return cats.map(([cat, count]) => ({
+      category: cat,
+      label: categoryHumanLabel(cat, tr),
+      count,
+    }));
+  }, [preflight, tr]);
+
+  const advancedHint = useMemo(() => {
+    if (!target) return "";
+    if (target.kind === "tool_surface") {
+      return includeMarketplaceOrigin ? "" : tr("隐藏来源", "Origin hidden");
+    }
+    const tags: string[] = [];
+    if (includeDocuments && (inspectData?.documents.length ?? 0) > 0) tags.push(tr("含文档", "Docs"));
+    if (includeStepSummaries) tags.push(tr("含步骤", "Steps"));
+    if (!includeInlineTools) tags.push(tr("不含工具", "No tools"));
+    if (!includeArtifacts) tags.push(tr("不含附件", "No files"));
+    return tags.join(" · ");
+  }, [target, includeMarketplaceOrigin, includeDocuments, inspectData?.documents.length, includeStepSummaries, includeInlineTools, includeArtifacts, tr]);
+
   const modalTitle = useMemo(() => {
-    if (!target) return tr("分享视图快照", "Share View Snapshot");
+    if (published) return tr("分享链接已生成", "Share Link Ready");
+    if (!target) return tr("分享", "Share");
     return target.kind === "tool_surface"
-      ? tr("分享工具界面快照", "Share Tool View Snapshot")
-      : tr("分享对话流快照", "Share Conversation Snapshot");
-  }, [target, tr]);
+      ? tr("分享工具界面", "Share Tool View")
+      : tr("分享对话", "Share Conversation");
+  }, [published, target, tr]);
+
+  const modalDescription = useMemo(() => {
+    if (published) {
+      return tr("对方可在浏览器直接查看只读内容，随时可在「账号 → 我的共享视图」撤回。", "Viewers can open this read-only page in any browser. Revoke anytime in Account → My Shared Views.");
+    }
+    return tr("生成只读网页链接，本机路径与密钥将自动隐藏。", "Creates a read-only web link with local paths and secrets automatically hidden.");
+  }, [published, tr]);
 
   if (!open || !target) return null;
+
+  const docCount = inspectData?.documents.length ?? 0;
+  const assetCount = preflight?.assets.length ?? 0;
 
   return (
     <>
@@ -375,31 +454,34 @@ export function ShareViewModal({
         open={open}
         className="kl-share-modal"
         title={modalTitle}
-        description={
-          published
-            ? tr("静态只读快照已托管到 Keyline 云端，收件人无需进入你的工作区即可直接查看。", "Your static read-only snapshot is hosted on Keyline Cloud. Viewers can inspect it without accessing your workspace.")
-            : tr("生成 1:1 静态只读快照，本地自动脱敏密钥与路径。对方可交互筛选、展开与复制，不会触发你本机操作。", "Creates a 1:1 static read-only snapshot with automatic local redaction of secrets and paths. Viewers can filter, expand, and copy without affecting your computer.")
-        }
+        description={modalDescription}
         onCancel={() => { if (!publishing) onClose(); }}
         actions={
           published ? (
-            <Button variant="filled" onClick={onClose}>{tr("完成", "Done")}</Button>
+            <Button variant="filled" className="kl-share-accent-btn" onClick={onClose}>
+              {tr("完成", "Done")}
+            </Button>
           ) : (
             <>
               <Button variant="text" disabled={publishing} onClick={onClose}>
                 {tr("取消", "Cancel")}
               </Button>
               {!cloudSignedIn ? (
-                <Button variant="filled" onClick={() => onOpenCloudSignIn?.()}>
-                  {tr("登录 Keyline 账号后分享", "Sign in to Share")}
+                <Button variant="filled" className="kl-share-accent-btn" onClick={() => onOpenCloudSignIn?.()}>
+                  {tr("登录后分享", "Sign in to Share")}
                 </Button>
               ) : (
-                <Button variant="filled" disabled={!canPublish} onClick={() => { void handlePublish(); }}>
+                <Button
+                  variant="filled"
+                  className="kl-share-accent-btn"
+                  disabled={!canPublish}
+                  onClick={() => { void handlePublish(); }}
+                >
                   {publishing
-                    ? tr("正在发布快照…", "Publishing…")
+                    ? tr("生成中…", "Creating…")
                     : publishMode === "update" && existingShare
-                      ? tr("同步更新已有快照", "Update Existing Snapshot")
-                      : tr("生成分享链接", "Create Share Link")}
+                      ? tr("更新链接", "Update Link")
+                      : tr("生成链接", "Create Link")}
                 </Button>
               )}
             </>
@@ -407,357 +489,283 @@ export function ShareViewModal({
         }
       >
         {published ? (
-          <div className="kl-share-result-panel">
+          <div className="kl-share-result">
             {published.share.publicEnabled && published.share.publicUrl && (
-              <div className="kl-share-field">
-                <span className="kl-share-field-label">
-                  <span>{tr("公开只读链接（持链接可见）", "Public Read-Only Link")}</span>
-                  <Button variant="text" size="small" disabled={rotating} onClick={() => { void handleRotatePublishedToken(); }}>
-                    {rotating ? tr("重置中…", "Rotating…") : tr("重置公开链接", "Rotate Link")}
-                  </Button>
-                </span>
-                <div className="kl-share-link-row">
-                  <span className="kl-share-link-url" title={published.share.publicUrl}>{published.share.publicUrl}</span>
+              <div className="kl-share-result-block">
+                <div className="kl-share-result-head">
+                  <span>{tr("公开链接", "Public Link")}</span>
+                  <button
+                    type="button"
+                    className="kl-share-inline-link"
+                    disabled={rotating}
+                    onClick={() => { void handleRotatePublishedToken(); }}
+                  >
+                    {rotating ? tr("重置中…", "Rotating…") : tr("重置链接", "Rotate")}
+                  </button>
+                </div>
+                <div className="kl-share-link-card">
+                  <span className="kl-share-link-url" title={published.share.publicUrl}>
+                    {published.share.publicUrl}
+                  </span>
                   <Button
                     variant="filled"
                     size="small"
+                    className="kl-share-accent-btn"
                     onClick={() => handleCopy("public", published.share.publicUrl!)}
                   >
-                    {copiedKey === "public" ? tr("已复制", "Copied") : tr("复制链接", "Copy")}
+                    {copiedKey === "public" ? tr("已复制", "Copied") : tr("复制", "Copy")}
                   </Button>
                   <Button
                     variant="glass"
                     size="small"
                     onClick={() => openExternalShareUrl(published.share.publicUrl!)}
                   >
-                    {tr("打开查看", "Open")}
+                    {tr("打开", "Open")}
                   </Button>
                 </div>
               </div>
             )}
 
             {published.share.spaces.length > 0 && (
-              <div className="kl-share-field">
-                <span className="kl-share-field-label">
-                  {tr("团队直达链接（仅团队成员登录后可见）", "Team Links (Members Only)")}
-                </span>
-                {published.share.spaces.map((sp) => (
-                  <div key={sp.spaceId} className="kl-share-link-row">
-                    <strong style={{ fontSize: 12.5, flexShrink: 0 }}>{sp.spaceName}</strong>
-                    <span className="kl-share-link-url" title={sp.shareUrl}>{sp.shareUrl}</span>
-                    <Button
-                      variant="glass"
-                      size="small"
-                      onClick={() => handleCopy(sp.spaceId, sp.shareUrl)}
-                    >
-                      {copiedKey === sp.spaceId ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                    </Button>
-                    <Button
-                      variant="text"
-                      size="small"
-                      onClick={() => openExternalShareUrl(sp.shareUrl)}
-                    >
-                      {tr("打开", "Open")}
-                    </Button>
-                  </div>
-                ))}
+              <div className="kl-share-result-block">
+                <div className="kl-share-result-head">
+                  <span>{tr("团队链接", "Team Links")}</span>
+                  <span className="kl-share-muted">{tr("仅团队成员可见", "Members only")}</span>
+                </div>
+                <div className="kl-share-team-links">
+                  {published.share.spaces.map((sp) => (
+                    <div key={sp.spaceId} className="kl-share-link-card">
+                      <span className="kl-share-team-link-name">{sp.spaceName}</span>
+                      <span className="kl-share-link-url" title={sp.shareUrl}>{sp.shareUrl}</span>
+                      <Button
+                        variant="glass"
+                        size="small"
+                        onClick={() => handleCopy(sp.spaceId, sp.shareUrl)}
+                      >
+                        {copiedKey === sp.spaceId ? tr("已复制", "Copied") : tr("复制", "Copy")}
+                      </Button>
+                      <Button
+                        variant="text"
+                        size="small"
+                        onClick={() => openExternalShareUrl(sp.shareUrl)}
+                      >
+                        {tr("打开", "Open")}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
             {published.quota && (
-              <div className="kl-share-audit" data-tone="ok">
-                <span>
-                  {tr("快照配额：已使用 {used} / {limit} 份 · 可随时在「账号 → 我的共享视图」撤回或管理。", "Quota: {used} / {limit} snapshots used · Manage or revoke anytime in Account → My Shared Views.", {
-                    used: published.quota.used,
-                    limit: published.quota.limit,
-                  })}
-                </span>
+              <div className="kl-share-quota-note">
+                {tr("云端分享配额已用 {used} / {limit}", "Cloud share quota: {used} / {limit} used", {
+                  used: published.quota.used,
+                  limit: published.quota.limit,
+                })}
               </div>
             )}
 
             {error && <p className="kl-share-error" role="alert">{error}</p>}
           </div>
         ) : (
-          <div className="kl-share-modal-grid">
-            {/* Left column: Metadata, scope selection & sanitization audit */}
-            <div className="kl-share-col">
-              <label className="kl-share-field">
-                <span className="kl-share-field-label">{tr("分享标题", "Title")}</span>
-                <input
-                  type="text"
-                  className="kl-share-input"
-                  maxLength={120}
-                  value={title}
-                  onChange={(e) => {
-                    editedMetaRef.current.title = true;
-                    setTitle(e.target.value);
-                  }}
-                  placeholder={tr("输入展示在分享页顶部的标题", "Title shown on the shared page")}
-                />
-              </label>
-
-              <label className="kl-share-field">
-                <span className="kl-share-field-label">
-                  <span>{tr("简介（选填）", "Summary (Optional)")}</span>
-                </span>
-                <textarea
-                  className="kl-share-textarea"
-                  maxLength={500}
-                  rows={2}
-                  value={summary}
-                  onChange={(e) => {
-                    editedMetaRef.current.summary = true;
-                    setSummary(e.target.value);
-                  }}
-                  placeholder={tr("补充一段说明，方便同事快速看懂这份界面或对话结论", "Optional summary to give viewers context")}
-                />
-              </label>
-
-              {target.kind === "tool_surface" ? (
-                <div className="kl-share-box">
-                  <div className="kl-share-box-head">
-                    <span>{tr("工具界面快照范围", "Tool View Snapshot")}</span>
-                    <span className="kl-share-field-sub">{target.toolSlug || target.toolId}</span>
-                  </div>
-                  <div className="kl-share-toggle-row">
-                    <span>{tr("附带工具来源标识（方便查看者识别同款工具）", "Include tool origin badge")}</span>
-                    <Switch
-                      checked={includeMarketplaceOrigin}
-                      aria-label={tr("附带工具来源标识", "Include tool origin badge")}
-                      onChange={(e) => setIncludeMarketplaceOrigin(e.target.checked)}
-                    />
-                  </div>
+          <div className="kl-share-sheet">
+            {/* Compact selection / source context bar */}
+            {target.kind === "conversation" ? (
+              hasExplicitSelection ? (
+                <div className="kl-share-context-pill">
+                  <span className="kl-share-context-main">
+                    <span className="kl-share-context-dot" aria-hidden="true">
+                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M2.2 6.3 4.8 8.9 9.8 3.4" />
+                      </svg>
+                    </span>
+                    <span>
+                      {tr("已选 {n} 条对话内容", "{n} messages selected", { n: selectedMessageCount })}
+                    </span>
+                  </span>
+                  {target.onReselect && (
+                    <button
+                      type="button"
+                      className="kl-share-inline-link"
+                      onClick={() => {
+                        const reselect = target.onReselect;
+                        onClose();
+                        reselect?.();
+                      }}
+                    >
+                      {tr("重新选择", "Change")}
+                    </button>
+                  )}
                 </div>
               ) : (
-                <div className="kl-share-box">
-                  <div className="kl-share-box-head">
-                    <span>
-                      {tr("对话轮次选择 ({sel}/{total})", "Conversation Turns ({sel}/{total})", {
-                        sel: selectedTurnIds.length,
-                        total: inspectData?.turns.length ?? 0,
-                      })}
-                    </span>
-                    {inspectData && inspectData.turns.length > 0 && (
-                      <div className="kl-share-presets">
-                        <button
-                          type="button"
-                          className="kl-share-preset-btn"
-                          onClick={() => setSelectedTurnIds(inspectData.turns.map((t) => t.turnId))}
-                        >
-                          {tr("全选", "All")}
-                        </button>
-                        <button
-                          type="button"
-                          className="kl-share-preset-btn"
-                          onClick={() => setSelectedTurnIds(inspectData.turns.slice(-5).map((t) => t.turnId))}
-                        >
-                          {tr("最近 5 轮", "Last 5")}
-                        </button>
-                        <button
-                          type="button"
-                          className="kl-share-preset-btn"
-                          onClick={() => setSelectedTurnIds(inspectData.turns.slice(-10).map((t) => t.turnId))}
-                        >
-                          {tr("最近 10 轮", "Last 10")}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {inspectBusy ? (
-                    <span className="kl-share-field-sub">{tr("正在读取对话轮次…", "Loading conversation turns…")}</span>
-                  ) : inspectData && inspectData.turns.length > 0 ? (
-                    <div className="kl-share-turn-list">
-                      {inspectData.turns.map((turn, idx) => {
-                        const checked = selectedTurnIds.includes(turn.turnId);
-                        return (
-                          <label key={turn.turnId} className="kl-share-check-row">
-                            <input
-                              type="checkbox"
-                              className="keyline-checkbox"
-                              checked={checked}
-                              onChange={() => toggleTurn(turn.turnId)}
-                            />
-                            <span className="kl-share-check-copy">
-                              <span className="kl-share-check-title">
-                                #{idx + 1} · {turn.preview}
-                              </span>
-                              <span className="kl-share-check-meta">
-                                {turn.senderName ? `${turn.senderName}` : ""}
-                                {turn.hasInlineTools ? tr(" · 含工具界面", " · Has tool view") : ""}
-                                {turn.artifactCount > 0 ? tr(" · {n} 附件", " · {n} files", { n: turn.artifactCount }) : ""}
-                              </span>
-                            </span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <span className="kl-share-field-sub">{tr("当前对话暂无可分享的轮次。", "No shareable turns in this conversation yet.")}</span>
-                  )}
-
-                  <div className="kl-share-toggle-row">
-                    <span>{tr("冻结内嵌 A2UI 工具小窗界面", "Freeze embedded A2UI tool windows")}</span>
-                    <Switch checked={includeInlineTools} onChange={(e) => setIncludeInlineTools(e.target.checked)} />
-                  </div>
-                  <div className="kl-share-toggle-row">
-                    <span>
-                      {tr("附带图片与文本附件 ({n})", "Include images & text attachments ({n})", {
-                        n: inspectData?.artifacts.filter((a) => a.supported).length ?? 0,
-                      })}
-                    </span>
-                    <Switch checked={includeArtifacts} onChange={(e) => setIncludeArtifacts(e.target.checked)} />
-                  </div>
-                  {(inspectData?.documents.length ?? 0) > 0 && (
-                    <div className="kl-share-toggle-row">
-                      <span>
-                        {tr("附带任务文档 ({n})", "Include documents ({n})", { n: inspectData?.documents.length ?? 0 })}
-                      </span>
-                      <Switch checked={includeDocuments} onChange={(e) => setIncludeDocuments(e.target.checked)} />
-                    </div>
-                  )}
-                  <div className="kl-share-toggle-row">
-                    <span>{tr("附带精简执行步骤摘要（默认关闭）", "Include compact step summaries (off by default)")}</span>
-                    <Switch checked={includeStepSummaries} onChange={(e) => setIncludeStepSummaries(e.target.checked)} />
-                  </div>
-                </div>
-              )}
-
-              {/* Local Sanitization Audit */}
-              <div
-                className="kl-share-audit"
-                data-tone={payloadTooLarge || (preflight?.warnings.length ?? 0) > 0 ? "warn" : "ok"}
-              >
-                <div className="kl-share-audit-stats">
-                  <strong>
-                    {preflightBusy
-                      ? tr("正在本地捕获并执行脱敏检查…", "Capturing and scanning locally…")
-                      : preflight
-                        ? (preflight.redaction.redactedCount > 0
-                          ? tr("本地脱敏已自动隐藏 {n} 处敏感信息", "Automatically redacted {n} sensitive items locally", { n: preflight.redaction.redactedCount })
-                          : tr("本地脱敏预检通过，未命中密钥或本机路径", "Local redaction check passed (no secrets or local paths found)"))
-                        : tr("等待生成快照预览", "Waiting for snapshot preflight")}
-                  </strong>
-                  {preflight && (
-                    <span>
-                      {tr("正文 {p} · 附件 {a} ({c} 项)", "Body {p} · Assets {a} ({c})", {
-                        p: formatKb(preflight.estimatedPayloadBytes),
-                        a: formatKb(preflight.estimatedAssetsBytes),
-                        c: preflight.assets.length,
-                      })}
-                    </span>
+                <div className="kl-share-context-pill">
+                  <span className="kl-share-context-main">
+                    {inspectBusy
+                      ? tr("正在读取对话…", "Loading conversation…")
+                      : tr("对话范围（共 {n} 轮）", "Range ({n} turns)", { n: inspectData?.turns.length ?? 0 })}
+                  </span>
+                  {inspectData && inspectData.turns.length > 0 && (
+                    <SegmentedCapsule className="kl-share-range-seg" aria-label={tr("对话范围", "Conversation range")}>
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        aria-pressed={fallbackRange === "recent5"}
+                        onClick={() => setFallbackRange("recent5")}
+                      >
+                        {tr("近 5 轮", "Last 5")}
+                      </Button>
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        aria-pressed={fallbackRange === "recent10"}
+                        onClick={() => setFallbackRange("recent10")}
+                      >
+                        {tr("近 10 轮", "Last 10")}
+                      </Button>
+                      <Button
+                        variant="capsule"
+                        size="small"
+                        aria-pressed={fallbackRange === "all"}
+                        onClick={() => setFallbackRange("all")}
+                      >
+                        {tr("全部", "All")}
+                      </Button>
+                    </SegmentedCapsule>
                   )}
                 </div>
-
-                {preflight && preflight.findings.length > 0 && (
-                  <ul className="kl-share-findings">
-                    {preflight.findings.slice(0, 12).map((f, i) => (
-                      <li key={i}>
-                        [{f.category}] {f.preview} {f.count > 1 ? `×${f.count}` : ""}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-
-                {preflight && preflight.warnings.length > 0 && (
-                  <ul className="kl-share-findings">
-                    {preflight.warnings.map((w, i) => (
-                      <li key={i}>{w}</li>
-                    ))}
-                  </ul>
-                )}
+              )
+            ) : (
+              <div className="kl-share-context-pill">
+                <span className="kl-share-context-main">
+                  <span className="kl-share-tool-badge" aria-hidden="true">
+                    {target.toolIcon || "⌘"}
+                  </span>
+                  <span className="kl-share-context-title">{target.toolTitle}</span>
+                </span>
+                <span className="kl-share-muted">{tr("当前界面状态", "Current view")}</span>
               </div>
-            </div>
+            )}
 
-            {/* Right column: Mode, Public Link, Team Access, Expiry */}
-            <div className="kl-share-col">
-              {existingShare && (
-                <div className="kl-share-box">
-                  <div className="kl-share-box-head">
-                    <span>{tr("已有分享记录", "Existing Snapshot Found")}</span>
-                    <span className="kl-share-field-sub">
-                      {tr("已查看 {n} 次", "{n} views", { n: existingShare.viewCount })}
-                    </span>
-                  </div>
-                  <div className="kl-share-mode-switch">
-                    <button
-                      type="button"
-                      className="kl-share-mode-btn"
-                      aria-pressed={publishMode === "update"}
-                      onClick={() => setPublishMode("update")}
-                    >
-                      {tr("更新原链接快照", "Update Existing Link")}
-                    </button>
-                    <button
-                      type="button"
-                      className="kl-share-mode-btn"
-                      aria-pressed={publishMode === "create"}
-                      onClick={() => setPublishMode("create")}
-                    >
-                      {tr("另建新链接", "Create New Link")}
-                    </button>
-                  </div>
-                </div>
-              )}
+            {/* Single clean title field */}
+            <label className="kl-share-field">
+              <span className="kl-share-label">{tr("标题", "Title")}</span>
+              <input
+                type="text"
+                className="kl-share-input"
+                maxLength={120}
+                value={title}
+                onChange={(e) => {
+                  editedMetaRef.current.title = true;
+                  setTitle(e.target.value);
+                }}
+                placeholder={tr("展示在分享页顶部的标题", "Title shown on the shared page")}
+              />
+            </label>
 
-              <div className="kl-share-box">
-                <div className="kl-share-toggle-row">
-                  <div>
-                    <div style={{ fontWeight: 600 }}>{tr("公开只读链接", "Public Read-Only Link")}</div>
-                    <div className="kl-share-field-sub">
-                      {tr("任何持链接的人均可直接查看（默认不进入搜索引擎）", "Anyone with the link can view (noindex by default)")}
-                    </div>
-                  </div>
-                  <Switch
-                    checked={publicEnabled}
-                    aria-label={tr("开启公开只读链接", "Enable public read-only link")}
-                    onChange={(e) => setPublicEnabled(e.target.checked)}
-                  />
+            {/* Update existing share vs create new (only when previously shared) */}
+            {existingShare && (
+              <div className="kl-share-existing-row">
+                <SegmentedCapsule className="kl-share-mode-seg" aria-label={tr("分享方式", "Share mode")}>
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    aria-pressed={publishMode === "update"}
+                    onClick={() => setPublishMode("update")}
+                  >
+                    {tr("更新原链接", "Update existing")}
+                  </Button>
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    aria-pressed={publishMode === "create"}
+                    onClick={() => setPublishMode("create")}
+                  >
+                    {tr("新建链接", "Create new")}
+                  </Button>
+                </SegmentedCapsule>
+                <span className="kl-share-muted">
+                  {tr("原链接已浏览 {n} 次", "{n} views", { n: existingShare.viewCount })}
+                </span>
+              </div>
+            )}
+
+            {/* Unified Apple-native grouped settings surface: Audience & Expiry */}
+            <div className="kl-share-group">
+              <div className="kl-share-row">
+                <div className="kl-share-row-copy">
+                  <span className="kl-share-row-title">{tr("公开链接", "Public link")}</span>
+                  <span className="kl-share-row-sub">
+                    {tr("知道链接的人均可直接查看", "Anyone with the link can view")}
+                  </span>
                 </div>
+                <Switch
+                  checked={publicEnabled}
+                  aria-label={tr("开启公开链接", "Enable public link")}
+                  onChange={(e) => setPublicEnabled(e.target.checked)}
+                />
               </div>
 
-              <div className="kl-share-box">
-                <div className="kl-share-box-head">
-                  <span>{tr("分享给指定团队（可多选）", "Share with Teams")}</span>
+              {teams.length === 0 ? (
+                <div className="kl-share-row">
+                  <div className="kl-share-row-copy">
+                    <span className="kl-share-row-title">{tr("分享给团队", "Share with team")}</span>
+                    <span className="kl-share-row-sub">
+                      {tr("创建或加入团队后可仅限成员查看", "Create or join a team to restrict access")}
+                    </span>
+                  </div>
                   {cloudSignedIn && onTeamCreated && (
-                    <Button variant="text" size="small" onClick={() => setCreatingTeam(true)}>
-                      {tr("+ 创建团队", "+ New Team")}
+                    <Button variant="glass" size="small" onClick={() => setCreatingTeam(true)}>
+                      {tr("创建团队", "New Team")}
                     </Button>
                   )}
                 </div>
-                {teams.length === 0 ? (
-                  <span className="kl-share-field-sub">
-                    {tr("你尚未加入任何团队。可点击右上角创建团队，或直接开启公开链接分享。", "You are not in any team yet. Create a team or use a public link.")}
-                  </span>
-                ) : (
-                  <div className="kl-share-check-list">
+              ) : (
+                <div className="kl-share-row kl-share-row-stack">
+                  <div className="kl-share-row-head">
+                    <span className="kl-share-row-title">{tr("分享给团队", "Share with teams")}</span>
+                    {cloudSignedIn && onTeamCreated && (
+                      <button
+                        type="button"
+                        className="kl-share-inline-link"
+                        onClick={() => setCreatingTeam(true)}
+                      >
+                        {tr("+ 新建团队", "+ New")}
+                      </button>
+                    )}
+                  </div>
+                  <div className="kl-share-team-chips" role="group" aria-label={tr("选择团队", "Select teams")}>
                     {teams.map((t) => {
-                      const checked = selectedSpaceIds.includes(t.id);
+                      const active = selectedSpaceIds.includes(t.id);
                       return (
-                        <label key={t.id} className="kl-share-check-row">
-                          <input
-                            type="checkbox"
-                            className="keyline-checkbox"
-                            checked={checked}
-                            onChange={() => toggleSpace(t.id)}
-                          />
-                          <span className="kl-share-check-copy">
-                            <span className="kl-share-check-title">{t.name}</span>
-                            <span className="kl-share-check-meta">
-                              {tr("{n} 位成员", "{n} members", { n: t.memberCount })}
-                            </span>
+                        <button
+                          key={t.id}
+                          type="button"
+                          className="kl-share-team-chip"
+                          aria-pressed={active}
+                          onClick={() => toggleSpace(t.id)}
+                        >
+                          <span className="kl-share-team-chip-check" aria-hidden="true">
+                            {active ? (
+                              <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M2.2 6.3 4.8 8.9 9.8 3.4" />
+                              </svg>
+                            ) : null}
                           </span>
-                        </label>
+                          <span className="kl-share-team-chip-name">{t.name}</span>
+                        </button>
                       );
                     })}
                   </div>
-                )}
-              </div>
+                </div>
+              )}
 
-              <label className="kl-share-field">
-                <span className="kl-share-field-label">{tr("快照有效期", "Expiration")}</span>
-                <select
-                  className="kl-share-select"
+              <div className="kl-share-row">
+                <span className="kl-share-row-title">{tr("链接有效期", "Link expires")}</span>
+                <CapsuleSelect
+                  variant="compact"
+                  aria-label={tr("链接有效期", "Link expiration")}
+                  selectedLabel={selectedExpiryLabel}
                   value={expiryChoice}
                   onChange={(e) => setExpiryChoice(e.target.value)}
                 >
@@ -766,17 +774,203 @@ export function ShareViewModal({
                       {tr(opt.zh, opt.en)}
                     </option>
                   ))}
-                </select>
-              </label>
-
-              {!hasAudience && (
-                <p className="kl-share-error" role="alert">
-                  {tr("请至少开启「公开只读链接」或选择 1 个团队。", "Enable Public Link or select at least 1 team.")}
-                </p>
-              )}
-
-              {error && <p className="kl-share-error" role="alert">{error}</p>}
+                </CapsuleSelect>
+              </div>
             </div>
+
+            {/* Quiet collapsible More Options */}
+            <div className="kl-share-more-wrap">
+              <button
+                type="button"
+                className="kl-share-more-toggle"
+                aria-expanded={advancedOpen}
+                onClick={() => setAdvancedOpen((v) => !v)}
+              >
+                <span className="kl-share-more-left">
+                  <svg
+                    className="kl-share-chev"
+                    data-open={advancedOpen || undefined}
+                    width="12"
+                    height="12"
+                    viewBox="0 0 12 12"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.6"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m4.5 2.75 3.25 3.25-3.25 3.25" />
+                  </svg>
+                  <span>{tr("更多选项", "More options")}</span>
+                </span>
+                {advancedHint && <span className="kl-share-muted">{advancedHint}</span>}
+              </button>
+
+              {advancedOpen && (
+                <div className="kl-share-more-panel">
+                  <div className="kl-share-group">
+                    {target.kind === "tool_surface" ? (
+                      <div className="kl-share-row">
+                        <span className="kl-share-row-title">{tr("展示工具来源标识", "Show tool origin badge")}</span>
+                        <Switch
+                          checked={includeMarketplaceOrigin}
+                          aria-label={tr("展示工具来源标识", "Show tool origin badge")}
+                          onChange={(e) => setIncludeMarketplaceOrigin(e.target.checked)}
+                        />
+                      </div>
+                    ) : (
+                      <>
+                        <div className="kl-share-row">
+                          <span className="kl-share-row-title">{tr("包含内嵌工具界面", "Include embedded tool views")}</span>
+                          <Switch
+                            checked={includeInlineTools}
+                            aria-label={tr("包含内嵌工具界面", "Include embedded tool views")}
+                            onChange={(e) => setIncludeInlineTools(e.target.checked)}
+                          />
+                        </div>
+                        <div className="kl-share-row">
+                          <span className="kl-share-row-title">
+                            {assetCount > 0
+                              ? tr("包含图片与附件 ({n})", "Include images & files ({n})", { n: assetCount })
+                              : tr("包含图片与附件", "Include images & files")}
+                          </span>
+                          <Switch
+                            checked={includeArtifacts}
+                            aria-label={tr("包含图片与附件", "Include images & files")}
+                            onChange={(e) => setIncludeArtifacts(e.target.checked)}
+                          />
+                        </div>
+                        {docCount > 0 && (
+                          <div className="kl-share-row">
+                            <span className="kl-share-row-title">
+                              {tr("包含任务文档 ({n})", "Include task documents ({n})", { n: docCount })}
+                            </span>
+                            <Switch
+                              checked={includeDocuments}
+                              aria-label={tr("包含任务文档", "Include task documents")}
+                              onChange={(e) => setIncludeDocuments(e.target.checked)}
+                            />
+                          </div>
+                        )}
+                        <div className="kl-share-row">
+                          <span className="kl-share-row-title">{tr("包含执行步骤摘要", "Include execution step summary")}</span>
+                          <Switch
+                            checked={includeStepSummaries}
+                            aria-label={tr("包含执行步骤摘要", "Include execution step summary")}
+                            onChange={(e) => setIncludeStepSummaries(e.target.checked)}
+                          />
+                        </div>
+                      </>
+                    )}
+                    <div className="kl-share-row kl-share-row-stack">
+                      <span className="kl-share-row-title">{tr("简介备注（选填）", "Note (optional)")}</span>
+                      <input
+                        type="text"
+                        className="kl-share-input kl-share-input-compact"
+                        maxLength={240}
+                        value={summary}
+                        onChange={(e) => {
+                          editedMetaRef.current.summary = true;
+                          setSummary(e.target.value);
+                        }}
+                        placeholder={tr("给查看者的一句补充说明", "Optional short note for viewers")}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Quiet single-line privacy / redaction status (expandable on demand) */}
+            <div
+              className="kl-share-privacy"
+              data-tone={payloadTooLarge || (preflight?.warnings.length ?? 0) > 0 ? "warn" : "ok"}
+            >
+              <div className="kl-share-privacy-head">
+                <span className="kl-share-privacy-main">
+                  <svg
+                    className="kl-share-shield-icon"
+                    width="13"
+                    height="13"
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M8 1.8 13 3.9v3.7c0 3.2-2.1 5.6-5 6.6-2.9-1-5-3.4-5-6.6V3.9L8 1.8Z" />
+                    <path d="m5.8 8.1 1.5 1.5 3-3.1" />
+                  </svg>
+                  <span>
+                    {preflightBusy
+                      ? tr("正在准备并检查敏感信息…", "Preparing and checking privacy…")
+                      : preflight
+                        ? (preflight.redaction.redactedCount > 0
+                          ? tr("已自动隐藏 {n} 处本机路径或密钥", "Automatically hid {n} local paths or secrets", { n: preflight.redaction.redactedCount })
+                          : tr("隐私检查通过，未含本机路径或密钥", "Privacy check passed · no sensitive data found"))
+                        : tr("等待确认分享范围", "Waiting for share selection")}
+                  </span>
+                </span>
+                {preflight && (preflight.redaction.redactedCount > 0 || preflight.warnings.length > 0) && (
+                  <button
+                    type="button"
+                    className="kl-share-inline-link"
+                    onClick={() => setRedactionDetailOpen((v) => !v)}
+                  >
+                    {redactionDetailOpen ? tr("收起", "Hide") : tr("详情", "Details")}
+                  </button>
+                )}
+              </div>
+
+              {redactionDetailOpen && preflight && (
+                <div className="kl-share-privacy-details">
+                  <div className="kl-share-privacy-meta">
+                    {tr("体积 {body}{assets}", "Size {body}{assets}", {
+                      body: formatSize(preflight.estimatedPayloadBytes),
+                      assets: preflight.assets.length > 0
+                        ? tr(" · 附件 {n} 项 ({size})", " · {n} files ({size})", {
+                            n: preflight.assets.length,
+                            size: formatSize(preflight.estimatedAssetsBytes),
+                          })
+                        : "",
+                    })}
+                  </div>
+                  {redactionSummaryLines.length > 0 && (
+                    <div className="kl-share-privacy-tags">
+                      {redactionSummaryLines.map((item) => (
+                        <span key={item.category} className="kl-share-privacy-tag">
+                          {item.label} · {item.count}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {preflight.warnings.length > 0 && (
+                    <ul className="kl-share-privacy-warnings">
+                      {preflight.warnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {!hasAudience && (
+              <p className="kl-share-error" role="alert">
+                {tr("请至少开启「公开链接」或选择一个团队。", "Enable Public Link or select at least one team.")}
+              </p>
+            )}
+
+            {payloadTooLarge && (
+              <p className="kl-share-error" role="alert">
+                {tr("所选内容超过 2 MB 上限，请减少选中的对话条数或关闭部分选项。", "Selected content exceeds the 2 MB limit. Select fewer messages or turn off optional items.")}
+              </p>
+            )}
+
+            {error && <p className="kl-share-error" role="alert">{error}</p>}
           </div>
         )}
       </Modal>

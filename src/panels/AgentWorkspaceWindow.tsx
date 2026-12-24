@@ -113,6 +113,8 @@ import {
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatTurnRow, type ExternalSendRequestPayload } from "./ChatTurnRow";
+import { ConversationShareSelectBar } from "./ConversationShareSelectBar";
+import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { CopyActionIcon } from "./RunExecutionTrace";
 import {
   KeylineMarkdownWorkspaceProvider,
@@ -5856,6 +5858,105 @@ export function AgentWorkspaceWindow({
     () => chatNavigationTurns(snapshotRuns ?? [], messagesByRun, currentExternalLink),
     [snapshotRuns, messagesByRun, currentExternalLink, locale],
   );
+
+  // In-stream multi-select mode for sharing direct / topic conversations
+  const [chatShareSelectMode, setChatShareSelectMode] = useState(false);
+  const [chatShareSelectedIds, setChatShareSelectedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    setChatShareSelectMode(false);
+    setChatShareSelectedIds([]);
+  }, [currentChannel?.id]);
+
+  useEffect(() => {
+    if (!chatShareSelectMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setChatShareSelectMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [chatShareSelectMode]);
+
+  const { allChatShareMsgIds, latestChatShareMsgIds } = useMemo(() => {
+    const items: Array<{ msgId: string; isUser: boolean }> = [];
+    for (const run of snapshotRuns ?? []) {
+      const runMsgs = messagesByRun.get(run.id) ?? EMPTY_RUN_MESSAGES;
+      for (const m of runMsgs) {
+        if (m.role === "user") {
+          items.push({ msgId: m.id, isUser: true });
+        } else if (m.role === "assistant") {
+          const visibleText = stripProactiveHints(m.text, run.status === "running");
+          if (visibleText.trim() || m.attachments?.length) {
+            items.push({ msgId: m.id, isUser: false });
+          }
+        }
+      }
+    }
+    const allIds = items.map((x) => x.msgId);
+    let lastUserIdx = -1;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.isUser) {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const latestIds = lastUserIdx >= 0
+      ? items.slice(lastUserIdx).map((x) => x.msgId)
+      : allIds.slice(-2);
+    return { allChatShareMsgIds: allIds, latestChatShareMsgIds: latestIds };
+  }, [snapshotRuns, messagesByRun]);
+
+  const chatShareSelectedIdSet = useMemo(() => new Set(chatShareSelectedIds), [chatShareSelectedIds]);
+  const validChatShareSelectedCount = useMemo(
+    () => allChatShareMsgIds.reduce((n, id) => n + (chatShareSelectedIdSet.has(id) ? 1 : 0), 0),
+    [allChatShareMsgIds, chatShareSelectedIdSet],
+  );
+
+  const toggleChatShareMsgId = useCallback((msgId: string) => {
+    setChatShareSelectedIds((prev) => (
+      prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId]
+    ));
+  }, []);
+
+  const enterChatShareSelectMode = useCallback(() => {
+    const initial = allChatShareMsgIds.length <= 6
+      ? allChatShareMsgIds
+      : (latestChatShareMsgIds.length > 0 ? latestChatShareMsgIds : allChatShareMsgIds.slice(-2));
+    setChatShareSelectedIds(initial);
+    setChatShareSelectMode(true);
+  }, [allChatShareMsgIds, latestChatShareMsgIds]);
+
+  const confirmChatShareSelection = useCallback(() => {
+    if (!currentChannel) return;
+    const ordered = allChatShareMsgIds.filter((id) => chatShareSelectedIdSet.has(id));
+    if (ordered.length === 0) return;
+    setChatShareSelectMode(false);
+    openShareViewModal({
+      kind: "conversation",
+      sourceType: "channel",
+      channelId: currentChannel.id,
+      defaultTitle: currentChannel.title || primaryAgent?.name || tr("对话分享", "Shared Conversation"),
+      selectedMessageIds: ordered,
+      onReselect: () => {
+        setChatShareSelectedIds(ordered);
+        setChatShareSelectMode(true);
+      },
+    });
+  }, [currentChannel, allChatShareMsgIds, chatShareSelectedIdSet, openShareViewModal, primaryAgent?.name, tr]);
+
+  const chatShareSelectProp = useMemo(
+    () => (chatShareSelectMode
+      ? {
+          active: true,
+          selectedIds: chatShareSelectedIdSet,
+          onToggle: toggleChatShareMsgId,
+        }
+      : undefined),
+    [chatShareSelectMode, chatShareSelectedIdSet, toggleChatShareMsgId],
+  );
   const currentExternalHeaderBadge = useMemo(
     () => (currentChannel && isExternalChannel(currentChannel)
       ? formatChannelExternalBadge(currentChannel)
@@ -7246,12 +7347,14 @@ export function AgentWorkspaceWindow({
         onChangeProject={handleMoveMatterToProject}
         onRequestOwnerChange={setPendingOwnerChange}
         onRenameMatter={handleRenameMatter}
-        onShareMatter={isTauri() ? (targetMatter) => {
+        onShareMatter={isTauri() ? (targetMatter, options) => {
           openShareViewModal({
             kind: "conversation",
             sourceType: "matter",
             rootTaskId: targetMatter.task.id,
             defaultTitle: targetMatter.task.title,
+            ...(options?.selectedMessageIds ? { selectedMessageIds: options.selectedMessageIds } : {}),
+            ...(options?.onReselect ? { onReselect: options.onReselect } : {}),
           });
         } : undefined}
         onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
@@ -8690,23 +8793,24 @@ export function AgentWorkspaceWindow({
                 <>
                   {isTauri() && currentChannel && hasRuns && (
                     <Tooltip
-                      content={tr("将当前对话流与内嵌工具界面生成只读分享快照", "Create a read-only snapshot of this conversation")}
+                      content={chatShareSelectMode
+                        ? tr("退出多选模式", "Exit selection mode")
+                        : tr("在对话流中勾选内容并生成只读分享链接", "Select messages from this conversation to share")}
                       placement="down"
                       renderAnchor={(props) => (
                         <Button
                           {...props}
-                          variant="glass"
+                          variant={chatShareSelectMode ? "filled" : "glass"}
                           size="small"
                           onClick={() => {
-                            openShareViewModal({
-                              kind: "conversation",
-                              sourceType: "channel",
-                              channelId: currentChannel.id,
-                              defaultTitle: currentChannel.title || primaryAgent?.name || tr("对话流快照", "Conversation Snapshot"),
-                            });
+                            if (chatShareSelectMode) {
+                              setChatShareSelectMode(false);
+                            } else {
+                              enterChatShareSelectMode();
+                            }
                           }}
                         >
-                          {tr("分享对话", "Share")}
+                          {chatShareSelectMode ? tr("取消选择", "Cancel") : tr("分享对话", "Share")}
                         </Button>
                       )}
                     />
@@ -9599,6 +9703,7 @@ export function AgentWorkspaceWindow({
                               ? doc => openChannelTarget({ channelId: toolChatId, documentId: doc.id }) : openDocumentInSidebar}
                             onOpenMatterInSidebar={directPartnerChat ? openMatterXray : openMatterInSidebar}
                             onRequestExternalSend={handleRequestExternalSend}
+                            shareSelect={chatShareSelectProp}
                           />
                         );
                       })}
@@ -9912,6 +10017,18 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
+              {chatShareSelectMode ? (
+                <ConversationShareSelectBar
+                  selectedCount={validChatShareSelectedCount}
+                  totalCount={allChatShareMsgIds.length}
+                  hasLatestPreset={latestChatShareMsgIds.length > 0 && latestChatShareMsgIds.length < allChatShareMsgIds.length}
+                  onSelectAll={() => setChatShareSelectedIds(allChatShareMsgIds)}
+                  onSelectLatest={() => setChatShareSelectedIds(latestChatShareMsgIds)}
+                  onClear={() => setChatShareSelectedIds([])}
+                  onCancel={() => setChatShareSelectMode(false)}
+                  onConfirm={confirmChatShareSelection}
+                />
+              ) : (
               <IsolatedAgentComposer
                 composer={composerRef}
                 draftStore={chatDraftStore}
@@ -9965,6 +10082,7 @@ export function AgentWorkspaceWindow({
                   />
                 ) : undefined}
               />
+              )}
               </div>
           );
           return section === "tools"
