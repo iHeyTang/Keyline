@@ -68,7 +68,7 @@ import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
 import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
 import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
 import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
-import { AgentArtifactCard, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { AgentArtifactList, AgentArtifactPreview, ToolImagePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
 import { shouldPreviewArtifactInSidebar } from "./artifact-preview-model";
 import { agentInternalLink } from "./agent-links";
 import type { ToolImageTarget } from "./agent-image";
@@ -3942,16 +3942,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                     />
                   )}
                   {rootReportArtifacts.length > 0 && (
-                    <div className="agent-artifacts">
-                      {rootReportArtifacts.map((art) => (
-                        <AgentArtifactCard
-                          key={art.id}
-                          artifact={art}
-                          active={isSidebarArtifactActive(art.id)}
-                          onOpenPreview={openArtifactPreview}
-                        />
-                      ))}
-                    </div>
+                    <AgentArtifactList
+                      artifacts={rootReportArtifacts}
+                      isActive={isSidebarArtifactActive}
+                      onOpenPreview={openArtifactPreview}
+                    />
                   )}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   <div className="pp-assistant-foot">
@@ -4253,16 +4248,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                     );
                   })()}
                   {followupArtifacts.length > 0 && (
-                    <div className="agent-artifacts">
-                      {followupArtifacts.map((art) => (
-                        <AgentArtifactCard
-                          key={art.id}
-                          artifact={art}
-                          active={isSidebarArtifactActive(art.id)}
-                          onOpenPreview={openArtifactPreview}
-                        />
-                      ))}
-                    </div>
+                    <AgentArtifactList
+                      artifacts={followupArtifacts}
+                      isActive={isSidebarArtifactActive}
+                      onOpenPreview={openArtifactPreview}
+                    />
                   )}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                   {(!isFollowupActive || (hasParallelActiveTurns && Boolean(ev.taskId))) && (
@@ -4469,16 +4459,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ) : null}
                 {linkedArtifacts.length > 0 && (
                   isSubtaskOrReviewTurn ? (
-                    <div className="agent-artifacts">
-                      {linkedArtifacts.map((art) => (
-                        <AgentArtifactCard
-                          key={art.id}
-                          artifact={art}
-                          active={isSidebarArtifactActive(art.id)}
-                          onOpenPreview={openArtifactPreview}
-                        />
-                      ))}
-                    </div>
+                    <AgentArtifactList
+                      artifacts={linkedArtifacts}
+                      isActive={isSidebarArtifactActive}
+                      onOpenPreview={openArtifactPreview}
+                    />
                   ) : (
                     <div className="pp-handoff-artifacts">
                       {linkedArtifacts.map((art) => (

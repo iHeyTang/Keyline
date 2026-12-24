@@ -524,7 +524,17 @@
   align-items: flex-start;
   gap: 8px;
 }
-.agent-artifacts > .agent-media-card { flex: 0 0 auto; }
+.agent-artifacts > .agent-media-gallery {
+  flex: 0 0 100%;
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px;
+}
+.agent-artifacts > .agent-media-card,
+.agent-media-gallery > .agent-media-card { flex: 0 0 auto; }
 .agent-artifacts > .agent-file-card-row {
   flex: 0 0 100%;
   min-width: 0;

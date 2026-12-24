@@ -22,7 +22,7 @@ import {
 } from "../../packages/agent/composer-commands.ts";
 import { formatRunElapsedDuration } from "../../packages/agent/execution-trace.ts";
 import {
-  AgentArtifactCard,
+  AgentArtifactList,
   type AgentArtifactFile,
 } from "./AgentArtifactPreview";
 import type { ToolImageTarget } from "./agent-image";
@@ -668,16 +668,11 @@ export const ChatTurnRow = memo(function ChatTurnRow({
           })}
 
           {visibleArtifacts.length > 0 && (
-            <div className="agent-artifacts">
-              {visibleArtifacts.map((art) => (
-                <AgentArtifactCard
-                  key={art.id}
-                  artifact={art}
-                  active={activeSidebarArtifactId === art.id}
-                  onOpenPreview={onPreviewArtifact}
-                />
-              ))}
-            </div>
+            <AgentArtifactList
+              artifacts={visibleArtifacts}
+              isActive={(id) => activeSidebarArtifactId === id}
+              onOpenPreview={onPreviewArtifact}
+            />
           )}
 
           {canRecoverRun && onRecoverRun && (run.status === "interrupted" || run.status === "failed") ? (
