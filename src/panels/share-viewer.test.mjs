@@ -40,10 +40,16 @@ test("InlineA2UIToolWindow and AgentReferenceLink support read-only snapshot ren
 
 test("ShareViewerApp parses public and team routes, handles authenticated team blob assets, and uses readOnly renderers", () => {
   const viewerSrc = readFileSync(join(repoRoot, "src/share/ShareViewerApp.tsx"), "utf8");
+  const contentSrc = readFileSync(join(repoRoot, "src/share/ShareViewerContent.tsx"), "utf8");
+  const modalSrc = readFileSync(join(repoRoot, "src/panels/ShareViewModal.tsx"), "utf8");
   assert.match(viewerSrc, /\\\/share\\\/\(\[a-zA-Z0-9_-\]\{8,128\}\)/);
   assert.match(viewerSrc, /\\\/s\\\/\(\[\^\/\]\+\)\\\/share\\\/\(\[a-zA-Z0-9_-\]\{4,128\}\)/);
   assert.match(viewerSrc, /URL\.createObjectURL\(blob\)/);
   assert.match(viewerSrc, /URL\.revokeObjectURL/);
   assert.match(viewerSrc, /<WebAuthGate/);
-  assert.match(viewerSrc, /readOnlySnapshot/);
+  assert.match(contentSrc, /readOnlySnapshot/);
+  assert.match(contentSrc, /data-preview-appearance/);
+  assert.match(modalSrc, /LazyShareViewerContent/);
+  assert.match(modalSrc, /URL\.createObjectURL\(blob\)/);
+  assert.match(modalSrc, /URL\.revokeObjectURL/);
 });
