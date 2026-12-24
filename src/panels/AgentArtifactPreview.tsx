@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Artifact } from "../../packages/agent/protocol.ts";
+import { formatArtifactProvenanceTooltip } from "../../packages/agent/media-provenance.ts";
 import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentFileGlyph } from "./AgentGlyph";
@@ -102,7 +103,7 @@ import "../../packages/ui/tooltip.css";
 import "../../packages/ui/card.css";
 import "./agent-artifact.css";
 
-export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "size">;
+export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "size" | "mediaProvenance">;
 
 const TEXT_PREVIEW_BYTES = 256 * 1024;
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5] as const;
@@ -1683,7 +1684,7 @@ function InlineMediaArtifactCard({
               <FileMark file={artifact} />
               <span className="agent-file-meta">
                 <strong title={artifact.name}>{artifact.name}</strong>
-                <small>{formatArtifactDetails(artifact)}</small>
+                <small title={formatArtifactProvenanceTooltip(artifact.mediaProvenance, tr)}>{formatArtifactDetails(artifact)}</small>
               </span>
             </button>
             <div className={visualActionsClass}>
@@ -1705,7 +1706,7 @@ function InlineMediaArtifactCard({
             <FileMark file={artifact} />
             <span className="agent-file-meta">
               <strong title={artifact.name}>{artifact.name}</strong>
-              <small>{formatArtifactDetails(artifact)}</small>
+              <small title={formatArtifactProvenanceTooltip(artifact.mediaProvenance, tr)}>{formatArtifactDetails(artifact)}</small>
             </span>
           </button>
           <div className="agent-media-bar-actions">
@@ -1773,7 +1774,7 @@ function InlineMediaArtifactCard({
           <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
             <span className="agent-file-meta">
               <strong title={artifact.name}>{artifact.name}</strong>
-              <small>{formatArtifactDetails(artifact)}</small>
+              <small title={formatArtifactProvenanceTooltip(artifact.mediaProvenance, tr)}>{formatArtifactDetails(artifact)}</small>
             </span>
           </button>
           <div className={visualActionsClass}>
@@ -3196,7 +3197,7 @@ function FilePreviewCore({
               <FileTypeIcon kind="audio" />
             </div>
             <strong>{name}</strong>
-            <small>{formatArtifactDetails(file)}</small>
+            <small title={formatArtifactProvenanceTooltip(file.mediaProvenance, tr)}>{formatArtifactDetails(file)}</small>
             <div className="agent-file-audio-player">
               <ArtifactAudioPlayer url={effectivePreview.url} onError={mediaSource.handleMediaError} />
             </div>

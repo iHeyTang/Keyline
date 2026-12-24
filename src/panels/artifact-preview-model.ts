@@ -1,3 +1,4 @@
+import { formatArtifactProvenanceTag, type ArtifactMediaProvenance } from "../../packages/agent/media-provenance.ts";
 import { tr } from "../shared/i18n.ts";
 
 export type ArtifactPreviewKind =
@@ -371,7 +372,12 @@ export function formatArtifactSize(bytes: number): string {
   return `${Number((bytes / (1024 * 1024)).toFixed(1))} MiB`;
 }
 
-export function formatArtifactDetails(file: { name: string; mimeType: string; size: number }): string {
+export function formatArtifactDetails(file: {
+  name: string;
+  mimeType: string;
+  size: number;
+  mediaProvenance?: ArtifactMediaProvenance;
+}): string {
   const ext = fileExtension(file.name).toUpperCase();
   const kind = detectArtifactPreviewKind(file);
   let label = "";
@@ -451,7 +457,9 @@ export function formatArtifactDetails(file: { name: string; mimeType: string; si
     default:
       label = ext ? tr("{ext} 文件", "{ext} File", { ext }) : file.mimeType;
   }
-  return `${label} · ${formatArtifactSize(file.size)}`;
+  const base = `${label} · ${formatArtifactSize(file.size)}`;
+  const provenanceTag = formatArtifactProvenanceTag(file.mediaProvenance, tr);
+  return provenanceTag ? `${provenanceTag} · ${base}` : base;
 }
 
 /* --------------------------------------------------------------------------

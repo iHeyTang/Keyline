@@ -133,7 +133,60 @@
   white-space: nowrap;
 }
 
+.service-media-intro {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--keyline-border-subtle);
+  font-size: var(--keyline-font-size-label);
+  line-height: 1.5;
+  color: var(--keyline-text-secondary);
+}
+
+.service-media-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.service-media-chip {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--keyline-border-subtle);
+  background: var(--keyline-state-hover, rgb(0 0 0 / 4%));
+  color: var(--keyline-text-primary);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+
+.service-media-chip:hover {
+  border-color: var(--keyline-accent);
+  background: var(--keyline-state-selected);
+}
+
+.service-media-chip[data-default="true"] {
+  border-color: color-mix(in srgb, var(--keyline-accent) 45%, var(--keyline-border-subtle));
+}
+
+.service-media-chip small {
+  font-size: 10px;
+  color: var(--keyline-accent);
+  font-weight: 560;
+}
+
+.service-media-empty {
+  font-size: 11.5px;
+  color: var(--keyline-text-tertiary);
+}
+
 @container (max-width: 430px) {
+  .service-media-chips { justify-content: flex-start; }
   .service-settings .settings-section .settings-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .service-settings .settings-section .settings-row-control { justify-content: flex-start; text-align: left; }
   .service-account:has(.service-guide) > span { width: 100%; }

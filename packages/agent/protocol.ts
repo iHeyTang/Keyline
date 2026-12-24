@@ -1,5 +1,8 @@
 import type { ConnectorPlatform, ConnectorSourceKind, ConnectorTrustScope } from "./connectors/types.ts";
+import type { ArtifactMediaProvenance } from "./media-provenance.ts";
 import type { PartnerArchitectDraft } from "./partner-architect.ts";
+
+export type { ArtifactMediaProvenance };
 
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
@@ -2098,6 +2101,7 @@ export interface Artifact {
   mimeType: string;
   size: number;
   createdAt: number;
+  mediaProvenance?: ArtifactMediaProvenance;
 }
 
 export interface ExtensionHandoff {

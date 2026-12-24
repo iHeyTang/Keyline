@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Tooltip } from "../../packages/ui/index.js";
+import { formatMediaKindLabel, type MediaCatalogSnapshot, type OfficialMediaKind } from "../../packages/agent/media-provenance.ts";
 import type { RuntimeAuthStateInfo, RuntimeProviderRecord, RuntimeQuotaSnapshot } from "../../packages/agent/protocol.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "../panels/KeylineAiAccess";
 import { RuntimeEngineIcon } from "../panels/RuntimeEngineIcon";
@@ -7,10 +8,11 @@ import { formatCny, weeklyResetLabel } from "../shared/ai-allowance";
 import { useI18n } from "../shared/i18n";
 import { formatQuotaPercent, quotaWindowTone } from "./runtime-quota-presentation";
 
-export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, resetText, refreshIcon }: {
+export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy, onRefresh, resetText, refreshIcon }: {
   provider: RuntimeProviderRecord;
   quota?: RuntimeQuotaSnapshot;
   auth?: RuntimeAuthStateInfo;
+  mediaCatalog?: MediaCatalogSnapshot | null;
   busy: boolean;
   onRefresh: () => Promise<void>;
   resetText: string;
@@ -18,6 +20,14 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
 }) {
   const { tr } = useI18n();
   const ready = provider.available && auth?.status !== "unauthenticated";
+  const enabledMediaKinds: OfficialMediaKind[] = mediaCatalog?.available
+    ? ([
+        mediaCatalog.images.enabled ? "image" : null,
+        mediaCatalog.videos.enabled ? "video" : null,
+        mediaCatalog.music.enabled ? "music" : null,
+        mediaCatalog.speech.enabled ? "speech" : null,
+      ].filter((k): k is OfficialMediaKind => k !== null))
+    : [];
   const live = ready && quota?.coverage === "live_quota";
   const tokens = live ? quota.windows.find(win => win.id === "weekly-tokens" || win.id === "daily-tokens") : undefined;
   const prepaid = live ? quota.prepaid : undefined;
@@ -37,6 +47,11 @@ export function KeylineRuntimePanel({ provider, quota, auth, busy, onRefresh, re
         <div className="rt-installed-title-line">
           <span className="rt-installed-name">{provider.name}</span>
           <span className="rt-badge" data-tone="plan">{tr("内置", "Built-in")}</span>
+          {ready && enabledMediaKinds.length > 0 && (
+            <span className="rt-badge" data-tone="muted">
+              {enabledMediaKinds.map((k) => formatMediaKindLabel(k, tr)).join(" · ")}
+            </span>
+          )}
           <Tooltip content={keylineAiDisclosure()} placement="up" renderAnchor={props => (
             <button {...props} type="button" className="rt-quota-icon-btn" aria-label={keylineAiDisclosure()}>
               <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.25" aria-hidden="true">

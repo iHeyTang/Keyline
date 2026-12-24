@@ -269,6 +269,7 @@ import {
   probeLocalProvider,
   resolveExecutable,
 } from "./runtime-adapter.ts";
+import { buildMediaRoutingPrompt } from "./media-provenance.ts";
 import { piAutonomy, piCapabilities } from "./pi-context.ts";
 import { KeylineAiAdapter, keylineProvider } from "./keyline-ai.ts";
 import { AI_ACCOUNT_EMPTY } from "./service-entitlements.ts";
@@ -7410,6 +7411,8 @@ export class AgentEngine {
       }
       case "cloud_entitlements_get":
         return this.cloudService.getEntitlements();
+      case "cloud_media_catalog_get":
+        return this.cloudService.getMediaCatalogSnapshot({ force: args.force === true });
       case "cloud_status_get": {
         return (async () => {
           await this.cloudService.init();
@@ -17812,6 +17815,14 @@ export class AgentEngine {
         const mediaSource = resolveMediaSourceForRuntime(currentProvider, supportsMcp);
         const mediaAccountId = mediaSource && localOwner && !readOnly && !deliveryTools
           && (!automated || userFollowup) ? turnMediaAccountId : undefined;
+        if (mediaAccountId) {
+          const mediaCatalog = await this.cloudService.getMediaCatalogSnapshot().catch(() => null);
+          const mediaRoutingHint = buildMediaRoutingPrompt(mediaCatalog, {
+            builtin,
+            compact: focusedExternalCoding,
+          });
+          if (mediaRoutingHint) capabilityGuidance.push(mediaRoutingHint);
+        }
         // Queued turns contain both the user's new instruction and a history digest.
         // A previous view in that digest does not renew its grant for this turn.
         const referenceSource = localOwner && task?.taskKind === "followup" && rootTaskId && request.text.includes("wref_")

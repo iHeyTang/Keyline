@@ -10,14 +10,23 @@ import {
   KEYLINE_MEDIA_VIDEO_CAPABILITY,
   KeylineCloudService,
 } from "./keyline-cloud.ts";
+import { classifyToolExecution, summarizeToolCallLabel } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
+import {
+  buildMediaRoutingPrompt,
+  formatArtifactProvenanceTag,
+  formatArtifactProvenanceTooltip,
+  parseMediaCatalogSnapshot,
+} from "./media-provenance.ts";
 import { runPiHarness } from "./pi-harness.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { KEYLINE_RUNTIME, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
 import { resolveMediaSourceForRuntime } from "./runtime-host-profile.ts";
 import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
+import { readEntitlements } from "./service-entitlements.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
+import { formatArtifactDetails } from "../../src/panels/artifact-preview-model.ts";
 
 const toolName = "keyline_generate_image";
 const prompt = "画一座日落时的灯塔";
@@ -1220,4 +1229,200 @@ test("music (sync Seed-Audio + async Mureka) and speech (Doubao TTS) recover acr
   });
   assert.ok(exposedOnFirstTurn.includes("keyline_generate_music"), "Pi Harness should expose keyline_generate_music on first request");
   assert.ok(exposedOnFirstTurn.includes("keyline_generate_speech"), "Pi Harness should expose keyline_generate_speech on first request");
+});
+
+test("media provenance hydrates artifacts, formats execution trace & billing labels, and builds engine-respecting mention routing prompt", async t => {
+  // 1) Official media artifacts persist provenance across store reload; plain artifacts stay untagged
+  const { calls, cloud, issue, store } = await fixture(t, {
+    capabilities: [
+      KEYLINE_MEDIA_CAPABILITY,
+      KEYLINE_MEDIA_CATALOG_CAPABILITY,
+      KEYLINE_MEDIA_VIDEO_CAPABILITY,
+      KEYLINE_MEDIA_AUDIO_CAPABILITY,
+    ],
+    status: {
+      supported: true,
+      enabled: true,
+      capability: KEYLINE_MEDIA_CAPABILITY,
+      capabilities: [
+        KEYLINE_MEDIA_CAPABILITY,
+        KEYLINE_MEDIA_CATALOG_CAPABILITY,
+        KEYLINE_MEDIA_VIDEO_CAPABILITY,
+        KEYLINE_MEDIA_AUDIO_CAPABILITY,
+      ],
+      model: "seedream",
+      sizes: [size],
+      defaultSize: size,
+      costTokens: 230_000,
+      images: {
+        enabled: true,
+        defaultModel: "seedream-5.5",
+        models: [
+          {
+            id: "seedream-5.5",
+            aliases: ["seedream"],
+            displayName: "Seedream 5.5",
+            sizeMode: "exact_pixels",
+            sizes: [size],
+            defaultSize: size,
+            outputFormats: ["image/png"],
+          },
+          {
+            id: "nano-banana-3",
+            aliases: [],
+            displayName: "Nano Banana 3",
+            sizeMode: "aspect_resolution",
+            aspectRatios: ["1:1"],
+            defaultAspectRatio: "1:1",
+            resolutions: ["1K"],
+            defaultResolution: "1K",
+            outputFormats: ["image/png"],
+          },
+        ],
+      },
+      videos: {
+        enabled: true,
+        defaultModel: "seedance-2.6",
+        models: [{ id: "seedance-2.6", aliases: [], displayName: "Seedance 2.6" }],
+      },
+      music: {
+        enabled: true,
+        defaultModel: "mureka-song",
+        models: [{ id: "mureka-song", aliases: [], displayName: "Mureka" }],
+      },
+      speech: {
+        enabled: true,
+        defaultModel: "doubao-tts-3.0",
+        models: [{ id: "doubao-tts-3.0", aliases: [], displayName: "豆包 TTS 3.0" }],
+      },
+    },
+  });
+
+  const { endpoint, runId } = await issue({ mediaSource: "codex" });
+  const receipt = await call(endpoint, { prompt, model: "seedream-5.5", size });
+  assert.equal(receipt.artifact.mediaProvenance?.provider, "keyline");
+  assert.equal(receipt.artifact.mediaProvenance?.kind, "image");
+  assert.equal(receipt.artifact.mediaProvenance?.model, "seedream-5.5");
+  assert.equal(receipt.artifact.mediaProvenance?.source, "codex");
+
+  const reloaded = store.runArtifacts(runId);
+  assert.equal(reloaded.length, 1);
+  assert.deepEqual(reloaded[0].mediaProvenance, receipt.artifact.mediaProvenance);
+  assert.match(formatArtifactDetails(reloaded[0]), /^Keyline 官方 · Seedream 5\.5 · PNG 图片/);
+  assert.equal(formatArtifactProvenanceTag(reloaded[0].mediaProvenance), "Keyline 官方 · Seedream 5.5");
+  assert.match(formatArtifactProvenanceTooltip(reloaded[0].mediaProvenance) ?? "", /Codex/);
+
+  // Plain non-official artifact (e.g. generated locally by edge-tts) must NOT carry Keyline Official provenance
+  const plainArtifact = store.putArtifact(runId, "edge-voice.mp3", "audio/mpeg", Buffer.from("ID3plain"));
+  assert.equal(plainArtifact.mediaProvenance, undefined);
+  assert.equal(formatArtifactDetails(plainArtifact).includes("Keyline"), false);
+
+  // 2) Execution trace formats official Keyline media tools vs local CLI commands clearly
+  const speechStep = classifyToolExecution({
+    id: "t-media-1",
+    name: "mcp__keyline__keyline_generate_speech",
+    input: JSON.stringify({ model: "doubao-tts-3.0", text: "你好" }),
+    output: JSON.stringify({ model: "doubao-tts-3.0", usage: { chargedTokens: 10_000 }, durationSec: 4 }),
+    status: "completed",
+  }, 1);
+  assert.equal(speechStep.title, "Keyline 官方语音 · 豆包 TTS 3.0");
+  assert.equal(speechStep.subtitle, "¥0.01 · 4s");
+  assert.equal(summarizeToolCallLabel("mcp__keyline__keyline_generate_image", { model: "nano-banana-3" }), "Keyline 官方生图 · Nano Banana 3");
+
+  const localEdgeTtsStep = classifyToolExecution({
+    id: "t-cmd-1",
+    name: "command_execution",
+    input: JSON.stringify({ command: "edge-tts --text hi --write-media out.mp3" }),
+    status: "completed",
+  }, 2);
+  assert.equal(localEdgeTtsStep.kind, "command");
+  assert.equal(localEdgeTtsStep.title.includes("Keyline 官方"), false);
+
+  // 3) Cached media catalog snapshot & routing prompt rules (external defaults preserved, mention lookup + no-native fallback)
+  const statusCallsBefore = calls.filter(c => c.path === "/v1/media/status").length;
+  const snap1 = await cloud.getMediaCatalogSnapshot();
+  const snap2 = await cloud.getMediaCatalogSnapshot();
+  assert.equal(snap1.available, true);
+  assert.equal(snap1.speech.models[0]?.displayName, "豆包 TTS 3.0");
+  assert.equal(calls.filter(c => c.path === "/v1/media/status").length, statusCallsBefore + 1, "Snapshot should be cached for 60s");
+  assert.deepEqual(snap2, snap1);
+
+  const externalPrompt = buildMediaRoutingPrompt(snap1, { builtin: false });
+  assert.ok(externalPrompt);
+  assert.match(externalPrompt, /默认尊重引擎自身能力/);
+  assert.match(externalPrompt, /点名即直达/);
+  assert.match(externalPrompt, /无原生能力时补位/);
+  assert.match(externalPrompt, /交付标明来源/);
+  assert.match(externalPrompt, /Seedream 5\.5/);
+  assert.match(externalPrompt, /豆包 TTS 3\.0/);
+
+  const builtinPrompt = buildMediaRoutingPrompt(snap1, { builtin: true });
+  assert.ok(builtinPrompt);
+  assert.match(builtinPrompt, /Keyline 官方多媒体能力/);
+  assert.equal(builtinPrompt.includes("默认尊重引擎自身能力"), false);
+
+  await cloud.logout();
+  const afterLogoutSnap = await cloud.getMediaCatalogSnapshot();
+  assert.equal(afterLogoutSnap.available, false);
+  assert.equal(parseMediaCatalogSnapshot(null).available, false);
+
+  // 4) Entitlement usage sanitizer preserves safe media provenance without exposing internal chat upstream model IDs
+  const ent = await readEntitlements(
+    () => ({ userId: "u1", serverUrl }),
+    true,
+    async () => ({
+      ok: true,
+      account: { id: "u1", email: "u1@example.invalid" },
+      grants: [],
+      ai: {
+        enabled: true,
+        remainingPercent: 80,
+        resetsAt: null,
+        packRemainingPercent: null,
+        recentUsage: [
+          {
+            id: "req-media-1",
+            state: "settled",
+            category: "speech",
+            publicModel: "doubao-tts-3.0",
+            mediaSource: "codex",
+            model: "internal/secret-upstream",
+            chargedTokens: 10_000,
+            costCny: 0.01,
+            walletTokens: 10_000,
+            walletCny: 0.01,
+            packTokens: 0,
+            freeTokens: 0,
+            createdAt: 1,
+            finishedAt: 2,
+          },
+          {
+            id: "req-chat-1",
+            state: "settled",
+            category: "chat",
+            model: "deepseek/internal-chat-model",
+            chargedTokens: 5_000,
+            costCny: 0.005,
+            walletTokens: 0,
+            walletCny: 0,
+            packTokens: 0,
+            freeTokens: 5_000,
+            createdAt: 3,
+            finishedAt: 4,
+          },
+        ],
+      },
+      cloud: {},
+    }),
+  );
+  assert.equal(ent.state, "ready");
+  if (ent.state === "ready") {
+    assert.equal(ent.summary.ai.recentUsage?.[0]?.category, "speech");
+    assert.equal(ent.summary.ai.recentUsage?.[0]?.publicModel, "doubao-tts-3.0");
+    assert.equal(ent.summary.ai.recentUsage?.[0]?.mediaSource, "codex");
+    assert.equal("model" in (ent.summary.ai.recentUsage?.[0] ?? {}), false);
+    assert.equal(ent.summary.ai.recentUsage?.[1]?.category, "chat");
+    assert.equal(ent.summary.ai.recentUsage?.[1]?.publicModel, undefined);
+    assert.equal("model" in (ent.summary.ai.recentUsage?.[1] ?? {}), false);
+  }
 });

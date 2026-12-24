@@ -2504,6 +2504,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "cloud_remote_watch",
     "cloud_projection_set",
     "cloud_entitlements_get",
+    "cloud_media_catalog_get",
     "cloud_server_url_set",
     "cloud_auth_send_code",
     "cloud_auth_verify_code",

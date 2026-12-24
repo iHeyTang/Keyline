@@ -35,9 +35,14 @@ export interface ComputeLedgerItem {
   createdAt: number;
 }
 
+export type ComputeUsageCategory = "chat" | "image" | "video" | "music" | "speech";
+
 export interface ComputeUsageItem {
   id: string;
   state: string;
+  category?: ComputeUsageCategory;
+  publicModel?: string;
+  mediaSource?: string;
   chargedTokens: number;
   costCny: number;
   walletTokens: number;
@@ -197,6 +202,10 @@ function sanitizeLedger(raw: unknown): ComputeLedgerItem[] | undefined {
   return items;
 }
 
+const VALID_USAGE_CATEGORIES = new Set<ComputeUsageCategory>(["chat", "image", "video", "music", "speech"]);
+const SAFE_PUBLIC_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const SAFE_MEDIA_SOURCE_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
 function sanitizeUsage(raw: unknown): ComputeUsageItem[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const items: ComputeUsageItem[] = [];
@@ -213,10 +222,22 @@ function sanitizeUsage(raw: unknown): ComputeUsageItem[] | undefined {
     ) {
       continue;
     }
-    // Intentionally omit internal upstream model IDs from client usage views.
+    // Intentionally omit internal upstream chat model IDs; only pass through safe public media provenance.
+    const category = typeof r.category === "string" && VALID_USAGE_CATEGORIES.has(r.category as ComputeUsageCategory)
+      ? r.category as ComputeUsageCategory
+      : undefined;
+    const publicModel = typeof r.publicModel === "string" && SAFE_PUBLIC_MODEL_RE.test(r.publicModel)
+      ? r.publicModel
+      : undefined;
+    const mediaSource = typeof r.mediaSource === "string" && SAFE_MEDIA_SOURCE_RE.test(r.mediaSource)
+      ? r.mediaSource
+      : undefined;
     items.push({
       id: r.id,
       state: r.state,
+      ...(category ? { category } : {}),
+      ...(publicModel ? { publicModel } : {}),
+      ...(mediaSource ? { mediaSource } : {}),
       chargedTokens: r.chargedTokens,
       costCny: r.costCny,
       walletTokens: r.walletTokens,
