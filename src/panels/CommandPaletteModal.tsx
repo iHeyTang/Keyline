@@ -312,7 +312,7 @@ export function CommandPaletteModal({
         title: tr("打开工具工作台", "Open Tools Workspace"),
         subtitle: tr("直接使用 0-Token A2UI 小工具、导入 .ktool 或管理自建工具", "Use 0-Token A2UI Micro-Tools, import .ktool files, or manage custom tools"),
         shortcut: `${modKey}3`,
-        keywords: ["tool", "tools", "micro", "micro-tool", "a2ui", "小工具", "工具", "剪贴板", "json", "二维码", "diff"],
+        keywords: ["tool", "tools", "micro", "micro-tool", "a2ui", "小工具", "工具", "json", "二维码", "diff"],
         onSelect: () => onNavigate("tools"),
       },
       {

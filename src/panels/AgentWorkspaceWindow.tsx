@@ -7586,7 +7586,7 @@ export function AgentWorkspaceWindow({
                 className="pp-sidebar-dev-anchor"
                 placement="down"
                 content={platformCaps.yieldingToRelease
-                  ? tr("Keyline Dev · 共存避让中（闪派热键、右键手势与剪贴板由正式版接管，数据目录独立隔离）", "Keyline Dev · Yielding to Release (Quick Dispatch hotkeys, context gestures, and clipboard are handled by the release app; data directory is isolated)")
+                  ? tr("Keyline Dev · 共存避让中（闪派热键与右键手势由正式版接管，数据目录独立隔离）", "Keyline Dev · Yielding to Release (Quick Dispatch hotkeys and context gestures are handled by the release app; data directory is isolated)")
                   : tr("Keyline Dev · 独立运行中（独立数据目录 dev.keyline.launcher.dev，不影响正式版）", "Keyline Dev · Standalone Mode (isolated data directory dev.keyline.launcher.dev; does not affect the release app)")}
                 renderAnchor={(tooltipProps) => (
                   <span

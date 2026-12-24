@@ -21,7 +21,6 @@ type LauncherBinding = { kind: "doubleCommand" } | { kind: "chord"; accelerator:
 interface LiveShortcutInfo {
   launcherCombo: KeyComboDisplay;
   screenshotTokens: string[] | null;
-  clipboardTokens: string[] | null;
   pttKeyCap: string | null;
   contextEnabled: boolean;
   contextReady: boolean;
@@ -50,7 +49,6 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
   const [rawLive, setRawLive] = useState<LiveShortcutInfo>(() => ({
     launcherCombo: isMac ? { prefix: "双击", keys: ["⌘"] } : { keys: ["Ctrl", "Shift", "空格"] },
     screenshotTokens: isMac ? ["⇧", "⌥", "A"] : ["Ctrl", "Shift", "A"],
-    clipboardTokens: null,
     pttKeyCap: isMac ? "右 ⌥" : null, // i18n-audit-ignore (localized via localizeKeyToken)
     contextEnabled: true,
     contextReady: true,
@@ -65,8 +63,7 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
       invoke<{ enabled: boolean; accelerator: string }>("screenshot_shortcut_settings").catch(() => null),
       invoke<{ enabled: boolean; key: string; supported: boolean }>("ptt_shortcut_settings").catch(() => null),
       invoke<{ enabled: boolean; accessibility: boolean; inputMonitoring: boolean; holdDurationMs?: number }>("context_permission_status").catch(() => null),
-      invoke<{ enabled: boolean; accelerator: string }>("clipboard_shortcut_settings").catch(() => null),
-    ]).then(([launcher, shot, ptt, ctx, clip]) => {
+    ]).then(([launcher, shot, ptt, ctx]) => {
       if (!mounted) return;
       setRawLive({
         launcherCombo: toLauncherKeyCombo(launcher?.binding, isMac),
@@ -76,10 +73,6 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
             : shot && !shot.enabled
               ? null
               : (isMac ? ["⇧", "⌥", "A"] : ["Ctrl", "Shift", "A"]),
-        clipboardTokens:
-          clip && clip.enabled && clip.accelerator
-            ? formatAcceleratorTokens(clip.accelerator, isMac)
-            : null,
         pttKeyCap:
           ptt && ptt.supported && ptt.enabled
             ? formatPttKeyCap(ptt.key)
@@ -101,7 +94,6 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
       keys: rawLive.launcherCombo.keys.map((k) => localizeKeyToken(k, tr)),
     },
     screenshotTokens: rawLive.screenshotTokens?.map((k) => localizeKeyToken(k, tr)) ?? null,
-    clipboardTokens: rawLive.clipboardTokens?.map((k) => localizeKeyToken(k, tr)) ?? null,
     pttKeyCap: rawLive.pttKeyCap ? localizeKeyToken(rawLive.pttKeyCap, tr) : null,
   }), [rawLive, tr]);
 }
@@ -557,13 +549,6 @@ function ShortcutsReferencePanel({
         />
       ),
     },
-    ...(live.clipboardTokens
-      ? [{
-          id: "clipboard",
-          label: tr("剪贴板历史", "Clipboard History"),
-          renderKey: () => <KeyCombo combo={{ keys: live.clipboardTokens! }} />,
-        }]
-      : []),
     ...(isMac
       ? [{
           id: "ptt",

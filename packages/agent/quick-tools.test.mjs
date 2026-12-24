@@ -42,14 +42,14 @@ test("seeds built-in quick actions, supports CRUD, surface filtering, and launch
   assert.equal(launcherOnly.some((a) => a.id === created.id), true);
 
   const pins = engine.handle("launcher_pins_set", {
-    ids: ["keyline.clipboard-history", "keyline.translation", "keyline.clipboard-history"],
+    ids: ["keyline.json-viewer", "keyline.translation", "keyline.json-viewer"],
   });
-  assert.deepEqual(pins, ["keyline.clipboard-history", "keyline.translation"]);
-  assert.deepEqual(engine.handle("launcher_pins_get", {}), ["keyline.clipboard-history", "keyline.translation"]);
+  assert.deepEqual(pins, ["keyline.json-viewer", "keyline.translation"]);
+  assert.deepEqual(engine.handle("launcher_pins_get", {}), ["keyline.json-viewer", "keyline.translation"]);
 
   const bundle = engine.handle("channel_workspace_bundle", {});
   assert.ok(Array.isArray(bundle.quickActions));
-  assert.deepEqual(bundle.launcherPins, ["keyline.clipboard-history", "keyline.translation"]);
+  assert.deepEqual(bundle.launcherPins, ["keyline.json-viewer", "keyline.translation"]);
 
   const removed = engine.handle("quick_action_delete", { id: created.id });
   assert.deepEqual(removed, { deleted: true });
