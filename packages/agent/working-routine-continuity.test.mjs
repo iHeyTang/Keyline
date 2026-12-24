@@ -21,6 +21,7 @@ import {
   evaluateContinuityGateWithCompleter,
   MAX_ATTEMPTS_PER_STEP,
   MAX_AUTO_CONTINUES_PER_WAVE,
+  parseContinuityGateOutput,
   summarizeRunToolsForContinuity,
 } from "./continuity-gate.ts";
 import {
@@ -312,6 +313,26 @@ test("ContinuityGate fast-path circuit breakers, fallback, and strict guardrail 
   const prompt = buildSilentContinuityInstruction(llmVerdict);
   assert.match(prompt, /本地端到端测试/);
   assert.equal(computeReplyFingerprint("hello   world"), computeReplyFingerprint("HELLO world"));
+
+  // Sanitize misleading user-attribution phrasing from progressHeadline so host continuations
+  // never appear as fresh "用户指出…" / "老板要求…" messages in the timeline.
+  const attributed = parseContinuityGateOutput(JSON.stringify({
+    action: "continue_current_step",
+    reason: "黑猫视觉还原尚未达到预期，继续修正",
+    nextStepLabel: "修正黑猫视觉还原",
+    progressHeadline: "用户指出粒子化偏离原图，正在修正黑猫视觉还原",
+    instruction: "核对原图与截图并修正视觉还原。",
+  }));
+  assert.equal(attributed?.progressHeadline, "正在修正黑猫视觉还原");
+
+  const prefixOnly = parseContinuityGateOutput(JSON.stringify({
+    action: "continue_current_step",
+    reason: "需要补跑回归测试",
+    nextStepLabel: "回归测试",
+    progressHeadline: "老板要求补跑回归测试",
+    instruction: "运行完整回归测试。",
+  }));
+  assert.equal(prefixOnly?.progressHeadline, "补跑回归测试");
 });
 
 test("WorkingRoutineCurator detects explicit habit directives, enforces safety, and tightens on approval rejection", async () => {
