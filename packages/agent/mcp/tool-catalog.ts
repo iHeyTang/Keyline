@@ -8,10 +8,14 @@ import { workspaceAccess, workspaceTools } from "../pi-workspace.ts";
 import { piHostDescriptors } from "../pi-host-tools.ts";
 import { browserToolAccess } from "./browser-policy.ts";
 import {
+  canUseMediaAudio,
   canUseMediaImage,
+  canUseMediaJob,
   canUseMediaVideo,
   mediaGetJobTool,
   mediaImageTool,
+  mediaMusicTool,
+  mediaSpeechTool,
   mediaVideoTool,
 } from "./handlers-media.ts";
 import {
@@ -256,10 +260,12 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   // =========================================================================
 
   if (canUseMediaImage(ctx, grant)) register(mediaImageTool, { expose: true });
-  if (canUseMediaVideo(ctx, grant)) {
-    register(mediaVideoTool, { expose: true });
-    register(mediaGetJobTool, { expose: true });
+  if (canUseMediaVideo(ctx, grant)) register(mediaVideoTool, { expose: true });
+  if (canUseMediaAudio(ctx, grant)) {
+    register(mediaMusicTool, { expose: true });
+    register(mediaSpeechTool, { expose: true });
   }
+  if (canUseMediaJob(ctx, grant)) register(mediaGetJobTool, { expose: true });
 
   // 1. Upward Management & Human-in-the-Loop
   if (inMatter ? (policy.team || Boolean(grant.rootTaskId)) : isOwner) {

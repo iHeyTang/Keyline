@@ -804,7 +804,7 @@ const KEYLINE_MCP_AUTOMATION_WRITE_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage|github_watcher_upsert|github_watcher_manage|web_watcher_upsert|web_watcher_manage|signal_flow_upsert|signal_flow_manage)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_WORKSPACE_WRITE_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|keyline_generate_image|keyline_generate_video|keyline_generate_music|keyline_generate_speech|keyline_get_media_job|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
 
 function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;

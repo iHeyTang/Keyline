@@ -456,6 +456,7 @@ import {
   detectFocusedExternalCodingRun,
   hasGitMarkerInDir,
   isScreenshotOrDisposableQaPrompt,
+  resolveMediaSourceForRuntime,
   resolveRuntimeHostProfile,
 } from "./runtime-host-profile.ts";
 import { linkedWorktreeMetadata } from "./workspace-inspection.ts";
@@ -17808,7 +17809,7 @@ export class AgentEngine {
         const userFollowup = task?.taskKind === "followup" && task.parentTaskId === rootTaskId
           && !task.automationSource && !task.scheduleId && taskRequestId?.startsWith(`boss-instruct:${rootTaskId}:user:`);
         const interactivePi = builtin && localOwner && !readOnly && !deliveryTools && (!automated || userFollowup);
-        const mediaSource = builtin ? "keyline-ai" as const : hostProfile.preset === "codex" ? "codex" as const : undefined;
+        const mediaSource = resolveMediaSourceForRuntime(currentProvider, supportsMcp);
         const mediaAccountId = mediaSource && localOwner && !readOnly && !deliveryTools
           && (!automated || userFollowup) ? turnMediaAccountId : undefined;
         // Queued turns contain both the user's new instruction and a history digest.

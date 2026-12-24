@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
 import {
+  KEYLINE_MEDIA_AUDIO_CAPABILITY,
   KEYLINE_MEDIA_CAPABILITY,
   KEYLINE_MEDIA_CATALOG_CAPABILITY,
   KEYLINE_MEDIA_VIDEO_CAPABILITY,
@@ -12,6 +13,9 @@ import {
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { runPiHarness } from "./pi-harness.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
+import { KEYLINE_RUNTIME, RUNTIME_ENGINE_CATALOG } from "./runtime-catalog.ts";
+import { resolveMediaSourceForRuntime } from "./runtime-host-profile.ts";
+import { classifyKeylineNativeMcpPermission } from "./runtime-permissions.ts";
 import { AgentStore } from "./store.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
@@ -703,4 +707,517 @@ test("async video tool persists job across restart without duplicate submission 
     rpc(ep3, "tools/call", { name: "keyline_get_media_job", arguments: { jobId: "vid-job-101" } }),
     /不属于当前登录/,
   );
+});
+
+function makeMinimalMp3(tag = "desktop-mp3") {
+  const payload = Buffer.from(tag, "utf8");
+  const header = Buffer.from([0x49, 0x44, 0x33, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10]);
+  return Buffer.concat([header, Buffer.alloc(16, 0x55), payload]);
+}
+
+function makeMinimalWav(tag = "desktop-wav") {
+  const payload = Buffer.from(tag, "utf8");
+  const buf = Buffer.alloc(44 + payload.length);
+  buf.write("RIFF", 0, "ascii");
+  buf.writeUInt32LE(36 + payload.length, 4);
+  buf.write("WAVE", 8, "ascii");
+  buf.write("fmt ", 12, "ascii");
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(24000, 24);
+  buf.writeUInt32LE(48000, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write("data", 36, "ascii");
+  buf.writeUInt32LE(payload.length, 40);
+  payload.copy(buf, 44);
+  return buf;
+}
+
+test("all MCP-capable CLI and ACP engines resolve media source and fast-allow native media MCP permissions", async t => {
+  assert.equal(resolveMediaSourceForRuntime(KEYLINE_RUNTIME, true), "keyline-ai");
+  assert.equal(resolveMediaSourceForRuntime(KEYLINE_RUNTIME, false), undefined);
+
+  const mcpSupportedPresets = [];
+  const mcpUnsupportedPresets = [];
+  for (const entry of RUNTIME_ENGINE_CATALOG) {
+    const resolved = resolveMediaSourceForRuntime(entry, entry.supportsMcp);
+    if (entry.supportsMcp) {
+      mcpSupportedPresets.push(entry.preset);
+      assert.ok(resolved && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(resolved), `expected valid mediaSource for ${entry.preset}, got ${resolved}`);
+      if (entry.preset === "keyline") assert.equal(resolved, "keyline-ai");
+      else assert.equal(resolved, entry.preset);
+    } else {
+      mcpUnsupportedPresets.push(entry.preset);
+      assert.equal(resolved, undefined, `non-MCP engine ${entry.preset} must not receive mediaSource`);
+    }
+  }
+  for (const expected of ["codex", "claude", "agy", "grok", "copilot", "opencode", "kimi", "qwen", "trae"]) {
+    assert.ok(mcpSupportedPresets.includes(expected), `expected ${expected} to be MCP-capable`);
+  }
+  assert.ok(mcpUnsupportedPresets.length > 0, "expected at least one non-MCP catalog engine");
+  assert.equal(resolveMediaSourceForRuntime({ id: "rt:custom-acp", preset: "acp", kind: "acp_local" }, true), "acp");
+  assert.equal(resolveMediaSourceForRuntime({ id: "rt:custom-cli", command: "/usr/local/bin/MyAgent.js", kind: "cli_process" }, true), "myagent");
+
+  for (const mediaTool of [
+    "keyline_generate_image",
+    "keyline_generate_video",
+    "keyline_generate_music",
+    "keyline_generate_speech",
+    "keyline_get_media_job",
+  ]) {
+    assert.equal(
+      classifyKeylineNativeMcpPermission(`mcp__keyline__${mediaTool}`, "workspace_write", {}, true)?.decision,
+      "allow",
+    );
+    assert.equal(
+      classifyKeylineNativeMcpPermission(`mcp tool ${mediaTool}`, "auto_approve", {
+        ServerName: "keyline",
+        ToolName: mediaTool,
+        Arguments: {},
+      }, true)?.decision,
+      "allow",
+    );
+    assert.equal(
+      classifyKeylineNativeMcpPermission(`mcp__keyline__${mediaTool}`, "readonly", {}, true)?.decision,
+      "reject",
+    );
+  }
+
+  // Verify Claude Code, AGY, and Kimi grants all discover and call native media tools with their own x-keyline-media-source
+  const { calls, issue } = await fixture(t, {
+    capabilities: [
+      KEYLINE_MEDIA_CAPABILITY,
+      KEYLINE_MEDIA_CATALOG_CAPABILITY,
+      KEYLINE_MEDIA_VIDEO_CAPABILITY,
+      KEYLINE_MEDIA_AUDIO_CAPABILITY,
+    ],
+  });
+  for (const source of ["claude", "agy", "kimi"]) {
+    const { endpoint } = await issue({ mediaSource: source });
+    const listed = (await rpc(endpoint, "tools/list")).tools.map(item => item.name);
+    for (const expectedTool of [
+      "keyline_generate_image",
+      "keyline_generate_video",
+      "keyline_generate_music",
+      "keyline_generate_speech",
+      "keyline_get_media_job",
+    ]) {
+      assert.ok(listed.includes(expectedTool), `${source} should list ${expectedTool}`);
+    }
+    const receipt = await call(endpoint);
+    assert.equal(receipt.model, "provider-seedream");
+  }
+  assert.deepEqual(
+    calls.filter(c => c.method === "POST" && c.path === "/v1/media/images").map(c => c.source),
+    ["claude", "agy", "kimi"],
+  );
+});
+
+test("music (sync Seed-Audio + async Mureka) and speech (Doubao TTS) recover across restart, validate audio headers, and publish audio artifacts", async t => {
+  const seedWav = makeMinimalWav("seed-bgm-audio");
+  const murekaMp3 = makeMinimalMp3("mureka-song-audio");
+  const doubaoMp3 = makeMinimalMp3("doubao-speech-audio");
+
+  const audioStatusPayload = {
+    supported: true,
+    enabled: false,
+    capability: KEYLINE_MEDIA_CAPABILITY,
+    capabilities: [KEYLINE_MEDIA_AUDIO_CAPABILITY],
+    model: "seedream",
+    sizes: [],
+    defaultSize: "2048x2048",
+    costTokens: 0,
+    images: { enabled: false, defaultModel: null, models: [] },
+    videos: { enabled: false, defaultModel: null, models: [] },
+    music: {
+      enabled: true,
+      defaultModel: "seed-audio-1.5",
+      models: [
+        {
+          id: "seed-audio-1.5",
+          aliases: [],
+          displayName: "Seed-Audio 1.5",
+          kind: "music",
+          async: false,
+          supportsLyrics: false,
+          supportsInstrumental: true,
+          maxPromptLength: 4000,
+          durationSec: { min: 5, max: 60, default: 30 },
+          outputFormats: ["audio/wav", "audio/mpeg"],
+          defaultOutputFormat: "audio/wav",
+        },
+        {
+          id: "mureka-song",
+          aliases: [],
+          displayName: "Mureka Song",
+          kind: "music",
+          async: true,
+          supportsLyrics: true,
+          supportsInstrumental: true,
+          maxPromptLength: 4000,
+          maxLyricsLength: 8000,
+          outputFormats: ["audio/mpeg"],
+          defaultOutputFormat: "audio/mpeg",
+        },
+      ],
+    },
+    speech: {
+      enabled: true,
+      defaultModel: "doubao-tts-3.0",
+      models: [{
+        id: "doubao-tts-3.0",
+        aliases: [],
+        displayName: "豆包 TTS 3.0",
+        kind: "speech",
+        voices: ["zh_female_vv_uranus_bigtts", "zh_male_m191_uranus_bigtts"],
+        defaultVoice: "zh_female_vv_uranus_bigtts",
+        speedRange: { min: 0.5, max: 2, default: 1 },
+        maxTextLength: 4000,
+        outputFormats: ["audio/mpeg", "audio/ogg"],
+        defaultOutputFormat: "audio/mpeg",
+      }],
+    },
+  };
+
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-audio-");
+  const store = new AgentStore(join(dir, "profile"));
+  onCleanup(() => store.close());
+
+  let musicCreateCalls = 0;
+  let murekaCreateCalls = 0;
+  let murekaPollCalls = 0;
+  let speechCreateCalls = 0;
+  let speechDownloadAttempts = 0;
+  let corruptNextMusicDownload = false;
+  const musicKeys = [];
+  const speechKeys = [];
+  const seenSources = [];
+
+  function makeCloud(activeUser, activeTokens) {
+    store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user: activeUser });
+    let saved = JSON.stringify({ ...activeTokens, serverUrl, userId: activeUser.id, deviceId });
+    return new KeylineCloudService({
+      store,
+      secrets: {
+        get: async () => saved,
+        set: async (_, v) => { saved = v; },
+        delete: async () => { saved = null; },
+      },
+      fetchImpl: async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url);
+        if (url.pathname === "/v1/media/status") return Response.json(audioStatusPayload);
+        if (url.pathname === "/v1/media/music" && req.method === "POST") {
+          const body = await req.json();
+          musicCreateCalls++;
+          musicKeys.push(req.headers.get("idempotency-key"));
+          seenSources.push(req.headers.get("x-keyline-media-source"));
+          if (body.model === "seed-audio-1.5") {
+            return Response.json({
+              id: "music-sync-" + musicCreateCalls,
+              model: "seed-audio-1.5",
+              status: "completed",
+              contentType: "audio/wav",
+              sizeBytes: seedWav.length,
+              durationSec: 12,
+              durationMs: 12_345,
+              usage: { chargedTokens: 617_250, durationMs: 12_345 },
+            });
+          }
+          murekaCreateCalls++;
+          return Response.json({
+            id: `music-async-${murekaCreateCalls}`,
+            model: "mureka-song",
+            status: "queued",
+            pollAfterMs: 10,
+          }, { status: 202 });
+        }
+        if (url.pathname === "/v1/media/music/music-async-1") {
+          murekaPollCalls++;
+          if (murekaPollCalls === 1) {
+            return Response.json({ id: "music-async-1", model: "mureka-song", status: "in_progress", pollAfterMs: 10 }, { status: 202 });
+          }
+          return Response.json({
+            id: "music-async-1",
+            model: "mureka-song",
+            status: "completed",
+            contentType: "audio/mpeg",
+            sizeBytes: murekaMp3.length,
+            durationSec: 45,
+            durationMs: 45_000,
+            usage: { chargedTokens: 300_000, durationMs: 45_000 },
+          });
+        }
+        if (url.pathname === "/v1/media/music/music-async-2") {
+          return Response.json({ id: "music-async-2", model: "mureka-song", status: "failed", error: "generation_rejected" });
+        }
+        if (url.pathname === "/v1/media/music/music-async-3") {
+          return Response.json({
+            id: "music-async-3",
+            model: "mureka-song",
+            status: "completed",
+            contentType: "audio/mpeg",
+            sizeBytes: murekaMp3.length,
+            usage: { chargedTokens: 300_000 },
+          });
+        }
+        if (url.pathname.startsWith("/v1/media/music/music-sync-") && url.pathname.endsWith("/content")) {
+          if (corruptNextMusicDownload) {
+            corruptNextMusicDownload = false;
+            return new Response(Buffer.from("NOT_A_REAL_AUDIO_HEADER_BYTES"), { headers: { "content-type": "audio/wav" } });
+          }
+          return new Response(seedWav, { headers: { "content-type": "audio/wav" } });
+        }
+        if (url.pathname.startsWith("/v1/media/music/music-async-") && url.pathname.endsWith("/content")) {
+          return new Response(murekaMp3, { headers: { "content-type": "audio/mpeg" } });
+        }
+        if (url.pathname === "/v1/media/speech" && req.method === "POST") {
+          speechCreateCalls++;
+          speechKeys.push(req.headers.get("idempotency-key"));
+          seenSources.push(req.headers.get("x-keyline-media-source"));
+          return Response.json({
+            id: "speech-res-1",
+            model: "doubao-tts-3.0",
+            contentType: "audio/mpeg",
+            sizeBytes: doubaoMp3.length,
+            charCount: 16,
+            usage: { chargedTokens: 5_000, charCount: 16 },
+          });
+        }
+        if (url.pathname === "/v1/media/speech/speech-res-1/content") {
+          speechDownloadAttempts++;
+          if (speechDownloadAttempts === 1) {
+            return Response.json({ error: "media_busy" }, { status: 503 });
+          }
+          return new Response(doubaoMp3, { headers: { "content-type": "audio/mpeg" } });
+        }
+        return Response.json({ error: "media_not_found" }, { status: 404 });
+      },
+    });
+  }
+
+  const agent = store.workspace.upsertAgent({
+    name: "Audio Agent",
+    executionSafetyMode: "workspace_write",
+    mcpPolicy: { artifacts: true },
+  });
+  const sharedRootTaskId = "matter-audio-root-1";
+
+  const cloud1 = makeCloud(user, tokens);
+  onCleanup(() => cloud1.close());
+  await cloud1.getValidAccessToken();
+  cloud1.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+  const bridge1 = new LocalMcpBridge(store, { mediaCloud: cloud1, requestApproval: async () => "approved" });
+  onCleanup(() => bridge1.close());
+  const run1 = store.begin({
+    requestId: "audio-run-1", text: "生成配乐与旁白", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "生成配乐与旁白");
+  const dir1 = join(dir, "run-1");
+  mkdirSync(join(dir1, "outputs"), { recursive: true });
+  const ep1 = await bridge1.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run1.id, taskId: sharedRootTaskId,
+    rootTaskId: sharedRootTaskId, role: "member", externalTrustScope: "owner",
+    cwd: dir1, taskDir: dir1, outputsDir: join(dir1, "outputs"),
+    mediaAccountId: cloud1.getMediaAccountId(), mediaSource: "claude",
+  });
+
+  // Only audio + media job tools should be exposed when server advertises only media.audio.v1
+  const listed1 = (await rpc(ep1, "tools/list")).tools.map(item => item.name);
+  assert.ok(listed1.includes("keyline_generate_music"));
+  assert.ok(listed1.includes("keyline_generate_speech"));
+  assert.ok(listed1.includes("keyline_get_media_job"));
+  assert.equal(listed1.includes("keyline_generate_image"), false);
+  assert.equal(listed1.includes("keyline_generate_video"), false);
+
+  // Pre-billing validation blocks invalid music & speech requests without hitting Cloud POST
+  await assert.rejects(
+    rpc(ep1, "tools/call", { name: "keyline_generate_music", arguments: { prompt: "bgm", model: "seed-audio-1.5", lyrics: "la la" } }),
+    /不支持歌词/,
+  );
+  await assert.rejects(
+    rpc(ep1, "tools/call", { name: "keyline_generate_music", arguments: { prompt: "song", model: "mureka-song", instrumental: true, lyrics: "la" } }),
+    /不能同时指定/,
+  );
+  await assert.rejects(
+    rpc(ep1, "tools/call", { name: "keyline_generate_speech", arguments: { text: "你好", voice: "nonexistent" } }),
+    /音色/,
+  );
+  await assert.rejects(
+    rpc(ep1, "tools/call", { name: "keyline_generate_speech", arguments: { text: "你好", speed: 3.0 } }),
+    /语速/,
+  );
+  assert.equal(musicCreateCalls, 0);
+  assert.equal(speechCreateCalls, 0);
+
+  // 1) Sync Seed-Audio 1.5 WAV music publishes playable audio/wav artifact
+  const syncMusic = JSON.parse((await rpc(ep1, "tools/call", {
+    name: "keyline_generate_music",
+    arguments: { prompt: "清晨海风钢琴配乐", model: "seed-audio-1.5", durationSec: 20 },
+  })).content[0].text);
+  assert.equal(syncMusic.status, "completed");
+  assert.equal(syncMusic.contentType, "audio/wav");
+  assert.equal(syncMusic.artifact.mimeType, "audio/wav");
+  assert.deepEqual(readFileSync(store.resolveArtifactBlobPath(syncMusic.artifact.id).path), seedWav);
+
+  // Corrupted audio header must be rejected without registering artifact
+  corruptNextMusicDownload = true;
+  const artifactCountBeforeCorrupt = store.runArtifacts(run1.id).length;
+  await assert.rejects(
+    rpc(ep1, "tools/call", {
+      name: "keyline_generate_music",
+      arguments: { prompt: "损坏音频测试", model: "seed-audio-1.5", durationSec: 15 },
+    }),
+    /音频内容与生成回执不符/,
+  );
+  assert.equal(store.runArtifacts(run1.id).length, artifactCountBeforeCorrupt);
+
+  // 2) Speech synthesis with transient download failure retries with identical Idempotency-Key & caches artifact
+  const speechArgs = { text: "欢迎回到 Keyline 创作台。", model: "doubao-tts-3.0", speed: 1.1 };
+  await assert.rejects(
+    rpc(ep1, "tools/call", { name: "keyline_generate_speech", arguments: speechArgs }),
+    /重试|正忙/,
+  );
+  const speechDone = JSON.parse((await rpc(ep1, "tools/call", {
+    name: "keyline_generate_speech",
+    arguments: speechArgs,
+  })).content[0].text);
+  assert.equal(speechDone.contentType, "audio/mpeg");
+  assert.equal(speechDone.artifact.mimeType, "audio/mpeg");
+  assert.deepEqual(readFileSync(store.resolveArtifactBlobPath(speechDone.artifact.id).path), doubaoMp3);
+  assert.equal(speechCreateCalls, 2);
+  assert.equal(speechKeys[0], speechKeys[1], "Same-turn speech retry must reuse identical Idempotency-Key");
+  const speechCached = JSON.parse((await rpc(ep1, "tools/call", {
+    name: "keyline_generate_speech",
+    arguments: speechArgs,
+  })).content[0].text);
+  assert.equal(speechCached.artifact.id, speechDone.artifact.id);
+  assert.equal(speechCreateCalls, 2);
+
+  // 3) Async Mureka vocal song persists across restart without duplicate POST, and retries cleanly after failure
+  const murekaArgs = {
+    prompt: "city pop, warm bass",
+    model: "mureka-song",
+    lyrics: "[Chorus]\nStarlight over the bay",
+    instrumental: false,
+    waitForCompletion: false,
+  };
+  const submitted = JSON.parse((await rpc(ep1, "tools/call", {
+    name: "keyline_generate_music",
+    arguments: murekaArgs,
+  })).content[0].text);
+  assert.equal(submitted.jobId, "music-async-1");
+  assert.equal(submitted.mediaKind, "music");
+  assert.equal(submitted.resumable, true);
+  assert.equal(murekaCreateCalls, 1);
+
+  await bridge1.close();
+  await cloud1.close();
+
+  const cloud2 = makeCloud(user, tokens);
+  onCleanup(() => cloud2.close());
+  await cloud2.getValidAccessToken();
+  cloud2.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+  const bridge2 = new LocalMcpBridge(store, { mediaCloud: cloud2, requestApproval: async () => "approved" });
+  onCleanup(() => bridge2.close());
+  const run2 = store.begin({
+    requestId: "audio-run-2", text: "继续音乐任务", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "继续音乐任务");
+  const dir2 = join(dir, "run-2");
+  mkdirSync(join(dir2, "outputs"), { recursive: true });
+  const ep2 = await bridge2.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run2.id, taskId: sharedRootTaskId,
+    rootTaskId: sharedRootTaskId, role: "member", externalTrustScope: "owner",
+    cwd: dir2, taskDir: dir2, outputsDir: join(dir2, "outputs"),
+    mediaAccountId: cloud2.getMediaAccountId(), mediaSource: "agy",
+  });
+
+  const recovered = JSON.parse((await rpc(ep2, "tools/call", {
+    name: "keyline_generate_music",
+    arguments: { ...murekaArgs, waitForCompletion: true, waitSec: 5 },
+  })).content[0].text);
+  assert.equal(murekaCreateCalls, 1, "Must recover persisted async music job without duplicate POST");
+  assert.equal(murekaPollCalls, 2);
+  assert.equal(recovered.status, "completed");
+  assert.equal(recovered.artifact.mimeType, "audio/mpeg");
+  assert.deepEqual(readFileSync(store.resolveArtifactBlobPath(recovered.artifact.id).path), murekaMp3);
+
+  // Subsequent take fails (job 2), then retry gets a distinct idempotency key and succeeds (job 3)
+  await assert.rejects(
+    rpc(ep2, "tools/call", {
+      name: "keyline_generate_music",
+      arguments: { ...murekaArgs, waitForCompletion: true, waitSec: 5 },
+    }),
+    /拒绝/,
+  );
+  const thirdMusicTake = JSON.parse((await rpc(ep2, "tools/call", {
+    name: "keyline_generate_music",
+    arguments: { ...murekaArgs, waitForCompletion: true, waitSec: 5 },
+  })).content[0].text);
+  assert.equal(murekaCreateCalls, 3);
+  assert.equal(thirdMusicTake.jobId, "music-async-3");
+  assert.equal(new Set(musicKeys).size, musicKeys.length, "Fresh music takes must use distinct idempotency keys");
+
+  // Cross-account keyline_get_media_job on music job must be blocked
+  await bridge2.close();
+  await cloud2.close();
+  const otherUser = { id: "other-audio-user", email: "other-audio@example.invalid" };
+  const cloud3 = makeCloud(otherUser, { ...tokens, accessToken: "other-audio-token" });
+  onCleanup(() => cloud3.close());
+  await cloud3.getValidAccessToken();
+  cloud3.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+  const bridge3 = new LocalMcpBridge(store, { mediaCloud: cloud3, requestApproval: async () => "approved" });
+  onCleanup(() => bridge3.close());
+  const run3 = store.begin({
+    requestId: "audio-run-3", text: "跨号查单", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "跨号查单");
+  const dir3 = join(dir, "run-3");
+  mkdirSync(join(dir3, "outputs"), { recursive: true });
+  const ep3 = await bridge3.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run3.id, taskId: run3.id, rootTaskId: run3.id,
+    role: "member", externalTrustScope: "owner", cwd: dir3, taskDir: dir3, outputsDir: join(dir3, "outputs"),
+    mediaAccountId: cloud3.getMediaAccountId(), mediaSource: "keyline-ai",
+  });
+  await assert.rejects(
+    rpc(ep3, "tools/call", { name: "keyline_get_media_job", arguments: { jobId: "music-async-1", mediaKind: "music" } }),
+    /不属于当前登录/,
+  );
+
+  // Verify Pi Harness Chinese music & speech intent discovery exposes both audio tools on first request
+  const cloudPi = makeCloud(user, tokens);
+  onCleanup(() => cloudPi.close());
+  await cloudPi.getValidAccessToken();
+  cloudPi.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+  const bridgePi = new LocalMcpBridge(store, { mediaCloud: cloudPi, requestApproval: async () => "approved" });
+  onCleanup(() => bridgePi.close());
+  const runPi = store.begin({
+    requestId: "audio-pi-run", text: "生成一段配乐并合成一段语音旁白", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "生成一段配乐并合成一段语音旁白");
+  const dirPi = join(dir, "run-pi");
+  mkdirSync(join(dirPi, "outputs"), { recursive: true });
+  const epPi = await bridgePi.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: runPi.id, taskId: runPi.id, rootTaskId: runPi.id,
+    role: "member", externalTrustScope: "owner", cwd: dirPi, taskDir: dirPi, outputsDir: join(dirPi, "outputs"),
+    mediaAccountId: cloudPi.getMediaAccountId(), mediaSource: "keyline-ai", piHostMode: "local",
+  });
+  let exposedOnFirstTurn = [];
+  await runPiHarness({
+    runId: runPi.id, agent, channelId: DEFAULT_CHANNEL_ID, cwd: dirPi, taskDir: dirPi,
+    systemContext: "测试音乐与语音工具发现。", prompt: "帮我生成一段轻快配乐，再把开场白合成语音旁白读出来。",
+    attachments: [], mcpEndpoint: epPi, timeoutMs: 10_000, signal: t.signal,
+  }, () => {}, {
+    accountId: "pi-audio-test",
+    fetch: async (input, init) => {
+      const body = await new Request(input, init).json();
+      exposedOnFirstTurn = body.tools.map(tool => tool.function.name);
+      return chatResponse({ content: "工具已发现。" }, "stop");
+    },
+  });
+  assert.ok(exposedOnFirstTurn.includes("keyline_generate_music"), "Pi Harness should expose keyline_generate_music on first request");
+  assert.ok(exposedOnFirstTurn.includes("keyline_generate_speech"), "Pi Harness should expose keyline_generate_speech on first request");
 });

@@ -88,6 +88,28 @@ export function resolveRuntimeHostProfile(
 }
 
 /**
+ * Resolves the sanitized `X-Keyline-Media-Source` identifier for any runtime engine
+ * inside Keyline that supports Keyline's local MCP bridge (built-in Keyline AI plus
+ * all MCP-capable CLI and ACP runtimes). Engines that cannot receive Keyline MCP
+ * tools return `undefined`.
+ */
+export function resolveMediaSourceForRuntime(
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null | undefined,
+  supportsMcp: boolean,
+): string | undefined {
+  if (!supportsMcp || !provider) return undefined;
+  if (provider.id === KEYLINE_RUNTIME_ID || provider.preset === "keyline") return "keyline-ai";
+  const profile = resolveRuntimeHostProfile(provider);
+  const normalized = profile.preset
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return normalized && /^[a-z0-9]/.test(normalized) ? normalized : "cli";
+}
+
+/**
  * Detects prompts that genuinely need Keyline's host-owned temporary QA file tools
  * (`workspace_create_temp_file` / `workspace_cleanup_temp_file`) such as visual
  * screenshots, disposable UI/Playwright probes, or explicit temp-script requests.

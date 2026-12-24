@@ -186,7 +186,7 @@ export interface McpRunGrant {
   nativeToolAllowlist?: readonly string[];
   /** Host-only login identity captured when an interactive media run starts. */
   mediaAccountId?: string;
-  mediaSource?: "keyline-ai" | "codex";
+  mediaSource?: string;
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
   /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */

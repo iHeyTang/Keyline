@@ -56,6 +56,8 @@ const WRITE_HOSTED = new Set([
   "project_write_file",
   "keyline_generate_image",
   "keyline_generate_video",
+  "keyline_generate_music",
+  "keyline_generate_speech",
   "keyline_get_media_job",
 ]);
 
@@ -112,7 +114,9 @@ const INTENTS = new Map<string, RegExp>([
   ["view_image", /截图|图片|看图|裁剪|识图|图像|放大/],
   ["keyline_generate_image", /seedream|nano.?banana|gpt.?image|生图|出图|画一张|绘制|(?:生成|创作|制作).{0,32}(?:图|海报|插画|图标|icon)|generate.{0,32}image/i],
   ["keyline_generate_video", /seedance|kling|可灵|omni|视频|短片|动画|(?:生成|创作|制作).{0,32}(?:视频|短片|mv|宣传片)|generate.{0,32}video/i],
-  ["keyline_get_media_job", /视频.{0,12}(?:进度|状态|结果|任务)|媒体任务|media_job|video.{0,12}status/i],
+  ["keyline_generate_music", /seed.?audio|mureka|音乐|配乐|歌曲|bgm|伴奏|作曲|(?:生成|创作|制作).{0,32}(?:音乐|配乐|歌曲|曲子|bgm)|generate.{0,32}(?:music|song)/i],
+  ["keyline_generate_speech", /tts|语音|配音|旁白|朗读|读出来|播报|豆包语音|(?:生成|合成).{0,32}(?:语音|配音|旁白|音频)|text.?to.?speech|generate.{0,32}(?:speech|voice)/i],
+  ["keyline_get_media_job", /(?:视频|音乐|歌曲|配乐|媒体).{0,12}(?:进度|状态|结果|任务)|media_job|(?:video|music).{0,12}status/i],
   ["browser_open", /浏览器|网站|网页|https?:/],
   ["browser_snapshot", /浏览器|网站|网页|https?:|页面|快照/],
   ["browser_screenshot", /网页截图|浏览器截图|截屏|截图/],
@@ -376,8 +380,13 @@ export class PiTools {
     if (decision?.decision === "reject") return this.block(DENIED);
     const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
       && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
-    const mediaReplay = (name === "keyline_generate_image" || name === "keyline_generate_video" || name === "keyline_get_media_job")
-      && tool.annotations?.idempotentHint;
+    const mediaReplay = (
+      name === "keyline_generate_image"
+      || name === "keyline_generate_video"
+      || name === "keyline_generate_music"
+      || name === "keyline_generate_speech"
+      || name === "keyline_get_media_job"
+    ) && tool.annotations?.idempotentHint;
     if (count > 1 && !read && !scroll && !mediaReplay && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
     if (mode === "readonly" || !this.request.onPermissionRequest) return this.block(DENIED);
