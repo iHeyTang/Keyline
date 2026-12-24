@@ -28,7 +28,7 @@ import {
 import { CREDENTIAL_IN_MEMORY, MEMORY_KINDS, MEMORY_OPERATIONS, MEMORY_TEMPORALITIES, MEMORY_VIEWS, searchMemory, type MemoryChange, type MemoryVersion, type MemoryView } from "./memory.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID, DEFAULT_EXECUTION_SAFETY_MODE, DEFAULT_SECRETARY_CHANNEL_ID, MAX_ARTIFACT_READ_BYTES, MAX_COMMAND_IMAGE_BYTES, MAX_TEXT_BYTES, MAX_UPLOAD_BYTES, boundText, buildDirectChatInterruptedResumePrompt, buildDirectChatPlannedRestartResumePrompt, buildInterruptedResumeTurnContext, errorMessage, normalizeReasoningEffort,
   type AbnormalExitRecoveryItem, type AbnormalExitRecoveryResumeResult,
-  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type BrokerMcpGrantSnapshot, type ChannelInput, type ChannelMemberInput,
+  type AgentMcpServerConfig, type AgentProfile, type AgentProfileInput, type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus, type Artifact, type AutomationRuleKind, type BackgroundTask, type BrokerMcpGrantSnapshot, type BrowserClosedTabSnapshot, type ChannelInput, type ChannelMemberInput,
   type Checkpoint, type Connection, type ConversationMessage, type DecisionOption, type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type HostToolResult, type InterruptedRunResumeBrief,
   type LiveRunSummary, type MailboxMessageInput, type MatterDisposition, type MatterInstructionDeliveryMode, type MatterPhase, type MatterSummary, type MatterTitleSource, type MatterWaitingMeta, type MatterXray, type McpServerInput, type McpServerRecord, type MessageExternalOrigin, type Organization, type OrganizationInput, type PlannedRestartReason, type PlannedRestartResumeSummary, type QuickActionInput, type ReviewVerdict, type Run, type RunPhase, type RunStatus, type RunUsage,
   type RuntimeModelCatalog, type RuntimePreset, type RuntimeProviderInput, type RuntimeProviderRecord, type RuntimeWorkActiveItem, type RuntimeWorkStatus, type SecretFulfilledMeta, type Send, type Snapshot, type StagedUpdateManifest, type TaskProject, type TaskProjectInput, type TaskScheduleInput, type FolderWatcherInput, type ToolDefinition,
@@ -120,7 +120,7 @@ import {
   writeProjectWikiFile,
 } from "./project-wiki.ts";
 import { ControlledBrowserManager } from "./browser/browser-manager.ts";
-import type { BrowserNativeEvent, BrowserNavigateAction } from "./browser/types.ts";
+import { assertSafeHttpUrl, type BrowserNativeEvent, type BrowserNavigateAction } from "./browser/types.ts";
 import {
   clearToolDataDir,
   ensureToolDataDir,
@@ -1472,9 +1472,29 @@ export class AgentEngine {
         meta: this.connectors.getPlatformMeta(platform),
       };
     });
+    const browserTabHistoryPath = join(store.dataDir, "browser-tab-history.json");
+    const loadBrowserTabHistory = (): BrowserClosedTabSnapshot[] => {
+      try {
+        if (!existsSync(browserTabHistoryPath)) return [];
+        const parsed = JSON.parse(readFileSync(browserTabHistoryPath, "utf8")) as unknown;
+        return Array.isArray(parsed) ? parsed as BrowserClosedTabSnapshot[] : [];
+      } catch {
+        return [];
+      }
+    };
+    const saveBrowserTabHistory = (records: BrowserClosedTabSnapshot[]) => {
+      try {
+        mkdirSync(store.dataDir, { recursive: true, mode: 0o700 });
+        const tmpPath = `${browserTabHistoryPath}.${randomUUID().slice(0, 8)}.tmp`;
+        writeFileSync(tmpPath, JSON.stringify(records), { encoding: "utf8", mode: 0o600 });
+        renameSync(tmpPath, browserTabHistoryPath);
+      } catch { /* non-fatal tab history persistence */ }
+    };
     this.browser = new ControlledBrowserManager({
       hostCall: host,
       reclaimCompletedTabs: process.platform === "darwin" || process.platform === "win32",
+      initialRememberedTabs: loadBrowserTabHistory(),
+      onRememberedTabsChange: saveBrowserTabHistory,
       resolveOwnerLabels: ({ taskId, rootTaskId, channelId, agentId }) => {
         let taskTitle: string | undefined;
         const lookupTaskId = rootTaskId || taskId;
@@ -9260,6 +9280,8 @@ export class AgentEngine {
         const tabId = validation(args.tabId, "页签标识", 120);
         return this.browser.activateTab(tabId);
       }
+      case "browser_tab_reopen":
+        return this.handleBrowserTabReopen(args);
       case "browser_tab_navigate": {
         const tabId = typeof args.tabId === "string" && args.tabId.trim() ? args.tabId.trim() : undefined;
         const rawAction = typeof args.action === "string" ? args.action : "reload";
@@ -19591,6 +19613,137 @@ export class AgentEngine {
         try { rmSync(quickTempDir, { recursive: true, force: true }); } catch { /* ignore */ }
       }
     }
+  }
+
+  private async handleBrowserTabReopen(args: Record<string, unknown>) {
+    const tabId = validation(args.tabId, "页签标识", 120);
+    if (!/^[a-zA-Z0-9_-]{1,96}$/u.test(tabId)) {
+      return { found: false };
+    }
+    const taskId = typeof args.taskId === "string" && args.taskId.trim() ? args.taskId.trim() : undefined;
+    const rootTaskId = typeof args.rootTaskId === "string" && args.rootTaskId.trim() ? args.rootTaskId.trim() : undefined;
+    const channelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
+    const agentId = typeof args.agentId === "string" && args.agentId.trim() ? args.agentId.trim() : undefined;
+    if (!rootTaskId && !taskId && !channelId) {
+      return { found: false };
+    }
+    const scope = {
+      ...(taskId ? { taskId } : {}),
+      ...(rootTaskId ? { rootTaskId } : {}),
+      ...(channelId ? { channelId } : {}),
+      ...(agentId ? { agentId } : {}),
+    };
+    const forceNewTab = args.newTab === true;
+    const usePreview = args.preview === true && !forceNewTab;
+
+    const scoped = this.browser.lookupScopedTab(tabId, scope);
+    if (scoped?.live) {
+      if (!forceNewTab) {
+        const snapshot = this.browser.activateTab(scoped.tab.tabId);
+        return { found: true, tabId: scoped.tab.tabId, url: scoped.tab.url, reopened: false, snapshot };
+      }
+      const safeUrl = assertSafeHttpUrl(scoped.tab.url, false);
+      const profileId = scoped.tab.profileId?.trim() || undefined;
+      if (profileId?.startsWith("kl-site-")) {
+        const capScope = {
+          ...(taskId ? { taskId } : rootTaskId ? { taskId: rootTaskId } : {}),
+          ...(channelId || scoped.tab.owner.channelId ? { channelId: channelId ?? scoped.tab.owner.channelId } : {}),
+          ...(agentId || scoped.tab.owner.agentId ? { agentId: agentId ?? scoped.tab.owner.agentId } : {}),
+        };
+        if (!this.capabilities.canReopenSiteProfile(profileId, capScope)) {
+          return { found: false };
+        }
+      }
+      const opened = await this.browser.open({
+        url: safeUrl,
+        ...(profileId ? { profileId } : {}),
+        newTab: true,
+        activate: true,
+        context: { actor: "human", ...scope },
+      });
+      return { found: true, tabId: opened.tabId, url: opened.url, reopened: true, snapshot: this.browser.getStatus() };
+    }
+
+    let targetUrl: string | undefined;
+    let targetProfileId: string | undefined;
+    let ownerChannelId = channelId;
+    let ownerAgentId = agentId;
+
+    if (scoped && !scoped.live) {
+      targetUrl = scoped.remembered.url;
+      targetProfileId = scoped.remembered.profileId;
+      ownerChannelId = channelId ?? scoped.remembered.owner.channelId;
+      ownerAgentId = agentId ?? scoped.remembered.owner.agentId;
+    } else {
+      const recovered = this.store.lookupConversationBrowserTab(tabId, scope);
+      if (!recovered) {
+        return { found: false };
+      }
+      if (recovered.receiptId) {
+        const capScope = {
+          ...(recovered.taskId || taskId || rootTaskId ? { taskId: recovered.taskId ?? taskId ?? rootTaskId } : {}),
+          ...(channelId || recovered.channelId ? { channelId: channelId ?? recovered.channelId } : {}),
+          ...(agentId || recovered.agentId ? { agentId: agentId ?? recovered.agentId } : {}),
+        };
+        try {
+          const opened = await this.capabilities.openReceiptForHuman(capScope, recovered.receiptId, recovered.linkId);
+          return { found: true, tabId: opened.tabId, url: opened.url, reopened: true, snapshot: this.browser.getStatus() };
+        } catch {
+          return { found: false };
+        }
+      }
+      targetUrl = recovered.url;
+      targetProfileId = recovered.profileId;
+      const now = Date.now();
+      this.browser.recordRememberedTab({
+        tabId,
+        url: recovered.url,
+        title: recovered.title ?? "",
+        ...(recovered.profileId ? { profileId: recovered.profileId } : {}),
+        owner: {
+          kind: "agent",
+          ...(rootTaskId || taskId ? { scopeKey: rootTaskId || taskId } : channelId ? { scopeKey: channelId } : {}),
+          ...(taskId ? { taskId } : {}),
+          ...(rootTaskId ? { rootTaskId } : {}),
+          ...(channelId ? { channelId } : {}),
+          ...(agentId ? { agentId } : {}),
+        },
+        updatedAt: now,
+        closedAt: now,
+      });
+    }
+
+    const safeUrl = assertSafeHttpUrl(targetUrl, false);
+    const normalizedProfile = targetProfileId?.trim() || undefined;
+    if (normalizedProfile?.startsWith("kl-site-")) {
+      const capScope = {
+        ...(taskId ? { taskId } : rootTaskId ? { taskId: rootTaskId } : {}),
+        ...(ownerChannelId ? { channelId: ownerChannelId } : {}),
+        ...(ownerAgentId ? { agentId: ownerAgentId } : {}),
+      };
+      if (!this.capabilities.canReopenSiteProfile(normalizedProfile, capScope)) {
+        return { found: false };
+      }
+    }
+    if (!forceNewTab) {
+      const existingLive = this.browser.findLiveTabByUrl(safeUrl, scope, normalizedProfile);
+      if (existingLive) {
+        const snapshot = this.browser.activateTab(existingLive.tabId);
+        return { found: true, tabId: existingLive.tabId, url: existingLive.url, reopened: false, snapshot };
+      }
+    }
+    if ((!normalizedProfile || normalizedProfile === "default") && usePreview) {
+      const opened = await this.browser.openPreview(safeUrl, scope);
+      return { found: true, tabId: opened.tabId, url: opened.url, reopened: true, snapshot: this.browser.getStatus() };
+    }
+    const opened = await this.browser.open({
+      url: safeUrl,
+      ...(normalizedProfile && normalizedProfile !== "default" ? { profileId: normalizedProfile } : {}),
+      newTab: true,
+      activate: true,
+      context: { actor: "human", ...scope },
+    });
+    return { found: true, tabId: opened.tabId, url: opened.url, reopened: true, snapshot: this.browser.getStatus() };
   }
 
   private async handlePartnerArchitectDraft(args: Record<string, unknown>) {

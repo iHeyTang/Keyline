@@ -679,6 +679,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "runtime_quota_status"
         | "runtime_discover"
         | "browser_tab_create"
+        | "browser_tab_reopen"
         | "plugin_capability_invoke"
         | "plugin_capability_decide"
         | "plugin_capability_open"
@@ -2665,6 +2666,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "staged_actions_execute_batch",
     "browser_status",
     "browser_tab_create",
+    "browser_tab_reopen",
     "browser_tab_activate",
     "browser_tab_keep",
     "workbench_reference_create",

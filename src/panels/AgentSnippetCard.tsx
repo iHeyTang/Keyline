@@ -78,6 +78,8 @@ export interface KeylineMarkdownWorkspaceState {
   tools?: ToolRegistryRecord[];
   busyByAgent?: Record<string, number>;
   onOpenToolInSidebar?: (request: InlineToolSidebarRequest) => void;
+  /** Optional resolver mapping a browser tab link in the current conversation to its real URL. */
+  resolveBrowserLinkUrl?: (href: string) => string | undefined;
   /** True when rendering inside a cloud-hosted read-only shared view snapshot (`share.html`). */
   readOnlySnapshot?: boolean;
   /** Frozen inline tool snapshots keyed by deterministic embedKey inside a shared conversation. */
@@ -105,6 +107,7 @@ export function KeylineMarkdownWorkspaceProvider({
   tools,
   busyByAgent,
   onOpenToolInSidebar,
+  resolveBrowserLinkUrl,
   readOnlySnapshot,
   sharedInlineTools,
   onShareInlineTool,
@@ -118,11 +121,12 @@ export function KeylineMarkdownWorkspaceProvider({
       tools,
       busyByAgent,
       onOpenToolInSidebar,
+      resolveBrowserLinkUrl,
       readOnlySnapshot,
       sharedInlineTools,
       onShareInlineTool,
     }),
-    [agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar, readOnlySnapshot, sharedInlineTools, onShareInlineTool],
+    [agents, matters, partnerCreation, tools, busyByAgent, onOpenToolInSidebar, resolveBrowserLinkUrl, readOnlySnapshot, sharedInlineTools, onShareInlineTool],
   );
   return (
     <KeylineMarkdownWorkspaceContext.Provider value={value}>

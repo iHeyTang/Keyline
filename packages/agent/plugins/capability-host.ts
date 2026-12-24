@@ -495,6 +495,17 @@ export class CapabilityHost {
     return browser.open({url,activate,newTab:true,profileId,context:{actor:"human",...s}});
   }
 
+  canReopenSiteProfile(profileId:string, s:CapabilityScope):boolean {
+    if (!profileId.startsWith("kl-site-")) return true;
+    const key = profileId.slice("kl-site-".length);
+    if (!key) return false;
+    return this.sites(s).some(site => site.key === key);
+  }
+
+  openReceiptForHuman(s:CapabilityScope, receiptId:string, linkId?:string) {
+    return this.openResult(s, receiptId, linkId);
+  }
+
   openForAgent(grant:CapabilityScope & {rootTaskId?:string;runId?:string}, receiptId:string, linkId:string|undefined, url:string, previewOnly = false) {
     return this.openResult({taskId:grant.taskId,channelId:grant.channelId,agentId:grant.agentId},
       receiptId,linkId,url,{rootTaskId:grant.rootTaskId,runId:grant.runId,previewOnly});

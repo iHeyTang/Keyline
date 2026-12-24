@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import {
   BROWSER_LINK_HREF_ATTR,
   BROWSER_LINK_SELECTOR,
+  browserLinkDisplayUrl,
   browserLinkHref,
   browserLinkHrefFromTarget,
   conversationLinkAction,
+  isBrowserTabRefHref,
   linkMenuPosition,
   opensSeparateTab,
   resolveConversationPage,
@@ -177,4 +179,61 @@ test("browserLinkHrefFromTarget resolves action buttons, nested icons, anchors, 
   const plainButton = makeEl();
   assert.equal(browserLinkHrefFromTarget(plainButton), undefined);
   assert.equal(browserLinkHrefFromTarget(null), undefined);
+});
+
+test("closed conversation tab references resolve for reopen while preserving scope, profile, and incognito isolation", () => {
+  const chat = { kind: "agent", channelId: "channel", agentId: "p" };
+  const task = { kind: "matter", taskId: "matter" };
+  const previewUrl = "http://localhost:3000/demo";
+  const siteUrl = "https://board.example/project/1";
+  const liveTabs = [
+    { tabId: "reopened_default", url: previewUrl, owner: chat },
+  ];
+  const closedTabs = [
+    { tabId: "closed_default", url: previewUrl, title: "Demo", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_unique", url: "http://localhost:3000/other", title: "Other", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_isolated", url: siteUrl, title: "Board", profileId: "kl-site-abc", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_incognito", url: "https://secret.example/", title: "Secret", profileId: "incognito", owner: chat, updatedAt: 1, closedAt: 2 },
+    { tabId: "closed_task", url: previewUrl, title: "Task", owner: { kind: "agent", rootTaskId: "matter" }, updatedAt: 1, closedAt: 2 },
+  ];
+
+  // Closed default tab whose URL is already open again focuses the live tab without reopening a duplicate
+  const alreadyOpen = resolveConversationPage("keyline://browser/tab/closed_default", chat, liveTabs, closedTabs);
+  assert.equal(alreadyOpen?.url.href, previewUrl);
+  assert.equal(alreadyOpen?.tabId, "reopened_default");
+  assert.equal(alreadyOpen?.reopenTabId, undefined);
+
+  // Closed default tab with no live match resolves with reopenTabId so clicking reopens it
+  const needsReopen = resolveConversationPage("keyline://browser/tab/closed_unique", chat, liveTabs, closedTabs);
+  assert.equal(needsReopen?.url.href, "http://localhost:3000/other");
+  assert.equal(needsReopen?.tabId, undefined);
+  assert.equal(needsReopen?.reopenTabId, "closed_unique");
+
+  // Closed isolated profile tab preserves profileId & reopenTabId and never attaches to a default-profile live tab
+  const isolated = resolveConversationPage("keyline://browser/tab/closed_isolated", chat, liveTabs, closedTabs);
+  assert.equal(isolated?.url.href, siteUrl);
+  assert.equal(isolated?.profileId, "kl-site-abc");
+  assert.equal(isolated?.reopenTabId, "closed_isolated");
+  assert.equal(isolated?.tabId, undefined);
+
+  // Closed incognito and cross-conversation tabs never resolve
+  assert.equal(resolveConversationPage("keyline://browser/tab/closed_incognito", chat, liveTabs, closedTabs), undefined);
+  assert.equal(resolveConversationPage("keyline://browser/tab/closed_task", chat, liveTabs, closedTabs), undefined);
+  assert.equal(resolveConversationPage("keyline://browser/tab/closed_task", task, liveTabs, closedTabs)?.reopenTabId, "closed_task");
+});
+
+test("browserLinkDisplayUrl hides internal browser wrappers and reveals clean target URLs", () => {
+  assert.equal(browserLinkDisplayUrl("https://console.example.com/a"), "https://console.example.com/a");
+  assert.equal(
+    browserLinkDisplayUrl("keyline://browser/open?url=https%3A%2F%2Fconsole.example.com%2Fa"),
+    "https://console.example.com/a",
+  );
+  assert.equal(browserLinkDisplayUrl("keyline://browser/tab/tab_fdceee89"), undefined);
+  assert.equal(
+    browserLinkDisplayUrl("keyline://browser/tab/tab_fdceee89", "http://localhost:3000/"),
+    "http://localhost:3000/",
+  );
+  assert.equal(isBrowserTabRefHref("keyline://browser/tab/tab_fdceee89"), true);
+  assert.equal(isBrowserTabRefHref("keyline://browser/open?url=https%3A%2F%2Fconsole.example.com"), false);
+  assert.equal(isBrowserTabRefHref("https://console.example.com"), false);
 });
