@@ -5,6 +5,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { PartnerPlatformAccess, usePartnerPlatformAccess } from "./CapabilityPanel";
 import { partnerPlatformRows } from "./partner-connection-platforms";
 import { PluginIcon } from "../shared/PluginIcon";
+import { osCredentialStoreInline } from "../shared/platform-copy";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Button, CapsuleSelect, Modal, Switch } from "../../packages/ui/index.js";
 import type {
@@ -1865,7 +1866,7 @@ export function PartnerConnectorsSection({
                 {plugin ? (
                   <plugin.RegionPicker scope="partner" value={qrOption} onChange={setQrOption} />
                 ) : (
-                  <span className="pp-set-hint">{tr("凭证将自动加密存入系统钥匙串", "Credentials are automatically encrypted in your system keychain")}</span>
+                  <span className="pp-set-hint">{tr("凭证将自动加密存入{store}", "Credentials are automatically encrypted in your {store}", { store: osCredentialStoreInline() })}</span>
                 )}
 
                 <div className="pp-set-inline-actions">

@@ -5184,21 +5184,36 @@ pub(crate) async fn agent_secret_approval_submit(
                     .get("service")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        crate::i18n::tr("缺少钥匙串项目名称。", "Missing Keychain service name.")
-                            .to_owned()
+                        if cfg!(target_os = "macos") {
+                            crate::i18n::tr("缺少钥匙串项目名称。", "Missing Keychain service name.")
+                        } else {
+                            crate::i18n::tr("缺少系统凭据服务名称。", "Missing credential service name.")
+                        }
+                        .to_owned()
                     })?;
                 let account = target
                     .get("account")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        crate::i18n::tr("缺少钥匙串账户名称。", "Missing Keychain account name.")
-                            .to_owned()
+                        if cfg!(target_os = "macos") {
+                            crate::i18n::tr("缺少钥匙串账户名称。", "Missing Keychain account name.")
+                        } else {
+                            crate::i18n::tr("缺少系统凭据账户名称。", "Missing credential account name.")
+                        }
+                        .to_owned()
                     })?;
                 let first = submitted.first().ok_or_else(|| {
-                    crate::i18n::tr(
-                        "请填写要存入钥匙串的密码或令牌。",
-                        "Please enter the password or token to save to Keychain.",
-                    )
+                    if cfg!(target_os = "macos") {
+                        crate::i18n::tr(
+                            "请填写要存入钥匙串的密码或令牌。",
+                            "Please enter the password or token to save to Keychain.",
+                        )
+                    } else {
+                        crate::i18n::tr(
+                            "请填写要存入系统凭据库的密码或令牌。",
+                            "Please enter the password or token to save to the system credential store.",
+                        )
+                    }
                     .to_owned()
                 })?;
                 credentials::keychain_generic_set(&app, service, account, &first.value)?;

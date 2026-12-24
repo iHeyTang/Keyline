@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { WorkspaceFileChunk, WorkspaceFileScope } from "../../packages/agent/protocol.ts";
 import { tr } from "../shared/i18n.ts";
+import { fileManagerName } from "../shared/platform-copy.ts";
 import { fileExtension, inferPreviewMimeType } from "./artifact-preview-model";
 import {
   base64ToBytes,
@@ -211,8 +212,9 @@ export async function readWorkspaceFileBytes(
 ): Promise<Uint8Array> {
   if (!target.size || target.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
     throw new Error(tr(
-      "文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在访达中查看。",
-      "File exceeds the 64 MiB in-browser preview limit. Open it with a system app or reveal it in Finder.",
+      "文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在{fm}中查看。",
+      "File exceeds the 64 MiB in-browser preview limit. Open it with a system app or reveal it in {fm}.",
+      { fm: fileManagerName() },
     ));
   }
   const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;

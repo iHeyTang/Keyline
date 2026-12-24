@@ -7,6 +7,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as jsx from "react/jsx-runtime";
 import { trFor } from "../shared/i18n.ts";
+import * as platformCopy from "../shared/platform-copy.ts";
 import * as quickStartModel from "../shared/quick-start-guide.ts";
 
 function loadComponent(relPath, extraStubs = {}) {
@@ -18,6 +19,7 @@ function loadComponent(relPath, extraStubs = {}) {
     "react/jsx-runtime": jsx,
     "@tauri-apps/api/core": { invoke: async () => null, isTauri: () => false },
     "../shared/i18n": { useI18n: () => ({ locale: "zh-CN", isEn: false, tr: trFor.bind(null, "zh-CN") }) },
+    "../shared/platform-copy": platformCopy,
     "../shared/quick-start-guide": quickStartModel,
     "../shared/platform-capabilities": { usePlatformCapabilities: () => ({ platform: "macos", screenshotOverlay: true }) },
     "../../packages/ui/index.js": {

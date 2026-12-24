@@ -1,6 +1,7 @@
 import type { RuntimeModelCatalog, RuntimeModelOption, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { tr } from "../shared/i18n.ts";
+import { openInFileManagerLabel } from "../shared/platform-copy.ts";
 
 export const MAX_INLINE_RUNTIME_SLOTS = 6;
 
@@ -111,10 +112,7 @@ export function runtimeCapabilityBadges(
 }
 
 export function revealInFileManagerLabel(): string {
-  if (typeof navigator !== "undefined" && navigator.platform.startsWith("Mac")) {
-    return tr("在访达中打开", "Reveal in Finder");
-  }
-  return tr("在文件管理器中打开", "Reveal in File Manager");
+  return openInFileManagerLabel();
 }
 
 /**

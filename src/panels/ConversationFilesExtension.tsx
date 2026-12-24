@@ -26,6 +26,7 @@ import {
   type ConversationSidebarExtension,
 } from "./ConversationSidebar";
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
+import { fileManagerName } from "../shared/platform-copy";
 import {
   filterSharedEntriesByOrigin,
   resolveDocumentOrigin,
@@ -606,8 +607,9 @@ function ConversationFilesTabPane({
       setError(errorText(
         failure,
         globalTr(
-          "无法在访达中打开该路径。",
-          isMac ? "Unable to reveal this path in Finder." : "Unable to open this path in the file manager.",
+          "无法在{fm}中打开该路径。",
+          isMac ? "Unable to reveal this path in {fm}." : "Unable to open this path in {fm}.",
+          { fm: fileManagerName() },
         ),
       ));
     }
@@ -923,11 +925,9 @@ function ConversationFilesTabPane({
             {listing.truncated && (
               <li className="pp-ws-truncated-note">
                 {tr(
-                  "已显示前 {count} 项，更多文件请在访达中查看。",
-                  isMac
-                    ? "Showing the first {count} items. View more files in Finder."
-                    : "Showing the first {count} items. View more files in the file manager.",
-                  { count: listing.entries.length },
+                  "已显示前 {count} 项，更多文件请在{fm}中查看。",
+                  "Showing the first {count} items. View more files in {fm}.",
+                  { count: listing.entries.length, fm: fileManagerName() },
                 )}
               </li>
             )}
@@ -989,9 +989,9 @@ function ConversationFilesTabPane({
                 type="button"
                 className="pp-ws-footer-path pp-mono"
                 title={tr(
-                  "{path}\n点击在访达中打开",
-                  isMac ? "{path}\nClick to reveal in Finder" : "{path}\nClick to open in file manager",
-                  { path: listing.rootPath },
+                  "{path}\n点击在{fm}中打开",
+                  isMac ? "{path}\nClick to reveal in {fm}" : "{path}\nClick to open in {fm}",
+                  { path: listing.rootPath, fm: fileManagerName() },
                 )}
                 onClick={() => { void revealInFinder(subpath || undefined); }}
               >

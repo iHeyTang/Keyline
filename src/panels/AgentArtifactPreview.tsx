@@ -56,6 +56,7 @@ import {
   type ZipEntryInfo,
 } from "./artifact-preview-model";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { fileManagerName, shortRevealInFileManagerLabel, showInFileManagerLabel } from "../shared/platform-copy";
 import {
   parseDocxBytes,
   parseEmlBytes,
@@ -692,7 +693,7 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
     try {
       await invoke("agent_workspace_reveal", workspaceCommandPayload(target));
     } catch (failure) {
-      setError(errorText(failure, tr("无法在访达中显示该文件。", "Unable to reveal this file in Finder.")));
+      setError(errorText(failure, tr("无法在{fm}中显示该文件。", "Unable to reveal this file in {fm}.", { fm: fileManagerName() })));
     } finally {
       setBusy(null);
     }
@@ -724,8 +725,8 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
 
   if (compact) {
     return <>
-      <Tooltip content={tr("在访达中显示", "Reveal in Finder")} placement="down" renderAnchor={(props) => (
-        <Button {...props} iconOnly variant="text" aria-label={tr("在访达中显示", "Reveal in Finder")} onClick={() => void revealInFinder()} disabled={busy !== null}>
+      <Tooltip content={showInFileManagerLabel()} placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label={showInFileManagerLabel()} onClick={() => void revealInFinder()} disabled={busy !== null}>
           <FolderGlyph />
         </Button>
       )} />
@@ -746,8 +747,8 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
   }
 
   return <>
-    <Button variant="glass" size="small" aria-label={tr("在访达中显示", "Reveal in Finder")} onClick={() => void revealInFinder()} disabled={busy !== null}>
-      <FolderGlyph />{busy === "reveal" ? tr("打开中…", "Opening…") : tr("访达显示", "Show in Finder")}
+    <Button variant="glass" size="small" aria-label={showInFileManagerLabel()} onClick={() => void revealInFinder()} disabled={busy !== null}>
+      <FolderGlyph />{busy === "reveal" ? tr("打开中…", "Opening…") : shortRevealInFileManagerLabel()}
     </Button>
     {canOpen && (
       <Button variant="glass" size="small" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={busy !== null}>

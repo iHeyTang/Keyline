@@ -509,17 +509,31 @@ fn validate_generic_keychain_target<'a>(
     let service = service.trim();
     let account = account.trim();
     if service.is_empty() || service.len() > 128 || service.chars().any(char::is_control) {
-        return Err(crate::i18n::tr(
-            "钥匙串项目名称无效（需为 1~128 个非控制字符）。",
-            "Invalid Keychain service name (must be 1–128 non-control characters).",
-        )
+        return Err(if cfg!(target_os = "macos") {
+            crate::i18n::tr(
+                "钥匙串项目名称无效（需为 1~128 个非控制字符）。",
+                "Invalid Keychain service name (must be 1–128 non-control characters).",
+            )
+        } else {
+            crate::i18n::tr(
+                "系统凭据服务名称无效（需为 1~128 个非控制字符）。",
+                "Invalid credential service name (must be 1–128 non-control characters).",
+            )
+        }
         .into());
     }
     if account.is_empty() || account.len() > 128 || account.chars().any(char::is_control) {
-        return Err(crate::i18n::tr(
-            "钥匙串账户名称无效（需为 1~128 个非控制字符）。",
-            "Invalid Keychain account name (must be 1–128 non-control characters).",
-        )
+        return Err(if cfg!(target_os = "macos") {
+            crate::i18n::tr(
+                "钥匙串账户名称无效（需为 1~128 个非控制字符）。",
+                "Invalid Keychain account name (must be 1–128 non-control characters).",
+            )
+        } else {
+            crate::i18n::tr(
+                "系统凭据账户名称无效（需为 1~128 个非控制字符）。",
+                "Invalid credential account name (must be 1–128 non-control characters).",
+            )
+        }
         .into());
     }
     let lower_service = service.to_ascii_lowercase();
@@ -533,10 +547,17 @@ fn validate_generic_keychain_target<'a>(
             .iter()
             .any(|reserved| lower_service == *reserved)
     {
-        return Err(crate::i18n::tr(
-            "安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。",
-            "Security policy prohibits blind-writing to system-reserved or sensitive browser Keychain items.",
-        )
+        return Err(if cfg!(target_os = "macos") {
+            crate::i18n::tr(
+                "安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。",
+                "Security policy prohibits blind-writing to system-reserved or sensitive browser Keychain items.",
+            )
+        } else {
+            crate::i18n::tr(
+                "安全策略禁止通过通用盲填写入系统保留或浏览器敏感凭据项。",
+                "Security policy prohibits blind-writing to system-reserved or sensitive browser credential items.",
+            )
+        }
         .into());
     }
     Ok((service, account))

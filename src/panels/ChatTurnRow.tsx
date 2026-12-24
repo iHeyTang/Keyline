@@ -33,6 +33,7 @@ import { RuntimeRecoveryCard } from "./RuntimeRecoveryCard";
 import { MATTER_PHASE_META, type CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { browserReferenceName, copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
+import { formatShortcutKey } from "../shared/platform-copy";
 import { formatBrowserReference, type BrowserReference } from "../../packages/agent/browser/references";
 import { UserMessageText } from "./UserMessageText";
 import {
@@ -297,8 +298,9 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                               { count: subsequentTurnCount },
                             )
                           : tr(
-                              "重发将替换本轮回复并重新生成（⌘Enter 发送）",
-                              "Resending replaces this reply and regenerates (⌘Enter to send)",
+                              "重发将替换本轮回复并重新生成（{shortcut} 发送）",
+                              "Resending replaces this reply and regenerates ({shortcut} to send)",
+                              { shortcut: formatShortcutKey("Enter") },
                             )}
                       </span>
                       <div style={{ display: "inline-flex", gap: 6 }}>

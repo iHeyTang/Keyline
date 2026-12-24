@@ -1077,7 +1077,7 @@ export async function handleTeamMcpTool(
             "1password", "bitwarden", "keepass", "keepassxc", "keyline",
           ]);
           if (lowerSvc.startsWith("com.apple.") || lowerSvc.startsWith("apple.") || lowerSvc.startsWith("dev.keyline") || reserved.has(lowerSvc)) {
-            throw new Error("安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。");
+            throw new Error(`安全策略禁止通过通用盲填写入系统保留或浏览器敏感${process.platform === "darwin" ? "钥匙串" : "凭据"}项。`);
           }
           if (fields.length !== 1) {
             throw new Error("targetKind='keychain_generic' 仅支持录入单个密码/令牌字段。");

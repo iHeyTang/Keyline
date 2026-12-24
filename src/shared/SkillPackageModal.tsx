@@ -19,6 +19,7 @@ import {
   resolveSkillUpstreamUrl,
 } from "./skill-upstream-url";
 import { getIntlLocale, tr, useI18n } from "./i18n";
+import { fileManagerName } from "./platform-copy";
 import "./skill-package.css";
 
 export interface SkillPackageInfo {
@@ -629,7 +630,7 @@ export function SkillPackageModal({
                 </p>
                 {skill.source === "custom" && onReveal && (
                   <Button variant="capsule" onClick={() => onReveal(skill.id)}>
-                    {tr("在访达中查看", "Show in Finder")}
+                    {tr("在{fm}中查看", "Show in {fm}", { fm: fileManagerName() })}
                   </Button>
                 )}
               </div>

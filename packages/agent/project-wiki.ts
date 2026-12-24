@@ -905,7 +905,8 @@ export function readProjectWikiFile(
   }
   const fileName = basename(target.absolutePath);
   if (classifyProjectWikiFileKind(fileName) === "asset") {
-    throw new Error("该文件为非文本附件，请使用资料库文件预览或在访达中打开。");
+    const fileManager = process.platform === "darwin" ? "访达" : process.platform === "win32" ? "资源管理器" : "文件管理器";
+    throw new Error(`该文件为非文本附件，请使用资料库文件预览或在${fileManager}中打开。`);
   }
   if (stat.size > MAX_WIKI_FILE_BYTES) {
     throw new Error("文档过大（超过 512 KB），请在外部编辑器中查看。");

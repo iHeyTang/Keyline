@@ -1481,7 +1481,7 @@ export function buildPackDraftPreflight(
       redactedCount: totalRedacted,
       findings,
       guaranteedExcluded: [
-        "系统钥匙串与小工具密钥（ctx.secrets）",
+        `${process.platform === "darwin" ? "系统钥匙串" : "系统凭据库"}与小工具密钥（ctx.secrets）`,
         "个人长期记忆、聊天记录与项目私有文件",
         "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
         "本机绝对路径中的用户名目录已自动替换为 ~",
@@ -1595,7 +1595,7 @@ export function exportKpackArchive(
         findings,
         guaranteedExcluded: [
           "插件本地数据目录（plugins-data）与运行时缓存",
-          "系统钥匙串与连接器凭据（飞书 / 微信 / GitHub Token 等）",
+          `${process.platform === "darwin" ? "系统钥匙串" : "系统凭据库"}与连接器凭据（飞书 / 微信 / GitHub Token 等）`,
           "个人长期记忆、聊天记录与项目私有文件",
         ],
       },
@@ -1911,7 +1911,7 @@ export function exportKpackArchive(
       redactedCount: totalRedacted,
       findings,
       guaranteedExcluded: [
-        "系统钥匙串与小工具密钥（ctx.secrets）",
+        `${process.platform === "darwin" ? "系统钥匙串" : "系统凭据库"}与小工具密钥（ctx.secrets）`,
         "个人长期记忆、聊天记录与项目私有文件",
         "外部连接器凭据（飞书 / 微信 / GitHub Token 等）",
         "本机绝对路径中的用户名目录已自动替换为 ~",
