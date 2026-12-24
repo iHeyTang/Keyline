@@ -97,15 +97,15 @@ function included(plan: ServicePlan, weekly: boolean) {
 
 function ledgerKindLabel(kind: ComputeLedgerItem["kind"]) {
   if (kind === "topup") return tr("算力充值", "Compute top-up");
-  if (kind === "bonus") return tr("体验赠金", "Bonus credit");
+  if (kind === "bonus") return tr("赠送额度", "Bonus credit");
   return tr("余额调整", "Balance adjustment");
 }
 
 function usageSourceLabel(item: ComputeUsageItem) {
-  if (item.walletTokens > 0 && item.freeTokens > 0) return tr("免费体验 + 预付费余额", "Free trial + prepaid");
-  if (item.walletTokens > 0) return tr("预付费余额", "Prepaid balance");
+  if (item.walletTokens > 0 && item.freeTokens > 0) return tr("周期额度 + 算力余额", "Periodic + compute balance");
+  if (item.walletTokens > 0) return tr("算力余额", "Compute balance");
   if (item.packTokens > 0) return tr("历史加量包", "Legacy boost");
-  return tr("免费体验额度", "Free trial");
+  return tr("历史周期额度", "Periodic allowance");
 }
 
 function usageTitleLabel(item: ComputeUsageItem) {
@@ -268,10 +268,10 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
             label={tr("预付费算力余额", "Prepaid compute balance")}
             description={!ai.enabled
               ? tr("当前云端未开通内置 AI 与媒体算力", "Built-in AI and media compute are disabled on this server")
-              : prepaid.bonusCny > 0
+              : prepaid.bonusCny > 0 && prepaid.paidCny > 0
                 ? tr(
-                  "含充值 {paid}（永久有效）+ 赠金 {bonus}{expiry}。按实际用量扣费，不绑定个人云。",
-                  "Includes {paid} top-up (never expires) + {bonus} bonus{expiry}. Pay-as-you-go, independent of Personal Cloud.",
+                  "含充值 {paid}（永久有效）+ 赠送额度 {bonus}{expiry}。优先消耗限时赠送额度，按实际用量扣费，不绑定个人云。",
+                  "Includes {paid} top-up (never expires) + {bonus} bonus{expiry}. Expiring bonus is used first; pay-as-you-go, independent of Personal Cloud.",
                   {
                     paid: formatCny(prepaid.paidCny),
                     bonus: formatCny(prepaid.bonusCny),
@@ -282,15 +282,30 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
                       : "",
                   },
                 )
-                : prepaid.paidCny > 0
-                  ? tr(
-                    "充值余额永久有效不清零，按实际用量实时扣费；不做月订阅，与个人云服务独立计费。",
-                    "Top-up balance never expires and deducts by actual usage. No monthly subscription; separate from Personal Cloud.",
-                  )
-                  : tr(
-                    "当前暂无预付费余额。不做月订阅、不绑定个人云，可前往官网按需充值，充值余额永久有效。",
-                    "No prepaid balance yet. No monthly subscription or cloud bundle — top up as needed on the website; balance never expires.",
-                  )}
+                : prepaid.bonusCny > 0
+                  ? prepaid.nextBonusExpiresAt
+                    ? tr(
+                      "当前含赠送额度 {bonus}（最早 {time} 到期），过期后自动失效。按需充值后余额永久有效，不绑定个人云。",
+                      "Includes {bonus} bonus credit (earliest expires {time}, expires automatically). Top-up balance never expires and is independent of Personal Cloud.",
+                      {
+                        bonus: formatCny(prepaid.bonusCny),
+                        time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+                      },
+                    )
+                    : tr(
+                      "当前含赠送额度 {bonus}，永久有效。按需充值后余额永久有效，不绑定个人云。",
+                      "Includes {bonus} permanent bonus credit. Top-up balance never expires and is independent of Personal Cloud.",
+                      { bonus: formatCny(prepaid.bonusCny) },
+                    )
+                  : prepaid.paidCny > 0
+                    ? tr(
+                      "充值余额永久有效不清零，按实际用量实时扣费；不做月订阅，与个人云服务独立计费。",
+                      "Top-up balance never expires and deducts by actual usage. No monthly subscription; separate from Personal Cloud.",
+                    )
+                    : tr(
+                      "当前暂无可用算力余额。不做月订阅、不绑定个人云，可前往官网按需充值，充值余额永久有效。",
+                      "No compute balance available. No monthly subscription or cloud bundle — top up as needed on the website; balance never expires.",
+                    )}
           >
             <div className="service-balance-control">
               <strong className="service-balance-value">{formatCny(prepaid.balanceCny)}</strong>
@@ -397,8 +412,8 @@ function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
       {!active.length && <p className="settings-note service-empty">{summary.cloud.enabled === false && summary.ai.enabled
         ? summary.cloud.freeRemoteAccess
           ? summary.ai.prepaid && summary.ai.prepaid.balanceTokens > 0
-            ? tr("当前使用预付费算力余额与免费基础远程，暂未开通个人云服务。", "Using prepaid compute balance and free base remote access. Personal cloud is inactive.")
-            : tr("当前使用免费基础远程协作与默认体验额度。", "Using free base remote access and default trial allowance.")
+            ? tr("当前使用按量算力余额与免费基础远程，暂未开通个人云服务。", "Using compute balance and free base remote access. Personal cloud is inactive.")
+            : tr("当前使用免费基础远程协作，暂未开通个人云服务。", "Using free base remote access. Personal cloud is inactive.")
           : tr("当前仅有免费 AI 额度。", "Only the free AI allowance is active.")
         : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
       {active.map(({ id, plan, expiresAt, gift }) => (
@@ -562,9 +577,10 @@ export default function ServiceSettings(navigation: ServiceNavigation) {
     const now = Date.now();
     const deadlines = [
       result.summary.ai.resetsAt ?? 0,
+      result.summary.ai.prepaid?.nextBonusExpiresAt ?? 0,
       ...result.summary.grants.flatMap(g => [g.startsAt, g.expiresAt]),
     ].filter(t => t > now);
-    const delay = Math.min(...deadlines) - now;
+    const delay = Math.min(...deadlines) - now + 1_000;
     if (delay <= 2_147_483_647) {
       const timer = window.setTimeout(refresh, delay);
       return () => window.clearTimeout(timer);

@@ -185,4 +185,19 @@ test("Built-in settings display prepaid compute balance and optional free trial 
   assert.match(noTrialExhausted, /¥0\.00/);
   assert.match(noTrialExhausted, /余额不足|Low balance/);
   assert.doesNotMatch(noTrialExhausted, /role="meter"/);
+
+  const bonusOnly = render({
+    prepaid: {
+      balanceTokens: 5_000_000, balanceCny: 5, paidTokens: 0, paidCny: 0,
+      bonusTokens: 5_000_000, bonusCny: 5, expiringBonusTokens: 5_000_000,
+      nextBonusExpiresAt: Date.now() + 7 * 86_400_000,
+    },
+    freeAllowance: {
+      enabled: false, limitTokens: 0, usedTokens: 0, remainingTokens: 0,
+      remainingPercent: 0, resetPeriodDays: 7, resetsAt: null,
+    },
+  });
+  assert.match(bonusOnly, /¥5\.00/);
+  assert.match(bonusOnly, /赠送额度|Bonus/);
+  assert.doesNotMatch(bonusOnly, /role="meter"|余额不足|Low balance|免费体验额度|Free trial/);
 });

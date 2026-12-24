@@ -179,7 +179,12 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
       if (result?.state === "ready") {
         setBenefits(result);
         const quota = result.summary.ai;
-        if (quota?.remainingPercent === 0 && (quota.packRemainingPercent ?? 0) <= 0 && (quota.prepaid?.balanceTokens ?? 0) <= 0) {
+        const exhausted = quota?.prepaid
+          ? quota.prepaid.balanceTokens <= 0
+            && (!quota.freeAllowance?.enabled || quota.freeAllowance.remainingTokens <= 0)
+            && (quota.packRemainingPercent ?? 0) <= 0
+          : quota?.remainingPercent === 0 && (quota.packRemainingPercent ?? 0) <= 0;
+        if (exhausted) {
           go("ai");
           return;
         }
@@ -223,7 +228,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   const startLogin = () => {
     if (cloudStatus?.signedIn) void inspectAccount();
     else openKeylineAccountAuthModal({
-      contextHint: tr("登录后可免费使用基础远程协作与内置 AI 体验额度。", "Sign in for free base remote access and built-in AI trial allowance."),
+      contextHint: tr("登录后可免费使用基础远程协作，新用户可获限时赠送算力体验内置 AI。", "Sign in for free base remote access and new-user bonus compute for built-in AI."),
       onSuccess: () => { void inspectAccount(); },
     });
   };
@@ -262,6 +267,9 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   const useAI = () => void run(tr("正在检查 Keyline AI…", "Checking Keyline AI…"), checkAI);
   const aiInfo = ai?.prepaid ? <p>
     {tr("算力余额 {amount}", "Compute balance {amount}", { amount: formatCny(ai.prepaid.balanceCny) })}
+    {ai.prepaid.bonusCny > 0 && ai.prepaid.nextBonusExpiresAt && <> · {tr("含赠送额度，{time} 到期", "Includes bonus, expires {time}", {
+      time: formatDateTime(ai.prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+    })}</>}
     {ai.freeAllowance?.enabled && <> · {tr("免费体验剩余 {n}%", "Free trial {n}% remaining", { n: Math.round(ai.freeAllowance.remainingPercent) })}</>}
   </p> : remaining !== undefined && <p>
     {tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}
