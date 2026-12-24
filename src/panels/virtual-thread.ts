@@ -14,6 +14,8 @@ export interface VirtualRow {
 export interface RowAnchor {
   key: string;
   top: number;
+  /** Scroll-invariant document offset (`rect.top - streamTop + scrollTop`) for exact anchor restoration. */
+  docTop?: number;
 }
 
 export function threadLayout(rows: readonly VirtualRow[], sizes: ReadonlyMap<string, number>, gap: number) {
@@ -36,10 +38,14 @@ export function rowAtOffset(offsets: readonly number[], top: number) {
   return lo;
 }
 
-export function threadWindow(layout: ReturnType<typeof threadLayout>, top: number, height: number) {
+export function threadWindow(
+  layout: ReturnType<typeof threadLayout>,
+  top: number,
+  height: number,
+  buffer = Math.max(480, height),
+) {
   const { offsets } = layout;
   const count = offsets.length - 1;
-  const buffer = Math.max(480, height);
   const start = rowAtOffset(offsets, top - buffer);
   const end = Math.min(count, rowAtOffset(offsets, top + height + buffer) + 1);
   return { start, end, before: offsets[start]!, after: offsets[count]! - offsets[end]! };
@@ -66,7 +72,14 @@ export function resolveVirtualAnchor(
     for (const candidate of list) {
       const absorber = rows.findIndex((row) => row.absorbsKeys?.includes(candidate.key));
       if (absorber >= 0) {
-        return { index: absorber, anchor: { key: rows[absorber]!.key, top: candidate.top } };
+        return {
+          index: absorber,
+          anchor: {
+            key: rows[absorber]!.key,
+            top: candidate.top,
+            ...(typeof candidate.docTop === "number" ? { docTop: candidate.docTop } : {}),
+          },
+        };
       }
     }
   }
