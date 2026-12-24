@@ -730,6 +730,15 @@ export class AgentEngine {
   private readonly foregroundRuns = new Map<string, ActiveRun>();
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
   private readonly backgroundRuns = new Map<string, ActiveRun>();
+  /**
+   * Async command completions that arrived while the originating (or same-partner Matter)
+   * run was still active. Flushed when that run finishes so same-run `async_command_status`
+   * checks can acknowledge the finished job and prevent redundant duplicate wakeup turns.
+   */
+  private readonly deferredMatterAsyncWakeups = new Map<string, Array<{
+    job: AsyncCommandJobSnapshot;
+    rootId: string;
+  }>>();
   private readonly runtimeModelCache = new Map<string, {
     revision: string; expiresAt: number; catalog: Promise<RuntimeModelCatalog>;
   }>();
@@ -3913,6 +3922,7 @@ export class AgentEngine {
             active.externalAbort?.abort();
             this.releaseForegroundRun(active.channelId, active);
             this.backgroundRuns.delete(active.id);
+            this.deferredMatterAsyncWakeups.delete(active.id);
           }
         }
         const res = this.store.purgeOrganization(targetOrgId);
@@ -18434,6 +18444,7 @@ export class AgentEngine {
         // keep MCP token & pending approvals intact, and never tear down the workspace.
         this.releaseForegroundRun(active.channelId, active);
         this.backgroundRuns.delete(active.id);
+        this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
         return;
       }
       if (mcpToken) this.mcp.revokeToken(mcpToken);
@@ -18496,8 +18507,12 @@ export class AgentEngine {
       }
       this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
+      let flushedDeferredWakeups = false;
       if (status === "stopped") {
         this.asyncCommands.cancelForRun(runId, "发起轮次已被手动停止");
+        this.flushDeferredMatterAsyncWakeups(runId, { discard: true });
+      } else {
+        flushedDeferredWakeups = this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
       }
       const hasActiveAsyncForRun = this.asyncCommands.listActiveRunRefs().some((job) => job.runId === runId)
         || (resolvedRootTaskId ? this.asyncCommands.listActiveForMatter(resolvedRootTaskId).length > 0 : false);
@@ -18563,6 +18578,9 @@ export class AgentEngine {
         if (!isStaleSupersededRun) {
           this.finishBackgroundTaskRun(backgroundTaskId, status, finalText, Boolean(latestTask?.scheduleId), active.scheduleOutput);
         }
+      }
+      if (flushedDeferredWakeups) {
+        this.tickBackground();
       }
       this.publish(this.snapshot(undefined, active.channelId));
     }
@@ -20696,6 +20714,81 @@ export class AgentEngine {
     }
   }
 
+  private findActiveMatterRunForWakeup(job: AsyncCommandJobSnapshot, rootId: string): ActiveRun | undefined {
+    const direct = this.activeByRunId(job.runId);
+    if (direct) return direct;
+    for (const run of this.backgroundRuns.values()) {
+      if (run.agentId !== job.agentId) continue;
+      if (run.rootTaskId === rootId || run.backgroundTaskId === rootId || (job.taskId && run.backgroundTaskId === job.taskId)) {
+        return run;
+      }
+    }
+    return undefined;
+  }
+
+  private enqueueMatterAsyncCommandWakeup(
+    job: AsyncCommandJobSnapshot,
+    rootId: string,
+    opts?: { deferTick?: boolean },
+  ): boolean {
+    if (
+      this.closed
+      || !job.wakeOnComplete
+      || job.status === "unknown"
+      || job.status === "cancelled"
+      || this.asyncCommands.isWakeAcknowledged(job.jobId)
+    ) {
+      return false;
+    }
+    const matter = this.store.background.findTask(rootId);
+    if (!matter || matter.matterPhase === "cancelled" || matter.disposition === "closed") {
+      return false;
+    }
+    this.asyncCommands.markWakeTriggered(job.jobId);
+    const wakeupPrompt = buildAsyncCommandWakeupPrompt(job);
+    const triggerLabel = buildAsyncCommandTriggerLabel(job);
+    try {
+      this.orchestrator.enqueueMatterInstruction(rootId, wakeupPrompt, [], {
+        assigneeAgentId: job.agentId,
+        asyncSourceTaskId: job.taskId,
+        requestId: `async-cmd:${job.jobId}`,
+        titlePrefix: job.status === "completed" ? "命令完成续跑" : "命令异常唤醒",
+        promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的宿主后台异步命令已结束，Keyline 已自动唤醒你继续推进：`,
+        bossSummary: triggerLabel,
+        ...(opts?.deferTick ? { deferTick: true } : {}),
+        triggerMeta: {
+          triggerKind: "async_command_completed",
+          triggerLabel,
+          asyncCommandJobId: job.jobId,
+          asyncCommandLabel: job.label,
+          asyncCommandStatus: job.status,
+          asyncCommandExitCode: job.exitCode ?? null,
+        },
+      });
+      return true;
+    } catch {
+      // Non-fatal if Matter was deleted concurrently
+      return false;
+    }
+  }
+
+  private flushDeferredMatterAsyncWakeups(
+    runId: string,
+    opts?: { discard?: boolean; deferTick?: boolean },
+  ): boolean {
+    const queued = this.deferredMatterAsyncWakeups.get(runId);
+    if (!queued || queued.length === 0) return false;
+    this.deferredMatterAsyncWakeups.delete(runId);
+    if (opts?.discard) return false;
+    let enqueuedAny = false;
+    for (const entry of queued) {
+      if (this.enqueueMatterAsyncCommandWakeup(entry.job, entry.rootId, { deferTick: opts?.deferTick })) {
+        enqueuedAny = true;
+      }
+    }
+    return enqueuedAny;
+  }
+
   private handleAsyncCommandFinished(job: AsyncCommandJobSnapshot) {
     if (
       this.closed
@@ -20707,41 +20800,26 @@ export class AgentEngine {
       return;
     }
 
-    const wakeupPrompt = buildAsyncCommandWakeupPrompt(job);
-    const triggerLabel = buildAsyncCommandTriggerLabel(job);
-
-    // 1. Matter / Background Task wakeup: enqueue a serialized follow-up on the root Matter.
-    // Single-flight scheduling ensures that if the originating turn is still finishing,
-    // the wakeup runs cleanly right after it ends with zero race condition.
+    // 1. Matter / Background Task wakeup: if the originating run (or another active turn by
+    // the same partner on the same Matter) is still executing, defer enqueueing until that run
+    // ends so same-run `async_command_status` checks can acknowledge the finished job and avoid
+    // firing a redundant duplicate wakeup turn.
     const rootId = job.rootTaskId ?? job.taskId;
     if (rootId) {
-      const matter = this.store.background.findTask(rootId);
-      if (!matter || matter.matterPhase === "cancelled" || matter.disposition === "closed") {
+      const activeRun = this.findActiveMatterRunForWakeup(job, rootId);
+      if (activeRun) {
+        const list = this.deferredMatterAsyncWakeups.get(activeRun.id) ?? [];
+        if (!list.some((item) => item.job.jobId === job.jobId)) {
+          list.push({ job, rootId });
+          this.deferredMatterAsyncWakeups.set(activeRun.id, list);
+        }
         return;
       }
-      this.asyncCommands.markWakeTriggered(job.jobId);
-      try {
-        this.orchestrator.instructMatter(rootId, wakeupPrompt, [], {
-          assigneeAgentId: job.agentId,
-          asyncSourceTaskId: job.taskId,
-          requestId: `async-cmd:${job.jobId}`,
-          titlePrefix: job.status === "completed" ? "命令完成续跑" : "命令异常唤醒",
-          promptLead: `任务「${matter.title}」（rootTaskId: ${rootId}）的宿主后台异步命令已结束，Keyline 已自动唤醒你继续推进：`,
-          bossSummary: triggerLabel,
-          triggerMeta: {
-            triggerKind: "async_command_completed",
-            triggerLabel,
-            asyncCommandJobId: job.jobId,
-            asyncCommandLabel: job.label,
-            asyncCommandStatus: job.status,
-            asyncCommandExitCode: job.exitCode ?? null,
-          },
-        });
-      } catch {
-        // Non-fatal if Matter was deleted concurrently
-      }
+      this.enqueueMatterAsyncCommandWakeup(job, rootId);
       return;
     }
+
+    const wakeupPrompt = buildAsyncCommandWakeupPrompt(job);
 
     // 2. Direct foreground chat wakeup: wait for any active foreground turn on this channel to finish,
     // then immediately wake the partner in the same channel/session.
@@ -21886,6 +21964,7 @@ export class AgentEngine {
       if (active.detachedForRestart) {
         this.releaseForegroundRun(active.channelId, active);
         this.backgroundRuns.delete(active.id);
+        this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
         return;
       }
       if (mcpToken) this.mcp.revokeToken(mcpToken);
@@ -21929,6 +22008,13 @@ export class AgentEngine {
       } catch { /* non-fatal */ }
       this.releaseForegroundRun(active.channelId, active);
       this.backgroundRuns.delete(active.id);
+      let flushedDeferredWakeups = false;
+      if (status === "stopped") {
+        this.asyncCommands.cancelForRun(runId, "发起轮次已被手动停止");
+        this.flushDeferredMatterAsyncWakeups(runId, { discard: true });
+      } else {
+        flushedDeferredWakeups = this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
+      }
       this.workspaceSessions.delete(runId);
       this.orchestrator.onRunEnded(runId, status);
       if (backgroundTaskId) {
@@ -21943,6 +22029,9 @@ export class AgentEngine {
         if (!isStaleSupersededRun) {
           this.finishBackgroundTaskRun(backgroundTaskId, status, finalText, Boolean(latestTask?.scheduleId));
         }
+      }
+      if (flushedDeferredWakeups) {
+        this.tickBackground();
       }
       this.emitUpdateStateIfChanged();
       this.publish(this.snapshot(undefined, active.channelId));
@@ -22386,6 +22475,9 @@ export class AgentEngine {
   }
 
   close(opts?: { preserveAsyncCommands?: boolean }) {
+    for (const runId of [...this.deferredMatterAsyncWakeups.keys()]) {
+      this.flushDeferredMatterAsyncWakeups(runId, { deferTick: true });
+    }
     this.closed = true;
     this.partnerCreation.close();
     clearInterval(this.engineReserveQuotaTimer);

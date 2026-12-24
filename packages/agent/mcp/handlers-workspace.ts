@@ -1768,8 +1768,15 @@ export async function handleWorkspaceMcpTool(
           : 3_000;
         const jobId = typeof args.jobId === "string" && args.jobId.trim() ? args.jobId.trim() : "";
         const scopeRootId = grant.rootTaskId ?? grant.taskId;
+        const acknowledgeScope = scopeRootId
+          ? { rootTaskId: scopeRootId, agentId: grant.agentId }
+          : undefined;
         if (jobId) {
-          const job = manager.getStatus(jobId, { tailChars, acknowledgeByRunId: grant.runId });
+          const job = manager.getStatus(jobId, {
+            tailChars,
+            acknowledgeByRunId: grant.runId,
+            ...(acknowledgeScope ? { acknowledgeScope } : {}),
+          });
           if (!job) throw new Error(`找不到后台命令：${jobId}`);
           const sameScope = scopeRootId
             ? (job.rootTaskId === scopeRootId || job.taskId === scopeRootId || job.channelId === grant.channelId)
@@ -1787,6 +1794,8 @@ export async function handleWorkspaceMcpTool(
         const jobs = manager.listJobs({
           ...(scopeRootId ? { rootTaskId: scopeRootId } : { channelId: grant.channelId }),
           tailChars,
+          acknowledgeByRunId: grant.runId,
+          ...(acknowledgeScope ? { acknowledgeScope } : {}),
         });
         return { jobs, runningCount: jobs.filter((j) => j.status === "running").length };
       }
