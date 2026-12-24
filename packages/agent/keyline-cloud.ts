@@ -41,20 +41,27 @@ const DEFAULT_REFRESH_TIMEOUT_MS = 15_000;
 export const KEYLINE_MEDIA_CAPABILITY = "seedream-image-v1";
 export const KEYLINE_MEDIA_CATALOG_CAPABILITY = "media.catalog.v1";
 export const KEYLINE_MEDIA_VIDEO_CAPABILITY = "media.video.v1";
+export const KEYLINE_MEDIA_AUDIO_CAPABILITY = "media.audio.v1";
 
 const KEYLINE_MEDIA_CAPABILITIES = new Set([
   KEYLINE_MEDIA_CAPABILITY,
   KEYLINE_MEDIA_CATALOG_CAPABILITY,
   KEYLINE_MEDIA_VIDEO_CAPABILITY,
+  KEYLINE_MEDIA_AUDIO_CAPABILITY,
 ]);
 
 type MediaRequest =
   | { kind: "status" }
-  | { kind: "generate"; key: string; body: string; source?: "keyline-ai" | "codex" }
+  | { kind: "generate"; key: string; body: string; source?: string }
   | { kind: "result"; id: string }
-  | { kind: "video_create"; key: string; body: string; source?: "keyline-ai" | "codex" }
+  | { kind: "video_create"; key: string; body: string; source?: string }
   | { kind: "video_status"; id: string }
-  | { kind: "video_content"; id: string };
+  | { kind: "video_content"; id: string }
+  | { kind: "music_create"; key: string; body: string; source?: string }
+  | { kind: "music_status"; id: string }
+  | { kind: "music_content"; id: string }
+  | { kind: "speech_create"; key: string; body: string; source?: string }
+  | { kind: "speech_content"; id: string };
 
 const TERMINAL_REFRESH_ERROR_CODES = new Set([
   "REFRESH_TOKEN_REUSE",
@@ -1239,6 +1246,7 @@ export class KeylineCloudService {
       this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)
       || this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
       || this.serverCapabilities?.has(KEYLINE_MEDIA_VIDEO_CAPABILITY)
+      || this.serverCapabilities?.has(KEYLINE_MEDIA_AUDIO_CAPABILITY)
     )) return undefined;
     const account = this.getAiAccountId();
     return account && `${account}.${this.mediaSessionId}`;
@@ -1260,7 +1268,9 @@ export class KeylineCloudService {
           ? KEYLINE_MEDIA_CATALOG_CAPABILITY
           : this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)
             ? KEYLINE_MEDIA_CAPABILITY
-            : KEYLINE_MEDIA_VIDEO_CAPABILITY;
+            : this.serverCapabilities?.has(KEYLINE_MEDIA_VIDEO_CAPABILITY)
+              ? KEYLINE_MEDIA_VIDEO_CAPABILITY
+              : KEYLINE_MEDIA_AUDIO_CAPABILITY;
         return this.requestAiAccount(accountId, signal, cap, { path: "/v1/media/status" });
       }
       case "generate":
@@ -1293,6 +1303,37 @@ export class KeylineCloudService {
         if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
         return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_VIDEO_CAPABILITY, {
           path: `/v1/media/videos/${request.id}/content`,
+        });
+      case "music_create":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: "/v1/media/music", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "music_status":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: `/v1/media/music/${request.id}`,
+        });
+      case "music_content":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: `/v1/media/music/${request.id}/content`,
+        });
+      case "speech_create":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: "/v1/media/speech", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "speech_content":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: `/v1/media/speech/${request.id}/content`,
         });
     }
   }
