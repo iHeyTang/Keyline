@@ -345,12 +345,28 @@ test("prepaid pay-as-you-go compute and free remote access render cleanly withou
   assert.match(official, /¥50\.00/);
   assert.match(official, /¥40\.00/);
   assert.match(official, /¥10\.00/);
-  assert.match(official, /75%/);
   assert.match(official, /href="https:\/\/keyline\.iheytang\.com\/services#compute"/);
   assert.match(official, /基础远程协作（免费）|Base remote access \(Free\)/);
   assert.match(official, /个人云服务未开通|Personal cloud is inactive/);
   assert.match(official, /近期充值与消耗明细|Recent top-ups &amp; usage/);
-  assert.doesNotMatch(official, /secret-upstream-model|secret-actor|internal-ops-note|ext-999|Token/);
+  // Retired recurring 7-day free trial row must never render on prepaid compute, even when an older server returns freeAllowance.enabled=true.
+  assert.doesNotMatch(official, /免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days|secret-upstream-model|secret-actor|internal-ops-note|ext-999|Token/);
+
+  // Only active legacy AI/bundle grant holders see the periodic allowance row, labeled as legacy plan allowance.
+  const legacyHolderPayload = {
+    ...prepaidPayload,
+    grants: [{
+      id: "legacy-ai-sub", subjectId: prepaidPayload.account.id, startsAt: now - 3600_000, expiresAt: now + 7 * 86_400_000,
+      gift: false, status: "active",
+      plan: { id: "ai-plus", version: 1, kind: "ai", name: "AI 进阶", description: "", priceFen: 1490, durationDays: 30, active: false, limits: {} },
+    }],
+  };
+  const legacyRead = await readEntitlements(identity, true, async () => legacyHolderPayload);
+  assert.equal(legacyRead.state, "ready");
+  const legacyHtml = html({ state: "ready", serverUrl: "https://keyline.uno", summary: legacyRead.summary });
+  assert.match(legacyHtml, /历史套餐周期额度|Legacy plan allowance/);
+  assert.match(legacyHtml, /75%/);
+  assert.doesNotMatch(legacyHtml, /免费 AI 体验额度|Free AI trial allowance/);
 
   const officialUno = html({ state: "ready", serverUrl: "https://keyline.uno", summary: read.summary });
   assert.match(officialUno, /href="https:\/\/keyline\.uno\/services#compute"/);
