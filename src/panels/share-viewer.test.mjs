@@ -49,6 +49,10 @@ test("ShareViewerApp parses public and team routes, handles authenticated team b
   assert.match(viewerSrc, /<WebAuthGate/);
   assert.match(contentSrc, /readOnlySnapshot/);
   assert.match(contentSrc, /data-preview-appearance/);
+  assert.match(contentSrc, /<PartnerAvatar/);
+  assert.match(contentSrc, /<UserMessageText/);
+  assert.match(contentSrc, /className="pp-chat-user-bubble"/);
+  assert.match(contentSrc, /className="pp-assistant-msg"/);
   assert.match(modalSrc, /LazyShareViewerContent/);
   assert.match(modalSrc, /URL\.createObjectURL\(blob\)/);
   assert.match(modalSrc, /URL\.revokeObjectURL/);

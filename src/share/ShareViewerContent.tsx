@@ -11,6 +11,8 @@ import { KeylineA2UIRenderer } from "../a2ui/KeylineA2UIRenderer";
 import { AgentMarkdown } from "../panels/AgentMarkdown";
 import { KeylineMarkdownWorkspaceProvider } from "../panels/AgentSnippetCard";
 import { browserLinkHref } from "../panels/browser-links";
+import { PartnerAvatar } from "../panels/PartnerAvatar";
+import { UserMessageText } from "../panels/UserMessageText";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, useI18n } from "../shared/i18n";
 import {
@@ -18,6 +20,7 @@ import {
   SHARE_VIEW_INLINE_IMAGE_MIMES,
   resolveSurfaceAssetUrls,
   type SharedConversationPayload,
+  type SharedConversationStepSummary,
   type SharedInlineToolSnapshot,
   type SharedToolSurfacePayload,
   type SharedViewReadResult,
@@ -25,17 +28,50 @@ import {
 } from "../shared/share-view";
 import "./share-viewer.css";
 
-function formatDateTime(ts: number): string {
+function formatCompactDateTime(ts: number): string {
   try {
+    const d = new Date(ts);
+    const now = new Date();
+    const sameYear = d.getFullYear() === now.getFullYear();
     return new Intl.DateTimeFormat(getIntlLocale(), {
-      year: "numeric",
+      ...(sameYear ? {} : { year: "numeric" }),
       month: "short",
       day: "numeric",
       hour: "2-digit",
       minute: "2-digit",
-    }).format(new Date(ts));
+      hour12: false,
+    }).format(d);
   } catch {
     return new Date(ts).toLocaleString();
+  }
+}
+
+function formatMessageTime(ts: number, referenceTs: number): string {
+  try {
+    const d = new Date(ts);
+    const ref = new Date(referenceTs);
+    const sameDay =
+      d.getFullYear() === ref.getFullYear()
+      && d.getMonth() === ref.getMonth()
+      && d.getDate() === ref.getDate();
+    if (sameDay) {
+      return new Intl.DateTimeFormat(getIntlLocale(), {
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(d);
+    }
+    const sameYear = d.getFullYear() === ref.getFullYear();
+    return new Intl.DateTimeFormat(getIntlLocale(), {
+      ...(sameYear ? {} : { year: "numeric" }),
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(d);
+  } catch {
+    return new Date(ts).toLocaleTimeString();
   }
 }
 
@@ -56,6 +92,155 @@ function defaultOpenExternalLink(rawHref: string): void {
   const safe = browserLinkHref(isSafeA2UIHref(rawHref));
   if (!safe) return;
   window.open(safe, "_blank", "noopener,noreferrer");
+}
+
+function CopyGlyph({ copied }: { copied: boolean }) {
+  if (copied) {
+    return (
+      <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3.2 8.4 6.5 11.7 13 4.8" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5.5" y="5.5" width="7.5" height="8" rx="1.6" />
+      <path d="M10.5 5.5V4.1A1.6 1.6 0 0 0 8.9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1v4.8a1.6 1.6 0 0 0 1.6 1.6h1.4" />
+    </svg>
+  );
+}
+
+function FileChipGlyph() {
+  return (
+    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9.5 2.5H4.8A1.3 1.3 0 0 0 3.5 3.8v8.4a1.3 1.3 0 0 0 1.3 1.3h6.4a1.3 1.3 0 0 0 1.3-1.3V5.5L9.5 2.5Z" />
+      <path d="M9.5 2.5v3h3" />
+    </svg>
+  );
+}
+
+function SharedStepTrace({
+  steps,
+  headerLeading,
+}: {
+  steps: readonly SharedConversationStepSummary[];
+  headerLeading: React.ReactNode;
+}) {
+  const { tr } = useI18n();
+  const [open, setOpen] = useState(false);
+
+  return (
+    <div className="pp-trace pp-trace-with-header" data-open={open || undefined}>
+      <div className="pp-assistant-header">
+        {headerLeading}
+        <button
+          type="button"
+          className="pp-trace-trigger"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+        >
+          <span className="pp-trace-summary">
+            {tr("已执行 {n} 步", "{n} steps", { n: steps.length })}
+          </span>
+          <span className="pp-trace-chev" data-open={open || undefined} aria-hidden="true">›</span>
+        </button>
+      </div>
+      {open && (
+        <div className="pp-trace-rail">
+          <ol className="pp-trace-list">
+            {steps.map((step, idx) => (
+              <li
+                key={idx}
+                className="pp-trace-item"
+                data-kind={step.kind}
+                data-status={step.status}
+              >
+                <span className="pp-trace-glyph" aria-hidden="true">
+                  {step.kind === "thinking" ? (
+                    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="currentColor">
+                      <circle cx="4" cy="8" r="1.2" />
+                      <circle cx="8" cy="8" r="1.2" />
+                      <circle cx="12" cy="8" r="1.2" />
+                    </svg>
+                  ) : (
+                    <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="m4.2 5.2 3 2.8-3 2.8" />
+                      <path d="M8.6 10.8h3.4" />
+                    </svg>
+                  )}
+                </span>
+                <div className="pp-trace-item-body">
+                  <div className="pp-trace-row">
+                    <span className="pp-trace-row-text">{step.label}</span>
+                    {step.status && <span className="pp-trace-row-sub">{step.status}</span>}
+                  </div>
+                  {step.detail && (
+                    <div className="pp-trace-step-detail">{step.detail}</div>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SharedAttachmentsStrip({
+  assets,
+  assetUrlById,
+  align,
+  onPreviewAsset,
+}: {
+  assets: readonly ShareViewAssetRef[];
+  assetUrlById: ReadonlyMap<string, string>;
+  align: "start" | "end";
+  onPreviewAsset: (asset: ShareViewAssetRef) => void;
+}) {
+  if (assets.length === 0) return null;
+  const images = assets.filter((a) => SHARE_VIEW_INLINE_IMAGE_MIMES.has(a.mimeType) && assetUrlById.get(a.assetId));
+  const files = assets.filter((a) => !(SHARE_VIEW_INLINE_IMAGE_MIMES.has(a.mimeType) && assetUrlById.get(a.assetId)));
+
+  return (
+    <div className="kl-share-att-group" data-align={align}>
+      {images.length > 0 && (
+        <div className="kl-share-image-gallery" data-align={align}>
+          {images.map((asset) => {
+            const url = assetUrlById.get(asset.assetId)!;
+            return (
+              <button
+                key={asset.assetId}
+                type="button"
+                className="kl-share-image-thumb"
+                data-single={images.length === 1 || undefined}
+                title={asset.name}
+                onClick={() => onPreviewAsset(asset)}
+              >
+                <img src={url} alt={asset.name} loading="lazy" />
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {files.length > 0 && (
+        <div className="kl-share-file-strip" data-align={align}>
+          {files.map((asset) => (
+            <button
+              key={asset.assetId}
+              type="button"
+              className="kl-share-file-chip"
+              onClick={() => onPreviewAsset(asset)}
+            >
+              <span className="kl-share-file-chip-icon"><FileChipGlyph /></span>
+              <span className="kl-share-file-chip-name">{asset.name}</span>
+              <span className="kl-share-file-chip-size">{formatBytes(asset.sizeBytes)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function SharedToolSurfaceView({
@@ -115,12 +300,13 @@ function SharedToolSurfaceView({
   return (
     <section className="kl-share-tool-stage">
       <div className="kl-share-tool-stage-bar">
-        <span>
-          {tr("工具来源：{title}", "Tool: {title}", { title: payload.origin.toolTitle })}
-          {" · "}
-          <code>{payload.origin.toolSlug}</code>
+        <span className="kl-share-tool-origin">
+          <span>{payload.origin.toolTitle}</span>
+          <code className="kl-share-tool-slug">{payload.origin.toolSlug}</code>
         </span>
-        <span>{tr("只读交互快照（支持筛选、排序、展开与复制）", "Read-only snapshot (filter, sort, expand & copy)")}</span>
+        <span className="kl-share-tool-readonly-hint">
+          {tr("只读交互快照 · 支持筛选、排序与复制", "Read-only · filter, sort & copy")}
+        </span>
       </div>
       <div className="kl-share-tool-stage-body">
         <KeylineA2UIRenderer
@@ -132,18 +318,13 @@ function SharedToolSurfaceView({
         />
       </div>
       {nonInlineAssets.length > 0 && (
-        <div className="kl-share-attachments" style={{ padding: "0 16px 16px" }}>
-          {nonInlineAssets.map((asset) => (
-            <button
-              key={asset.assetId}
-              type="button"
-              className="kl-share-file-chip"
-              onClick={() => onPreviewAsset(asset)}
-            >
-              <span>{asset.name}</span>
-              <span style={{ opacity: 0.65 }}>{formatBytes(asset.sizeBytes)}</span>
-            </button>
-          ))}
+        <div className="kl-share-tool-files">
+          <SharedAttachmentsStrip
+            assets={nonInlineAssets}
+            assetUrlById={assetUrlById}
+            align="start"
+            onPreviewAsset={onPreviewAsset}
+          />
         </div>
       )}
     </section>
@@ -152,43 +333,57 @@ function SharedToolSurfaceView({
 
 function SharedConversationView({
   payload,
+  activeTab,
   assetUrlById,
   onPreviewAsset,
   onOpenExternalLink,
 }: {
   payload: SharedConversationPayload;
+  activeTab: "thread" | "docs";
   assetUrlById: ReadonlyMap<string, string>;
   onPreviewAsset: (asset: ShareViewAssetRef) => void;
   onOpenExternalLink: (rawHref: string) => void;
 }) {
   const { tr } = useI18n();
+  const showNotice = useNotice();
   const docs = payload.documents ?? [];
-  const [activeTab, setActiveTab] = useState<"thread" | "docs">("thread");
   const [activeDocKey, setActiveDocKey] = useState<string>(docs[0]?.docKey ?? "");
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   useEffect(() => {
     if (docs.length === 0) {
-      setActiveTab("thread");
       setActiveDocKey("");
     } else if (!docs.some((d) => d.docKey === activeDocKey)) {
       setActiveDocKey(docs[0]!.docKey);
     }
   }, [docs, activeDocKey]);
 
-  const participantById = useMemo(() => {
-    const map = new Map(payload.conversation.participants.map((p) => [p.id, p]));
-    return map;
-  }, [payload.conversation.participants]);
+  const participantById = useMemo(
+    () => new Map(payload.conversation.participants.map((p) => [p.id, p])),
+    [payload.conversation.participants],
+  );
 
-  const assetRefById = useMemo(() => {
-    const map = new Map(payload.assets.map((a) => [a.assetId, a]));
-    return map;
-  }, [payload.assets]);
+  const assetRefById = useMemo(
+    () => new Map(payload.assets.map((a) => [a.assetId, a])),
+    [payload.assets],
+  );
 
   const currentDoc = useMemo(
     () => docs.find((d) => d.docKey === activeDocKey) ?? docs[0],
     [docs, activeDocKey],
   );
+
+  const handleCopyMessage = useCallback((msgId: string, text: string) => {
+    if (!text.trim()) return;
+    void navigator.clipboard?.writeText(text).then(
+      () => {
+        setCopiedMsgId(msgId);
+        showNotice(tr("已复制正文", "Copied"), { tone: "success" });
+        window.setTimeout(() => setCopiedMsgId((curr) => (curr === msgId ? null : curr)), 1500);
+      },
+      () => {},
+    );
+  }, [showNotice, tr]);
 
   return (
     <KeylineMarkdownWorkspaceProvider
@@ -197,29 +392,6 @@ function SharedConversationView({
       tools={[]}
       readOnlySnapshot
     >
-      {docs.length > 0 && (
-        <div className="kl-share-tabs-bar">
-          <SegmentedCapsule>
-            <Button
-              variant="capsule"
-              size="small"
-              aria-pressed={activeTab === "thread"}
-              onClick={() => setActiveTab("thread")}
-            >
-              {tr("对话流 ({n})", "Conversation ({n})", { n: payload.conversation.messages.length })}
-            </Button>
-            <Button
-              variant="capsule"
-              size="small"
-              aria-pressed={activeTab === "docs"}
-              onClick={() => setActiveTab("docs")}
-            >
-              {tr("附带文档 ({n})", "Documents ({n})", { n: docs.length })}
-            </Button>
-          </SegmentedCapsule>
-        </div>
-      )}
-
       {activeTab === "docs" && currentDoc ? (
         <div className="kl-share-docs-layout">
           <nav className="kl-share-docs-list" aria-label={tr("文档列表", "Documents")}>
@@ -231,8 +403,8 @@ function SharedConversationView({
                 data-active={doc.docKey === currentDoc.docKey ? "true" : undefined}
                 onClick={() => setActiveDocKey(doc.docKey)}
               >
-                <span>{doc.title}</span>
-                <span style={{ fontSize: 11, opacity: 0.7 }}>{doc.kind} · {doc.docKey}</span>
+                <span className="kl-share-doc-nav-title">{doc.title}</span>
+                <span className="kl-share-doc-nav-meta">{doc.kind} · {doc.docKey}</span>
               </button>
             ))}
           </nav>
@@ -249,8 +421,60 @@ function SharedConversationView({
         <div className="kl-share-thread">
           {payload.conversation.messages.map((msg) => {
             const participant = msg.senderId ? participantById.get(msg.senderId) : undefined;
-            const displayName = msg.senderName || participant?.name || (msg.role === "user" ? tr("我", "Me") : tr("伙伴", "Partner"));
+            const displayName =
+              msg.senderName
+              || participant?.name
+              || (msg.role === "user" ? tr("我", "Me") : tr("伙伴", "Partner"));
             const monogram = participant?.monogram || displayName.slice(0, 1);
+            const attachedRefs = (msg.attachmentAssetIds ?? [])
+              .map((id) => assetRefById.get(id))
+              .filter((a): a is ShareViewAssetRef => Boolean(a));
+            const timeLabel = formatMessageTime(msg.createdAt, payload.capturedAt);
+
+            if (msg.role === "user") {
+              const userText = rewriteShareAssetText(msg.content, assetUrlById);
+              return (
+                <article
+                  key={msg.id}
+                  className="pp-user-msg-wrap"
+                  aria-label={displayName}
+                >
+                  {attachedRefs.length > 0 && (
+                    <SharedAttachmentsStrip
+                      assets={attachedRefs}
+                      assetUrlById={assetUrlById}
+                      align="end"
+                      onPreviewAsset={onPreviewAsset}
+                    />
+                  )}
+                  {userText.trim() && (
+                    <div className="pp-chat-user-bubble">
+                      <UserMessageText
+                        text={userText}
+                        onOpenLink={onOpenExternalLink}
+                      />
+                    </div>
+                  )}
+                  <div className="pp-user-foot">
+                    {userText.trim() && (
+                      <div className="pp-user-actions">
+                        <button
+                          type="button"
+                          className="pp-msg-action-btn pp-msg-icon-btn"
+                          data-copied={copiedMsgId === msg.id || undefined}
+                          title={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
+                          aria-label={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
+                          onClick={() => handleCopyMessage(msg.id, userText)}
+                        >
+                          <CopyGlyph copied={copiedMsgId === msg.id} />
+                        </button>
+                      </div>
+                    )}
+                    <time className="pp-msg-rel-time">{timeLabel}</time>
+                  </div>
+                </article>
+              );
+            }
 
             const inlineToolMap = new Map<string, SharedInlineToolSnapshot>();
             for (const snap of msg.inlineTools ?? []) {
@@ -260,82 +484,75 @@ function SharedConversationView({
               });
             }
 
-            const attachedRefs = (msg.attachmentAssetIds ?? [])
-              .map((id) => assetRefById.get(id))
-              .filter((a): a is ShareViewAssetRef => Boolean(a));
+            const partnerIdentity = {
+              id: participant?.id ?? msg.senderId ?? displayName,
+              name: displayName,
+              ...(participant?.roleTitle ? { roleTitle: participant.roleTitle } : {}),
+              ...(participant?.avatar ? { avatar: participant.avatar } : {}),
+            };
+            const headerLeading = (
+              <>
+                <PartnerAvatar
+                  agent={partnerIdentity}
+                  size="md"
+                  fallbackLabel={monogram}
+                />
+                <strong className="pp-assistant-name">{displayName}</strong>
+              </>
+            );
+            const bodyText = rewriteShareAssetText(msg.content, assetUrlById);
 
             return (
-              <article key={msg.id} className="kl-share-msg" data-role={msg.role}>
-                <header className="kl-share-msg-head">
-                  {msg.role !== "user" && (
-                    <span className="kl-share-msg-avatar" aria-hidden="true">{monogram}</span>
-                  )}
-                  <span className="kl-share-msg-name">{displayName}</span>
-                  {participant?.roleTitle && (
-                    <span className="kl-share-msg-role">{participant.roleTitle}</span>
-                  )}
-                  <time className="kl-share-msg-time">{formatDateTime(msg.createdAt)}</time>
-                </header>
+              <article
+                key={msg.id}
+                className="pp-assistant-msg"
+                aria-label={displayName}
+              >
+                {msg.steps && msg.steps.length > 0 ? (
+                  <SharedStepTrace steps={msg.steps} headerLeading={headerLeading} />
+                ) : (
+                  <div className="pp-assistant-header">{headerLeading}</div>
+                )}
 
-                <div className="kl-share-msg-card">
-                  {msg.steps && msg.steps.length > 0 && (
-                    <details className="kl-share-steps">
-                      <summary>
-                        {tr("执行步骤摘要 · {n} 步", "Execution steps · {n}", { n: msg.steps.length })}
-                      </summary>
-                      <ol className="kl-share-steps-list">
-                        {msg.steps.map((step, idx) => (
-                          <li key={idx}>
-                            <strong>{step.label}</strong>
-                            {step.status ? ` (${step.status})` : ""}
-                            {step.detail ? ` — ${step.detail}` : ""}
-                          </li>
-                        ))}
-                      </ol>
-                    </details>
-                  )}
-
-                  {msg.content && (
+                {bodyText.trim() && (
+                  <div className="pp-assistant-body">
                     <AgentMarkdown
-                      text={rewriteShareAssetText(msg.content, assetUrlById)}
+                      text={bodyText}
                       incomplete={false}
                       superseded
                       sharedInlineTools={inlineToolMap.size > 0 ? inlineToolMap : undefined}
                       onOpenLink={onOpenExternalLink}
                     />
-                  )}
+                  </div>
+                )}
 
-                  {attachedRefs.length > 0 && (
-                    <div className="kl-share-attachments">
-                      {attachedRefs.map((asset) => {
-                        const resolvedUrl = assetUrlById.get(asset.assetId);
-                        if (SHARE_VIEW_INLINE_IMAGE_MIMES.has(asset.mimeType) && resolvedUrl) {
-                          return (
-                            <button
-                              key={asset.assetId}
-                              type="button"
-                              className="kl-share-image-thumb"
-                              title={asset.name}
-                              onClick={() => onPreviewAsset(asset)}
-                            >
-                              <img src={resolvedUrl} alt={asset.name} loading="lazy" />
-                            </button>
-                          );
-                        }
-                        return (
-                          <button
-                            key={asset.assetId}
-                            type="button"
-                            className="kl-share-file-chip"
-                            onClick={() => onPreviewAsset(asset)}
-                          >
-                            <span>{asset.name}</span>
-                            <span style={{ opacity: 0.65 }}>{formatBytes(asset.sizeBytes)}</span>
-                          </button>
-                        );
-                      })}
+                {attachedRefs.length > 0 && (
+                  <SharedAttachmentsStrip
+                    assets={attachedRefs}
+                    assetUrlById={assetUrlById}
+                    align="start"
+                    onPreviewAsset={onPreviewAsset}
+                  />
+                )}
+
+                <div className="pp-assistant-foot">
+                  {bodyText.trim() && (
+                    <div className="pp-assistant-actions">
+                      <button
+                        type="button"
+                        className="pp-msg-action-btn pp-msg-icon-btn"
+                        data-copied={copiedMsgId === msg.id || undefined}
+                        title={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
+                        aria-label={copiedMsgId === msg.id ? tr("已复制", "Copied") : tr("复制", "Copy")}
+                        onClick={() => handleCopyMessage(msg.id, bodyText)}
+                      >
+                        <CopyGlyph copied={copiedMsgId === msg.id} />
+                      </button>
                     </div>
                   )}
+                  <div className="pp-msg-meta">
+                    <time className="pp-msg-rel-time">{timeLabel}</time>
+                  </div>
                 </div>
               </article>
             );
@@ -369,12 +586,21 @@ export function ShareViewerContent({
   const { tr } = useI18n();
   const showNotice = useNotice();
   const [previewAsset, setPreviewAsset] = useState<ShareViewAssetRef | null>(null);
+  const [convTab, setConvTab] = useState<"thread" | "docs">("thread");
   const [standaloneDarkMode, setStandaloneDarkMode] = useState(
     () => document.documentElement.dataset.keylineAppearance === "dark",
   );
 
   const isPreview = Boolean(preview);
   const darkMode = preview ? preview.appearance === "dark" : standaloneDarkMode;
+  const { share, payload } = data;
+  const docCount = payload.kind === "conversation" ? (payload.documents?.length ?? 0) : 0;
+
+  useEffect(() => {
+    if (docCount === 0 && convTab !== "thread") {
+      setConvTab("thread");
+    }
+  }, [docCount, convTab]);
 
   const toggleAppearance = () => {
     if (preview) {
@@ -397,13 +623,14 @@ export function ShareViewerContent({
     );
   };
 
-  const { share, payload } = data;
-  const kindLabel = share.kind === "tool_surface"
-    ? tr("工具界面快照", "Tool Surface Snapshot")
-    : tr("对话流快照", "Conversation Snapshot");
   const scopeLabel = share.spaceName
     ? tr("团队 · {name}", "Team · {name}", { name: share.spaceName })
-    : tr("公开只读快照", "Public Read-Only Snapshot");
+    : tr("公开只读", "Public read-only");
+  const compactMetaItems = [
+    share.authorName,
+    formatCompactDateTime(payload.capturedAt),
+    scopeLabel,
+  ].filter(Boolean);
 
   const previewUrl = previewAsset ? assetUrlById.get(previewAsset.assetId) : undefined;
   const isPreviewImage = Boolean(previewAsset && SHARE_VIEW_INLINE_IMAGE_MIMES.has(previewAsset.mimeType));
@@ -411,53 +638,71 @@ export function ShareViewerContent({
   return (
     <div
       className="kl-share-shell"
+      data-kind={payload.kind}
       data-preview-mode={isPreview ? "true" : undefined}
       data-preview-appearance={preview?.appearance}
       data-preview-viewport={preview?.viewport}
     >
       <header className="kl-share-header">
-        <div className="kl-share-header-inner">
-          <div className="kl-share-brand-row">
-            {isPreview ? (
-              <span className="kl-share-brand-mark" aria-hidden="true">K</span>
-            ) : (
-              <a className="kl-share-brand-mark" href="/" title="Keyline">K</a>
+        <div className="kl-share-header-inner" data-kind={payload.kind}>
+          <div className="kl-share-header-lead">
+            {!isPreview && (
+              <a className="kl-share-brand-mark" href="/" title="Keyline" aria-label="Keyline">K</a>
             )}
             <div className="kl-share-title-block">
-              <div className="kl-share-title-line">
-                <h1 className="kl-share-title" title={share.title}>{share.title}</h1>
-                <span className="kl-share-pill" data-tone="accent">{kindLabel}</span>
-                <span className="kl-share-pill">{scopeLabel}</span>
-                {payload.redaction.redactedCount > 0 && (
-                  <span className="kl-share-pill" data-tone="ok">
-                    {tr("已自动脱敏 {n} 处", "{n} redacted", { n: payload.redaction.redactedCount })}
-                  </span>
-                )}
-              </div>
+              <h1 className="kl-share-title" title={share.title}>{share.title}</h1>
               <div className="kl-share-meta-line">
-                <span>{tr("作者：{name}", "By {name}", { name: share.authorName })}</span>
-                <span>{tr("捕获于 {time}", "Captured {time}", { time: formatDateTime(payload.capturedAt) })}</span>
-                {share.expiresAt && (
-                  <span>{tr("有效期至 {time}", "Expires {time}", { time: formatDateTime(share.expiresAt) })}</span>
-                )}
+                {compactMetaItems.map((item, idx) => (
+                  <span key={idx} className="kl-share-meta-item">
+                    {idx > 0 && <span className="kl-share-meta-dot" aria-hidden="true">·</span>}
+                    <span>{item}</span>
+                  </span>
+                ))}
               </div>
             </div>
           </div>
 
-          <div className="kl-share-header-actions">
-            <Button variant="glass" size="small" onClick={toggleAppearance}>
-              {darkMode ? tr("浅色", "Light") : tr("深色", "Dark")}
-            </Button>
-            <Button variant="capsule" size="small" onClick={handleCopyUrl}>
-              {tr("复制链接", "Copy link")}
-            </Button>
-          </div>
+          {(docCount > 0 || !isPreview) && (
+            <div className="kl-share-header-actions">
+              {payload.kind === "conversation" && docCount > 0 && (
+                <SegmentedCapsule>
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    aria-pressed={convTab === "thread"}
+                    onClick={() => setConvTab("thread")}
+                  >
+                    {tr("对话", "Chat")}
+                  </Button>
+                  <Button
+                    variant="capsule"
+                    size="small"
+                    aria-pressed={convTab === "docs"}
+                    onClick={() => setConvTab("docs")}
+                  >
+                    {tr("文档 ({n})", "Docs ({n})", { n: docCount })}
+                  </Button>
+                </SegmentedCapsule>
+              )}
+
+              {!isPreview && (
+                <>
+                  <Button variant="glass" size="small" onClick={toggleAppearance}>
+                    {darkMode ? tr("浅色", "Light") : tr("深色", "Dark")}
+                  </Button>
+                  <Button variant="capsule" size="small" onClick={handleCopyUrl}>
+                    {tr("复制链接", "Copy link")}
+                  </Button>
+                </>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
       <main className="kl-share-main" data-kind={payload.kind}>
-        {share.summary && (
-          <div className="kl-share-summary-banner">{share.summary}</div>
+        {share.summary?.trim() && (
+          <p className="kl-share-note">{share.summary.trim()}</p>
         )}
 
         {payload.kind === "tool_surface" ? (
@@ -470,6 +715,7 @@ export function ShareViewerContent({
         ) : (
           <SharedConversationView
             payload={payload}
+            activeTab={convTab}
             assetUrlById={assetUrlById}
             onPreviewAsset={setPreviewAsset}
             onOpenExternalLink={onOpenExternalLink}
@@ -478,7 +724,9 @@ export function ShareViewerContent({
       </main>
 
       <footer className="kl-share-footer">
-        {tr("由 Keyline 生成的静态只读视图快照 · 不含作者本机实时状态或凭据", "Static read-only snapshot generated by Keyline · Contains no live host state or credentials")}
+        {payload.redaction.redactedCount > 0
+          ? tr("由 Keyline 生成的只读快照 · 已自动隐藏 {n} 处敏感信息", "Read-only snapshot by Keyline · {n} sensitive items hidden", { n: payload.redaction.redactedCount })
+          : tr("由 Keyline 生成的只读快照 · 不含本机实时状态或凭据", "Read-only snapshot by Keyline · Contains no live host state or credentials")}
       </footer>
 
       {previewAsset && (
