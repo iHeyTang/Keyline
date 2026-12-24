@@ -302,6 +302,17 @@ export type ApprovalActionKind =
   | "secret_input"
   | "capability_grant";
 
+/**
+ * Approval kinds that intentionally remain pending after a turn exits so the user can
+ * finish logging in, entering secrets, granting capabilities, or deciding and resume in a new turn.
+ */
+export const CROSS_TURN_RESUMABLE_APPROVAL_KINDS: ReadonlySet<ApprovalActionKind> = new Set([
+  "owner_escalation",
+  "browser_takeover",
+  "secret_input",
+  "capability_grant",
+]);
+
 export function isRepositoryMaintenanceApproval(approval: Pick<ApprovalRequestInput, "actionKind" | "detail">) {
   return approval.actionKind === "schedule_write" && approval.detail?.approvalScope === "repository_maintenance";
 }
@@ -2481,7 +2492,9 @@ export interface MatterTokenBreakdown {
 /** All execution attempts in one task tree, independent of conversation pagination. */
 export interface MatterUsage {
   durationMs: number;
+  humanWaitMs: number;
   running: boolean;
+  waitingForHuman: boolean;
   totalTokens: number;
   unreportedRuns: number;
   byProvider: MatterTokenBreakdown[];

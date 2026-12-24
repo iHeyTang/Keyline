@@ -5680,7 +5680,7 @@
 }
 
 .pp-task-rail-item > .pp-task-rail-preview[popover] {
-  width: 324px;
+  width: 336px;
   max-height: min(440px, calc(100vh - 16px));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -5735,6 +5735,11 @@
   display: flex;
   justify-content: space-between;
   gap: 12px;
+}
+
+.pp-task-preview-totals > div {
+  min-width: 0;
+  white-space: nowrap;
 }
 
 .pp-task-preview-totals > :last-child {
