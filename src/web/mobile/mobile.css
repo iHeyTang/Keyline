@@ -1162,7 +1162,13 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   color: var(--m-purple);
 }
 
-.m-pill.is-danger {
+.m-pill.is-accent {
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+}
+
+.m-pill.is-danger,
+.m-pill.is-error {
   background: var(--m-danger-bg);
   color: var(--m-danger);
 }
@@ -1380,6 +1386,249 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   text-align: center;
 }
 
+/* ---------- Expandable Thread System Notices ---------- */
+.m-sys-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+
+.m-sys-notice-trigger,
+.m-sys-notice-static {
+  appearance: none;
+  border: 0.5px solid var(--m-hairline);
+  background: var(--m-surface-subtle);
+  color: var(--m-text-2);
+  max-width: 100%;
+  min-height: 30px;
+  padding: 5px 11px;
+  border-radius: 9px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 5px 6px;
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.m-sys-notice-trigger {
+  cursor: pointer;
+}
+
+.m-sys-notice-trigger:active {
+  background: var(--m-row-press);
+}
+
+.m-sys-notice[data-tone="warn"] :is(.m-sys-notice-trigger, .m-sys-notice-static) {
+  border-color: color-mix(in srgb, var(--m-warn) 28%, transparent);
+}
+
+.m-sys-notice[data-tone="error"] :is(.m-sys-notice-trigger, .m-sys-notice-static) {
+  border-color: color-mix(in srgb, var(--m-danger) 28%, transparent);
+}
+
+.m-sys-notice-actor {
+  color: var(--m-text);
+  font-weight: 560;
+}
+
+.m-sys-notice-label {
+  color: var(--m-text-2);
+  overflow-wrap: anywhere;
+}
+
+.m-sys-notice-note {
+  color: var(--m-text-3);
+  overflow-wrap: anywhere;
+}
+
+.m-sys-notice-time {
+  color: var(--m-text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-sys-notice-chev {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+  color: var(--m-text-3);
+  transition: transform 140ms ease;
+}
+
+.m-sys-notice-chev[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+.m-sys-notice-detail {
+  width: 100%;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 0.5px solid var(--m-hairline);
+  background: var(--m-surface-subtle);
+  color: var(--m-text-2);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-align: left;
+}
+
+.m-thread-item-title {
+  margin-bottom: 6px;
+  font-size: var(--m-font-summary);
+  font-weight: 600;
+  color: var(--m-text);
+  line-height: 1.4;
+}
+
+.m-thread-to-chip {
+  font-size: var(--m-font-meta);
+  color: var(--m-text-2);
+  white-space: nowrap;
+}
+
+.m-terminal-note {
+  margin: 6px 0 0;
+  font-size: var(--m-font-summary);
+  color: var(--m-text-2);
+  line-height: 1.48;
+}
+
+/* ---------- Mobile Recovery Card (Failed / Interrupted / Stopped) ---------- */
+.m-recovery-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 13px;
+  border-radius: var(--m-radius-card);
+  border: 0.5px solid var(--m-hairline-strong);
+  background: var(--m-surface-subtle);
+  text-align: left;
+}
+
+.m-recovery-card[data-tone="error"] {
+  border-color: color-mix(in srgb, var(--m-danger) 28%, var(--m-hairline-strong));
+}
+
+.m-recovery-card[data-tone="warn"] {
+  border-color: color-mix(in srgb, var(--m-warn) 30%, var(--m-hairline-strong));
+}
+
+.m-recovery-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.m-recovery-title {
+  font-size: var(--m-font-summary);
+  font-weight: 600;
+  color: var(--m-text);
+  line-height: 1.38;
+}
+
+.m-recovery-desc {
+  margin: 0;
+  font-size: var(--m-font-summary);
+  line-height: 1.5;
+  color: var(--m-text-2);
+  overflow-wrap: anywhere;
+}
+
+.m-recovery-details {
+  font-size: 12px;
+  color: var(--m-text-2);
+}
+
+.m-recovery-details summary {
+  cursor: pointer;
+  color: var(--m-text-2);
+  font-weight: 520;
+  padding: 2px 0;
+}
+
+.m-recovery-details pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 0.5px solid var(--m-code-border);
+  background: var(--m-code-bg);
+  color: var(--m-text-2);
+  font-family: var(--keyline-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11.5px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.m-recovery-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* ---------- Queued Follow-ups Dock Above Composer ---------- */
+.m-queue-dock {
+  flex: none;
+  margin: 0 12px;
+  padding: 8px 11px;
+  border-radius: 11px;
+  border: 0.5px solid var(--m-hairline-strong);
+  background: var(--m-surface-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.m-queue-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--m-text-2);
+}
+
+.m-queue-dock-head > span:first-child {
+  font-weight: 600;
+  color: var(--m-text);
+}
+
+.m-queue-dock-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.m-queue-dock-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: var(--m-font-summary);
+  color: var(--m-text);
+}
+
+.m-queue-dock-text {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .m-trace-toggle {
   appearance: none;
   border: 0;
@@ -1544,6 +1793,69 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   text-decoration: underline;
   text-decoration-color: var(--m-text-3);
   text-underline-offset: 2px;
+}
+
+.m-md a.m-md-internal-link:where(:not(.a2ui-root *)) {
+  color: var(--m-accent);
+  text-decoration-color: color-mix(in srgb, var(--m-accent) 45%, transparent);
+}
+
+.m-md-disclosure {
+  margin: 8px 0;
+  border-radius: 10px;
+  border: 0.5px solid var(--m-hairline-strong);
+  background: var(--m-surface-subtle);
+  overflow: hidden;
+}
+
+.m-md-disclosure-trigger {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 11px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  color: var(--m-text);
+  font-size: var(--m-font-summary);
+  font-weight: 540;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.m-md-disclosure-trigger:active {
+  background: var(--m-row-press);
+}
+
+.m-md-disclosure-chevron {
+  flex: none;
+  color: var(--m-text-2);
+  font-size: 15px;
+  line-height: 1;
+  transition: transform 140ms ease;
+}
+
+.m-md-disclosure[data-open="true"] .m-md-disclosure-chevron {
+  transform: rotate(90deg);
+}
+
+.m-md-disclosure-title {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.m-md-disclosure-body {
+  padding: 9px 12px 11px;
+  border-top: 0.5px solid var(--m-hairline);
+  background: var(--m-canvas);
+}
+
+.m-md-disclosure-body > .m-md {
+  font-size: var(--m-font-summary);
 }
 
 .m-md code:where(:not(.a2ui-root *)) {

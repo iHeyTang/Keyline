@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type {
+  AgentProfile,
+  ApprovalRequest,
   ConversationMessage,
   Run,
   Snapshot,
@@ -7,11 +9,10 @@ import type {
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { MobileCardInteraction } from "./mobile-card-context.ts";
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
-import { AI_ACCOUNT_LIMIT } from "../../../packages/agent/service-entitlements.ts";
-import { KEYLINE_RUNTIME_ID } from "../../../packages/agent/runtime-catalog.ts";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { selectChannelPendingApprovals } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
+import { buildDirectChatResumePrompt } from "../../shared/runtime-recovery.ts";
 import { formatLiveChatPhaseLabel, reconcileEffectiveLiveRuns, resolveChannelLiveChatRun } from "../../panels/partner-sidebar-status.ts";
 import { useMobileRefresh } from "./mobile-refresh.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
@@ -22,6 +23,7 @@ import {
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
+  MobileRecoveryCard,
   RefreshIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
@@ -29,6 +31,184 @@ import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 import { MobileAssistantMessage } from "./MobileExecutionTrace.tsx";
 import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
+
+export function MobilePartnerChatStream({
+  target,
+  agent,
+  store,
+  messages,
+  runsById,
+  latestRun,
+  latestRunId,
+  activeRuns,
+  channelApprovals,
+  isRunning,
+  hasOptimistic,
+  historyControl,
+  onRecoverRun,
+}: {
+  target: MobileChatTarget;
+  agent?: AgentProfile;
+  store: MobileWorkspaceStore;
+  messages: readonly ConversationMessage[];
+  runsById: ReadonlyMap<string, Run>;
+  latestRun?: Run;
+  latestRunId?: string;
+  activeRuns: readonly Run[];
+  channelApprovals: readonly ApprovalRequest[];
+  isRunning: boolean;
+  hasOptimistic: boolean;
+  historyControl?: ReactNode;
+  onRecoverRun?: (run: Run, originalUserText: string) => Promise<void> | void;
+}) {
+  const { tr } = useI18n();
+  const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
+  const executionTraceForChat = (run: Run) => ({
+    runId: run.id,
+    scope: { channelId: target.channelId },
+    count: run.traceCount,
+    cliLogCount: run.cliLogCount,
+    tools: run.tools,
+    thinking: run.thinking,
+  });
+
+  const latestRunOriginalPrompt = useMemo(() => {
+    if (!latestRun) return "";
+    return messages
+      .filter((m) => m.runId === latestRun.id && m.role === "user")
+      .map((m) => m.text.trim())
+      .filter(Boolean)
+      .join("\n");
+  }, [latestRun, messages]);
+
+  const showLatestRecovery = !isRunning
+    && !hasOptimistic
+    && Boolean(latestRun)
+    && (latestRun!.status === "failed" || latestRun!.status === "interrupted" || latestRun!.status === "stopped");
+  const canRetryLatest = Boolean(
+    showLatestRecovery
+    && store.workstationOnline
+    && channelApprovals.length === 0
+    && onRecoverRun
+    && (latestRun!.status !== "stopped" || Boolean(latestRunOriginalPrompt)),
+  );
+
+  return (
+    <>
+      {historyControl}
+      {messages.map((msg, idx) => {
+        const attachments = (msg.attachments?.length ?? 0) > 0 && (
+          <div className="m-att-list">
+            {msg.attachments.map((att) => (
+              <button
+                key={att.id}
+                type="button"
+                className="m-att-chip"
+                onClick={() => { void store.downloadArtifact(att.id, att.name); }}
+              >
+                <span>📎 {att.name}</span>
+              </button>
+            ))}
+          </div>
+        );
+        const time = formatMobileTime(msg.createdAt);
+        const run = msg.runId ? runsById.get(msg.runId) : undefined;
+        const isLastMsgOfRun = Boolean(msg.runId) && messages[idx + 1]?.runId !== msg.runId;
+        const showHistoricalRunError = Boolean(
+          isLastMsgOfRun
+          && run
+          && run.id !== latestRun?.id
+          && (
+            run.status === "failed"
+            || ((run.status === "interrupted" || run.status === "stopped") && msg.role === "user")
+          ),
+        );
+
+        if (msg.role === "user") {
+          return (
+            <Fragment key={msg.id}>
+              <div className="m-msg-row is-user">
+                <div className="m-msg-meta">
+                  <strong>{tr("你", "You")}</strong>
+                  <time>{time}</time>
+                </div>
+                <div className="m-bubble-user">
+                  <div>{msg.text}</div>
+                  {attachments}
+                </div>
+              </div>
+              {showHistoricalRunError && run && (run.status === "failed" || run.status === "interrupted" || run.status === "stopped") && (
+                <MobileRecoveryCard status={run.status} error={run.error} canRetry={false} />
+              )}
+            </Fragment>
+          );
+        }
+
+        const sender = msg.senderAgentId ? store.agentsById.get(msg.senderAgentId) : agent;
+        return (
+          <Fragment key={msg.id}>
+            <MobileAssistantMessage
+              author={(
+                <>
+                  <PartnerAvatar agent={sender} size="xs" />
+                  <strong>{sender?.name || target.title}</strong>
+                </>
+              )}
+              time={time}
+              trace={run ? executionTraceForChat(run) : undefined}
+            >
+              <MobileMarkdown
+                text={msg.text}
+                streaming={run?.status === "running" && msg === lastMsg}
+                superseded={msg.role !== "assistant" || msg !== lastMsg || msg.runId !== latestRunId}
+              />
+              {attachments}
+            </MobileAssistantMessage>
+            {showHistoricalRunError && run && run.status === "failed" && (
+              <MobileRecoveryCard status="failed" error={run.error} canRetry={false} />
+            )}
+          </Fragment>
+        );
+      })}
+
+      {showLatestRecovery && latestRun && (latestRun.status === "failed" || latestRun.status === "interrupted" || latestRun.status === "stopped") && (
+        <MobileRecoveryCard
+          status={latestRun.status}
+          error={latestRun.error}
+          canRetry={canRetryLatest}
+          onRetry={canRetryLatest && onRecoverRun ? () => onRecoverRun(latestRun, latestRunOriginalPrompt) : undefined}
+        />
+      )}
+
+      {activeRuns.map((run) => {
+        const activeTool = [...(run.tools ?? [])].reverse().find((tool) => tool.status === "running");
+        const phase = formatLiveChatPhaseLabel(run.phase);
+        return (
+          <MobileAssistantMessage
+            key={run.id}
+            author={(
+              <>
+                <PartnerAvatar agent={agent} size="xs" dotState="busy" />
+                <strong>{target.title}</strong>
+              </>
+            )}
+            time={activeTool ? `${phase} · ${activeTool.label || activeTool.name}` : phase}
+            trace={executionTraceForChat(run)}
+          >
+            {run.draftText?.trim() ? (
+              <MobileMarkdown text={run.draftText} streaming />
+            ) : (
+              <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                <span className="m-spinner is-sm" />
+                <span>{tr("正在思考并处理中…", "Thinking and working…")}</span>
+              </div>
+            )}
+          </MobileAssistantMessage>
+        );
+      })}
+    </>
+  );
+}
 
 function withEarlierSnapshot(earlier: Snapshot, latest: Snapshot): Snapshot {
   const latestRunIds = new Set(latest.runs.map((run) => run.id));
@@ -158,8 +338,8 @@ export function MobilePartnerChat({
 
   const isChatReady = !loading;
   const lastMsg = messages.length > 0 ? messages[messages.length - 1] : undefined;
-  const latestRun = lastMsg?.runId ? runsById.get(lastMsg.runId) : undefined;
-  const latestRunId = snapshot?.runs?.at(-1)?.id ?? lastMsg?.runId;
+  const latestRun = snapshot?.runs?.at(-1) ?? (lastMsg?.runId ? runsById.get(lastMsg.runId) : undefined);
+  const latestRunId = latestRun?.id ?? lastMsg?.runId;
 
   const viewedChannel = useMemo(
     () => store.channels.find((c) => c.id === target.channelId),
@@ -251,21 +431,27 @@ export function MobilePartnerChat({
     }
   };
 
+  const handleRecoverRun = async (failedRun: Run, originalUserText: string) => {
+    const prompt = failedRun.status === "stopped"
+      ? originalUserText.trim()
+      : buildDirectChatResumePrompt(failedRun.status === "failed" ? "failed" : "interrupted", originalUserText);
+    if (!prompt) return;
+    try {
+      await handleSend(prompt, []);
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("重试失败，请稍后重试", "Failed to retry"),
+        "error",
+      );
+    }
+  };
+
   const cardInteraction: MatterReplyInteractionState = {
     busy: !active || !store.workstationOnline || isRunning
       || refreshing || optimisticMsgs.length > 0 || channelApprovals.length > 0,
     onSendPrompt: prompt => handleSend(prompt, []),
     onPrefillPrompt: prompt => prefillRef.current?.(prompt),
   };
-
-  const executionTraceForChat = (run: Run) => ({
-    runId: run.id,
-    scope: { channelId: target.channelId },
-    count: run.traceCount,
-    cliLogCount: run.cliLogCount,
-    tools: run.tools,
-    thinking: run.thinking,
-  });
 
   const quickPrompts = [
     tr("帮我总结一下当前项目的最近进展", "Summarize recent progress on this project"),
@@ -326,7 +512,7 @@ export function MobilePartnerChat({
             <span className="m-spinner" />
             <p>{tr("正在加载对话记录…", "Loading conversation…")}</p>
           </div>
-        ) : messages.length === 0 && activeRuns.length === 0 ? (
+        ) : messages.length === 0 && activeRuns.length === 0 && (snapshot?.runs?.length ?? 0) === 0 ? (
           <div className="m-empty">
             <PartnerAvatar agent={agent} size="lg" />
             <h3>{target.title}</h3>
@@ -355,95 +541,21 @@ export function MobilePartnerChat({
           </div>
         ) : (
           <MobileCardInteraction.Provider value={cardInteraction}>
-            {history.control}
-            {messages.map((msg) => {
-              const attachments = (msg.attachments?.length ?? 0) > 0 && (
-                <div className="m-att-list">
-                  {msg.attachments.map((att) => (
-                    <button
-                      key={att.id}
-                      type="button"
-                      className="m-att-chip"
-                      onClick={() => { void store.downloadArtifact(att.id, att.name); }}
-                    >
-                      <span>📎 {att.name}</span>
-                    </button>
-                  ))}
-                </div>
-              );
-              const time = formatMobileTime(msg.createdAt);
-
-              if (msg.role === "user") {
-                return (
-                  <div key={msg.id} className="m-msg-row is-user">
-                    <div className="m-msg-meta">
-                      <strong>{tr("你", "You")}</strong>
-                      <time>{time}</time>
-                    </div>
-                    <div className="m-bubble-user">
-                      <div>{msg.text}</div>
-                      {attachments}
-                    </div>
-                  </div>
-                );
-              }
-
-              const run = msg.runId ? runsById.get(msg.runId) : undefined;
-              const sender = msg.senderAgentId ? store.agentsById.get(msg.senderAgentId) : agent;
-              return (
-                <MobileAssistantMessage
-                  key={msg.id}
-                  author={(
-                    <>
-                      <PartnerAvatar agent={sender} size="xs" />
-                      <strong>{sender?.name || target.title}</strong>
-                    </>
-                  )}
-                  time={time}
-                  trace={run ? executionTraceForChat(run) : undefined}
-                >
-                  <MobileMarkdown
-                    text={msg.text}
-                    streaming={run?.status === "running" && msg === lastMsg}
-                    superseded={msg.role !== "assistant" || msg !== lastMsg || msg.runId !== latestRunId}
-                  />
-                  {attachments}
-                </MobileAssistantMessage>
-              );
-            })}
-
-            {!isRunning && latestRun?.status === "failed" && latestRun.error === AI_ACCOUNT_LIMIT &&
-              latestRun.runtimeProviderId === KEYLINE_RUNTIME_ID && (
-                <div className="m-bubble-system">
-                  <div>{tr("Keyline AI 剩余额度不足，请缩短上下文或等待额度重置。", "Insufficient Keyline AI allowance. Shorten the context or wait for a reset.")}</div>
-                </div>
-              )}
-            {activeRuns.map((run) => {
-              const activeTool = [...(run.tools ?? [])].reverse().find((tool) => tool.status === "running");
-              const phase = formatLiveChatPhaseLabel(run.phase);
-              return (
-                <MobileAssistantMessage
-                  key={run.id}
-                  author={(
-                    <>
-                      <PartnerAvatar agent={agent} size="xs" dotState="busy" />
-                      <strong>{target.title}</strong>
-                    </>
-                  )}
-                  time={activeTool ? `${phase} · ${activeTool.label || activeTool.name}` : phase}
-                  trace={executionTraceForChat(run)}
-                >
-                  {run.draftText?.trim() ? (
-                    <MobileMarkdown text={run.draftText} streaming />
-                  ) : (
-                    <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
-                      <span className="m-spinner is-sm" />
-                      <span>{tr("正在思考并处理中…", "Thinking and working…")}</span>
-                    </div>
-                  )}
-                </MobileAssistantMessage>
-              );
-            })}
+            <MobilePartnerChatStream
+              target={target}
+              agent={agent}
+              store={store}
+              messages={messages}
+              runsById={runsById}
+              latestRun={latestRun}
+              latestRunId={latestRunId}
+              activeRuns={activeRuns}
+              channelApprovals={channelApprovals}
+              isRunning={isRunning}
+              hasOptimistic={optimisticMsgs.length > 0}
+              historyControl={history.control}
+              onRecoverRun={handleRecoverRun}
+            />
           </MobileCardInteraction.Provider>
         )}
             {channelApprovals.map((ap) => (

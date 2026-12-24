@@ -1,15 +1,21 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type {
+  ApprovalRequest,
   Artifact,
+  BackgroundTask,
   MatterDocument,
+  MatterInteractionState,
   MatterRunSummary,
+  MatterSummary,
   MatterXray,
 } from "../../../packages/agent/protocol.ts";
-import { MobileCardInteraction } from "./mobile-card-context.ts";
+import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-context.ts";
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
+import { agentInternalLink } from "../../panels/agent-links.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
 import { useI18n } from "../../shared/i18n.ts";
+import { dedupeTurnArtifacts } from "../../shared/matter-artifacts.ts";
 import {
   canMarkMatterComplete,
   canShelveMatter,
@@ -19,10 +25,26 @@ import {
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
 import { withLatestViewReceipt, deliveryJumpState, loadedDeliveryKey, missingTargetLabel, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import {
-  buildMatterThreadModel, isActiveFollowupItem, isBossInstructionItem, resolveMatterRootTurnAgentId,
+  extractMatterQueueDockState,
+  isSwitchingFollowupTimelineItem,
+  resolveFollowupTimelineStatus,
+  stripLegacyAttachmentDisplayText,
+} from "../../shared/matter-queue-dock.ts";
+import {
+  buildMatterThreadModel,
+  resolveMatterRootTurnAgentId,
   type MatterRunTraceSegment,
+  type MatterThreadModel,
 } from "../../shared/matter-thread-order.ts";
-import { hasSubsequentConversationAfter } from "../../shared/matter-thread-presentation.ts";
+import {
+  classifyMatterTimelineItem,
+  collectFoldedRunApprovals,
+  hasSubsequentConversationAfter,
+  resolveRootInterimBody,
+  type MatterTimelinePresentation,
+  type MatterTimelinePresentationContext,
+  type SystemNoticeTone,
+} from "../../shared/matter-thread-presentation.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { useMobileRefresh } from "./mobile-refresh.ts";
 import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
@@ -42,6 +64,7 @@ import {
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
+  MobileRecoveryCard,
   MoreIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
@@ -50,6 +73,595 @@ import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 import { MobileAssistantMessage, MobileExecutionTrace } from "./MobileExecutionTrace.tsx";
 import { useMobileConversationHistory } from "./mobile-conversation-history.tsx";
 import { mergeMatterThreadPage, mergeMatterThreadRefresh } from "../../shared/matter-thread-page.ts";
+
+type SystemNoticePresentation = Extract<MatterTimelinePresentation, { kind: "system_notice" }>;
+
+function noticeTonePillClass(tone: SystemNoticeTone): string {
+  switch (tone) {
+    case "ready": return "is-ready";
+    case "warn": return "is-warn";
+    case "error": return "is-danger";
+    case "purple": return "is-purple";
+    case "accent": return "is-accent";
+    case "muted":
+    default:
+      return "is-muted";
+  }
+}
+
+function MobileSystemNoticeRow({ notice }: { notice: SystemNoticePresentation }) {
+  const { tr } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+  const detailText = notice.detail?.trim() ?? "";
+  const canExpand = Boolean(detailText);
+  const timeText = formatMobileTime(notice.displayAt);
+  const inline = (
+    <>
+      {notice.badge && (
+        <span className={`m-pill ${noticeTonePillClass(notice.badge.tone)}`}>
+          {notice.badge.label}
+        </span>
+      )}
+      {notice.actorText && <strong className="m-sys-notice-actor">{notice.actorText}</strong>}
+      <span className="m-sys-notice-label">{notice.label}</span>
+      {notice.note && <span className="m-sys-notice-note">· {notice.note}</span>}
+      {timeText && <time className="m-sys-notice-time">{timeText}</time>}
+      {canExpand && (
+        <span className="m-sys-notice-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+      )}
+    </>
+  );
+
+  return (
+    <div className="m-sys-notice" data-tone={notice.tone} role="status">
+      {canExpand ? (
+        <button
+          type="button"
+          className="m-sys-notice-trigger"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {inline}
+        </button>
+      ) : (
+        <div className="m-sys-notice-static">{inline}</div>
+      )}
+      {expanded && canExpand && (
+        <div className="m-sys-notice-detail" role="region" aria-label={tr("通知详情", "Notice details")}>
+          {detailText}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function MobileMatterThread({
+  taskId,
+  matter,
+  xray,
+  threadModel,
+  presentationCtx,
+  inputArtifactsById,
+  artifactsById,
+  pendingDecisions,
+  interactionState,
+  queued,
+  isRunning,
+  summary,
+  sidebarStatusLabel,
+  store,
+  target,
+  approvalTarget,
+  historyControl,
+  onOpenLink,
+  onRetryTask,
+  onApprovalResolved,
+}: {
+  taskId: string;
+  matter: MatterSummary | null;
+  xray: MatterXray | null;
+  threadModel: MatterThreadModel | null;
+  presentationCtx: MatterTimelinePresentationContext;
+  inputArtifactsById: ReadonlyMap<string, Artifact>;
+  artifactsById: ReadonlyMap<string, Artifact>;
+  pendingDecisions: readonly ApprovalRequest[];
+  interactionState: MatterInteractionState;
+  queued: boolean;
+  isRunning: boolean;
+  summary: string;
+  sidebarStatusLabel?: string;
+  store: MobileWorkspaceStore;
+  target?: MatterAttentionTarget;
+  approvalTarget?: RefObject<HTMLDivElement | null>;
+  historyControl?: ReactNode;
+  onOpenLink?: (href: string) => void;
+  onRetryTask?: (targetTaskId: string) => Promise<void> | void;
+  onApprovalResolved?: (approvalId: string) => void;
+}) {
+  const { tr } = useI18n();
+  const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
+  const owner = store.agentsById.get(ownerId);
+  const rootRun = matter ? xray?.runsByTask?.[matter.task.id] : undefined;
+  const rootActorId = matter ? resolveMatterRootTurnAgentId(matter, rootRun) : ownerId;
+  const rootActor = store.agentsById.get(rootActorId);
+  const hasRootReportAuthor = Boolean(rootRun?.agentId || matter?.task.assigneeAgentId);
+  const matterDocs = xray?.documents ?? [];
+  const rootStatus = matter?.task.status;
+  const isRootActive = rootStatus === "queued" || rootStatus === "running";
+  const isRootFailed = rootStatus === "failed";
+  const isRootStopped = rootStatus === "stopped";
+  const isRootInterrupted = rootStatus === "interrupted";
+  const isRootIncompleteTerminal = isRootFailed || isRootStopped || isRootInterrupted;
+
+  const executionTrace = (run?: MatterRunSummary, segment?: MatterRunTraceSegment) => ({
+    runId: run?.runId,
+    scope: { taskId },
+    count: run?.traceCount,
+    cliLogCount: run?.cliLogCount,
+    tools: segment?.tools,
+    thinking: segment?.thinking,
+  });
+
+  const renderArtifactChips = (arts: readonly Artifact[]) => (
+    arts.length > 0 ? (
+      <div className="m-att-list">
+        {arts.map((art) => (
+          <button
+            key={art.id}
+            type="button"
+            className="m-att-chip"
+            disabled={!store.workstationOnline}
+            onClick={() => { void store.downloadArtifact(art.id, art.name); }}
+          >
+            <span>📎 {art.name}</span>
+          </button>
+        ))}
+      </div>
+    ) : null
+  );
+
+  const rootInputArtifacts = xray?.inputArtifacts ?? [];
+  const rootPromptText = matter?.task.text
+    ? stripLegacyAttachmentDisplayText(matter.task.text, rootInputArtifacts.length > 0)
+    : "";
+
+  return (
+    <>
+      {historyControl}
+      {matter && (rootPromptText || rootInputArtifacts.length > 0) && xray?.threadPage?.rootTurnIncluded !== false && (
+        <div className="m-msg-row is-user">
+          <div className="m-msg-meta">
+            <span>{tr("你", "You")}</span>
+            <time>{formatMobileTime(matter.task.createdAt)}</time>
+          </div>
+          <div className="m-bubble-user">
+            {rootPromptText && <div>{rootPromptText}</div>}
+            {renderArtifactChips(rootInputArtifacts)}
+          </div>
+        </div>
+      )}
+
+      {threadModel?.entries.map((entry, entryIndex, entries) => {
+        if (entry.kind === "root_report" && matter?.task.result?.text) {
+          const rootReportArtifacts = dedupeTurnArtifacts(
+            matter.task.result.artifacts ?? [],
+            { replyText: matter.task.result.text, matterDocs },
+          );
+          const showRootRecovery = isRootIncompleteTerminal
+            && !threadModel.hasFollowupAfterRoot
+            && interactionState === "needs_review";
+          const rootResultPill = isRootInterrupted
+            ? { label: tr("中断前进展", "Before interruption"), tone: "is-warn" }
+            : isRootStopped
+              ? { label: tr("停止前输出", "Before stop"), tone: "is-muted" }
+              : isRootFailed
+                ? { label: tr("失败前输出", "Before failure"), tone: "is-danger" }
+                : null;
+          return (
+            <MobileAssistantMessage
+              key={entry.id}
+              author={(hasRootReportAuthor || rootResultPill) && (
+                <>
+                  {hasRootReportAuthor && (
+                    <>
+                      <PartnerAvatar agent={rootActor} size="xs" />
+                      <strong>{rootActor?.name ?? rootActorId}</strong>
+                    </>
+                  )}
+                  {rootResultPill && <span className={`m-pill ${rootResultPill.tone}`}>{rootResultPill.label}</span>}
+                </>
+              )}
+              time={formatMobileTime(entry.at)}
+              trace={executionTrace(rootRun, entry.runSegment)}
+            >
+              <MobileMarkdown
+                text={matter.task.result.text}
+                streaming={isRootActive}
+                superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(entries, entryIndex)}
+                onOpenLink={onOpenLink}
+              />
+              {showRootRecovery ? (
+                <div style={{ marginTop: 10 }}>
+                  <MobileRecoveryCard
+                    status={isRootFailed ? "failed" : isRootInterrupted ? "interrupted" : "stopped"}
+                    error={matter.task.error}
+                    canRetry={store.workstationOnline && Boolean(onRetryTask)}
+                    onRetry={onRetryTask ? () => onRetryTask(matter.task.id) : undefined}
+                  />
+                </div>
+              ) : isRootIncompleteTerminal ? (
+                <p className="m-terminal-note" role="status">
+                  {matter.task.error?.trim() || (
+                    isRootInterrupted
+                      ? tr("任务因应用关闭或重启而中断，以上为中断前的阶段进展。", "Task was interrupted. Above is the progress before interruption.")
+                      : isRootStopped
+                        ? tr("已停止本轮回复，可继续补充指示或重试。", "Stopped this reply. You can add instructions or retry.")
+                        : tr("任务未能完成，以上为失败前的阶段输出。", "Task could not be completed. Above is the output before failure.")
+                  )}
+                </p>
+              ) : null}
+              {renderArtifactChips(rootReportArtifacts)}
+            </MobileAssistantMessage>
+          );
+        }
+
+        if (entry.kind === "root_interim") {
+          if (queued || !store.workstationOnline) {
+            return (
+              <div key={entry.id} className="m-bubble-system">
+                {summary || tr("电脑离线，暂时无法查看实时进度。", "This computer is offline. Live progress is unavailable.")}
+              </div>
+            );
+          }
+          const rootInterimBody = resolveRootInterimBody({
+            isRootActive,
+            hasRootRun: Boolean(rootRun),
+            taskStatus: rootStatus ?? "running",
+            bossSummary: summary,
+          });
+          return (
+            <MobileAssistantMessage
+              key={entry.id}
+              author={(
+                <>
+                  <PartnerAvatar agent={rootActor} size="xs" />
+                  <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                </>
+              )}
+              time={sidebarStatusLabel}
+              trace={executionTrace(rootRun, entry.runSegment)}
+            >
+              {rootInterimBody?.kind === "summary" ? (
+                <MobileMarkdown
+                  text={rootInterimBody.text}
+                  streaming={isRunning}
+                  onOpenLink={onOpenLink}
+                />
+              ) : (isRootActive || isRunning) ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                  <span className="m-spinner is-sm" />
+                  <span>
+                    {rootInterimBody?.text || tr("正在处理中…", "Processing…")}
+                  </span>
+                </div>
+              ) : null}
+            </MobileAssistantMessage>
+          );
+        }
+
+        if (entry.kind === "root_terminal") {
+          const canRetryRoot = !threadModel.hasFollowupAfterRoot
+            && interactionState === "needs_review"
+            && store.workstationOnline
+            && Boolean(onRetryTask);
+          return (
+            <MobileAssistantMessage
+              key={entry.id}
+              author={(
+                <>
+                  <PartnerAvatar agent={rootActor} size="xs" />
+                  <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                </>
+              )}
+              time={formatMobileTime(entry.at)}
+              trace={executionTrace(rootRun, entry.runSegment)}
+            >
+              <MobileRecoveryCard
+                status={isRootFailed ? "failed" : isRootInterrupted ? "interrupted" : "stopped"}
+                error={matter?.task.error}
+                canRetry={canRetryRoot}
+                onRetry={onRetryTask && matter ? () => onRetryTask(matter.task.id) : undefined}
+              />
+            </MobileAssistantMessage>
+          );
+        }
+
+        if (entry.kind === "run_segment") {
+          return (
+            <div key={entry.id} className="m-msg-row is-assistant">
+              <MobileExecutionTrace key={entry.runSummary.runId} {...executionTrace(entry.runSummary, entry.segment)} />
+            </div>
+          );
+        }
+
+        if (entry.kind === "timeline") {
+          const item = entry.item;
+          const presentation = classifyMatterTimelineItem(item, presentationCtx);
+
+          if (presentation.kind === "hidden") {
+            return null;
+          }
+
+          if (presentation.kind === "system_notice") {
+            return <MobileSystemNoticeRow key={entry.id} notice={presentation} />;
+          }
+
+          if (presentation.kind === "user_bubble") {
+            const userAttachments = (item.artifactIds ?? [])
+              .map((id) => inputArtifactsById.get(id) ?? artifactsById.get(id))
+              .filter((a): a is Artifact => Boolean(a));
+            const userText = stripLegacyAttachmentDisplayText(
+              item.body || item.title,
+              userAttachments.length > 0,
+              item.metadata?.emptyText === true,
+            );
+            const displayAt = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
+            const deliveryMode = typeof item.metadata?.deliveryMode === "string" ? item.metadata.deliveryMode : undefined;
+            if (!userText.trim() && userAttachments.length === 0) return null;
+            return (
+              <div key={entry.id} className="m-msg-row is-user">
+                <div className="m-msg-meta">
+                  <span>{tr("你", "You")}</span>
+                  {deliveryMode === "steer" && (
+                    <span className="m-pill is-accent">{tr("已实时插话", "Steered live")}</span>
+                  )}
+                  {deliveryMode === "interrupt" && (
+                    <span className="m-pill is-accent">{tr("已立即插入", "Inserted now")}</span>
+                  )}
+                  <time>{formatMobileTime(displayAt)}</time>
+                </div>
+                <div className="m-bubble-user">
+                  {userText.trim() && <div>{userText}</div>}
+                  {renderArtifactChips(userAttachments)}
+                </div>
+              </div>
+            );
+          }
+
+          if (presentation.kind === "followup") {
+            const sender = item.fromAgentId ? store.agentsById.get(item.fromAgentId) : owner;
+            const authorName = sender?.name ?? owner?.name ?? tr("负责伙伴", "Lead Partner");
+            const followupStatus = resolveFollowupTimelineStatus(item);
+            const isFollowupActive = followupStatus === "queued" || followupStatus === "running";
+            const isFollowupSwitching = followupStatus === "queued" && isSwitchingFollowupTimelineItem(item);
+            const isFollowupInterrupted = followupStatus === "interrupted";
+            const isFollowupStopped = followupStatus === "stopped";
+            const isFollowupFailed = followupStatus === "failed";
+            const isFollowupIncompleteTerminal = isFollowupInterrupted || isFollowupStopped || isFollowupFailed;
+            const followupRun = item.taskId ? xray?.runsByTask?.[item.taskId] : undefined;
+            const followupBody = (item.body ?? "").trim();
+            const followupError = typeof item.metadata?.error === "string" ? item.metadata.error : followupRun?.error;
+            const followupDisplayAt = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
+            const hasSubsequent = hasSubsequentConversationAfter(entries, entryIndex);
+            const attachedArts = dedupeTurnArtifacts(
+              (item.artifactIds ?? [])
+                .map((id) => artifactsById.get(id))
+                .filter((a): a is Artifact => Boolean(a)),
+              { replyText: item.body, matterDocs },
+            );
+            const followupPill = isFollowupSwitching
+              ? { label: tr("切换中", "Switching"), tone: "is-accent" }
+              : followupStatus === "queued"
+                ? { label: tr("排队中", "Queued"), tone: "is-muted" }
+                : followupStatus === "running" && !followupRun
+                  ? { label: tr("执行中", "Running"), tone: "is-accent" }
+                  : isFollowupInterrupted && followupBody
+                    ? { label: tr("中断前进展", "Before interruption"), tone: "is-warn" }
+                    : isFollowupStopped && followupBody
+                      ? { label: tr("停止前输出", "Before stop"), tone: "is-muted" }
+                      : isFollowupFailed && followupBody
+                        ? { label: tr("失败前输出", "Before failure"), tone: "is-danger" }
+                        : null;
+            if (!followupBody && !isFollowupActive && !isFollowupIncompleteTerminal && attachedArts.length === 0 && !followupRun) {
+              return null;
+            }
+            const showFollowupRecovery = isFollowupIncompleteTerminal
+              && Boolean(item.taskId)
+              && !hasSubsequent
+              && interactionState === "needs_review";
+            return (
+              <MobileAssistantMessage
+                key={entry.id}
+                author={(
+                  <>
+                    <PartnerAvatar agent={sender} size="xs" />
+                    <strong>{authorName}</strong>
+                    {followupPill && <span className={`m-pill ${followupPill.tone}`}>{followupPill.label}</span>}
+                  </>
+                )}
+                time={isFollowupActive ? "" : formatMobileTime(followupDisplayAt)}
+                trace={executionTrace(followupRun, entry.runSegment)}
+              >
+                {followupBody ? (
+                  <>
+                    <MobileMarkdown
+                      text={item.body}
+                      streaming={isFollowupActive}
+                      superseded={hasSubsequent}
+                      onOpenLink={onOpenLink}
+                    />
+                    {showFollowupRecovery ? (
+                      <div style={{ marginTop: 10 }}>
+                        <MobileRecoveryCard
+                          status={isFollowupFailed ? "failed" : isFollowupInterrupted ? "interrupted" : "stopped"}
+                          error={followupError}
+                          canRetry={store.workstationOnline && Boolean(onRetryTask)}
+                          onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                        />
+                      </div>
+                    ) : isFollowupIncompleteTerminal ? (
+                      <p className="m-terminal-note" role="status">
+                        {followupError?.trim() || (
+                          isFollowupInterrupted
+                            ? tr("因应用关闭或重启而中断，以上为中断前的进展。", "Interrupted. Above is the progress before interruption.")
+                            : isFollowupStopped
+                              ? tr("已停止。", "Stopped.")
+                              : tr("未能完成，以上为失败前的输出。", "Could not complete. Above is the output before failure.")
+                        )}
+                      </p>
+                    ) : null}
+                  </>
+                ) : isFollowupActive ? (
+                  <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                    <span className="m-spinner is-sm" />
+                    <span>
+                      {isFollowupSwitching
+                        ? tr("正在切入你的最新消息…", "Switching to your latest message…")
+                        : followupStatus === "queued"
+                          ? tr("排队等待开始处理…", "Queued to start…")
+                          : tr("正在处理中…", "Processing…")}
+                    </span>
+                  </div>
+                ) : showFollowupRecovery ? (
+                  <MobileRecoveryCard
+                    status={isFollowupFailed ? "failed" : isFollowupInterrupted ? "interrupted" : "stopped"}
+                    error={followupError}
+                    canRetry={store.workstationOnline && Boolean(onRetryTask)}
+                    onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                  />
+                ) : isFollowupIncompleteTerminal ? (
+                  <p className="m-terminal-note" role="status">
+                    {followupError?.trim() || (
+                      isFollowupStopped
+                        ? tr("已停止", "Stopped")
+                        : isFollowupFailed
+                          ? tr("未能顺利完成", "Could not complete")
+                          : tr("运行已中断", "Run interrupted")
+                    )}
+                  </p>
+                ) : null}
+                {renderArtifactChips(attachedArts)}
+              </MobileAssistantMessage>
+            );
+          }
+
+          // `presentation.kind === "agent_message"` (subtask_event, review, peer handoffs / Q&A / setup guides)
+          const fromAgent = item.fromAgentId ? store.agentsById.get(item.fromAgentId) : owner;
+          const toAgent = item.toAgentId ? store.agentsById.get(item.toAgentId) : undefined;
+          const isSubtaskOrReviewTurn = item.kind === "subtask_event";
+          const isReviewTurn = presentation.turnKind === "review";
+          const turnStatus: BackgroundTask["status"] | undefined = presentation.taskStatus;
+          const isTurnActive = isSubtaskOrReviewTurn && (turnStatus === "queued" || turnStatus === "running");
+          const isTurnFailed = isSubtaskOrReviewTurn && turnStatus === "failed";
+          const isTurnStopped = isSubtaskOrReviewTurn && turnStatus === "stopped";
+          const isTurnInterrupted = isSubtaskOrReviewTurn && turnStatus === "interrupted";
+          const isTurnIncompleteTerminal = isTurnFailed || isTurnStopped || isTurnInterrupted;
+          const linkedRun = isSubtaskOrReviewTurn && item.taskId && item.taskId !== matter?.task.id
+            ? xray?.runsByTask?.[item.taskId]
+            : undefined;
+          const rawTurnBody = (item.body ?? "").trim();
+          const bodyText = isSubtaskOrReviewTurn ? rawTurnBody : (rawTurnBody || (item.title ?? "").trim());
+          const normalizedItemTitle = (item.title ?? "").trim();
+          const isRelayTurn = typeof item.metadata?.relayIntent === "string" && item.metadata.relayIntent.length > 0;
+          const redundantReviewTitle = isReviewTurn && normalizedItemTitle === `独立复核：${matter?.task.title ?? ""}`.trim();
+          const showItemTitle = Boolean(
+            normalizedItemTitle
+            && normalizedItemTitle !== bodyText
+            && !redundantReviewTitle
+            && !isRelayTurn
+            && (isSubtaskOrReviewTurn || Boolean(item.body)),
+          );
+          const turnError = typeof item.metadata?.error === "string" ? item.metadata.error : linkedRun?.error;
+          const turnDisplayAt = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
+          const attachedArts = dedupeTurnArtifacts(
+            (item.artifactIds ?? [])
+              .map((id) => artifactsById.get(id))
+              .filter((a): a is Artifact => Boolean(a)),
+            { replyText: bodyText || item.title, matterDocs },
+          );
+          if (!bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun) {
+            return null;
+          }
+          return (
+            <MobileAssistantMessage
+              key={entry.id}
+              author={(
+                <>
+                  <PartnerAvatar agent={fromAgent} size="xs" />
+                  <strong>{fromAgent?.name ?? item.fromAgentId ?? tr("伙伴", "Partner")}</strong>
+                  {toAgent && <span className="m-thread-to-chip">→ {toAgent.name}</span>}
+                  {presentation.badge && (
+                    <span className={`m-pill ${noticeTonePillClass(presentation.badge.tone)}`}>
+                      {presentation.badge.label}
+                    </span>
+                  )}
+                </>
+              )}
+              time={isTurnActive ? "" : formatMobileTime(turnDisplayAt)}
+              trace={executionTrace(linkedRun, entry.runSegment)}
+            >
+              {showItemTitle && <div className="m-thread-item-title">{normalizedItemTitle}</div>}
+              {bodyText ? (
+                <>
+                  <MobileMarkdown
+                    text={bodyText}
+                    streaming={isTurnActive}
+                    superseded={hasSubsequentConversationAfter(entries, entryIndex)}
+                    onOpenLink={onOpenLink}
+                  />
+                  {isTurnIncompleteTerminal && (
+                    <p className="m-terminal-note" role="status">
+                      {turnError?.trim() || (
+                        isTurnInterrupted
+                          ? tr("因应用关闭或重启而中断，以上为中断前的进展。", "Interrupted. Above is the progress before interruption.")
+                          : isTurnStopped
+                            ? tr("已停止。", "Stopped.")
+                            : tr("未能完成，以上为失败前的输出。", "Could not complete. Above is the output before failure.")
+                      )}
+                    </p>
+                  )}
+                </>
+              ) : isTurnActive ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
+                  <span className="m-spinner is-sm" />
+                  <span>
+                    {turnStatus === "queued"
+                      ? tr("排队等待开始处理…", "Queued to start…")
+                      : tr("正在处理中…", "Processing…")}
+                  </span>
+                </div>
+              ) : isTurnIncompleteTerminal ? (
+                <MobileRecoveryCard
+                  status={isTurnFailed ? "failed" : isTurnInterrupted ? "interrupted" : "stopped"}
+                  error={turnError}
+                  canRetry={Boolean(item.taskId) && store.workstationOnline && Boolean(onRetryTask)}
+                  onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                />
+              ) : null}
+              {renderArtifactChips(attachedArts)}
+            </MobileAssistantMessage>
+          );
+        }
+
+        return null;
+      })}
+
+      {pendingDecisions.map((ap) => (
+        <div
+          key={ap.id}
+          ref={target?.kind === "approval" && target.id === ap.id ? approvalTarget : undefined}
+          data-approval-target={target?.kind === "approval" && target.id === ap.id || undefined}
+        >
+          <MobileApprovalCard
+            approval={ap}
+            store={store}
+            onResolved={() => onApprovalResolved?.(ap.id)}
+          />
+        </div>
+      ))}
+    </>
+  );
+}
 
 export function MobileMatterDetail({
   taskId,
@@ -161,7 +773,10 @@ export function MobileMatterDetail({
     { kind: "matter", taskId, channelId: matterChannelId }, current, readXray,
   );
 
-  const matter = useMemo(() => withLatestViewReceipt(xray?.matter, fallbackMatter), [xray?.matter, fallbackMatter]);
+  const matter = useMemo(
+    () => withLatestViewReceipt(xray?.matter, fallbackMatter) ?? null,
+    [xray?.matter, fallbackMatter],
+  );
   const pendingDecisions = useMemo(() => {
     const fromXray = (xray?.decisions ?? []).filter((d) => d.status === "pending");
     const fromStore = store.pendingApprovals.filter(
@@ -195,11 +810,32 @@ export function MobileMatterDetail({
   const summary = useMemo(() => mobileCardSummary(matter?.bossSummary ?? ""), [matter?.bossSummary]);
   const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
   const owner = store.agentsById.get(ownerId);
-  const rootRun = matter ? xray?.runsByTask?.[matter.task.id] : undefined;
-  const rootActorId = matter ? resolveMatterRootTurnAgentId(matter, rootRun) : ownerId;
-  const rootActor = store.agentsById.get(rootActorId);
-  const hasRootReportAuthor = Boolean(rootRun?.agentId || matter?.task.assigneeAgentId);
   const projectName = findProjectName(store.projects, matter?.task.projectId);
+  const workspaceCard = useContext(MobileCardWorkspace);
+
+  const handleOpenMatterLink = useCallback((href: string) => {
+    const link = agentInternalLink(href);
+    if (link?.kind === "doc") {
+      const matched = xray?.documents?.find((d) => d.id === link.id);
+      if (matched) {
+        void openDocument(matched);
+        return;
+      }
+    }
+    workspaceCard.onOpenLink(href);
+  }, [xray?.documents, openDocument, workspaceCard]);
+
+  const workspaceCardValue = useMemo(
+    () => ({ ...workspaceCard, onOpenLink: handleOpenMatterLink }),
+    [workspaceCard, handleOpenMatterLink],
+  );
+  const inputArtifactsById = useMemo(() => {
+    const map = new Map<string, Artifact>();
+    for (const a of xray?.inputArtifacts ?? []) {
+      map.set(a.id, a);
+    }
+    return map;
+  }, [xray?.inputArtifacts]);
 
   const artifactsById = useMemo(() => {
     const map = new Map<string, Artifact>();
@@ -209,22 +845,64 @@ export function MobileMatterDetail({
     return map;
   }, [xray?.artifacts, xray?.inputArtifacts]);
 
+  const rawTimeline = xray?.timeline ?? [];
+  const queueDock = useMemo(() => extractMatterQueueDockState({
+    timeline: rawTimeline,
+    runsByTask: xray?.runsByTask,
+    inputArtifactsById,
+    artifactsById,
+  }), [rawTimeline, xray?.runsByTask, inputArtifactsById, artifactsById]);
+  const visibleTimeline = queueDock.visibleTimeline;
+
   const threadModel = useMemo(() => {
     if (!matter) return null;
     return buildMatterThreadModel({
       matter,
-      timeline: xray?.timeline ?? [],
+      timeline: visibleTimeline,
       runsByTask: xray?.runsByTask,
       includeRoot: xray?.threadPage?.rootTurnIncluded !== false,
     });
-  }, [matter, xray?.timeline, xray?.runsByTask, xray?.threadPage?.rootTurnIncluded]);
+  }, [matter, visibleTimeline, xray?.runsByTask, xray?.threadPage?.rootTurnIncluded]);
+
+  const hasRenderedRootTurn = useMemo(
+    () => Boolean(threadModel?.entries.some(
+      (e) => e.kind === "root_report" || e.kind === "root_terminal" || e.kind === "root_interim",
+    )),
+    [threadModel],
+  );
+
+  const foldedApprovals = useMemo(
+    () => (matter
+      ? collectFoldedRunApprovals({
+          matter,
+          decisions: xray?.decisions,
+          runsByTask: xray?.runsByTask,
+          timeline: visibleTimeline,
+          subtasks: xray?.subtasks,
+          hasRenderedRootTurn,
+        })
+      : {
+          approvalsByRunId: new Map<string, ApprovalRequest[]>(),
+          foldedDecisionIds: new Set<string>(),
+          sidebarApprovalsByRunId: new Map<string, ApprovalRequest[]>(),
+        }),
+    [matter, xray?.decisions, xray?.runsByTask, visibleTimeline, xray?.subtasks, hasRenderedRootTurn],
+  );
+
+  const presentationCtx = useMemo<MatterTimelinePresentationContext>(() => ({
+    rootTaskId: matter?.task.id ?? taskId,
+    matterTitle: matter?.task.title,
+    decisions: xray?.decisions,
+    timeline: visibleTimeline,
+    foldedDecisionIds: foldedApprovals.foldedDecisionIds,
+    agentsById: store.agentsById,
+  }), [matter?.task.id, matter?.task.title, taskId, xray?.decisions, visibleTimeline, foldedApprovals.foldedDecisionIds, store.agentsById]);
 
   const deliverablesCount = (xray?.artifacts?.length ?? 0) + (xray?.documents?.length ?? 0);
 
   const showLoadError = Boolean(error && !xray && (store.workstationOnline || !matter));
   const isThreadReady = !(loading && !xray) && !showLoadError;
-  const timeline = xray?.timeline ?? [];
-  const lastTimelineItem = timeline.length > 0 ? timeline[timeline.length - 1] : undefined;
+  const lastTimelineItem = visibleTimeline.length > 0 ? visibleTimeline[visibleTimeline.length - 1] : undefined;
   const activeRunScrollSignature = Object.values(xray?.runsByTask ?? {})
     .filter((r) => r.status === "running")
     .map((r) => `${r.runId}:${r.tools.length}:${r.thinking?.length ?? 0}:${r.cliLogCount}:${r.updatedAt}`)
@@ -233,6 +911,7 @@ export function MobileMatterDetail({
     xray ? "xray" : "fallback",
     isThreadReady ? "ready" : "loading",
     threadModel?.entries.length ?? 0,
+    queueDock.queuedItems.length,
     matter?.task.updatedAt ?? 0,
     matter?.bossSummary?.length ?? 0,
     matter?.task.result?.text?.length ?? 0,
@@ -266,14 +945,20 @@ export function MobileMatterDetail({
     },
   });
 
-  const executionTrace = (run?: MatterRunSummary, segment?: MatterRunTraceSegment) => ({
-    runId: run?.runId,
-    scope: { taskId },
-    count: run?.traceCount,
-    cliLogCount: run?.cliLogCount,
-    tools: segment?.tools,
-    thinking: segment?.thinking,
-  });
+  const handleRetryTask = useCallback(async (targetTaskId: string) => {
+    setUpdating(true);
+    try {
+      await store.retryTask(targetTaskId);
+      await loadXray(true);
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("重试执行失败，请稍后重试", "Failed to retry execution"),
+        "error",
+      );
+    } finally {
+      setUpdating(false);
+    }
+  }, [store, loadXray, tr]);
 
   const jumpState = deliveryJumpState(target, xray, fallbackMatter);
   const missingJump = !revealedTarget && target && xray && (jumpState === "missing" || jumpState === "outdated"
@@ -482,210 +1167,36 @@ export function MobileMatterDetail({
                   </button>
                 </div>
               ) : (
-                <MobileCardInteraction.Provider value={cardInteraction}>
-                  {history.control}
-                  {matter?.task.text && xray?.threadPage?.rootTurnIncluded !== false && (
-                <div className="m-msg-row is-user">
-                  <div className="m-msg-meta">
-                    <span>{tr("你", "You")}</span>
-                    <span>{formatMobileTime(matter.task.createdAt)}</span>
-                  </div>
-                  <div className="m-bubble-user">
-                    <div>{matter.task.text}</div>
-                    {(xray?.inputArtifacts?.length ?? 0) > 0 && (
-                      <div className="m-att-list">
-                        {xray!.inputArtifacts!.map((art) => (
-                          <button
-                            key={art.id}
-                            type="button"
-                            className="m-att-chip"
-                            disabled={!store.workstationOnline}
-                            onClick={() => { void store.downloadArtifact(art.id, art.name); }}
-                          >
-                            <span>📎 {art.name}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {threadModel?.entries.map((entry, entryIndex, entries) => {
-                if (entry.kind === "root_report" && matter?.task.result?.text) {
-                  return (
-                    <MobileAssistantMessage
-                      key={entry.id}
-                      author={hasRootReportAuthor && (
-                        <>
-                          <PartnerAvatar agent={rootActor} size="xs" />
-                          <strong>{rootActor?.name ?? rootActorId}</strong>
-                        </>
-                      )}
-                      time={formatMobileTime(entry.at)}
-                      trace={executionTrace(rootRun, entry.runSegment)}
-                    >
-                      <MobileMarkdown
-                        text={matter.task.result.text}
-                        streaming={matter.task.status === "running" || matter.task.status === "queued"}
-                        superseded={threadModel.hasFollowupAfterRoot || hasSubsequentConversationAfter(entries, entryIndex)}
-                      />
-                      {(matter.task.result.artifacts?.length ?? 0) > 0 && (
-                        <div className="m-att-list">
-                          {matter.task.result.artifacts.map((art) => (
-                            <button
-                              key={art.id}
-                              type="button"
-                              className="m-att-chip"
-                              disabled={!store.workstationOnline}
-                              onClick={() => { void store.downloadArtifact(art.id, art.name); }}
-                            >
-                              <span>📎 {art.name}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </MobileAssistantMessage>
-                  );
-                }
-
-                if (entry.kind === "root_interim") {
-                  if (queued || !store.workstationOnline) {
-                    return <div key={entry.id} className="m-bubble-system">
-                      {summary || tr("电脑离线，暂时无法查看实时进度。", "This computer is offline. Live progress is unavailable.")}
-                    </div>;
-                  }
-                  return (
-                    <MobileAssistantMessage
-                      key={entry.id}
-                      author={(
-                        <>
-                          <PartnerAvatar agent={rootActor} size="xs" />
-                          <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
-                        </>
-                      )}
-                      time={sidebarStatus?.statusLabel}
-                      trace={executionTrace(rootRun, entry.runSegment)}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 9, color: "var(--m-text-2)" }}>
-                        <span className="m-spinner is-sm" />
-                        <span>
-                          {summary || tr("伙伴正在电脑上推进任务…", "Partner is working on this task…")}
-                        </span>
-                      </div>
-                    </MobileAssistantMessage>
-                  );
-                }
-
-                if (entry.kind === "root_terminal") {
-                  return (
-                    <div key={entry.id} className="m-bubble-system">
-                      {matter?.task.error || summary || tr("任务已中止", "Task stopped")}
-                    </div>
-                  );
-                }
-
-                if (entry.kind === "run_segment") {
-                  return (
-                    <div key={entry.id} className="m-msg-row is-assistant">
-                      <MobileExecutionTrace key={entry.runSummary.runId} {...executionTrace(entry.runSummary, entry.segment)} />
-                    </div>
-                  );
-                }
-
-                if (entry.kind === "timeline") {
-                  const item = entry.item;
-                  const isUserSide =
-                    isBossInstructionItem(item)
-                    || item.subKind === "user_instruction"
-                    || item.subKind === "followup_queued";
-
-                  if (isUserSide) {
-                    return (
-                      <div key={entry.id} className="m-msg-row is-user">
-                        <div className="m-msg-meta">
-                          {item.subKind === "followup_queued" && <span>{tr("等待上线", "Waiting for computer")}</span>}
-                          <time>{formatMobileTime(item.at)}</time>
-                        </div>
-                        <div className="m-bubble-user">{item.body || item.title}</div>
-                      </div>
-                    );
-                  }
-
-                  if (item.kind === "followup" || item.kind === "mail" || item.kind === "review") {
-                    const sender = item.fromAgentId ? store.agentsById.get(item.fromAgentId) : owner;
-                    const attachedArts = (item.artifactIds ?? [])
-                      .map((id) => artifactsById.get(id))
-                      .filter((a): a is Artifact => Boolean(a));
-                    if (!item.body?.trim() && !item.title?.trim()) return null;
-                    return (
-                      <MobileAssistantMessage
-                        key={entry.id}
-                        author={(
-                          <>
-                            <PartnerAvatar agent={sender} size="xs" />
-                            <strong>{sender?.name ?? item.title}</strong>
-                          </>
-                        )}
-                        time={formatMobileTime(item.at)}
-                        trace={executionTrace(
-                          item.taskId && item.kind === "followup" ? xray?.runsByTask?.[item.taskId] : undefined,
-                          entry.runSegment,
-                        )}
-                      >
-                        {item.body?.trim() ? (
-                          <MobileMarkdown
-                            text={item.body}
-                            streaming={isActiveFollowupItem(item) || item.metadata?.status === "running" || item.metadata?.status === "queued"}
-                            superseded={hasSubsequentConversationAfter(entries, entryIndex)}
-                          />
-                        ) : (
-                          <div>{item.title}</div>
-                        )}
-                        {attachedArts.length > 0 && (
-                          <div className="m-att-list">
-                            {attachedArts.map((art) => (
-                              <button
-                                key={art.id}
-                                type="button"
-                                className="m-att-chip"
-                                disabled={!store.workstationOnline}
-                                onClick={() => { void store.downloadArtifact(art.id, art.name); }}
-                              >
-                                <span>📎 {art.name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </MobileAssistantMessage>
-                    );
-                  }
-
-                  if (item.title?.trim()) {
-                    return (
-                      <div key={entry.id} className="m-bubble-system">
-                        {item.title}
-                      </div>
-                    );
-                  }
-                }
-
-                return null;
-              })}
-
-              {pendingDecisions.map((ap) => (
-                <div key={ap.id}
-                  ref={target?.kind === "approval" && target.id === ap.id ? approvalTarget : undefined}
-                  data-approval-target={target?.kind === "approval" && target.id === ap.id || undefined}
-                >
-                  <MobileApprovalCard approval={ap} store={store} onResolved={() => {
-                    // The live list may update before the cached detail. Never offer an acknowledged action twice.
-                    setResolvedHere(prev => [...prev, ap.id]);
-                    void loadXray(true);
-                  }} />
-                </div>
-              ))}
-                </MobileCardInteraction.Provider>
+                <MobileCardWorkspace.Provider value={workspaceCardValue}>
+                  <MobileCardInteraction.Provider value={cardInteraction}>
+                    <MobileMatterThread
+                    taskId={taskId}
+                    matter={matter}
+                    xray={xray}
+                    threadModel={threadModel}
+                    presentationCtx={presentationCtx}
+                    inputArtifactsById={inputArtifactsById}
+                    artifactsById={artifactsById}
+                    pendingDecisions={pendingDecisions}
+                    interactionState={interactionState}
+                    queued={queued}
+                    isRunning={isRunning}
+                    summary={summary}
+                    sidebarStatusLabel={sidebarStatus?.statusLabel}
+                    store={store}
+                    target={target}
+                    approvalTarget={approvalTarget}
+                    historyControl={history.control}
+                    onOpenLink={handleOpenMatterLink}
+                    onRetryTask={handleRetryTask}
+                    onApprovalResolved={(approvalId) => {
+                      // The live list may update before the cached detail. Never offer an acknowledged action twice.
+                      setResolvedHere((prev) => [...prev, approvalId]);
+                      void loadXray(true);
+                    }}
+                  />
+                  </MobileCardInteraction.Provider>
+                </MobileCardWorkspace.Provider>
               )}
             </div>
           </div>
@@ -736,7 +1247,7 @@ export function MobileMatterDetail({
                   <span>{tr("最新进展摘要", "Latest Summary")}</span>
                 </div>
                 <div className="m-card m-card-pad">
-                  <MobileMarkdown text={matter.bossSummary} superseded />
+                  <MobileMarkdown text={matter.bossSummary} superseded onOpenLink={handleOpenMatterLink} />
                 </div>
               </>
             )}
@@ -905,6 +1416,35 @@ export function MobileMatterDetail({
         </div>
       )}
 
+      {queueDock.queuedItems.length > 0 && (
+        <div className="m-queue-dock" role="region" aria-label={tr("待发队列", "Queued follow-ups")}>
+          <div className="m-queue-dock-head">
+            <span>{tr("待发队列 ({n})", "Queued ({n})", { n: queueDock.queuedItems.length })}</span>
+            <span>{tr("当前轮次结束后自动执行", "Runs after current turn")}</span>
+          </div>
+          <div className="m-queue-dock-list">
+            {queueDock.queuedItems.map((qItem) => (
+              <div key={qItem.taskId} className="m-queue-dock-row">
+                {qItem.sourceBadge && (
+                  <span
+                    className={`m-pill ${
+                      qItem.sourceBadge.tone === "warn"
+                        ? "is-warn"
+                        : qItem.sourceBadge.tone === "accent"
+                          ? "is-accent"
+                          : "is-muted"
+                    }`}
+                  >
+                    {qItem.sourceBadge.label}
+                  </span>
+                )}
+                <span className="m-queue-dock-text">{qItem.displaySummary}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <MobileComposer
         prefillRef={prefillRef}
         draftSlot={store.draftSlot("task", taskId)}
@@ -994,7 +1534,7 @@ export function MobileMatterDetail({
               {tr("加载失败，点击重试", "Failed to load. Tap to retry.")}
             </button>
           ) : <p role="status">{tr("正在加载文档…", "Loading document…")}</p>
-          : <MobileMarkdown text={activeDoc.content} superseded />)}
+          : <MobileMarkdown text={activeDoc.content} superseded onOpenLink={handleOpenMatterLink} />)}
       </MobileBottomSheet>
     </section>
   );
