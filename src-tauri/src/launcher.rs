@@ -904,7 +904,7 @@ async fn desktop_notification_test(
 fn coexistence_menu_label(yielding: bool) -> &'static str {
     if yielding {
         crate::i18n::tr(
-            "共存模式：正式版运行中（热键/随境/剪贴板已避让）",
+            "共存模式：正式版运行中（热键/随境已避让）",
             "Coexistence: Release Running (Hotkeys/Context Yielded)",
         )
     } else {

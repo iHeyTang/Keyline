@@ -177,7 +177,7 @@ export default async function run(input) {
     jsonrpc: "2.0", id: 7, method: "tools/call",
     params: {
       name: "keyline_run_tool",
-      arguments: { toolId: "keyline.clipboard-history", input: {} },
+      arguments: { toolId: "keyline.nonexistent-tool", input: {} },
     },
   });
   assert.match(deniedTool.json.error.message, /(?:找不到|未找到).*工具/);

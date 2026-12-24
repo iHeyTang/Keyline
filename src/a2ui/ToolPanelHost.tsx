@@ -723,7 +723,7 @@ export function ToolPanelHost({
     }
   }, [handleUserAction, secretPrompt, secretSaving, secretValue, showToast, toolId, toolSecretCopy.savedToastLabel, toolSecretCopy.submitErrorFallback]);
 
-  // Live refresh hook for host-backed tools like Clipboard History
+  // Live refresh hook for host-backed tools
   useEffect(() => {
     if (!controller?.refreshEvent || !isTauri()) return;
     let active = true;

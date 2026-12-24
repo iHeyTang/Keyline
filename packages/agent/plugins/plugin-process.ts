@@ -343,7 +343,7 @@ export interface ManagedSidecarSupervisorOptions {
 /**
  * Unified supervisor for optional managed or detached sidecar processes across
  * all Keyline plugins (both connector sidecars like `wx serve` and workspace
- * daemons like `keyline-pty-daemon` or `ClipboardHistory`).
+ * daemons like `keyline-pty-daemon`).
  */
 export class ManagedSidecarSupervisor {
   private readonly spec: KeylinePluginSidecarSpec;

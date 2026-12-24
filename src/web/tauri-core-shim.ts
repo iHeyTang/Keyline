@@ -461,7 +461,6 @@ export async function invoke<T = unknown>(
   if (
     cmd === "desktop_pet_settings"
     || cmd === "launcher_shortcut_settings"
-    || cmd === "clipboard_shortcut_settings"
     || cmd === "screenshot_shortcut_settings"
     || cmd === "ptt_shortcut_settings"
   ) {
