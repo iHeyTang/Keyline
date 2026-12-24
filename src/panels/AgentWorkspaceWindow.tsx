@@ -8296,6 +8296,7 @@ export function AgentWorkspaceWindow({
         {section === "settings" && (
           <SettingsView
             location={settingsLocation}
+            cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
             partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
               setPartnerConfigMode({ mode: "edit", agentId, initialSection: "connectors" });

@@ -104,6 +104,7 @@ import { GeneralPreferences, type LocalWorkspaceSettings } from "../settings/Gen
 import { useI18n, tr } from "../shared/i18n";
 import { SettingsRail, useSettingsJump } from "../settings/SettingsRail";
 import { getSettingsGroups, resolveSettingsLocation, type SettingsLocation, type SettingsPageId } from "../settings/settings-navigation";
+import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 
 const AccountSettings = lazy(() =>
   import("../settings/AccountSettings").then(({ AccountSettings }) => ({ default: AccountSettings })),
@@ -3451,6 +3452,7 @@ export function TeamOrgView({
 
 export function SettingsView({
   location: requestedLocation,
+  cloudStatus,
   cloudInactive,
   localWorkspace,
   partnerConnections,
@@ -3472,6 +3474,7 @@ export function SettingsView({
   onUpdatePlugin,
 }: {
   location: SettingsLocation;
+  cloudStatus?: CloudStatusSnapshotView | null;
   cloudInactive?: boolean;
   localWorkspace?: LocalWorkspaceSettings;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
@@ -3528,7 +3531,11 @@ export function SettingsView({
               {activePage === "general" && <GeneralPreferences localWorkspace={localWorkspace} />}
               {activePage === "account" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
-                  <AccountSettings onOpenBackup={() => onChangePage("backup")} onOpenServices={() => onChangePage("services")} />
+                  <AccountSettings
+                    initialCloudStatus={cloudStatus}
+                    onOpenBackup={() => onChangePage("backup")}
+                    onOpenServices={() => onChangePage("services")}
+                  />
                 </Suspense>
               )}
               {activePage === "services" && (
