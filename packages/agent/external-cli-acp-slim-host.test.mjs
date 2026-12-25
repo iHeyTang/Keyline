@@ -357,8 +357,8 @@ test("real AgentEngine retires default workspace_read_command across Codex and e
   assert.doesNotMatch(agyCoding.launch.systemContext, /workspace_read_command/);
 });
 
-test("buildCliProcessArgs maps unified reasoningEffort across Codex, Claude, and AGY", () => {
-  assert.equal(normalizeReasoningEffort("max"), "xhigh");
+test("buildCliProcessArgs maps native reasoningEffort across Codex, Claude, and AGY", () => {
+  assert.equal(normalizeReasoningEffort("max"), "max");
   assert.equal(normalizeReasoningEffort("none"), "off");
 
   const codexHigh = buildCliProcessArgs({
@@ -391,7 +391,19 @@ test("buildCliProcessArgs maps unified reasoningEffort across Codex, Claude, and
   });
   const claudeEffortIdx = claudeXhigh.indexOf("--effort");
   assert.ok(claudeEffortIdx >= 0);
-  assert.equal(claudeXhigh[claudeEffortIdx + 1], "max");
+  assert.equal(claudeXhigh[claudeEffortIdx + 1], "xhigh");
+
+  const claudeMax = buildCliProcessArgs({
+    executable: "/usr/local/bin/claude",
+    provider: { preset: "claude", command: "claude" },
+    cfg: { argsTemplate: ["-p", "{{prompt}}", "--output-format", "stream-json"] },
+    vars: { prompt: "deep bug" },
+    useResume: false,
+    reasoningEffort: "max",
+  });
+  const claudeMaxIdx = claudeMax.indexOf("--effort");
+  assert.ok(claudeMaxIdx >= 0);
+  assert.equal(claudeMax[claudeMaxIdx + 1], "max");
 
   const claudeOff = buildCliProcessArgs({
     executable: "/usr/local/bin/claude",
