@@ -64,7 +64,6 @@ html[data-window="share-viewer"][data-keyline-appearance="dark"] #root {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
-  overflow-x: clip;
   background: var(--pp-paper-bg);
   color: var(--keyline-text-primary, #24262b);
   font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
@@ -132,6 +131,7 @@ html[data-window="share-viewer"][data-keyline-appearance="dark"] .kl-share-shell
   --keyline-surface-border: rgb(0 0 0 / 7%);
   --keyline-state-hover: rgb(40 44 52 / 6%);
   --keyline-state-selected: rgb(40 44 52 / 8%);
+  --keyline-state-focus: rgb(36 38 43 / 15%);
   --keyline-accent: var(--desktop-accent, #007aff);
   --keyline-status-error: #ef4444;
   --keyline-status-destructive: #ef4444;
@@ -188,6 +188,7 @@ html[data-window="share-viewer"][data-keyline-appearance="dark"] .kl-share-shell
   --keyline-surface-border: rgb(255 255 255 / 10%);
   --keyline-state-hover: rgb(255 255 255 / 8%);
   --keyline-state-selected: rgb(255 255 255 / 12%);
+  --keyline-state-focus: rgb(242 242 245 / 20%);
   --keyline-accent: var(--desktop-accent, #64a9ff);
   --keyline-status-error: #f87171;
   --keyline-status-destructive: #f87171;
