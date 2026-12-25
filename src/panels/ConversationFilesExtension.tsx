@@ -25,6 +25,7 @@ import {
   SidebarRefreshGlyph,
   type ConversationSidebarExtension,
 } from "./ConversationSidebar";
+import type { SidebarTabFilesState } from "./conversation-sidebar-tabs";
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
 import { fileManagerName } from "../shared/platform-copy";
 import {
@@ -261,13 +262,18 @@ export interface UseConversationFilesExtensionOptions {
   onDocumentChanged: (doc: MatterDocument) => Promise<void> | void;
   onRefreshShared?: () => void;
   onOpenLink: (url: string) => void;
+  onBindTabFilesState?: (tabId: string, state: SidebarTabFilesState, title: string | null) => void;
 }
 
 function ConversationFilesTabPane({
-  tabKey,
+  tabId,
+  scopedTabKey,
+  initialFilesState,
+  initialTabTitle,
   consumedDocSeqRef,
   consumedArtifactSeqRef,
   onHandleChange,
+  onBindTabFilesState,
   scope,
   agentId,
   taskId,
@@ -292,43 +298,81 @@ function ConversationFilesTabPane({
   onRefreshShared,
   onOpenLink,
 }: UseConversationFilesExtensionOptions & {
-  tabKey: string;
+  tabId: string | null;
+  scopedTabKey: string;
+  initialFilesState: SidebarTabFilesState | null;
+  initialTabTitle: string | null;
   consumedDocSeqRef: MutableRefObject<number>;
   consumedArtifactSeqRef: MutableRefObject<number>;
-  onHandleChange: (tabKey: string, handle: FilesTabHandle | null) => void;
+  onHandleChange: (scopedTabKey: string, handle: FilesTabHandle | null) => void;
 }) {
   const { tr } = useI18n();
   const isMac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+  const restored = initialFilesState;
+  const restoredMetaRef = useRef({
+    key: restored?.selectedSharedKey ?? null,
+    title: initialTabTitle ?? null,
+    iconKind: restored?.iconKind ?? null,
+  });
   const initialHasPendingDoc = Boolean(
     active && docOpenSeq && activeDocId && docOpenSeq > consumedDocSeqRef.current,
   );
   const initialHasPendingArtifact = Boolean(
     active && artifactOpenSeq && activeArtifact && artifactOpenSeq > consumedArtifactSeqRef.current,
   );
-  const [fileFilter, setFileFilter] = useState<FileFilterTab>("all");
-  const [rootKey, setRootKey] = useState<string | undefined>(undefined);
+  const initialHasPendingReveal = initialHasPendingDoc || initialHasPendingArtifact;
+  const [fileFilter, setFileFilter] = useState<FileFilterTab>(() => {
+    if (initialHasPendingDoc && activeDocId) {
+      const matchedDoc = documents.find((d) => d.id === activeDocId);
+      const docOrigin: SharedFileOrigin = matchedDoc ? resolveDocumentOrigin(matchedDoc) : "agent";
+      return resolveFilterForRevealedOrigin(restored?.fileFilter ?? "all", docOrigin);
+    }
+    if (initialHasPendingArtifact && activeArtifact) {
+      const matchedItem = (sharedArtifacts ?? []).find((item) => item.artifact.id === activeArtifact.id);
+      const artOrigin: SharedFileOrigin = matchedItem?.origin ?? "agent";
+      return resolveFilterForRevealedOrigin(restored?.fileFilter ?? "all", artOrigin);
+    }
+    return restored?.fileFilter ?? "all";
+  });
+  const [userPickedFileFilter, setUserPickedFileFilter] = useState<boolean>(() => Boolean(
+    initialHasPendingReveal
+    || restored?.userPickedFilter
+    || restored?.inlineSharedOpen
+    || restored?.inlineFileOpen
+    || (restored?.fileFilter && restored.fileFilter !== "all"),
+  ));
+  const [rootKey, setRootKey] = useState<string | undefined>(() => restored?.rootKey);
   const [rootMenuOpen, setRootMenuOpen] = useState(false);
-  const [subpath, setSubpath] = useState("");
-  const [showHidden, setShowHidden] = useState(false);
+  const [subpath, setSubpath] = useState<string>(() => restored?.subpath ?? "");
+  const [showHidden, setShowHidden] = useState<boolean>(() => Boolean(restored?.showHidden));
   const [listing, setListing] = useState<WorkspaceFilesListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [inlineFileOpen, setInlineFileOpen] = useState(false);
-  const [inlineSharedOpen, setInlineSharedOpen] = useState(() => initialHasPendingDoc || initialHasPendingArtifact);
+  const [inlineFileOpen, setInlineFileOpen] = useState<boolean>(() => (
+    initialHasPendingReveal ? false : Boolean(restored?.inlineFileOpen && restored?.selectedFileTarget)
+  ));
+  const [inlineSharedOpen, setInlineSharedOpen] = useState<boolean>(() => (
+    initialHasPendingReveal ? true : Boolean(restored?.inlineSharedOpen && restored?.selectedSharedKey)
+  ));
   const [inlineDocCreate, setInlineDocCreate] = useState(false);
-  const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(null);
+  const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(() => (
+    restored?.selectedFileTarget ?? null
+  ));
   const [selectedSharedKey, setSelectedSharedKey] = useState<string | null>(() => (
     initialHasPendingArtifact && activeArtifact
       ? `art:${activeArtifact.id}`
       : initialHasPendingDoc && activeDocId
         ? `doc:${activeDocId}`
-        : null
+        : (restored?.selectedSharedKey ?? null)
   ));
   const [fallbackArtifact, setFallbackArtifact] = useState<AgentArtifactFile | null>(() => (
-    initialHasPendingArtifact && activeArtifact ? activeArtifact : null
+    initialHasPendingArtifact && activeArtifact
+      ? activeArtifact
+      : initialHasPendingDoc
+        ? null
+        : (restored?.fallbackArtifact ?? null)
   ));
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
-  const userPickedFileFilterRef = useRef(false);
   const rootMenuRef = useRef<HTMLDivElement>(null);
   const requestSeq = useRef(0);
 
@@ -377,11 +421,11 @@ function ConversationFilesTabPane({
   );
 
   useEffect(() => {
-    if (scope !== "matter" || userPickedFileFilterRef.current) return;
+    if (scope !== "matter" || userPickedFileFilter) return;
     if (fileFilter === "all" && sharedEntries.length === 0 && listing?.exists && listing.entries.length > 0) {
       setFileFilter("local");
     }
-  }, [scope, fileFilter, sharedEntries.length, listing]);
+  }, [scope, userPickedFileFilter, fileFilter, sharedEntries.length, listing]);
 
   useEffect(() => {
     if (!rootMenuOpen) return;
@@ -401,34 +445,12 @@ function ConversationFilesTabPane({
     };
   }, [rootMenuOpen]);
 
-  const targetIdentity = `${scope}:${agentId ?? ""}:${taskId ?? ""}`;
-  const prevTargetRef = useRef(targetIdentity);
-  useEffect(() => {
-    if (prevTargetRef.current !== targetIdentity) {
-      prevTargetRef.current = targetIdentity;
-      userPickedFileFilterRef.current = false;
-      setFileFilter("all");
-      setRootKey(undefined);
-      setRootMenuOpen(false);
-      setSubpath("");
-      setShowHidden(false);
-      setError("");
-      setListing(null);
-      setSelectedFileTarget(null);
-      setSelectedSharedKey(null);
-      setFallbackArtifact(null);
-      setInlineFileOpen(false);
-      setInlineSharedOpen(false);
-      setInlineDocCreate(false);
-    }
-  }, [targetIdentity]);
-
   useEffect(() => {
     const seq = docOpenSeq ?? 0;
     if (!active || seq <= consumedDocSeqRef.current) return;
     consumedDocSeqRef.current = seq;
     if (activeDocId) {
-      userPickedFileFilterRef.current = true;
+      setUserPickedFileFilter(true);
       setInlineDocCreate(false);
       setInlineFileOpen(false);
       setFallbackArtifact(null);
@@ -445,7 +467,7 @@ function ConversationFilesTabPane({
     if (!active || seq <= consumedArtifactSeqRef.current) return;
     consumedArtifactSeqRef.current = seq;
     if (activeArtifact) {
-      userPickedFileFilterRef.current = true;
+      setUserPickedFileFilter(true);
       setInlineDocCreate(false);
       setInlineFileOpen(false);
       const matchedItem = resolvedSharedArtifacts.find((item) => item.artifact.id === activeArtifact.id);
@@ -640,7 +662,7 @@ function ConversationFilesTabPane({
   }, [entryToTarget, isSplitView]);
 
   const selectFileFilter = useCallback((next: FileFilterTab) => {
-    userPickedFileFilterRef.current = true;
+    setUserPickedFileFilter(true);
     setFileFilter(next);
     setInlineDocCreate(false);
     setError("");
@@ -653,7 +675,7 @@ function ConversationFilesTabPane({
   }, [loadFiles]);
 
   const startInlineDocCreate = useCallback(() => {
-    userPickedFileFilterRef.current = true;
+    setUserPickedFileFilter(true);
     setFileFilter((curr) => resolveFilterForDocCreate(curr));
     setInlineDocCreate(true);
     if (!isSplitView) {
@@ -662,6 +684,7 @@ function ConversationFilesTabPane({
   }, [isSplitView]);
 
   const handleSharedEntryClick = useCallback((entry: SharedFileEntry) => {
+    setUserPickedFileFilter(true);
     setInlineDocCreate(false);
     setFallbackArtifact(null);
     setSelectedSharedKey(entry.key);
@@ -1249,9 +1272,17 @@ function ConversationFilesTabPane({
     label: shared.item.artifact.name, locator: "artifactId: " + shared.item.artifact.id,
   } : null;
 
+  const waitingRestoredSharedHydration = Boolean(
+    fileFilter !== "local"
+    && inlineSharedOpen
+    && !inlineDocCreate
+    && !activeSharedEntry
+    && selectedSharedKey
+    && selectedSharedKey === restoredMetaRef.current.key,
+  );
   const tabLabel = inlineDocCreate
     ? tr("新建文档", "New Document")
-    : file?.label || null;
+    : file?.label || (waitingRestoredSharedHydration ? restoredMetaRef.current.title : null);
   const fileIconKind: ArtifactPreviewKind | null = inlineDocCreate
     ? "markdown"
     : local
@@ -1260,7 +1291,7 @@ function ConversationFilesTabPane({
         ? "markdown"
         : shared?.kind === "artifact"
           ? shared.previewKind
-          : null;
+          : (waitingRestoredSharedHydration ? restoredMetaRef.current.iconKind : null);
   const workbenchSource: WorkbenchSource | null = inlineDocCreate
     ? null
     : file
@@ -1270,6 +1301,41 @@ function ConversationFilesTabPane({
           key: JSON.stringify([fileFilter, effectiveRootKey, listing?.subpath]),
           label: tr("文件", "Files"),
         };
+
+  const onBindTabFilesStateRef = useRef(onBindTabFilesState);
+  onBindTabFilesStateRef.current = onBindTabFilesState;
+  const persistedFilesState = useMemo<SidebarTabFilesState>(() => ({
+    fileFilter,
+    userPickedFilter: userPickedFileFilter,
+    ...(rootKey !== undefined ? { rootKey } : {}),
+    subpath,
+    showHidden,
+    inlineFileOpen,
+    selectedFileTarget,
+    inlineSharedOpen,
+    selectedSharedKey,
+    fallbackArtifact,
+    iconKind: inlineDocCreate ? null : fileIconKind,
+  }), [
+    fileFilter,
+    userPickedFileFilter,
+    rootKey,
+    subpath,
+    showHidden,
+    inlineFileOpen,
+    selectedFileTarget,
+    inlineSharedOpen,
+    selectedSharedKey,
+    fallbackArtifact,
+    inlineDocCreate,
+    fileIconKind,
+  ]);
+  const persistedTabTitle = inlineDocCreate ? null : tabLabel;
+
+  useEffect(() => {
+    if (!tabId) return;
+    onBindTabFilesStateRef.current?.(tabId, persistedFilesState, persistedTabTitle);
+  }, [tabId, persistedFilesState, persistedTabTitle]);
 
   const handleActionsRef = useRef<{
     refresh: () => void;
@@ -1318,7 +1384,7 @@ function ConversationFilesTabPane({
   };
 
   useEffect(() => {
-    onHandleChange(tabKey, {
+    onHandleChange(scopedTabKey, {
       label: tabLabel,
       fileIconKind,
       workbenchSource,
@@ -1330,7 +1396,7 @@ function ConversationFilesTabPane({
       escape: () => handleActionsRef.current.escape(),
     });
   }, [
-    tabKey,
+    scopedTabKey,
     onHandleChange,
     tabLabel,
     fileIconKind,
@@ -1342,8 +1408,8 @@ function ConversationFilesTabPane({
   ]);
 
   useEffect(() => () => {
-    onHandleChange(tabKey, null);
-  }, [tabKey, onHandleChange]);
+    onHandleChange(scopedTabKey, null);
+  }, [scopedTabKey, onHandleChange]);
 
   return (
     <>
@@ -1432,17 +1498,15 @@ export function useConversationFilesExtension(
   const handlesRef = useRef<Map<string, FilesTabHandle>>(new Map());
   const [tabMetaById, setTabMetaById] = useState<Record<string, FilesTabMeta>>({});
 
-  const targetIdentity = `${options.scope}:${options.agentId ?? ""}:${options.taskId ?? ""}`;
+  const targetIdentity = options.scope === "agent"
+    ? `${options.scope}:${options.agentId ?? ""}:${options.defaultChannelId ?? ""}`
+    : `${options.scope}:${options.taskId ?? ""}`;
   const prevTargetRef = useRef(targetIdentity);
-  useEffect(() => {
-    if (prevTargetRef.current !== targetIdentity) {
-      prevTargetRef.current = targetIdentity;
-      consumedDocSeqRef.current = 0;
-      consumedArtifactSeqRef.current = 0;
-      handlesRef.current.clear();
-      setTabMetaById({});
-    }
-  }, [targetIdentity]);
+  if (prevTargetRef.current !== targetIdentity) {
+    prevTargetRef.current = targetIdentity;
+    consumedDocSeqRef.current = 0;
+    consumedArtifactSeqRef.current = 0;
+  }
 
   useEffect(() => {
     if ((options.docOpenSeq ?? 0) === 0) consumedDocSeqRef.current = 0;
@@ -1452,20 +1516,20 @@ export function useConversationFilesExtension(
     if ((options.artifactOpenSeq ?? 0) === 0) consumedArtifactSeqRef.current = 0;
   }, [options.artifactOpenSeq]);
 
-  const handleTabStateChange = useCallback((tabKey: string, handle: FilesTabHandle | null) => {
+  const handleTabStateChange = useCallback((scopedKey: string, handle: FilesTabHandle | null) => {
     if (!handle) {
-      handlesRef.current.delete(tabKey);
+      handlesRef.current.delete(scopedKey);
       setTabMetaById((all) => {
-        if (!(tabKey in all)) return all;
+        if (!(scopedKey in all)) return all;
         const next = { ...all };
-        delete next[tabKey];
+        delete next[scopedKey];
         return next;
       });
       return;
     }
-    handlesRef.current.set(tabKey, handle);
+    handlesRef.current.set(scopedKey, handle);
     setTabMetaById((all) => {
-      const prev = all[tabKey];
+      const prev = all[scopedKey];
       if (
         prev
         && prev.label === handle.label
@@ -1479,7 +1543,7 @@ export function useConversationFilesExtension(
       }
       return {
         ...all,
-        [tabKey]: {
+        [scopedKey]: {
           label: handle.label,
           fileIconKind: handle.fileIconKind,
           workbenchSource: handle.workbenchSource,
@@ -1497,7 +1561,8 @@ export function useConversationFilesExtension(
     () => ({ kind: "files", key: JSON.stringify(["all", undefined, undefined]), label: tr("文件", "Files") }),
     [tr],
   );
-  const defaultMeta = tabMetaById["default"];
+  const defaultScopedKey = `${targetIdentity}:default`;
+  const defaultMeta = tabMetaById[defaultScopedKey];
 
   return {
     id: "files",
@@ -1506,9 +1571,16 @@ export function useConversationFilesExtension(
     label: tr("文件", "Files"),
     badge: sharedCount,
     workbenchSource: defaultMeta ? defaultMeta.workbenchSource : fallbackSource,
-    resolveTabLabel: (tab) => tabMetaById[tab.id]?.label || tr("文件", "Files"),
+    resolveTabLabel: (tab) => {
+      const scopedKey = `${targetIdentity}:${tab.id}`;
+      if (scopedKey in tabMetaById) return tabMetaById[scopedKey]?.label || tr("文件", "Files");
+      return tab.title || tr("文件", "Files");
+    },
     renderTabIcon: (tab) => {
-      const kind = tabMetaById[tab.id]?.fileIconKind;
+      const scopedKey = `${targetIdentity}:${tab.id}`;
+      const kind = scopedKey in tabMetaById
+        ? tabMetaById[scopedKey]?.fileIconKind
+        : (tab.filesState?.iconKind ?? null);
       if (!kind) return null;
       return (
         <span className="pp-ws-tab-file-icon" data-kind={kind}>
@@ -1516,20 +1588,21 @@ export function useConversationFilesExtension(
         </span>
       );
     },
-    resolveTabWorkbenchSource: (tab) => (
-      tab.id in tabMetaById ? tabMetaById[tab.id]!.workbenchSource : fallbackSource
-    ),
+    resolveTabWorkbenchSource: (tab) => {
+      const scopedKey = `${targetIdentity}:${tab.id}`;
+      return scopedKey in tabMetaById ? tabMetaById[scopedKey]!.workbenchSource : fallbackSource;
+    },
     onReselect: () => {
-      handlesRef.current.get("default")?.reselect();
+      handlesRef.current.get(defaultScopedKey)?.reselect();
     },
     onTabReselect: (tab) => {
-      handlesRef.current.get(tab.id)?.reselect();
+      handlesRef.current.get(`${targetIdentity}:${tab.id}`)?.reselect();
     },
-    onEscape: () => handlesRef.current.get("default")?.escape() ?? false,
-    onTabEscape: (tab) => handlesRef.current.get(tab.id)?.escape() ?? false,
+    onEscape: () => handlesRef.current.get(defaultScopedKey)?.escape() ?? false,
+    onTabEscape: (tab) => handlesRef.current.get(`${targetIdentity}:${tab.id}`)?.escape() ?? false,
     renderHeaderActions: ({ usesExternalHeader, tab }) => {
-      const tabKey = tab?.id ?? "default";
-      const meta = tabMetaById[tabKey];
+      const scopedKey = `${targetIdentity}:${tab?.id ?? "default"}`;
+      const meta = tabMetaById[scopedKey];
       return (
         <>
           <Tooltip content={tr("刷新", "Refresh")} placement="down" renderAnchor={(props) => (
@@ -1539,7 +1612,7 @@ export function useConversationFilesExtension(
               className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
               aria-label={tr("刷新文件", "Refresh files")}
               onClick={() => {
-                handlesRef.current.get(tabKey)?.refresh();
+                handlesRef.current.get(scopedKey)?.refresh();
               }}
             >
               <SidebarRefreshGlyph spinning={meta?.loading} />
@@ -1553,7 +1626,7 @@ export function useConversationFilesExtension(
               aria-label={revealInFileManagerLabel()}
               disabled={!meta?.canReveal}
               onClick={() => {
-                handlesRef.current.get(tabKey)?.reveal();
+                handlesRef.current.get(scopedKey)?.reveal();
               }}
             >
               <SidebarFinderGlyph />
@@ -1564,14 +1637,18 @@ export function useConversationFilesExtension(
     },
     renderContent: ({ open, active, fullscreen, tab }) => {
       const tabKey = tab?.id ?? "default";
+      const scopedTabKey = `${targetIdentity}:${tabKey}`;
       return (
         <ConversationFilesTabPane
-          key={tabKey}
+          key={scopedTabKey}
           {...options}
           open={open}
           active={active}
           fullscreen={fullscreen}
-          tabKey={tabKey}
+          tabId={tab?.id ?? null}
+          scopedTabKey={scopedTabKey}
+          initialFilesState={tab?.filesState ?? null}
+          initialTabTitle={tab?.title ?? null}
           consumedDocSeqRef={consumedDocSeqRef}
           consumedArtifactSeqRef={consumedArtifactSeqRef}
           onHandleChange={handleTabStateChange}

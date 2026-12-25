@@ -207,15 +207,19 @@ import {
 import {
   activateSidebarTab,
   bindBrowserTabToSidebarTab,
+  bindFilesStateToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
   getActiveSidebarExtensionId,
+  getActiveSidebarTab,
   openExtensionInSidebarTabs,
   openNewBlankSidebarTab,
   reconcileSidebarTabs,
+  type SidebarTabFilesState,
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
+import { resolveActiveSidebarSharedSelection } from "./conversation-files-model";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
 import { BrowserWorkspaceView } from "./BrowserWorkspaceView";
@@ -1029,10 +1033,58 @@ export function AgentWorkspaceWindow({
   const [partnerSidebarToolId, setPartnerSidebarToolId] = useState<string | null>(null);
   const [partnerSidebarToolHandoff, setPartnerSidebarToolHandoff] = useState<ConversationSidebarToolHandoff | null>(null);
   const [partnerSidebarToolReloadSeq, setPartnerSidebarToolReloadSeq] = useState(0);
-  const [activeDocId, setActiveDocId] = useState<string | null>(null);
-  const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
-  const [activeSidebarArtifact, setActiveSidebarArtifact] = useState<AgentArtifactFile | null>(null);
-  const [sidebarArtifactOpenSeq, setSidebarArtifactOpenSeq] = useState(0);
+  const [activeDocState, setActiveDocState] = useState<{ channelKey?: string; docId: string | null; openSeq: number }>({
+    docId: null,
+    openSeq: 0,
+  });
+  const [activeArtifactState, setActiveArtifactState] = useState<{ channelKey?: string; artifact: AgentArtifactFile | null; openSeq: number }>({
+    artifact: null,
+    openSeq: 0,
+  });
+  const activeDocId = activeDocState.channelKey === partnerTabChannelKey ? activeDocState.docId : null;
+  const sidebarDocOpenSeq = activeDocState.channelKey === partnerTabChannelKey ? activeDocState.openSeq : 0;
+  const activeSidebarArtifact = activeArtifactState.channelKey === partnerTabChannelKey ? activeArtifactState.artifact : null;
+  const sidebarArtifactOpenSeq = activeArtifactState.channelKey === partnerTabChannelKey ? activeArtifactState.openSeq : 0;
+  const setActiveDocId = useCallback((docId: string | null, explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveDocState((prev) => ({
+      channelKey: key,
+      docId,
+      openSeq: prev.channelKey === key ? prev.openSeq : 0,
+    }));
+  }, []);
+  const setSidebarDocOpenSeq = useCallback((updater: number | ((n: number) => number), explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveDocState((prev) => {
+      const base = prev.channelKey === key ? prev.openSeq : 0;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return {
+        channelKey: key,
+        docId: prev.channelKey === key ? prev.docId : null,
+        openSeq: next,
+      };
+    });
+  }, []);
+  const setActiveSidebarArtifact = useCallback((artifact: AgentArtifactFile | null, explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveArtifactState((prev) => ({
+      channelKey: key,
+      artifact,
+      openSeq: prev.channelKey === key ? prev.openSeq : 0,
+    }));
+  }, []);
+  const setSidebarArtifactOpenSeq = useCallback((updater: number | ((n: number) => number), explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveArtifactState((prev) => {
+      const base = prev.channelKey === key ? prev.openSeq : 0;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return {
+        channelKey: key,
+        artifact: prev.channelKey === key ? prev.artifact : null,
+        openSeq: next,
+      };
+    });
+  }, []);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [sentExternalMsgIds, setSentExternalMsgIds] = useState<Record<string, boolean>>({});
   const [pendingExternalSend, setPendingExternalSend] = useState<{
@@ -3400,12 +3452,16 @@ export function AgentWorkspaceWindow({
     setPartnerConfigMode(null);
     setFocusedApprovalId(target.approvalId ?? null);
     setSection("chat");
-    const openDocIfNeeded = () => {
+    const openDocIfNeeded = (explicitChannelKey?: string) => {
       if (!target.documentId) return;
-      setActiveDocId(target.documentId);
-      setActiveSidebarArtifact(null);
-      setWorkspaceSidebarTab("files");
-      setSidebarDocOpenSeq((n) => n + 1);
+      const targetChannelKey = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+      setActiveDocId(target.documentId, targetChannelKey);
+      setActiveSidebarArtifact(null, targetChannelKey);
+      commitPartnerSidebarTabGroup(
+        (prev) => openExtensionInSidebarTabs(prev, { extensionId: "files" }),
+        targetChannelKey,
+      );
+      setSidebarDocOpenSeq((n) => n + 1, targetChannelKey);
       setDocSidebarVisible(true);
     };
     if (target.channelId) {
@@ -3414,7 +3470,7 @@ export function AgentWorkspaceWindow({
       if (ch && isExternalChannel(ch) && ch.primaryAgentId) {
         setExpandedExtPartners((prev) => (prev[ch.primaryAgentId!] ? prev : { ...prev, [ch.primaryAgentId!]: true }));
       }
-      openDocIfNeeded();
+      openDocIfNeeded(target.channelId);
       return;
     }
     if (target.agentId) {
@@ -3573,12 +3629,20 @@ export function AgentWorkspaceWindow({
         setSidebarTaskId(null);
         setPartnerSidebarToolId(null);
         setPartnerSidebarToolHandoff(null);
-        setActiveSidebarArtifact(null);
-        setSidebarArtifactOpenSeq(0);
       }
       prevSidebarAgentIdRef.current = primaryAgent?.id;
     }
   }, [primaryAgent?.id]);
+
+  const prevSidebarChannelKeyRef = useRef<string>(partnerTabChannelKey);
+  useEffect(() => {
+    const prevKey = prevSidebarChannelKeyRef.current;
+    if (prevKey !== partnerTabChannelKey) {
+      prevSidebarChannelKeyRef.current = partnerTabChannelKey;
+      setActiveDocState((prev) => (prev.channelKey === prevKey ? { docId: null, openSeq: 0 } : prev));
+      setActiveArtifactState((prev) => (prev.channelKey === prevKey ? { artifact: null, openSeq: 0 } : prev));
+    }
+  }, [partnerTabChannelKey]);
 
   const activeTasksMatterId = section === "tasks"
     ? (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id ?? null)
@@ -6532,6 +6596,14 @@ export function AgentWorkspaceWindow({
 
   const partnerSidebarOpen = section === "chat" && partnerConfigMode === null && docSidebarOpen;
 
+  const handleBindPartnerFilesTab = useCallback((
+    tabId: string,
+    filesState: SidebarTabFilesState,
+    title: string | null,
+  ) => {
+    commitPartnerSidebarTabGroup((prev) => bindFilesStateToSidebarTab(prev, tabId, filesState, title));
+  }, [commitPartnerSidebarTabGroup]);
+
   const partnerFilesExtension = useConversationFilesExtension({
     scope: "agent",
     agentId: primaryAgent?.id,
@@ -6565,6 +6637,7 @@ export function AgentWorkspaceWindow({
       void loadBundle();
     },
     onOpenLink: openExternalLink,
+    onBindTabFilesState: handleBindPartnerFilesTab,
   });
 
   const partnerTasksExtension = usePartnerTasksExtension({
@@ -9777,14 +9850,31 @@ export function AgentWorkspaceWindow({
                         const turnCopiedMsgId = copiedMsgId && runMessages.some((m) => m.id === copiedMsgId)
                           ? copiedMsgId
                           : null;
-                        const turnActiveDocId = docSidebarOpen && activeDocId && runDocs.some((d) => d.id === activeDocId)
-                          ? activeDocId
+                        const activePartnerTab = getActiveSidebarTab(partnerSidebarTabGroup);
+                        const activePartnerFilesState = activePartnerTab?.extensionId === "files"
+                          ? activePartnerTab.filesState
+                          : null;
+                        const activePartnerSharedSelection = resolveActiveSidebarSharedSelection(
+                          activePartnerFilesState,
+                          workspaceSidebarFullscreen,
+                        );
+                        const resolvedPartnerActiveDocId = activePartnerFilesState
+                          ? activePartnerSharedSelection.docId
+                          : activeDocId;
+                        const resolvedPartnerActiveArtifactId = activePartnerFilesState
+                          ? activePartnerSharedSelection.artifactId
+                          : (activeSidebarArtifact?.id ?? null);
+                        const turnActiveDocId = docSidebarOpen
+                          && workspaceSidebarTab === "files"
+                          && resolvedPartnerActiveDocId
+                          && runDocs.some((d) => d.id === resolvedPartnerActiveDocId)
+                          ? resolvedPartnerActiveDocId
                           : null;
                         const turnActiveArtifactId = docSidebarOpen
                           && workspaceSidebarTab === "files"
-                          && activeSidebarArtifact
-                          && run.artifacts.some((a) => a.id === activeSidebarArtifact.id)
-                          ? activeSidebarArtifact.id
+                          && resolvedPartnerActiveArtifactId
+                          && run.artifacts.some((a) => a.id === resolvedPartnerActiveArtifactId)
+                          ? resolvedPartnerActiveArtifactId
                           : null;
                         const turnActiveTaskId = docSidebarOpen
                           && workspaceSidebarTab === "tasks"
