@@ -117,7 +117,7 @@ test("all keyline-card examples in keyline-ui-cards/SKILL.md parse cleanly", () 
     "..", "..", "packages", "agent", "skills", "keyline-ui-cards", "SKILL.md",
   );
   const skill = readFileSync(skillPath, "utf8");
-  const blocks = [...skill.matchAll(/```keyline-card\n([\s\S]*?)```/g)].map((m) => m[1].trim());
+  const blocks = [...skill.matchAll(/```keyline-card\r?\n([\s\S]*?)```/g)].map((m) => m[1].trim());
   assert.ok(blocks.length >= 3, `expected at least 3 keyline-card examples, got ${blocks.length}`);
   const parsedTypes = blocks.map((raw) => {
     const cards = parseAgentSnippetBlock(raw);

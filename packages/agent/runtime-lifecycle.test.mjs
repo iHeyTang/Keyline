@@ -539,7 +539,14 @@ setTimeout(() => {
   // If invalidateAuthCache happens while a slow probe is in flight, a fresh probe runs and the stale one cannot overwrite cache
   writeFileSync(stateFile, "slow-unauth");
   const slowProbe = svc.checkAuthStatus(provider, true);
-  await delay(40);
+  // Wait deterministically until the slow probe process has actually read "slow-unauth"
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const lines = readFileSync(traceFile, "utf8").trim().split("\n");
+    if (lines.includes("slow-unauth")) break;
+    await delay(10);
+  }
+  assert.ok(readFileSync(traceFile, "utf8").includes("slow-unauth"), "slow probe must read slow-unauth before invalidation");
   writeFileSync(stateFile, "logged-in");
   svc.invalidateAuthCache(provider.id);
   const fresh = await svc.checkAuthStatus(provider, false);

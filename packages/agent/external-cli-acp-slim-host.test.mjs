@@ -50,7 +50,7 @@ function setupEngine(t) {
     await engine.close();
     store.close();
   });
-  return { dir, store, engine };
+  return { dir, store, engine, onCleanup };
 }
 
 test("resolveRuntimeHostProfile classifies native-sandbox CLIs, builtin Pi, and fallback external CLIs/ACPs", () => {
@@ -1345,7 +1345,7 @@ test("external MCP pre-approvals are removed across Codex App Server, Claude, an
 });
 
 test("ACP and Claude route all non-Keyline actions through Keyline gate, block outside-workspace edits, enforce cross-engine tightening, and gate external MCP/WebFetch", async (t) => {
-  const { dir, store, engine } = setupEngine(t);
+  const { dir, store, engine, onCleanup } = setupEngine(t);
   const workspace = join(dir, "repo");
   const outsideDir = join(dir, "outside");
   mkdirSync(join(workspace, "src"), { recursive: true });
@@ -1430,7 +1430,7 @@ rl.on("line", (line) => {
   const acpTaskDir = join(dir, "task-acp");
   mkdirSync(acpTaskDir, { recursive: true });
   const acpAdapter = new AcpLocalAdapter();
-  t.after(() => acpAdapter.dispose());
+  onCleanup(() => acpAdapter.dispose());
   const acpEvents = [];
   await acpAdapter.run(
     {
@@ -1520,6 +1520,7 @@ const results = {};
 function nextCall() {
   if (idx >= calls.length) {
     send({ type: "result", subtype: "success", session_id: "claude-u1", result: JSON.stringify(results) });
+    rl.close();
     return;
   }
   const c = calls[idx++];

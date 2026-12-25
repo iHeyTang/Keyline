@@ -61,10 +61,11 @@ function setupOrgAndProject(store, name = "Keyline") {
 
 test("Curator catalog recalls sections deep past heading #8 and beyond 1150 bytes", (t) => {
   const root = mkdtempSync(join(tmpdir(), "keyline-curator-recall-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
   const store = new AgentStore(root);
-  t.after(() => store.close());
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const { project, ws } = setupOrgAndProject(store, "Keyline");
 
   // Build a large wiki doc (> 6 KB UTF-8, 15 H2 sections) where sections #13 & #14 match evidence
@@ -189,10 +190,11 @@ test("mergeMarkdownSections & removeMarkdownSections fold duplicates cleanly whi
 
 test("parseProjectWikiCurationOutput parses merge_sections and enforces L3 trust guard on apply", (t) => {
   const root = mkdtempSync(join(tmpdir(), "keyline-curator-merge-l3-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
   const store = new AgentStore(root);
-  t.after(() => store.close());
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const { project, ws } = setupOrgAndProject(store, "MergeDemo");
 
   // User creates L3 doc with a locked section + two unlocked sections
@@ -299,9 +301,11 @@ test("findSimilarHeadingGroups & auditWikiHealth detect intra-file near-duplicat
   assert.equal(groups[2].length, 2);
 
   const root = mkdtempSync(join(tmpdir(), "keyline-audit-bloat-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new AgentStore(root);
-  t.after(() => store.close());
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const { project, ws } = setupOrgAndProject(store, "AuditDemo");
 
   const bloatedContent = [
@@ -441,9 +445,11 @@ test("applyWikiGardeningPlanToMarkdown respects L3 locks, requires superseder fo
 
 test("gardenProjectWikiWithCompleter commits actorType=gardening revision, resets revisionsSinceLastGardening, and supports rollback", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "keyline-garden-e2e-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new AgentStore(root);
-  t.after(() => store.close());
+  t.after(() => {
+    store.close();
+    rmSync(root, { recursive: true, force: true });
+  });
   const { project, ws } = setupOrgAndProject(store, "GardenProj");
 
   const bloatedDoc = [
@@ -616,12 +622,12 @@ test("project_wiki_garden RPC and allowlists work end-to-end in AgentEngine and 
   assert.match(agentRsSrc, /"project_wiki_garden"/);
 
   const root = mkdtempSync(join(tmpdir(), "keyline-garden-rpc-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
   const store = new AgentStore(root);
   const engine = new AgentEngine(store, () => {}, async () => ({}), { isolatedWorkspace: true });
   t.after(async () => {
     await engine.close();
     store.close();
+    rmSync(root, { recursive: true, force: true });
   });
 
   const { agent, project, ws } = setupOrgAndProject(store, "RpcGarden");

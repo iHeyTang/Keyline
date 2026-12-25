@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { buildMacOsSeatbeltProfile } from "./os-sandbox.ts";
@@ -12,10 +11,7 @@ import {
   isWorkspaceInspectionCommand,
   shouldDeferAutoApproveToAiReviewer,
 } from "./runtime-permissions.ts";
-
-function makeTempDir(prefix) {
-  return mkdtempSync(join(tmpdir(), prefix));
-}
+import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.claude, ~/.kimi-code, ~/.trae, CodeBuddyExtension and env overrides", () => {
   const fakeHome = "/tmp/fake-home-kl";
@@ -64,10 +60,11 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
   }
 
   // Seatbelt profile with these state dirs allows ~/.gemini and CodeBuddyExtension writes while still denying ~/.ssh and ~/.aws
+  const posixDirs = dirs.map((d) => d.replace(/\\/g, "/"));
   const sbpl = buildMacOsSeatbeltProfile({
     safetyMode: "auto_approve",
     homeDir: fakeHome,
-    allowedWriteDirs: ["/tmp/work", ...dirs],
+    allowedWriteDirs: ["/tmp/work", ...posixDirs],
     protectSensitivePaths: true,
   });
   assert.match(sbpl, /\(allow file-write\* \(subpath ".*\/\.gemini"\)\)/);
@@ -155,8 +152,8 @@ test("Harness #2b: strictly read-only multi-line inspection scripts bypass AI re
   assert.equal(isWorkspaceInspectionCommand("set -e\ngit status"), false);
 });
 
-test("Harness #3: AcpLocalAdapter pools concurrent workers per key and prefers warm worker holding resumeSessionId", async () => {
-  const dir = makeTempDir("kl-acp-pool-");
+test("Harness #3: AcpLocalAdapter pools concurrent workers per key and prefers warm worker holding resumeSessionId", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-acp-pool-");
   const mockScript = join(dir, "mock-acp.mjs");
   writeFileSync(mockScript, `
 import { createInterface } from "node:readline";
@@ -198,6 +195,7 @@ rl.on("line", (line) => {
 `, "utf8");
 
   const adapter = new AcpLocalAdapter();
+  onCleanup(() => adapter.dispose());
   const provider = {
     id: "rt:mock-acp",
     name: "Mock ACP",
@@ -262,6 +260,5 @@ rl.on("line", (line) => {
     assert.equal(adapter.warmProcessCount(), 2, "reusing both warm workers must not spawn a 3rd process");
   } finally {
     adapter.dispose();
-    rmSync(dir, { recursive: true, force: true });
   }
 });

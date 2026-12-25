@@ -371,7 +371,9 @@ test("P1-3: pruneHistoricalTraces removes old cli_log and trims old tool outputs
   }
 });
 
-test("P2-1: RuntimeBrokerServer automatically reaps unattached live child processes after grace timeout", async () => {
+test("P2-1: RuntimeBrokerServer automatically reaps unattached live child processes after grace timeout", {
+  skip: process.platform === "win32",
+}, async () => {
   const dir = makeTempDir("kl-perf-broker-");
   const server = new RuntimeBrokerServer({
     dataDir: dir,
