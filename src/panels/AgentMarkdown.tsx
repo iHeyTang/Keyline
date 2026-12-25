@@ -25,6 +25,7 @@ import { agentInternalLink, agentExternalUrl } from "./agent-links";
 import { isUnclosedFence, richFenceKind } from "./agent-markdown-fence";
 import { pendingInlineBlockLabel } from "./agent-markdown-pending";
 import { AgentReferenceLink } from "./AgentReferenceLink";
+import { AgentMarkdownTable } from "./AgentMarkdownTable";
 import { splitMarkdownDisclosures } from "./markdown-disclosure";
 import { splitStreamingMarkdownBlocks } from "./streaming-markdown-blocks";
 import { stripAgentDirectives } from "../../packages/agent/text-sanitize.ts";
@@ -373,14 +374,9 @@ const MarkdownImage: Components["img"] = ({ src, alt }) => {
   return alt ? <span className="agent-markdown-image">{alt}</span> : null;
 };
 
-const MarkdownTable: Components["table"] = ({ children }) => {
-  const { tr } = useI18n();
-  return (
-    <div className="agent-markdown-table" role="region" aria-label={tr("表格", "Table")} tabIndex={0}>
-      <table>{children}</table>
-    </div>
-  );
-};
+const MarkdownTable: Components["table"] = ({ children }) => (
+  <AgentMarkdownTable>{children}</AgentMarkdownTable>
+);
 
 // Keep component identities module-stable so React never unmounts/remounts <a> DOM nodes
 // mid-click if parent callbacks or streaming text update.
