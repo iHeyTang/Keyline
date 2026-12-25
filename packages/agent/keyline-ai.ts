@@ -1,6 +1,5 @@
 import type { KeylineCloudService } from "./keyline-cloud.ts";
 import type {
-  KeylineAiAutoTiers,
   KeylineFreeAllowanceSummary,
   KeylinePrepaidSummary,
   RuntimeAuthStateInfo,
@@ -28,7 +27,6 @@ interface ModelPreferences {
 
 interface AiStatus {
   models: CloudModel[];
-  autoTiers?: KeylineAiAutoTiers;
   usedTokens?: number;
   enabled: boolean;
   billingModel?: "prepaid_payg";
@@ -79,13 +77,6 @@ function readStatus(value: AiStatus & { limitRequests?: number; remainingRequest
     ids.add(model.id);
   }
   if (!ids.has(value.model)) return;
-  const rawAuto = value.autoTiers as unknown as Record<string, unknown> | undefined;
-  const autoTiers: KeylineAiAutoTiers | undefined = rawAuto && typeof rawAuto === "object"
-    && typeof rawAuto.fast === "string" && ids.has(rawAuto.fast)
-    && typeof rawAuto.standard === "string" && ids.has(rawAuto.standard)
-    && typeof rawAuto.deep === "string" && ids.has(rawAuto.deep)
-    ? { fast: rawAuto.fast, standard: rawAuto.standard, deep: rawAuto.deep }
-    : undefined;
   const finite = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n);
   const rawPrepaid = value.prepaid as unknown as Record<string, unknown> | undefined;
   const prepaid: KeylinePrepaidSummary | undefined = rawPrepaid && typeof rawPrepaid === "object"
@@ -123,7 +114,6 @@ function readStatus(value: AiStatus & { limitRequests?: number; remainingRequest
   return {
     ...value,
     ...(value.billingModel === "prepaid_payg" ? { billingModel: "prepaid_payg" as const } : {}),
-    ...(autoTiers ? { autoTiers } : {}),
     prepaid,
     freeAllowance,
     usedRequests,
@@ -155,9 +145,9 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
   private identity?: string;
   private cached?: { value: Availability; until: number };
   /**
-   * Last successfully fetched cloud model catalog & autoTiers for the current account.
+   * Last successfully fetched cloud model catalog for the current account.
    * Retained across post-run quota cache invalidations (`this.cached = undefined`) and
-   * 30s quota TTLs so Auto routing never drops back to single-model defaults on Turn 2+.
+   * 30s quota TTLs so model capability metadata stays available on subsequent turns.
    * Cleared only on `reset()` (sign-out or account switch).
    */
   private lastCatalogQuota?: { account: string; quota: AiStatus };
@@ -253,11 +243,12 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     return {
       providerId: KEYLINE_RUNTIME_ID, source: "builtin_catalog", cloudDefault: quota.model,
       preferredModel, configuredDefault,
-      ...(quota.autoTiers ? { autoTiers: quota.autoTiers } : {}),
       models: quota.models.map(m => ({
         ...m,
         isDefault: m.id === configuredDefault,
-        supportedReasoningEfforts: m.supportsReasoning ? ["off", "low", "medium", "high"] : [],
+        supportedReasoningEfforts: m.supportsReasoning && !/^deepseek-/i.test(m.id)
+          ? ["off", "low", "medium", "high"]
+          : [],
       })),
     };
   }
@@ -277,10 +268,6 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
   currentDefault() {
     const quota = this.currentQuotaForCatalog();
     return quota ? this.catalog(quota).configuredDefault : undefined;
-  }
-
-  currentAutoTiers(): KeylineAiAutoTiers | undefined {
-    return this.currentQuotaForCatalog()?.autoTiers;
   }
 
   currentCatalog(): RuntimeModelCatalog | undefined {

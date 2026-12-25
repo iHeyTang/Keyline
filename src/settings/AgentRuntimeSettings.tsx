@@ -1,10 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { Button, Card, Modal, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
+import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
-  AutoRoutingBias,
   RuntimeAuthStateInfo,
-  RuntimeEngineAutoPolicy,
   RuntimeEngineFailoverPolicy,
   RuntimeKind,
   RuntimeLoginJob,
@@ -27,12 +25,6 @@ import {
   type OfficialMediaKind,
 } from "../../packages/agent/media-provenance.ts";
 import { getEngineFailoverRules } from "../../packages/agent/runtime-failover-policy.ts";
-import {
-  formatAutoTierPlanSummary,
-  isEngineAutoPolicyEmpty,
-  providerSupportsAutoRouting,
-} from "../../packages/agent/auto-router.ts";
-import { RuntimeEngineAutoModal } from "./RuntimeEngineAutoModal";
 import {
   canAutoInstallRuntime,
   ACTIVE_RUNTIME_CATALOG,
@@ -337,8 +329,6 @@ export default function AgentRuntimeSettings({
   const windows = usePlatformCapabilities().platform === "windows";
   const [providers, setProviders] = useState<RuntimeProviderRecord[]>([]);
   const [failoverTargetKey, setFailoverTargetKey] = useState<string | null>(null);
-  const [autoTargetKey, setAutoTargetKey] = useState<string | null>(null);
-  const [savingAutoBiasKey, setSavingAutoBiasKey] = useState<string | null>(null);
   const [poolState, setPoolState] = useState<RuntimePoolStateResponse | null>(null);
   const [poolSavingPreset, setPoolSavingPreset] = useState<string | null>(null);
   const [updatesById, setUpdatesById] = useState<Record<string, RuntimeUpdateInfo>>({});
@@ -669,10 +659,6 @@ export default function AgentRuntimeSettings({
   }, [providers, authById]);
 
   const failoverTarget = engineGroups.find((group) => group.key === failoverTargetKey);
-  const autoTarget = engineGroups.find((group) => group.key === autoTargetKey);
-  const autoTargetProvider = autoTarget
-    ? (autoTarget.poolEligibleSlots.find((slot) => slot.available) ?? autoTarget.poolEligibleSlots[0] ?? autoTarget.primary)
-    : undefined;
   const allEngineNameByKey = useMemo(() => {
     const map = new Map<string, string>();
     for (const group of engineGroups) {
@@ -1691,85 +1677,6 @@ export default function AgentRuntimeSettings({
               text: [`${sourceText} → ${chainText}`, statusText].filter(Boolean).join(" · "),
             };
           });
-          const autoPolicy = poolState?.settings.autoByEngine?.[group.key];
-          const groupHasAvailableSlot = group.slots.some((s) => s.available);
-          const supportsAuto = providerSupportsAutoRouting(group.primary)
-            && (isKeylineRuntime(group.primary) || groupHasAvailableSlot);
-          const autoRow = !supportsAuto ? null : isKeylineRuntime(group.primary) ? (() => {
-            const currentBias: AutoRoutingBias = autoPolicy?.bias ?? "balanced";
-            const biasOptions: Array<{ value: AutoRoutingBias; label: string }> = [
-              { value: "economy", label: tr("省额度", "Economy") },
-              { value: "balanced", label: tr("均衡", "Balanced") },
-              { value: "quality", label: tr("质量优先", "Quality") },
-            ];
-            return (
-              <div className="rt-engine-failover-row rt-engine-auto-row">
-                <div className="rt-engine-failover-copy">
-                  <span className="rt-slot-row-label">{tr("自动策略", "Auto Strategy")}</span>
-                  <span className="rt-slot-row-sub">
-                    {tr("按任务难易自动匹配云端模型与思考深度", "Automatically matches cloud model & reasoning depth by task complexity")}
-                  </span>
-                </div>
-                <SegmentedCapsule
-                  className="rt-auto-bias-seg"
-                  aria-label={tr("Keyline AI 自动策略", "Keyline AI Auto Strategy")}
-                >
-                  {biasOptions.map((opt) => {
-                    const active = currentBias === opt.value;
-                    return (
-                      <Button
-                        key={opt.value}
-                        aria-pressed={active}
-                        disabled={!poolState || savingAutoBiasKey === group.key}
-                        onClick={() => {
-                          if (active) return;
-                          setSavingAutoBiasKey(group.key);
-                          void workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_update", {
-                            engineKey: group.key,
-                            autoPolicy: { ...(autoPolicy ?? {}), bias: opt.value },
-                          }).then((updated) => {
-                            setPoolState(updated);
-                            setStatus(tr("已更新 Keyline AI 自动策略。", "Updated Keyline AI auto strategy."));
-                          }).catch((err) => {
-                            setStatus(errorMessage(err));
-                          }).finally(() => {
-                            setSavingAutoBiasKey((cur) => (cur === group.key ? null : cur));
-                          });
-                        }}
-                      >
-                        {opt.label}
-                      </Button>
-                    );
-                  })}
-                </SegmentedCapsule>
-              </div>
-            );
-          })() : (() => {
-            const customized = !isEngineAutoPolicyEmpty(autoPolicy);
-            const planText = formatAutoTierPlanSummary({
-              provider: group.primary,
-              policy: autoPolicy,
-              locale: locale.startsWith("en") ? "en" : "zh",
-            });
-            const summaryText = `${customized ? tr("已自定义", "Custom") : tr("默认预设", "Preset")} · ${planText}`;
-            return (
-              <div className="rt-engine-failover-row">
-                <div className="rt-engine-failover-copy">
-                  <span className="rt-slot-row-label">{tr("自动选型", "Auto Routing")}</span>
-                  <span className="rt-slot-row-sub">{summaryText}</span>
-                </div>
-                <button
-                  type="button"
-                  className="rt-pill-btn"
-                  aria-label={tr("配置 {name} 的自动选型", "Configure auto routing for {name}", { name: displayTitle })}
-                  disabled={!poolState}
-                  onClick={() => setAutoTargetKey(group.key)}
-                >
-                  {tr("配置", "Configure")}
-                </button>
-              </div>
-            );
-          })();
 
           const failoverRow = (
             <div className="rt-engine-failover-row">
@@ -1995,7 +1902,6 @@ export default function AgentRuntimeSettings({
                   resetText={formatQuotaResetTime(quota?.windows[0]?.resetsAt)}
                   refreshIcon={<RefreshIcon spinning={refreshing || quotaLoading} />}
                 />
-                {autoRow}
                 {failoverRow}
               </Card>
             );
@@ -2398,7 +2304,6 @@ export default function AgentRuntimeSettings({
 
                   {renderQuotaAndNote(provider, displayTitle, false)}
                 </div>
-                {autoRow}
                 {failoverRow}
               </Card>
             );
@@ -2635,7 +2540,6 @@ export default function AgentRuntimeSettings({
                   </div>
                 </div>
 
-                {autoRow}
                 {failoverRow}
 
                 {/* Slot rows */}
@@ -3460,24 +3364,6 @@ export default function AgentRuntimeSettings({
           }
         }}
       />
-
-      {autoTarget && autoTargetProvider && (
-        <RuntimeEngineAutoModal
-          key={autoTarget.key}
-          engineName={findCatalogForProvider(autoTarget.primary)?.shortName ?? providerDisplayLabel(autoTarget.primary)}
-          mainProvider={autoTargetProvider}
-          policy={poolState?.settings.autoByEngine?.[autoTarget.key]}
-          onClose={() => setAutoTargetKey(null)}
-          onSave={async (nextPolicy: RuntimeEngineAutoPolicy) => {
-            const updated = await workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_update", {
-              engineKey: autoTarget.key,
-              autoPolicy: nextPolicy,
-            });
-            setPoolState(updated);
-            setStatus(tr("已更新自动选型配置。", "Auto routing updated."));
-          }}
-        />
-      )}
 
       {failoverTarget && (
         <RuntimeEngineFailoverModal

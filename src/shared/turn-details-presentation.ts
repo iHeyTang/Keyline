@@ -1,16 +1,15 @@
 import type {
   AgentProfile,
-  AutoRoutingTier,
   MatterRunSummary,
   ReasoningEffortLevel,
   Run,
-  RunRoutingInfo,
   RunStatus,
   RuntimeKind,
   RuntimeProviderRecord,
   RunUsage,
   ToolExecution,
 } from "../../packages/agent/protocol.ts";
+import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
 import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import { getIntlLocale, tr } from "./i18n.ts";
@@ -36,10 +35,7 @@ export interface TurnDetailsViewModel {
   modelLabel: string;
   modelIsFallback: boolean;
   engineLabel?: string;
-  routingLabel?: string;
-  routingReason?: string;
   effortLabel?: string;
-  inlineBadgeLabel?: string;
   durationLabel?: string;
   toolsSummary?: string;
   finishedAtLabel?: string;
@@ -51,7 +47,7 @@ export interface TurnDetailsInput {
   runtimeKind?: RuntimeKind | "builtin_api";
   runtimeProviderId?: string;
   runtimeModel?: string;
-  routing?: RunRoutingInfo;
+  reasoningEffort?: ReasoningEffortLevel;
   usage?: RunUsage;
   startedAt?: number;
   finishedAt?: number;
@@ -282,87 +278,17 @@ function summarizeTools(tools: readonly ToolExecution[] | undefined): string | u
     : tr("{total} 次", "{total} {unit}", { total: tools.length, unit });
 }
 
-function formatTierLabel(tier?: AutoRoutingTier): string | undefined {
-  if (tier === "fast") return tr("轻量", "Fast");
-  if (tier === "standard") return tr("常规", "Standard");
-  if (tier === "deep") return tr("复杂", "Complex");
-  return undefined;
-}
-
-function formatEffortLabel(
-  effort?: ReasoningEffortLevel,
-  source?: RunRoutingInfo["effortSource"],
-): string | undefined {
+function formatEffortLabel(effort?: ReasoningEffortLevel): string | undefined {
   if (!effort) return undefined;
-  const base = effort === "off"
-    ? tr("关闭", "Off")
-    : effort === "low"
-      ? tr("简洁", "Low")
-      : effort === "medium"
-        ? tr("标准", "Medium")
-        : effort === "high"
-          ? tr("深入", "High")
-          : tr("极深", "Max");
-  if (source === "auto") return tr("{level}（自动）", "{level} (Auto)", { level: base });
-  if (source === "manual") return tr("{level}（手动）", "{level} (Manual)", { level: base });
-  if (source === "quick_mode") return tr("{level}（快捷）", "{level} (Quick)", { level: base });
-  return base;
-}
-
-export function formatRunInlineRoutingBadge(params: {
-  routing?: RunRoutingInfo;
-  runtimeProviderId?: string;
-  runtimeModel?: string;
-  usage?: RunUsage;
-  provider?: Pick<RuntimeProviderRecord, "id" | "preset"> | null;
-}): string | undefined {
-  const { routing } = params;
-  if (!routing || (routing.mode !== "auto" && routing.mode !== "manual_deep")) return undefined;
-  const isKeyline = params.provider?.id === KEYLINE_RUNTIME_ID
-    || params.provider?.preset === "keyline"
-    || params.runtimeProviderId === KEYLINE_RUNTIME_ID;
-  const tierText = formatTierLabel(routing.tier);
-
-  if (isKeyline) {
-    // Locked decision: Keyline AI footer badge shows tier only; full model ID stays in Turn Details.
-    if (routing.mode === "manual_deep") return tr("深度重做", "Deep Retry");
-    return tierText ? tr("自动 · {tier}", "Auto · {tier}", { tier: tierText }) : tr("自动", "Auto");
-  }
-
-  const resolvedModel = params.usage?.model?.trim() || params.runtimeModel?.trim();
-  if (routing.mode === "manual_deep") {
-    return resolvedModel
-      ? tr("深度重做 · {model}", "Deep Retry · {model}", { model: resolvedModel })
-      : tr("深度重做", "Deep Retry");
-  }
-  if (resolvedModel) {
-    return tr("自动 · {model}", "Auto · {model}", { model: resolvedModel });
-  }
-  return tierText ? tr("自动 · {tier}", "Auto · {tier}", { tier: tierText }) : tr("自动", "Auto");
+  const locale: "zh" | "en" = getIntlLocale().toLowerCase().startsWith("en") ? "en" : "zh";
+  return formatReasoningEffortLabel(effort, locale);
 }
 
 export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel {
   const statusMeta = getStatusMeta(input.status);
   const model = resolveModelLabel(input);
   const engineLabel = resolveEngineLabel(input.provider, input.runtimeKind, input.runtimeProviderId);
-  const tierText = formatTierLabel(input.routing?.tier);
-  const routingLabel = input.routing?.mode === "manual_deep"
-    ? tr("深度重做", "Deep Retry")
-    : input.routing?.mode === "auto"
-      ? (tierText ? tr("自动 · {tier}档", "Auto · {tier}", { tier: tierText }) : tr("自动", "Auto"))
-      : undefined;
-  const rawRoutingReason = input.routing?.reasonLabel?.trim() || undefined;
-  const routingReason = rawRoutingReason && rawRoutingReason !== routingLabel
-    ? rawRoutingReason
-    : undefined;
-  const effortLabel = formatEffortLabel(input.routing?.reasoningEffort, input.routing?.effortSource);
-  const inlineBadgeLabel = formatRunInlineRoutingBadge({
-    routing: input.routing,
-    runtimeProviderId: input.runtimeProviderId,
-    runtimeModel: input.runtimeModel,
-    usage: input.usage,
-    provider: input.provider,
-  });
+  const effortLabel = formatEffortLabel(input.reasoningEffort);
 
   const computedDurationMs = input.durationMs !== undefined
     ? input.durationMs
@@ -383,10 +309,7 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
     modelLabel: model.label,
     modelIsFallback: model.isFallback,
     ...(engineLabel ? { engineLabel } : {}),
-    ...(routingLabel ? { routingLabel } : {}),
-    ...(routingReason ? { routingReason } : {}),
     ...(effortLabel ? { effortLabel } : {}),
-    ...(inlineBadgeLabel ? { inlineBadgeLabel } : {}),
     ...(durationLabel ? { durationLabel } : {}),
     ...(toolsSummary ? { toolsSummary } : {}),
     ...(finishedAtLabel ? { finishedAtLabel } : {}),
@@ -407,7 +330,7 @@ export function buildTurnDetailsFromRun(
     runtimeKind: run.runtimeKind,
     runtimeProviderId: run.runtimeProviderId,
     runtimeModel: run.runtimeModel,
-    routing: run.routing,
+    reasoningEffort: run.reasoningEffort,
     usage: run.usage,
     startedAt: run.createdAt,
     finishedAt,
@@ -430,7 +353,7 @@ export function buildTurnDetailsFromMatterRun(
     runtimeKind: summary.runtimeKind,
     runtimeProviderId: summary.runtimeProviderId,
     runtimeModel: summary.runtimeModel,
-    routing: summary.routing,
+    reasoningEffort: summary.reasoningEffort,
     usage: summary.usage,
     startedAt: summary.startedAt,
     finishedAt,

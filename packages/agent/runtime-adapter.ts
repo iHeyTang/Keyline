@@ -978,6 +978,7 @@ export function probeCodexAppServerModels(
             : (typeof item.id === "string" ? item.id.trim() : "");
           if (!id) continue;
           let supportedReasoningEfforts: ReasoningEffortLevel[] | undefined;
+          const reasoningEffortDescriptions: Record<string, string> = {};
           if (Array.isArray(item.supportedReasoningEfforts)) {
             const parsedEfforts: ReasoningEffortLevel[] = [];
             for (const entry of item.supportedReasoningEfforts) {
@@ -990,9 +991,16 @@ export function probeCodexAppServerModels(
               if (normalized && !parsedEfforts.includes(normalized)) {
                 parsedEfforts.push(normalized);
               }
+              if (normalized && entry && typeof entry === "object") {
+                const desc = (entry as Record<string, unknown>).description;
+                if (typeof desc === "string" && desc.trim()) {
+                  reasoningEffortDescriptions[normalized] = desc.trim();
+                }
+              }
             }
             supportedReasoningEfforts = parsedEfforts;
           }
+          const defaultReasoningEffort = normalizeReasoningEffort(item.defaultReasoningEffort);
           models.push({
             id,
             displayName: typeof item.displayName === "string" && item.displayName.trim() ? item.displayName.trim() : id,
@@ -1004,6 +1012,8 @@ export function probeCodexAppServerModels(
                   supportedReasoningEfforts,
                 }
               : {}),
+            ...(defaultReasoningEffort ? { defaultReasoningEffort } : {}),
+            ...(Object.keys(reasoningEffortDescriptions).length > 0 ? { reasoningEffortDescriptions } : {}),
           });
         }
         finish(models);
@@ -1173,14 +1183,14 @@ const CLAUDE_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [
     description: "均衡速度与推理质量，适合日常开发与协作",
     isDefault: true,
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
   {
     id: "opus",
     displayName: "Claude Opus",
     description: "最强深度推理与复杂架构分析",
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
   {
     id: "haiku",
@@ -1194,14 +1204,14 @@ const CLAUDE_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [
     displayName: "Claude Sonnet 1M",
     description: "超长 1M 上下文窗口版本",
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
   {
     id: "opus[1m]",
     displayName: "Claude Opus 1M",
     description: "最强推理 + 1M 超长上下文窗口",
     supportsReasoning: true,
-    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh", "max"],
   },
 ];
 
@@ -2174,8 +2184,7 @@ export function buildCliProcessArgs(params: {
   if (isClaudeCli && effectiveReasoningEffort && effectiveReasoningEffort !== "off") {
     const hasEffortFlag = args.includes("--effort") || args.some((a) => a.startsWith("--effort="));
     if (!hasEffortFlag) {
-      const claudeEffort = effectiveReasoningEffort === "xhigh" ? "max" : effectiveReasoningEffort;
-      args.push("--effort", claudeEffort);
+      args.push("--effort", effectiveReasoningEffort);
     }
   }
 

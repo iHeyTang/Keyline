@@ -737,9 +737,21 @@ export async function runPiHarness(
       return response;
     };
     const requestedEffort = normalizeReasoningEffort(request.reasoningEffort);
+    const piRequestedLevel: "off" | "minimal" | "low" | "medium" | "high" | undefined =
+      requestedEffort === "off"
+        ? "off"
+        : requestedEffort === "minimal"
+          ? "minimal"
+          : requestedEffort === "low"
+            ? "low"
+            : requestedEffort === "medium"
+              ? "medium"
+              : requestedEffort
+                ? "high"
+                : undefined;
     const resolvedThinkingLevel = !model.reasoning
       ? "off"
-      : (requestedEffort ?? (budget.thinking ? "high" : "off"));
+      : (piRequestedLevel ?? (budget.thinking ? "high" : "off"));
     agent = new Agent({
       initialState: {
         systemPrompt: systemPrompt(request, tools),

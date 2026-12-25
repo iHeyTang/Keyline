@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
-import { REASONING_EFFORT_PRESETS } from "./auto-router.ts";
+import { REASONING_EFFORT_PRESETS } from "./reasoning-effort.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry } from "./runtime-catalog.ts";
 import type { RuntimeProviderRecord } from "./protocol.ts";
 

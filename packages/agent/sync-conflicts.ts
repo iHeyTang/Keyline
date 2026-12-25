@@ -147,14 +147,10 @@ export function canonicalAgentProjection(agent: {
   systemPrompt?: string;
   runtimeProviderId?: string;
   runtimeModel?: string;
-  runtimeModelMode?: string;
   runtimeReasoningEffort?: string;
-  runtimeAutoBias?: string;
   runtimeOverride?: {
     model?: string;
-    modelMode?: string;
     reasoningEffort?: string;
-    autoBias?: string;
   };
   workspacePolicy?: unknown;
   executionSafetyMode?: string;
@@ -166,9 +162,7 @@ export function canonicalAgentProjection(agent: {
   extensionIds?: string[];
   monthlyBudgetUsd?: number;
 }): Record<string, unknown> {
-  const runtimeModelMode = normStr(agent.runtimeModelMode ?? agent.runtimeOverride?.modelMode);
   const runtimeReasoningEffort = normStr(agent.runtimeReasoningEffort ?? agent.runtimeOverride?.reasoningEffort);
-  const runtimeAutoBias = normStr(agent.runtimeAutoBias ?? agent.runtimeOverride?.autoBias);
   return {
     name: normStr(agent.name),
     roleTitle: normStr(agent.roleTitle),
@@ -176,9 +170,7 @@ export function canonicalAgentProjection(agent: {
     systemPrompt: normStr(agent.systemPrompt),
     runtimeProviderId: normStr(agent.runtimeProviderId),
     runtimeModel: normStr(agent.runtimeModel ?? agent.runtimeOverride?.model),
-    ...(runtimeModelMode ? { runtimeModelMode } : {}),
     ...(runtimeReasoningEffort ? { runtimeReasoningEffort } : {}),
-    ...(runtimeAutoBias ? { runtimeAutoBias } : {}),
     workspacePolicy: agent.workspacePolicy ?? null,
     executionSafetyMode: normStr(agent.executionSafetyMode),
     memoryMode: normStr(agent.memoryMode),

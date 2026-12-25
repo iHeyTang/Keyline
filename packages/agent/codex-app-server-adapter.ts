@@ -290,9 +290,10 @@ export interface CodexAppServerLaunchOptions {
 
 export function mapReasoningEffortToCodex(
   effort?: ReasoningEffortLevel,
-): "minimal" | "low" | "medium" | "high" | "xhigh" | undefined {
-  if (!effort) return undefined;
-  return effort === "off" ? "minimal" : effort;
+): string | undefined {
+  const clean = typeof effort === "string" ? effort.trim().toLowerCase() : "";
+  if (!clean || clean === "auto" || clean === "default") return undefined;
+  return clean === "off" || clean === "none" ? "minimal" : clean;
 }
 
 export function buildCodexAppServerSpawnArgs(params: {

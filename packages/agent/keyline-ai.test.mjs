@@ -393,15 +393,15 @@ test("prepaid pay-as-you-go AI status exposes balance and optional free trial ev
   assert.equal(empty.windows[0].status, "limit_reached");
 });
 
-test("KeylineAiAdapter retains currentAutoTiers and currentCatalog across quota cache expiration and clears on reset", async t => {
+test("KeylineAiAdapter retains currentCatalog across quota cache expiration, excludes deepseek from effort, and clears on reset", async t => {
   const payload = {
     enabled: true,
     model: "deepseek-flash",
     models: [
       { id: "deepseek-flash", displayName: "DeepSeek Flash", supportsImages: true, supportsReasoning: true },
-      { id: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro", supportsImages: true, supportsReasoning: true },
+      { id: "qwen-max-thinking", displayName: "Qwen Max", supportsImages: true, supportsReasoning: true },
+      { id: "fast-plain", displayName: "Fast Plain", supportsImages: false, supportsReasoning: false },
     ],
-    autoTiers: { fast: "deepseek-flash", standard: "deepseek-flash", deep: "deepseek-v4-pro" },
     limitTokens: 1_000_000,
     usedTokens: 0,
     remainingTokens: 1_000_000,
@@ -410,24 +410,17 @@ test("KeylineAiAdapter retains currentAutoTiers and currentCatalog across quota 
   const cloud = await signedIn(t, async () => Response.json(payload));
   const ai = new KeylineAiAdapter(cloud);
   await ai.auth(true);
-  assert.deepEqual(ai.currentAutoTiers(), {
-    fast: "deepseek-flash",
-    standard: "deepseek-flash",
-    deep: "deepseek-v4-pro",
-  });
-  assert.equal(ai.currentCatalog()?.models.length, 2);
+  const catalog = ai.currentCatalog();
+  assert.equal(catalog?.models.length, 3);
+  assert.deepEqual(catalog?.models.find(m => m.id === "deepseek-flash")?.supportedReasoningEfforts, []);
+  assert.deepEqual(catalog?.models.find(m => m.id === "qwen-max-thinking")?.supportedReasoningEfforts, ["off", "low", "medium", "high"]);
+  assert.deepEqual(catalog?.models.find(m => m.id === "fast-plain")?.supportedReasoningEfforts, []);
 
   // Simulate post-run quota cache clear (`finally { this.cached = undefined }`)
   ai.cached = undefined;
-  assert.deepEqual(ai.currentAutoTiers(), {
-    fast: "deepseek-flash",
-    standard: "deepseek-flash",
-    deep: "deepseek-v4-pro",
-  });
   assert.equal(ai.currentCatalog()?.configuredDefault, "deepseek-flash");
 
   // Explicit reset (sign-out / account switch) clears retained catalog
   ai.reset();
-  assert.equal(ai.currentAutoTiers(), undefined);
   assert.equal(ai.currentCatalog(), undefined);
 });

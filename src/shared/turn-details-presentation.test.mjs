@@ -8,7 +8,6 @@ import {
   buildTurnDetailsFromMatterRun,
   buildTurnDetailsFromRun,
   computeTurnDetailsPopoverPosition,
-  formatRunInlineRoutingBadge,
   resolveTurnProvider,
 } from "./turn-details-presentation.ts";
 
@@ -216,77 +215,51 @@ test("TurnDetailsButton is wired in assistant footers for both MatterXrayView an
   const chatTurnRow = readFileSync(join(__dirname, "../panels/ChatTurnRow.tsx"), "utf8");
   const buttonSrc = readFileSync(join(__dirname, "../panels/TurnDetailsButton.tsx"), "utf8");
 
-  assert.match(matterView, /import \{ DeepRetryButton, TurnDetailsButton \} from "\.\/TurnDetailsButton";/);
+  assert.match(matterView, /import \{ TurnDetailsButton \} from "\.\/TurnDetailsButton";/);
   assert.match(matterView, /<TurnDetailsButton[\s\S]*matterRun=\{rootRunSummary\}/);
   assert.match(matterView, /<TurnDetailsButton[\s\S]*matterRun=\{followupRunSummary\}/);
   assert.match(matterView, /<TurnDetailsButton[\s\S]*matterRun=\{linkedRunSummary\}/);
 
-  assert.match(chatTurnRow, /import \{ DeepRetryButton, TurnDetailsButton \} from "\.\/TurnDetailsButton";/);
+  assert.match(chatTurnRow, /import \{ TurnDetailsButton \} from "\.\/TurnDetailsButton";/);
   assert.match(chatTurnRow, /<TurnDetailsButton[\s\S]*run=\{run\}/);
-  assert.match(chatTurnRow, /<DeepRetryButton/);
+  assert.doesNotMatch(chatTurnRow, /DeepRetryButton/);
+  assert.doesNotMatch(matterView, /DeepRetryButton/);
 
   assert.match(buttonSrc, /pp-msg-action-btn pp-msg-icon-btn/);
   assert.match(buttonSrc, /pp-turn-details-popover/);
   assert.match(buttonSrc, /createPortal/);
 });
 
-test("Keyline AI inline badge shows tier only while TurnDetails exposes real model, and external CLI shows model name", () => {
-  const keylineProvider = { id: "rt:keyline", name: "Keyline AI", preset: "keyline", kind: "acp_local" };
-  const claudeProvider = { id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process" };
+test("buildTurnDetails formats native reasoningEffort values cleanly without synthetic Auto labels", () => {
+  const codexProvider = { id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process" };
 
-  const keylineFast = buildTurnDetails({
+  const ultra = buildTurnDetails({
     status: "completed",
-    runtimeKind: "acp_local",
-    runtimeProviderId: "rt:keyline",
-    runtimeModel: "deepseek-flash",
-    provider: keylineProvider,
-    routing: {
-      mode: "auto",
-      tier: "fast",
-      reasoningEffort: "off",
-      effortSource: "auto",
-      reasonCode: "simple_qa",
-      reasonLabel: "简短日常问答",
-    },
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:codex",
+    runtimeModel: "gpt-6.2-sol",
+    reasoningEffort: "ultra",
+    provider: codexProvider,
   });
-  assert.equal(keylineFast.inlineBadgeLabel, "自动 · 轻量");
-  assert.equal(keylineFast.modelLabel, "deepseek-flash");
-  assert.equal(keylineFast.routingLabel, "自动 · 轻量档");
-  assert.equal(keylineFast.routingReason, "简短日常问答");
-  assert.equal(keylineFast.effortLabel, "关闭（自动）");
+  assert.equal(ultra.modelLabel, "gpt-6.2-sol");
+  assert.equal(ultra.effortLabel, "Ultra");
 
-  const manualDeep = buildTurnDetails({
+  const maxEffort = buildTurnDetails({
     status: "completed",
-    runtimeKind: "acp_local",
-    runtimeProviderId: "rt:keyline",
-    runtimeModel: "deepseek-v4-pro",
-    provider: keylineProvider,
-    routing: {
-      mode: "manual_deep",
-      tier: "deep",
-      reasoningEffort: "high",
-      effortSource: "auto",
-      reasonCode: "manual_deep_retry",
-      reasonLabel: "深度重做",
-    },
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:codex",
+    runtimeModel: "gpt-6.2-sol",
+    reasoningEffort: "max",
+    provider: codexProvider,
   });
-  assert.equal(manualDeep.routingLabel, "深度重做");
-  // Avoid repeating identical label in the Reason row
-  assert.equal(manualDeep.routingReason, undefined);
+  assert.equal(maxEffort.effortLabel, "Max");
 
-  const claudeDeep = formatRunInlineRoutingBadge({
-    runtimeProviderId: "rt:claude",
-    runtimeModel: "claude-opus-4-6",
-    provider: claudeProvider,
-    routing: { mode: "auto", tier: "deep", reasoningEffort: "high", effortSource: "auto" },
+  const unset = buildTurnDetails({
+    status: "completed",
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:codex",
+    runtimeModel: "gpt-6.2-sol",
+    provider: codexProvider,
   });
-  assert.equal(claudeDeep, "自动 · claude-opus-4-6");
-
-  const keylineRetry = formatRunInlineRoutingBadge({
-    runtimeProviderId: "rt:keyline",
-    runtimeModel: "deepseek-v4-pro",
-    provider: keylineProvider,
-    routing: { mode: "manual_deep", tier: "deep", reasoningEffort: "high", effortSource: "auto" },
-  });
-  assert.equal(keylineRetry, "深度重做");
+  assert.equal(unset.effortLabel, undefined);
 });
