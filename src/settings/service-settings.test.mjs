@@ -352,21 +352,28 @@ test("prepaid pay-as-you-go compute and free remote access render cleanly withou
   // Retired recurring 7-day free trial row must never render on prepaid compute, even when an older server returns freeAllowance.enabled=true.
   assert.doesNotMatch(official, /免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days|secret-upstream-model|secret-actor|internal-ops-note|ext-999|Token/);
 
-  // Only active legacy AI/bundle grant holders see the periodic allowance row, labeled as legacy plan allowance.
+  // Retired periodic AI allowance rows must never render in prepaid mode, even if an older server sends legacy AI/bundle grants and freeAllowance.enabled=true.
   const legacyHolderPayload = {
     ...prepaidPayload,
-    grants: [{
-      id: "legacy-ai-sub", subjectId: prepaidPayload.account.id, startsAt: now - 3600_000, expiresAt: now + 7 * 86_400_000,
-      gift: false, status: "active",
-      plan: { id: "ai-plus", version: 1, kind: "ai", name: "AI 进阶", description: "", priceFen: 1490, durationDays: 30, active: false, limits: {} },
-    }],
+    grants: [
+      {
+        id: "legacy-ai-sub", subjectId: prepaidPayload.account.id, startsAt: now - 3600_000, expiresAt: now + 7 * 86_400_000,
+        gift: false, status: "active",
+        plan: { id: "ai-plus", version: 1, kind: "ai", name: "AI 进阶", description: "", priceFen: 1490, durationDays: 30, active: false, limits: {} },
+      },
+      {
+        id: "legacy-bundle-sub", subjectId: prepaidPayload.account.id, startsAt: now - 3600_000, expiresAt: now + 7 * 86_400_000,
+        gift: true, status: "active",
+        plan: { id: "bundle-old", version: 1, kind: "bundle", name: "个人组合", description: "", priceFen: 2290, durationDays: 30, active: false, limits: { hubItems: 50 } },
+      },
+    ],
   };
   const legacyRead = await readEntitlements(identity, true, async () => legacyHolderPayload);
   assert.equal(legacyRead.state, "ready");
   const legacyHtml = html({ state: "ready", serverUrl: "https://keyline.uno", summary: legacyRead.summary });
-  assert.match(legacyHtml, /历史套餐周期额度|Legacy plan allowance/);
-  assert.match(legacyHtml, /75%/);
-  assert.doesNotMatch(legacyHtml, /免费 AI 体验额度|Free AI trial allowance/);
+  assert.doesNotMatch(legacyHtml, /历史套餐周期额度|Legacy plan allowance|免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days|AI 进阶|个人组合/);
+  assert.match(legacyHtml, /个人云服务|Personal cloud/);
+  assert.match(legacyHtml, /50 项私有发布|50 private publications/);
 
   const officialUno = html({ state: "ready", serverUrl: "https://keyline.uno", summary: read.summary });
   assert.match(officialUno, /href="https:\/\/keyline\.uno\/services#compute"/);

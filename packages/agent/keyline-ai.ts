@@ -260,7 +260,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     const { quota, probe } = await this.state(true);
     return {
       providerId: KEYLINE_RUNTIME_ID, preset: "keyline", checkedAt: Date.now(), source: "Keyline 云端",
-      billingMode: quota?.prepaid ? (quota.freeAllowance?.enabled ? "mixed" : "api_key") : "unknown",
+      billingMode: quota?.prepaid ? "api_key" : "unknown",
       coverage: quota ? "live_quota" : "local_only",
       windows: quota ? [
         quotaWindow(quota),
