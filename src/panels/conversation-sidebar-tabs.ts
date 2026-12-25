@@ -1,3 +1,7 @@
+import type { Artifact, WorkspaceFileScope } from "../../packages/agent/protocol.ts";
+import type { ArtifactPreviewKind } from "./artifact-preview-model.ts";
+import type { FileFilterTab } from "./conversation-files-model.ts";
+
 export const BLANK_SIDEBAR_EXTENSION_ID = "blank";
 
 export interface SidebarTabToolBinding {
@@ -8,6 +12,36 @@ export interface SidebarTabToolBinding {
   nonce?: number;
 }
 
+export interface SidebarTabFilesLocalTarget {
+  scope: WorkspaceFileScope;
+  agentId?: string;
+  taskId?: string;
+  orgId?: string;
+  projectId?: string;
+  rootKey?: string;
+  relativePath: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  updatedAt?: number;
+}
+
+export type SidebarTabFilesArtifactRef = Pick<Artifact, "id" | "name" | "mimeType" | "size" | "mediaProvenance">;
+
+export interface SidebarTabFilesState {
+  fileFilter: FileFilterTab;
+  userPickedFilter?: boolean;
+  rootKey?: string;
+  subpath: string;
+  showHidden: boolean;
+  inlineFileOpen: boolean;
+  selectedFileTarget: SidebarTabFilesLocalTarget | null;
+  inlineSharedOpen: boolean;
+  selectedSharedKey: string | null;
+  fallbackArtifact: SidebarTabFilesArtifactRef | null;
+  iconKind?: ArtifactPreviewKind | null;
+}
+
 export interface SidebarTabInstance {
   id: string;
   extensionId: string;
@@ -16,6 +50,8 @@ export interface SidebarTabInstance {
   browserTabId?: string | null;
   /** Exact underlying task side-chat channelId bound 1:1 to a `sidechat` sidebar tab. */
   sideChatChannelId?: string | null;
+  /** Persisted per-tab files view state (opened doc/artifact/local file, filter, folder path) across session switches. */
+  filesState?: SidebarTabFilesState | null;
   title?: string;
 }
 
@@ -431,6 +467,93 @@ export function bindSideChatChannelToSidebarTab(
         ...tab,
         extensionId: "sidechat",
         sideChatChannelId: normalized,
+        ...(nextTitle ? { title: nextTitle } : { title: undefined }),
+      }
+    : tab));
+  return { tabs, activeTabId: state.activeTabId };
+}
+
+function sameLocalFileTarget(
+  a: SidebarTabFilesLocalTarget | null | undefined,
+  b: SidebarTabFilesLocalTarget | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.scope === b.scope
+    && (a.agentId ?? "") === (b.agentId ?? "")
+    && (a.taskId ?? "") === (b.taskId ?? "")
+    && (a.orgId ?? "") === (b.orgId ?? "")
+    && (a.projectId ?? "") === (b.projectId ?? "")
+    && (a.rootKey ?? "") === (b.rootKey ?? "")
+    && a.relativePath === b.relativePath
+    && a.name === b.name
+    && a.mimeType === b.mimeType
+    && a.size === b.size
+    && (a.updatedAt ?? 0) === (b.updatedAt ?? 0)
+  );
+}
+
+function sameArtifactRef(
+  a: SidebarTabFilesArtifactRef | null | undefined,
+  b: SidebarTabFilesArtifactRef | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id
+    && a.name === b.name
+    && a.mimeType === b.mimeType
+    && a.size === b.size
+  );
+}
+
+function sameSidebarTabFilesState(
+  a: SidebarTabFilesState | null | undefined,
+  b: SidebarTabFilesState | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.fileFilter === b.fileFilter
+    && Boolean(a.userPickedFilter) === Boolean(b.userPickedFilter)
+    && (a.rootKey ?? "") === (b.rootKey ?? "")
+    && a.subpath === b.subpath
+    && a.showHidden === b.showHidden
+    && a.inlineFileOpen === b.inlineFileOpen
+    && a.inlineSharedOpen === b.inlineSharedOpen
+    && (a.selectedSharedKey ?? null) === (b.selectedSharedKey ?? null)
+    && (a.iconKind ?? null) === (b.iconKind ?? null)
+    && sameLocalFileTarget(a.selectedFileTarget, b.selectedFileTarget)
+    && sameArtifactRef(a.fallbackArtifact, b.fallbackArtifact)
+  );
+}
+
+/**
+ * Persists a `files` sidebar tab's active view (opened doc/artifact/local file,
+ * origin filter, folder path) and tab title onto the tab instance so switching
+ * conversations and returning restores the exact opened file instead of resetting
+ * to the file list.
+ */
+export function bindFilesStateToSidebarTab(
+  state: SidebarTabGroupState,
+  tabId: string,
+  filesState: SidebarTabFilesState | null,
+  title?: string | null,
+): SidebarTabGroupState {
+  const targetTab = state.tabs.find((tab) => tab.id === tabId);
+  if (!targetTab || targetTab.extensionId !== "files") return state;
+  const nextTitle = title === undefined ? targetTab.title : (title?.trim() || undefined);
+  if (
+    sameSidebarTabFilesState(targetTab.filesState, filesState)
+    && targetTab.title === nextTitle
+  ) {
+    return state;
+  }
+  const tabs = state.tabs.map((tab) => (tab.id === tabId
+    ? {
+        ...tab,
+        filesState,
         ...(nextTitle ? { title: nextTitle } : { title: undefined }),
       }
     : tab));

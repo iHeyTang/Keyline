@@ -33,3 +33,27 @@ export function resolveFilterForRevealedOrigin(
 export function resolveFilterForDocCreate(current: FileFilterTab): FileFilterTab {
   return current === "user" ? "user" : "all";
 }
+
+/**
+ * Extracts the currently open shared document or artifact ID from a persisted
+ * files sidebar tab state so inline cards stay highlighted after session switches.
+ */
+export function resolveActiveSidebarSharedSelection(
+  filesState: {
+    fileFilter: FileFilterTab;
+    inlineSharedOpen: boolean;
+    selectedSharedKey: string | null;
+  } | null | undefined,
+  isSplitView: boolean,
+): { docId: string | null; artifactId: string | null } {
+  if (!filesState || filesState.fileFilter === "local") {
+    return { docId: null, artifactId: null };
+  }
+  if (!isSplitView && !filesState.inlineSharedOpen) {
+    return { docId: null, artifactId: null };
+  }
+  const key = filesState.selectedSharedKey;
+  if (key?.startsWith("doc:")) return { docId: key.slice(4), artifactId: null };
+  if (key?.startsWith("art:")) return { docId: null, artifactId: key.slice(4) };
+  return { docId: null, artifactId: null };
+}

@@ -118,9 +118,9 @@ export type ServiceResult =
   | { state: "signedOut" | "unsupported" | "upgrade" | "error" };
 
 // Only the gateway's account-specific response may produce this failure.
-export const AI_ACCOUNT_LIMIT = "本次请求的 Keyline AI 额度或算力余额不足，请充值算力、缩短上下文或切换引擎。";
-export const AI_REQUEST_TOO_LARGE = "Keyline AI 额度或算力余额不足，请缩短本次请求、充值算力或切换引擎。";
-export const AI_ACCOUNT_EMPTY = "Keyline AI 额度与算力余额已用完，请充值算力或手动更换引擎。";
+export const AI_ACCOUNT_LIMIT = "本次请求的 Keyline AI 余额不足，请充值、缩短上下文或切换引擎。";
+export const AI_REQUEST_TOO_LARGE = "Keyline AI 余额不足，请缩短本次请求、充值或切换引擎。";
+export const AI_ACCOUNT_EMPTY = "Keyline AI 余额已用完，请充值或手动更换引擎。";
 
 function finiteNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);

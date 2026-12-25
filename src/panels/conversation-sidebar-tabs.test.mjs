@@ -4,6 +4,7 @@ import {
   BLANK_SIDEBAR_EXTENSION_ID,
   activateSidebarTab,
   bindBrowserTabToSidebarTab,
+  bindFilesStateToSidebarTab,
   bindSideChatChannelToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
@@ -257,6 +258,77 @@ test("sidechat sidebar tabs bind 1:1 to sideChatChannelId, support multi-open th
   state = bindSideChatChannelToSidebarTab(state, "blank-1", null);
   assert.equal(state.tabs[0].sideChatChannelId, null);
   assert.equal(state.tabs[0].title, undefined);
+});
+
+test("files sidebar tabs persist per-tab filesState and title across switches and multi-open instances", () => {
+  const nextId = makeSeq();
+  let state = createInitialSidebarTabGroup("overview", null, nextId);
+  state = openExtensionInSidebarTabs(state, { extensionId: "files" }, nextId);
+  const filesTab1 = state.activeTabId;
+
+  const openDocState = {
+    fileFilter: "all",
+    userPickedFilter: true,
+    subpath: "",
+    showHidden: false,
+    inlineFileOpen: false,
+    selectedFileTarget: null,
+    inlineSharedOpen: true,
+    selectedSharedKey: "doc:doc-handbook",
+    fallbackArtifact: null,
+    iconKind: "markdown",
+  };
+
+  // Binding opened document persists state and tab title on that exact files tab
+  state = bindFilesStateToSidebarTab(state, filesTab1, openDocState, "产品设计原则手册");
+  assert.deepEqual(state.tabs[1].filesState, openDocState);
+  assert.equal(state.tabs[1].title, "产品设计原则手册");
+
+  // Re-binding an equal snapshot is referentially stable (no render churn)
+  const sameRef = bindFilesStateToSidebarTab(state, filesTab1, { ...openDocState }, "产品设计原则手册");
+  assert.equal(sameRef, state);
+
+  // Opening a second files tab keeps tab 1's opened doc isolated while tab 2 binds a local folder file
+  state = openNewBlankSidebarTab(state, nextId);
+  state = openExtensionInSidebarTabs(state, { extensionId: "files" }, nextId);
+  const filesTab2 = state.activeTabId;
+  const localFileState = {
+    fileFilter: "local",
+    userPickedFilter: true,
+    rootKey: "repo",
+    subpath: "src/panels",
+    showHidden: true,
+    inlineFileOpen: true,
+    selectedFileTarget: {
+      scope: "matter",
+      taskId: "task-1",
+      rootKey: "repo",
+      relativePath: "src/panels/ConversationSidebar.tsx",
+      name: "ConversationSidebar.tsx",
+      mimeType: "text/tsx",
+      size: 1024,
+      updatedAt: 1700000000000,
+    },
+    inlineSharedOpen: false,
+    selectedSharedKey: null,
+    fallbackArtifact: null,
+    iconKind: "code",
+  };
+  state = bindFilesStateToSidebarTab(state, filesTab2, localFileState, "ConversationSidebar.tsx");
+  assert.equal(state.tabs[1].filesState?.selectedSharedKey, "doc:doc-handbook");
+  assert.equal(state.tabs[1].title, "产品设计原则手册");
+  assert.equal(state.tabs[2].filesState?.selectedFileTarget?.relativePath, "src/panels/ConversationSidebar.tsx");
+  assert.equal(state.tabs[2].title, "ConversationSidebar.tsx");
+
+  // Returning to file list updates inlineSharedOpen=false and clears title back to default
+  const backToListState = { ...openDocState, inlineSharedOpen: false, iconKind: null };
+  state = bindFilesStateToSidebarTab(state, filesTab1, backToListState, null);
+  assert.equal(state.tabs[1].filesState?.inlineSharedOpen, false);
+  assert.equal(state.tabs[1].title, undefined);
+
+  // Stale or non-files tab bindings are safely ignored
+  assert.equal(bindFilesStateToSidebarTab(state, state.tabs[0].id, openDocState, "Oops"), state);
+  assert.equal(bindFilesStateToSidebarTab(state, "tab-from-other-matter", openDocState, "Oops"), state);
 });
 
 test("detectLauncherUrlInput distinguishes web URLs from regular panel search queries", () => {

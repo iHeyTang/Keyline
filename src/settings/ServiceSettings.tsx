@@ -96,13 +96,13 @@ function included(plan: ServicePlan, weekly: boolean) {
 }
 
 function ledgerKindLabel(kind: ComputeLedgerItem["kind"]) {
-  if (kind === "topup") return tr("算力充值", "Compute top-up");
+  if (kind === "topup") return tr("余额充值", "Balance top-up");
   if (kind === "bonus") return tr("赠送额度", "Bonus credit");
   return tr("余额调整", "Balance adjustment");
 }
 
 function usageSourceLabel(_item: ComputeUsageItem) {
-  return tr("算力余额", "Compute balance");
+  return tr("账户余额", "Account balance");
 }
 
 function usageTitleLabel(item: ComputeUsageItem) {
@@ -130,7 +130,7 @@ function ComputeHistory({ ledger, usage }: { ledger?: ComputeLedgerItem[]; usage
       <div className="service-history-body">
         {hasLedger && (
           <div className="service-history-group">
-            <div className="service-history-heading">{tr("算力流水", "Credit ledger")}</div>
+            <div className="service-history-heading">{tr("余额流水", "Balance ledger")}</div>
             {ledger!.slice(0, 8).map(item => (
               <div key={item.id} className="service-history-row">
                 <div>
@@ -206,8 +206,8 @@ function OfficialMediaCatalog({ catalog }: { catalog?: MediaCatalogSnapshot | nu
     <SettingsGroup title={tr("Keyline 多媒体能力", "Keyline Media Capabilities")}>
       <div className="service-media-intro">
         {tr(
-          "Keyline AI 直接可用；Codex、Claude Code、Antigravity 等支持 MCP 的外部引擎默认走各自能力，对话中点名以下模型（或引擎无对应能力）时会自动调用，共用当前账号算力。",
-          "Available directly in Keyline AI. External MCP engines (Codex, Claude Code, Antigravity, etc.) keep their own defaults and call these models when you name them or when the engine lacks that capability, sharing your Keyline compute balance.",
+          "Keyline AI 直接可用；Codex、Claude Code、Antigravity 等支持 MCP 的外部引擎默认走各自能力，对话中点名以下模型（或引擎无对应能力）时会自动调用，共用当前账号余额。",
+          "Available directly in Keyline AI. External MCP engines (Codex, Claude Code, Antigravity, etc.) keep their own defaults and call these models when you name them or when the engine lacks that capability, sharing your Keyline account balance.",
         )}
       </div>
       {categories.map(({ kind, data }) => (
@@ -259,11 +259,11 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
   return (
     <>
       {prepaid ? (
-        <SettingsGroup title={tr("Keyline 算力（按量预付费）", "Keyline Compute (Pay-as-you-go)")}>
+        <SettingsGroup title={tr("Keyline AI 余额", "Keyline AI Balance")}>
           <SettingsRow
-            label={tr("预付费算力余额", "Prepaid compute balance")}
+            label={tr("余额", "Balance")}
             description={!ai.enabled
-              ? tr("当前云端未开通内置 AI 与媒体算力", "Built-in AI and media compute are disabled on this server")
+              ? tr("当前云端未开通内置 AI 与媒体服务", "Built-in AI and media services are disabled on this server")
               : prepaid.bonusCny > 0 && prepaid.paidCny > 0
                 ? tr(
                   "含充值 {paid}（永久有效）+ 赠送额度 {bonus}{expiry}。优先消耗限时赠送额度，按实际用量扣费，不绑定个人云。",
@@ -299,8 +299,8 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
                       "Top-up balance never expires and deducts by actual usage. No monthly subscription; separate from Personal Cloud.",
                     )
                     : tr(
-                      "当前暂无可用算力余额。不做月订阅、不绑定个人云，可前往官网按需充值，充值余额永久有效。",
-                      "No compute balance available. No monthly subscription or cloud bundle — top up as needed on the website; balance never expires.",
+                      "当前暂无可用余额。不做月订阅、不绑定个人云，可前往官网按需充值，充值余额永久有效。",
+                      "No balance available. No monthly subscription or cloud bundle — top up as needed on the website; balance never expires.",
                     )}
           >
             <div className="service-balance-control">
@@ -393,10 +393,10 @@ function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
       {!active.length && <p className="settings-note service-empty">{summary.cloud.enabled === false && summary.ai.enabled
         ? summary.cloud.freeRemoteAccess
           ? summary.ai.prepaid && summary.ai.prepaid.balanceTokens > 0
-            ? tr("当前使用按量算力余额与免费基础远程，暂未开通个人云服务。", "Using compute balance and free base remote access. Personal cloud is inactive.")
+            ? tr("当前使用按量余额与免费基础远程，暂未开通个人云服务。", "Using pay-as-you-go balance and free base remote access. Personal cloud is inactive.")
             : tr("当前使用免费基础远程协作，暂未开通个人云服务。", "Using free base remote access. Personal cloud is inactive.")
           : summary.ai.prepaid
-            ? tr("当前使用按量算力余额，暂未开通个人云服务。", "Using pay-as-you-go compute. Personal cloud is inactive.")
+            ? tr("当前使用按量余额，暂未开通个人云服务。", "Using pay-as-you-go balance. Personal cloud is inactive.")
             : tr("当前使用默认 AI 额度，暂未开通个人云服务。", "Using default AI allowance. Personal cloud is inactive.")
         : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
       {active.map(({ id, plan, expiresAt, gift }) => (

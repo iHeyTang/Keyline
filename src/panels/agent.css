@@ -87,7 +87,6 @@
 .agent-empty p { margin: 0; }
 .agent-turn { display: flex; flex-direction: column; min-width: 0; contain: style; }
 .agent-turn[data-historical="true"] { content-visibility: auto; contain-intrinsic-size: auto 220px; }
-.agent-turn[data-historical="true"]:has(.agent-markdown-table[data-layout-mode="bleed"]) { content-visibility: visible; }
 .agent-restart-divider {
   display: flex;
   align-items: center;

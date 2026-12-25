@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import {
   filterSharedEntriesByOrigin,
+  resolveActiveSidebarSharedSelection,
   resolveDocumentOrigin,
   resolveFilterForDocCreate,
   resolveFilterForRevealedOrigin,
@@ -64,4 +65,59 @@ test("ConversationFilesExtension uses single-row origin filter bar (all / agent 
   assert.match(extSrc, /tr\("我发送", "Sent by Me"\)/);
   assert.doesNotMatch(extSrc, /selectFileFilter\("media"\)/);
   assert.doesNotMatch(extSrc, /selectFileFilter\("other"\)/);
+});
+
+test("resolveActiveSidebarSharedSelection extracts active doc or artifact id only when preview is open", () => {
+  assert.deepEqual(resolveActiveSidebarSharedSelection(null, false), { docId: null, artifactId: null });
+  assert.deepEqual(
+    resolveActiveSidebarSharedSelection(
+      { fileFilter: "all", inlineSharedOpen: true, selectedSharedKey: "doc:doc-1" },
+      false,
+    ),
+    { docId: "doc-1", artifactId: null },
+  );
+  assert.deepEqual(
+    resolveActiveSidebarSharedSelection(
+      { fileFilter: "agent", inlineSharedOpen: true, selectedSharedKey: "art:art-9" },
+      false,
+    ),
+    { docId: null, artifactId: "art-9" },
+  );
+  // Closed inline preview in compact mode must not report an active doc/artifact
+  assert.deepEqual(
+    resolveActiveSidebarSharedSelection(
+      { fileFilter: "all", inlineSharedOpen: false, selectedSharedKey: "doc:doc-1" },
+      false,
+    ),
+    { docId: null, artifactId: null },
+  );
+  // Fullscreen split view keeps selected entry active even when inlineSharedOpen is false
+  assert.deepEqual(
+    resolveActiveSidebarSharedSelection(
+      { fileFilter: "all", inlineSharedOpen: false, selectedSharedKey: "doc:doc-1" },
+      true,
+    ),
+    { docId: "doc-1", artifactId: null },
+  );
+  // Local directory tab never reports a shared doc/artifact
+  assert.deepEqual(
+    resolveActiveSidebarSharedSelection(
+      { fileFilter: "local", inlineSharedOpen: true, selectedSharedKey: "doc:doc-1" },
+      true,
+    ),
+    { docId: null, artifactId: null },
+  );
+});
+
+test("ConversationFilesExtension persists per-tab file state through task and partner tabGroups", () => {
+  const extSrc = fs.readFileSync(path.join(import.meta.dirname, "ConversationFilesExtension.tsx"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(import.meta.dirname, "MatterXrayView.tsx"), "utf8");
+  const workspaceSrc = fs.readFileSync(path.join(import.meta.dirname, "AgentWorkspaceWindow.tsx"), "utf8");
+
+  assert.match(extSrc, /onBindTabFilesState\?:/);
+  assert.match(extSrc, /initialFilesState=\{tab\?\.filesState \?\? null\}/);
+  assert.match(xraySrc, /bindFilesStateToSidebarTab\(/);
+  assert.match(xraySrc, /onBindTabFilesState:\s*handleBindTaskFilesTab/);
+  assert.match(workspaceSrc, /bindFilesStateToSidebarTab\(/);
+  assert.match(workspaceSrc, /onBindTabFilesState:\s*handleBindPartnerFilesTab/);
 });

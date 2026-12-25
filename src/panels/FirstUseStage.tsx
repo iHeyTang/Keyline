@@ -226,7 +226,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   const startLogin = () => {
     if (cloudStatus?.signedIn) void inspectAccount();
     else openKeylineAccountAuthModal({
-      contextHint: tr("登录后可免费使用基础远程协作，新用户可获限时赠送算力体验内置 AI。", "Sign in for free base remote access and new-user bonus compute for built-in AI."),
+      contextHint: tr("登录后可免费使用基础远程协作，新用户可获限时赠送额度体验内置 AI。", "Sign in for free base remote access and new-user bonus credit for built-in AI."),
       onSuccess: () => { void inspectAccount(); },
     });
   };
@@ -264,7 +264,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   const retry = tr("重新检查", "Check again");
   const useAI = () => void run(tr("正在检查 Keyline AI…", "Checking Keyline AI…"), checkAI);
   const aiInfo = ai?.prepaid ? <p>
-    {tr("算力余额 {amount}", "Compute balance {amount}", { amount: formatCny(ai.prepaid.balanceCny) })}
+    {tr("余额 {amount}", "Balance {amount}", { amount: formatCny(ai.prepaid.balanceCny) })}
     {ai.prepaid.bonusCny > 0 && ai.prepaid.nextBonusExpiresAt && <> · {tr("含赠送额度，{time} 到期", "Includes bonus, expires {time}", {
       time: formatDateTime(ai.prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
     })}</>}

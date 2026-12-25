@@ -104,16 +104,20 @@ import {
 import {
   activateSidebarTab,
   bindBrowserTabToSidebarTab,
+  bindFilesStateToSidebarTab,
   bindSideChatChannelToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
   getActiveSidebarExtensionId,
+  getActiveSidebarTab,
   openExtensionInSidebarTabs,
   openNewBlankSidebarTab,
   reconcileSidebarTabs,
+  type SidebarTabFilesState,
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
+import { resolveActiveSidebarSharedSelection } from "./conversation-files-model";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useTaskSideChatExtension } from "./TaskSideChatExtension";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
@@ -858,10 +862,56 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [previewToolImage, setPreviewToolImage] = useState<ToolImageTarget | null>(null);
   const [composerPreviewOpen, setComposerPreviewOpen] = useState(false);
   const [docSidebarOpen, setDocSidebarOpen] = useState(false);
-  const [activeDocId, setActiveDocId] = useState<string | null>(null);
-  const [matterDocOpenSeq, setMatterDocOpenSeq] = useState(0);
-  const [activeSidebarArtifact, setActiveSidebarArtifact] = useState<AgentArtifactFile | null>(null);
-  const [matterArtifactOpenSeq, setMatterArtifactOpenSeq] = useState(0);
+  const [activeDocState, setActiveDocState] = useState<{ matterId?: string; docId: string | null; openSeq: number }>({
+    docId: null,
+    openSeq: 0,
+  });
+  const [activeArtifactState, setActiveArtifactState] = useState<{ matterId?: string; artifact: AgentArtifactFile | null; openSeq: number }>({
+    artifact: null,
+    openSeq: 0,
+  });
+  const activeDocId = activeDocState.matterId === matterId ? activeDocState.docId : null;
+  const matterDocOpenSeq = activeDocState.matterId === matterId ? activeDocState.openSeq : 0;
+  const activeSidebarArtifact = activeArtifactState.matterId === matterId ? activeArtifactState.artifact : null;
+  const matterArtifactOpenSeq = activeArtifactState.matterId === matterId ? activeArtifactState.openSeq : 0;
+  const matterIdRef = useRef(matterId);
+  matterIdRef.current = matterId;
+  const setActiveDocId = useCallback((docId: string | null) => {
+    setActiveDocState((prev) => ({
+      matterId: matterIdRef.current,
+      docId,
+      openSeq: prev.matterId === matterIdRef.current ? prev.openSeq : 0,
+    }));
+  }, []);
+  const setMatterDocOpenSeq = useCallback((updater: number | ((n: number) => number)) => {
+    setActiveDocState((prev) => {
+      const base = prev.matterId === matterIdRef.current ? prev.openSeq : 0;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return {
+        matterId: matterIdRef.current,
+        docId: prev.matterId === matterIdRef.current ? prev.docId : null,
+        openSeq: next,
+      };
+    });
+  }, []);
+  const setActiveSidebarArtifact = useCallback((artifact: AgentArtifactFile | null) => {
+    setActiveArtifactState((prev) => ({
+      matterId: matterIdRef.current,
+      artifact,
+      openSeq: prev.matterId === matterIdRef.current ? prev.openSeq : 0,
+    }));
+  }, []);
+  const setMatterArtifactOpenSeq = useCallback((updater: number | ((n: number) => number)) => {
+    setActiveArtifactState((prev) => {
+      const base = prev.matterId === matterIdRef.current ? prev.openSeq : 0;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return {
+        matterId: matterIdRef.current,
+        artifact: prev.matterId === matterIdRef.current ? prev.artifact : null,
+        openSeq: next,
+      };
+    });
+  }, []);
   const [embeddedPreviewArtifact, setEmbeddedPreviewArtifact] = useState<AgentArtifactFile | null>(null);
   const [expandedSubtaskId, setExpandedSubtaskId] = useState<string | null>(null);
   const [subtaskActionBusy, setSubtaskActionBusy] = useState<string | null>(null);
@@ -1056,6 +1106,7 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   useEffect(() => {
     if (prevMatterIdRef.current === matterId) return;
+    const prevMatterId = prevMatterIdRef.current;
     prevMatterIdRef.current = matterId;
     const prevProjectId = prevMatterProjectIdRef.current;
     prevMatterProjectIdRef.current = matterProjectId;
@@ -1066,10 +1117,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     setEmbeddedSubtasksOpen(false);
     setTaskSwitcherOpen(false);
     setDocSidebarOpen(false);
-    setActiveDocId(null);
-    setMatterDocOpenSeq(0);
-    setActiveSidebarArtifact(null);
-    setMatterArtifactOpenSeq(0);
+    setActiveDocState((prev) => (prev.matterId === prevMatterId ? { docId: null, openSeq: 0 } : prev));
+    setActiveArtifactState((prev) => (prev.matterId === prevMatterId ? { artifact: null, openSeq: 0 } : prev));
     setEmbeddedPreviewArtifact(null);
     setLocalWikiRevealRequest(null);
     setStoppingTaskId(null);
@@ -1583,6 +1632,14 @@ export const MatterXrayView = memo(function MatterXrayView({
     ? `${matter.task.id}:${matter.task.updatedAt}:${matter.matterPhase}:${artifacts.length}:${matterDocsForSidebar.length}:${workspaceRefreshSeq}`
     : "";
 
+  const handleBindTaskFilesTab = useCallback((
+    tabId: string,
+    filesState: SidebarTabFilesState,
+    title: string | null,
+  ) => {
+    commitSidebarTabGroup((prev) => bindFilesStateToSidebarTab(prev, tabId, filesState, title));
+  }, [commitSidebarTabGroup]);
+
   const taskFilesExtension = useConversationFilesExtension({
     scope: "matter",
     taskId: matterId,
@@ -1617,6 +1674,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       if (matterId) onRefresh(matterId);
     },
     onOpenLink,
+    onBindTabFilesState: handleBindTaskFilesTab,
   });
 
   const taskBrowserExt = useConversationBrowserExtension({
@@ -2898,12 +2956,29 @@ export const MatterXrayView = memo(function MatterXrayView({
       taskSidebar.openExtension("files");
     }
   };
+  const activeTaskSidebarTab = getActiveSidebarTab(resolvedTabGroup);
+  const activeTaskFilesTabState = activeTaskSidebarTab?.extensionId === "files"
+    ? activeTaskSidebarTab.filesState
+    : null;
+  const activeSidebarSharedSelection = resolveActiveSidebarSharedSelection(
+    activeTaskFilesTabState,
+    taskSidebar.fullscreen,
+  );
+  const resolvedSidebarActiveDocId = activeTaskFilesTabState
+    ? activeSidebarSharedSelection.docId
+    : activeDocId;
+  const resolvedSidebarActiveArtifactId = activeTaskFilesTabState
+    ? activeSidebarSharedSelection.artifactId
+    : (activeSidebarArtifact?.id ?? null);
+
   const renderInlineMatterDocs = (docs: readonly MatterDocument[] | undefined) => {
     if (!docs?.length) return null;
     return (
       <div className="pp-inline-doc-stack" aria-label={tr("本轮产出的计划与文档", "Plans and documents from this turn")}>
         {docs.map((doc) => {
-          const isDocActive = (embedded ? docSidebarOpen : (taskSidebar.open && taskSidebar.activeExtensionId === "files")) && activeDocId === doc.id;
+          const isDocActive = embedded
+            ? (docSidebarOpen && activeDocId === doc.id)
+            : (taskSidebar.open && taskSidebar.activeExtensionId === "files" && resolvedSidebarActiveDocId === doc.id);
           return doc.kind === "plan" ? (
             <InlinePlanSidebarButton
               key={doc.id}
@@ -2926,7 +3001,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   const isSidebarArtifactActive = (artifactId: string) => (
     embedded
       ? embeddedPreviewArtifact?.id === artifactId
-      : (taskSidebar.open && taskSidebar.activeExtensionId === "files" && activeSidebarArtifact?.id === artifactId)
+      : (taskSidebar.open && taskSidebar.activeExtensionId === "files" && resolvedSidebarActiveArtifactId === artifactId)
   );
 
   const handleCopyText = async (id: string, text: string) => {
