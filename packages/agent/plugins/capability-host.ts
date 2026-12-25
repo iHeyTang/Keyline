@@ -15,7 +15,7 @@ import type { KeylinePluginManifest } from "./types.ts";
 import { matchesWebApp, sessionResource } from "./capability-web.ts";
 import type { CapabilityWebApp, CapabilitySite, CapabilityAccount, CapabilityDeclarations, CapabilityIdentity, CapabilityInput, CapabilityReceipt } from "./capability-types.ts";
 import { resourceId } from "./resource-id.ts";
-import { mcpRecovery, mcpPreview } from "./capability-mcp-plan.ts";
+import { connectorPaidRecovery, mcpRecovery, mcpPreview, validateConnectorPaidBudget } from "./capability-mcp-plan.ts";
 import { CapabilityRuntime, type CapabilityScope, type CapabilityBinding } from "./capability-runtime.ts";
 import { CapabilityMcp, type McpAccount } from "./capability-mcp.ts";
 import { requireCapability as check, isRecord, validateInput } from "./capability-manifest.ts";
@@ -338,8 +338,9 @@ export class CapabilityHost {
             const a = accounts.find((acc) => acc.id === action.account);
             const platform = a?.connectorId ? platforms.get(a.connectorId) : undefined;
             check(a && platform, "缺少预览连接器");
+            const budget = action.risk === "paid" ? validateConnectorPaidBudget(action, input) : undefined;
             const parentEpId = parentEndpoints.get(endpointId) ?? endpointId;
-            return connectors.previewCapability(parentEpId, platform, {
+            const data = await connectors.previewCapability(parentEpId, platform, {
               actionId: action.id,
               handler: action.handler,
               account: action.account,
@@ -347,6 +348,11 @@ export class CapabilityHost {
               input,
               scope,
             });
+            if (budget) {
+              check(isRecord(data), "无法取得付费预览数据，已停止操作");
+              return { ...data, budget };
+            }
+            return data;
           }
           if (!action.previewAction) return;
           const a = accounts.find((acc) => acc.id === action.account);
@@ -364,6 +370,7 @@ export class CapabilityHost {
             const result = await mcp.invoke(account, { handler: read.handler, risk: "read", input: args, requestId });
             return a.mcpPlan ? mcpPreview(a.mcpPlan, result, input) : result.data;
           }
+          const budget = action.risk === "paid" ? validateConnectorPaidBudget(action, input) : undefined;
           const platform = platforms.get(a.connectorId!);
           check(platform, "缺少预览连接器");
           const parentEpId = parentEndpoints.get(endpointId) ?? endpointId;
@@ -376,10 +383,14 @@ export class CapabilityHost {
             requestId,
           });
           check(isRecord(result) && isRecord(result.data), "无法取得原始数据，已停止操作");
-          return result.data;
+          return budget ? { ...result.data, budget } : result.data;
         },
-        recovery: (action, input, requestId) => action.risk === "paid"
-          ? mcpRecovery(accounts.find((a) => a.id === action.account)?.mcpPlan, input, requestId) : undefined,
+        recovery: (action, input, requestId) => {
+          if (action.risk !== "paid") return undefined;
+          const a = accounts.find((acc) => acc.id === action.account);
+          if (a?.mcpUrl) return mcpRecovery(a.mcpPlan, input, requestId);
+          return connectorPaidRecovery(action, input, requestId);
+        },
         run: async (action, endpointId, input, requestId, beforeDispatch, approved, scope) => {
           const a = accounts.find((acc) => acc.id === action.account)!;
           const { handler, risk } = action;
@@ -393,6 +404,9 @@ export class CapabilityHost {
                 webApps.find((w) => w.account === action.account && w.sessionTarget));
             }
             return mcp.invoke(account, { handler, risk, input, requestId, beforeDispatch });
+          }
+          if (risk === "paid") {
+            validateConnectorPaidBudget(action, input);
           }
           const platform = platforms.get(a.connectorId!);
           check(platform, "缺少连接器");
