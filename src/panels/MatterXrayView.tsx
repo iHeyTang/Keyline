@@ -778,7 +778,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     hasText: instructionHasText,
     hasAttachments: instructionHasAttachments,
   } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
-  const [infoBusyKey, setInfoBusyKey] = useState<string | null>(null);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const [headerProjectPickerAnchor, setHeaderProjectPickerAnchor] = useState<{
     el: HTMLElement | null;
@@ -1165,7 +1164,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     const prevProjectId = prevMatterProjectIdRef.current;
     prevMatterProjectIdRef.current = matterProjectId;
     setPreviewArtifact(null);
-    setInfoBusyKey(null);
     setExpandedSubtaskId(null);
     setHistoryTarget(null);
     setEmbeddedSubtasksOpen(false);
@@ -2832,6 +2830,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       hasLedgerChip: Boolean(ledgerStats.headerChipLabel),
       pluginBadgeCount: workspacePlugins.statusBadges.length,
       pluginActionCount: workspacePlugins.headerActions.length,
+      hasShareButton: Boolean(onShareMatter),
       hasWikiButton: false,
     }),
     [
@@ -2846,6 +2845,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       ledgerStats.headerChipLabel,
       workspacePlugins.statusBadges.length,
       workspacePlugins.headerActions.length,
+      onShareMatter,
     ],
   );
 
@@ -5439,7 +5439,7 @@ export const MatterXrayView = memo(function MatterXrayView({
           isActive={isActiveMatter}
           anchorEl={actionConfirm.anchorEl}
           align="end"
-          busy={Boolean(infoBusyKey) || isStoppingRoot}
+          busy={isStoppingRoot}
           onConfirm={async () => {
             if (actionConfirm.kind === "stop") {
               await handleStopTask(matter.task.id);
@@ -6128,43 +6128,15 @@ export const MatterXrayView = memo(function MatterXrayView({
           );
         })()}
         actions={(() => {
-          const showShelveAction = canShelveMatter(interactionState) && Boolean(onSetDisposition);
-          const showResumeWaitingAction = interactionState === "waiting" && Boolean(onSetDisposition);
-          const showEditWaitingAction = interactionState === "waiting" && Boolean(onRequestWait);
-          const hasHeaderWaitingCondition = Boolean(
-            matter.waitingMeta?.wakeAt
-            || (matter.waitingMeta?.waitForMatterIds && matter.waitingMeta.waitForMatterIds.length > 0)
-            || matter.waitingMeta?.reason?.trim(),
-          );
-          const showReopenClosedAction = interactionState === "closed" && Boolean(onSetDisposition);
-          const showMarkCompleteAction = canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
-          const currentHeaderProj = matterProject ?? undefined;
-          const selectableHeaderProjects = selectMoveTargetProjects(projects, matter.task.projectId ?? null);
-          const showHeaderProjectBtn = Boolean(
-            onChangeProject && (selectableHeaderProjects.length > 0 || currentHeaderProj || onCreateProject),
-          );
-
           const headerActionItems: DeskHeaderActionItem[] = [];
-
-          if (onRenameMatter) {
-            headerActionItems.push({
-              id: "matter.rename",
-              group: "primary",
-              priority: 10,
-              collapsible: true,
-              visibility: "menu_only",
-              label: tr("重命名任务", "Rename task"),
-              onSelect: () => { startTitleEdit(); },
-            });
-          }
 
           if (onShareMatter) {
             headerActionItems.push({
               id: "matter.share",
               group: "primary",
               priority: 15,
-              collapsible: true,
-              visibility: "always",
+              collapsible: !headerLayout.showShareInline,
+              visibility: headerLayout.showShareInline ? "always" : "menu_only",
               label: shareSelectMode ? tr("取消选择", "Cancel") : tr("分享对话", "Share"),
               menuLabel: shareSelectMode ? tr("退出分享选择", "Exit selection") : tr("选择对话并分享…", "Select messages to share…"),
               tooltip: shareSelectMode
@@ -6177,185 +6149,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   enterShareSelectMode();
                 }
               },
-            });
-          }
-
-          if (showHeaderProjectBtn) {
-            headerActionItems.push({
-              id: "matter.project",
-              group: "primary",
-              priority: 20,
-              collapsible: true,
-              visibility: "menu_only",
-              label: currentHeaderProj ? currentHeaderProj.name : tr("移入项目", "Move to project"),
-              menuLabel: currentHeaderProj
-                ? tr("所属项目：{name}", "Project: {name}", { name: currentHeaderProj.name })
-                : tr("移入项目", "Move to project"),
-              onSelect: (anchorEl) => {
-                setActionConfirm(null);
-                setHeaderProjectPickerAnchor({ el: anchorEl ?? headerMoreBtnRef.current, align: "end" });
-                setHeaderProjectPickerOpen(true);
-              },
-            });
-          }
-
-          if (openOwnerChange) {
-            headerActionItems.push({
-              id: "matter.owner",
-              group: "primary",
-              priority: 25,
-              collapsible: true,
-              visibility: "menu_only",
-              label: tr("更换负责人", "Change task owner"),
-              onSelect: openOwnerChange,
-            });
-          }
-
-          if (showShelveAction && onSetDisposition) {
-            headerActionItems.push({
-              id: "matter.shelve",
-              group: "primary",
-              priority: 30,
-              collapsible: true,
-              visibility: "menu_only",
-              label: tr("搁置", "Shelve"),
-              menuLabel: tr("搁置任务", "Shelve task"),
-              ariaHaspopup: "dialog",
-              ariaExpanded: actionConfirm?.kind === "shelve",
-              onSelect: (anchorEl) => { openActionConfirm("shelve", anchorEl ?? headerMoreBtnRef.current); },
-            });
-          }
-
-          if (showResumeWaitingAction && onSetDisposition) {
-            headerActionItems.push({
-              id: "matter.resume",
-              group: "primary",
-              priority: 35,
-              collapsible: true,
-              visibility: "menu_only",
-              label: tr("恢复", "Resume"),
-              menuLabel: tr("恢复任务", "Resume task"),
-              ariaHaspopup: "dialog",
-              ariaExpanded: actionConfirm?.kind === "resume",
-              onSelect: (anchorEl) => { openActionConfirm("resume", anchorEl ?? headerMoreBtnRef.current); },
-            });
-          }
-
-          if (showEditWaitingAction && onRequestWait) {
-            headerActionItems.push({
-              id: "matter.edit_waiting",
-              group: "primary",
-              priority: 38,
-              collapsible: true,
-              visibility: "menu_only",
-              label: hasHeaderWaitingCondition
-                ? tr("修改搁置条件", "Edit shelve conditions")
-                : tr("设置搁置条件", "Set shelve conditions"),
-              onSelect: () => { onRequestWait(matter); },
-            });
-          }
-
-          if (showReopenClosedAction && onSetDisposition) {
-            headerActionItems.push({
-              id: "matter.reopen",
-              group: "primary",
-              priority: 40,
-              collapsible: true,
-              visibility: "menu_only",
-              label: tr("重新打开", "Reopen"),
-              ariaHaspopup: "dialog",
-              ariaExpanded: actionConfirm?.kind === "reopen",
-              onSelect: (anchorEl) => { openActionConfirm("reopen", anchorEl ?? headerMoreBtnRef.current); },
-            });
-          }
-
-          if (showMarkCompleteAction && onSetDisposition) {
-            headerActionItems.push({
-              id: "matter.complete",
-              group: "primary",
-              priority: 50,
-              collapsible: true,
-              visibility: "menu_only",
-              label: tr("标记完成", "Mark complete"),
-              ariaHaspopup: "dialog",
-              ariaExpanded: actionConfirm?.kind === "complete",
-              onSelect: (anchorEl) => { openActionConfirm("complete", anchorEl ?? headerMoreBtnRef.current); },
-            });
-          }
-
-          if (canRetryMatter) {
-            headerActionItems.push({
-              id: "matter.restart",
-              group: "primary",
-              priority: 70,
-              collapsible: true,
-              visibility: "menu_only",
-              label: tr("重启任务", "Restart task"),
-              onSelect: () => { onRetryTask(matter.task.id); },
-            });
-          }
-
-          const availableRetryProviders = runtimeProviders.filter((p) => p.available);
-          const canSwitchEngine = Boolean(onRetryWithRuntime)
-            && availableRetryProviders.length >= 2
-            && interactionState === "needs_review";
-          if (canSwitchEngine && onRetryWithRuntime) {
-            const runRetryWithRuntime = async (providerId: string) => {
-              if (infoBusyKey) return;
-              setInfoBusyKey(`retry:${providerId}`);
-              try {
-                await onRetryWithRuntime(matter.task.id, providerId);
-              } finally {
-                setInfoBusyKey((curr) => (curr === `retry:${providerId}` ? null : curr));
-              }
-            };
-            availableRetryProviders.forEach((p, idx) => {
-              const isCurrent = ownerProvider?.id === p.id;
-              headerActionItems.push({
-                id: `matter.retry_runtime.${p.id}`,
-                group: "primary",
-                priority: 80 + idx,
-                collapsible: true,
-                visibility: "menu_only",
-                dividerBefore: idx === 0,
-                disabled: Boolean(infoBusyKey),
-                label: infoBusyKey === `retry:${p.id}`
-                  ? tr("派发中…", "Dispatching…")
-                  : (isCurrent
-                    ? tr("重跑 · {name}（当前）", "Retry · {name} (Current)", { name: p.name })
-                    : tr("换引擎重做 · {name}", "Retry with {name}", { name: p.name })),
-                onSelect: () => { void runRetryWithRuntime(p.id); },
-              });
-            });
-          }
-
-          const canTerminateTask = interactionState !== "closed";
-          if (canTerminateTask) {
-            headerActionItems.push({
-              id: "matter.terminate",
-              group: "primary",
-              priority: 90,
-              collapsible: true,
-              visibility: "menu_only",
-              tone: "danger",
-              dividerBefore: true,
-              disabled: isStoppingRoot,
-              label: isStoppingRoot ? tr("终止中…", "Terminating…") : tr("终止任务", "Terminate task"),
-              onSelect: (anchor) => { openActionConfirm("stop", anchor ?? headerMoreBtnRef.current); },
-            });
-          }
-
-          if (onDeleteTask) {
-            headerActionItems.push({
-              id: "matter.delete",
-              group: "primary",
-              priority: 95,
-              collapsible: true,
-              visibility: "menu_only",
-              tone: "danger",
-              dividerBefore: !canTerminateTask,
-              label: tr("删除任务", "Delete task"),
-              onSelect: () => { onDeleteTask(matter); },
             });
           }
 
@@ -6446,6 +6239,8 @@ export const MatterXrayView = memo(function MatterXrayView({
               onBeforeOverflowToggle={() => setActionConfirm(null)}
               overflowHeader={overflowHeaderNode}
               overflowAttentionTone={overflowAttentionTone}
+              overflowTooltip={tr("已收起的顶栏项", "Collapsed header items")}
+              overflowMenuLabel={tr("顶栏收起项", "Collapsed header items")}
               badges={inlinePluginBadges.length > 0 ? (
                 <WorkspacePluginBadges
                   badges={inlinePluginBadges}
