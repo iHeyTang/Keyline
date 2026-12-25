@@ -316,8 +316,8 @@ function formatExternalMediaBadgeTooltip(
   }
   const summary = parts.join("；");
   return trFn(
-    `默认走本引擎自身能力；对话中点名 Keyline 官方模型（${summary}）或本引擎无对应能力时自动调用，共用 Keyline 账号算力。`,
-    `Uses this engine's own defaults first. Naming Keyline official models (${summary}) or requesting a capability this engine lacks automatically calls Keyline Media using your Keyline compute balance.`,
+    `默认走本引擎自身能力；对话中点名 Keyline 官方模型（${summary}）或本引擎无对应能力时自动调用，共用 Keyline 账号余额。`,
+    `Uses this engine's own defaults first. Naming Keyline official models (${summary}) or requesting a capability this engine lacks automatically calls Keyline Media using your Keyline account balance.`,
   );
 }
 
