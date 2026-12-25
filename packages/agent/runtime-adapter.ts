@@ -18,6 +18,7 @@ import type { BrokerProcessHandle, RuntimeBrokerClient } from "./runtime-broker-
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
 import { findRuntimeCatalogEntry, ACTIVE_RUNTIME_CATALOG, KEYLINE_RUNTIME_ID, KEYLINE_RUNTIME } from "./runtime-catalog.ts";
 import { extractCacheUsage, isNoiseLogLine, isTransientRetryMessage, parseStructuredCliLine, stripAnsi } from "./execution-trace.ts";
+import { boundMediaAwareToolPayload } from "./media-provenance.ts";
 import {
   classifyRuntimePermissionAction,
   classifyKeylineNativeMcpPermission,
@@ -184,7 +185,7 @@ export type RuntimeEvent =
   | { type: "thinking"; detail: string }
   | { type: "text_delta"; text: string }
   | { type: "cli_log"; stream: "stdout" | "stderr"; line: string }
-  | { type: "tool_start"; id: string; name: string; label?: string; input?: string }
+  | { type: "tool_start"; id: string; name: string; label?: string; input?: string; isUpdate?: boolean }
   | {
     type: "tool_end";
     id: string;
@@ -3098,6 +3099,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let timeoutReason: RuntimeTimeoutReason | null = null;
     let bufferedThought = "";
     const seenToolCallIds = new Set<string>();
+    const toolNamesById = new Map<string, string>();
     let triggerForceSettle = () => {};
     let resolveDetached: (() => void) | undefined;
 
@@ -3157,6 +3159,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           outputMode: outputMode === "jsonl" ? "jsonl" : "text",
           ...(cfg.sessionIdPattern ? { sessionIdPattern: cfg.sessionIdPattern } : {}),
           seenToolCallIds: [...seenToolCallIds].slice(-256),
+          ...(toolNamesById.size > 0 ? { toolNamesById: Object.fromEntries([...toolNamesById.entries()].slice(-256)) } : {}),
         };
       });
     }
@@ -3185,7 +3188,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
 
     const parseJsonLine = (line: string): boolean => {
       if (sessionBound) claudeContext?.observe(line, boundSessionId);
-      const actions = parseStructuredCliLine(line);
+      const actions = parseStructuredCliLine(line, {
+        resolveToolName: (id) => toolNamesById.get(id),
+      });
       if (actions === null) return false;
       for (const action of actions) {
         switch (action.type) {
@@ -3201,18 +3206,26 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               bufferedThought = boundText(bufferedThought + action.text, 2_400);
             }
             break;
-          case "tool_start":
-            flushThought();
-            promotePreToolNarration();
-            if (action.id) seenToolCallIds.add(action.id);
+          case "tool_start": {
+            const isUpdate = Boolean(action.isUpdate || (action.id && seenToolCallIds.has(action.id)));
+            if (!isUpdate) {
+              flushThought();
+              promotePreToolNarration();
+            }
+            if (action.id) {
+              seenToolCallIds.add(action.id);
+              if (action.name) toolNamesById.set(action.id, action.name);
+            }
             emit({
               type: "tool_start",
               id: action.id,
               name: action.name,
               ...(action.label ? { label: action.label } : {}),
-              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+              ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
+              ...(isUpdate ? { isUpdate: true } : {}),
             });
             break;
+          }
           case "tool_end": {
             flushThought();
             // Only promote pre-tool narration for one-shot tool completions that never emitted
@@ -3228,15 +3241,19 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
             if (isOneShotToolEnd) {
               promotePreToolNarration();
             }
-            if (action.id) seenToolCallIds.add(action.id);
+            const resolvedToolName = action.name || (action.id ? toolNamesById.get(action.id) : undefined) || "";
+            if (action.id) {
+              seenToolCallIds.add(action.id);
+              toolNamesById.delete(action.id);
+            }
             emit({
               type: "tool_end",
               id: action.id,
-              ...(action.name ? { name: action.name } : {}),
+              ...(action.name || resolvedToolName ? { name: action.name || resolvedToolName } : {}),
               ...(action.label ? { label: action.label } : {}),
-              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+              ...(action.input ? { input: boundMediaAwareToolPayload(resolvedToolName, action.input, 1_600) } : {}),
               status: action.status,
-              ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+              ...(action.output ? { output: boundMediaAwareToolPayload(resolvedToolName, action.output, 2_400) } : {}),
               ...(action.error ? { error: boundText(action.error, 800) } : {}),
             });
             break;
@@ -3551,6 +3568,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     let timeoutReason: RuntimeTimeoutReason | null = null;
     let bufferedThought = state.thoughtBuffer ?? "";
     const seenToolCallIds = new Set<string>(state.seenToolCallIds ?? []);
+    const reattachToolNamesById = new Map<string, string>(Object.entries(state.toolNamesById ?? {}));
     let resolveDetached: (() => void) | undefined;
 
     const pauseableTimeout = new PauseableTimeout(
@@ -3595,6 +3613,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
         outputMode: outputMode === "jsonl" ? "jsonl" : "text",
         ...(sessionRegex ? { sessionIdPattern: sessionRegex.source } : {}),
         seenToolCallIds: [...seenToolCallIds].slice(-256),
+        ...(reattachToolNamesById.size > 0 ? { toolNamesById: Object.fromEntries([...reattachToolNamesById.entries()].slice(-256)) } : {}),
       };
     });
 
@@ -3619,7 +3638,9 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     };
     const parseJsonLine = (line: string): boolean => {
       claudeContext?.observe(line, boundSessionId);
-      const actions = parseStructuredCliLine(line);
+      const actions = parseStructuredCliLine(line, {
+        resolveToolName: (id) => reattachToolNamesById.get(id),
+      });
       if (actions === null) return false;
       for (const action of actions) {
         switch (action.type) {
@@ -3635,32 +3656,45 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
               bufferedThought = boundText(bufferedThought + action.text, 2_400);
             }
             break;
-          case "tool_start":
-            flushThought();
-            promotePreToolNarration();
-            if (action.id) seenToolCallIds.add(action.id);
+          case "tool_start": {
+            const isUpdate = Boolean(action.isUpdate || (action.id && seenToolCallIds.has(action.id)));
+            if (!isUpdate) {
+              flushThought();
+              promotePreToolNarration();
+            }
+            if (action.id) {
+              seenToolCallIds.add(action.id);
+              if (action.name) reattachToolNamesById.set(action.id, action.name);
+            }
             emit({
               type: "tool_start",
               id: action.id,
               name: action.name,
               ...(action.label ? { label: action.label } : {}),
-              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+              ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
+              ...(isUpdate ? { isUpdate: true } : {}),
             });
             break;
-          case "tool_end":
+          }
+          case "tool_end": {
             flushThought();
-            if (action.id) seenToolCallIds.add(action.id);
+            const resolvedToolName = action.name || (action.id ? reattachToolNamesById.get(action.id) : undefined) || "";
+            if (action.id) {
+              seenToolCallIds.add(action.id);
+              reattachToolNamesById.delete(action.id);
+            }
             emit({
               type: "tool_end",
               id: action.id,
-              ...(action.name ? { name: action.name } : {}),
+              ...(action.name || resolvedToolName ? { name: action.name || resolvedToolName } : {}),
               ...(action.label ? { label: action.label } : {}),
-              ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+              ...(action.input ? { input: boundMediaAwareToolPayload(resolvedToolName, action.input, 1_600) } : {}),
               status: action.status,
-              ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+              ...(action.output ? { output: boundMediaAwareToolPayload(resolvedToolName, action.output, 2_400) } : {}),
               ...(action.error ? { error: boundText(action.error, 800) } : {}),
             });
             break;
+          }
           case "text_delta":
             flushThought();
             collectedText = boundText(
@@ -3995,6 +4029,7 @@ interface AcpActiveTurn {
   detachedForRestart: boolean;
   seenToolCallIds: Set<string>;
   openToolCallIds: Set<string>;
+  toolNamesById: Map<string, string>;
   rejectedToolCallIds: Set<string>;
   rejectedWithoutFollowup: boolean;
   pendingPermissions: Map<string, BrokerPendingPermissionBinding>;
@@ -4312,7 +4347,9 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         }
         const usage = extractAcpUsage(updateObj) ?? extractAcpUsage(paramsObj);
         if (usage) turn.emit({ type: "usage", usage });
-        const actions = parseStructuredCliLine(line) ?? [];
+        const actions = parseStructuredCliLine(line, {
+          resolveToolName: (id) => turn.toolNamesById.get(id),
+        }) ?? [];
         for (const action of actions) {
           switch (action.type) {
             case "text_delta":
@@ -4330,6 +4367,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             case "tool_start":
               if (action.id && turn.seenToolCallIds.has(action.id)) break;
               turn.seenToolCallIds.add(action.id);
+              if (action.id && action.name) turn.toolNamesById.set(action.id, action.name);
               if (turn.mixedQaRetry?.toolCallId !== action.id) turn.mixedQaRetry = undefined;
               turn.flushThought();
               turn.promotePreToolNarration();
@@ -4339,10 +4377,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 id: action.id,
                 name: action.name,
                 ...(action.label ? { label: action.label } : {}),
-                ...(action.input ? { input: boundText(action.input, 1_600) } : {}),
+                ...(action.input ? { input: boundMediaAwareToolPayload(action.name, action.input, 1_600) } : {}),
               });
               break;
-            case "tool_end":
+            case "tool_end": {
               // A terminal tool_call may be echoed as tool_call_update. Allow
               // unseen late completions and every passive plan snapshot.
               if (action.id && action.id !== "acp-plan") {
@@ -4352,16 +4390,20 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               turn.flushThought();
               // Only tool_start may promote already-streamed narration to thinking.
               turn.openToolCallIds.delete(action.id);
+              const resolvedToolName = action.name || (action.id ? turn.toolNamesById.get(action.id) : undefined) || "";
+              if (action.id) turn.toolNamesById.delete(action.id);
               turn.emit({
                 type: "tool_end",
                 id: action.id,
-                ...(action.name ? { name: action.name } : {}),
+                ...(action.name || resolvedToolName ? { name: action.name || resolvedToolName } : {}),
                 ...(action.label ? { label: action.label } : {}),
+                ...(action.input ? { input: boundMediaAwareToolPayload(resolvedToolName, action.input, 1_600) } : {}),
                 status: action.status,
-                ...(action.output ? { output: boundText(action.output, 2_400) } : {}),
+                ...(action.output ? { output: boundMediaAwareToolPayload(resolvedToolName, action.output, 2_400) } : {}),
                 ...(action.error ? { error: boundText(action.error, 800) } : {}),
               });
               break;
+            }
             case "usage":
               turn.emit({ type: "usage", usage: action.usage });
               break;
@@ -5176,6 +5218,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       detachedForRestart: false,
       seenToolCallIds: new Set(reattachState?.seenToolCallIds ?? reattachState?.openToolCallIds ?? []),
       openToolCallIds: new Set(reattachState?.openToolCallIds ?? []),
+      toolNamesById: new Map(Object.entries(reattachState?.toolNamesById ?? {})),
       rejectedToolCallIds: new Set(reattachState?.rejectedToolCallIds ?? []),
       rejectedWithoutFollowup: false,
       pendingPermissions: new Map(),
@@ -5226,6 +5269,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           thoughtBuffer: turn.thoughtBuffer,
           seenToolCallIds: [...turn.seenToolCallIds],
           openToolCallIds: [...turn.openToolCallIds],
+          ...(turn.toolNamesById.size > 0 ? { toolNamesById: Object.fromEntries([...turn.toolNamesById.entries()].slice(-256)) } : {}),
           rejectedToolCallIds: [...turn.rejectedToolCallIds],
           ...(sessAllowed?.size ? { sessionAllowedKeys: [...sessAllowed] } : {}),
           ...(turn.pendingPermissions.size > 0 ? { pendingPermissions: [...turn.pendingPermissions.values()] } : {}),

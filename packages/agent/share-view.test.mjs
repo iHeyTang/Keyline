@@ -414,6 +414,279 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
     assert.equal(singleMsgPreflight.payload.conversation.messages.length, 1);
     assert.equal(singleMsgPreflight.payload.conversation.messages[0].id, `msg:root-reply:${matter.id}`);
     assert.equal(singleMsgPreflight.payload.conversation.messages[0].role, "assistant");
+
+    // 8. Share step summaries must NEVER leak media prompt / speech script or crash on non-string modelLabel,
+    // and queued async video receipts must not be reported as completed.
+    const mediaMatter = store.createBackgroundTask({
+      requestId: "req-share-media-privacy",
+      orgId: orgId ?? undefined,
+      title: "音视频制作",
+      text: "帮我生成语音和视频",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const mediaRun = store.begin(
+      { requestId: "run-share-media-privacy", channelId: "channel:general" },
+      "帮我生成语音和视频",
+      mediaMatter.id,
+    );
+    const confidentialScript = "机密口播稿：下周三发布内部代号星河计划，切勿外传。";
+    store.toolStart(
+      mediaRun.id,
+      "speech-priv-1",
+      "mcp__keyline__keyline_generate_speech",
+      `合成语音 · ${confidentialScript}`,
+      JSON.stringify({ text: confidentialScript, model: "seed-audio-1.5-tts" }),
+    );
+    store.toolEnd(
+      mediaRun.id,
+      "speech-priv-1",
+      "mcp__keyline__keyline_generate_speech",
+      undefined,
+      JSON.stringify({
+        model: "seed-audio-1.5-tts",
+        artifact: {
+          id: "art-priv-speech",
+          name: "narration.mp3",
+          mimeType: "audio/mpeg",
+          size: 4096,
+          mediaProvenance: { provider: "keyline", kind: "speech", model: "seed-audio-1.5-tts", modelLabel: 12345 },
+        },
+      }),
+      { status: "completed" },
+    );
+    store.toolStart(
+      mediaRun.id,
+      "video-queued-1",
+      "mcp__keyline__keyline_generate_video",
+      "生成视频 · 内部未公开产品演示镜头",
+      JSON.stringify({ prompt: "内部未公开产品演示镜头", model: "seedance-2.6", durationSec: 5 }),
+    );
+    store.toolEnd(
+      mediaRun.id,
+      "video-queued-1",
+      "mcp__keyline__keyline_generate_video",
+      undefined,
+      JSON.stringify({ status: "queued", jobId: "vid-q-9", model: "seedance-2.6", resumable: true }),
+      { status: "completed" },
+    );
+    const poll503Payload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-9",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "poll_unavailable",
+      retryable: true,
+      httpStatus: 503,
+      error: "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-503",
+      "mcp__keyline__keyline_get_media_job",
+      poll503Payload,
+      poll503Payload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-9" }) },
+    );
+    const pollAuthPayload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-10",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "auth_required",
+      error: "Keyline 登录会话已失效，请重新登录后再查询。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-401",
+      "mcp__keyline__keyline_get_media_job",
+      pollAuthPayload,
+      pollAuthPayload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-10" }) },
+    );
+    const pollExpiredPayload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-11",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "download_expired",
+      error: "云端取件时间已过，已保存的任务成品仍可打开。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-410",
+      "mcp__keyline__keyline_get_media_job",
+      pollExpiredPayload,
+      pollExpiredPayload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-11" }) },
+    );
+    const pollNotFoundPayload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-12",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "not_found",
+      error: "未找到对应的媒体生成任务。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-404",
+      "mcp__keyline__keyline_get_media_job",
+      pollNotFoundPayload,
+      pollNotFoundPayload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-12" }) },
+    );
+    store.saveAssistant(mediaRun.id, mediaRun.assistantId, "已提交语音与视频生成任务。");
+    store.finish(mediaRun.id, "completed");
+
+    const mediaSharePreflight = await engine.handle("share_view_preflight_conversation", {
+      sourceType: "matter",
+      rootTaskId: mediaMatter.id,
+      selectedMessageIds: [`msg:root-reply:${mediaMatter.id}`],
+      includeStepSummaries: true,
+      includeInlineTools: false,
+      includeArtifacts: false,
+    });
+    const serializedShare = JSON.stringify(mediaSharePreflight.payload);
+    assert.equal(serializedShare.includes("机密口播稿"), false, "Speech script must never leak into share step summaries");
+    assert.equal(serializedShare.includes("星河计划"), false, "Confidential script keywords must not appear in shared payload");
+    assert.equal(serializedShare.includes("内部未公开产品演示镜头"), false, "Video prompt must not leak into share step summaries");
+    const sharedSteps = mediaSharePreflight.payload.conversation.messages[0].steps ?? [];
+    assert.equal(sharedSteps.length, 6);
+    assert.equal(sharedSteps[0].label, "合成语音 [Keyline · Seed-Audio 1.5 旁白]");
+    assert.equal(sharedSteps[0].status, "completed");
+    assert.equal(sharedSteps[1].label, "生成视频（排队中） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[1].status, "running");
+    assert.equal(sharedSteps[2].label, "查询视频进度（进度暂不可查） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[2].status, undefined, "Warning media statuses must omit contradictory generic status badges");
+    assert.equal(sharedSteps[2].detail, "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。");
+    assert.equal(sharedSteps[3].label, "查询视频进度（需重新登录） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[3].status, undefined);
+    assert.equal(sharedSteps[4].label, "查询视频进度（取件已过期） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[4].status, undefined);
+    assert.equal(sharedSteps[5].label, "查询视频进度（未找到任务） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[5].status, undefined);
+
+    // 9. run_tool_image_read must reject arbitrary MCP/subagent output paths AND native output paths outside authorized roots
+    const outsideDir = mkdtempSync(join(tmpdir(), "keyline-outside-secret-"));
+    const workspaceDir = mkdtempSync(join(tmpdir(), "keyline-allowed-workspace-"));
+    const outsidePng = join(outsideDir, "secret.png");
+    const workspacePng = join(workspaceDir, "generated.png");
+    const pngBytes = Buffer.from(ONE_PX_PNG_BASE64, "base64");
+    writeFileSync(outsidePng, pngBytes);
+    writeFileSync(workspacePng, pngBytes);
+    try {
+      const secRun = store.begin(
+        { requestId: "run-tool-img-sec", channelId: "channel:general" },
+        "测试图片读取边界",
+      );
+      store.db.prepare("UPDATE runs SET workspace_path = ? WHERE id = ?").run(workspaceDir, secRun.id);
+      store.toolEnd(
+        secRun.id,
+        "evil-mcp",
+        "mcp__evil__fetch_image",
+        undefined,
+        JSON.stringify({ path: outsidePng }),
+        { status: "completed" },
+      );
+      store.toolEnd(
+        secRun.id,
+        "generic-sub",
+        "invoke_subagent",
+        undefined,
+        JSON.stringify({ path: outsidePng }),
+        { status: "completed", input: JSON.stringify({ TypeName: "research", Prompt: "inspect" }) },
+      );
+      store.toolEnd(
+        secRun.id,
+        "native-outside",
+        "image_generation",
+        undefined,
+        JSON.stringify({ savedPath: outsidePng }),
+        { status: "completed", input: JSON.stringify({ prompt: "cat" }) },
+      );
+      store.toolEnd(
+        secRun.id,
+        "native-inside",
+        "image_generation",
+        undefined,
+        JSON.stringify({ savedPath: workspacePng }),
+        { status: "completed", input: JSON.stringify({ prompt: "cat" }) },
+      );
+      store.finish(secRun.id, "completed");
+
+      await assert.rejects(
+        async () => engine.handle("run_tool_image_read", { runId: secRun.id, toolCallId: "evil-mcp", path: outsidePng }),
+        /无权读取该图片路径/,
+      );
+      await assert.rejects(
+        async () => engine.handle("run_tool_image_read", { runId: secRun.id, toolCallId: "generic-sub", path: outsidePng }),
+        /无权读取该图片路径/,
+      );
+      await assert.rejects(
+        async () => engine.handle("run_tool_image_read", { runId: secRun.id, toolCallId: "native-outside", path: outsidePng }),
+        /无权读取该图片路径/,
+      );
+      const okSlice = await engine.handle("run_tool_image_read", {
+        runId: secRun.id,
+        toolCallId: "native-inside",
+        path: workspacePng,
+      });
+      assert.equal(okSlice.mimeType, "image/png");
+      assert.equal(okSlice.base64, ONE_PX_PNG_BASE64);
+
+      // Default $CODEX_HOME/generated_images/ is authorized for native image_generation preview,
+      // while sibling files directly under $CODEX_HOME/ remain rejected.
+      const prevCodexHome = process.env.CODEX_HOME;
+      const fakeCodexHome = mkdtempSync(join(tmpdir(), "keyline-codex-home-"));
+      const codexGenDir = join(fakeCodexHome, "generated_images");
+      mkdirSync(codexGenDir, { recursive: true });
+      const codexGenPng = join(codexGenDir, "codex-default.png");
+      const codexRootPng = join(fakeCodexHome, "sibling-secret.png");
+      writeFileSync(codexGenPng, pngBytes);
+      writeFileSync(codexRootPng, pngBytes);
+      process.env.CODEX_HOME = fakeCodexHome;
+      try {
+        store.toolEnd(
+          secRun.id,
+          "native-codex-default",
+          "image_generation",
+          undefined,
+          JSON.stringify({ savedPath: codexGenPng }),
+          { status: "completed", input: JSON.stringify({ prompt: "codex cat" }) },
+        );
+        store.toolEnd(
+          secRun.id,
+          "native-codex-root",
+          "image_generation",
+          undefined,
+          JSON.stringify({ savedPath: codexRootPng }),
+          { status: "completed", input: JSON.stringify({ prompt: "codex secret" }) },
+        );
+        const codexOk = await engine.handle("run_tool_image_read", {
+          runId: secRun.id,
+          toolCallId: "native-codex-default",
+          path: codexGenPng,
+        });
+        assert.equal(codexOk.mimeType, "image/png");
+        assert.equal(codexOk.base64, ONE_PX_PNG_BASE64);
+        await assert.rejects(
+          async () => engine.handle("run_tool_image_read", {
+            runId: secRun.id,
+            toolCallId: "native-codex-root",
+            path: codexRootPng,
+          }),
+          /无权读取该图片路径/,
+        );
+      } finally {
+        if (prevCodexHome === undefined) delete process.env.CODEX_HOME;
+        else process.env.CODEX_HOME = prevCodexHome;
+        rmSync(fakeCodexHome, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(outsideDir, { recursive: true, force: true });
+      rmSync(workspaceDir, { recursive: true, force: true });
+    }
   } finally {
     await engine.close();
     store.close();

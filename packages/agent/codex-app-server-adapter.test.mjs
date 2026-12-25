@@ -1254,6 +1254,175 @@ rl.on("line", (line) => {
   assert.match(permissionRequests[0].title, /允许 Codex 修改工作区文件/);
 });
 
+test("Codex App Server supports native imageGeneration items (camelCase), merges start/completed metadata, strips base64 result, and preserves long media MCP payloads", async (t) => {
+  // 1) Unit check on extractCodexItemToolInfo for imageGeneration + cancelled status + media MCP tool
+  const startedInfo = extractCodexItemToolInfo({
+    id: "img-app-1",
+    type: "imageGeneration",
+    prompt: "Warm studio desk with glass prism",
+    model: "gpt-image-1.5",
+    size: "1024x1024",
+    quality: "high",
+    outputFormat: "image/png",
+  });
+  assert.equal(startedInfo?.name, "image_generation");
+  const completedInfo = extractCodexItemToolInfo(
+    {
+      id: "img-app-1",
+      type: "imageGeneration",
+      status: "completed",
+      revisedPrompt: "Warm sunlit wooden studio desk with refractive prism",
+      savedPath: "/workspace/prism.png",
+      result: "A".repeat(40_000),
+    },
+    startedInfo?.input,
+  );
+  assert.equal(completedInfo?.status, "completed");
+  const mergedIn = JSON.parse(completedInfo.input);
+  assert.equal(mergedIn.size, "1024x1024");
+  assert.equal(mergedIn.quality, "high");
+  assert.equal(mergedIn.model, "gpt-image-1.5");
+  const parsedOut = JSON.parse(completedInfo.output);
+  assert.equal(parsedOut.savedPath, "/workspace/prism.png");
+  assert.equal(parsedOut.result, undefined, "Huge base64 result blob must not be dumped into tool output");
+
+  const cancelledInfo = extractCodexItemToolInfo({
+    id: "img-app-2",
+    type: "imageGeneration",
+    status: "cancelled",
+    prompt: "Canceled render",
+  });
+  assert.equal(cancelledInfo?.status, "failed");
+
+  const longSpeechScript = "这是一段超过八百字的中文播客口播脚本，用于验证 Codex App Server 调用 Keyline 语音工具时参数不被截断。".repeat(25);
+  const mcpSpeechInfo = extractCodexItemToolInfo({
+    id: "mcp-speech-1",
+    type: "mcpToolCall",
+    server: "keyline",
+    tool: "keyline_generate_speech",
+    status: "completed",
+    arguments: { text: longSpeechScript, model: "seed-audio-1.5-tts", voice: "zh_warm" },
+    result: { content: [{ type: "text", text: JSON.stringify({ model: "seed-audio-1.5-tts", durationSec: 18 }) }] },
+  });
+  const parsedSpeechArgs = JSON.parse(mcpSpeechInfo.input);
+  assert.equal(parsedSpeechArgs.model, "seed-audio-1.5-tts");
+  assert.equal(parsedSpeechArgs.voice, "zh_warm");
+  assert.equal(parsedSpeechArgs.text, longSpeechScript);
+
+  // 2) Full mock Codex App Server replay emitting camelCase item/started + item/completed imageGeneration
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-imggen-");
+  trackChildProcesses(t, dir, onCleanup);
+  const savedImagePath = join(dir, "rendered-cat.png");
+  const mockCodex = join(dir, "mock-codex-imggen.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/0.174.0" } });
+  } else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-img" }, model: "gpt-5.4" } });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-img-1", status: "inProgress", items: [] } } });
+    send({
+      jsonrpc: "2.0",
+      method: "item/started",
+      params: {
+        threadId: "thr-img",
+        turnId: "turn-img-1",
+        item: {
+          type: "imageGeneration",
+          id: "ig_live_1",
+          prompt: "Cyberpunk orange cat in rain",
+          size: "1024x1024",
+          quality: "high",
+          outputFormat: "image/png",
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/completed",
+      params: {
+        threadId: "thr-img",
+        turnId: "turn-img-1",
+        item: {
+          type: "imageGeneration",
+          id: "ig_live_1",
+          status: "completed",
+          revisedPrompt: "A cinematic cyberpunk orange tabby cat under neon rain",
+          savedPath: ${JSON.stringify(savedImagePath)},
+          result: "base64payload".repeat(2000),
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "item/agentMessage/delta",
+      params: { threadId: "thr-img", turnId: "turn-img-1", itemId: "m-img", delta: "图片已生成完成。" },
+    });
+    send({
+      jsonrpc: "2.0",
+      method: "turn/completed",
+      params: { threadId: "thr-img", turn: { id: "turn-img-1", status: "completed", items: [], error: null } },
+    });
+  }
+});
+`, { mode: 0o755 });
+
+  const events = [];
+  const { options } = makeBaseOptions(dir, mockCodex);
+  await runCodexViaAppServer(options, (ev) => events.push(ev));
+
+  const startEv = events.find((e) => e.type === "tool_start" && e.name === "image_generation");
+  const endEv = events.find((e) => e.type === "tool_end" && e.name === "image_generation");
+  assert.ok(startEv, "Expected tool_start for Codex App Server imageGeneration");
+  assert.ok(endEv, "Expected tool_end for Codex App Server imageGeneration");
+  assert.equal(endEv.status, "completed");
+  const endInput = JSON.parse(endEv.input);
+  assert.equal(endInput.prompt, "Cyberpunk orange cat in rain");
+  assert.equal(endInput.size, "1024x1024");
+  assert.equal(endInput.quality, "high");
+  const endOutput = JSON.parse(endEv.output);
+  assert.equal(endOutput.savedPath, savedImagePath);
+  assert.equal(endOutput.result, undefined);
+
+  // Structured MCP isError payload from Keyline media tools preserves machine-readable job status and clean error text
+  const failedPoll = extractCodexItemToolInfo({
+    id: "mcp-poll-fail-1",
+    type: "mcpToolCall",
+    server: "keyline",
+    tool: "keyline_get_media_job",
+    status: "completed",
+    arguments: { jobId: "vid-99" },
+    result: {
+      isError: true,
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          ok: false,
+          jobId: "vid-99",
+          mediaKind: "video",
+          model: "seedance-2.6",
+          status: "failed",
+          errorCode: "generation_rejected",
+          error: "生成服务拒绝了这次请求。",
+        }),
+      }],
+    },
+  });
+  assert.equal(failedPoll?.status, "failed");
+  assert.equal(failedPoll?.error, "生成服务拒绝了这次请求。");
+  const parsedEnvelope = JSON.parse(failedPoll?.output ?? "{}");
+  assert.equal(parsedEnvelope.isError, true);
+  assert.equal(JSON.parse(parsedEnvelope.content[0].text).status, "failed");
+  assert.equal(JSON.parse(parsedEnvelope.content[0].text).jobId, "vid-99");
+});
+
 test("Codex App Server conveys rejection note via turn/steer when declining v2 command approval", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-decline-note-");
   trackChildProcesses(t, dir, onCleanup);

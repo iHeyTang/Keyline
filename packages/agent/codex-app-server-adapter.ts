@@ -19,7 +19,13 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, isDisplayableImagePath, normalizeQuotaTimestampMs, summarizeToolCallLabel, unwrapStructuredError } from "./execution-trace.ts";
+import {
+  boundMediaAwareToolPayload,
+  extractStructuredMediaErrorMessage,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
@@ -640,7 +646,10 @@ function isEmptySearch(command: string, actions: unknown): boolean {
   return /^(?:rg|grep)(?:[ \t]+(?:'[^'\r\n]*'|[^\s'"\\;&|()<>$`]+))+$/u.test(source);
 }
 
-export function extractCodexItemToolInfo(item: Record<string, unknown>): {
+export function extractCodexItemToolInfo(
+  item: Record<string, unknown>,
+  priorInputJson?: string,
+): {
   id: string;
   name: string;
   label?: string;
@@ -689,19 +698,39 @@ export function extractCodexItemToolInfo(item: Record<string, unknown>): {
   if (type === "mcpToolCall") {
     const server = typeof item.server === "string" ? item.server : "mcp";
     const tool = typeof item.tool === "string" ? item.tool : "tool";
+    const fullName = `mcp__${server}__${tool}`;
     const statusRaw = String(item.status ?? "");
     const errObj = asRecord(item.error);
     const errText = errObj && typeof errObj.message === "string" ? errObj.message : undefined;
     const resultObj = asRecord(item.result);
     const failed = statusRaw === "failed" || Boolean(item.error) || resultObj?.isError === true;
-    const outText = resultObj ? summarizeToolInputPreview(resultObj, 2_400) : undefined;
+    const isMedia = isMediaToolName(fullName);
+    const serializeRaw = (value: unknown): string => {
+      if (typeof value === "string") return value;
+      try {
+        return JSON.stringify(value);
+      } catch {
+        return String(value);
+      }
+    };
+    const inText = item.arguments !== undefined
+      ? (isMedia
+        ? boundMediaAwareToolPayload(fullName, serializeRaw(item.arguments), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(item.arguments, 1_600))
+      : undefined;
+    const outText = resultObj
+      ? (isMedia
+        ? boundMediaAwareToolPayload(fullName, serializeRaw(resultObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(resultObj, 2_400))
+      : undefined;
+    const resolvedErrText = errText ?? (failed && outText ? extractStructuredMediaErrorMessage(outText) : undefined);
     return {
       id,
-      name: `mcp__${server}__${tool}`,
+      name: fullName,
       label: `${server}.${tool}`,
-      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      ...(inText ? { input: inText } : {}),
       ...(outText ? { output: outText } : {}),
-      ...(errText ? { error: boundText(errText, 800) } : {}),
+      ...(resolvedErrText ? { error: boundText(resolvedErrText, 800) } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -718,11 +747,16 @@ export function extractCodexItemToolInfo(item: Record<string, unknown>): {
   if (type === "dynamicToolCall") {
     const tool = typeof item.tool === "string" ? item.tool : "tool";
     const failed = item.success === false || String(item.status ?? "") === "failed";
+    const inText = item.arguments !== undefined
+      ? (isMediaToolName(tool)
+        ? boundMediaAwareToolPayload(tool, typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(item.arguments, 1_600))
+      : undefined;
     return {
       id,
       name: tool,
       label: tool,
-      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      ...(inText ? { input: inText } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -735,6 +769,81 @@ export function extractCodexItemToolInfo(item: Record<string, unknown>): {
       label: shortName ? `查看图片 ${boundText(shortName, 72)}` : "查看图片",
       ...(path ? { input: path } : {}),
       status: "completed",
+    };
+  }
+  if (type === "imageGeneration" || type === "image_generation" || type === "image_generation_call") {
+    const statusRaw = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+    const errText = unwrapStructuredError(item.error) || undefined;
+    const failed = statusRaw === "failed"
+      || statusRaw === "declined"
+      || statusRaw === "cancelled"
+      || statusRaw === "canceled"
+      || statusRaw === "error"
+      || Boolean(item.error);
+
+    let priorInput: Record<string, unknown> = {};
+    if (priorInputJson) {
+      try {
+        const parsed = JSON.parse(priorInputJson) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          priorInput = parsed as Record<string, unknown>;
+        }
+      } catch { /* ignore */ }
+    }
+
+    const readNonEmpty = (...candidates: unknown[]): string | undefined => {
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+      }
+      return undefined;
+    };
+
+    const prompt = readNonEmpty(item.prompt);
+    const revisedPrompt = readNonEmpty(item.revisedPrompt, item.revised_prompt);
+    const model = readNonEmpty(item.model);
+    const size = readNonEmpty(item.size);
+    const quality = readNonEmpty(item.quality);
+    const background = readNonEmpty(item.background);
+    const outputFormat = readNonEmpty(item.outputFormat, item.output_format);
+    const rawResult = readNonEmpty(item.result);
+    const resultAsPath = rawResult && rawResult.length <= 512 && !rawResult.startsWith("data:") && isDisplayableImagePath(rawResult)
+      ? rawResult
+      : undefined;
+    const savedPath = readNonEmpty(item.savedPath, item.saved_path, item.path, resultAsPath);
+
+    const inputObj: Record<string, unknown> = {
+      ...priorInput,
+      ...(prompt ? { prompt } : (!priorInput.prompt && revisedPrompt ? { prompt: revisedPrompt } : {})),
+      ...(model ? { model } : {}),
+      ...(size ? { size } : {}),
+      ...(quality ? { quality } : {}),
+      ...(background ? { background } : {}),
+      ...(outputFormat ? { outputFormat } : {}),
+    };
+    const inputPayload = Object.keys(inputObj).length > 0
+      ? boundMediaAwareToolPayload("image_generation", JSON.stringify(inputObj), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+      : undefined;
+
+    const outputObj: Record<string, unknown> = {
+      ...(revisedPrompt ? { revisedPrompt } : {}),
+      ...(model ? { model } : {}),
+      ...(size ? { size } : {}),
+      ...(savedPath ? { savedPath, path: savedPath } : {}),
+      ...(statusRaw ? { status: statusRaw } : {}),
+    };
+    const outputPayload = Object.keys(outputObj).length > 0
+      ? boundMediaAwareToolPayload("image_generation", JSON.stringify(outputObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+      : undefined;
+
+    const label = summarizeToolCallLabel("image_generation", inputObj);
+    return {
+      id,
+      name: "image_generation",
+      label,
+      ...(inputPayload ? { input: inputPayload } : {}),
+      ...(outputPayload ? { output: outputPayload } : {}),
+      ...(failed ? { error: boundText(errText || "图片生成失败", 800) } : {}),
+      status: failed ? "failed" : "completed",
     };
   }
   if (type === "collabAgentToolCall") {
@@ -883,6 +992,7 @@ export async function runCodexViaAppServer(
   let steerPublished = false;
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
   const itemFileChangePaths = new Map<string, string[]>();
+  const itemImageGenInputs = new Map<string, string>();
   const pendingPermissions = new Map<string, BrokerPendingPermissionBinding>();
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
@@ -1740,6 +1850,13 @@ export async function runCodexViaAppServer(
       }
       const tool = extractCodexItemToolInfo(item);
       if (tool) {
+        if ((itemType === "imageGeneration" || itemType === "image_generation" || itemType === "image_generation_call") && itemId && tool.input) {
+          itemImageGenInputs.set(itemId, tool.input);
+          if (itemImageGenInputs.size > 128) {
+            const oldest = itemImageGenInputs.keys().next().value;
+            if (oldest) itemImageGenInputs.delete(oldest);
+          }
+        }
         flushThought();
         promotePreToolNarration();
         if (tool.id) seenToolCallIds.add(tool.id);
@@ -1813,7 +1930,9 @@ export async function runCodexViaAppServer(
       if (itemType === "subAgentActivity") {
         return;
       }
-      const tool = extractCodexItemToolInfo(item);
+      const priorImageGenInput = itemId ? itemImageGenInputs.get(itemId) : undefined;
+      if (itemId) itemImageGenInputs.delete(itemId);
+      const tool = extractCodexItemToolInfo(item, priorImageGenInput);
       if (tool) {
         flushThought();
         const isOneShotToolEnd = Boolean(

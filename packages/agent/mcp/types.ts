@@ -205,6 +205,8 @@ export interface McpBridgeCallbacks {
   readWorkbenchContext?: (grant: McpRunGrant, id: string) => unknown;
   mediaCloud?: Pick<import("../keyline-cloud.ts").KeylineCloudService, "getMediaAccountId" | "requestMedia">
     & Partial<Pick<import("../keyline-cloud.ts").KeylineCloudService, "hasMediaCapability">>;
+  /** Host/test-only override for async media poll timeout (ms). Defaults to `(waitSec + 120) * 1000`. */
+  mediaPollTimeoutMs?: number;
   hostCall: (method: string, args: object) => Promise<unknown>;
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;
@@ -899,4 +901,18 @@ export interface McpToolContext {
   syncPartnerSkills: (partner: AgentProfile) => ReturnType<typeof syncAgentRuntimeSkills>;
   refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;
   unlockRunGrantToolsets?: (runId: string, toolsets: readonly McpToolsetId[]) => void;
+}
+
+/**
+ * Tool execution error that returns a machine-readable MCP `isError: true` content payload
+ * instead of collapsing into an opaque JSON-RPC error string.
+ */
+export class McpStructuredToolError extends Error {
+  readonly payload: Record<string, unknown>;
+
+  constructor(message: string, payload: Record<string, unknown>) {
+    super(message);
+    this.name = "McpStructuredToolError";
+    this.payload = { ok: false, error: message, ...payload };
+  }
 }

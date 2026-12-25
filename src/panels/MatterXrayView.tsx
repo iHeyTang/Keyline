@@ -239,6 +239,7 @@ function matterRunSummaryToRun(
       traceCount: summary.traceCount,
       ...(summary.thinking?.length ? { thinking: summary.thinking } : {}),
       tools: summary.tools,
+      ...(summary.mediaTools?.length ? { mediaTools: summary.mediaTools } : {}),
       artifacts: [],
     };
     entry.whole = built;
@@ -263,8 +264,15 @@ function matterRunSummaryToRun(
       runtimeProviderId: summary.runtimeProviderId,
       runtimeModel: summary.runtimeModel,
       cliLogCount: 0,
+      ...(segment.traceCount !== undefined
+        ? { traceCount: segment.traceCount }
+        : summary.traceCount !== undefined
+          ? { traceCount: summary.traceCount }
+          : {}),
       ...(segment.thinking.length ? { thinking: segment.thinking } : {}),
       tools: segment.tools,
+      ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),
+      ...(segment.window ? { segmentWindow: segment.window } : {}),
       artifacts: [],
     };
     segCache.intermediate = built;
@@ -285,9 +293,11 @@ function matterRunSummaryToRun(
     runtimeModel: summary.runtimeModel,
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
-    traceCount: summary.traceCount,
+    traceCount: segment.traceCount !== undefined ? segment.traceCount : summary.traceCount,
     ...(thinking?.length ? { thinking } : {}),
     tools: segment.tools,
+    ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),
+    ...(segment.window ? { segmentWindow: segment.window } : {}),
     artifacts: [],
   };
   segCache.normal = built;

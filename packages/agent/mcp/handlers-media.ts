@@ -15,7 +15,12 @@ import {
   type OfficialMediaKind,
 } from "../media-provenance.ts";
 import type { Artifact } from "../protocol.ts";
-import { type McpRunGrant, type McpToolContext, UNHANDLED_MCP_TOOL } from "./types.ts";
+import {
+  McpStructuredToolError,
+  type McpRunGrant,
+  type McpToolContext,
+  UNHANDLED_MCP_TOOL,
+} from "./types.ts";
 
 const IMAGE_TOOL_NAME = "keyline_generate_image";
 const VIDEO_TOOL_NAME = "keyline_generate_video";
@@ -153,7 +158,7 @@ const errors: Record<string, string> = {
 export const mediaImageTool = {
   name: IMAGE_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Generate one image with Keyline's enabled official image models using the current Keyline account allowance. Preserve any user-specified model and dimensions/aspect ratio/resolution/background; never silently downgrade or change them without confirming. The result is published as a native artifact. Reuse identical arguments within the same turn to safely retry.",
+  description: "Generate one image with Keyline's enabled image models using the current Keyline account allowance. Preserve any user-specified model and dimensions/aspect ratio/resolution/background; never silently downgrade or change them without confirming. The result is published as a native artifact. Reuse identical arguments within the same turn to safely retry.",
   inputSchema: {
     type: "object",
     properties: {
@@ -174,7 +179,7 @@ export const mediaImageTool = {
 export const mediaVideoTool = {
   name: VIDEO_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Generate a video clip with Keyline's enabled official async video models (for example Seedance, Gemini Omni Flash, Kling) using the current Keyline account allowance. Creates an async job, persists the job handle locally for crash/restart recovery without duplicate submission, polls until completion (or returns the resumable jobId), and publishes the MP4 as a native artifact.",
+  description: "Generate a video clip with Keyline's enabled async video models (for example Seedance, Gemini Omni Flash, Kling) using the current Keyline account allowance. Creates an async job, persists the job handle locally for crash/restart recovery without duplicate submission, polls until completion (or returns the resumable jobId), and publishes the MP4 as a native artifact.",
   inputSchema: {
     type: "object",
     properties: {
@@ -194,7 +199,7 @@ export const mediaVideoTool = {
 export const mediaMusicTool = {
   name: MUSIC_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Generate background music, instrumental tracks, or vocal songs with Keyline's enabled official music models (for example Seed-Audio 1.5 or Mureka) using the current Keyline account allowance. Handles both synchronous and asynchronous music models, persists async job handles for crash/restart recovery without duplicate submission, and publishes the verified audio file as a playable native artifact.",
+  description: "Generate background music, instrumental tracks, or vocal songs with Keyline's enabled music models (for example Seed-Audio 1.5 or Mureka) using the current Keyline account allowance. Handles both synchronous and asynchronous music models, persists async job handles for crash/restart recovery without duplicate submission, and publishes the verified audio file as a playable native artifact.",
   inputSchema: {
     type: "object",
     properties: {
@@ -215,7 +220,7 @@ export const mediaMusicTool = {
 export const mediaSpeechTool = {
   name: SPEECH_TOOL_NAME,
   annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-  description: "Synthesize speech, voiceovers, or narration with Keyline's enabled official TTS models (for example OpenAI-compatible TTS, Seed-Audio 1.5 narration, or Doubao TTS 3.0) using the current Keyline account allowance. Publishes the verified audio file as a playable native artifact. Reuse identical arguments within the same turn to safely retry.",
+  description: "Synthesize speech, voiceovers, or narration with Keyline's enabled TTS models (for example OpenAI-compatible TTS, Seed-Audio 1.5 narration, or Doubao TTS 3.0) using the current Keyline account allowance. Publishes the verified audio file as a playable native artifact. Reuse identical arguments within the same turn to safely retry.",
   inputSchema: {
     type: "object",
     properties: {
@@ -276,9 +281,208 @@ export function canUseMediaJob(ctx: McpToolContext, grant: McpRunGrant): boolean
   return canUseMediaVideo(ctx, grant) || canUseMediaAudio(ctx, grant);
 }
 
+/**
+ * True only when the grant itself retains eligible owner/artifact/non-readonly media scope,
+ * was originally bound to a Keyline media account, and the live cloud session has since signed out
+ * or switched accounts. Used strictly on `tools/call` for `keyline_get_media_job` to surface
+ * structured `auth_required` instead of raw unauthorized errors after mid-run logout.
+ */
+export function isMediaJobSessionExpired(ctx: McpToolContext, grant: McpRunGrant): boolean {
+  const cloud = ctx.callbacks.mediaCloud;
+  if (!cloud || !grant.mediaAccountId) return false;
+  if (grant.mediaAccountId === cloud.getMediaAccountId()) return false;
+  return Boolean(
+    grant.agent.mcpPolicy.artifacts
+    && grant.agent.executionSafetyMode !== "readonly"
+    && !grant.privateChatTaskRouting
+    && (grant.externalTrustScope ?? "owner") === "owner"
+    && !grant.externalLink
+    && !grant.externalInboundMessageId,
+  );
+}
+
+function resolveMediaPollTimeoutMs(ctx: McpToolContext, waitSec: number): number {
+  const custom = ctx.callbacks.mediaPollTimeoutMs;
+  if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) {
+    return custom;
+  }
+  return (waitSec + 120) * 1000;
+}
+
+function pollTimeoutError(
+  jobId: string,
+  mediaKind: "video" | "music",
+  model: string | undefined,
+): McpStructuredToolError {
+  return new McpStructuredToolError(
+    "Keyline 媒体任务状态查询超时，请稍后重试查询原任务，切勿重复提交。",
+    {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "poll_unavailable",
+      retryable: true,
+      errorCode: "media_poll_timeout",
+    },
+  );
+}
+
 function mediaError(response: Response, data?: { error?: string; code?: string } | null) {
   const code = data?.error || data?.code;
   return new Error(code && Object.hasOwn(errors, code) ? errors[code] : `Keyline 媒体生成请求失败（HTTP ${response.status}）。`);
+}
+
+function pollHttpFailureError(
+  jobId: string,
+  mediaKind: "video" | "music",
+  model: string | undefined,
+  response: Response,
+  data?: { error?: string; code?: string } | null,
+  _phase: "status" | "content" = "status",
+): McpStructuredToolError {
+  const code = typeof data?.error === "string"
+    ? data.error
+    : (typeof data?.code === "string" ? data.code : undefined);
+  if (response.status === 401 || response.status === 403) {
+    const authMessage = "Keyline 登录会话已失效或设备权限已撤销，请重新登录后再查询。";
+    return new McpStructuredToolError(authMessage, {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "auth_required",
+      httpStatus: response.status,
+      ...(code ? { errorCode: code } : {}),
+    });
+  }
+  const isDownloadExpired = response.status === 410 || code === "media_result_expired";
+  if (isDownloadExpired) {
+    return new McpStructuredToolError(errors.media_result_expired, {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "download_expired",
+      httpStatus: response.status,
+      errorCode: "media_result_expired",
+    });
+  }
+  const isNotFound = response.status === 404 || code === "media_not_found";
+  if (isNotFound) {
+    // Never overwrite a persisted media job record or misreport a 404 lookup miss as generation failure.
+    return new McpStructuredToolError(errors.media_not_found, {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "not_found",
+      httpStatus: response.status,
+      errorCode: "media_not_found",
+    });
+  }
+  const message = mediaError(response, data).message;
+  // Never overwrite a persisted media job record on HTTP 404/401/403/5xx; only explicit
+  // terminal cloud status payloads (failed/expired) may mark the persisted job terminal.
+  return new McpStructuredToolError(message, {
+    jobId,
+    mediaKind,
+    ...(model ? { model } : {}),
+    status: "poll_unavailable",
+    retryable: true,
+    httpStatus: response.status,
+    ...(code ? { errorCode: code } : {}),
+  });
+}
+
+function assertPollActive(
+  ctx: McpToolContext,
+  grant: McpRunGrant,
+  cloud: NonNullable<McpToolContext["callbacks"]["mediaCloud"]>,
+  account: string,
+  jobId: string,
+  mediaKind: "video" | "music",
+  model?: string,
+): void {
+  ctx.assertActiveGrant(grant);
+  const currentAccount = cloud.getMediaAccountId();
+  if (!currentAccount || currentAccount !== account) {
+    throw new McpStructuredToolError(
+      "Keyline 登录会话已变更或已退出，请重新登录后再查询。",
+      {
+        jobId,
+        mediaKind,
+        ...(model ? { model } : {}),
+        status: "auth_required",
+        errorCode: "auth_required",
+      },
+    );
+  }
+  const allowed = mediaKind === "music" ? canUseMediaAudio(ctx, grant) : canUseMediaVideo(ctx, grant);
+  if (!allowed) {
+    throw new McpStructuredToolError(
+      "Keyline 登录会话或媒体权限已失效，请重新登录后再查询。",
+      {
+        jobId,
+        mediaKind,
+        ...(model ? { model } : {}),
+        status: "auth_required",
+        errorCode: "auth_required",
+      },
+    );
+  }
+}
+
+function pollTransportFailureError(
+  err: unknown,
+  cloud: NonNullable<McpToolContext["callbacks"]["mediaCloud"]>,
+  account: string,
+  jobId: string,
+  mediaKind: "video" | "music",
+  model: string | undefined,
+): Error {
+  const errMsg = err instanceof Error ? err.message : String(err ?? "");
+  const statusCode = err && typeof err === "object" && "statusCode" in err && typeof (err as { statusCode?: unknown }).statusCode === "number"
+    ? (err as { statusCode: number }).statusCode
+    : undefined;
+  const code = err && typeof err === "object" && "code" in err ? String((err as { code?: unknown }).code ?? "") : "";
+  const causeCode = err && typeof err === "object" && "cause" in err && (err as { cause?: unknown }).cause && typeof (err as { cause?: unknown }).cause === "object"
+    ? String(((err as { cause?: { code?: unknown } }).cause)?.code ?? "")
+    : "";
+  const sessionChanged = !cloud.getMediaAccountId() || cloud.getMediaAccountId() !== account;
+  const isAuthErr = sessionChanged
+    || statusCode === 401
+    || statusCode === 403
+    || /^(?:DEVICE_REVOKED|INVALID_REFRESH_TOKEN|REFRESH_TOKEN_EXPIRED|REFRESH_TOKEN_REUSE|DEVICE_MISMATCH|USER_NOT_FOUND|UNAUTHORIZED|FORBIDDEN)$/i.test(code)
+    || /登录|设备已被移除|会话已失效|刷新.*令牌|令牌.*失效|授权.*失效|unauthoriz|forbidden|revoked|device_revoked/i.test(errMsg);
+  if (isAuthErr) {
+    const cleanMsg = /请重新登录|登录已变更|设备已被移除/.test(errMsg)
+      ? errMsg
+      : "Keyline 登录会话已失效或设备权限已撤销，请重新登录后再查询。";
+    return new McpStructuredToolError(cleanMsg, {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "auth_required",
+      ...(statusCode ? { httpStatus: statusCode } : {}),
+      errorCode: code || "auth_required",
+    });
+  }
+  const isTransientHttp = statusCode !== undefined && (statusCode >= 500 || statusCode === 429 || statusCode === 408);
+  const isNetworkErr =
+    isTransientHttp
+    || err instanceof TypeError
+    || /^(?:ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_)/i.test(code)
+    || /^(?:ECONN|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EPIPE|UND_ERR_)/i.test(causeCode)
+    || /fetch failed|network|socket|timeout|timed out|ECONNRESET|ETIMEDOUT/i.test(errMsg);
+  if (isNetworkErr) {
+    return new McpStructuredToolError("Keyline 媒体任务状态暂时无法查询，请稍后重试。", {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "poll_unavailable",
+      retryable: true,
+      ...(statusCode ? { httpStatus: statusCode } : {}),
+      errorCode: isTransientHttp ? (code || "media_unavailable") : "media_poll_network_error",
+    });
+  }
+  return err instanceof Error ? err : new Error(errMsg || "Keyline 媒体任务查询失败。");
 }
 
 function accountScopeOf(mediaAccountId: string): string {
@@ -654,7 +858,7 @@ async function handleImageTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaImage(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方生图。");
+    if (!canUseMediaImage(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 生图服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 生图服务不可用。");
@@ -715,7 +919,7 @@ async function handleImageTool(
       const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
       assertActive();
       const catalog = parseImageCatalogStatus(probe.ok ? rawStatus : null);
-      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方生图服务当前不可用。");
+      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 生图服务当前不可用。");
 
       const targetModelId = requestedModel ?? catalog.defaultModel;
       const spec = findModel(catalog.models, targetModelId);
@@ -865,32 +1069,75 @@ async function pollAndDeliverVideo(
   waitForCompletion: boolean,
   waitSec: number,
   signal: AbortSignal,
+  runSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
 ): Promise<unknown> {
   const cloud = ctx.callbacks.mediaCloud!;
-  const assertActive = () => {
-    ctx.assertActiveGrant(grant);
-    if (!canUseMediaVideo(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方视频生成。");
+  const assertActive = (currentModel = persisted?.model) =>
+    assertPollActive(ctx, grant, cloud, account, jobId, "video", currentModel);
+  const rethrowIfCancelledOrTimedOut = (err: unknown, currentModel = persisted?.model): void => {
+    if (runSignal?.aborted) throw err;
+    if (timeoutSignal.aborted) {
+      assertActive(currentModel);
+      throw pollTimeoutError(jobId, "video", currentModel);
+    }
+    if (signal.aborted) throw err;
   };
   const deadline = Date.now() + waitSec * 1000;
   const accountScope = accountScopeOf(account);
 
   for (;;) {
     assertActive();
-    const res = await cloud.requestMedia(account, signal, { kind: "video_status", id: jobId });
-    const data = await res.json().catch(() => null) as Record<string, unknown> | null;
+    let res: Response;
+    try {
+      res = await cloud.requestMedia(account, signal, { kind: "video_status", id: jobId });
+    } catch (err) {
+      rethrowIfCancelledOrTimedOut(err);
+      throw pollTransportFailureError(err, cloud, account, jobId, "video", persisted?.model);
+    }
+    let data: Record<string, unknown> | null = null;
+    let bodyDecodeFailed = false;
+    try {
+      const parsed = await res.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      } else {
+        bodyDecodeFailed = true;
+      }
+    } catch (err) {
+      rethrowIfCancelledOrTimedOut(err);
+      bodyDecodeFailed = true;
+    }
     assertActive();
-    if (!res.ok && res.status !== 202) throw mediaError(res, data);
-    const status = typeof data?.status === "string" ? data.status : undefined;
-    const model = typeof data?.model === "string" ? data.model : (persisted?.model ?? "video");
+    if (!res.ok && res.status !== 202) {
+      throw pollHttpFailureError(jobId, "video", persisted?.model, res, data, "status");
+    }
+    if (bodyDecodeFailed || !data) {
+      throw new McpStructuredToolError(
+        "Keyline 媒体任务状态响应不完整，请稍后重试查询原任务，切勿重复提交。",
+        {
+          jobId,
+          mediaKind: "video",
+          ...(persisted?.model ? { model: persisted.model } : {}),
+          status: "poll_unavailable",
+          retryable: true,
+          httpStatus: res.status,
+          errorCode: "media_poll_invalid_response",
+        },
+      );
+    }
+    const status = typeof data.status === "string" ? data.status : undefined;
+    const model = typeof data.model === "string" ? data.model : (persisted?.model ?? "video");
 
     if (status === "queued" || status === "in_progress") {
       if (persisted) {
-        savePersistedJob(ctx, { ...persisted, model, status, updatedAt: Date.now() });
+        savePersistedJob(ctx, { ...persisted, mediaKind: "video", model, status, updatedAt: Date.now() });
       }
       const remaining = deadline - Date.now();
       if (!waitForCompletion || remaining <= 0) {
         return {
           jobId,
+          mediaKind: "video",
           model,
           status,
           resumable: true,
@@ -901,7 +1148,12 @@ async function pollAndDeliverVideo(
         ? data.pollAfterMs
         : 5_000;
       const delay = Math.min(Math.max(rawPollMs, 10), 15_000, remaining);
-      await sleepAbortable(delay, signal);
+      try {
+        await sleepAbortable(delay, signal);
+      } catch (err) {
+        rethrowIfCancelledOrTimedOut(err, model);
+        throw err;
+      }
       continue;
     }
 
@@ -912,17 +1164,44 @@ async function pollAndDeliverVideo(
       const name = `${prefix}-${jobId}.mp4`;
       const dir = await mkdtemp(join(tmpdir(), "keyline-video-"));
       try {
-        assertActive();
-        const videoRes = await cloud.requestMedia(account, signal, { kind: "video_content", id: jobId });
-        if (!videoRes.ok) throw mediaError(videoRes, await videoRes.json().catch(() => null));
+        assertActive(model);
+        let videoRes: Response;
+        try {
+          videoRes = await cloud.requestMedia(account, signal, { kind: "video_content", id: jobId });
+        } catch (err) {
+          rethrowIfCancelledOrTimedOut(err, model);
+          throw pollTransportFailureError(err, cloud, account, jobId, "video", model);
+        }
+        if (!videoRes.ok) {
+          let errData: { error?: string; code?: string } | null = null;
+          try {
+            const parsed = await videoRes.json();
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              errData = parsed as { error?: string; code?: string };
+            }
+          } catch (err) {
+            rethrowIfCancelledOrTimedOut(err, model);
+          }
+          assertActive(model);
+          throw pollHttpFailureError(jobId, "video", model, videoRes, errData, "content");
+        }
         if (videoRes.headers.get("content-type")?.split(";")[0]?.trim() !== "video/mp4") {
           await videoRes.body?.cancel();
           throw new Error("视频格式与任务回执不符。");
         }
         const path = join(dir, name);
-        const fileSize = await streamToFile(videoRes, path, MAX_VIDEO_BYTES, signal);
+        let fileSize: number;
+        try {
+          fileSize = await streamToFile(videoRes, path, MAX_VIDEO_BYTES, signal);
+        } catch (err) {
+          rethrowIfCancelledOrTimedOut(err, model);
+          assertActive(model);
+          throw pollTransportFailureError(err, cloud, account, jobId, "video", model);
+        }
         await assertMp4FileHeader(path, fileSize);
-        assertActive();
+        assertActive(model);
+        if (runSignal?.aborted) runSignal.throwIfAborted();
+        if (timeoutSignal.aborted) throw pollTimeoutError(jobId, "video", model);
         signal.throwIfAborted();
         const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
           ?? ctx.store.putArtifactFromFile(grant.runId, name, "video/mp4", path);
@@ -947,6 +1226,7 @@ async function pollAndDeliverVideo(
         });
         return {
           jobId,
+          mediaKind: "video",
           model,
           status: "completed",
           contentType: "video/mp4",
@@ -964,12 +1244,32 @@ async function pollAndDeliverVideo(
       }
     }
 
-    const failedStatus = status === "expired" ? "expired" : "failed";
-    if (persisted) {
-      savePersistedJob(ctx, { ...persisted, model, status: failedStatus, updatedAt: Date.now() });
+    if (res.status === 200 && (status === "failed" || status === "expired")) {
+      if (persisted) {
+        savePersistedJob(ctx, { ...persisted, mediaKind: "video", model, status, updatedAt: Date.now() });
+      }
+      const errCode = typeof data.error === "string" ? data.error : undefined;
+      const errMsg = errCode && Object.hasOwn(errors, errCode) ? errors[errCode] : "视频生成任务未成功完成。";
+      throw new McpStructuredToolError(errMsg, {
+        jobId,
+        mediaKind: "video",
+        model,
+        status,
+        ...(errCode ? { errorCode: errCode } : {}),
+      });
     }
-    const errCode = typeof data?.error === "string" ? data.error : undefined;
-    throw new Error(errCode && Object.hasOwn(errors, errCode) ? errors[errCode] : "视频生成任务未成功完成。");
+    throw new McpStructuredToolError(
+      "Keyline 媒体任务返回了暂未识别的状态，请稍后重试查询原任务，切勿重复提交。",
+      {
+        jobId,
+        mediaKind: "video",
+        model,
+        status: "poll_unavailable",
+        retryable: true,
+        httpStatus: res.status,
+        errorCode: "media_poll_unknown_status",
+      },
+    );
   }
 }
 
@@ -982,7 +1282,7 @@ async function handleVideoGenerateTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaVideo(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方视频生成。");
+    if (!canUseMediaVideo(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 视频生成服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 视频生成服务不可用。");
@@ -1014,14 +1314,14 @@ async function handleVideoGenerateTool(
     : 180;
 
   const runSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
-  const timeout = AbortSignal.timeout((waitSec + 120) * 1000);
-  const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
+  const timeoutSignal = AbortSignal.timeout(resolveMediaPollTimeoutMs(ctx, waitSec));
+  const signal = runSignal ? AbortSignal.any([runSignal, timeoutSignal]) : timeoutSignal;
 
   const probe = await cloud.requestMedia(account, signal, { kind: "status" });
   const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
   assertActive();
   const catalog = parseVideoCatalogStatus(probe.ok ? rawStatus : null);
-  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方视频生成服务当前不可用。");
+  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 视频生成服务当前不可用。");
 
   const targetModelId = requestedModel ?? catalog.defaultModel;
   const spec = findModel(catalog.models, targetModelId);
@@ -1061,7 +1361,7 @@ async function handleVideoGenerateTool(
     && (job.status === "queued" || job.status === "in_progress"),
   );
   if (existing) {
-    return pollAndDeliverVideo(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal);
+    return pollAndDeliverVideo(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
   }
   const priorTerminalCount = persistedJobs.filter(job =>
     job.accountScope === accountScope
@@ -1119,7 +1419,7 @@ async function handleVideoGenerateTool(
       message: "视频生成任务已提交，可使用 keyline_get_media_job 查询原任务进度与取件。",
     };
   }
-  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, true, waitSec, signal);
+  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, true, waitSec, signal, runSignal, timeoutSignal);
 }
 
 async function downloadAndDeliverMusic(
@@ -1131,9 +1431,19 @@ async function downloadAndDeliverMusic(
   data: Record<string, unknown>,
   persisted: PersistedMediaJob | undefined,
   signal: AbortSignal,
+  runSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
   assertActive: () => void,
 ): Promise<unknown> {
   const cloud = ctx.callbacks.mediaCloud!;
+  const rethrowIfCancelledOrTimedOut = (err: unknown): void => {
+    if (runSignal?.aborted) throw err;
+    if (timeoutSignal.aborted) {
+      assertActive();
+      throw pollTimeoutError(jobId, "music", model);
+    }
+    if (signal.aborted) throw err;
+  };
   const contentType = typeof data.contentType === "string" ? data.contentType : "audio/mpeg";
   if (!VALID_AUDIO_TYPES.has(contentType)) throw new Error("音乐服务返回了不支持的音频格式。");
   const prefix = model.replace(/[^a-zA-Z0-9_-]/g, "-");
@@ -1142,16 +1452,43 @@ async function downloadAndDeliverMusic(
   const accountScope = accountScopeOf(account);
   try {
     assertActive();
-    const audioRes = await cloud.requestMedia(account, signal, { kind: "music_content", id: jobId });
-    if (!audioRes.ok) throw mediaError(audioRes, await audioRes.json().catch(() => null));
+    let audioRes: Response;
+    try {
+      audioRes = await cloud.requestMedia(account, signal, { kind: "music_content", id: jobId });
+    } catch (err) {
+      rethrowIfCancelledOrTimedOut(err);
+      throw pollTransportFailureError(err, cloud, account, jobId, "music", model);
+    }
+    if (!audioRes.ok) {
+      let errData: { error?: string; code?: string } | null = null;
+      try {
+        const parsed = await audioRes.json();
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          errData = parsed as { error?: string; code?: string };
+        }
+      } catch (err) {
+        rethrowIfCancelledOrTimedOut(err);
+      }
+      assertActive();
+      throw pollHttpFailureError(jobId, "music", model, audioRes, errData, "content");
+    }
     if (audioRes.headers.get("content-type")?.split(";")[0]?.trim() !== contentType) {
       await audioRes.body?.cancel();
       throw new Error("音乐格式与任务回执不符。");
     }
     const path = join(dir, name);
-    const fileSize = await streamToFile(audioRes, path, MAX_AUDIO_BYTES, signal);
+    let fileSize: number;
+    try {
+      fileSize = await streamToFile(audioRes, path, MAX_AUDIO_BYTES, signal);
+    } catch (err) {
+      rethrowIfCancelledOrTimedOut(err);
+      assertActive();
+      throw pollTransportFailureError(err, cloud, account, jobId, "music", model);
+    }
     await assertAudioFileHeader(path, fileSize, contentType);
     assertActive();
+    if (runSignal?.aborted) runSignal.throwIfAborted();
+    if (timeoutSignal.aborted) throw pollTimeoutError(jobId, "music", model);
     signal.throwIfAborted();
     const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
       ?? ctx.store.putArtifactFromFile(grant.runId, name, contentType, path);
@@ -1202,22 +1539,64 @@ async function pollAndDeliverMusic(
   waitForCompletion: boolean,
   waitSec: number,
   signal: AbortSignal,
+  runSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
 ): Promise<unknown> {
   const cloud = ctx.callbacks.mediaCloud!;
-  const assertActive = () => {
-    ctx.assertActiveGrant(grant);
-    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方音乐生成。");
+  const assertActive = (currentModel = persisted?.model) =>
+    assertPollActive(ctx, grant, cloud, account, jobId, "music", currentModel);
+  const rethrowIfCancelledOrTimedOut = (err: unknown, currentModel = persisted?.model): void => {
+    if (runSignal?.aborted) throw err;
+    if (timeoutSignal.aborted) {
+      assertActive(currentModel);
+      throw pollTimeoutError(jobId, "music", currentModel);
+    }
+    if (signal.aborted) throw err;
   };
   const deadline = Date.now() + waitSec * 1000;
 
   for (;;) {
     assertActive();
-    const res = await cloud.requestMedia(account, signal, { kind: "music_status", id: jobId });
-    const data = await res.json().catch(() => null) as Record<string, unknown> | null;
+    let res: Response;
+    try {
+      res = await cloud.requestMedia(account, signal, { kind: "music_status", id: jobId });
+    } catch (err) {
+      rethrowIfCancelledOrTimedOut(err);
+      throw pollTransportFailureError(err, cloud, account, jobId, "music", persisted?.model);
+    }
+    let data: Record<string, unknown> | null = null;
+    let bodyDecodeFailed = false;
+    try {
+      const parsed = await res.json();
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>;
+      } else {
+        bodyDecodeFailed = true;
+      }
+    } catch (err) {
+      rethrowIfCancelledOrTimedOut(err);
+      bodyDecodeFailed = true;
+    }
     assertActive();
-    if (!res.ok && res.status !== 202) throw mediaError(res, data);
-    const status = typeof data?.status === "string" ? data.status : undefined;
-    const model = typeof data?.model === "string" ? data.model : (persisted?.model ?? "music");
+    if (!res.ok && res.status !== 202) {
+      throw pollHttpFailureError(jobId, "music", persisted?.model, res, data, "status");
+    }
+    if (bodyDecodeFailed || !data) {
+      throw new McpStructuredToolError(
+        "Keyline 媒体任务状态响应不完整，请稍后重试查询原任务，切勿重复提交。",
+        {
+          jobId,
+          mediaKind: "music",
+          ...(persisted?.model ? { model: persisted.model } : {}),
+          status: "poll_unavailable",
+          retryable: true,
+          httpStatus: res.status,
+          errorCode: "media_poll_invalid_response",
+        },
+      );
+    }
+    const status = typeof data.status === "string" ? data.status : undefined;
+    const model = typeof data.model === "string" ? data.model : (persisted?.model ?? "music");
 
     if (status === "queued" || status === "in_progress") {
       if (persisted) {
@@ -1238,20 +1617,57 @@ async function pollAndDeliverMusic(
         ? data.pollAfterMs
         : 5_000;
       const delay = Math.min(Math.max(rawPollMs, 10), 15_000, remaining);
-      await sleepAbortable(delay, signal);
+      try {
+        await sleepAbortable(delay, signal);
+      } catch (err) {
+        rethrowIfCancelledOrTimedOut(err, model);
+        throw err;
+      }
       continue;
     }
 
     if (status === "completed") {
-      return downloadAndDeliverMusic(ctx, grant, jobId, account, model, data ?? {}, persisted, signal, assertActive);
+      return downloadAndDeliverMusic(
+        ctx,
+        grant,
+        jobId,
+        account,
+        model,
+        data,
+        persisted,
+        signal,
+        runSignal,
+        timeoutSignal,
+        () => assertActive(model),
+      );
     }
 
-    const failedStatus = status === "expired" ? "expired" : "failed";
-    if (persisted) {
-      savePersistedJob(ctx, { ...persisted, mediaKind: "music", model, status: failedStatus, updatedAt: Date.now() });
+    if (res.status === 200 && (status === "failed" || status === "expired")) {
+      if (persisted) {
+        savePersistedJob(ctx, { ...persisted, mediaKind: "music", model, status, updatedAt: Date.now() });
+      }
+      const errCode = typeof data.error === "string" ? data.error : undefined;
+      const errMsg = errCode && Object.hasOwn(errors, errCode) ? errors[errCode] : "音乐生成任务未成功完成。";
+      throw new McpStructuredToolError(errMsg, {
+        jobId,
+        mediaKind: "music",
+        model,
+        status,
+        ...(errCode ? { errorCode: errCode } : {}),
+      });
     }
-    const errCode = typeof data?.error === "string" ? data.error : undefined;
-    throw new Error(errCode && Object.hasOwn(errors, errCode) ? errors[errCode] : "音乐生成任务未成功完成。");
+    throw new McpStructuredToolError(
+      "Keyline 媒体任务返回了暂未识别的状态，请稍后重试查询原任务，切勿重复提交。",
+      {
+        jobId,
+        mediaKind: "music",
+        model,
+        status: "poll_unavailable",
+        retryable: true,
+        httpStatus: res.status,
+        errorCode: "media_poll_unknown_status",
+      },
+    );
   }
 }
 
@@ -1264,7 +1680,7 @@ async function handleMusicGenerateTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方音乐生成。");
+    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 音乐生成服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 音乐生成服务不可用。");
@@ -1299,14 +1715,14 @@ async function handleMusicGenerateTool(
     : 180;
 
   const runSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
-  const timeout = AbortSignal.timeout((waitSec + 120) * 1000);
-  const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
+  const timeoutSignal = AbortSignal.timeout(resolveMediaPollTimeoutMs(ctx, waitSec));
+  const signal = runSignal ? AbortSignal.any([runSignal, timeoutSignal]) : timeoutSignal;
 
   const probe = await cloud.requestMedia(account, signal, { kind: "status" });
   const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
   assertActive();
   const catalog = parseMusicCatalogStatus(probe.ok ? rawStatus : null);
-  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方音乐生成服务当前不可用。");
+  if (!probe.ok || !catalog.enabled) throw new Error("Keyline 音乐生成服务当前不可用。");
 
   const targetModelId = requestedModel ?? catalog.defaultModel;
   const spec = findModel(catalog.models, targetModelId);
@@ -1366,7 +1782,7 @@ async function handleMusicGenerateTool(
     && (job.status === "queued" || job.status === "in_progress"),
   );
   if (existing) {
-    return pollAndDeliverMusic(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal);
+    return pollAndDeliverMusic(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
   }
   const priorTerminalCount = persistedJobs.filter(job =>
     job.accountScope === accountScope
@@ -1415,22 +1831,32 @@ async function handleMusicGenerateTool(
   savePersistedJob(ctx, persisted);
 
   if (status === "completed") {
+    const resolvedModel = typeof created?.model === "string" ? created.model : spec.id;
     return downloadAndDeliverMusic(
       ctx,
       grant,
       jobId,
       account,
-      typeof created?.model === "string" ? created.model : spec.id,
+      resolvedModel,
       created ?? {},
       persisted,
       signal,
-      assertActive,
+      runSignal,
+      timeoutSignal,
+      () => assertPollActive(ctx, grant, cloud, account, jobId, "music", resolvedModel),
     );
   }
   if (status === "failed" || status === "expired") {
     savePersistedJob(ctx, { ...persisted, status, updatedAt: Date.now() });
     const errCode = typeof created?.error === "string" ? created.error : undefined;
-    throw new Error(errCode && Object.hasOwn(errors, errCode) ? errors[errCode] : "音乐生成任务未成功完成。");
+    const errMsg = errCode && Object.hasOwn(errors, errCode) ? errors[errCode] : "音乐生成任务未成功完成。";
+    throw new McpStructuredToolError(errMsg, {
+      jobId,
+      mediaKind: "music",
+      model: spec.id,
+      status,
+      ...(errCode ? { errorCode: errCode } : {}),
+    });
   }
   if (!waitForCompletion || waitSec === 0) {
     return {
@@ -1443,7 +1869,7 @@ async function handleMusicGenerateTool(
       message: "音乐生成任务已提交，可使用 keyline_get_media_job 查询原任务进度与取件。",
     };
   }
-  return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, true, waitSec, signal);
+  return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, true, waitSec, signal, runSignal, timeoutSignal);
 }
 
 async function handleSpeechGenerateTool(
@@ -1455,7 +1881,7 @@ async function handleSpeechGenerateTool(
   const account = grant.mediaAccountId;
   const assertActive = () => {
     ctx.assertActiveGrant(grant);
-    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用官方语音合成。");
+    if (!canUseMediaAudio(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权使用 Keyline 语音合成服务。");
   };
   assertActive();
   if (!cloud || !account) throw new Error("Keyline 语音合成服务不可用。");
@@ -1508,7 +1934,7 @@ async function handleSpeechGenerateTool(
       const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
       assertActive();
       const catalog = parseSpeechCatalogStatus(probe.ok ? rawStatus : null);
-      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 官方语音合成服务当前不可用。");
+      if (!probe.ok || !catalog.enabled) throw new Error("Keyline 语音合成服务当前不可用。");
 
       const targetModelId = requestedModel ?? catalog.defaultModel;
       const spec = findModel(catalog.models, targetModelId);
@@ -1624,12 +2050,7 @@ async function handleGetMediaJobTool(
 ): Promise<unknown> {
   const cloud = ctx.callbacks.mediaCloud;
   const account = grant.mediaAccountId;
-  const assertActive = () => {
-    ctx.assertActiveGrant(grant);
-    if (!canUseMediaJob(ctx, grant)) throw new Error("Keyline 登录已变更或当前任务无权查询媒体任务。");
-  };
-  assertActive();
-  if (!cloud || !account) throw new Error("Keyline 媒体服务不可用。");
+  ctx.assertActiveGrant(grant);
 
   const allowedKeys = new Set(["jobId", "mediaKind", "waitForCompletion", "waitSec"]);
   const jobId = typeof args.jobId === "string" ? args.jobId.trim() : "";
@@ -1645,25 +2066,59 @@ async function handleGetMediaJobTool(
     ? args.waitSec
     : 180;
 
+  if (!cloud || !account) throw new Error("Keyline 媒体服务不可用。");
   const accountScope = accountScopeOf(account);
   const persisted = loadPersistedJobs(ctx).find(job => job.jobId === jobId);
   if (persisted && persisted.accountScope !== accountScope) {
     throw new Error("该媒体任务不属于当前登录的 Keyline 账号。");
   }
+  const persistedKind: "video" | "music" | undefined = persisted
+    ? (persisted.mediaKind ?? "video")
+    : undefined;
+  const resolvedKindForAuth: "video" | "music" | undefined = persistedKind ?? requestedKind;
+  if (!canUseMediaJob(ctx, grant)) {
+    const currentAccount = cloud.getMediaAccountId();
+    if (!currentAccount || currentAccount !== account) {
+      throw new McpStructuredToolError(
+        "Keyline 登录会话已变更或已退出，请重新登录后再查询。",
+        {
+          jobId,
+          ...(resolvedKindForAuth ? { mediaKind: resolvedKindForAuth } : {}),
+          ...(persisted?.model ? { model: persisted.model } : {}),
+          status: "auth_required",
+          errorCode: "auth_required",
+        },
+      );
+    }
+    throw new Error("Keyline 登录已变更或当前任务无权查询媒体任务。");
+  }
+  if (persisted && persistedKind && requestedKind !== undefined && requestedKind !== persistedKind) {
+    throw new McpStructuredToolError(
+      `媒体任务 ${jobId} 属于 ${persistedKind} 类型，与请求的 mediaKind（${requestedKind}）不符，请省略 mediaKind 或传入正确类型查询。`,
+      {
+        jobId,
+        mediaKind: persistedKind,
+        ...(persisted.model ? { model: persisted.model } : {}),
+        status: "poll_unavailable",
+        retryable: true,
+        errorCode: "media_kind_mismatch",
+      },
+    );
+  }
 
-  const resolvedKind: "video" | "music" = requestedKind
-    ?? persisted?.mediaKind
+  const resolvedKind: "video" | "music" = persistedKind
+    ?? requestedKind
     ?? (canUseMediaVideo(ctx, grant) ? "video" : "music");
 
   const runSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
-  const timeout = AbortSignal.timeout((waitSec + 120) * 1000);
-  const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
+  const timeoutSignal = AbortSignal.timeout(resolveMediaPollTimeoutMs(ctx, waitSec));
+  const signal = runSignal ? AbortSignal.any([runSignal, timeoutSignal]) : timeoutSignal;
   if (resolvedKind === "music") {
     if (!canUseMediaAudio(ctx, grant)) throw new Error("当前云端暂不支持音乐任务查询。");
-    return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal);
+    return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
   }
   if (!canUseMediaVideo(ctx, grant)) throw new Error("当前云端暂不支持视频任务查询。");
-  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal);
+  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
 }
 
 export async function handleMediaMcpTool(

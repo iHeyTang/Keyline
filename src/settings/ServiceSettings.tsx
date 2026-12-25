@@ -109,7 +109,7 @@ function usageTitleLabel(item: ComputeUsageItem) {
   const sourceEngine = formatMediaSourceEngineLabel(item.mediaSource);
   if (item.category && item.category !== "chat") {
     const kindText = formatMediaKindLabel(item.category, tr);
-    const modelText = item.publicModel ? formatMediaModelLabel(item.publicModel) : tr("官方媒体", "Official Media");
+    const modelText = item.publicModel ? formatMediaModelLabel(item.publicModel) : tr("多媒体模型", "Media Model");
     const core = `${modelText} · ${kindText}`;
     return sourceEngine ? `${core}（${sourceEngine}）` : core;
   }
@@ -203,7 +203,7 @@ function OfficialMediaCatalog({ catalog }: { catalog?: MediaCatalogSnapshot | nu
   };
 
   return (
-    <SettingsGroup title={tr("Keyline 官方多媒体能力", "Keyline Official Media")}>
+    <SettingsGroup title={tr("Keyline 多媒体能力", "Keyline Media Capabilities")}>
       <div className="service-media-intro">
         {tr(
           "Keyline AI 直接可用；Codex、Claude Code、Antigravity 等支持 MCP 的外部引擎默认走各自能力，对话中点名以下模型（或引擎无对应能力）时会自动调用，共用当前账号余额。",

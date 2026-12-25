@@ -532,15 +532,19 @@ export function MobileMatterThread({
   const executionTrace = (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) => ({
     runId: run?.runId,
     scope: { taskId },
-    count: run?.traceCount,
+    count: segment?.traceCount !== undefined ? segment.traceCount : run?.traceCount,
     cliLogCount: run?.cliLogCount,
     tools: segment?.tools ?? run?.tools,
+    mediaTools: segment ? segment.mediaTools : run?.mediaTools,
+    segmentWindow: segment?.window,
     thinking: segment?.thinking ?? run?.thinking,
     approvals: entryId ? entryApprovalsById?.get(entryId) : undefined,
     status: run?.status,
     createdAt: run?.startedAt,
     updatedAt: run?.finishedAt ?? run?.updatedAt,
     durationMs: run?.durationMs,
+    runtimeKind: run?.runtimeKind,
+    runtimeProviderId: run?.runtimeProviderId,
     model: run?.runtimeModel,
     usage: run?.usage,
     workstationOnline: store.workstationOnline,
@@ -870,7 +874,7 @@ export function MobileMatterThread({
         if (entry.kind === "run_segment") {
           return (
             <div key={entry.id} className="m-msg-row is-assistant">
-              <MobileExecutionTrace key={entry.runSummary.runId} {...executionTrace(entry.runSummary, entry.segment, entry.id)} />
+              <MobileExecutionTrace key={entry.id} {...executionTrace(entry.runSummary, entry.segment, entry.id)} />
             </div>
           );
         }

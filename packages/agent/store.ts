@@ -42,6 +42,12 @@ import {
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
+import {
+  boundMediaAwareToolPayload,
+  compactMediaToolForPagePreview,
+  isMediaToolName,
+  MEDIA_TOOL_CANDIDATE_SQL_NAMES,
+} from "./media-provenance.ts";
 import { submissionAttachments } from "./engine-helpers.ts";
 import { assertStringArray, mailFromRow, parseJson, type MailboxRow } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
@@ -59,6 +65,7 @@ const PLANNED_RESTART_CHECKPOINT_SETTING_KEY = "planned_restart_checkpoint_v1";
 const PLANNED_RESTART_CHECKPOINT_TTL_MS = 30 * 60 * 1000;
 const ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY = "keyline_media_artifact_provenance_v1";
 const MAX_MEDIA_PROVENANCE_ENTRIES = 500;
+const MEDIA_TOOL_SQL_IN = MEDIA_TOOL_CANDIDATE_SQL_NAMES.map((name) => `'${name}'`).join(", ");
 
 export interface AgentStoreOptions {
   abnormalExitReason?: AbnormalExitReason | "none";
@@ -410,8 +417,10 @@ export class AgentStore {
   private readonly completedMatterRunCache = new Map<string, {
     sig: string;
     tools: ToolExecution[];
+    mediaTools?: ToolExecution[];
     cliLogCount: number;
     traceCount?: number;
+    traceStepTimes?: number[];
     thinking: ThinkingStep[];
     runtimeProviderId?: string;
     runtimeModel?: string;
@@ -3318,8 +3327,10 @@ export class AgentStore {
 
       const cachedMetaByRun = new Map<string, {
         tools: ToolExecution[];
+        mediaTools?: ToolExecution[];
         cliLogCount: number;
         traceCount?: number;
+        traceStepTimes?: number[];
         thinking: ThinkingStep[];
         runtimeProviderId?: string;
         runtimeModel?: string;
@@ -3346,7 +3357,8 @@ export class AgentStore {
           uncachedRunIds.push(r.id);
         }
       }
-      const traceCounts = page && uncachedRunIds.length > 0 ? this.readTraceCounts(uncachedRunIds) : undefined;
+      const traceSummaries = page && uncachedRunIds.length > 0 ? this.readTraceSummaries(uncachedRunIds) : undefined;
+      const pagedMediaToolsByRun = page && uncachedRunIds.length > 0 ? this.readPagedMediaTools(uncachedRunIds) : undefined;
 
       const activityByRun = new Map<string, ReturnType<typeof timeline>>();
       const toolsByRun = new Map<string, ToolExecution[]>();
@@ -3355,8 +3367,16 @@ export class AgentStore {
       if (uncachedRunIds.length > 0) {
         const uncachedJson = JSON.stringify(uncachedRunIds);
         const toolRows = page ? [] : this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
-          CASE WHEN input IS NULL THEN NULL ELSE substr(input, 1, 1601) END AS input,
-          CASE WHEN output IS NULL THEN NULL ELSE substr(output, 1, 2001) END AS output
+          CASE
+            WHEN input IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN input
+            ELSE substr(input, 1, 1601)
+          END AS input,
+          CASE
+            WHEN output IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN output
+            ELSE substr(output, 1, 2001)
+          END AS output
           FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
           .all(uncachedJson) as {
             runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
@@ -3389,6 +3409,13 @@ export class AgentStore {
         for (const tr of toolRows) {
           const list = toolsByRun.get(tr.runId) ?? [];
           const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
+          const isMedia = isMediaToolName(tr.name, tr.input ?? undefined);
+          const boundedInput = tr.input ? boundMediaAwareToolPayload(tr.name, tr.input, 1_600) : undefined;
+          const boundedOutput = tr.output ? boundMediaAwareToolPayload(tr.name, tr.output, 2_000) : undefined;
+          const mediaDeferred = Boolean(
+            isMedia
+            && ((tr.input && boundedInput !== tr.input) || (tr.output && boundedOutput !== tr.output)),
+          );
           list.push({
             id: tr.id,
             name: tr.name,
@@ -3396,8 +3423,9 @@ export class AgentStore {
             ...(tr.label ? { label: tr.label } : {}),
             status: tr.status,
             ...(tr.error ? { error: tr.error } : {}),
-            ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
-            ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
+            ...(boundedInput ? { input: boundedInput } : {}),
+            ...(boundedOutput ? { output: boundedOutput } : {}),
+            ...(mediaDeferred ? { outputDeferred: true as const } : {}),
           });
           toolsByRun.set(tr.runId, list);
         }
@@ -3432,12 +3460,16 @@ export class AgentStore {
         const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
+        const pagedMedia = pagedMediaToolsByRun?.get(r.id);
+        const traceSummary = traceSummaries?.get(r.id);
         const cacheKey = `${r.id}|${cacheVariant}`;
         const entry = {
           sig: `${r.status}|${r.updatedAt}|${r.error ?? ""}`,
           tools: toolsByRun.get(r.id) ?? [],
+          ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
           cliLogCount: cliCountByRun.get(r.id) ?? 0,
-          ...(traceCounts ? { traceCount: traceCounts.get(r.id) ?? 0 } : {}),
+          ...(traceSummaries ? { traceCount: traceSummary?.count ?? 0 } : {}),
+          ...(traceSummaries && traceSummary?.stepTimes.length ? { traceStepTimes: traceSummary.stepTimes } : {}),
           thinking,
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
@@ -3464,12 +3496,16 @@ export class AgentStore {
         const runtimeModel = cached ? cached.runtimeModel : (runActivity?.runtimeModel ?? runUsage?.model);
         const thinking = cached ? cached.thinking : (runActivity?.thinking ?? []);
         const tools = cached ? cached.tools : (toolsByRun.get(r.id) ?? []);
+        const mediaTools = cached ? cached.mediaTools : pagedMediaToolsByRun?.get(r.id);
         const cliLogCount = cached ? cached.cliLogCount : (cliCountByRun.get(r.id) ?? 0);
         // While a run is still running, runs.updated_at is not updated per tool/log;
         // reflect the latest recorded event timestamp so chronological placement tracks live progress.
         const effectiveUpdatedAt = r.status === "running"
           ? Math.max(r.updatedAt, lastEventAtByRun.get(r.id) ?? r.createdAt)
           : r.updatedAt;
+        const traceStepTimes = page
+          ? (cached ? cached.traceStepTimes : traceSummaries?.get(r.id)?.stepTimes)
+          : undefined;
         runsByTask[t.id] = {
           runId: r.id,
           taskId: t.id,
@@ -3485,8 +3521,10 @@ export class AgentStore {
           durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
           ...(r.error ? { error: r.error } : {}),
           ...(thinking.length ? { thinking } : {}),
-          ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceCounts?.get(r.id) ?? 0) } : {}),
+          ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceSummaries?.get(r.id)?.count ?? 0) } : {}),
+          ...(traceStepTimes?.length ? { traceStepTimes } : {}),
           tools,
+          ...(mediaTools?.length ? { mediaTools } : {}),
           cliLogCount,
         };
       }
@@ -5795,9 +5833,35 @@ export class AgentStore {
   toolStart(runId: string, id: string, name: string, label?: string, input?: string) {
     this.invalidateRunCache(runId);
     this.transaction(() => {
+      const existing = this.db.prepare(
+        "SELECT input, status FROM tool_executions WHERE run_id = ? AND id = ?",
+      ).get(runId, id) as { input?: string | null; status?: string | null } | undefined;
+      let mergedInput = input ?? null;
+      if (mergedInput && existing && isMediaToolName(name, mergedInput)) {
+        if (typeof existing.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, input)
-        VALUES (?, ?, ?, ?, 'running', ?)`).run(runId, id, name, label ?? null, input ?? null);
-      this.event(runId, "tool_started", { id, name, label });
+        VALUES (?, ?, ?, ?, 'running', ?)
+        ON CONFLICT(run_id, id) DO UPDATE SET
+          label = COALESCE(excluded.label, tool_executions.label),
+          input = COALESCE(excluded.input, tool_executions.input)`)
+        .run(runId, id, name, label ?? null, mergedInput);
+      if (!existing) {
+        this.event(runId, "tool_started", { id, name, label });
+      }
     });
   }
 
@@ -5812,6 +5876,26 @@ export class AgentStore {
     this.invalidateRunCache(runId);
     this.transaction(() => {
       const status = opts?.status ?? (error ? "failed" : "completed");
+      let mergedInput = opts?.input ?? null;
+      if (mergedInput && isMediaToolName(name, mergedInput)) {
+        const existing = this.db.prepare(
+          "SELECT input FROM tool_executions WHERE run_id = ? AND id = ?",
+        ).get(runId, id) as { input?: string | null } | undefined;
+        if (typeof existing?.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(run_id, id) DO UPDATE SET
@@ -5820,16 +5904,30 @@ export class AgentStore {
           label = COALESCE(excluded.label, tool_executions.label),
           input = COALESCE(excluded.input, tool_executions.input),
           output = COALESCE(excluded.output, tool_executions.output)`)
-        .run(runId, id, name, opts?.label ?? null, status, error ?? null, opts?.input ?? null, output ?? null);
+        .run(runId, id, name, opts?.label ?? null, status, error ?? null, mergedInput, output ?? null);
       this.event(runId, "tool_finished", { id, name, status, error });
     });
   }
 
+  toolExecutionDetail(runId: string, toolCallId: string): { input?: string; output: string } {
+    const row = this.db.prepare(`SELECT name, input, output FROM tool_executions
+      WHERE run_id = ? AND id = ?`).get(runId, toolCallId) as { name?: string; input?: string | null; output?: string | null } | undefined;
+    if (!row?.name) throw new Error("找不到这次搜索的结果。");
+    if ((WEB_SEARCH_HISTORY_NAMES as readonly string[]).includes(row.name)) {
+      if (typeof row.output !== "string") throw new Error("找不到这次搜索的结果。");
+      return { output: row.output };
+    }
+    if (isMediaToolName(row.name, row.input ?? undefined)) {
+      return {
+        ...(typeof row.input === "string" ? { input: row.input } : {}),
+        output: typeof row.output === "string" ? row.output : "",
+      };
+    }
+    throw new Error("找不到这次搜索的结果。");
+  }
+
   webSearchOutput(runId: string, toolCallId: string) {
-    const row = this.db.prepare(`SELECT output FROM tool_executions
-      WHERE run_id = ? AND id = ? AND name IN (?, ?) AND output IS NOT NULL`).get(runId, toolCallId, ...WEB_SEARCH_HISTORY_NAMES);
-    if (typeof row?.output !== "string") throw new Error("找不到这次搜索的结果。");
-    return { output: row.output };
+    return this.toolExecutionDetail(runId, toolCallId);
   }
 
   lookupConversationBrowserTab(
@@ -6621,27 +6719,127 @@ export class AgentStore {
     ) as RunRow | undefined;
     if (!run) throw new Error("找不到此任务或对话的运行记录。");
     const { tools, thinking, cliLogCount } = this.readRuns([run]).runs[0]!;
+    // Paged RunTrace omits ephemeral live draftText, so omit empty-detail model_request entries
+    // to match readTraceSummaries and avoid exposing empty expandable rows.
+    const visibleThinking = thinking?.filter((step) => Boolean(step.detail?.trim()));
     return {
-      tools: taskId ? tools.map((tool) => ({
-        ...tool,
-        ...(tool.input ? { input: boundText(tool.input, 1_600) } : {}),
-        ...(tool.output ? { output: boundText(tool.output, 2_000) } : {}),
-      })) : tools,
-      ...(thinking?.length ? { thinking } : {}),
+      tools: taskId ? tools.map((tool) => {
+        const isMedia = isMediaToolName(tool.name, tool.input);
+        const boundedInput = tool.input ? boundMediaAwareToolPayload(tool.name, tool.input, 1_600) : undefined;
+        const boundedOutput = tool.output ? boundMediaAwareToolPayload(tool.name, tool.output, 2_000) : undefined;
+        const mediaDeferred = Boolean(
+          isMedia
+          && ((tool.input && boundedInput !== tool.input) || (tool.output && boundedOutput !== tool.output)),
+        );
+        return {
+          ...tool,
+          ...(boundedInput ? { input: boundedInput } : {}),
+          ...(boundedOutput ? { output: boundedOutput } : {}),
+          ...(mediaDeferred ? { outputDeferred: true as const } : {}),
+        };
+      }) : tools,
+      ...(visibleThinking?.length ? { thinking: visibleThinking } : {}),
       ...(cliLogCount ? { cliLogCount } : {}),
     };
   }
 
-  private readTraceCounts(runIds: readonly string[]) {
-    const counts = new Map<string, number>();
-    if (!runIds.length) return counts;
+  private readPagedMediaTools(runIds: readonly string[]): Map<string, ToolExecution[]> {
+    const byRun = new Map<string, ToolExecution[]>();
+    if (!runIds.length) return byRun;
     const scope = JSON.stringify(runIds);
-    const rows = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count FROM tool_executions
-      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview' GROUP BY run_id`)
-      .all(scope) as { runId: string; count: number }[];
-    for (const row of rows) counts.set(row.runId, row.count);
+    const rows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
+      FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND name IN (${MEDIA_TOOL_SQL_IN})
+      ORDER BY rowid ASC`).all(scope) as {
+        runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
+        error: string | null; input: string | null; output: string | null;
+      }[];
+    if (!rows.length) return byRun;
+    const mediaRunIds = [...new Set(rows.map((r) => r.runId))];
+    const timingEvents = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+      FROM events
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND kind IN ('tool_started', 'tool_finished')
+      ORDER BY seq ASC`).all(JSON.stringify(mediaRunIds)) as unknown as (ActivityEvent & { runId: string })[];
+    const evsByRun = new Map<string, ActivityEvent[]>();
+    for (const ev of timingEvents) {
+      const bucket = evsByRun.get(ev.runId);
+      if (bucket) bucket.push(ev);
+      else evsByRun.set(ev.runId, [ev]);
+    }
+    const timingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+    for (const [rid, evs] of evsByRun) {
+      timingByRun.set(rid, timeline(evs).toolTiming);
+    }
+    for (const row of rows) {
+      if (!isMediaToolName(row.name, row.input ?? undefined)) continue;
+      const timing = timingByRun.get(row.runId)?.get(row.id);
+      const compact = compactMediaToolForPagePreview({
+        id: row.id,
+        name: canonicalToolName(row.name),
+        ...(timing ?? {}),
+        ...(row.label ? { label: row.label } : {}),
+        status: row.status,
+        ...(row.error ? { error: row.error } : {}),
+        ...(row.input ? { input: row.input } : {}),
+        ...(row.output ? { output: row.output } : {}),
+      });
+      const list = byRun.get(row.runId);
+      if (list) list.push(compact);
+      else byRun.set(row.runId, [compact]);
+    }
+    return byRun;
+  }
+
+  private readTraceSummaries(runIds: readonly string[]) {
+    const summaries = new Map<string, { count: number; stepTimes: number[] }>();
+    if (!runIds.length) return summaries;
+    const ensure = (runId: string) => {
+      let item = summaries.get(runId);
+      if (!item) {
+        item = { count: 0, stepTimes: [] };
+        summaries.set(runId, item);
+      }
+      return item;
+    };
+    const scope = JSON.stringify(runIds);
+    const toolRows = this.db.prepare(`SELECT run_id AS runId, id, status FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview'
+      ORDER BY rowid ASC`)
+      .all(scope) as { runId: string; id: string; status: string }[];
+    if (toolRows.length > 0) {
+      const runsWithTools = [...new Set(toolRows.map((r) => r.runId))];
+      const timingRows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+        FROM events
+        WHERE run_id IN (SELECT value FROM json_each(?))
+          AND kind IN ('tool_started', 'tool_finished')
+        ORDER BY seq ASC`).all(JSON.stringify(runsWithTools)) as unknown as (ActivityEvent & { runId: string })[];
+      const timingEventsByRun = new Map<string, ActivityEvent[]>();
+      for (const ev of timingRows) {
+        const list = timingEventsByRun.get(ev.runId);
+        if (list) list.push(ev);
+        else timingEventsByRun.set(ev.runId, [ev]);
+      }
+      const toolTimingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+      for (const [rid, evs] of timingEventsByRun) {
+        toolTimingByRun.set(rid, timeline(evs).toolTiming);
+      }
+      for (const row of toolRows) {
+        const item = ensure(row.runId);
+        item.count += 1;
+        // Still-running tools always stay in the tail segment (matching filterToolsForSegmentWindow),
+        // so omit their timestamps from stepTimes while retaining them in total count.
+        if (row.status === "running") continue;
+        const timing = toolTimingByRun.get(row.runId)?.get(row.id);
+        const ts = timing?.startedAt ?? timing?.finishedAt;
+        if (typeof ts === "number" && Number.isFinite(ts)) {
+          item.stepTimes.push(ts);
+        }
+      }
+    }
     // Preserve activity order and model request/finish behavior while avoiding loading trace text.
-    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, e.seq, e.created_at AS createdAt,
+    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, r.status AS runStatus, e.seq, e.created_at AS createdAt,
       CASE WHEN e.kind = 'answer_finished' THEN 'model_finished' ELSE e.kind END AS kind,
       json_object('ordinal', json_extract(e.payload, '$.ordinal'), 'detail', CASE
         WHEN e.kind = 'thinking_finished' AND typeof(json_extract(e.payload, '$.detail')) = 'text'
@@ -6652,18 +6850,34 @@ export class AgentStore {
       FROM events e JOIN runs r ON r.id = e.run_id
       WHERE e.run_id IN (SELECT value FROM json_each(?)) AND json_valid(e.payload)
         AND e.kind IN ('model_request', 'model_finished', 'answer_finished', 'thinking_finished')
-      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string })[];
+      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string; runStatus: string })[];
     const byRun = new Map<string, ActivityEvent[]>();
+    const runStatusByRun = new Map<string, string>();
     for (const row of thinkingRows) {
+      runStatusByRun.set(row.runId, row.runStatus);
       const events = byRun.get(row.runId);
       if (events) events.push(row);
       else byRun.set(row.runId, [row]);
     }
     for (const [id, events] of byRun) {
-      const visibleThinking = timeline(events).thinking.filter(({ detail }) => detail).length;
-      counts.set(id, (counts.get(id) ?? 0) + visibleThinking);
+      const isRunRunning = runStatusByRun.get(id) === "running";
+      // Count only thinking steps with visible detail (matching paged runTrace and UI visibility),
+      // so bare in-flight model_request events do not advertise empty expandable traces.
+      const visibleThinking = timeline(events).thinking.filter(({ detail }) => Boolean(detail));
+      if (!visibleThinking.length) continue;
+      const item = ensure(id);
+      item.count += visibleThinking.length;
+      for (const th of visibleThinking) {
+        if (isRunRunning && th.finishedAt === undefined) continue;
+        if (typeof th.startedAt === "number" && Number.isFinite(th.startedAt)) {
+          item.stepTimes.push(th.startedAt);
+        }
+      }
     }
-    return counts;
+    for (const item of summaries.values()) {
+      item.stepTimes.sort((a, b) => a - b);
+    }
+    return summaries;
   }
 
   private readRuns(rows: RunRow[], hideMovedReplies = false, conversationPage = false) {
@@ -6712,7 +6926,8 @@ export class AgentStore {
         .filter((r) => !(hideMovedReplies && Boolean(r.backgroundTaskId)))
         .map((r) => r.id);
 
-      const traceCounts = conversationPage ? this.readTraceCounts(detailIds) : undefined;
+      const traceSummaries = conversationPage ? this.readTraceSummaries(detailIds) : undefined;
+      const pagedMediaToolsByRun = conversationPage ? this.readPagedMediaTools(detailIds) : undefined;
       const activitiesByRun = new Map<string, ActivityEvent[]>();
       const cliLogCountsByRun = new Map<string, number>();
       const toolsByRun = new Map<string, (ToolExecution & { deferred: number | null })[]>();
@@ -6850,6 +7065,7 @@ export class AgentStore {
             : activity.filter(({ detail }) => detail?.trim() && detail !== error);
           const artifacts = (artifactsByRun.get(run.id) ?? []).filter(({ id }) => !inputs.has(id));
           const extensions = extensionsByRun.get(run.id) ?? [];
+          const pagedMedia = pagedMediaToolsByRun?.get(run.id);
           builtRun = {
             ...summary,
             ...(filteredReplyId ? { filteredReplyId } : {}),
@@ -6857,9 +7073,10 @@ export class AgentStore {
             ...(runtimeModel ? { runtimeModel } : {}),
             ...(usage ? { usage } : {}),
             ...(cliLogCount > 0 ? { cliLogCount } : {}),
-            ...(traceCounts ? { traceCount: traceCounts.get(run.id) ?? 0 } : {}),
+            ...(traceSummaries ? { traceCount: traceSummaries.get(run.id)?.count ?? 0 } : {}),
             ...(thinking.length ? { thinking } : {}),
             tools,
+            ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
             artifacts,
             ...(extensions.length ? { extensions } : {}),
           };

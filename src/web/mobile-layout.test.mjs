@@ -10,6 +10,7 @@ import {
   shouldCloseMobileListRailOnClick,
   shouldCloseMobileNavOnClick,
 } from "../shared/mobile-web.ts";
+import { buildMatterThreadModel, filterToolsForSegmentWindow } from "../shared/matter-thread-order.ts";
 import {
   buildMobilePartnerRows,
   computeMobileSheetStatusBarColor,
@@ -466,4 +467,180 @@ test("legacy shared mobile drawer helpers remain intact for desktop components",
   const searchInput = makeElement({ tag: "input", parent: pane });
   assert.equal(shouldCloseMobileListRailOnClick(railItem), true);
   assert.equal(shouldCloseMobileListRailOnClick(searchInput), false);
+});
+
+test("paged matter mid-turn steer buckets mediaTools chronologically without leaking later media into earlier segments", () => {
+  const matter = {
+    task: {
+      id: "matter-paged-steer",
+      title: "中途插话生图测试",
+      text: "帮我先做一张草图，再做一张终稿",
+      status: "completed",
+      createdAt: 1_000,
+      updatedAt: 10_000,
+      finishedAt: 10_000,
+      result: { text: "两张图都已生成。" },
+    },
+    ownerAgentId: "ag-1",
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+    progressDone: 0,
+    progressTotal: 0,
+    bossSummary: "",
+    pendingDecisionCount: 0,
+    subtaskCount: 0,
+    artifactCount: 0,
+  };
+  const rootRunSummary = {
+    runId: "run-paged-steer-1",
+    taskId: matter.task.id,
+    agentId: "ag-1",
+    status: "completed",
+    startedAt: 1_000,
+    updatedAt: 10_000,
+    finishedAt: 10_000,
+    traceCount: 3,
+    tools: [],
+    thinking: [
+      { ordinal: 1, detail: "先构思第一版", startedAt: 1_500, finishedAt: 2_000 },
+      { ordinal: 2, detail: "收到中途补充指令，改画夜景", startedAt: 6_000, finishedAt: 6_500 },
+    ],
+    mediaTools: [
+      {
+        id: "img-after-steer",
+        name: "mcp__keyline__keyline_generate_image",
+        input: JSON.stringify({ prompt: "夜景终稿", model: "seedream-5.5" }),
+        output: JSON.stringify({ model: "seedream-5.5", artifact: { id: "art-night", name: "night.png", mimeType: "image/png", size: 100 } }),
+        status: "completed",
+        startedAt: 7_000,
+        finishedAt: 8_000,
+      },
+    ],
+    cliLogCount: 0,
+  };
+  const timeline = [
+    {
+      id: "ev-steer-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      at: 5_000,
+      taskId: matter.task.id,
+      title: "中途指令",
+      body: "改成夜景吧",
+      metadata: { deliveryMode: "steer" },
+    },
+  ];
+  const model = buildMatterThreadModel({ matter, timeline, rootRunSummary });
+  const priorSeg = model.entries.find((e) => e.kind === "run_segment");
+  const rootReport = model.entries.find((e) => e.kind === "root_report");
+  assert.ok(priorSeg && priorSeg.kind === "run_segment", "Expected pre-steer segment");
+  assert.ok(rootReport && rootReport.kind === "root_report", "Expected root_report tail segment");
+  assert.equal(priorSeg.segment.mediaTools, undefined, "Later image must NOT appear in pre-steer segment");
+  assert.deepEqual(priorSeg.segment.window, { untilAt: 5_000, isTail: false });
+  assert.equal(rootReport.runSegment?.mediaTools?.length, 1, "Later image must appear only in post-steer tail segment");
+  assert.equal(rootReport.runSegment?.mediaTools?.[0]?.id, "img-after-steer");
+  assert.deepEqual(rootReport.runSegment?.window, { afterAt: 5_000, isTail: true });
+
+  // Filtering full-run RPC tools by each segment's window prevents cross-segment leakage on expand
+  const fullRpcTools = [
+    { id: "early-tool", name: "read_file", status: "completed", startedAt: 2_000, finishedAt: 2_500 },
+    rootRunSummary.mediaTools[0],
+  ];
+  assert.deepEqual(
+    filterToolsForSegmentWindow(fullRpcTools, priorSeg.segment.window).map((t) => t.id),
+    ["early-tool"],
+  );
+  assert.deepEqual(
+    filterToolsForSegmentWindow(fullRpcTools, rootReport.runSegment?.window).map((t) => t.id),
+    ["img-after-steer"],
+  );
+
+  // Two mid-turn steers on a paged summary (tools=[], thinking=[], traceStepTimes populated):
+  // ordinary tools between steers must produce their own intermediate run_segment with exact traceCount so nothing vanishes!
+  const pagedTwoSteerRun = {
+    runId: "run-paged-two-steers",
+    taskId: matter.task.id,
+    agentId: "ag-1",
+    status: "completed",
+    startedAt: 1_000,
+    updatedAt: 10_000,
+    finishedAt: 10_000,
+    traceCount: 3,
+    traceStepTimes: [1_500, 3_500, 7_000],
+    tools: [],
+    thinking: [],
+    mediaTools: [rootRunSummary.mediaTools[0]],
+    cliLogCount: 0,
+  };
+  const twoSteerTimeline = [
+    {
+      id: "ev-steer-a",
+      kind: "mail",
+      subKind: "boss_instruction",
+      at: 2_500,
+      taskId: matter.task.id,
+      title: "插话 1",
+      body: "先查一下资料",
+      metadata: { deliveryMode: "steer" },
+    },
+    {
+      id: "ev-steer-b",
+      kind: "mail",
+      subKind: "boss_instruction",
+      at: 5_000,
+      taskId: matter.task.id,
+      title: "插话 2",
+      body: "现在开始画夜景",
+      metadata: { deliveryMode: "steer" },
+    },
+  ];
+  const twoSteerModel = buildMatterThreadModel({ matter, timeline: twoSteerTimeline, rootRunSummary: pagedTwoSteerRun });
+  const twoSteerPriors = twoSteerModel.entries.filter((e) => e.kind === "run_segment");
+  const twoSteerRoot = twoSteerModel.entries.find((e) => e.kind === "root_report");
+  assert.equal(twoSteerPriors.length, 2, "Both pre-steer-1 and between-steer ordinary tool windows must emit run_segment entries");
+  assert.deepEqual(twoSteerPriors[0].segment.window, { untilAt: 2_500, isTail: false });
+  assert.equal(twoSteerPriors[0].segment.traceCount, 1);
+  assert.deepEqual(twoSteerPriors[1].segment.window, { afterAt: 2_500, untilAt: 5_000, isTail: false });
+  assert.equal(twoSteerPriors[1].segment.traceCount, 1);
+  assert.deepEqual(twoSteerRoot.runSegment?.window, { afterAt: 5_000, isTail: true });
+  assert.equal(twoSteerRoot.runSegment?.traceCount, 1);
+  assert.equal(twoSteerRoot.runSegment?.mediaTools?.[0]?.id, "img-after-steer");
+
+  // Full RPC tools split across all 3 windows without losing the middle ordinary tool
+  const threeWindowTools = [
+    { id: "tool-win-0", name: "read_file", status: "completed", startedAt: 1_500, finishedAt: 1_800 },
+    { id: "tool-win-1", name: "grep", status: "completed", startedAt: 3_500, finishedAt: 3_800 },
+    rootRunSummary.mediaTools[0],
+  ];
+  assert.deepEqual(filterToolsForSegmentWindow(threeWindowTools, twoSteerPriors[0].segment.window).map((t) => t.id), ["tool-win-0"]);
+  assert.deepEqual(filterToolsForSegmentWindow(threeWindowTools, twoSteerPriors[1].segment.window).map((t) => t.id), ["tool-win-1"]);
+  assert.deepEqual(filterToolsForSegmentWindow(threeWindowTools, twoSteerRoot.runSegment?.window).map((t) => t.id), ["img-after-steer"]);
+
+  // Also verify Desktop MatterXrayView, MobileMatterDetail, MobileExecutionTrace, and mobile.css wire segment traceCount/windows, sequence guards & warn contrast
+  const xrayViewSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const matterDetailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
+  const execTraceSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExecutionTrace.tsx"), "utf8");
+  const mobileCssSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+  assert.match(xrayViewSrc, /segment\.traceCount !== undefined/);
+  assert.match(matterDetailSrc, /count:\s*segment\?\.traceCount !== undefined \? segment\.traceCount : run\?\.traceCount/);
+  assert.match(matterDetailSrc, /<MobileExecutionTrace key=\{entry\.id\}/);
+  assert.match(matterDetailSrc, /mediaTools:\s*segment\s*\?\s*segment\.mediaTools\s*:\s*run\?\.mediaTools/);
+  assert.match(matterDetailSrc, /segmentWindow:\s*segment\?\.window/);
+  assert.match(execTraceSrc, /filterToolsForSegmentWindow/);
+  assert.match(execTraceSrc, /traceLoadSeqRef/);
+  assert.match(execTraceSrc, /deferredReqSeqRef/);
+  assert.match(execTraceSrc, /poll_unavailable/);
+  assert.match(execTraceSrc, /download_expired/);
+  assert.match(execTraceSrc, /auth_required/);
+  assert.match(execTraceSrc, /not_found/);
+  assert.match(execTraceSrc, /data-inline-glyph="true"/);
+  assert.match(execTraceSrc, /m-media-inline-error/);
+  assert.match(execTraceSrc, /MediaModelIcon/);
+  assert.match(execTraceSrc, /showSubtitle\s*=\s*Boolean\(step\.subtitle && !\(inline && mediaMeta\)\)/);
+  assert.match(execTraceSrc, /复制摘要/);
+  assert.doesNotMatch(execTraceSrc, /m-media-artifact-btn|m-media-meta-line/);
+  assert.match(mobileCssSrc, /\.m-trace-step \.m-pill\.is-warn\s*\{[^}]*#92400e/);
+  assert.match(mobileCssSrc, /\.m-media-beats \.m-trace-step\[data-kind="media_gen"\] \.m-trace-tool-main\s*\{\s*flex-wrap:\s*nowrap;/);
+  assert.match(mobileCssSrc, /--m-media-accent:/);
 });
