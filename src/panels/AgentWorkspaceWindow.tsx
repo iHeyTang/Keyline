@@ -1759,6 +1759,11 @@ export function AgentWorkspaceWindow({
       ...(cloudConversationPages ? [
         listen<{ channelId?: string }>("conversation-updated", (event) => {
           if (!event.payload?.channelId || event.payload.channelId === channelId) scheduleConversationSync();
+          // WSS relay folds snapshot broadcasts (including project wikiRevision / wikiCurating)
+          // into `conversation-updated`; trigger a debounced bundle sync when viewing tasks or on global events.
+          if (sectionRef.current === "tasks" || !event.payload?.channelId) {
+            scheduleEventBundleSync(600);
+          }
         }),
       ] : []),
     ]).then((list) => {

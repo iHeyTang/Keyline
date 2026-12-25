@@ -6,7 +6,10 @@ import { buildMatterThreadModel } from "./matter-thread-order.ts";
 import { classifyMatterTimelineItem } from "./matter-thread-presentation.ts";
 import { buildMatterAutonomousWorkModel } from "./matter-autonomous-work.ts";
 import {
+  buildDiffRevisionRanges,
+  buildWikiReceiptIdentityKey,
   interleaveThreadEntriesAndReceipts,
+  isMatchingPendingRollbackConflict,
   mergeWikiUpdateReceipts,
   partitionMatterWikiReceipts,
   summarizeMatterWikiSidebarBadge,
@@ -263,7 +266,8 @@ test("merges multiple explicit writes in the same turn and hoists multi-round ch
   const r1Receipts = model.inlineByEntryId.get("root-report") ?? [];
   const f2Receipts = model.inlineByEntryId.get("followup:f-2") ?? [];
   assert.equal(r1Receipts.length, 1);
-  assert.equal(r1Receipts[0].isLatestWikiGroup, false);
+  // r1Write touched overview.md while f2 touched decisions.md — each is independently scoped-revertable
+  assert.equal(r1Receipts[0].isLatestWikiGroup, true);
   assert.equal(f2Receipts.length, 1);
   assert.equal(f2Receipts[0].isLatestWikiGroup, true);
   assert.equal(f2Receipts[0].revisionCount, 2);
@@ -337,10 +341,10 @@ test("routes background curator updates and live curating state exclusively to a
   });
 
   assert.equal(afterCurate.streamReceipts.length, 0);
-  // Inline explicit write keeps diff access, but revert moves to the newer v189 async update
+  // Both revisions touch different files (decisions.md vs overview.md): each receipt is independently scoped-revertable!
   const inlineF2 = afterCurate.inlineByEntryId.get("followup:f-2")?.[0];
   assert.ok(inlineF2);
-  assert.equal(inlineF2.isLatestWikiGroup, false);
+  assert.equal(inlineF2.isLatestWikiGroup, true);
 
   assert.ok(afterCurate.asyncStatus);
   assert.equal(afterCurate.asyncStatus.curating, false);
@@ -349,9 +353,37 @@ test("routes background curator updates and live curating state exclusively to a
   assert.equal(afterCurate.asyncStatus.latestReceipt?.isLatestWikiGroup, true);
   assert.equal(afterCurate.matterUpdateCount, 2);
 
-  // Sidebar badge & unread watermark
+  // When curator modifies the SAME file (decisions.md), undo ownership moves exclusively to v190
+  const curatorSameFile = makeRev({
+    seq: 190,
+    actorType: "curator",
+    actorId: "system:project_wiki_curator",
+    trustLevel: 1,
+    taskId: undefined,
+    runId: undefined,
+    createdAt: 45_000,
+    path: "wiki/decisions.md",
+    linesAdded: 4,
+  });
+  const afterSameFile = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [agentWrite, curatorSameFile],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+    presentationCtx: ctx,
+    wikiCurating: false,
+  });
+  assert.equal(afterSameFile.inlineByEntryId.get("followup:f-2")?.[0]?.isLatestWikiGroup, false);
+  assert.equal(afterSameFile.asyncStatus?.latestReceipt?.kind, "wiki_update");
+  assert.equal(afterSameFile.asyncStatus?.latestReceipt?.isLatestWikiGroup, true);
+
+  // Sidebar badge & unread watermark (single source of truth via presentation)
   const badgeBeforeDismiss = summarizeMatterWikiSidebarBadge({
     revisions: [agentWrite, curatorWrite],
+    presentation: afterCurate,
     dismissedAsyncSeq: 0,
   });
   assert.equal(badgeBeforeDismiss.matterUpdateCount, 2);
@@ -359,6 +391,7 @@ test("routes background curator updates and live curating state exclusively to a
 
   const badgeAfterDismiss = summarizeMatterWikiSidebarBadge({
     revisions: [agentWrite, curatorWrite],
+    presentation: afterCurate,
     dismissedAsyncSeq: 189,
   });
   assert.equal(badgeAfterDismiss.matterUpdateCount, 2);
@@ -461,22 +494,200 @@ test("pagination safety keeps older unloaded turn writes out of asyncStatus whil
   assert.equal(model.streamReceipts[0].action.id, "sa-pr");
 });
 
-test("MatterXrayView and AutonomousWorkGroupRow wire dual-track wiki updates and live project.wikiRevision refresh", () => {
+test("pagination gap skips unloaded middle-range explicit writes and keeps sidebar unread dot in sync", () => {
+  const { matter, runsByTask, threadModel, ctx } = makeAutonomousChainFixture();
+
+  const middleGapWrite = makeRev({
+    seq: 175,
+    actorType: "agent",
+    taskId: "gap-task",
+    runId: "gap-run",
+    createdAt: 15_000, // strictly inside [10_000, 20_000) gap, AFTER earliestLoadedEntryAt (5_000)
+    path: "wiki/runbook.md",
+  });
+
+  const model = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [middleGapWrite],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+    presentationCtx: ctx,
+    hasUnloadedHistory: true,
+    gap: { since: 10_000, until: 20_000 },
+  });
+
+  assert.equal(model.asyncStatus, null);
+  assert.equal(model.inlineByEntryId.size, 0);
+  const badge = summarizeMatterWikiSidebarBadge({
+    revisions: [middleGapWrite],
+    presentation: model,
+    dismissedAsyncSeq: 0,
+  });
+  assert.equal(badge.hasUnreadAsyncUpdate, false);
+  assert.equal(badge.matterUpdateCount, 1);
+});
+
+test("superseded system_notice followups never swallow explicit agent writes", () => {
+  const { matter, runsByTask } = makeAutonomousChainFixture();
+  const supersededTimeline = [
+    {
+      id: "followup:f-silent",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-silent",
+      fromAgentId: "agent-dev",
+      title: "跟进响应",
+      body: "中间衔接输出",
+      at: 8_000,
+      metadata: { status: "completed", displayAt: 8_000 },
+    },
+    {
+      id: "mail:cont-silent",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: matter.task.id,
+      title: "自动衔接",
+      body: "【自动衔接下一步：继续复核】",
+      at: 8_100,
+      metadata: {
+        triggerKind: "silent_continuity_advance",
+        silentContinuity: true,
+        supersededTaskId: "f-silent",
+        nextStepLabel: "继续复核",
+        triggerLabel: "已完成上一步，继续复核",
+        followupTaskId: "f-final",
+      },
+    },
+  ];
+  const ctx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline: supersededTimeline };
+  const threadModel = buildMatterThreadModel({
+    matter,
+    timeline: supersededTimeline,
+    rootRunSummary: runsByTask["root-1"],
+    runsByTask: {
+      ...runsByTask,
+      "f-silent": { runId: "r-silent", taskId: "f-silent", status: "completed", startedAt: 7_000, updatedAt: 8_000, finishedAt: 8_000, durationMs: 1_000, tools: [], cliLogCount: 0 },
+    },
+    includeRoot: true,
+  });
+  assert.equal(classifyMatterTimelineItem(supersededTimeline[0], ctx).kind, "system_notice");
+
+  const writeOnSilentTurn = makeRev({
+    seq: 186,
+    actorType: "agent",
+    taskId: "f-silent",
+    runId: "r-silent",
+    createdAt: 7_500,
+    path: "wiki/decisions.md",
+  });
+  const model = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [writeOnSilentTurn],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask: {
+      ...runsByTask,
+      "f-silent": { runId: "r-silent", taskId: "f-silent", status: "completed", startedAt: 7_000, updatedAt: 8_000, finishedAt: 8_000, durationMs: 1_000, tools: [], cliLogCount: 0 },
+    },
+    presentationCtx: ctx,
+  });
+
+  // Not bound to the system_notice row; surfaces safely in asyncStatus instead of vanishing
+  assert.equal(model.inlineByEntryId.has("followup:f-silent"), false);
+  assert.equal(model.asyncStatus?.latestReceipt?.kind, "wiki_update");
+  assert.equal(model.asyncStatus?.latestAsyncSeq, 186);
+});
+
+test("buildDiffRevisionRanges splits disjoint revisions to avoid leaking foreign edits, and rollback identity guards cross-matter conflicts", () => {
+  assert.deepEqual(buildDiffRevisionRanges([188, 189]), [
+    { fromRevision: 187, toRevision: 189, firstSeq: 188, lastSeq: 189 },
+  ]);
+  assert.deepEqual(buildDiffRevisionRanges([187, 189, 190]), [
+    { fromRevision: 186, toRevision: 187, firstSeq: 187, lastSeq: 187 },
+    { fromRevision: 188, toRevision: 190, firstSeq: 189, lastSeq: 190 },
+  ]);
+
+  const conflictFromMatterA = {
+    projectId: "proj-1",
+    matterId: "matter-A",
+    receiptId: "receipt:wiki-async:189-189",
+    seqs: [189],
+    conflicts: [{ relativePath: "wiki/decisions.md", matterLastSeq: 189, currentSeq: 191 }],
+  };
+  assert.equal(
+    isMatchingPendingRollbackConflict(conflictFromMatterA, {
+      projectId: "proj-1",
+      matterId: "matter-A",
+      receiptId: "receipt:wiki-async:189-189",
+      seqs: [189],
+    }),
+    true,
+  );
+  // Switching to Matter B or another project invalidates Matter A's pending force conflict
+  assert.equal(
+    isMatchingPendingRollbackConflict(conflictFromMatterA, {
+      projectId: "proj-1",
+      matterId: "matter-B",
+      receiptId: "receipt:wiki-async:189-189",
+      seqs: [189],
+    }),
+    false,
+  );
+  assert.equal(
+    isMatchingPendingRollbackConflict(conflictFromMatterA, {
+      projectId: "proj-2",
+      matterId: "matter-A",
+      receiptId: "receipt:wiki-async:189-189",
+      seqs: [189],
+    }),
+    false,
+  );
+  assert.notEqual(
+    buildWikiReceiptIdentityKey({ projectId: "proj-1", matterId: "matter-A", receiptId: "r1", seqs: [188] }),
+    buildWikiReceiptIdentityKey({ projectId: "proj-1", matterId: "matter-B", receiptId: "r1", seqs: [188] }),
+  );
+});
+
+test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, and CSS wire all hardening contracts", () => {
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const autoSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutonomousWorkGroupRow.tsx"), "utf8");
   const extSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationWikiExtension.tsx"), "utf8");
+  const receiptSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterThreadReceiptRow.tsx"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectWikiHistoryDrawer.tsx"), "utf8");
+  const winSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
+  const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-workbench-and-rail.css"), "utf8");
 
   assert.match(xraySrc, /matterProject\?\.wikiRevision/);
   assert.match(xraySrc, /matterProject\?\.wikiCurating/);
   assert.match(xraySrc, /partitionMatterWikiReceipts\(/);
-  assert.match(xraySrc, /<MatterWikiStatusDock/);
+  assert.match(xraySrc, /<MatterWikiStatusDock[\s\S]*?key=\{matter\.task\.id\}/);
+  assert.match(xraySrc, /\{!shareSelectMode && \(\s*<MatterWikiStatusDock/);
+  assert.match(xraySrc, /wikiActionsDisabled=\{shareSelectMode\}/);
+  assert.match(xraySrc, /`\$\{matterProjectId\}:\$\{matterId\}`/);
   assert.match(xraySrc, /entryWikiReceiptsById=\{wikiPresentation\.inlineByEntryId\}/);
   assert.match(xraySrc, /matterWikiUpdateCount:\s*wikiSidebarSummary\.matterUpdateCount/);
   assert.match(xraySrc, /hasUnreadAsyncWikiUpdate:\s*wikiSidebarSummary\.hasUnreadAsyncUpdate/);
 
   assert.match(autoSrc, /<InlineTurnWikiReceipts/);
   assert.match(autoSrc, /mergeWikiUpdateReceipts\(/);
-
   assert.match(extSrc, /hasUnreadAsyncWikiUpdate/);
   assert.match(extSrc, /matterWikiUpdateCount/);
+
+  assert.match(receiptSrc, /useScopedWikiRollback/);
+  assert.match(receiptSrc, /expectedCurrentSeqs/);
+  assert.match(receiptSrc, /buildDiffRevisionRanges/);
+
+  assert.match(drawerSrc, /scope === "matter" && matterId/);
+  assert.match(drawerSrc, /handleRevertMatterRevision/);
+
+  assert.match(winSrc, /sectionRef\.current === "tasks" \|\| !event\.payload\?\.channelId/);
+
+  assert.match(cssSrc, /\.pp-inline-wiki-action:focus-visible/);
+  assert.match(cssSrc, /\.pp-wiki-async-dismiss:focus-visible/);
+  assert.match(cssSrc, /\.pp-wiki-async-conflict > span/);
 });

@@ -957,19 +957,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     revisions: WikiRevisionRecord[];
     executedActions: StagedActionRecord[];
   }>({ matterId: "", projectId: null, revisions: [], executedActions: [] });
-  const [dismissedAsyncWikiSeqByMatter, setDismissedAsyncWikiSeqByMatter] = useState<Record<string, number>>(
-    () => readDismissedAsyncWikiSeqMap(),
-  );
-  const dismissedAsyncWikiSeq = matterId ? (dismissedAsyncWikiSeqByMatter[matterId] ?? 0) : 0;
-  const handleDismissAsyncWikiDock = useCallback((seq: number) => {
-    if (!matterId || seq <= 0) return;
-    setDismissedAsyncWikiSeqByMatter((prev) => {
-      if ((prev[matterId] ?? 0) >= seq) return prev;
-      const next = { ...prev, [matterId]: seq };
-      writeDismissedAsyncWikiSeqMap(next);
-      return next;
-    });
-  }, [matterId]);
   const [ledgerBusy, setLedgerBusy] = useState(false);
   const [ledgerError, setLedgerError] = useState<string | null>(null);
   const [historyTarget, setHistoryTarget] = useState<{
@@ -1102,6 +1089,24 @@ export const MatterXrayView = memo(function MatterXrayView({
   const workingLedger = matter?.workingLedger;
   const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger, locale]);
   const matterProjectId = matter?.task.projectId ?? null;
+  const [dismissedAsyncWikiSeqByScope, setDismissedAsyncWikiSeqByScope] = useState<Record<string, number>>(
+    () => readDismissedAsyncWikiSeqMap(),
+  );
+  const asyncWikiDismissScopeKey = matterId
+    ? (matterProjectId ? `${matterProjectId}:${matterId}` : matterId)
+    : "";
+  const dismissedAsyncWikiSeq = asyncWikiDismissScopeKey
+    ? (dismissedAsyncWikiSeqByScope[asyncWikiDismissScopeKey] ?? 0)
+    : 0;
+  const handleDismissAsyncWikiDock = useCallback((seq: number) => {
+    if (!asyncWikiDismissScopeKey || seq <= 0) return;
+    setDismissedAsyncWikiSeqByScope((prev) => {
+      if ((prev[asyncWikiDismissScopeKey] ?? 0) >= seq) return prev;
+      const next = { ...prev, [asyncWikiDismissScopeKey]: seq };
+      writeDismissedAsyncWikiSeqMap(next);
+      return next;
+    });
+  }, [asyncWikiDismissScopeKey]);
   const taskCapabilities = useCapabilityWorkspace(isTauri() && !!matter, {
     agentId:matter?.ownerAgentId, taskId:matter?.task.id,channelId:matter?.task.channelId,
   });
@@ -1521,27 +1526,6 @@ export const MatterXrayView = memo(function MatterXrayView({
 
   const receiptsLoaded = Boolean(matterId && threadReceiptsData.matterId === matterId
     && threadReceiptsData.projectId === matterProjectId);
-  const wikiSidebarSummary = useMemo(
-    () => (receiptsLoaded
-      ? summarizeMatterWikiSidebarBadge({
-          revisions: threadReceiptsData.revisions,
-          dismissedAsyncSeq: dismissedAsyncWikiSeq,
-        })
-      : { matterUpdateCount: 0, latestAsyncSeq: 0, hasUnreadAsyncUpdate: false }),
-    [receiptsLoaded, threadReceiptsData.revisions, dismissedAsyncWikiSeq],
-  );
-
-  const taskWikiExtension = useConversationWikiExtension({
-    project: embedded ? null : matterProject,
-    revealRequest: effectiveWikiRevealRequest,
-    matterWikiUpdateCount: wikiSidebarSummary.matterUpdateCount,
-    hasUnreadAsyncWikiUpdate: wikiSidebarSummary.hasUnreadAsyncUpdate,
-    onConsumeRevealRequest: handleConsumeWikiRevealRequest,
-    onOpenLink,
-    onBootstrapProject,
-    onCreateTaskFromDoc: onCreateTaskFromWiki,
-    onProjectsChanged,
-  });
 
   const handleSelectCompanionTool = useCallback((
     toolId: string,
@@ -1897,14 +1881,14 @@ export const MatterXrayView = memo(function MatterXrayView({
       ...(taskSideChatExt.extension ? ["sidechat"] : []),
       "overview",
       "files",
-      ...(taskWikiExtension ? ["wiki"] : []),
+      ...(!embedded && matterProject ? ["wiki"] : []),
       "browser",
       ...(taskToolsExt.extension ? ["tools"] : []),
       ...taskCapabilities.views.map((view) => "resource:" + view.slug + ":" + view.id),
       ...taskPluginSidebarExtensions.map((ext) => ext.id),
     ];
     return ids.join("|");
-  }, [taskSideChatExt.extension, taskWikiExtension, taskToolsExt.extension, taskCapabilities.views, taskPluginSidebarExtensions]);
+  }, [embedded, matterProject, taskSideChatExt.extension, taskToolsExt.extension, taskCapabilities.views, taskPluginSidebarExtensions]);
 
   useEffect(() => {
     if (embedded) return;
@@ -2241,6 +2225,7 @@ export const MatterXrayView = memo(function MatterXrayView({
       presentationCtx,
       wikiCurating: Boolean(matterProject?.wikiCurating),
       hasUnloadedHistory: Boolean(historyCursor || gap),
+      gap: gap ? { since: gap.since, until: gap.until } : null,
       actionWindowPredicate: inWindow,
     });
   }, [
@@ -2257,6 +2242,28 @@ export const MatterXrayView = memo(function MatterXrayView({
     timeline,
     gap,
   ]);
+  const wikiSidebarSummary = useMemo(
+    () => (receiptsLoaded
+      ? summarizeMatterWikiSidebarBadge({
+          revisions: threadReceiptsData.revisions,
+          presentation: wikiPresentation,
+          dismissedAsyncSeq: dismissedAsyncWikiSeq,
+        })
+      : { matterUpdateCount: 0, latestAsyncSeq: 0, hasUnreadAsyncUpdate: false }),
+    [receiptsLoaded, threadReceiptsData.revisions, wikiPresentation, dismissedAsyncWikiSeq],
+  );
+  const taskWikiExtension = useConversationWikiExtension({
+    project: embedded ? null : matterProject,
+    matterId,
+    revealRequest: effectiveWikiRevealRequest,
+    matterWikiUpdateCount: wikiSidebarSummary.matterUpdateCount,
+    hasUnreadAsyncWikiUpdate: wikiSidebarSummary.hasUnreadAsyncUpdate,
+    onConsumeRevealRequest: handleConsumeWikiRevealRequest,
+    onOpenLink,
+    onBootstrapProject,
+    onCreateTaskFromDoc: onCreateTaskFromWiki,
+    onProjectsChanged,
+  });
   const threadReceipts = wikiPresentation.streamReceipts;
   const handleWikiReceiptsChanged = useCallback(() => {
     setWorkspaceRefreshSeq((n) => n + 1);
@@ -3099,6 +3106,7 @@ export const MatterXrayView = memo(function MatterXrayView({
         receipts={receipts}
         matterId={matter.task.id}
         compact={isCompactThread || embedded}
+        disabledActions={shareSelectMode}
         onOpenLink={onOpenLink}
         onChanged={handleWikiReceiptsChanged}
       />
@@ -3877,6 +3885,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   entryApprovalsById={entryApprovalsById}
                   entryDocsById={entryDocsById}
                   entryWikiReceiptsById={wikiPresentation.inlineByEntryId}
+                  wikiActionsDisabled={shareSelectMode}
                   matterDocs={matterDocs}
                   artifactsById={artifactsById}
                   turnInputAttachmentsByTaskId={turnInputAttachmentsByTaskId}
@@ -4976,17 +4985,20 @@ export const MatterXrayView = memo(function MatterXrayView({
             }}
           />
         )}
-        <MatterWikiStatusDock
-          className="pp-matter-async-dock"
-          status={wikiPresentation.asyncStatus}
-          matterId={matter.task.id}
-          dismissedSeq={dismissedAsyncWikiSeq}
-          compact={embedded || isCompactThread}
-          onDismiss={handleDismissAsyncWikiDock}
-          onOpenLink={onOpenLink}
-          onOpenWikiSidebar={!embedded && matterProject ? () => taskSidebar.openExtension("wiki") : undefined}
-          onChanged={handleWikiReceiptsChanged}
-        />
+        {!shareSelectMode && (
+          <MatterWikiStatusDock
+            key={matter.task.id}
+            className="pp-matter-async-dock"
+            status={wikiPresentation.asyncStatus}
+            matterId={matter.task.id}
+            dismissedSeq={dismissedAsyncWikiSeq}
+            compact={embedded || isCompactThread}
+            onDismiss={handleDismissAsyncWikiDock}
+            onOpenLink={onOpenLink}
+            onOpenWikiSidebar={!embedded && matterProject ? () => taskSidebar.openExtension("wiki") : undefined}
+            onChanged={handleWikiReceiptsChanged}
+          />
+        )}
         {queueDock.queuedItems.length > 0 && (
           <ComposerQueueTray
             className="pp-matter-queue-tray"

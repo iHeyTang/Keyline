@@ -83,6 +83,7 @@ export function UnifiedDiffView({ unified }: { unified: string }) {
 
 export function ProjectWikiHistoryDrawer({
   project,
+  matterId,
   activeRelativePath,
   refreshKey,
   onClose,
@@ -91,6 +92,7 @@ export function ProjectWikiHistoryDrawer({
   onRestored,
 }: {
   project: TaskProject;
+  matterId?: string;
   activeRelativePath?: string;
   refreshKey: number;
   onClose: () => void;
@@ -99,7 +101,9 @@ export function ProjectWikiHistoryDrawer({
   onRestored: () => void;
 }) {
   const { tr } = useI18n();
-  const [scope, setScope] = useState<"file" | "project">(activeRelativePath ? "file" : "project");
+  const [scope, setScope] = useState<"file" | "matter" | "project">(
+    activeRelativePath ? "file" : matterId ? "matter" : "project",
+  );
   const [tab, setTab] = useState<"history" | "audit">("history");
   const [loading, setLoading] = useState(false);
   const [revisions, setRevisions] = useState<WikiRevisionRecord[]>([]);
@@ -108,9 +112,17 @@ export function ProjectWikiHistoryDrawer({
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffData, setDiffData] = useState<WikiDiffRpcResponse | null>(null);
   const [rollingBackSeq, setRollingBackSeq] = useState<number | null>(null);
+  const [pendingMatterRevert, setPendingMatterRevert] = useState<{
+    seq: number;
+    conflicts: Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }>;
+  } | null>(null);
   const [auditReport, setAuditReport] = useState<WikiHealthAuditReport | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPendingMatterRevert(null);
+  }, [project.id, matterId, scope]);
 
   const loadHistory = useCallback(async () => {
     setLoading(true);
@@ -121,6 +133,7 @@ export function ProjectWikiHistoryDrawer({
         args: {
           projectId: project.id,
           ...(scope === "file" && activeRelativePath ? { relativePath: activeRelativePath } : {}),
+          ...(scope === "matter" && matterId ? { matterId } : {}),
           limit: 40,
         },
       });
@@ -131,7 +144,7 @@ export function ProjectWikiHistoryDrawer({
     } finally {
       setLoading(false);
     }
-  }, [activeRelativePath, project.id, scope]);
+  }, [activeRelativePath, matterId, project.id, scope]);
 
   const loadAudit = useCallback(async () => {
     setAuditLoading(true);
@@ -208,6 +221,43 @@ export function ProjectWikiHistoryDrawer({
     }
   };
 
+  const handleRevertMatterRevision = async (seq: number, force = false) => {
+    if (!matterId || rollingBackSeq !== null) return;
+    setRollingBackSeq(seq);
+    setErrorMsg(null);
+    try {
+      const expectedCurrentSeqs = force && pendingMatterRevert?.seq === seq
+        ? Object.fromEntries(pendingMatterRevert.conflicts.map((c) => [c.relativePath, c.currentSeq]))
+        : undefined;
+      const res = await invoke<{
+        ok: boolean;
+        conflicts: Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }>;
+      }>("agent_workspace_rpc", {
+        method: "project_wiki_rollback_matter",
+        args: {
+          projectId: project.id,
+          matterId,
+          seqs: [seq],
+          ...(expectedCurrentSeqs ? { expectedCurrentSeqs } : {}),
+          force,
+        },
+      });
+      if (!res.ok && res.conflicts.length > 0) {
+        setPendingMatterRevert({ seq, conflicts: res.conflicts });
+        return;
+      }
+      setPendingMatterRevert(null);
+      setSelectedDiffKey(null);
+      setDiffData(null);
+      onRestored();
+      void loadHistory();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRollingBackSeq(null);
+    }
+  };
+
   return (
     <aside className="pw-history-drawer" aria-label={tr("版本历史与健康巡检", "Version history and health audit")}>
       <div className="pw-history-head">
@@ -242,16 +292,28 @@ export function ProjectWikiHistoryDrawer({
         </button>
       </div>
 
-      {tab === "history" && activeRelativePath && (
+      {tab === "history" && (activeRelativePath || matterId) && (
         <div className="pw-history-scope">
-          <button
-            type="button"
-            className="pw-scope-pill"
-            data-active={scope === "file" || undefined}
-            onClick={() => setScope("file")}
-          >
-            {tr("当前文档", "This File")}
-          </button>
+          {activeRelativePath && (
+            <button
+              type="button"
+              className="pw-scope-pill"
+              data-active={scope === "file" || undefined}
+              onClick={() => setScope("file")}
+            >
+              {tr("当前文档", "This File")}
+            </button>
+          )}
+          {matterId && (
+            <button
+              type="button"
+              className="pw-scope-pill"
+              data-active={scope === "matter" || undefined}
+              onClick={() => setScope("matter")}
+            >
+              {tr("本任务", "This Task")}
+            </button>
+          )}
           <button
             type="button"
             className="pw-scope-pill"
@@ -343,6 +405,18 @@ export function ProjectWikiHistoryDrawer({
                         {tr("溯源任务", "Source Task")}
                       </button>
                     )}
+                    {matterId && rev.matterId === matterId && rev.actorType !== "rollback" && rev.changes.some((c) => c.fileKind !== "asset") && (
+                      <button
+                        type="button"
+                        className="pw-banner-btn"
+                        disabled={rollingBackSeq !== null}
+                        onClick={() => { void handleRevertMatterRevision(rev.seq, false); }}
+                      >
+                        {rollingBackSeq === rev.seq
+                          ? tr("撤销中…", "Reverting…")
+                          : tr("撤销此改动", "Revert Change")}
+                      </button>
+                    )}
                     {targetPath && rev.seq < latestSeq && primaryChange?.fileKind !== "asset" && (
                       <button
                         type="button"
@@ -356,6 +430,35 @@ export function ProjectWikiHistoryDrawer({
                       </button>
                     )}
                   </div>
+
+                  {pendingMatterRevert?.seq === rev.seq && (
+                    <div className="pp-inline-wiki-conflict" style={{ marginTop: 6 }}>
+                      <span>
+                        {tr(
+                          "以下文档在之后有更新改动：{files}。仍要强制恢复到此次改动前的版本吗？",
+                          "Newer revisions modified: {files}. Force restore to the state before this change?",
+                          { files: pendingMatterRevert.conflicts.map((c) => c.relativePath).join(", ") },
+                        )}
+                      </span>
+                      <div className="pp-inline-wiki-actions">
+                        <button
+                          type="button"
+                          className="pw-banner-btn"
+                          disabled={rollingBackSeq !== null}
+                          onClick={() => { void handleRevertMatterRevision(rev.seq, true); }}
+                        >
+                          {tr("确认强制恢复", "Force Restore")}
+                        </button>
+                        <button
+                          type="button"
+                          className="pw-banner-btn"
+                          onClick={() => setPendingMatterRevert(null)}
+                        >
+                          {tr("取消", "Cancel")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {expanded && (
                     <div className="pw-diff-box">

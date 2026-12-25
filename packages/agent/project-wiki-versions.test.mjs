@@ -895,3 +895,88 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-approved-loop.md")?.trustLevel, 2);
   assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-hand-edited.md")?.lockedHeadings, ["二"]);
 });
+
+test("scoped rollbackMatter(seqs) reverts only the specified revisions and enforces expectedCurrentSeqs on force", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-scoped-rb-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const { project, orgWsDir } = setupOrgAndProject(store);
+
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/decisions.md", content: "# Decisions\n\n- base\n" }],
+    provenance: { actorType: "user", reason: "init" },
+  });
+
+  const revDecisions = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/decisions.md", content: "# Decisions\n\n- base\n- agent rule\n" }],
+    provenance: { actorType: "agent", matterId: "matter-scoped-1", taskId: "t-1", runId: "r-1", reason: "explicit write" },
+  });
+  const revProposal = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/proposal.md", content: "# Proposal\n\n- curator proposal\n" }],
+    provenance: { actorType: "user", matterId: "matter-scoped-1", reason: "approved proposal" },
+  });
+
+  // Scoped rollback of ONLY revProposal leaves wiki/decisions.md untouched
+  const rb1 = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revProposal.revision.seq],
+    force: false,
+  });
+  assert.equal(rb1.ok, true);
+  assert.deepEqual(rb1.rolledBackPaths, ["wiki/proposal.md"]);
+  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/proposal.md")?.deleted, true);
+  const decisionsAfter = readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md");
+  assert.match(decisionsAfter.content, /agent rule/);
+
+  // Another matter edits decisions.md, creating a conflict on revDecisions
+  const laterEdit = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/decisions.md", content: "# Decisions\n\n- base\n- agent rule\n- other matter\n" }],
+    provenance: { actorType: "agent", matterId: "matter-other", reason: "later edit" },
+  });
+
+  const preflight = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revDecisions.revision.seq],
+    force: false,
+  });
+  assert.equal(preflight.ok, false);
+  assert.equal(preflight.conflicts.length, 1);
+  assert.equal(preflight.conflicts[0].currentSeq, laterEdit.revision.seq);
+
+  // Force with stale expectedCurrentSeqs is rejected safely
+  const staleForce = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revDecisions.revision.seq],
+    expectedCurrentSeqs: { "wiki/decisions.md": laterEdit.revision.seq - 1 },
+    force: true,
+  });
+  assert.equal(staleForce.ok, false);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md").content, /other matter/);
+
+  // Force with matching expectedCurrentSeqs succeeds cleanly
+  const matchedForce = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revDecisions.revision.seq],
+    expectedCurrentSeqs: { "wiki/decisions.md": laterEdit.revision.seq },
+    force: true,
+  });
+  assert.equal(matchedForce.ok, true);
+  assert.deepEqual(matchedForce.rolledBackPaths, ["wiki/decisions.md"]);
+  assert.doesNotMatch(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md").content, /agent rule/);
+});

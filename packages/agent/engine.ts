@@ -4302,10 +4302,26 @@ export class AgentEngine {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const matterId = validation(args.matterId, "任务标识", 128);
         const force = args.force === true;
+        const rawSeqs = Array.isArray(args.seqs) ? args.seqs : undefined;
+        const seqs = rawSeqs
+          ? [...new Set(rawSeqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s) && s > 0))].slice(0, 100)
+          : undefined;
+        let expectedCurrentSeqs: Record<string, number> | undefined;
+        if (args.expectedCurrentSeqs && typeof args.expectedCurrentSeqs === "object" && !Array.isArray(args.expectedCurrentSeqs)) {
+          const parsed: Record<string, number> = {};
+          for (const [key, val] of Object.entries(args.expectedCurrentSeqs as Record<string, unknown>)) {
+            if (typeof val === "number" && Number.isInteger(val) && val > 0) {
+              parsed[key] = val;
+            }
+          }
+          if (Object.keys(parsed).length > 0) expectedCurrentSeqs = parsed;
+        }
         const res = this.store.wikiVersions.rollbackMatter({
           orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
           project,
           matterId,
+          ...(seqs && seqs.length > 0 ? { seqs } : {}),
+          ...(expectedCurrentSeqs ? { expectedCurrentSeqs } : {}),
           force,
         });
         if (res.ok && res.rolledBackPaths.length > 0) {

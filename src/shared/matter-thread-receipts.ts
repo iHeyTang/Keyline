@@ -13,9 +13,81 @@ export interface MatterWikiReceiptFile {
   path: string;
   firstSeq: number;
   lastSeq: number;
+  /** Exact sorted revision seqs in this receipt that touched this file (for disjoint diff segments). */
+  seqs?: number[];
   added: number;
   removed: number;
   fileKind?: string;
+}
+
+export interface WikiDiffRevisionRange {
+  fromRevision: number;
+  toRevision: number;
+  firstSeq: number;
+  lastSeq: number;
+}
+
+/**
+ * Splits a file's revision seqs into contiguous `[fromRevision, toRevision]` segments
+ * so merged receipts with unrelated intervening revisions (e.g. v187 + v189 with foreign
+ * v188 in between) never leak foreign edits into the diff modal.
+ */
+export function buildDiffRevisionRanges(
+  seqs: readonly number[],
+  fallbackFirstSeq?: number,
+  fallbackLastSeq?: number,
+): WikiDiffRevisionRange[] {
+  const unique = [...new Set(seqs.filter((s) => Number.isInteger(s) && s > 0))].sort((a, b) => a - b);
+  if (unique.length === 0) {
+    if (fallbackLastSeq && fallbackLastSeq > 0) {
+      const first = fallbackFirstSeq && fallbackFirstSeq > 0 ? Math.min(fallbackFirstSeq, fallbackLastSeq) : fallbackLastSeq;
+      return [{ fromRevision: Math.max(0, first - 1), toRevision: fallbackLastSeq, firstSeq: first, lastSeq: fallbackLastSeq }];
+    }
+    return [];
+  }
+  const ranges: WikiDiffRevisionRange[] = [];
+  let segStart = unique[0]!;
+  let segEnd = unique[0]!;
+  for (let i = 1; i < unique.length; i += 1) {
+    const cur = unique[i]!;
+    if (cur === segEnd + 1) {
+      segEnd = cur;
+    } else {
+      ranges.push({ fromRevision: Math.max(0, segStart - 1), toRevision: segEnd, firstSeq: segStart, lastSeq: segEnd });
+      segStart = cur;
+      segEnd = cur;
+    }
+  }
+  ranges.push({ fromRevision: Math.max(0, segStart - 1), toRevision: segEnd, firstSeq: segStart, lastSeq: segEnd });
+  return ranges;
+}
+
+export interface PendingWikiRollbackConflict {
+  projectId: string;
+  matterId: string;
+  receiptId: string;
+  seqs: number[];
+  conflicts: Array<{ relativePath: string; matterLastSeq: number; currentSeq: number }>;
+}
+
+/** Stable identity key binding an undo preflight/confirmation strictly to one project + matter + receipt batch. */
+export function buildWikiReceiptIdentityKey(input: {
+  projectId: string;
+  matterId: string;
+  receiptId: string;
+  seqs: readonly number[];
+}): string {
+  const normalizedSeqs = [...new Set(input.seqs.filter((s) => Number.isInteger(s) && s > 0))].sort((a, b) => a - b);
+  return `${input.projectId}\u0000${input.matterId}\u0000${input.receiptId}\u0000${normalizedSeqs.join(",")}`;
+}
+
+/** Validates that a stored conflict confirmation still belongs to the currently active receipt identity. */
+export function isMatchingPendingRollbackConflict(
+  pending: PendingWikiRollbackConflict | null,
+  current: { projectId: string; matterId: string; receiptId: string; seqs: readonly number[] },
+): boolean {
+  if (!pending) return false;
+  return buildWikiReceiptIdentityKey(pending) === buildWikiReceiptIdentityKey(current);
 }
 
 export type MatterThreadReceipt =
@@ -95,6 +167,7 @@ function aggregateWikiReceiptFiles(revisions: readonly WikiRevisionRecord[]): Ma
           path: ch.relativePath,
           firstSeq: rev.seq,
           lastSeq: rev.seq,
+          seqs: [rev.seq],
           added: ch.linesAdded,
           removed: ch.linesRemoved,
           fileKind: ch.fileKind,
@@ -102,6 +175,10 @@ function aggregateWikiReceiptFiles(revisions: readonly WikiRevisionRecord[]): Ma
       } else {
         prev.firstSeq = Math.min(prev.firstSeq, rev.seq);
         prev.lastSeq = Math.max(prev.lastSeq, rev.seq);
+        if (prev.seqs && !prev.seqs.includes(rev.seq)) {
+          prev.seqs.push(rev.seq);
+          prev.seqs.sort((a, b) => a - b);
+        }
         prev.added += ch.linesAdded;
         prev.removed += ch.linesRemoved;
       }
@@ -113,7 +190,7 @@ function aggregateWikiReceiptFiles(revisions: readonly WikiRevisionRecord[]): Ma
 function buildWikiUpdateReceiptFromGroup(
   group: readonly WikiRevisionRecord[],
   projectId: string | undefined,
-  latestUndoableSeq: number,
+  latestSeqByPath: ReadonlyMap<string, number> | number,
   idPrefix = "receipt:wiki",
 ): WikiUpdateReceipt | null {
   if (group.length === 0) return null;
@@ -123,6 +200,15 @@ function buildWikiUpdateReceiptFromGroup(
   const effectiveProjectId = projectId || lastRev.projectId;
   const files = aggregateWikiReceiptFiles(sorted);
   if (files.length === 0 || !effectiveProjectId) return null;
+  // A receipt's scoped "撤销" button is enabled only when every file listed in this
+  // receipt is still at the latest revision in the matter (neither superseded by a
+  // later edit nor already reverted by a later rollback of that file).
+  const isRevertable = typeof latestSeqByPath === "number"
+    ? (latestSeqByPath > 0 && lastRev.seq === latestSeqByPath)
+    : files.every((f) => {
+        const latest = latestSeqByPath.get(f.path) ?? 0;
+        return latest > 0 && f.lastSeq === latest;
+      });
   return {
     kind: "wiki_update",
     id: `${idPrefix}:${firstRev.seq}-${lastRev.seq}`,
@@ -133,7 +219,7 @@ function buildWikiUpdateReceiptFromGroup(
     revisionCount: sorted.length,
     revisions: sorted,
     files,
-    isLatestWikiGroup: latestUndoableSeq > 0 && lastRev.seq === latestUndoableSeq,
+    isLatestWikiGroup: isRevertable,
   };
 }
 
@@ -148,42 +234,75 @@ export function mergeWikiUpdateReceipts(
   if (receipts.length === 1) return receipts[0]!;
   const revByKey = new Map<string, WikiRevisionRecord>();
   let projectId = "";
-  let hasLatest = false;
+  const allRevertable = receipts.every((r) => r.isLatestWikiGroup);
   for (const r of receipts) {
     if (!projectId && r.projectId) projectId = r.projectId;
-    if (r.isLatestWikiGroup) hasLatest = true;
     for (const rev of r.revisions) {
       revByKey.set(`${rev.seq}:${rev.id}`, rev);
     }
   }
   const mergedRevs = [...revByKey.values()].sort((a, b) => a.seq - b.seq || a.createdAt - b.createdAt);
   if (mergedRevs.length === 0) return null;
+  const latestSeqByPath = new Map<string, number>();
+  for (const rev of mergedRevs) {
+    for (const ch of rev.changes) {
+      latestSeqByPath.set(ch.relativePath, Math.max(latestSeqByPath.get(ch.relativePath) ?? 0, rev.seq));
+    }
+  }
   const built = buildWikiUpdateReceiptFromGroup(
     mergedRevs,
     projectId || undefined,
-    hasLatest ? mergedRevs[mergedRevs.length - 1]!.seq : 0,
+    allRevertable ? latestSeqByPath : 0,
     "receipt:wiki-merged",
   );
   return built;
 }
 
+function isRevisionActiveAfterPathRollbacks(
+  rev: WikiRevisionRecord,
+  latestRollbackSeqByPath: ReadonlyMap<string, number>,
+): boolean {
+  if (rev.actorType === "rollback" || rev.changes.length === 0) return false;
+  return rev.changes.some((ch) => rev.seq > (latestRollbackSeqByPath.get(ch.relativePath) ?? 0));
+}
+
 /**
  * Lightweight summary for the right-sidebar Wiki tab badge and unread status dot.
- * Uses only the raw matter revisions + dismiss watermark so it can be computed
- * before full thread layout.
+ * Accepts either a precomputed `MatterWikiPresentationModel` (preferred single source of truth)
+ * or raw revisions as a fallback before thread layout.
  */
 export function summarizeMatterWikiSidebarBadge(input: {
   revisions: readonly WikiRevisionRecord[];
+  presentation?: MatterWikiPresentationModel | null;
   dismissedAsyncSeq?: number;
 }): MatterWikiSidebarSummary {
-  const { revisions, dismissedAsyncSeq = 0 } = input;
+  const { revisions, presentation, dismissedAsyncSeq = 0 } = input;
+  if (presentation) {
+    const latestReceipt = presentation.asyncStatus?.latestReceipt;
+    const latestAsyncSeq = presentation.asyncStatus?.latestAsyncSeq ?? 0;
+    const hasUnreadAsyncUpdate = Boolean(
+      latestReceipt
+      && latestReceipt.kind === "wiki_update"
+      && latestAsyncSeq > dismissedAsyncSeq,
+    );
+    return {
+      matterUpdateCount: presentation.matterUpdateCount,
+      latestAsyncSeq,
+      hasUnreadAsyncUpdate,
+    };
+  }
   if (revisions.length === 0) {
     return { matterUpdateCount: 0, latestAsyncSeq: 0, hasUnreadAsyncUpdate: false };
   }
-  let latestRollbackSeq = 0;
+  const latestRollbackSeqByPath = new Map<string, number>();
   for (const rev of revisions) {
     if (rev.actorType === "rollback") {
-      latestRollbackSeq = Math.max(latestRollbackSeq, rev.seq);
+      for (const ch of rev.changes) {
+        latestRollbackSeqByPath.set(
+          ch.relativePath,
+          Math.max(latestRollbackSeqByPath.get(ch.relativePath) ?? 0, rev.seq),
+        );
+      }
     }
   }
   let matterUpdateCount = 0;
@@ -194,13 +313,10 @@ export function summarizeMatterWikiSidebarBadge(input: {
     if (isAsyncCandidate) {
       latestAsyncAnySeq = Math.max(latestAsyncAnySeq, rev.seq);
     }
-    if (rev.actorType === "rollback") continue;
-    if (rev.changes.length === 0) continue;
-    if (rev.seq > latestRollbackSeq) {
-      matterUpdateCount += 1;
-      if (isAsyncCandidate) {
-        latestAsyncUpdateSeq = Math.max(latestAsyncUpdateSeq, rev.seq);
-      }
+    if (!isRevisionActiveAfterPathRollbacks(rev, latestRollbackSeqByPath)) continue;
+    matterUpdateCount += 1;
+    if (isAsyncCandidate) {
+      latestAsyncUpdateSeq = Math.max(latestAsyncUpdateSeq, rev.seq);
     }
   }
   return {
@@ -238,6 +354,8 @@ export function partitionMatterWikiReceipts(input: {
   presentationCtx?: MatterTimelinePresentationContext;
   wikiCurating?: boolean;
   hasUnloadedHistory?: boolean;
+  /** Optional pagination gap window `[since, until)` for jumps into older history. */
+  gap?: { since: number; until: number } | null;
   actionWindowPredicate?: (at: number) => boolean;
   asyncGroupWindowMs?: number;
 }): MatterWikiPresentationModel {
@@ -252,6 +370,7 @@ export function partitionMatterWikiReceipts(input: {
     presentationCtx,
     wikiCurating = false,
     hasUnloadedHistory = false,
+    gap = null,
     actionWindowPredicate,
     asyncGroupWindowMs = 120_000,
   } = input;
@@ -259,9 +378,11 @@ export function partitionMatterWikiReceipts(input: {
   const ownerEntryByRunId = new Map<string, string>();
   const ownerEntryByTaskId = new Map<string, string>();
   const resolvedRootRunId = runsByTask[rootTaskId]?.runId ?? rootRunId;
+  const ctx: MatterTimelinePresentationContext = presentationCtx ?? { rootTaskId };
 
-  // Pass 1: primary turn ownership (root turns, follow-up turns, subtask completion turns).
-  // `run_segment` entries are intentionally skipped so explicit writes attach cleanly to the turn body.
+  // Pass 1: primary turn ownership (root turns, visible followup turns, visible subtask turns).
+  // `run_segment` entries and timeline items rendered as `system_notice` / `hidden` / `user_bubble`
+  // are skipped so explicit writes are never bound to a row that cannot render inline receipts.
   for (const entry of entries) {
     if (entry.kind === "root_report" || entry.kind === "root_terminal" || entry.kind === "root_interim") {
       if (resolvedRootRunId) ownerEntryByRunId.set(resolvedRootRunId, entry.id);
@@ -273,6 +394,10 @@ export function partitionMatterWikiReceipts(input: {
     const item = entry.item;
     const taskId = item.taskId;
     if (!taskId) continue;
+    const presentation = classifyMatterTimelineItem(item, ctx);
+    if (presentation.kind !== "followup" && presentation.kind !== "agent_message") {
+      continue;
+    }
     if (item.kind === "followup") {
       const runId = runsByTask[taskId]?.runId;
       if (runId) ownerEntryByRunId.set(runId, entry.id);
@@ -293,7 +418,6 @@ export function partitionMatterWikiReceipts(input: {
   // Pass 2: secondary ownership for visible subtask agent_message entries.
   const secondaryOwnerByRunId = new Map<string, string>();
   const secondaryOwnerByTaskId = new Map<string, string>();
-  const ctx: MatterTimelinePresentationContext = presentationCtx ?? { rootTaskId };
   for (const entry of entries) {
     if (entry.kind !== "timeline" || !entry.item) continue;
     const item = entry.item;
@@ -325,21 +449,26 @@ export function partitionMatterWikiReceipts(input: {
   if (!Number.isFinite(earliestLoadedEntryAt)) earliestLoadedEntryAt = 0;
 
   const sortedRevs = [...revisions].sort((a, b) => a.createdAt - b.createdAt || a.seq - b.seq);
-  let latestRollbackSeq = 0;
-  let latestNonRollbackSeq = 0;
+  const latestSeqByPath = new Map<string, number>();
+  const latestRollbackSeqByPath = new Map<string, number>();
+  let latestActiveMatterSeq = 0;
   for (const rev of sortedRevs) {
-    if (rev.actorType === "rollback") {
-      latestRollbackSeq = Math.max(latestRollbackSeq, rev.seq);
-    } else if (rev.changes.length > 0) {
-      latestNonRollbackSeq = Math.max(latestNonRollbackSeq, rev.seq);
+    for (const ch of rev.changes) {
+      latestSeqByPath.set(ch.relativePath, Math.max(latestSeqByPath.get(ch.relativePath) ?? 0, rev.seq));
+      if (rev.actorType === "rollback") {
+        latestRollbackSeqByPath.set(
+          ch.relativePath,
+          Math.max(latestRollbackSeqByPath.get(ch.relativePath) ?? 0, rev.seq),
+        );
+      }
     }
   }
-  const latestUndoableSeq = latestNonRollbackSeq > latestRollbackSeq ? latestNonRollbackSeq : 0;
 
   let matterUpdateCount = 0;
   for (const rev of sortedRevs) {
-    if (rev.actorType !== "rollback" && rev.changes.length > 0 && rev.seq > latestRollbackSeq) {
+    if (isRevisionActiveAfterPathRollbacks(rev, latestRollbackSeqByPath)) {
       matterUpdateCount += 1;
+      latestActiveMatterSeq = Math.max(latestActiveMatterSeq, rev.seq);
     }
   }
 
@@ -359,14 +488,11 @@ export function partitionMatterWikiReceipts(input: {
         explicitRevsByEntryId.set(ownerEntryId, list);
         continue;
       }
-      // If older history pages haven't been loaded yet, keep earlier turn-bound
-      // agent writes out of the async dock until their owning turn is paginated in.
-      if (
-        hasUnloadedHistory
-        && (runKey || taskKey)
-        && earliestLoadedEntryAt > 0
-        && rev.createdAt < earliestLoadedEntryAt
-      ) {
+      // If older pages or a middle pagination gap are unloaded, keep turn-bound
+      // agent writes from those unloaded slices out of the async dock until loaded.
+      const inEarlierUnloadedSlice = hasUnloadedHistory && earliestLoadedEntryAt > 0 && rev.createdAt < earliestLoadedEntryAt;
+      const inGapUnloadedSlice = Boolean(gap && rev.createdAt >= gap.since && rev.createdAt < gap.until);
+      if ((runKey || taskKey) && (inEarlierUnloadedSlice || inGapUnloadedSlice)) {
         continue;
       }
       asyncRevisions.push(rev);
@@ -377,7 +503,7 @@ export function partitionMatterWikiReceipts(input: {
 
   const inlineByEntryId = new Map<string, WikiUpdateReceipt[]>();
   for (const [entryId, entryRevs] of explicitRevsByEntryId) {
-    const receipt = buildWikiUpdateReceiptFromGroup(entryRevs, projectId, latestUndoableSeq, "receipt:wiki-inline");
+    const receipt = buildWikiUpdateReceiptFromGroup(entryRevs, projectId, latestSeqByPath, "receipt:wiki-inline");
     if (receipt) {
       inlineByEntryId.set(entryId, [receipt]);
     }
@@ -387,7 +513,7 @@ export function partitionMatterWikiReceipts(input: {
   const asyncReceipts: Array<WikiUpdateReceipt | WikiRollbackReceipt> = [];
   let currentAsyncGroup: WikiRevisionRecord[] = [];
   const flushAsyncGroup = () => {
-    const built = buildWikiUpdateReceiptFromGroup(currentAsyncGroup, projectId, latestUndoableSeq, "receipt:wiki-async");
+    const built = buildWikiUpdateReceiptFromGroup(currentAsyncGroup, projectId, latestSeqByPath, "receipt:wiki-async");
     if (built) asyncReceipts.push(built);
     currentAsyncGroup = [];
   };
@@ -427,7 +553,7 @@ export function partitionMatterWikiReceipts(input: {
     ? asyncReceipts[asyncReceipts.length - 1]
     : undefined;
   const asyncGroupCount = asyncReceipts.reduce(
-    (count, r) => count + (r.kind === "wiki_update" && r.lastSeq > latestRollbackSeq ? 1 : 0),
+    (count, r) => count + (r.kind === "wiki_update" && r.revisions.some((rev) => isRevisionActiveAfterPathRollbacks(rev, latestRollbackSeqByPath)) ? 1 : 0),
     0,
   );
   const latestAsyncSeq = latestAsyncReceipt
@@ -469,7 +595,7 @@ export function partitionMatterWikiReceipts(input: {
     asyncStatus,
     streamReceipts,
     matterUpdateCount,
-    latestMatterSeq: latestUndoableSeq,
+    latestMatterSeq: latestActiveMatterSeq,
   };
 }
 

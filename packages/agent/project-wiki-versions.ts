@@ -1879,15 +1879,24 @@ export class ProjectWikiVersionStore {
     orgWorkspaceDir: string;
     project: TaskProject;
     matterId: string;
+    seqs?: readonly number[];
+    expectedCurrentSeqs?: Readonly<Record<string, number>>;
     force?: boolean;
     provenance?: Partial<WikiMutationProvenance>;
     now?: number;
   }): WikiMatterRollbackResult {
-    const revisions = this.listRevisions({
+    const allRevisions = this.listRevisions({
       projectId: params.project.id,
       matterId: params.matterId,
       limit: 100,
     }).sort((a, b) => a.seq - b.seq);
+
+    const requestedSeqs = params.seqs?.length
+      ? new Set(params.seqs.filter((s) => Number.isInteger(s) && s > 0))
+      : null;
+    const revisions = requestedSeqs && requestedSeqs.size > 0
+      ? allRevisions.filter((r) => r.actorType !== "rollback" && requestedSeqs.has(r.seq))
+      : allRevisions;
 
     if (revisions.length === 0) {
       return { ok: true, conflicts: [], rolledBackPaths: [], skippedAssetPaths: [] };
@@ -1923,8 +1932,17 @@ export class ProjectWikiVersionStore {
       }
     }
 
-    if (conflicts.length > 0 && !params.force) {
-      return { ok: false, conflicts, rolledBackPaths: [], skippedAssetPaths: [] };
+    if (conflicts.length > 0) {
+      if (!params.force) {
+        return { ok: false, conflicts, rolledBackPaths: [], skippedAssetPaths: [] };
+      }
+      if (params.expectedCurrentSeqs) {
+        const expected = params.expectedCurrentSeqs;
+        const staleOrUnexpected = conflicts.some((c) => expected[c.relativePath] !== c.currentSeq);
+        if (staleOrUnexpected) {
+          return { ok: false, conflicts, rolledBackPaths: [], skippedAssetPaths: [] };
+        }
+      }
     }
 
     const mutations: WikiPlannedMutation[] = [];
@@ -1955,6 +1973,10 @@ export class ProjectWikiVersionStore {
       return { ok: true, conflicts, rolledBackPaths: [], skippedAssetPaths };
     }
 
+    const defaultReason = requestedSeqs && requestedSeqs.size > 0
+      ? `撤销任务 ${params.matterId} 的资料库修订（${[...requestedSeqs].sort((a, b) => a - b).map((s) => `v${s}`).join("、")}）`
+      : `撤销任务 ${params.matterId} 对项目资料库的改动`;
+
     const commit = this.applyChangeset({
       orgWorkspaceDir: params.orgWorkspaceDir,
       project: params.project,
@@ -1964,7 +1986,7 @@ export class ProjectWikiVersionStore {
         trustLevel: 3,
         matterId: params.matterId,
         rollbackOfSeq: revisions[revisions.length - 1]!.seq,
-        reason: params.provenance?.reason?.trim() || `撤销任务 ${params.matterId} 对项目资料库的改动`,
+        reason: params.provenance?.reason?.trim() || defaultReason,
         ...(params.provenance?.actorId ? { actorId: params.provenance.actorId } : {}),
       },
       now: params.now,

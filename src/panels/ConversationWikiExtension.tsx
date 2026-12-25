@@ -33,6 +33,7 @@ function WikiSidebarSession({ open, children }: { open: boolean; children: React
 
 export interface UseConversationWikiExtensionOptions {
   project: TaskProject | null;
+  matterId?: string;
   revealRequest?: ProjectWikiRevealRequest | null;
   matterWikiUpdateCount?: number;
   hasUnreadAsyncWikiUpdate?: boolean;
@@ -45,6 +46,7 @@ export interface UseConversationWikiExtensionOptions {
 
 export function useConversationWikiExtension({
   project,
+  matterId,
   revealRequest,
   matterWikiUpdateCount,
   hasUnreadAsyncWikiUpdate,
@@ -209,6 +211,7 @@ export function useConversationWikiExtension({
           <WikiSidebarSession key={project.id} open={open && active}>
             <ProjectWikiView
               project={project}
+              matterId={matterId}
               sidebarMode={isSplitView ? "split" : "compact"}
               active={open && active}
               revealRequest={active && revealRequest?.projectId === project.id ? revealRequest : null}
@@ -226,6 +229,7 @@ export function useConversationWikiExtension({
     };
   }, [
     project,
+    matterId,
     activeView,
     activeViewsByTab,
     matterWikiUpdateCount,
