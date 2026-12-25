@@ -590,6 +590,10 @@ test("parseCodexMcpElicitationParams and buildCodexMcpElicitationResponse handle
     buildCodexMcpElicitationResponse(cua, { status: "rejected", chosenOptionId: "decline" }),
     { action: "decline", content: null, _meta: null },
   );
+  assert.deepEqual(
+    buildCodexMcpElicitationResponse(cua, { status: "rejected", chosenOptionId: "cancel" }),
+    { action: "decline", content: null, _meta: null },
+  );
 
   // URL mode cannot be blindly auto-persisted
   const urlReq = parseCodexMcpElicitationParams({
@@ -1078,6 +1082,7 @@ test("Codex App Server applies low effort in quickMode (with fallback), appends 
   assert.equal(CODEX_EXECUTION_EFFICIENCY_GUIDANCE.includes("退避"), false, "Codex addendum should not encourage unbounded backoff");
   assert.equal(composeCodexDeveloperInstructions(normalDev, false), normalDev, "efficiency guidance must be idempotent");
   assert.equal(composeCodexDeveloperInstructions("BASE_ROLE", true), "BASE_ROLE", "quickMode must skip efficiency block");
+  assert.equal(composeCodexDeveloperInstructions("BASE_ROLE", false, "readonly"), "BASE_ROLE", "readonly must skip async_command_start efficiency block");
 
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-quick-effort-");
   trackChildProcesses(t, dir, onCleanup);
@@ -1247,4 +1252,75 @@ rl.on("line", (line) => {
   assert.equal(permissionRequests[0].detail.inWorkspaceEdit, true);
   assert.equal(permissionRequests[0].detail.staticAutoApproveDecision, "allow");
   assert.match(permissionRequests[0].title, /允许 Codex 修改工作区文件/);
+});
+
+test("Codex App Server conveys rejection note via turn/steer when declining v2 command approval", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-decline-note-");
+  trackChildProcesses(t, dir, onCleanup);
+
+  const mockCodex = join(dir, "mock-codex-decline-note.mjs");
+  writeFileSync(mockCodex, `#!/usr/bin/env node
+import readline from "node:readline";
+const rl = readline.createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+
+let decision = null;
+let steerText = null;
+function maybeFinish() {
+  if (!decision || !steerText) return;
+  send({
+    jsonrpc: "2.0",
+    method: "item/agentMessage/delta",
+    params: { threadId: "thr-note", turnId: "turn-note", itemId: "m-1", delta: JSON.stringify({ decision, steerText }) },
+  });
+  send({
+    jsonrpc: "2.0",
+    method: "turn/completed",
+    params: { threadId: "thr-note", turn: { id: "turn-note", status: "completed", items: [], error: null } },
+  });
+}
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { userAgent: "codex/test" } });
+  } else if (msg.method === "thread/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { thread: { id: "thr-note" }, model: "gpt-test" } });
+  } else if (msg.method === "turn/start") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { turn: { id: "turn-note", status: "inProgress", items: [] } } });
+    send({ jsonrpc: "2.0", method: "turn/started", params: { threadId: "thr-note", turn: { id: "turn-note", status: "inProgress", items: [] } } });
+    send({
+      jsonrpc: "2.0",
+      id: "req-decline-1",
+      method: "item/commandExecution/requestApproval",
+      params: { threadId: "thr-note", turnId: "turn-note", itemId: "cmd-1", command: "rm -rf dist", cwd: process.cwd() },
+    });
+  } else if (msg.id === "req-decline-1") {
+    decision = msg.result?.decision;
+    maybeFinish();
+  } else if (msg.method === "turn/steer") {
+    steerText = msg.params?.input?.[0]?.text ?? "";
+    send({ jsonrpc: "2.0", id: msg.id, result: { turnId: "turn-note" } });
+    maybeFinish();
+  }
+});
+`, { mode: 0o755 });
+
+  const events = [];
+  const { options } = makeBaseOptions(dir, mockCodex, {
+    request: {
+      onPermissionRequest: async () => ({
+        status: "rejected",
+        chosenOptionId: "decline",
+        note: "不要删 dist，直接读取构建日志",
+      }),
+    },
+  });
+  await runCodexViaAppServer(options, (e) => events.push(e));
+
+  const completed = events.find((e) => e.type === "completed");
+  assert.ok(completed, "expected turn to complete after decline + steer");
+  const payload = JSON.parse(completed.finalText);
+  assert.equal(payload.decision, "decline");
+  assert.match(payload.steerText, /不要删 dist，直接读取构建日志/);
 });

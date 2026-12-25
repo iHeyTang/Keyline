@@ -2244,7 +2244,12 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
   const parts: string[] = [];
   const trimmedSystem = request.systemContext.trim();
   if (trimmedSystem) parts.push(trimmedSystem);
-  if (!request.privateChatTaskRouting && !trimmedSystem.includes("【执行与上下文效率规范】")) {
+  const effectiveSafetyMode = request.executionSafetyMode ?? request.agent?.executionSafetyMode;
+  if (
+    !request.privateChatTaskRouting
+    && effectiveSafetyMode !== "readonly"
+    && !trimmedSystem.includes("【执行与上下文效率规范】")
+  ) {
     parts.push(SHARED_EXECUTION_EFFICIENCY_GUIDANCE);
   }
   parts.push(`Agent workspace (current working directory): ${request.cwd}`);
@@ -3893,6 +3898,14 @@ export function classifyAcpPermissionRequest(
   });
 }
 
+interface AcpRejectionFeedback {
+  kind: "user" | "policy";
+  title: string;
+  reason: string;
+  note?: string;
+  toolCallId?: string;
+}
+
 interface AcpActiveTurn {
   emit: (event: RuntimeEvent) => void;
   request: RuntimeLaunchRequest;
@@ -3910,6 +3923,8 @@ interface AcpActiveTurn {
   pendingPermissions: Map<string, BrokerPendingPermissionBinding>;
   lastUserRejectedTitle?: string;
   lastPolicyRejectedTitle?: string;
+  lastRejection?: AcpRejectionFeedback;
+  pendingRejectionFeedback?: AcpRejectionFeedback;
   mixedQaRetry?: { note: string; toolCallId?: string };
   permissionDetached?: boolean;
   permissionCallbackError?: string;
@@ -3919,6 +3934,33 @@ interface AcpActiveTurn {
   resumeTimeout: () => void;
   touchTimeout: () => void;
   sessionId: () => string;
+}
+
+const MAX_ACP_REJECTION_CONTINUATIONS = 2;
+
+function buildAcpRejectionContinuationPrompt(
+  feedback: AcpRejectionFeedback,
+  opts?: { quickMode?: boolean },
+): string {
+  const safeTitle = boundText(feedback.title, 160);
+  if (opts?.quickMode) {
+    return [
+      `[Keyline 工具执行反馈] 调用「${safeTitle}」已被安全策略拒绝，未执行（原因：${feedback.reason}）。`,
+      "请不要调用任何工具，直接根据已有上下文输出最终文本结果。",
+    ].join("\n");
+  }
+  if (feedback.kind === "user") {
+    return [
+      `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被用户拒绝，未执行。`,
+      ...(feedback.note ? [`用户附言：${boundText(feedback.note, 500)}`] : []),
+      "请不要原样重复发起该被拒绝的操作。请结合用户意愿自行决定下一步：按用户要求调整方案、改用其他无需该操作的方式继续完成，或向用户清楚说明无法继续的原因与可选方案。",
+    ].join("\n");
+  }
+  return [
+    `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被安全策略拒绝，未执行。`,
+    `拒绝原因：${feedback.reason}`,
+    "请不要原样重复该被拒绝的调用。请基于当前上下文自行决定下一步：改用当前允许的替代方式（例如只读方式或直接读取文件）、跳过该步骤继续其余工作，或直接向用户说明限制与原因。",
+  ].join("\n");
 }
 
 interface AcpPooledProcess {
@@ -4198,7 +4240,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           switch (action.type) {
             case "text_delta":
               turn.flushThought();
-              turn.rejectedWithoutFollowup = false;
+              if (action.text.trim()) {
+                turn.rejectedWithoutFollowup = false;
+                turn.pendingRejectionFeedback = undefined;
+              }
               turn.collectedText = boundText(turn.collectedText + action.text, MAX_OUTPUT_BYTES);
               turn.emit({ type: "text_delta", text: action.text });
               break;
@@ -4411,6 +4456,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           let rejectedByPolicy = false;
           let detachedDecision = false;
           let callbackError: string | undefined;
+          let rejectionNote: string | undefined;
+          let policyRejectionReason: string | undefined;
 
           try {
             if (splitNote) {
@@ -4420,6 +4467,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             } else if (classified.decision === "reject") {
               approved = false;
               rejectedByPolicy = true;
+              policyRejectionReason = effectiveSafetyMode === "readonly"
+                ? (turn.request.privateChatTaskRouting
+                  ? "当前处于伙伴私聊只读边界（readonly），禁止直接执行命令或写操作；如需推进需要修改或运行命令的任务，请调用 matter_create 转入后台任务，或改用只读方式直接回答。"
+                  : "当前任务或伙伴处于只读安全模式（readonly），禁止执行写操作、修改工作区或启动后台命令。")
+                : "当前安全策略不允许执行该操作。";
             } else if (isKeylineNativeOrPlugin && classified.decision === "allow") {
               // Keyline's own LocalMcpBridge enforces host-side permissions & approval cards directly.
               approved = true;
@@ -4485,6 +4537,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 if (detachedDecision) turn.permissionDetached = true;
                 if (!approved && !detachedDecision && !turn.request.signal.aborted) {
                   rejectedByUser = true;
+                  rejectionNote = decision.note?.trim() || undefined;
                 }
               } finally {
                 if (!detachedForRestartDecision && !turn.detachedForRestart && !entry.detachedForRestart) {
@@ -4493,9 +4546,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               }
             } else if (manualRemoval) {
               rejectedByPolicy = true;
+              policyRejectionReason = "当前非交互安全策略禁止自动删除缺少本轮独占临时文件凭据的目标。";
             } else {
               approved = classified.decision === "allow" && !deferToAiReviewer;
-              if (!approved) rejectedByPolicy = true;
+              if (!approved) {
+                rejectedByPolicy = true;
+                policyRejectionReason = effectiveSafetyMode === "readonly"
+                  ? "当前任务或伙伴处于只读安全模式（readonly），禁止执行写操作或外部命令。"
+                  : "当前非交互运行环境不支持弹窗审批，安全策略拒绝了该受限操作。";
+              }
             }
           } catch (err) {
             turn.pendingPermissions.delete(String(rpcId));
@@ -4513,6 +4572,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
           if (approved) {
             turn.rejectedWithoutFollowup = false;
+            turn.pendingRejectionFeedback = undefined;
           } else {
             // Clear stale pre-tool narration so a rejected action is never presented as completed
             // if the ACP agent ends/cancels the turn without producing a post-rejection reply.
@@ -4523,10 +4583,28 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             }
             if (rejectedByUser) {
               turn.lastUserRejectedTitle = approvalTitle;
+              const feedback: AcpRejectionFeedback = {
+                kind: "user",
+                title: approvalTitle,
+                reason: rejectionNote || "用户拒绝了本次操作。",
+                ...(rejectionNote ? { note: rejectionNote } : {}),
+                ...(toolCallId ? { toolCallId } : {}),
+              };
+              turn.lastRejection = feedback;
+              turn.pendingRejectionFeedback = feedback;
             } else if (splitNote && rejectedByPolicy) {
               turn.mixedQaRetry = { note: splitNote, toolCallId };
             } else if (rejectedByPolicy) {
               turn.lastPolicyRejectedTitle = approvalTitle;
+              const reason = policyRejectionReason || "当前安全策略不允许执行该操作。";
+              const feedback: AcpRejectionFeedback = {
+                kind: "policy",
+                title: approvalTitle,
+                reason,
+                ...(toolCallId ? { toolCallId } : {}),
+              };
+              turn.lastRejection = feedback;
+              turn.pendingRejectionFeedback = feedback;
             } else if (callbackError) {
               turn.permissionCallbackError = callbackError;
             }
@@ -5122,6 +5200,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 const sessionAllow = isSessionApprovalChoice(decision);
                 if (approved) {
                   turn.rejectedWithoutFollowup = false;
+                  turn.pendingRejectionFeedback = undefined;
                   if (sessionAllow && binding.permGroupKey && binding.canSession !== false) {
                     const sk = activeSessionId || "__default__";
                     let set = entry.sessionAllowedKeys.get(sk);
@@ -5136,7 +5215,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                   turn.rejectedWithoutFollowup = true;
                   if (binding.toolCallId) turn.rejectedToolCallIds.add(binding.toolCallId);
                   if (!decision.detached && !request.signal.aborted) {
+                    const note = decision.note?.trim() || undefined;
                     turn.lastUserRejectedTitle = binding.approvalTitle;
+                    const feedback: AcpRejectionFeedback = {
+                      kind: "user",
+                      title: binding.approvalTitle,
+                      reason: note || "用户拒绝了本次操作。",
+                      ...(note ? { note } : {}),
+                      ...(binding.toolCallId ? { toolCallId: binding.toolCallId } : {}),
+                    };
+                    turn.lastRejection = feedback;
+                    turn.pendingRejectionFeedback = feedback;
                   }
                 }
                 this.sendAcpPermissionOutcome(entry, binding.rpcId, {
@@ -5345,6 +5434,20 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         result = await promptActiveSession(promptBlocks);
       }
 
+      const closeOrphanedRejectedTools = () => {
+        for (const rejectedId of turn.rejectedToolCallIds) {
+          if (turn.openToolCallIds.has(rejectedId)) {
+            turn.openToolCallIds.delete(rejectedId);
+            emit({
+              type: "tool_end",
+              id: rejectedId,
+              status: "failed",
+              error: "操作已被拒绝",
+            });
+          }
+        }
+      };
+
       // ACP's permission outcome only returns the selected option. Older
       // agents may end the prompt without seeing why this command was refused.
       // Give the same authorized turn one chance to split its remaining work.
@@ -5359,6 +5462,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           "沿用当前会话里已完成的工作，只继续原任务中尚未完成的操作。保持步骤的原有顺序和依赖。",
           "如果必须先删除，先提交单独的删除请求，等待批准后再继续。已经完成的操作无需重做。",
         ].join("\n");
+        closeOrphanedRejectedTools();
         turn.collectedText = "";
         turn.fallbackLastText = "";
         try {
@@ -5373,22 +5477,63 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         }
       }
 
+      // ACP's permission protocol has no denial-reason / user-note field, and engines such as
+      // AGY immediately terminate `session/prompt` with `stopReason: "cancelled"` after a rejection.
+      // Instead of hard-stopping at the harness layer, hand the structured rejection feedback back
+      // to the same ACP session so the agent itself can adapt, work around, or explain to the user.
+      let rejectionContinuations = 0;
+      while (rejectionContinuations < MAX_ACP_REJECTION_CONTINUATIONS) {
+        const feedback = turn.pendingRejectionFeedback;
+        const currentDirectReply = (typeof result?.text === "string" && result.text.trim())
+          || turn.collectedText.trim()
+          || "";
+        if (
+          !feedback
+          || currentDirectReply
+          || turn.mixedQaRetry
+          || !["cancelled", "canceled", "end_turn"].includes(acpPromptStopReason(result))
+          || !entry.alive
+          || entry.activeTurn !== turn
+          || !activeSessionId
+          || request.signal.aborted
+          || timedOut
+          || entry.detachedForRestart
+          || turn.detachedForRestart
+          || turn.permissionDetached
+          || turn.pendingPermissions.size > 0
+          || ![...turn.openToolCallIds].every(id => turn.rejectedToolCallIds.has(id))
+        ) {
+          break;
+        }
+        rejectionContinuations += 1;
+        closeOrphanedRejectedTools();
+        turn.flushThought();
+        turn.pendingRejectionFeedback = undefined;
+        turn.rejectedWithoutFollowup = false;
+        turn.collectedText = "";
+        turn.fallbackLastText = "";
+        const previousUsage = extractAcpUsage(result);
+        const continuationText = buildAcpRejectionContinuationPrompt(feedback, { quickMode: request.quickMode });
+        try {
+          const resumed = await promptActiveSession([{ type: "text", text: continuationText }]);
+          if (previousUsage && !entry.detachedForRestart && !turn.detachedForRestart) {
+            emit({ type: "usage", usage: previousUsage });
+          }
+          result = resumed;
+        } catch (error) {
+          if (request.signal.aborted || timedOut || entry.detachedForRestart || turn.detachedForRestart) {
+            throw error;
+          }
+          turn.rejectedWithoutFollowup = true;
+          break;
+        }
+      }
+
       if (entry.detachedForRestart || turn.detachedForRestart || result?.__detachedForRestart === true) {
         return;
       }
       turn.flushThought();
-
-      for (const rejectedId of turn.rejectedToolCallIds) {
-        if (turn.openToolCallIds.has(rejectedId)) {
-          turn.openToolCallIds.delete(rejectedId);
-          emit({
-            type: "tool_end",
-            id: rejectedId,
-            status: "failed",
-            error: "操作已被拒绝",
-          });
-        }
-      }
+      closeOrphanedRejectedTools();
 
       const resultUsage = extractAcpUsage(result);
       if (resultUsage) emit({ type: "usage", usage: resultUsage });
@@ -5422,6 +5567,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         || turn.collectedText.trim()
         || "";
       const engineLabel = request.provider.name || "执行引擎";
+      const formatRejectionFallback = (kind: "user" | "policy", title: string, reason?: string): string => {
+        const safeTitle = boundText(title, 90);
+        if (kind === "user") {
+          return `已拒绝「${safeTitle}」，执行引擎未继续输出后续答复。如需调整方案，请直接告诉我。`;
+        }
+        return reason
+          ? `当前安全策略已拒绝「${safeTitle}」（${reason}），且执行引擎未继续输出后续答复。`
+          : `当前安全策略已拒绝「${safeTitle}」，且执行引擎未继续输出后续答复。`;
+      };
 
       if (stopReason === "cancelled" || stopReason === "canceled") {
         if (directReplyText) {
@@ -5429,11 +5583,19 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           emit({ type: "completed", finalText: directReplyText });
           return;
         }
+        if (turn.lastRejection) {
+          recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+          emit({
+            type: "completed",
+            finalText: formatRejectionFallback(turn.lastRejection.kind, turn.lastRejection.title, turn.lastRejection.reason),
+          });
+          return;
+        }
         if (turn.lastUserRejectedTitle) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
           emit({
             type: "completed",
-            finalText: `已拒绝「${boundText(turn.lastUserRejectedTitle, 90)}」，当前执行已停止。如需调整方案，请直接告诉我。`,
+            finalText: formatRejectionFallback("user", turn.lastUserRejectedTitle),
           });
           return;
         }
@@ -5441,7 +5603,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
           emit({
             type: "completed",
-            finalText: `当前安全策略已拒绝「${boundText(turn.lastPolicyRejectedTitle, 90)}」，本次执行已停止。`,
+            finalText: formatRejectionFallback("policy", turn.lastPolicyRejectedTitle),
           });
           return;
         }
@@ -5467,17 +5629,24 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         emit({ type: "completed", finalText: directReplyText });
         return;
       }
+      if ((turn.rejectedWithoutFollowup || rejectionContinuations > 0) && turn.lastRejection) {
+        emit({
+          type: "completed",
+          finalText: formatRejectionFallback(turn.lastRejection.kind, turn.lastRejection.title, turn.lastRejection.reason),
+        });
+        return;
+      }
       if (turn.rejectedWithoutFollowup && turn.lastUserRejectedTitle) {
         emit({
           type: "completed",
-          finalText: `已拒绝「${boundText(turn.lastUserRejectedTitle, 90)}」，当前执行已停止。如需调整方案，请直接告诉我。`,
+          finalText: formatRejectionFallback("user", turn.lastUserRejectedTitle),
         });
         return;
       }
       if (turn.rejectedWithoutFollowup && turn.lastPolicyRejectedTitle) {
         emit({
           type: "completed",
-          finalText: `当前安全策略已拒绝「${boundText(turn.lastPolicyRejectedTitle, 90)}」，本次执行已停止。`,
+          finalText: formatRejectionFallback("policy", turn.lastPolicyRejectedTitle),
         });
         return;
       }

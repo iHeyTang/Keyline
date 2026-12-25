@@ -1464,11 +1464,18 @@ test("System context separation: Claude uses --append-system-prompt + --add-dir,
   assert.ok(sys1.includes("≤30 秒"), "shared discipline caps remote polling interval instead of unbounded backoff");
   assert.equal(sys1.includes("per-turn explicit skill"), false);
 
-  // Non-Codex runtimes (e.g. Claude Code / ACP) receive the exact same shared guidance; quickMode skips it
+  // Non-Codex runtimes (e.g. Claude Code / ACP) receive the exact same shared guidance; quickMode and readonly skip it
   const claudeSys = composeSystemInstructions({ ...baseReq, provider: { id: "rt:claude", preset: "claude" } });
   assert.ok(claudeSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE));
   const quickSys = composeSystemInstructions({ ...baseReq, quickMode: true });
   assert.equal(quickSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), false, "quickMode must omit shared efficiency block");
+  const readonlyReqSys = composeSystemInstructions({ ...baseReq, executionSafetyMode: "readonly" });
+  assert.equal(readonlyReqSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), false, "readonly request must omit async_command_start efficiency block");
+  const readonlyAgentSys = composeSystemInstructions({
+    ...baseReq,
+    agent: { ...baseReq.agent, executionSafetyMode: "readonly" },
+  });
+  assert.equal(readonlyAgentSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), false, "readonly partner must omit async_command_start efficiency block");
 
   const turnOnly = composeTurnPrompt(baseReq, { includeSystemContext: false });
   assert.equal(turnOnly.includes("<available_skills>"), false);
