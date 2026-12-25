@@ -7,6 +7,7 @@ import {
   formatCompactTokens,
   formatRunElapsedDuration,
   parseMediaToolStep,
+  resolveNativeMediaEngineLabel,
   summarizeExecutionTrace,
   type ExecutionStep,
   type ExecutionStepImage,
@@ -26,6 +27,7 @@ import type {
 } from "../../../packages/agent/protocol.ts";
 import { renderHighlightedCode } from "../../shared/code-highlight.tsx";
 import { useI18n } from "../../shared/i18n.ts";
+import { MediaModelIcon } from "../../shared/MediaModelIcon.tsx";
 import { cloudBridge } from "../cloud-bridge.ts";
 import type { MobileToolImageTarget } from "./MobileArtifactPreview.tsx";
 
@@ -69,6 +71,8 @@ export interface MobileTraceProps {
   createdAt?: number;
   updatedAt?: number;
   durationMs?: number;
+  runtimeKind?: Run["runtimeKind"];
+  runtimeProviderId?: string;
   model?: string;
   usage?: RunUsage;
   workstationOnline?: boolean;
@@ -179,6 +183,7 @@ function MobileMediaGlyph({ kind }: { kind: MediaStepCategory }) {
 function MobileTraceStepRow({
   runId,
   step,
+  nativeEngineLabel,
   inline = false,
   workstationOnline = true,
   onPreviewArtifact,
@@ -186,6 +191,7 @@ function MobileTraceStepRow({
 }: {
   runId?: string;
   step: ExecutionStep;
+  nativeEngineLabel?: string;
   inline?: boolean;
   workstationOnline?: boolean;
   onPreviewArtifact?: (artifact: Artifact) => void;
@@ -284,11 +290,12 @@ function MobileTraceStepRow({
         step.status,
         tr,
         step.tool.label,
+        nativeEngineLabel,
       );
       if (reparsed?.meta) return reparsed.meta;
     }
     return step.mediaMeta;
-  }, [step.kind, step.mediaMeta, step.status, step.tool, deferredDetail, effectiveInput, effectiveOutput, tr]);
+  }, [step.kind, step.mediaMeta, step.status, step.tool, deferredDetail, effectiveInput, effectiveOutput, tr, nativeEngineLabel]);
 
   const handleOpenStepImage = (img: ExecutionStepImage) => {
     if (img.kind === "artifact" && img.artifactId && onPreviewArtifact) {
@@ -435,12 +442,20 @@ function MobileTraceStepRow({
     ? (isMediaFailed ? "failed" : isMediaWarnState ? "completed" : step.status)
     : step.status;
   const inlineMediaError = inline && isMediaFailed ? step.error?.trim() : undefined;
+  const isPreviewPrompt = Boolean(isDeferredTool && deferredDetail === undefined);
   const shortJobId = mediaMeta?.jobId
     ? (mediaMeta.jobId.length > 18 ? `${mediaMeta.jobId.slice(0, 18)}…` : mediaMeta.jobId)
     : undefined;
+  const pillProviderPrefix = mediaMeta?.badgeProvider?.trim();
+  const pillModelText = mediaMeta && pillProviderPrefix
+    ? (mediaMeta.modelLabel
+      ?? (mediaMeta.modelBadge.startsWith(`${pillProviderPrefix} · `)
+        ? mediaMeta.modelBadge.slice(pillProviderPrefix.length + 3)
+        : undefined))
+    : undefined;
 
   const handleCopyPrompt = () => {
-    if (!mediaMeta?.promptText || (isDeferredTool && deferredDetail === undefined && loadingDeferred)) return;
+    if (!mediaMeta?.promptText || (isPreviewPrompt && loadingDeferred)) return;
     const writePromise = typeof navigator !== "undefined" && navigator.clipboard?.writeText
       ? navigator.clipboard.writeText(mediaMeta.promptText)
       : Promise.reject(new Error("Clipboard unavailable"));
@@ -471,8 +486,26 @@ function MobileTraceStepRow({
           {step.kind === "command" ? `$ ${step.title}` : step.title}
         </span>
         {mediaMeta && (
-          <span className="m-media-pill" data-media-kind={mediaMeta.kind} title={mediaMeta.providerLabel}>
-            {mediaMeta.modelBadge}
+          <span
+            className="m-media-pill"
+            data-media-kind={mediaMeta.kind}
+            data-provider={mediaMeta.provider}
+            title={mediaMeta.providerLabel}
+          >
+            <span className="m-media-pill-icon" aria-hidden="true">
+              <MediaModelIcon meta={mediaMeta} size={11} />
+            </span>
+            <span className="m-media-pill-text">
+              {pillProviderPrefix && pillModelText ? (
+                <>
+                  <span className="m-media-pill-provider">{pillProviderPrefix}</span>
+                  <span className="m-media-pill-sep" aria-hidden="true">·</span>
+                  <span className="m-media-pill-model">{pillModelText}</span>
+                </>
+              ) : (
+                <span className="m-media-pill-model">{mediaMeta.modelBadge}</span>
+              )}
+            </span>
           </span>
         )}
       </span>
@@ -508,8 +541,9 @@ function MobileTraceStepRow({
     ? formatPrettyJson(effectiveInput)
     : { text: "", isJson: false };
   const outputFormatted = !inline && expanded && showRawPayloads ? formatPrettyJson(effectiveOutput) : { text: "", isJson: false };
+  const showSubtitle = Boolean(step.subtitle && !(inline && mediaMeta));
   const hasSubBlock = Boolean(
-    step.subtitle
+    showSubtitle
     || (step.kind === "file_change" && step.files && step.files.length > 0)
     || (!inline && expanded && (hasImages || hasDetails)),
   );
@@ -541,7 +575,7 @@ function MobileTraceStepRow({
 
       {hasSubBlock && (
         <div className="m-trace-step-sub">
-          {step.subtitle && <div className="m-trace-sub">{step.subtitle}</div>}
+          {showSubtitle && <div className="m-trace-sub">{step.subtitle}</div>}
 
           {step.kind === "file_change" && step.files && step.files.length > 0 && (
             <div className="m-trace-files">
@@ -584,15 +618,20 @@ function MobileTraceStepRow({
                         <button
                           type="button"
                           className="m-dock-link-btn m-media-copy-btn"
+                          disabled={Boolean(isPreviewPrompt && loadingDeferred)}
                           data-copied={copyState === "copied" || undefined}
                           data-copy-error={copyState === "failed" || undefined}
                           onClick={handleCopyPrompt}
                         >
-                          {copyState === "copied"
-                            ? tr("已复制", "Copied")
-                            : copyState === "failed"
-                              ? tr("复制失败", "Copy failed")
-                              : tr("复制", "Copy")}
+                          <span aria-live="polite">
+                            {isPreviewPrompt && loadingDeferred
+                              ? tr("加载全文中…", "Loading…")
+                              : copyState === "copied"
+                                ? (isPreviewPrompt ? tr("已复制摘要", "Preview copied") : tr("已复制", "Copied"))
+                                : copyState === "failed"
+                                  ? tr("复制失败", "Copy failed")
+                                  : (isPreviewPrompt ? tr("复制摘要", "Copy preview") : tr("复制", "Copy"))}
+                          </span>
                         </button>
                       </div>
                       <div className="m-media-prompt">{mediaMeta.promptText}</div>
@@ -687,6 +726,8 @@ export function MobileExecutionTrace({
   createdAt,
   updatedAt,
   durationMs,
+  runtimeKind,
+  runtimeProviderId,
   model,
   usage,
   workstationOnline = true,
@@ -809,6 +850,13 @@ export function MobileExecutionTrace({
     [approvals],
   );
 
+  const nativeEngineLabel = useMemo(
+    () => (typeof resolveNativeMediaEngineLabel === "function"
+      ? resolveNativeMediaEngineLabel({ runtimeProviderId, runtimeKind })
+      : undefined),
+    [runtimeProviderId, runtimeKind],
+  );
+
   const syntheticRun = useMemo<Run>(() => ({
     id: runId ?? "mobile-run",
     channelId: scope && "channelId" in scope ? scope.channelId : "",
@@ -819,14 +867,16 @@ export function MobileExecutionTrace({
     tools: [...effectiveTools],
     thinking: [...effectiveThinking],
     ...(effectiveCliLogCount ? { cliLogCount: effectiveCliLogCount } : {}),
+    ...(runtimeKind ? { runtimeKind } : {}),
+    ...(runtimeProviderId ? { runtimeProviderId } : {}),
     ...(model ? { runtimeModel: model } : {}),
     ...(usage ? { usage } : {}),
     artifacts: [],
-  }), [runId, scope, status, phase, createdAt, updatedAt, durationMs, effectiveTools, effectiveThinking, effectiveCliLogCount, model, usage]);
+  }), [runId, scope, status, phase, createdAt, updatedAt, durationMs, effectiveTools, effectiveThinking, effectiveCliLogCount, runtimeKind, runtimeProviderId, model, usage]);
 
   const parsedTrace = useMemo(
-    () => buildRunExecutionTrace(syntheticRun, undefined, undefined, { approvals: resolvedApprovals, translate: tr }),
-    [syntheticRun, resolvedApprovals, tr],
+    () => buildRunExecutionTrace(syntheticRun, undefined, undefined, { approvals: resolvedApprovals, translate: tr, nativeEngineLabel }),
+    [syntheticRun, resolvedApprovals, tr, nativeEngineLabel],
   );
 
   const visibleSteps = useMemo(
@@ -837,9 +887,9 @@ export function MobileExecutionTrace({
   const pagedMediaSteps = useMemo(() => {
     if (!mediaTools?.length) return [];
     const mediaRun: Run = { ...syntheticRun, tools: [...mediaTools], thinking: [], cliLogCount: 0 };
-    return buildRunExecutionTrace(mediaRun, undefined, undefined, { disableLogStepFallback: true, translate: tr })
+    return buildRunExecutionTrace(mediaRun, undefined, undefined, { disableLogStepFallback: true, translate: tr, nativeEngineLabel })
       .steps.filter((s) => s.kind === "media_gen");
-  }, [mediaTools, syntheticRun, tr]);
+  }, [mediaTools, syntheticRun, tr, nativeEngineLabel]);
 
   const inlineMediaSteps = useMemo(() => {
     const fromVisible = visibleSteps.filter((s) => s.kind === "media_gen");
@@ -930,6 +980,7 @@ export function MobileExecutionTrace({
           key={step.id}
           runId={runId}
           step={step}
+          nativeEngineLabel={nativeEngineLabel}
           workstationOnline={workstationOnline}
           onPreviewArtifact={onPreviewArtifact}
           onPreviewToolImage={onPreviewToolImage}
@@ -949,6 +1000,7 @@ export function MobileExecutionTrace({
           key={`inline:${step.id}`}
           runId={runId}
           step={step}
+          nativeEngineLabel={nativeEngineLabel}
           inline
           workstationOnline={workstationOnline}
           onPreviewArtifact={onPreviewArtifact}

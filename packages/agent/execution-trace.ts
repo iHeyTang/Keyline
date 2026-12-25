@@ -5,6 +5,7 @@ import {
   isMediaToolName,
   MEDIA_TOOL_MAX_PAYLOAD_BYTES,
   parseMediaToolStep,
+  resolveNativeMediaEngineLabel,
   type MediaStepArtifactRef,
   type MediaStepCategory,
   type MediaStepMetadata,
@@ -15,6 +16,7 @@ export {
   classifyMediaStepOutcome,
   isMediaToolName,
   parseMediaToolStep,
+  resolveNativeMediaEngineLabel,
   type MediaStepArtifactRef,
   type MediaStepCategory,
   type MediaStepMetadata,
@@ -1841,6 +1843,7 @@ export function classifyToolExecution(
   tool: ToolExecution,
   fallbackOrder: number,
   tr: ExecutionTraceTranslator = defaultTraceTranslator,
+  nativeEngineLabel?: string,
 ): ExecutionStep {
   const lower = tool.name.trim().toLowerCase();
   const parsedInput = asRecord(tryParseJson(tool.input));
@@ -2046,6 +2049,7 @@ export function classifyToolExecution(
     tool.status,
     tr,
     tool.label,
+    nativeEngineLabel,
   );
   if (mediaStep) {
     const cleanMediaError = extractStructuredMediaErrorMessage(tool.error)
@@ -2116,6 +2120,7 @@ export function parseCliLogsToTrace(
   logs: readonly CliLogRecord[],
   finalReplyText?: string,
   tr: ExecutionTraceTranslator = defaultTraceTranslator,
+  nativeEngineLabel?: string,
 ): ParsedExecutionTrace {
   let sessionId: string | undefined;
   let model: string | undefined;
@@ -2222,7 +2227,7 @@ export function parseCliLogsToTrace(
               startedAt: prevTool?.startedAt ?? entry.createdAt,
               order: prevStep?.order ?? seq,
             };
-            const classified = classifyToolExecution(toolExec, toolExec.order ?? seq, tr);
+            const classified = classifyToolExecution(toolExec, toolExec.order ?? seq, tr, nativeEngineLabel);
             if (existingIdx !== undefined) {
               steps[existingIdx] = classified;
             } else {
@@ -2266,7 +2271,7 @@ export function parseCliLogsToTrace(
               finishedAt: entry.createdAt,
               order: prevStep?.order ?? seq,
             };
-            const classified = classifyToolExecution(mergedTool, mergedTool.order ?? seq, tr);
+            const classified = classifyToolExecution(mergedTool, mergedTool.order ?? seq, tr, nativeEngineLabel);
             if (existingIdx !== undefined) {
               steps[existingIdx] = classified;
             } else {
@@ -2358,9 +2363,18 @@ export function buildRunExecutionTrace(
   run: Run,
   cliLogs?: readonly CliLogRecord[],
   finalReplyText?: string,
-  options?: { disableLogStepFallback?: boolean; approvals?: readonly ApprovalRequest[]; translate?: ExecutionTraceTranslator },
+  options?: {
+    disableLogStepFallback?: boolean;
+    approvals?: readonly ApprovalRequest[];
+    translate?: ExecutionTraceTranslator;
+    nativeEngineLabel?: string;
+  },
 ): ParsedExecutionTrace {
   const tr = options?.translate ?? defaultTraceTranslator;
+  const resolvedNativeEngine = options?.nativeEngineLabel ?? resolveNativeMediaEngineLabel({
+    runtimeProviderId: run.runtimeProviderId,
+    runtimeKind: run.runtimeKind,
+  });
   const running = run.status === "running";
   const recordedTools = run.tools ?? [];
   const internalLabels = new Set([INTERNAL_OVERVIEW_TOOL, LEGACY_OVERVIEW_LABEL]);
@@ -2396,13 +2410,13 @@ export function buildRunExecutionTrace(
   }
 
   visibleTools.forEach((tool, index) => {
-    runSteps.push(classifyToolExecution(tool, 10_000 + index, tr));
+    runSteps.push(classifyToolExecution(tool, 10_000 + index, tr, resolvedNativeEngine));
   });
 
   runSteps.sort((a, b) => a.order - b.order);
 
   const fromLogs = cliLogs && cliLogs.length > 0
-    ? parseCliLogsToTrace(cliLogs, finalReplyText, tr)
+    ? parseCliLogsToTrace(cliLogs, finalReplyText, tr, resolvedNativeEngine)
     : undefined;
 
   // Prefer structured run steps when available; fall back to parsed CLI logs for

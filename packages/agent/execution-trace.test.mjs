@@ -1044,7 +1044,10 @@ test("media generation steps classify Antigravity Nano Banana, Codex native imag
   assert.equal(agyTrace.steps[0].title, "生成图片 · Indie Peeking Cat Illustrator");
   assert.equal(agyTrace.steps[0].mediaMeta?.provider, "native");
   assert.equal(agyTrace.steps[0].mediaMeta?.kind, "image");
-  assert.equal(agyTrace.steps[0].mediaMeta?.modelBadge, "Nano Banana");
+  assert.equal(agyTrace.steps[0].mediaMeta?.badgeProvider, "Antigravity");
+  assert.equal(agyTrace.steps[0].mediaMeta?.modelLabel, "Nano Banana");
+  assert.equal(agyTrace.steps[0].mediaMeta?.modelBadge, "Antigravity · Nano Banana");
+  assert.match(agyTrace.steps[0].mediaMeta?.providerLabel ?? "", /Antigravity/);
   assert.equal(agyTrace.steps[0].mediaMeta?.promptText, "Hand-drawn indie black cat peeking over edge, 1024x1024");
   assert.equal(agyTrace.steps[0].images?.[0]?.path, "/tmp/peeking-cat.png");
   assert.equal(
@@ -1091,9 +1094,54 @@ test("media generation steps classify Antigravity Nano Banana, Codex native imag
   assert.equal(codexTrace.steps.length, 1);
   assert.equal(codexTrace.steps[0].kind, "media_gen");
   assert.equal(codexTrace.steps[0].mediaMeta?.provider, "native");
-  assert.equal(codexTrace.steps[0].mediaMeta?.modelBadge, "GPT Image");
+  assert.equal(codexTrace.steps[0].mediaMeta?.badgeProvider, "Codex");
+  assert.equal(codexTrace.steps[0].mediaMeta?.modelLabel, "GPT Image");
+  assert.equal(codexTrace.steps[0].mediaMeta?.modelBadge, "Codex · GPT Image");
+  assert.match(codexTrace.steps[0].mediaMeta?.providerLabel ?? "", /Codex/);
   assert.deepEqual(codexTrace.steps[0].mediaMeta?.specs, ["1024×1024", "high", "PNG"]);
   assert.equal(codexTrace.steps[0].images?.[0]?.path, "/tmp/glass-desk.png");
+
+  // 2.5) Generic native image tool inherits external runtime engine from run.runtimeProviderId (never stamps Keyline)
+  const claudeNativeTrace = buildRunExecutionTrace({
+    id: "run-claude-native-img",
+    status: "completed",
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:claude:work",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "img-generic-1",
+        name: "generate_image",
+        input: JSON.stringify({ prompt: "Minimal studio lamp" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  });
+  assert.equal(claudeNativeTrace.steps[0].mediaMeta?.provider, "native");
+  assert.equal(claudeNativeTrace.steps[0].mediaMeta?.badgeProvider, "Claude Code");
+  assert.equal(claudeNativeTrace.steps[0].mediaMeta?.modelBadge, "Claude Code · 原生生图");
+
+  const keylineNativeFallback = buildRunExecutionTrace({
+    id: "run-keyline-native-guard",
+    status: "completed",
+    runtimeKind: "builtin_api",
+    runtimeProviderId: "rt:keyline",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "img-generic-2",
+        name: "generate_image",
+        input: JSON.stringify({ prompt: "Desk lamp" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  });
+  assert.equal(keylineNativeFallback.steps[0].mediaMeta?.badgeProvider, undefined);
+  assert.equal(keylineNativeFallback.steps[0].mediaMeta?.modelBadge, "原生生图");
 
   // 3) Keyline video + speech steps summarize cleanly (running & mixed completed)
   const runningVideoRun = {

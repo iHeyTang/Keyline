@@ -811,18 +811,51 @@ test("running paged traces with zero visible steps do not offer empty drawers, a
     runId: "run-mobile-media-inline",
     scope: { taskId: "task-mobile-media" },
     status: "completed",
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:agy",
     tools: [
       {
         id: "m-vid-1",
         name: "mcp__keyline__keyline_generate_video",
-        input: JSON.stringify({ prompt: "海岸日落", model: "seedance-2.6" }),
+        input: JSON.stringify({ prompt: "海岸日落", model: "seedance-2.6", aspectRatio: "16:9", resolution: "720p", durationSec: 5 }),
         error: "视频模型未启用",
         status: "failed",
         startedAt: 1_000,
         finishedAt: 3_000,
       },
+      {
+        id: "m-agy-img",
+        name: "image-generator",
+        input: JSON.stringify({ TypeName: "image-generator", Role: "Icon Draft", Prompt: "Minimal geometric icon" }),
+        status: "completed",
+        startedAt: 3_500,
+        finishedAt: 5_000,
+      },
     ],
   });
-  const mobileInlineRow = mRendered.find(item => item.props?.inline === true && item.props?.step?.kind === "media_gen");
-  assert.ok(mobileInlineRow, "Mobile collapsed media beat must pass inline=true");
+  const mobileInlineRows = mRendered.filter(item => item.props?.inline === true && item.props?.step?.kind === "media_gen");
+  assert.equal(mobileInlineRows.length, 2, "Mobile collapsed media beats must pass inline=true");
+  assert.equal(mobileInlineRows[1].props.step.mediaMeta.badgeProvider, "Antigravity");
+  assert.equal(mobileInlineRows[1].props.step.mediaMeta.modelBadge, "Antigravity · Nano Banana");
+
+  // 5) MediaModelIcon resolves actual model brand icons cleanly across Keyline and external native engines
+  const iconSource = readFileSync(new URL("../shared/MediaModelIcon.tsx", import.meta.url), "utf8");
+  const { code: iconCode } = transformSync(iconSource, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const iconMod = {};
+  runInNewContext(iconCode, {
+    module: iconMod,
+    require: name => (name === "react" ? { useRef: v => ({ current: v }) } : name === "react/jsx-runtime" ? { jsx: mElement, jsxs: mElement } : {}),
+  });
+  const resolveKind = iconMod.exports.resolveMediaModelIconKind;
+  assert.equal(resolveKind({ provider: "keyline", modelId: "seedream-5.5", modelLabel: "Seedream 5.5", badgeProvider: "Keyline" }), "seed");
+  assert.equal(resolveKind({ provider: "keyline", modelId: "seedance-2.6", modelLabel: "Seedance 2.6", badgeProvider: "Keyline" }), "seed");
+  assert.equal(resolveKind({ provider: "keyline", modelId: "seed-audio-1.5", modelLabel: "Seed-Audio 1.5", badgeProvider: "Keyline" }), "seed");
+  assert.equal(resolveKind({ provider: "keyline", modelId: "doubao-tts-3.0", modelLabel: "豆包 TTS 3.0", badgeProvider: "Keyline" }), "doubao");
+  assert.equal(resolveKind({ provider: "keyline", modelId: "kling-4.5", modelLabel: "Kling 4.5", badgeProvider: "Keyline" }), "kling");
+  assert.equal(resolveKind({ provider: "keyline", modelId: "mureka-song", modelLabel: "Mureka", badgeProvider: "Keyline" }), "mureka");
+  assert.equal(resolveKind({ provider: "native", modelLabel: "Nano Banana", badgeProvider: "Antigravity" }), "gemini");
+  assert.equal(resolveKind({ provider: "native", modelLabel: "GPT Image", badgeProvider: "Codex" }), "openai");
+  assert.equal(resolveKind({ provider: "native", badgeProvider: "Claude Code" }), "claude");
+  assert.equal(resolveKind({ provider: "keyline", badgeProvider: "Keyline" }), "keyline");
+  assert.equal(resolveKind({ provider: "native" }), "generic");
 });

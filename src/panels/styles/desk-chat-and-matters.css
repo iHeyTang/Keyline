@@ -3731,8 +3731,8 @@
   flex: none;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  padding: 1px 7.5px;
+  gap: 4.5px;
+  padding: 1px 7.5px 1px 5.5px;
   border-radius: 999px;
   border: 1px solid color-mix(in srgb, var(--pp-media-accent) 28%, transparent);
   background: color-mix(in srgb, var(--pp-media-accent) 10%, transparent);
@@ -3740,6 +3740,27 @@
   font-size: 11px;
   line-height: 1.4;
   white-space: nowrap;
+}
+
+.pp-media-pill-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.pp-media-pill-icon svg {
+  display: block;
+  flex: none;
+}
+
+.pp-media-pill-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
 }
 
 .pp-media-pill-provider {

@@ -112,6 +112,8 @@ export function MobilePartnerChatStream({
     phase: run.phase,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
+    runtimeKind: run.runtimeKind,
+    runtimeProviderId: run.runtimeProviderId,
     model: run.runtimeModel,
     usage: run.usage,
     workstationOnline: store.workstationOnline,

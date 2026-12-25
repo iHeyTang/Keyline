@@ -543,6 +543,8 @@ export function MobileMatterThread({
     createdAt: run?.startedAt,
     updatedAt: run?.finishedAt ?? run?.updatedAt,
     durationMs: run?.durationMs,
+    runtimeKind: run?.runtimeKind,
+    runtimeProviderId: run?.runtimeProviderId,
     model: run?.runtimeModel,
     usage: run?.usage,
     workstationOnline: store.workstationOnline,

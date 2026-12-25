@@ -12,6 +12,7 @@ import {
   formatElapsedDuration,
   hasMeaningfulExecutionSteps,
   parseMediaToolStep,
+  resolveNativeMediaEngineLabel,
   stripAnsi,
   summarizeExecutionTrace,
   type ExecutionStep,
@@ -22,6 +23,7 @@ import {
   type MediaStepMetadata,
 } from "../../packages/agent/execution-trace.ts";
 import { copyTextToClipboard } from "../shared/clipboard-text.ts";
+import { MediaModelIcon } from "../shared/MediaModelIcon";
 import {
   AgentArtifactPreview,
   FileTypeIcon,
@@ -256,6 +258,13 @@ function tryParseJsonRecordLocal(raw?: string): Record<string, unknown> | undefi
 }
 
 function MediaModelBadge({ meta }: { meta: MediaStepMetadata }) {
+  const providerPrefix = meta.badgeProvider?.trim();
+  const splitModelText = providerPrefix
+    ? (meta.modelLabel
+      ?? (meta.modelBadge.startsWith(`${providerPrefix} · `)
+        ? meta.modelBadge.slice(providerPrefix.length + 3)
+        : undefined))
+    : undefined;
   return (
     <span
       className="pp-media-pill"
@@ -263,15 +272,20 @@ function MediaModelBadge({ meta }: { meta: MediaStepMetadata }) {
       data-provider={meta.provider}
       title={meta.providerLabel}
     >
-      {meta.badgeProvider && meta.modelLabel ? (
-        <>
-          <span className="pp-media-pill-provider">{meta.badgeProvider}</span>
-          <span className="pp-media-pill-sep" aria-hidden="true">·</span>
-          <span className="pp-media-pill-model">{meta.modelLabel}</span>
-        </>
-      ) : (
-        <span className="pp-media-pill-model">{meta.modelBadge}</span>
-      )}
+      <span className="pp-media-pill-icon" aria-hidden="true">
+        <MediaModelIcon meta={meta} size={12} />
+      </span>
+      <span className="pp-media-pill-text">
+        {providerPrefix && splitModelText ? (
+          <>
+            <span className="pp-media-pill-provider">{providerPrefix}</span>
+            <span className="pp-media-pill-sep" aria-hidden="true">·</span>
+            <span className="pp-media-pill-model">{splitModelText}</span>
+          </>
+        ) : (
+          <span className="pp-media-pill-model">{meta.modelBadge}</span>
+        )}
+      </span>
     </span>
   );
 }
@@ -446,6 +460,7 @@ function MediaStepItem({
   step,
   nowMs,
   fallbackStartMs,
+  nativeEngineLabel,
   inline = false,
   onOpenArtifact,
   onOpenToolImage,
@@ -454,6 +469,7 @@ function MediaStepItem({
   step: ExecutionStep;
   nowMs?: number;
   fallbackStartMs?: number;
+  nativeEngineLabel?: string;
   inline?: boolean;
   onOpenArtifact: (artifact: AgentArtifactFile) => void;
   onOpenToolImage: (target: ToolImageTarget) => void;
@@ -526,6 +542,7 @@ function MediaStepItem({
         step.status,
         tr,
         step.tool.label,
+        nativeEngineLabel,
       );
       if (reparsed?.meta) return reparsed.meta;
     }
@@ -537,7 +554,7 @@ function MediaStepItem({
       providerLabel: tr("由 Keyline 提供", "Provided by Keyline"),
       specs: [],
     };
-  }, [loadedInput, loadedOutput, effectiveInput, effectiveOutput, step.mediaMeta, step.status, step.title, step.tool, tr]);
+  }, [loadedInput, loadedOutput, effectiveInput, effectiveOutput, step.mediaMeta, step.status, step.title, step.tool, tr, nativeEngineLabel]);
 
   const outcome = typeof classifyMediaStepOutcome === "function"
     ? classifyMediaStepOutcome(step.status, resolvedMeta, step.error)
@@ -1111,6 +1128,7 @@ function TraceStepItem({
 export const RunExecutionTrace = memo(function RunExecutionTrace({
   run,
   matterTaskId,
+  provider,
   cliLogs,
   finalReplyText,
   hasVisibleReply,
@@ -1204,6 +1222,17 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   }, [running]);
 
   const isPriorSegment = Boolean(run.segmentWindow && !run.segmentWindow.isTail);
+  const nativeEngineLabel = useMemo(
+    () => (typeof resolveNativeMediaEngineLabel === "function"
+      ? resolveNativeMediaEngineLabel({
+          providerPreset: provider?.preset,
+          providerName: provider?.name,
+          runtimeProviderId: run.runtimeProviderId,
+          runtimeKind: run.runtimeKind,
+        })
+      : undefined),
+    [provider?.preset, provider?.name, run.runtimeProviderId, run.runtimeKind],
+  );
   const trace = useMemo(() => {
     const scopedDeferred = deferredDetail && run.segmentWindow
       ? {
@@ -1220,9 +1249,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
       tracedRun,
       isPriorSegment ? undefined : cliLogs,
       finalReplyText,
-      { disableLogStepFallback, approvals, translate: tr },
+      { disableLogStepFallback, approvals, translate: tr, nativeEngineLabel },
     );
-  }, [run, deferredDetail, isPriorSegment, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr]);
+  }, [run, deferredDetail, isPriorSegment, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr, nativeEngineLabel]);
 
   const hasActiveStep = useMemo(
     () => trace.steps.some((step) => step.status === "running"),
@@ -1281,9 +1310,13 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const pagedMediaSteps = useMemo(() => {
     if (!run.mediaTools?.length) return [];
     const mediaOnlyRun: Run = { ...run, tools: run.mediaTools, thinking: [], cliLogCount: 0 };
-    return buildRunExecutionTrace(mediaOnlyRun, undefined, undefined, { disableLogStepFallback: true, translate: tr })
+    return buildRunExecutionTrace(mediaOnlyRun, undefined, undefined, {
+      disableLogStepFallback: true,
+      translate: tr,
+      nativeEngineLabel,
+    })
       .steps.filter((step) => step.kind === "media_gen");
-  }, [run, tr]);
+  }, [run, tr, nativeEngineLabel]);
 
   const inlineMediaSteps = useMemo(() => {
     const fromVisible = visibleSteps.filter((step) => step.kind === "media_gen");
@@ -1355,6 +1388,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
                 step={step}
                 nowMs={running ? now : undefined}
                 fallbackStartMs={run.createdAt}
+                nativeEngineLabel={nativeEngineLabel}
                 onOpenArtifact={handleOpenArtifact}
                 onOpenToolImage={handleOpenToolImage}
               />
@@ -1413,6 +1447,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
           step={step}
           nowMs={running ? now : undefined}
           fallbackStartMs={run.createdAt}
+          nativeEngineLabel={nativeEngineLabel}
           inline
           onOpenArtifact={handleOpenArtifact}
           onOpenToolImage={handleOpenToolImage}

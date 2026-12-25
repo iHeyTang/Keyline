@@ -636,6 +636,11 @@ test("paged matter mid-turn steer buckets mediaTools chronologically without lea
   assert.match(execTraceSrc, /not_found/);
   assert.match(execTraceSrc, /data-inline-glyph="true"/);
   assert.match(execTraceSrc, /m-media-inline-error/);
+  assert.match(execTraceSrc, /MediaModelIcon/);
+  assert.match(execTraceSrc, /showSubtitle\s*=\s*Boolean\(step\.subtitle && !\(inline && mediaMeta\)\)/);
+  assert.match(execTraceSrc, /复制摘要/);
   assert.doesNotMatch(execTraceSrc, /m-media-artifact-btn|m-media-meta-line/);
   assert.match(mobileCssSrc, /\.m-trace-step \.m-pill\.is-warn\s*\{[^}]*#92400e/);
+  assert.match(mobileCssSrc, /\.m-media-beats \.m-trace-step\[data-kind="media_gen"\] \.m-trace-tool-main\s*\{\s*flex-wrap:\s*nowrap;/);
+  assert.match(mobileCssSrc, /--m-media-accent:/);
 });

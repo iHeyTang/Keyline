@@ -22,9 +22,9 @@ export interface MediaStepMetadata {
   modelId?: string;
   /** Human-readable model name (e.g. "Seedance 2.6", "Nano Banana"). */
   modelLabel?: string;
-  /** Pill text rendered in chat stream: "Keyline · Seedance 2.6" or "Nano Banana". */
+  /** Pill text rendered in chat stream: "Keyline · Seedance 2.6", "Antigravity · Nano Banana", or "Codex · GPT Image". */
   modelBadge: string;
-  /** Provider prefix inside badge when provider === "keyline" (e.g. "Keyline"). */
+  /** Provider or engine prefix inside badge (e.g. "Keyline", "Antigravity", "Codex"). */
   badgeProvider?: string;
   /** Attribution line for hover tooltips & details drawer. */
   providerLabel: string;
@@ -122,11 +122,13 @@ const KNOWN_SOURCE_LABELS: Record<string, string> = {
   kimi: "Kimi",
   qwen: "Qwen",
   codebuddy: "WorkBuddy",
+  doubao: "豆包",
   trae: "TRAE",
   opencode: "OpenCode",
   hermes: "Hermes",
   openclaw: "OpenClaw",
   grok: "Grok Build",
+  cursor: "Cursor",
   copilot: "Copilot",
   dsh: "DSH",
   kiro: "Kiro",
@@ -135,6 +137,11 @@ const KNOWN_SOURCE_LABELS: Record<string, string> = {
   auggie: "Auggie",
   droid: "Droid",
   amp: "Amp",
+  pi: "Pi",
+  crush: "Crush",
+  aider: "Aider",
+  qoder: "Qoder",
+  iflow: "iFlow",
   acp: "ACP",
   cli: "CLI",
 };
@@ -275,6 +282,52 @@ export function formatMediaSourceEngineLabel(source?: string): string | undefine
   const clean = source.trim().toLowerCase();
   if (!clean || clean === "unknown") return undefined;
   return KNOWN_SOURCE_LABELS[clean] ?? source.trim();
+}
+
+export function resolveNativeMediaEngineLabel(source?: {
+  runtimeProviderId?: string;
+  runtimeKind?: string;
+  providerPreset?: string;
+  providerName?: string;
+}): string | undefined {
+  if (!source) return undefined;
+  if (source.runtimeKind === "builtin_api") return undefined;
+
+  const normalizeKey = (raw?: string): string | undefined => {
+    const clean = raw?.trim().toLowerCase() ?? "";
+    if (!clean || clean === "unknown" || clean === "keyline" || clean === "keyline-ai" || clean === "builtin_api") {
+      return undefined;
+    }
+    if (clean === "custom" || clean === "acp" || clean === "cli") return undefined;
+    return KNOWN_SOURCE_LABELS[clean];
+  };
+
+  const fromPreset = normalizeKey(source.providerPreset);
+  if (fromPreset) return fromPreset;
+
+  const rawId = source.runtimeProviderId?.trim().toLowerCase() ?? "";
+  if (rawId) {
+    if (rawId === "rt:keyline" || rawId.startsWith("rt:keyline:")) return undefined;
+    const stripped = rawId.startsWith("rt:") ? rawId.slice(3) : rawId;
+    const baseKey = stripped.split(":")[0]?.trim();
+    const fromId = normalizeKey(baseKey);
+    if (fromId) return fromId;
+  }
+
+  const cleanName = source.providerName?.trim();
+  if (cleanName) {
+    const lowerName = cleanName.toLowerCase();
+    if (lowerName === "keyline" || lowerName === "keyline ai") return undefined;
+    if (lowerName.includes("antigravity")) return "Antigravity";
+    if (lowerName.includes("claude")) return "Claude Code";
+    if (lowerName.includes("codex")) return "Codex";
+    if (lowerName.includes("gemini")) return "Gemini CLI";
+    if (lowerName.includes("workbuddy") || lowerName.includes("codebuddy")) return "WorkBuddy";
+    if (lowerName.includes("doubao") || lowerName.includes("豆包")) return "豆包";
+    return cleanName.replace(/\s+CLI$/i, "").trim() || cleanName;
+  }
+
+  return undefined;
 }
 
 export function formatMediaCostCny(costCny?: number, chargedTokens?: number): string | undefined {
@@ -1032,6 +1085,7 @@ export function parseMediaToolStep(
   status: "running" | "completed" | "failed" = "completed",
   tr: MediaTextTranslator = defaultMediaTranslator,
   fallbackLabel?: string,
+  nativeEngineLabel?: string,
 ): MediaToolStepPresentation | undefined {
   const inputRecord = parseOrSalvageMediaRecord(rawInput);
   const outputRecord = parseOrSalvageMediaRecord(rawOutput);
@@ -1215,10 +1269,25 @@ export function parseMediaToolStep(
       ? "GPT Image"
       : undefined;
   const modelLabel = usableModel ? formatMediaModelLabel(usableModel) : defaultModel;
-  const modelBadge = modelLabel ?? tr("原生生图", "Native Image");
-  const providerLabel = modelLabel
-    ? tr(`由引擎原生 ${modelLabel} 生成`, `Generated natively with ${modelLabel}`)
-    : tr("由引擎原生能力生成", "Generated natively by engine");
+  const cleanNativeEngine = typeof nativeEngineLabel === "string" && nativeEngineLabel.trim()
+    && !/^keyline(?:\s+ai)?$/i.test(nativeEngineLabel.trim())
+    ? nativeEngineLabel.trim()
+    : undefined;
+  const engineLabel = isAgyImageSubagent
+    ? (cleanNativeEngine ?? "Antigravity")
+    : isCodexImageGen
+      ? (cleanNativeEngine ?? "Codex")
+      : cleanNativeEngine;
+  const badgeProvider = engineLabel;
+  const nativeModelDisplay = modelLabel ?? tr("原生生图", "Native Image");
+  const modelBadge = badgeProvider ? `${badgeProvider} · ${nativeModelDisplay}` : nativeModelDisplay;
+  const providerLabel = badgeProvider
+    ? (modelLabel
+      ? tr(`由 ${badgeProvider} 原生 ${modelLabel} 生成`, `Generated natively with ${modelLabel} via ${badgeProvider}`)
+      : tr(`由 ${badgeProvider} 原生能力生成`, `Generated natively by ${badgeProvider}`))
+    : (modelLabel
+      ? tr(`由引擎原生 ${modelLabel} 生成`, `Generated natively with ${modelLabel}`)
+      : tr("由引擎原生能力生成", "Generated natively by engine"));
 
   const actionLabel = tr("生成图片", "Generate image");
   const title = subject ? `${actionLabel} · ${subject}` : actionLabel;
@@ -1250,6 +1319,7 @@ export function parseMediaToolStep(
     ...(usableModel ? { modelId: usableModel } : {}),
     ...(modelLabel ? { modelLabel } : {}),
     modelBadge,
+    ...(badgeProvider ? { badgeProvider } : {}),
     providerLabel,
     specs,
     ...(promptText ? { promptText, promptLabel: tr("提示词", "Prompt") } : {}),
@@ -1270,6 +1340,7 @@ export function formatMediaToolStepLabel(
   output?: Record<string, unknown>,
   status: "running" | "completed" | "failed" = "completed",
   tr: MediaTextTranslator = defaultMediaTranslator,
+  nativeEngineLabel?: string,
 ): MediaToolStepPresentation | undefined {
-  return parseMediaToolStep(rawName, input, output, status, tr);
+  return parseMediaToolStep(rawName, input, output, status, tr, undefined, nativeEngineLabel);
 }
