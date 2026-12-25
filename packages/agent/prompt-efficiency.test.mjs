@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { buildAutonomyProtocolLines } from "./autonomy-protocol.ts";
+import { fileURLToPath } from "node:url";
+import { buildAutonomyProtocolLines, buildReplyPresentationTurnCue } from "./autonomy-protocol.ts";
 import { AgentEngine } from "./engine.ts";
 import { composeSystemInstructions, composeTurnPrompt } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
@@ -65,12 +66,25 @@ test("compact instructions retain approval, independent verification and audienc
   assert.ok(Buffer.byteLength(owner) < 6000);
   for (const marker of ["boss_ask_decision", "boss_request_secret", "ephemeral_secret", "boss_request_capability",
     "independent_verify", "wakeup_watch_create", "memory_write", "splitMatter", "closeMatter", "waitMatter",
-    "KeyValue", "Collapsible", "prefill", "不发推进卡"]) assert.ok(owner.includes(marker), marker);
+    "Markdown 表格", "Table", "vega-lite", "mermaid", "Timeline", "Callout", "DiffView", "triage",
+    "KeyValue 仅用于少量状态", "仅折叠次要明细", "Collapsible", "prefill", "不发推进卡"]) assert.ok(owner.includes(marker), marker);
+  assert.doesNotMatch(owner, /\{"type":"KeyValue"|超过 4 行的细节用 Collapsible/);
+  const resumedCue = buildReplyPresentationTurnCue({ isResumedDesktopTurn: true }) ?? "";
+  assert.match(resumedCue, /按内容选表格\/图表\/组件.*仅折叠次要明细/);
+  assert.doesNotMatch(resumedCue, /状态用 KeyValue 列表/);
+  const followupCue = buildReplyPresentationTurnCue({ isMatterFollowup: true }) ?? "";
+  assert.match(followupCue, /按内容选表格\/图表\/组件.*仅折叠次要明细/);
+  const skillPath = join(dirname(fileURLToPath(import.meta.url)), "skills", "keyline-ui-cards", "SKILL.md");
+  const uiCardsSkill = readFileSync(skillPath, "utf8");
+  for (const marker of ["原生 Markdown 表格", '"type": "Table"', '"type": "Timeline"', '"type": "Callout"', '"type": "DiffView"', '"emphasis": "metric"', '"type":"triage"', "splitMatter"]) {
+    assert.ok(uiCardsSkill.includes(marker), `keyline-ui-cards missing ${marker}`);
+  }
+  assert.doesNotMatch(uiCardsSkill, /状态用全宽列表，按模块分段分别展示/);
   const chat = protocol("foreground_chat", { privateChatTaskRouting: true });
   assert.doesNotMatch(chat, /wakeup_watch_create|team_handoff|memory_write/);
   assert.match(chat, /只读/);
   const group = protocol("foreground_chat", { isExternalChannel: true, trustScope: "trusted_external" });
-  assert.doesNotMatch(group, /boss_request|memory_write|KeyValue|splitMatter/);
+  assert.doesNotMatch(group, /boss_request|memory_write|KeyValue|Table|Timeline|splitMatter/);
   assert.match(group, /不得泄露/);
 });
 

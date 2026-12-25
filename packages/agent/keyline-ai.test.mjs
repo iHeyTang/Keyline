@@ -217,8 +217,10 @@ test("Pi compact policy omits local paths and defers long skill descriptions", (
   const brief = piAutonomy("matter_owner", "owner", false).join("\n");
   assert.ok(brief.length < full.length / 2);
   assert.match(brief, /boss_ask_decision/);
-  assert.match(brief, /KeyValue.*Card.*仅整件任务闭环才用 closeMatter/);
-  assert.doesNotMatch(piAutonomy("matter_owner", "owner", true).join("\n"), /KeyValue|closeMatter/);
+  assert.match(brief, /Markdown 表格\/Table.*Timeline\/Callout.*少量状态用 KeyValue.*仅折叠次要明细.*Card.*仅整件任务闭环才用 closeMatter/);
+  assert.doesNotMatch(brief, /状态分组用 KeyValue\(layout:"list"\)/);
+  assert.match(piAutonomy("foreground_chat", "owner", false).join("\n"), /按内容选表格或合适组件/);
+  assert.doesNotMatch(piAutonomy("matter_owner", "owner", true).join("\n"), /KeyValue|Table|Timeline|closeMatter/);
 });
 
 test("Compact memory budget still returns relevant older items, isolated by trust", () => {
