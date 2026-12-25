@@ -1298,6 +1298,13 @@
 /* ---------- DiffView ---------- */
 
 .a2ui-diff {
+  --a2ui-diff-switch-bg: color-mix(in srgb, var(--keyline-text-primary) 5.5%, transparent);
+  --a2ui-diff-switch-border: color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  --a2ui-diff-btn-active-bg: var(--a2ui-surface-input);
+  --a2ui-diff-btn-active-fg: var(--keyline-text-primary);
+  --a2ui-diff-btn-active-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
+  --a2ui-diff-btn-focus-bg: var(--keyline-state-focus);
+
   display: flex;
   flex-direction: column;
   flex: 1 1 0%;
@@ -1392,8 +1399,8 @@
   gap: 2px;
   padding: 2px;
   border-radius: 7px;
-  background: color-mix(in srgb, var(--keyline-text-primary) 5.5%, transparent);
-  border: 1px solid color-mix(in srgb, var(--keyline-text-primary) 7%, transparent);
+  background: var(--a2ui-diff-switch-bg);
+  border: 1px solid var(--a2ui-diff-switch-border);
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -1424,15 +1431,16 @@
 }
 
 .a2ui-diff-mode-btn[aria-pressed="true"] {
-  background: var(--a2ui-surface-input);
-  color: var(--keyline-text-primary);
+  background-color: var(--a2ui-diff-btn-active-bg);
+  color: var(--a2ui-diff-btn-active-fg);
   font-weight: var(--keyline-font-weight-semibold, 600);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 8%), 0 0 0 0.5px color-mix(in srgb, var(--keyline-text-primary) 9%, transparent);
+  box-shadow: var(--a2ui-diff-btn-active-shadow);
 }
 
-.a2ui-diff-mode-btn:focus-visible {
-  background-color: var(--keyline-state-focus);
-  color: var(--keyline-text-primary);
+.a2ui-diff-mode-btn:focus-visible,
+.a2ui-diff-mode-btn[aria-pressed="true"]:focus-visible {
+  background-color: var(--a2ui-diff-btn-focus-bg);
+  color: var(--a2ui-diff-btn-active-fg);
 }
 
 .a2ui-diff-mode-btn svg {
@@ -1583,14 +1591,13 @@
     color: #fca5a5;
     background: color-mix(in srgb, #ef4444 18%, transparent);
   }
-  :root:not([data-keyline-appearance="light"]) .a2ui-diff-mode-switch {
-    background: rgb(255 255 255 / 6%);
-    border-color: rgb(255 255 255 / 8%);
-  }
-  :root:not([data-keyline-appearance="light"]) .a2ui-diff-mode-btn[aria-pressed="true"] {
-    background: #3a3c45;
-    color: #f4f4f5;
-    box-shadow: 0 1px 2px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 10%);
+  :root:not([data-keyline-appearance="light"]) .a2ui-diff {
+    --a2ui-diff-switch-bg: rgb(255 255 255 / 6%);
+    --a2ui-diff-switch-border: rgb(255 255 255 / 8%);
+    --a2ui-diff-btn-active-bg: #3a3c45;
+    --a2ui-diff-btn-active-fg: #f4f4f5;
+    --a2ui-diff-btn-active-shadow: 0 1px 2px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 10%);
+    --a2ui-diff-btn-focus-bg: color-mix(in srgb, var(--keyline-accent) 28%, #3a3c45);
   }
   :root:not([data-keyline-appearance="light"]) .a2ui-root.a2ui-inline-host .a2ui-diff {
     background: #242529;
@@ -1631,14 +1638,13 @@
   color: #fca5a5;
   background: color-mix(in srgb, #ef4444 18%, transparent);
 }
-:root[data-keyline-appearance="dark"] .a2ui-diff-mode-switch {
-  background: rgb(255 255 255 / 6%);
-  border-color: rgb(255 255 255 / 8%);
-}
-:root[data-keyline-appearance="dark"] .a2ui-diff-mode-btn[aria-pressed="true"] {
-  background: #3a3c45;
-  color: #f4f4f5;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 10%);
+:root[data-keyline-appearance="dark"] .a2ui-diff {
+  --a2ui-diff-switch-bg: rgb(255 255 255 / 6%);
+  --a2ui-diff-switch-border: rgb(255 255 255 / 8%);
+  --a2ui-diff-btn-active-bg: #3a3c45;
+  --a2ui-diff-btn-active-fg: #f4f4f5;
+  --a2ui-diff-btn-active-shadow: 0 1px 2px rgb(0 0 0 / 28%), 0 0 0 0.5px rgb(255 255 255 / 10%);
+  --a2ui-diff-btn-focus-bg: color-mix(in srgb, var(--keyline-accent) 28%, #3a3c45);
 }
 :root[data-keyline-appearance="dark"] .a2ui-root.a2ui-inline-host .a2ui-diff {
   background: #242529;

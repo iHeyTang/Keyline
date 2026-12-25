@@ -312,11 +312,25 @@ test("DiffView catalog schema, presentation rules, and inline parsing support au
     allowModeSwitch: false,
     initialMode: "auto",
   });
-  // DataModel-bound mode (e.g. Card + Tabs or text-diff panel) -> no duplicate bar
+  // DataModel-bound mode (e.g. Card + Tabs or text-diff panel) -> no duplicate bar, even if allowModeSwitch=true
   assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: { path: "/mode" }, resolvedMode: "unified" }), {
     isModeBound: true,
     isAutoMode: false,
     showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: { path: "/mode" }, resolvedMode: "unified", allowModeSwitch: true }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: { path: "/mode" }, resolvedMode: "unified", showHeaderBar: true, allowModeSwitch: true }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: true,
     allowModeSwitch: false,
     initialMode: "unified",
   });
@@ -326,6 +340,18 @@ test("DiffView catalog schema, presentation rules, and inline parsing support au
     showHeaderBar: false,
     allowModeSwitch: false,
     initialMode: "side-by-side",
+  });
+  // Official v0.8 `{ path, literalString }` binding is still recognized as bound
+  assert.deepEqual(resolveDiffViewPresentation({
+    inline: true,
+    rawModeSpec: { path: "/mode", literalString: "unified" },
+    resolvedMode: "unified",
+  }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "unified",
   });
   // Panel bare -> mirrors CodeBlock.showHeaderBar default (false); panel opt-in -> true
   assert.deepEqual(resolveDiffViewPresentation({ inline: false }), {
@@ -350,7 +376,7 @@ test("DiffView catalog schema, presentation rules, and inline parsing support au
     initialMode: "auto",
   });
 
-  // 3. Inline parsing normalizes aliases and streaming recognizes DiffView content
+  // 3. Inline parsing normalizes aliases, preserves official v0.8 `{ path, literalString }` bindings, and streaming recognizes DiffView content
   const parsed = parseInlineA2UIBlock(JSON.stringify({
     type: "DiffView",
     mode: "split",
@@ -368,6 +394,50 @@ test("DiffView catalog schema, presentation rules, and inline parsing support au
     assert.equal(comp.mode, "side-by-side");
     assert.equal(comp.defaultMode, "unified");
     assert.equal(comp.allowModeSwitch, true);
+  }
+
+  // Official v0.8 nested card & JSONL `{ path, literalString }` bindings stay intact (both bound value and fallback literal)
+  const v08Nested = parseInlineA2UIBlock(JSON.stringify({
+    type: "DiffView",
+    before: { path: "/oldText", literalString: "fallback-before" },
+    after: { path: "/newText", literalString: "fallback-after" },
+    mode: { path: "/viewMode", literalString: "unified" },
+    dataModel: { oldText: "live-before" },
+  }));
+  assert.ok(v08Nested);
+  const v08Comp = v08Nested.components[v08Nested.rootId];
+  assert.equal(v08Comp?.type, "DiffView");
+  if (v08Comp?.type === "DiffView") {
+    assert.deepEqual(v08Comp.before, { path: "/oldText", literalString: "fallback-before" });
+    assert.deepEqual(v08Comp.after, { path: "/newText", literalString: "fallback-after" });
+    assert.deepEqual(v08Comp.mode, { path: "/viewMode", literalString: "unified" });
+  }
+
+  const v08Jsonl = parseInlineA2UIBlock([
+    JSON.stringify({ beginRendering: { surfaceId: "s-diff", root: "d" } }),
+    JSON.stringify({
+      surfaceUpdate: {
+        surfaceId: "s-diff",
+        components: [{
+          id: "d",
+          component: {
+            DiffView: {
+              before: { path: "/a", literalString: "v1" },
+              after: { path: "/b", literalString: "v2" },
+              mode: { literalString: "split" },
+            },
+          },
+        }],
+      },
+    }),
+  ].join("\n"));
+  assert.ok(v08Jsonl);
+  const v08JsonlComp = v08Jsonl.components.d;
+  assert.equal(v08JsonlComp?.type, "DiffView");
+  if (v08JsonlComp?.type === "DiffView") {
+    assert.deepEqual(v08JsonlComp.before, { path: "/a", literalString: "v1" });
+    assert.deepEqual(v08JsonlComp.after, { path: "/b", literalString: "v2" });
+    assert.equal(v08JsonlComp.mode, "side-by-side");
   }
 
   const streamed = parseStreamingA2UIBlock('{"type":"DiffView","before":"timeout: 30","after":"timeout: 60"');

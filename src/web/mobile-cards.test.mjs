@@ -948,6 +948,18 @@ test("mobile rich blocks render Grid, Drawer, Select, CheckboxGroup, RadioGroup,
   assert.match(html, /class="a2ui-diff-head"/);
   assert.match(html, /class="a2ui-diff-mode-switch"/);
   assert.match(html, /data-mode="unified" aria-pressed="true"/);
+
+  // Explicit side-by-side with allowModeSwitch=true preserves requested initial split mode on mobile
+  const explicitSwitchSplitHtml = await render(fence({
+    type: "DiffView",
+    before: "old 1\nold 2",
+    after: "new 1\nold 2",
+    mode: "side-by-side",
+    allowModeSwitch: true,
+  }));
+  assert.match(explicitSwitchSplitHtml, /class="a2ui-diff"[^>]*data-mode="side-by-side"/);
+  assert.match(explicitSwitchSplitHtml, /class="a2ui-diff-side-table"/);
+  assert.match(explicitSwitchSplitHtml, /class="a2ui-diff-mode-switch"/);
   assert.match(html, /class="a2ui-codeblock"/);
   // Drawer forced to bottom presentation on mobile
   assert.match(html, /class="a2ui-drawer-backdrop"[^>]*data-side="bottom"/);

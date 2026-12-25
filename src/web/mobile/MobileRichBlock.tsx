@@ -50,7 +50,7 @@ function mobileComponent(component: A2UIComponent): A2UIComponent {
       if (component.mode === undefined || component.mode === "auto") {
         return { ...component, defaultMode: component.defaultMode ?? "unified" };
       }
-      if (component.mode === "side-by-side") {
+      if (component.mode === "side-by-side" && component.allowModeSwitch !== true) {
         return { ...component, mode: "unified" };
       }
       return component;

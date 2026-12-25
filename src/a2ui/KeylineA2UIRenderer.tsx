@@ -708,7 +708,6 @@ function A2UIDiffView({
   initialMode,
   showHeaderBar,
   allowModeSwitch,
-  onModeChange,
   ignoreWhitespace,
   changesOnly,
   beforeLabel,
@@ -719,7 +718,6 @@ function A2UIDiffView({
   initialMode: A2UIDiffViewMode | "auto";
   showHeaderBar: boolean;
   allowModeSwitch: boolean;
-  onModeChange?: (nextMode: A2UIDiffViewMode) => void;
   ignoreWhitespace: boolean;
   changesOnly: boolean;
   beforeLabel?: string;
@@ -800,7 +798,6 @@ function A2UIDiffView({
   const handleSelectMode = (nextMode: A2UIDiffViewMode) => {
     if (!allowModeSwitch || nextMode === effectiveMode) return;
     setUserMode(nextMode);
-    onModeChange?.(nextMode);
   };
 
   const addedCount = diff.stats.added + diff.stats.modified;
@@ -2673,7 +2670,6 @@ export function KeylineA2UIRenderer({
         const before = txt(comp.before) ?? "";
         const after = txt(comp.after) ?? "";
         const resolvedMode = val(comp.mode);
-        const boundModePath = bound(comp.mode);
         const presentation = resolveDiffViewPresentation({
           rawModeSpec: comp.mode,
           resolvedMode,
@@ -2693,11 +2689,6 @@ export function KeylineA2UIRenderer({
             initialMode={presentation.initialMode}
             showHeaderBar={presentation.showHeaderBar}
             allowModeSwitch={presentation.allowModeSwitch}
-            onModeChange={boundModePath && !readOnly ? (nextMode) => {
-              const nextDm = setDataAtPath(latestDataRef.current, boundModePath, nextMode);
-              latestDataRef.current = nextDm;
-              onDataChange(nextDm);
-            } : undefined}
             ignoreWhitespace={ignoreWhitespace}
             changesOnly={changesOnly}
             beforeLabel={coerceA2UIText(comp.beforeLabel)}

@@ -2089,11 +2089,11 @@ export function resolveDiffViewPresentation(params: {
   const isAutoMode = !isModeBound && (normalizedResolved === undefined || normalizedResolved === "auto");
 
   let allowModeSwitch: boolean;
-  if (params.showHeaderBar === false) {
+  if (params.showHeaderBar === false || isModeBound) {
     allowModeSwitch = false;
   } else if (typeof params.allowModeSwitch === "boolean") {
     allowModeSwitch = params.allowModeSwitch;
-  } else if (isModeBound || isExplicitFixedMode) {
+  } else if (isExplicitFixedMode) {
     allowModeSwitch = false;
   } else {
     allowModeSwitch = params.showHeaderBar ?? inline;
@@ -2748,16 +2748,42 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       normalizeOptionalTextField(next, "emptyText");
       break;
     case "DiffView":
-      if (next.before !== undefined && !isPathBinding(next.before) && typeof next.before !== "string") {
+      if (
+        next.before !== undefined
+        && !isPathBinding(next.before)
+        && !extractOfficialBoundValue(next.before)
+        && typeof next.before !== "string"
+      ) {
         next.before = coerceA2UIText(next.before) ?? "";
       }
-      if (next.after !== undefined && !isPathBinding(next.after) && typeof next.after !== "string") {
+      if (
+        next.after !== undefined
+        && !isPathBinding(next.after)
+        && !extractOfficialBoundValue(next.after)
+        && typeof next.after !== "string"
+      ) {
         next.after = coerceA2UIText(next.after) ?? "";
       }
       if (next.mode !== undefined && !isPathBinding(next.mode)) {
-        const normalizedMode = normalizeA2UIDiffViewMode(next.mode);
-        if (normalizedMode) next.mode = normalizedMode;
-        else delete next.mode;
+        const officialMode = extractOfficialBoundValue(next.mode);
+        if (officialMode) {
+          if (officialMode.path !== undefined) {
+            if (officialMode.hasLiteral && typeof officialMode.literal === "string") {
+              const normalizedFallback = normalizeA2UIDiffViewMode(officialMode.literal);
+              next.mode = normalizedFallback
+                ? { path: officialMode.path, literalString: normalizedFallback }
+                : { path: officialMode.path };
+            }
+          } else if (officialMode.hasLiteral) {
+            const normalizedLiteral = normalizeA2UIDiffViewMode(officialMode.literal);
+            if (normalizedLiteral) next.mode = normalizedLiteral;
+            else delete next.mode;
+          }
+        } else {
+          const normalizedMode = normalizeA2UIDiffViewMode(next.mode);
+          if (normalizedMode) next.mode = normalizedMode;
+          else delete next.mode;
+        }
       }
       if (next.defaultMode !== undefined) {
         const normalizedDefault = normalizeA2UIDiffViewConcreteMode(next.defaultMode);

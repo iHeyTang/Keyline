@@ -29,6 +29,7 @@ async function loadModules() {
       const entryCode = `
         export { KeylineA2UIRenderer } from ${JSON.stringify(path.join(REPO_ROOT, "src/a2ui/KeylineA2UIRenderer.tsx"))};
         export { InlineA2UICard } from ${JSON.stringify(path.join(REPO_ROOT, "src/a2ui/InlineA2UICard.tsx"))};
+        export { parseInlineA2UIBlock } from ${JSON.stringify(path.join(REPO_ROOT, "packages/agent/a2ui.ts"))};
       `;
 
       const result = await build({
@@ -74,6 +75,7 @@ async function loadModules() {
       return {
         KeylineA2UIRenderer: mod.KeylineA2UIRenderer,
         InlineA2UICard: mod.InlineA2UICard,
+        parseInlineA2UIBlock: mod.parseInlineA2UIBlock,
         tempDir,
       };
     })();
@@ -235,7 +237,7 @@ test("Inline DiffView renders built-in header bar & mode switcher by default, re
 });
 
 test("DataModel-bound DiffView and standalone panel DiffView avoid duplicate toolbars while supporting showHeaderBar opt-in", async () => {
-  const { KeylineA2UIRenderer, InlineA2UICard } = await loadModules();
+  const { KeylineA2UIRenderer, InlineA2UICard, parseInlineA2UIBlock } = await loadModules();
 
   // 1. Inline composite Card + Tabs + path-bound DiffView -> external Tabs only, no duplicate built-in switcher
   const compositeHtml = renderToStaticMarkup(
@@ -266,6 +268,56 @@ test("DataModel-bound DiffView and standalone panel DiffView avoid duplicate too
   assert.match(compositeHtml, /class="a2ui-diff-uni-line"/);
   assert.doesNotMatch(compositeHtml, /class="a2ui-diff-head"/);
   assert.doesNotMatch(compositeHtml, /class="a2ui-diff-mode-switch"/);
+
+  // 1b. Inline composite Card + Tabs + path-bound DiffView even with allowModeSwitch=true + showHeaderBar=true -> stats header only, no duplicate built-in switcher
+  const compositeBoundSwitchHtml = renderToStaticMarkup(
+    React.createElement(InlineA2UICard, {
+      surface: {
+        surfaceId: "diff-composite-bound-flag",
+        rootId: "root",
+        components: {
+          root: { id: "root", type: "Card", title: "配置差异", children: ["tabs", "diff"] },
+          tabs: {
+            id: "tabs",
+            type: "Tabs",
+            value: { path: "/mode" },
+            options: [
+              { value: "side-by-side", label: "并排" },
+              { value: "unified", label: "单屏" },
+            ],
+          },
+          diff: { id: "diff", type: "DiffView", mode: { path: "/mode" }, showHeaderBar: true, allowModeSwitch: true, before: SAMPLE_BEFORE, after: SAMPLE_AFTER },
+        },
+        dataModel: { mode: "unified" },
+      },
+      onOpenLink: () => {},
+      renderToolEmbed: () => null,
+    }),
+  );
+  assert.match(compositeBoundSwitchHtml, /class="a2ui-tabs-wrap"/);
+  assert.match(compositeBoundSwitchHtml, /class="a2ui-diff-head"/);
+  assert.doesNotMatch(compositeBoundSwitchHtml, /class="a2ui-diff-mode-switch"/);
+
+  // 1c. Official v0.8 `{ path, literalString }` fallback bindings render live & fallback values without spawning duplicate switchers
+  const v08Surface = parseInlineA2UIBlock(JSON.stringify({
+    type: "DiffView",
+    before: { path: "/liveBefore", literalString: "old-fallback" },
+    after: { path: "/missingAfter", literalString: "new-fallback" },
+    mode: { path: "/missingMode", literalString: "unified" },
+    dataModel: { liveBefore: "old-live" },
+  }));
+  assert.ok(v08Surface);
+  const v08Html = renderToStaticMarkup(
+    React.createElement(InlineA2UICard, {
+      surface: v08Surface,
+      onOpenLink: () => {},
+      renderToolEmbed: () => null,
+    }),
+  );
+  assert.match(v08Html, /-old-live/);
+  assert.match(v08Html, /\+new-fallback/);
+  assert.match(v08Html, /class="a2ui-diff-uni-line"/);
+  assert.doesNotMatch(v08Html, /class="a2ui-diff-mode-switch"/);
 
   // 2. Panel mode (inline=false) mirroring text-diff tool: bare, fixed, and bound all suppress duplicate bar
   const panelDefaultHtml = renderToStaticMarkup(
@@ -336,5 +388,9 @@ test("a2ui.css defines light, dark, inline, and narrow-safe styles for DiffView 
   assert.match(css, /\.a2ui-diff-stat\[data-kind="del"\]\s*\{/);
   assert.match(css, /\.a2ui-diff-side-table\s*\{[^}]*min-width:\s*460px;/);
   assert.match(css, /:root\[data-keyline-appearance="dark"\]\s+\.a2ui-root\.a2ui-inline-host\s+\.a2ui-diff-head\s*\{/);
-  assert.match(css, /:root\[data-keyline-appearance="dark"\]\s+\.a2ui-diff-mode-btn\[aria-pressed="true"\]\s*\{/);
+  assert.match(css, /:root\[data-keyline-appearance="dark"\]\s+\.a2ui-diff\s*\{[^}]*--a2ui-diff-btn-active-bg:/);
+  assert.match(css, /:root\[data-keyline-appearance="dark"\]\s+\.a2ui-diff\s*\{[^}]*--a2ui-diff-btn-focus-bg:/);
+  assert.match(css, /\.a2ui-diff-mode-btn:focus-visible,\s*\.a2ui-diff-mode-btn\[aria-pressed="true"\]:focus-visible\s*\{[^}]*background-color:\s*var\(--a2ui-diff-btn-focus-bg\)/);
+  // Ensure dark-mode selectors do not override button :focus-visible with higher specificity
+  assert.doesNotMatch(css, /:root[^\n]*\.a2ui-diff-mode-btn\[aria-pressed="true"\]/);
 });
