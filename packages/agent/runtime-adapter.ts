@@ -37,6 +37,7 @@ import {
   isSessionApprovalChoice,
   isStrictKeylineMcpEnvelope,
   looksLikeShellCommandTitle,
+  macOsHeadlessChromiumKeychainGuardNoteForToolInput,
   normalizePermissionDecision,
   PauseableTimeout,
   sanitizeRuntimePermissionDetail,
@@ -4534,6 +4535,9 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         const manualRemoval = effectiveSafetyMode === "auto_approve" && Boolean(command && hasUnsafeShellRemovalForAutoApprove(command, { cwd, authorizedDirs: acpAuthorizedDirs }));
         const hasRmCommand = manualRemoval || (commandRisk !== undefined && commandRisk.level !== "none");
         const isShellLike = Boolean(command) || /^(?:execute|exec|bash|shell|terminal)/i.test(kindRaw);
+        const headlessChromiumGuardNote = !mcp && isShellLike
+          ? macOsHeadlessChromiumKeychainGuardNoteForToolInput(rawInput)
+          : undefined;
         const isEditLike = /^(?:edit|write|create|multiedit|notebookedit|file_change|apply_patch)/i.test(kindRaw)
           || (!isShellLike && /\b(edit_file|write_file|create_file|patch|replace)\b/i.test(rawTitle));
         const isWebFetchLike = /^(?:fetch|webfetch)/i.test(kindRaw) || (!isShellLike && /\bwebfetch\b/i.test(rawTitle));
@@ -4595,6 +4599,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               rejectedByPolicy = true;
               turn.collectedText = "";
               turn.emit({ type: "cli_log", stream: "stderr", line: `[acp-permission] ${splitNote}` });
+            } else if (headlessChromiumGuardNote) {
+              approved = false;
+              rejectedByPolicy = true;
+              policyRejectionReason = headlessChromiumGuardNote;
+              turn.collectedText = "";
+              turn.emit({ type: "cli_log", stream: "stderr", line: `[acp-permission] ${headlessChromiumGuardNote}` });
             } else if (classified.decision === "reject") {
               approved = false;
               rejectedByPolicy = true;
@@ -4749,7 +4759,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             aborted: turn.request.signal.aborted,
             actionKind: classified.actionKind,
             hasRmCommand,
-            options: splitNote ? options.filter(option => option.kind !== "reject_always") : options,
+            options: (splitNote || headlessChromiumGuardNote) ? options.filter(option => option.kind !== "reject_always") : options,
           });
         })();
         return;

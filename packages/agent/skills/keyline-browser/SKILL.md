@@ -10,6 +10,8 @@ metadata:
 当任务需要访问登录态网页、操作 JS 渲染后台、填写表单、多步点击交互或视觉核验页面时，使用 Keyline 原生内置浏览器 MCP 工具，严禁退回系统桌面操控（Computer Use、模拟鼠标键盘点击外部 Chrome/Safari、`open` 或 `osascript`）或用脚本试图绕过认证与反爬检查。若当前工具列表未直接挂载 `browser_*`，先调 `keyline_toolset_help({ toolset: "browser" })` 查看签名，再用 `keyline_toolset_read` / `keyline_toolset_exec` 当轮直接调用。
 
 > 对插件支持的资源，优先使用本轮已授权的插件工具。权限不足时说明缺失的授权。不要用浏览器切换身份或绕过审批。
+>
+> **macOS 无头浏览器防弹窗红线**：本地页面预览与视觉截图优先使用 Keyline 内置浏览器。若因离线渲染或自动化脚本确需在 macOS 命令行直接调用无头 Chrome / Chromium / Edge / Brave（`--headless`），**必须同时携带 `--use-mock-keychain --password-store=basic`**（沙箱内另配 `--no-sandbox` 与独立临时 `--user-data-dir`），**严禁通过覆写 `HOME` 规避 Crashpad 沙箱提示**（Crashpad 报错非致命；覆写 `HOME` 且缺少 `--use-mock-keychain` 会触发 macOS「找不到用于储存 Chrome 的钥匙串」阻塞弹窗）。
 
 ## 何时展示给用户
 

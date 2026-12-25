@@ -111,6 +111,7 @@ import {
   isExternalSendShellCommand,
   isHighRiskDestructiveCommand,
   isPublicPublishOrBroadcastShellCommand,
+  macOsHeadlessChromiumKeychainGuardNote,
   splitNativeQaRemovalRetryNote,
 } from "../runtime-permissions.ts";
 import {
@@ -1693,6 +1694,8 @@ export async function handleWorkspaceMcpTool(
         ]);
         const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd, authorizedDirs: expandedDirs });
         if (splitNote) throw new Error(splitNote);
+        const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNote(command);
+        if (headlessChromiumGuardNote) throw new Error(headlessChromiumGuardNote);
         const unsafeRemoval = safetyMode === "auto_approve" && hasUnsafeShellRemovalForAutoApprove(command, { cwd: resolvedCwd, authorizedDirs: expandedDirs });
         const isExternalSend = safetyMode === "auto_approve"
           ? isPublicPublishOrBroadcastShellCommand(command)
