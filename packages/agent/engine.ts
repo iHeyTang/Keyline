@@ -546,12 +546,17 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "browser_viewport_sync",
   "browser_chrome_import",
   "browser_chrome_list_profiles",
+  "workspace_fs_places",
+  "workspace_file_write",
+  "workspace_fs_create",
+  "workspace_fs_rename",
 ]);
 import { evaluatePartnerEngineConsistency } from "./engine-consistency.ts";
 import { applyPlaybookVariables } from "./composer-commands.ts";
 import {
-  countVisibleWorkspaceEntries, listWorkspaceDirectory, readWorkspaceFileSlice,
-  resolveWorkspaceTargetInfo, searchWorkspaceFiles,
+  countVisibleWorkspaceEntries, createWorkspaceEntry, expandLocalDirPath, listOsQuickPlaces,
+  listWorkspaceDirectory, readWorkspaceFileSlice, renameWorkspaceEntry,
+  resolveWorkspaceTargetInfo, searchWorkspaceFiles, writeWorkspaceFile,
 } from "./workspace-files.ts";
 import { AgentStore, decodeUpload, makeCheckpoint } from "./store.ts";
 import { CapabilityHost } from "./plugins/capability-host.ts";
@@ -4446,15 +4451,48 @@ export class AgentEngine {
           })),
         };
       }
+      case "workspace_fs_places": {
+        const osPlaces = listOsQuickPlaces();
+        const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
+        let roots: WorkspaceRootInfo[] = [];
+        let defaultRootKey = "";
+        let resolvedScope: WorkspaceFileScope = "local";
+        if (rawScope === "agent" || rawScope === "matter" || rawScope === "org" || rawScope === "project") {
+          try {
+            const resolved = this.resolveWorkspaceRoots({ ...args, scope: rawScope });
+            roots = resolved.roots;
+            defaultRootKey = resolved.root.rootKey;
+            resolvedScope = resolved.scope;
+          } catch {
+            roots = [];
+          }
+        }
+        return {
+          scope: resolvedScope,
+          roots,
+          defaultRootKey,
+          places: osPlaces.places,
+          homeDir: osPlaces.homeDir,
+          platform: osPlaces.platform,
+        };
+      }
       case "workspace_files_list": {
         const { scope, root, roots } = this.resolveWorkspaceRoots(args);
         const subpath = typeof args.subpath === "string" ? args.subpath : "";
+        const sortBy = args.sortBy === "name" || args.sortBy === "updated" || args.sortBy === "size"
+          ? args.sortBy
+          : undefined;
+        const sortDir = args.sortDir === "asc" || args.sortDir === "desc" ? args.sortDir : undefined;
         return listWorkspaceDirectory({
           scope,
           root,
           roots,
           subpath,
           showHidden: Boolean(args.showHidden),
+          ...(sortBy ? { sortBy } : {}),
+          ...(sortDir ? { sortDir } : {}),
+          skipChildCount: Boolean(args.skipChildCount),
+          allowExternalSymlinks: scope === "local",
         });
       }
       case "workspace_files_search": {
@@ -4466,19 +4504,58 @@ export class AgentEngine {
           root,
           query,
           limit,
+          allowExternalSymlinks: scope === "local",
         });
       }
       case "workspace_file_read": {
-        const { root } = this.resolveWorkspaceRoots(args);
+        const { scope, root } = this.resolveWorkspaceRoots(args);
         const relativePath = validation(args.relativePath, "文件路径", 2_048);
         const offset = typeof args.offset === "number" ? args.offset : 0;
         const length = typeof args.length === "number" ? args.length : 256 * 1024;
-        return readWorkspaceFileSlice(root.path, relativePath, offset, length);
+        return readWorkspaceFileSlice(root.path, relativePath, offset, length, {
+          allowExternalSymlinks: scope === "local",
+        });
+      }
+      case "workspace_file_write": {
+        const { scope, root } = this.resolveWorkspaceRoots(args);
+        const relativePath = validation(args.relativePath, "文件路径", 2_048);
+        const content = typeof args.content === "string" ? args.content : "";
+        const expectedMtimeMs = typeof args.expectedMtimeMs === "number" ? args.expectedMtimeMs : undefined;
+        return writeWorkspaceFile(root.path, relativePath, content, {
+          expectedMtimeMs,
+          force: Boolean(args.force),
+          allowExternalSymlinks: scope === "local",
+        });
+      }
+      case "workspace_fs_create": {
+        const { scope, root } = this.resolveWorkspaceRoots(args);
+        const parentSubpath = typeof args.parentSubpath === "string" ? args.parentSubpath : "";
+        const name = validation(args.name, "名称", 512);
+        const kind = args.kind === "dir" ? "dir" : "file";
+        const content = typeof args.content === "string" ? args.content : undefined;
+        return createWorkspaceEntry(root.path, {
+          parentSubpath,
+          name,
+          kind,
+          content,
+          allowExternalSymlinks: scope === "local",
+        });
+      }
+      case "workspace_fs_rename": {
+        const { scope, root } = this.resolveWorkspaceRoots(args);
+        const relativePath = validation(args.relativePath, "文件路径", 2_048);
+        const newName = validation(args.newName, "新名称", 255);
+        return renameWorkspaceEntry(root.path, relativePath, newName, {
+          allowExternalSymlinks: scope === "local",
+        });
       }
       case "workspace_file_resolve": {
-        const { root } = this.resolveWorkspaceRoots(args);
+        const { scope, root } = this.resolveWorkspaceRoots(args);
         const relativePath = typeof args.relativePath === "string" ? args.relativePath : "";
-        return resolveWorkspaceTargetInfo(root, relativePath);
+        return resolveWorkspaceTargetInfo(root, relativePath, {
+          allowExternalSymlinks: scope === "local",
+          noFollowLeaf: Boolean(args.noFollowLeaf),
+        });
       }
       case "agent_upsert": {
         const input = args as unknown as AgentProfileInput;
@@ -13196,10 +13273,29 @@ export class AgentEngine {
     roots: WorkspaceRootInfo[];
   } {
     const rawScope = typeof args.scope === "string" ? args.scope.trim() : "";
-    if (rawScope !== "agent" && rawScope !== "matter" && rawScope !== "org" && rawScope !== "project") {
+    if (
+      rawScope !== "agent"
+      && rawScope !== "matter"
+      && rawScope !== "org"
+      && rawScope !== "project"
+      && rawScope !== "local"
+    ) {
       throw new Error("无效的工作区范围。");
     }
     const scope: WorkspaceFileScope = rawScope;
+    if (scope === "local") {
+      const rawLocalPath = typeof args.rootPath === "string" ? args.rootPath.trim() : "";
+      const canonical = expandLocalDirPath(rawLocalPath);
+      const localRoot: WorkspaceRootInfo = {
+        rootKey: "local",
+        label: basename(canonical) || canonical,
+        path: canonical,
+        kind: "local_dir",
+        exists: true,
+        entryCount: 0,
+      };
+      return { scope: "local", root: localRoot, roots: [localRoot] };
+    }
     const requestedRootKey = typeof args.rootKey === "string" && args.rootKey.trim()
       ? args.rootKey.trim()
       : undefined;
@@ -14167,6 +14263,13 @@ export class AgentEngine {
     const method = req.method.trim();
     if (!method || method.startsWith("plugin_capability_") || method.startsWith("signal_flow_delivery_") || REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
       throw new Error(`操作「${method || "unknown"}」仅限在本机桌面端执行，不支持远程网页调用。`);
+    }
+    if (
+      (method === "workspace_files_list" || method === "workspace_files_search" || method === "workspace_file_read" || method === "workspace_file_resolve")
+      && typeof req.args?.scope === "string"
+      && req.args.scope.trim() === "local"
+    ) {
+      throw new Error("浏览本机任意目录仅限在本机桌面端执行，不支持远程网页调用。");
     }
 
     const args: Record<string, unknown> = { ...(req.args ?? {}) };

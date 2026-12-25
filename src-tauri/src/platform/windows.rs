@@ -363,6 +363,65 @@ pub fn reveal_path(target: &Path) -> Result<(), String> {
         })
 }
 
+pub fn trash_path(target: &Path) -> Result<(), String> {
+    use windows::{
+        core::HSTRING,
+        Win32::{
+            Foundation::RPC_E_CHANGED_MODE,
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL,
+                COINIT_APARTMENTTHREADED,
+            },
+            UI::Shell::{
+                FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+                FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NO_UI,
+            },
+        },
+    };
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _guard = if hr.is_ok() {
+        Some(ComGuard)
+    } else if hr == RPC_E_CHANGED_MODE {
+        None
+    } else {
+        return Err(crate::i18n::tr(
+            "无法初始化系统回收站接口。",
+            "Unable to initialize the Windows Recycle Bin COM interface.",
+        )
+        .into());
+    };
+    let simplified = dunce::simplified(target);
+    let path_str = HSTRING::from(simplified.as_os_str());
+    let result: windows::core::Result<()> = unsafe {
+        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+        op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
+        let item: IShellItem = SHCreateItemFromParsingName(&path_str, None)?;
+        op.DeleteItem(&item, None)?;
+        op.PerformOperations()?;
+        if op.GetAnyOperationsAborted()?.as_bool() {
+            return Err(crate::i18n::tr(
+                "移到回收站操作已中止。",
+                "Move to Recycle Bin was aborted.",
+            )
+            .into());
+        }
+        Ok(())
+    };
+    result.map_err(|_| {
+        crate::i18n::tr(
+            "无法移到回收站（该位置可能不支持回收站或缺少权限）。",
+            "Unable to move item to Recycle Bin (location may not support Recycle Bin or permissions denied).",
+        )
+        .into()
+    })
+}
+
 pub fn open_terminal_dir(target: &Path) -> Result<(), String> {
     let dir = dunce::simplified(target);
     if Command::new("wt.exe").arg("-d").arg(dir).spawn().is_ok() {

@@ -686,7 +686,7 @@ function CloseGlyph() {
   );
 }
 
-function workspaceCommandPayload(target: WorkspaceFileTarget) {
+export function workspaceCommandPayload(target: WorkspaceFileTarget) {
   return {
     scope: target.scope,
     agentId: target.agentId ?? null,
@@ -694,11 +694,12 @@ function workspaceCommandPayload(target: WorkspaceFileTarget) {
     orgId: target.orgId ?? null,
     projectId: target.projectId ?? null,
     rootKey: target.rootKey ?? null,
+    rootPath: target.rootPath ?? null,
     relativePath: target.relativePath,
   };
 }
 
-function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFileTarget; compact?: boolean }) {
+export function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFileTarget; compact?: boolean }) {
   const { tr } = useI18n();
   const [busy, setBusy] = useState<"reveal" | "open" | "save" | null>(null);
   const [error, setError] = useState("");
@@ -2230,7 +2231,7 @@ export function WorkspaceFilePreview({
   scrollScopeKey?: string;
   scrollVisible?: boolean;
 }) {
-  const scrollIdentity = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}`;
+  const scrollIdentity = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.rootPath ?? ""}:${target.relativePath}`;
   const key = `${scrollIdentity}:${target.updatedAt ?? 0}`;
   const file = useMemo<AgentArtifactFile>(() => ({
     id: key,

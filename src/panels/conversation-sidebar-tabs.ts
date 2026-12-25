@@ -19,6 +19,7 @@ export interface SidebarTabFilesLocalTarget {
   orgId?: string;
   projectId?: string;
   rootKey?: string;
+  rootPath?: string;
   relativePath: string;
   name: string;
   mimeType: string;
@@ -32,8 +33,12 @@ export interface SidebarTabFilesState {
   fileFilter: FileFilterTab;
   userPickedFilter?: boolean;
   rootKey?: string;
+  localDirPath?: string;
   subpath: string;
   showHidden: boolean;
+  sortBy?: "name" | "updated" | "size";
+  expandedPaths?: string[];
+  explorerCollapsed?: boolean;
   inlineFileOpen: boolean;
   selectedFileTarget: SidebarTabFilesLocalTarget | null;
   inlineSharedOpen: boolean;
@@ -486,12 +491,26 @@ function sameLocalFileTarget(
     && (a.orgId ?? "") === (b.orgId ?? "")
     && (a.projectId ?? "") === (b.projectId ?? "")
     && (a.rootKey ?? "") === (b.rootKey ?? "")
+    && (a.rootPath ?? "") === (b.rootPath ?? "")
     && a.relativePath === b.relativePath
     && a.name === b.name
     && a.mimeType === b.mimeType
     && a.size === b.size
     && (a.updatedAt ?? 0) === (b.updatedAt ?? 0)
   );
+}
+
+function sameStringList(
+  a: readonly string[] | undefined,
+  b: readonly string[] | undefined,
+): boolean {
+  const lenA = a?.length ?? 0;
+  const lenB = b?.length ?? 0;
+  if (lenA !== lenB) return false;
+  for (let i = 0; i < lenA; i += 1) {
+    if (a![i] !== b![i]) return false;
+  }
+  return true;
 }
 
 function sameArtifactRef(
@@ -518,8 +537,12 @@ function sameSidebarTabFilesState(
     a.fileFilter === b.fileFilter
     && Boolean(a.userPickedFilter) === Boolean(b.userPickedFilter)
     && (a.rootKey ?? "") === (b.rootKey ?? "")
+    && (a.localDirPath ?? "") === (b.localDirPath ?? "")
     && a.subpath === b.subpath
     && a.showHidden === b.showHidden
+    && (a.sortBy ?? "") === (b.sortBy ?? "")
+    && Boolean(a.explorerCollapsed) === Boolean(b.explorerCollapsed)
+    && sameStringList(a.expandedPaths, b.expandedPaths)
     && a.inlineFileOpen === b.inlineFileOpen
     && a.inlineSharedOpen === b.inlineSharedOpen
     && (a.selectedSharedKey ?? null) === (b.selectedSharedKey ?? null)

@@ -117,7 +117,7 @@ import {
   type SidebarTabFilesState,
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
-import { resolveActiveSidebarSharedSelection } from "./conversation-files-model";
+import { resolveActiveSidebarSharedSelection, shouldUseFilesSplitView } from "./conversation-files-model";
 import { pruneFilePreviewStateByTabId } from "./file-preview-scroll-store";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useTaskSideChatExtension } from "./TaskSideChatExtension";
@@ -3078,7 +3078,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     : null;
   const activeSidebarSharedSelection = resolveActiveSidebarSharedSelection(
     activeTaskFilesTabState,
-    taskSidebar.fullscreen,
+    shouldUseFilesSplitView(taskSidebar.fullscreen, taskPaneLayout.rightWidth),
   );
   const resolvedSidebarActiveDocId = activeTaskFilesTabState
     ? activeSidebarSharedSelection.docId

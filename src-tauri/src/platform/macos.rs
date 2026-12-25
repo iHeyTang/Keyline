@@ -1607,6 +1607,33 @@ pub fn reveal_path(target: &Path) -> Result<(), String> {
     }
 }
 
+pub fn trash_path(target: &Path) -> Result<(), String> {
+    let text = target.to_string_lossy();
+    autoreleasepool(|_| {
+        let ns_path = NSString::from_str(&text);
+        let url = NSURL::fileURLWithPath(&ns_path);
+        let fm = NSFileManager::defaultManager();
+        let mut err: *mut objc2::runtime::AnyObject = std::ptr::null_mut();
+        let ok: bool = unsafe {
+            msg_send![
+                &*fm,
+                trashItemAtURL: &*url,
+                resultingItemURL: std::ptr::null_mut::<*mut objc2::runtime::AnyObject>(),
+                error: &mut err
+            ]
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(crate::i18n::tr(
+                "无法移到废纸篓，请检查文件权限。",
+                "Unable to move item to Trash. Please check file permissions.",
+            )
+            .into())
+        }
+    })
+}
+
 pub fn run_system_action(action_id: &str) -> Result<(), String> {
     match action_id {
         "toggle_appearance" => {

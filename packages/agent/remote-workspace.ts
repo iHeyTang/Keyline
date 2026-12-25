@@ -62,6 +62,13 @@ const fields = new Map<string, string[]>([
 export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string, unknown> {
   if (!WORKSPACE_METHODS.has(method)) throw new Error("无法远程执行此操作。");
   const args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  if (
+    (method === "workspace_files_list" || method === "workspace_files_search" || method === "workspace_file_read")
+    && typeof args.scope === "string"
+    && args.scope.trim() === "local"
+  ) {
+    throw new Error("浏览本机任意目录仅限在本机桌面端执行。");
+  }
   const allowed = fields.get(method);
   if (!allowed) {
     const { targetDeviceId, sourceDeviceId, userId, serverUrl, connection, attachments, ...payload } = args;

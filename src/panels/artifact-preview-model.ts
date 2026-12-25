@@ -52,7 +52,7 @@ const CSV_EXT_RE = /\.(?:csv|tsv)$/i;
 const MARKDOWN_EXT_RE = /\.(?:md|markdown|mdx)$/i;
 const MERMAID_EXT_RE = /\.(?:mmd|mermaid)$/i;
 const VEGA_EXT_RE = /\.(?:vl|vega-lite|vegalite)\.json$/i;
-const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|pyi|rs|go|java|kt|kts|swift|rb|php|c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|sass|less|sql|sh|zsh|bash|fish|ps1|bat|cmd|ya?ml|toml|json|jsonc|json5|jsonl|ndjson|geojson|webmanifest|xml|xhtml|plist|ini|cfg|conf|env|properties|diff|patch|vue|svelte|astro|proto|graphql|gql|dart|lua|scala|zig|nix|r|m|mm|pl|pm|ex|exs|erl|clj|cljs|hs|ml|mli|tf|tfvars|hcl|prisma|gradle|cmake|mk|xcconfig|pbxproj|tex|bib|awk|sed|lock|dockerfile|makefile)$/i;
+const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|pyi|rs|go|java|kt|kts|swift|rb|php|c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|sass|less|sql|sh|zsh|bash|fish|ps1|bat|cmd|ya?ml|toml|json|jsonc|json5|jsonl|ndjson|geojson|webmanifest|code-workspace|xml|xhtml|plist|ini|cfg|conf|env|properties|diff|patch|vue|svelte|astro|proto|graphql|gql|dart|lua|scala|zig|nix|r|m|mm|pl|pm|ex|exs|erl|clj|cljs|hs|ml|mli|tf|tfvars|hcl|prisma|gradle|cmake|mk|xcconfig|pbxproj|tex|bib|awk|sed|lock|dockerfile|makefile)$/i;
 const TEXT_EXT_RE = /\.(?:txt|log|srt|vtt|ass|ssa|lrc|ics|vcf|cue|nfo|rst|adoc|asciidoc|org|text)$/i;
 
 const KNOWN_TEXT_BASENAMES = new Set([

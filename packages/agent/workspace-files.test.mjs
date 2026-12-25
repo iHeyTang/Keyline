@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
 import {
-  listWorkspaceDirectory, readWorkspaceFileSlice, resolveSafeWorkspacePath,
+  computeParentDirectory, createWorkspaceEntry, expandLocalDirPath, listOsQuickPlaces,
+  listWorkspaceDirectory, readWorkspaceFileSlice, renameWorkspaceEntry,
+  resolveSafeWorkspacePath, resolveWorkspaceTargetInfo, writeWorkspaceFile,
 } from "./workspace-files.ts";
+import { remoteWorkspaceArgs } from "./remote-workspace.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 test("workspace-files blocks path traversal, absolute paths, and escaping symlinks", (t) => {
@@ -164,4 +167,165 @@ test("AgentEngine RPC lists partner and matter workspaces including isolated run
     taskId: task.id,
     rootKey: "nonexistent",
   }), /未找到指定的工作区根目录/);
+});
+
+test("workspace-files supports arbitrary local browsing, editing with conflict check, create, and rename", async (t) => {
+  const { dir: base, onCleanup } = createTemporaryDirectory(t, "keyline-ws-local-");
+  const projectDir = join(base, "demo-project");
+  mkdirSync(projectDir, { recursive: true });
+  writeFileSync(join(projectDir, "hello.ts"), "export const answer = 42;\n");
+  writeFileSync(join(projectDir, "b.txt"), "short");
+  writeFileSync(join(projectDir, "a.txt"), "longer-file-content-here");
+
+  const canonicalBase = realpathSync(base);
+  const canonicalProjectDir = realpathSync(projectDir);
+  assert.equal(expandLocalDirPath(projectDir), canonicalProjectDir);
+  assert.throws(() => expandLocalDirPath(join(projectDir, "hello.ts")), /不是目录/);
+  assert.throws(() => expandLocalDirPath("relative/dir"), /绝对路径/);
+  assert.equal(computeParentDirectory(canonicalProjectDir), canonicalBase);
+  assert.equal(computeParentDirectory("/"), null);
+
+  const places = listOsQuickPlaces();
+  assert.ok(places.homeDir.length > 0);
+  assert.ok(places.places.some((p) => p.kind === "home"));
+
+  // Sort by name and by size
+  const localRoot = { rootKey: "local", label: "demo-project", path: canonicalProjectDir, kind: "local_dir", exists: true, entryCount: 0 };
+  const byName = listWorkspaceDirectory({
+    scope: "local",
+    root: localRoot,
+    roots: [localRoot],
+    sortBy: "name",
+    skipChildCount: true,
+    allowExternalSymlinks: true,
+  });
+  assert.equal(byName.parentPath, canonicalBase);
+  assert.equal(byName.writable, true);
+  assert.deepEqual(byName.entries.map((e) => e.name), ["a.txt", "b.txt", "hello.ts"]);
+
+  const bySize = listWorkspaceDirectory({
+    scope: "local",
+    root: localRoot,
+    roots: [localRoot],
+    sortBy: "size",
+    allowExternalSymlinks: true,
+  });
+  assert.equal(bySize.entries[0].name, "hello.ts");
+
+  // Read with mtimeMs, edit, conflict check, force overwrite
+  const initialChunk = readWorkspaceFileSlice(projectDir, "hello.ts", 0, 1024);
+  assert.ok(typeof initialChunk.mtimeMs === "number" && initialChunk.mtimeMs > 0);
+
+  const saved = writeWorkspaceFile(projectDir, "hello.ts", "export const answer = 99;\n", {
+    expectedMtimeMs: initialChunk.mtimeMs,
+  });
+  assert.equal(saved.ok, true);
+  if (saved.ok) {
+    assert.equal(saved.name, "hello.ts");
+  }
+
+  // Simulated stale expectedMtimeMs triggers conflict without clobbering disk
+  const conflict = writeWorkspaceFile(projectDir, "hello.ts", "export const answer = 0;\n", {
+    expectedMtimeMs: initialChunk.mtimeMs - 5_000,
+  });
+  assert.equal(conflict.ok, false);
+  if (!conflict.ok) {
+    assert.equal(conflict.conflict, true);
+  }
+  const verifyStill99 = readWorkspaceFileSlice(projectDir, "hello.ts", 0, 1024);
+  assert.equal(Buffer.from(verifyStill99.base64, "base64").toString("utf8"), "export const answer = 99;\n");
+
+  const forced = writeWorkspaceFile(projectDir, "hello.ts", "export const answer = 100;\n", {
+    expectedMtimeMs: initialChunk.mtimeMs - 5_000,
+    force: true,
+  });
+  assert.equal(forced.ok, true);
+
+  // Create nested file & directory, reject duplicates & traversal
+  const createdFile = createWorkspaceEntry(projectDir, {
+    name: "src/utils/math.ts",
+    kind: "file",
+    content: "export const add = (a: number, b: number) => a + b;\n",
+  });
+  assert.equal(createdFile.entry.relativePath, "src/utils/math.ts");
+  assert.equal(createdFile.entry.kind, "file");
+  assert.throws(() => createWorkspaceEntry(projectDir, { name: "src/utils/math.ts", kind: "file" }), /已存在/);
+  assert.throws(() => createWorkspaceEntry(projectDir, { name: "../escape.ts", kind: "file" }), /不能为/);
+
+  const createdDir = createWorkspaceEntry(projectDir, { parentSubpath: "src", name: "components", kind: "dir" });
+  assert.equal(createdDir.entry.relativePath, "src/components");
+  assert.equal(createdDir.entry.kind, "dir");
+
+  // Rename file and reject duplicate rename
+  const renamed = renameWorkspaceEntry(projectDir, "src/utils/math.ts", "calc.ts");
+  assert.equal(renamed.oldRelativePath, "src/utils/math.ts");
+  assert.equal(renamed.newRelativePath, "src/utils/calc.ts");
+  assert.throws(() => renameWorkspaceEntry(projectDir, "a.txt", "b.txt"), /已存在/);
+  assert.throws(() => renameWorkspaceEntry(projectDir, "a.txt", "../x.txt"), /路径分隔符/);
+
+  // Security regression (P0-1, P0-2, P1-2): symlink-safe create, rename, and noFollowLeaf resolve
+  const outsideDir = join(base, "outside-secret");
+  mkdirSync(outsideDir, { recursive: true });
+  symlinkSync(outsideDir, join(projectDir, "out-link"));
+  assert.throws(
+    () => createWorkspaceEntry(projectDir, { name: "out-link/pwn.txt", kind: "file", content: "bad" }),
+    /符号链接指向工作区外部/,
+  );
+  assert.equal(existsSync(join(outsideDir, "pwn.txt")), false, "Must reject escaping symlink BEFORE creating anything on disk");
+
+  // Internal symlink rename must rename the symlink itself, leaving its target untouched
+  symlinkSync(join(projectDir, "src", "utils", "calc.ts"), join(projectDir, "alias.ts"));
+  const renamedLink = renameWorkspaceEntry(projectDir, "alias.ts", "alias2.ts");
+  assert.equal(renamedLink.oldRelativePath, "alias.ts");
+  assert.equal(renamedLink.newRelativePath, "alias2.ts");
+  assert.equal(lstatSync(join(projectDir, "alias2.ts")).isSymbolicLink(), true);
+  assert.equal(existsSync(join(projectDir, "src", "utils", "calc.ts")), true);
+
+  // noFollowLeaf resolve must return the symlink path itself (never dereferencing target for trash)
+  const noFollow = resolveWorkspaceTargetInfo(localRoot, "out-link", {
+    allowExternalSymlinks: true,
+    noFollowLeaf: true,
+  });
+  assert.equal(noFollow.path, join(canonicalProjectDir, "out-link"));
+  assert.equal(noFollow.relativePath, "out-link");
+
+  // Engine RPCs + strict remote cloud boundary checks
+  const { dir: dataDir } = createTemporaryDirectory(t, "keyline-ws-local-engine-");
+  const store = new AgentStore(dataDir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const localList = await engine.handle("workspace_files_list", {
+    scope: "local",
+    rootPath: projectDir,
+    sortBy: "name",
+  });
+  assert.equal(localList.scope, "local");
+  assert.equal(localList.parentPath, canonicalBase);
+  assert.ok(localList.entries.some((e) => e.name === "src" && e.kind === "dir"));
+
+  const placesRes = await engine.handle("workspace_fs_places", { scope: "local" });
+  assert.ok(Array.isArray(placesRes.places) && placesRes.places.length > 0);
+
+  // Remote cloud RPCs MUST strictly reject local arbitrary browsing and all FS mutations
+  await assert.rejects(
+    () => engine.handleInboundCloudRpc({ method: "workspace_files_list", args: { scope: "local", rootPath: projectDir } }),
+    /仅限在本机桌面端执行/,
+  );
+  await assert.rejects(
+    () => engine.handleInboundCloudRpc({ method: "workspace_file_read", args: { scope: "local", rootPath: projectDir, relativePath: "hello.ts" } }),
+    /仅限在本机桌面端执行/,
+  );
+  for (const blockedMethod of ["workspace_file_write", "workspace_fs_create", "workspace_fs_rename", "workspace_fs_places"]) {
+    await assert.rejects(
+      () => engine.handleInboundCloudRpc({ method: blockedMethod, args: { scope: "local", rootPath: projectDir } }),
+      /仅限在本机桌面端执行/,
+    );
+    assert.throws(() => remoteWorkspaceArgs(blockedMethod, { scope: "local" }), /无法远程/);
+  }
+  assert.throws(
+    () => remoteWorkspaceArgs("workspace_files_list", { scope: "local", rootPath: projectDir }),
+    /仅限在本机桌面端执行/,
+  );
 });

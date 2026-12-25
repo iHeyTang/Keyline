@@ -2768,7 +2768,7 @@ export interface SystemAssistantState {
   resolved: SystemAssistantResolvedRuntime;
 }
 
-export type WorkspaceFileScope = "agent" | "matter" | "org" | "project";
+export type WorkspaceFileScope = "agent" | "matter" | "org" | "project" | "local";
 
 export type WorkspaceRootKind =
   | "agent"
@@ -2780,7 +2780,11 @@ export type WorkspaceRootKind =
   | "org_shared"
   | "project_wiki"
   | "project_repo"
-  | "project_ref";
+  | "project_ref"
+  | "local_dir";
+
+export type WorkspaceFileSortBy = "name" | "updated" | "size";
+export type WorkspaceFileSortDir = "asc" | "desc";
 
 export interface WorkspaceRootInfo {
   rootKey: string;
@@ -2789,6 +2793,23 @@ export interface WorkspaceRootInfo {
   kind: WorkspaceRootKind;
   exists: boolean;
   entryCount: number;
+}
+
+export interface WorkspaceQuickPlace {
+  id: string;
+  label: string;
+  path: string;
+  kind: "home" | "desktop" | "documents" | "downloads" | "root" | "drive";
+  exists: boolean;
+}
+
+export interface WorkspacePlacesResult {
+  scope: WorkspaceFileScope;
+  roots: WorkspaceRootInfo[];
+  defaultRootKey: string;
+  places: WorkspaceQuickPlace[];
+  homeDir: string;
+  platform: string;
 }
 
 export interface WorkspaceFileEntry {
@@ -2812,6 +2833,9 @@ export interface WorkspaceFilesListing {
   truncated: boolean;
   roots: WorkspaceRootInfo[];
   entries: WorkspaceFileEntry[];
+  parentPath?: string | null;
+  homeDir?: string;
+  writable?: boolean;
 }
 
 export interface WorkspaceFileSearchResult {
@@ -2833,6 +2857,36 @@ export interface WorkspaceFileChunk {
   offset: number;
   nextOffset: number | null;
   base64: string;
+  mtimeMs?: number;
+}
+
+export type WorkspaceFileWriteResult =
+  | {
+      ok: true;
+      conflict?: false;
+      name: string;
+      relativePath: string;
+      size: number;
+      updatedAt: number;
+      mtimeMs: number;
+    }
+  | {
+      ok: false;
+      conflict: true;
+      currentMtimeMs: number;
+      size: number;
+    };
+
+export interface WorkspaceFsCreateResult {
+  entry: WorkspaceFileEntry;
+  path: string;
+}
+
+export interface WorkspaceFsRenameResult {
+  entry: WorkspaceFileEntry;
+  oldRelativePath: string;
+  newRelativePath: string;
+  path: string;
 }
 
 export interface WorkspaceResolvedTarget {
