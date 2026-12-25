@@ -31,6 +31,7 @@ import {
   type MenuGroup,
 } from "../../packages/ui/index.js";
 import {
+  A2UI_DIFF_AUTO_UNIFIED_MAX_WIDTH,
   classifyInlineA2UIAction,
   coerceA2UIBadge,
   coerceA2UIText,
@@ -42,11 +43,13 @@ import {
   resolveA2UIValue,
   resolveActionContext,
   resolveBoundPath,
+  resolveDiffViewPresentation,
   resolveEffectiveKeyValueLayout,
   resolveKeyValueListPresentation,
   setDataAtPath,
   type A2UIActionSpec,
   type A2UIComponent,
+  type A2UIDiffViewMode,
   type A2UIIconName,
   type A2UIInlineActionKind,
   type A2UIKeyValueItem,
@@ -702,7 +705,9 @@ function JsonTreeNode({
 function A2UIDiffView({
   before,
   after,
-  mode,
+  initialMode,
+  showHeaderBar,
+  allowModeSwitch,
   ignoreWhitespace,
   changesOnly,
   beforeLabel,
@@ -710,21 +715,49 @@ function A2UIDiffView({
 }: {
   before: string;
   after: string;
-  mode: "side-by-side" | "unified";
+  initialMode: A2UIDiffViewMode | "auto";
+  showHeaderBar: boolean;
+  allowModeSwitch: boolean;
   ignoreWhitespace: boolean;
   changesOnly: boolean;
   beforeLabel?: string;
   afterLabel?: string;
 }) {
   const { tr } = useI18n();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [autoMode, setAutoMode] = useState<A2UIDiffViewMode>("side-by-side");
+  const [userMode, setUserMode] = useState<A2UIDiffViewMode | null>(null);
+
   const diff = useMemo(
     () => computeTextDiff(before, after, { ignoreWhitespace, beforeLabel, afterLabel }),
     [before, after, ignoreWhitespace, beforeLabel, afterLabel],
   );
+  const hasDiffContent = Boolean((before || after) && !diff.stats.identical);
+
+  useEffect(() => {
+    setUserMode(null);
+  }, [initialMode, allowModeSwitch]);
+
+  useEffect(() => {
+    if (initialMode !== "auto" || !hasDiffContent) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const width = el.clientWidth;
+      if (width <= 0) return;
+      const next: A2UIDiffViewMode = width < A2UI_DIFF_AUTO_UNIFIED_MAX_WIDTH ? "unified" : "side-by-side";
+      setAutoMode((prev) => (prev === next ? prev : next));
+    };
+    updateWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [initialMode, hasDiffContent]);
 
   if (!before && !after) {
     return (
-      <div className="a2ui-diff">
+      <div ref={containerRef} className="a2ui-diff">
         <div className="a2ui-empty">
           <div className="a2ui-empty-icon">{renderGlyph("diff")}</div>
           <div className="a2ui-empty-title">{tr("输入两段文本即可实时对比", "Enter two texts to compare in real time")}</div>
@@ -741,7 +774,7 @@ function A2UIDiffView({
 
   if (diff.stats.identical) {
     return (
-      <div className="a2ui-diff">
+      <div ref={containerRef} className="a2ui-diff">
         <div className="a2ui-empty">
           <div className="a2ui-empty-title">{tr("两段文本完全一致", "Both texts are identical")}</div>
           <div className="a2ui-empty-desc">
@@ -758,10 +791,88 @@ function A2UIDiffView({
     );
   }
 
-  if (mode === "unified") {
+  const effectiveMode: A2UIDiffViewMode = allowModeSwitch && userMode
+    ? userMode
+    : (initialMode === "auto" ? autoMode : initialMode);
+
+  const handleSelectMode = (nextMode: A2UIDiffViewMode) => {
+    if (!allowModeSwitch || nextMode === effectiveMode) return;
+    setUserMode(nextMode);
+  };
+
+  const addedCount = diff.stats.added + diff.stats.modified;
+  const removedCount = diff.stats.removed + diff.stats.modified;
+  const trimmedBefore = beforeLabel?.trim() || "";
+  const trimmedAfter = afterLabel?.trim() || "";
+  const labelPairText = trimmedBefore || trimmedAfter
+    ? `${trimmedBefore || tr("原文本", "Original")} → ${trimmedAfter || tr("新文本", "Modified")}`
+    : undefined;
+
+  const headerBar = showHeaderBar ? (
+    <div className="a2ui-diff-head">
+      <div className="a2ui-diff-head-meta">
+        {labelPairText ? (
+          <span className="a2ui-diff-head-labels" title={labelPairText}>{labelPairText}</span>
+        ) : (
+          <span className="a2ui-diff-head-tag">DIFF</span>
+        )}
+        {(addedCount > 0 || removedCount > 0) && (
+          <span className="a2ui-diff-stats" aria-label={tr("变更行数统计", "Diff line stats")}>
+            {addedCount > 0 && <span className="a2ui-diff-stat" data-kind="add">+{addedCount}</span>}
+            {removedCount > 0 && <span className="a2ui-diff-stat" data-kind="del">-{removedCount}</span>}
+          </span>
+        )}
+      </div>
+      {allowModeSwitch && (
+        <div
+          className="a2ui-diff-mode-switch"
+          role="group"
+          aria-label={tr("切换对比视图", "Switch diff view mode")}
+        >
+          <button
+            type="button"
+            className="a2ui-diff-mode-btn"
+            data-mode="side-by-side"
+            aria-pressed={effectiveMode === "side-by-side"}
+            title={tr("左右分屏对比", "Side-by-side diff")}
+            onClick={() => handleSelectMode("side-by-side")}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="2.6" width="12" height="10.8" rx="1.8" />
+              <path d="M8 2.6v10.8" />
+            </svg>
+            <span>{tr("分屏", "Split")}</span>
+          </button>
+          <button
+            type="button"
+            className="a2ui-diff-mode-btn"
+            data-mode="unified"
+            aria-pressed={effectiveMode === "unified"}
+            title={tr("单屏补丁视图", "Unified patch diff")}
+            onClick={() => handleSelectMode("unified")}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="2.6" width="12" height="10.8" rx="1.8" />
+              <path d="M4.8 6.2h6.4M4.8 9.8h6.4" />
+            </svg>
+            <span>{tr("单屏", "Unified")}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  if (effectiveMode === "unified") {
     const lines = diff.unified.split("\n");
     return (
-      <div className="a2ui-diff">
+      <div
+        ref={containerRef}
+        className="a2ui-diff"
+        data-mode="unified"
+        data-has-header={showHeaderBar ? "true" : undefined}
+        data-switchable={allowModeSwitch ? "true" : undefined}
+      >
+        {headerBar}
         <div className="a2ui-diff-scroll">
           {lines.map((line, idx) => {
             let kind: "add" | "del" | "hunk" | "meta" | "ctx" = "ctx";
@@ -783,7 +894,14 @@ function A2UIDiffView({
   const visibleRows = changesOnly ? diff.rows.filter((r) => r.kind !== "equal") : diff.rows;
 
   return (
-    <div className="a2ui-diff">
+    <div
+      ref={containerRef}
+      className="a2ui-diff"
+      data-mode="side-by-side"
+      data-has-header={showHeaderBar ? "true" : undefined}
+      data-switchable={allowModeSwitch ? "true" : undefined}
+    >
+      {headerBar}
       <div className="a2ui-diff-scroll">
         <table className="a2ui-diff-side-table">
           <thead>
@@ -2551,7 +2669,16 @@ export function KeylineA2UIRenderer({
       case "DiffView": {
         const before = txt(comp.before) ?? "";
         const after = txt(comp.after) ?? "";
-        const mode = (val(comp.mode) ?? "side-by-side") as "side-by-side" | "unified";
+        const resolvedMode = val(comp.mode);
+        const presentation = resolveDiffViewPresentation({
+          rawModeSpec: comp.mode,
+          resolvedMode,
+          defaultMode: comp.defaultMode,
+          allowModeSwitch: comp.allowModeSwitch,
+          showHeaderBar: comp.showHeaderBar,
+          inline,
+          scopePath,
+        });
         const ignoreWhitespace = Boolean(val<boolean>(comp.ignoreWhitespace));
         const changesOnly = Boolean(val<boolean>(comp.changesOnly));
         return (
@@ -2559,7 +2686,9 @@ export function KeylineA2UIRenderer({
             key={nodeKey}
             before={before}
             after={after}
-            mode={mode}
+            initialMode={presentation.initialMode}
+            showHeaderBar={presentation.showHeaderBar}
+            allowModeSwitch={presentation.allowModeSwitch}
             ignoreWhitespace={ignoreWhitespace}
             changesOnly={changesOnly}
             beforeLabel={coerceA2UIText(comp.beforeLabel)}

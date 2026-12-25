@@ -124,6 +124,17 @@ export interface A2UIKeyValueListPresentation {
   valueStyle: A2UIKeyValueListValueStyle;
 }
 
+export type A2UIDiffViewMode = "side-by-side" | "unified";
+export type A2UIDiffViewModeSpec = "auto" | A2UIDiffViewMode;
+
+export interface A2UIDiffViewPresentation {
+  isModeBound: boolean;
+  isAutoMode: boolean;
+  showHeaderBar: boolean;
+  allowModeSwitch: boolean;
+  initialMode: A2UIDiffViewMode | "auto";
+}
+
 export interface A2UIKeyValueItem {
   label: string;
   value: string;
@@ -311,7 +322,10 @@ export type A2UIComponentProps =
       type: "DiffView";
       before: A2UIValue<string>;
       after: A2UIValue<string>;
-      mode?: A2UIValue<"side-by-side" | "unified">;
+      mode?: A2UIValue<A2UIDiffViewModeSpec>;
+      defaultMode?: A2UIDiffViewMode;
+      allowModeSwitch?: boolean;
+      showHeaderBar?: boolean;
       ignoreWhitespace?: A2UIValue<boolean>;
       changesOnly?: A2UIValue<boolean>;
       beforeLabel?: string;
@@ -2028,6 +2042,81 @@ export function resolveKeyValueListPresentation(
   return { density, valueStyle };
 }
 
+/** Container width threshold (px) below which `DiffView(mode: "auto")` defaults to unified view. */
+export const A2UI_DIFF_AUTO_UNIFIED_MAX_WIDTH = 480;
+
+export function normalizeA2UIDiffViewMode(raw: unknown): A2UIDiffViewModeSpec | undefined {
+  if (typeof raw !== "string") return undefined;
+  const v = raw.trim().toLowerCase();
+  if (v === "auto") return "auto";
+  if (v === "unified" || v === "patch" || v === "single" || v === "inline") return "unified";
+  if (v === "side-by-side" || v === "side_by_side" || v === "sidebyside" || v === "split") return "side-by-side";
+  return undefined;
+}
+
+export function normalizeA2UIDiffViewConcreteMode(raw: unknown): A2UIDiffViewMode | undefined {
+  const normalized = normalizeA2UIDiffViewMode(raw);
+  return normalized === "side-by-side" || normalized === "unified" ? normalized : undefined;
+}
+
+/**
+ * Resolve header-bar visibility, mode-switch capability, and initial rendering mode for `DiffView`.
+ *
+ * Compatible with `CodeBlock.showHeaderBar` conventions across inline chat and standalone tool panels:
+ * - Omitted or `"auto"` `mode` in inline chat defaults to auto-width rendering with built-in mode switching.
+ * - Explicit fixed `mode` (`"side-by-side"` | `"unified"`) or `{ path }` dataModel bindings render fixed
+ *   without adding a duplicate header/switcher bar (preventing double toolbars in panel tools or `Card + Tabs`).
+ * - Standalone panels default to no header bar unless opting in via `showHeaderBar: true` or `allowModeSwitch: true`.
+ * - Explicit `allowModeSwitch: false` locks switching; explicit `showHeaderBar: false` suppresses the bar entirely.
+ */
+export function resolveDiffViewPresentation(params: {
+  rawModeSpec?: unknown;
+  resolvedMode?: unknown;
+  defaultMode?: unknown;
+  allowModeSwitch?: boolean;
+  showHeaderBar?: boolean;
+  inline?: boolean;
+  scopePath?: string;
+}): A2UIDiffViewPresentation {
+  const inline = Boolean(params.inline);
+  const boundPath = resolveBoundPath(params.rawModeSpec, params.scopePath);
+  const isModeBound = boundPath !== undefined;
+
+  const normalizedResolved = normalizeA2UIDiffViewMode(params.resolvedMode);
+  const normalizedDefault = normalizeA2UIDiffViewConcreteMode(params.defaultMode);
+
+  const isExplicitFixedMode = !isModeBound && (normalizedResolved === "side-by-side" || normalizedResolved === "unified");
+  const isAutoMode = !isModeBound && (normalizedResolved === undefined || normalizedResolved === "auto");
+
+  let allowModeSwitch: boolean;
+  if (params.showHeaderBar === false || isModeBound) {
+    allowModeSwitch = false;
+  } else if (typeof params.allowModeSwitch === "boolean") {
+    allowModeSwitch = params.allowModeSwitch;
+  } else if (isExplicitFixedMode) {
+    allowModeSwitch = false;
+  } else {
+    allowModeSwitch = params.showHeaderBar ?? inline;
+  }
+
+  const showHeaderBar = typeof params.showHeaderBar === "boolean"
+    ? params.showHeaderBar
+    : allowModeSwitch;
+
+  const initialMode: A2UIDiffViewMode | "auto" =
+    normalizedResolved === "side-by-side" || normalizedResolved === "unified"
+      ? normalizedResolved
+      : (normalizedDefault ?? "auto");
+
+  return {
+    isModeBound,
+    isAutoMode,
+    showHeaderBar,
+    allowModeSwitch,
+    initialMode,
+  };
+}
+
 const TEXT_CARRIER_KEYS = [
   "label",
   "text",
@@ -2658,6 +2747,58 @@ function normalizeInlineLeafFields(rec: Record<string, unknown>, id: string): A2
       normalizeOptionalTextField(next, "meta");
       normalizeOptionalTextField(next, "emptyText");
       break;
+    case "DiffView":
+      if (
+        next.before !== undefined
+        && !isPathBinding(next.before)
+        && !extractOfficialBoundValue(next.before)
+        && typeof next.before !== "string"
+      ) {
+        next.before = coerceA2UIText(next.before) ?? "";
+      }
+      if (
+        next.after !== undefined
+        && !isPathBinding(next.after)
+        && !extractOfficialBoundValue(next.after)
+        && typeof next.after !== "string"
+      ) {
+        next.after = coerceA2UIText(next.after) ?? "";
+      }
+      if (next.mode !== undefined && !isPathBinding(next.mode)) {
+        const officialMode = extractOfficialBoundValue(next.mode);
+        if (officialMode) {
+          if (officialMode.path !== undefined) {
+            if (officialMode.hasLiteral && typeof officialMode.literal === "string") {
+              const normalizedFallback = normalizeA2UIDiffViewMode(officialMode.literal);
+              next.mode = normalizedFallback
+                ? { path: officialMode.path, literalString: normalizedFallback }
+                : { path: officialMode.path };
+            }
+          } else if (officialMode.hasLiteral) {
+            const normalizedLiteral = normalizeA2UIDiffViewMode(officialMode.literal);
+            if (normalizedLiteral) next.mode = normalizedLiteral;
+            else delete next.mode;
+          }
+        } else {
+          const normalizedMode = normalizeA2UIDiffViewMode(next.mode);
+          if (normalizedMode) next.mode = normalizedMode;
+          else delete next.mode;
+        }
+      }
+      if (next.defaultMode !== undefined) {
+        const normalizedDefault = normalizeA2UIDiffViewConcreteMode(next.defaultMode);
+        if (normalizedDefault) next.defaultMode = normalizedDefault;
+        else delete next.defaultMode;
+      }
+      if (next.allowModeSwitch !== undefined && typeof next.allowModeSwitch !== "boolean") {
+        delete next.allowModeSwitch;
+      }
+      if (next.showHeaderBar !== undefined && typeof next.showHeaderBar !== "boolean") {
+        delete next.showHeaderBar;
+      }
+      normalizeOptionalTextField(next, "beforeLabel");
+      normalizeOptionalTextField(next, "afterLabel");
+      break;
     case "Markdown":
       if (next.content === undefined) {
         next.content = next.markdown ?? next.text ?? "";
@@ -3129,6 +3270,11 @@ function hasMeaningfulStreamingContent(surface: A2UISurfaceState): boolean {
         return Boolean(coerceA2UIText(resolveA2UIValue(comp.content, dm, scopePath))?.trim());
       case "CodeBlock":
         return Boolean(coerceA2UIText(resolveA2UIValue(comp.code, dm, scopePath))?.trim());
+      case "DiffView":
+        return Boolean(
+          coerceA2UIText(resolveA2UIValue(comp.before, dm, scopePath))?.trim()
+          || coerceA2UIText(resolveA2UIValue(comp.after, dm, scopePath))?.trim(),
+        );
       case "Callout":
         return Boolean(
           coerceA2UIText(resolveA2UIValue(comp.title, dm, scopePath))?.trim()
