@@ -10,7 +10,9 @@ import type {
 import {
   AUTO_ROUTING_TIERS,
   buildDefaultEngineTierPlan,
-  providerSupportsReasoningEffort,
+  clampReasoningEffortForModel,
+  formatReasoningEffortShortLabel,
+  resolveModelSupportedReasoningEfforts,
 } from "../../packages/agent/auto-router.ts";
 import { RuntimeModelSelect, useRuntimeModelCatalog } from "../panels/RuntimeModelSelect";
 import { useI18n } from "../shared/i18n";
@@ -35,8 +37,8 @@ export function RuntimeEngineAutoModal({
   onClose: () => void;
   onSave: (nextPolicy: RuntimeEngineAutoPolicy) => Promise<void>;
 }) {
-  const { tr } = useI18n();
-  const supportsEffort = providerSupportsReasoningEffort(mainProvider);
+  const { tr, locale } = useI18n();
+  const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const { catalog } = useRuntimeModelCatalog(mainProvider);
 
   const defaultPlan = useMemo(
@@ -71,18 +73,10 @@ export function RuntimeEngineAutoModal({
       desc: tr("日常开发、文档处理、网页操作与普通排障", "Everyday coding, documents, browsing, and routine debugging"),
     },
     deep: {
-      title: tr("深度 / 攻坚", "Deep / Complex"),
+      title: tr("复杂 / 攻坚", "Complex / Hard"),
       desc: tr("复杂架构、跨模块重构、疑难根因排查与深度调研", "Architecture, multi-file refactoring, root-cause debugging, and deep research"),
     },
   };
-
-  const effortOptions: Array<{ value: string; label: string }> = [
-    { value: "", label: tr("沿用预设", "Preset default") },
-    { value: "low", label: tr("简洁 (low)", "Low") },
-    { value: "medium", label: tr("标准 (medium)", "Medium") },
-    { value: "high", label: tr("深入 (high)", "High") },
-    { value: "xhigh", label: tr("极深 (max)", "Max") },
-  ];
 
   const handleResetDefaults = () => {
     setTiers({
@@ -101,7 +95,14 @@ export function RuntimeEngineAutoModal({
       const nextTiers: Partial<Record<AutoRoutingTier, RuntimeAutoTierTarget>> = {};
       for (const tier of AUTO_ROUTING_TIERS) {
         const model = tiers[tier].model.trim();
-        const effort = tiers[tier].reasoningEffort;
+        const tierSupportedEfforts = resolveModelSupportedReasoningEfforts({
+          provider: mainProvider,
+          modelId: model || defaultPlan.tiers[tier].model,
+          catalog,
+        });
+        const effort = tiers[tier].reasoningEffort
+          ? clampReasoningEffortForModel(tiers[tier].reasoningEffort, tierSupportedEfforts)
+          : undefined;
         if (model || effort) {
           nextTiers[tier] = {
             ...(model ? { model } : {}),
@@ -153,9 +154,28 @@ export function RuntimeEngineAutoModal({
 
         {AUTO_ROUTING_TIERS.map((tier) => {
           const defTarget = defaultPlan.tiers[tier];
+          const activeModel = tiers[tier].model.trim() || defTarget.model;
+          const tierSupportedEfforts = resolveModelSupportedReasoningEfforts({
+            provider: mainProvider,
+            modelId: activeModel,
+            catalog,
+          });
+          const tierSupportsEffort = tierSupportedEfforts.length > 0;
+          const tierEffortOptions: Array<{ value: string; label: string }> = [
+            { value: "", label: tr("沿用预设", "Preset default") },
+            ...tierSupportedEfforts.map((level) => ({
+              value: level,
+              label: `${formatReasoningEffortShortLabel(level, shortLocale)}${shortLocale === "zh" ? ` (${level === "xhigh" ? "max" : level})` : ""}`,
+            })),
+          ];
+          const clampedTierEffort = tiers[tier].reasoningEffort
+            ? (clampReasoningEffortForModel(tiers[tier].reasoningEffort, tierSupportedEfforts) ?? "")
+            : "";
           const defSummary = [
             defTarget.model || tr("引擎默认模型", "Engine default"),
-            supportsEffort && defTarget.reasoningEffort ? `effort: ${defTarget.reasoningEffort}` : "",
+            tierSupportsEffort && defTarget.reasoningEffort
+              ? `${tr("思考", "Reasoning")}: ${formatReasoningEffortShortLabel(defTarget.reasoningEffort, shortLocale)}`
+              : "",
           ].filter(Boolean).join(" · ");
           return (
             <div key={tier} className="rt-auto-tier-card">
@@ -166,22 +186,32 @@ export function RuntimeEngineAutoModal({
                 </span>
               </div>
               <div className="rt-auto-tier-desc">{tierMeta[tier].desc}</div>
-              <div className="rt-auto-tier-controls" data-has-effort={supportsEffort || undefined}>
+              <div className="rt-auto-tier-controls" data-has-effort={tierSupportsEffort || undefined}>
                 <RuntimeModelSelect
                   provider={mainProvider}
                   value={tiers[tier].model}
                   onChange={(nextModel) => {
+                    const nextSupported = resolveModelSupportedReasoningEfforts({
+                      provider: mainProvider,
+                      modelId: nextModel || defTarget.model,
+                      catalog,
+                    });
                     setTiers((prev) => ({
                       ...prev,
-                      [tier]: { ...prev[tier], model: nextModel },
+                      [tier]: {
+                        model: nextModel,
+                        reasoningEffort: prev[tier].reasoningEffort
+                          ? (clampReasoningEffortForModel(prev[tier].reasoningEffort, nextSupported) ?? "")
+                          : "",
+                      },
                     }));
                   }}
                 />
-                {supportsEffort && (
+                {tierSupportsEffort && (
                   <SettingsSelect
                     aria-label={tr("{tier} 思考深度", "{tier} reasoning effort", { tier: tierMeta[tier].title })}
-                    selectedLabel={effortOptions.find((opt) => opt.value === tiers[tier].reasoningEffort)?.label ?? effortOptions[0]!.label}
-                    value={tiers[tier].reasoningEffort}
+                    selectedLabel={tierEffortOptions.find((opt) => opt.value === clampedTierEffort)?.label ?? tierEffortOptions[0]!.label}
+                    value={clampedTierEffort}
                     onChange={(event) => {
                       const nextVal = event.target.value as ReasoningEffortLevel | "";
                       setTiers((prev) => ({
@@ -190,7 +220,7 @@ export function RuntimeEngineAutoModal({
                       }));
                     }}
                   >
-                    {effortOptions.map((opt) => (
+                    {tierEffortOptions.map((opt) => (
                       <option key={opt.value || "default"} value={opt.value}>{opt.label}</option>
                     ))}
                   </SettingsSelect>

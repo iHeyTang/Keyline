@@ -1792,6 +1792,8 @@ export interface ActivityFeedItem {
 export interface RuntimeModelOption {
   supportsImages?: boolean;
   supportsReasoning?: boolean;
+  /** Reasoning effort levels explicitly supported by this model (`[]` means reasoning effort is unsupported). */
+  supportedReasoningEfforts?: ReasoningEffortLevel[];
   id: string;
   displayName: string;
   description?: string;

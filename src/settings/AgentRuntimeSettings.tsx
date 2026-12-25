@@ -28,7 +28,7 @@ import {
 } from "../../packages/agent/media-provenance.ts";
 import { getEngineFailoverRules } from "../../packages/agent/runtime-failover-policy.ts";
 import {
-  buildDefaultEngineTierPlan,
+  formatAutoTierPlanSummary,
   isEngineAutoPolicyEmpty,
   providerSupportsAutoRouting,
 } from "../../packages/agent/auto-router.ts";
@@ -1745,22 +1745,13 @@ export default function AgentRuntimeSettings({
               </div>
             );
           })() : (() => {
-            const defPlan = buildDefaultEngineTierPlan({ provider: group.primary });
-            const fmtTier = (tier: "fast" | "standard" | "deep", label: string) => {
-              const custom = autoPolicy?.tiers?.[tier];
-              const def = defPlan.tiers[tier];
-              const m = custom?.model || def.model;
-              const e = custom?.reasoningEffort || def.reasoningEffort;
-              const desc = [m, e].filter(Boolean).join("·") || tr("默认", "default");
-              return `${label} ${desc}`;
-            };
             const customized = !isEngineAutoPolicyEmpty(autoPolicy);
-            const summaryText = [
-              customized ? tr("已自定义", "Custom") : tr("默认预设", "Preset"),
-              fmtTier("fast", tr("轻", "F")),
-              fmtTier("standard", tr("常", "S")),
-              fmtTier("deep", tr("深", "D")),
-            ].join(" · ");
+            const planText = formatAutoTierPlanSummary({
+              provider: group.primary,
+              policy: autoPolicy,
+              locale: locale.startsWith("en") ? "en" : "zh",
+            });
+            const summaryText = `${customized ? tr("已自定义", "Custom") : tr("默认预设", "Preset")} · ${planText}`;
             return (
               <div className="rt-engine-failover-row">
                 <div className="rt-engine-failover-copy">

@@ -2,15 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
+  AutoRoutingBias,
   ReasoningEffortLevel,
+  RuntimeEngineAutoPolicy,
   RuntimeModelCatalog,
   RuntimeModelOption,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
 import {
+  clampReasoningEffortForModel,
+  formatAutoTierPlanSummary,
+  formatReasoningEffortShortLabel,
   providerSupportsAutoRouting,
   providerSupportsReasoningEffort,
-  resolveProviderPresetKey,
+  resolveModelSupportedReasoningEfforts,
 } from "../../packages/agent/auto-router.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
@@ -27,7 +32,7 @@ import {
   runtimeModelChoice,
   runtimeModelFromSearch,
 } from "./runtime-provider-picker";
-import { findRuntimeCatalogEntry } from "../../packages/agent/runtime-catalog.ts";
+import { findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr, useI18n } from "../shared/i18n";
 
@@ -93,6 +98,7 @@ function RuntimeModelChoices({
   loading,
   loadFailed,
   allowAuto = false,
+  autoTierSummary,
   allowDefault = true,
   excludedModelIds,
   onRefresh,
@@ -105,6 +111,7 @@ function RuntimeModelChoices({
   loading: boolean;
   loadFailed: boolean;
   allowAuto?: boolean;
+  autoTierSummary?: string;
   allowDefault?: boolean;
   excludedModelIds?: readonly string[];
   onRefresh: () => void;
@@ -250,9 +257,11 @@ function RuntimeModelChoices({
                 <span className="pp-model-option-tag">{tr("推荐", "Recommended")}</span>
               </span>
               <span className="pp-model-option-desc">
-                {builtin
-                  ? tr("简单问答更快更省，复杂任务自动调用强模型并开启深度思考", "Faster for simple tasks; automatically escalates model & reasoning for complex work")
-                  : tr("按任务难易自动选型并调节思考深度（可在执行引擎设置中微调）", "Automatically adapts model & reasoning depth by task complexity")}
+                {autoTierSummary
+                  ? tr("按任务难易动态选型 · {summary}", "Dynamic by task complexity · {summary}", { summary: autoTierSummary })
+                  : builtin
+                    ? tr("简单问答更快更省，复杂任务自动调用强模型并开启深度思考", "Faster for simple tasks; automatically escalates model & reasoning for complex work")
+                    : tr("按任务难易自动选型并调节思考深度（可在执行引擎设置中微调）", "Automatically adapts model & reasoning depth by task complexity")}
               </span>
             </span>
             {isAuto && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
@@ -558,11 +567,57 @@ export function RuntimeModelSelect({
   );
 }
 
+export interface RuntimeEngineModelExtras {
+  reasoningEffort?: ReasoningEffortLevel | "";
+  autoBias?: AutoRoutingBias | "";
+}
+
+function buildEffortSelectOptions(
+  supportedEfforts: readonly ReasoningEffortLevel[],
+  locale: "zh" | "en",
+): Array<{ value: ReasoningEffortLevel | ""; label: string }> {
+  return [
+    { value: "", label: locale === "en" ? "Auto" : "自动" },
+    ...supportedEfforts.map((level) => ({
+      value: level,
+      label: formatReasoningEffortShortLabel(level, locale),
+    })),
+  ];
+}
+
+function buildAutoBiasSelectOptions(
+  engineBias: AutoRoutingBias | undefined,
+  locale: "zh" | "en",
+): Array<{ value: AutoRoutingBias | ""; label: string }> {
+  const biasName = (b: AutoRoutingBias) => (
+    locale === "en"
+      ? (b === "economy" ? "Economy" : b === "quality" ? "Quality" : "Balanced")
+      : (b === "economy" ? "省额度" : b === "quality" ? "质量优先" : "均衡")
+  );
+  const inheritLabel = engineBias && engineBias !== "balanced"
+    ? (locale === "en" ? `Engine default (${biasName(engineBias)})` : `跟随引擎（${biasName(engineBias)}）`)
+    : (locale === "en" ? "Balanced (Default)" : "均衡（默认）");
+  const opts: Array<{ value: AutoRoutingBias | ""; label: string }> = [
+    { value: "", label: inheritLabel },
+    { value: "economy", label: biasName("economy") },
+  ];
+  if (engineBias && engineBias !== "balanced") {
+    opts.push({ value: "balanced", label: biasName("balanced") });
+  }
+  opts.push({ value: "quality", label: biasName("quality") });
+  return opts;
+}
+
 function RuntimeEngineModelModal({
   open,
   providers,
   providerId,
   modelId,
+  reasoningEffort = "",
+  autoBias = "",
+  autoByEngine,
+  showReasoningControl = false,
+  showAutoBiasControl = false,
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
@@ -573,13 +628,24 @@ function RuntimeEngineModelModal({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  reasoningEffort?: ReasoningEffortLevel | "";
+  autoBias?: AutoRoutingBias | "";
+  autoByEngine?: Record<string, RuntimeEngineAutoPolicy>;
+  showReasoningControl?: boolean;
+  showAutoBiasControl?: boolean;
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onApply: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onApply: (
+    nextProviderId: string,
+    nextModelId: string,
+    nextPinProviderSlot?: boolean,
+    extras?: RuntimeEngineModelExtras,
+  ) => void;
   onClose: () => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
     [providers],
@@ -589,6 +655,8 @@ function RuntimeEngineModelModal({
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(() => ({
     [providerId]: modelId,
   }));
+  const [pendingEffort, setPendingEffort] = useState<ReasoningEffortLevel | "">(reasoningEffort);
+  const [pendingAutoBias, setPendingAutoBias] = useState<AutoRoutingBias | "">(autoBias);
 
   const initialized = useRef(false);
   useEffect(() => {
@@ -606,7 +674,9 @@ function RuntimeEngineModelModal({
     setPendingProviderId(initialId);
     setPendingPinned(pinProviderSlot);
     setModelByProvider(initialId ? { [initialId]: initialId === providerId ? modelId : "" } : {});
-  }, [open, providerId, modelId, pinProviderSlot, externalProviders, pendingProviderId]);
+    setPendingEffort(reasoningEffort);
+    setPendingAutoBias(autoBias);
+  }, [open, providerId, modelId, reasoningEffort, autoBias, pinProviderSlot, externalProviders, pendingProviderId]);
 
   const engineGroups = useMemo(() => {
     const groups = groupRuntimeProvidersByEngine(externalProviders);
@@ -640,7 +710,33 @@ function RuntimeEngineModelModal({
   const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(pendingProvider);
 
   const builtin = isKeylineRuntime(pendingProvider);
-  const { label: previewModelText, invalid } = runtimeModelChoice(pendingProvider, catalog, pendingModel);
+  const { label: previewModelText, invalid, isAuto: isPendingAuto } = runtimeModelChoice(pendingProvider, catalog, pendingModel);
+
+  const pendingEngineKey = pendingProvider ? runtimeEngineKey(pendingProvider) : "";
+  const pendingEngineAutoPolicy = pendingEngineKey ? autoByEngine?.[pendingEngineKey] : undefined;
+  const pendingAutoSummary = useMemo(() => {
+    if (!pendingProvider || !providerSupportsAutoRouting(pendingProvider)) return undefined;
+    return formatAutoTierPlanSummary({
+      provider: pendingProvider,
+      catalog,
+      policy: pendingEngineAutoPolicy,
+      locale: shortLocale,
+    });
+  }, [pendingProvider, catalog, pendingEngineAutoPolicy, shortLocale]);
+
+  const pendingSupportedEfforts = useMemo(() => {
+    if (!pendingProvider || isPendingAuto) return [];
+    return resolveModelSupportedReasoningEfforts({
+      provider: pendingProvider,
+      modelId: pendingModel || undefined,
+      catalog,
+    });
+  }, [pendingProvider, isPendingAuto, pendingModel, catalog]);
+
+  const effectivePendingEffort: ReasoningEffortLevel | "" = useMemo(() => {
+    if (isPendingAuto || !pendingEffort) return "";
+    return clampReasoningEffortForModel(pendingEffort, pendingSupportedEfforts) ?? "";
+  }, [isPendingAuto, pendingEffort, pendingSupportedEfforts]);
 
   const setPendingModel = (nextModel: string) => {
     if (!pendingProvider) return;
@@ -648,14 +744,29 @@ function RuntimeEngineModelModal({
   };
 
   const commitSelection = (overrideModel?: string) => {
-    const choice = runtimeModelChoice(pendingProvider, catalog, overrideModel ?? pendingModel);
+    const targetRawModel = overrideModel ?? pendingModel;
+    const choice = runtimeModelChoice(pendingProvider, catalog, targetRawModel);
     if (!pendingProvider || (builtin && !pendingProvider.available) || choice.invalid) return;
     const isMulti = Boolean(pendingGroup?.hasMultiSlots);
     const bindOnly = isBindOnlyOAuthSlot(pendingProvider);
     const canUsePool = Boolean(pendingGroup?.hasAutoPool) && !bindOnly;
     const targetId = canUsePool && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
     const nextPinned = isMulti ? (bindOnly || !pendingGroup?.hasAutoPool ? true : pendingPinned) : false;
-    onApply(targetId, choice.id, nextPinned);
+    const commitEfforts = choice.isAuto
+      ? []
+      : resolveModelSupportedReasoningEfforts({
+          provider: pendingProvider,
+          modelId: choice.id || undefined,
+          catalog,
+        });
+    const nextEffort = choice.isAuto || !pendingEffort
+      ? ""
+      : (clampReasoningEffortForModel(pendingEffort, commitEfforts) ?? "");
+    const nextBias = choice.isAuto ? pendingAutoBias : "";
+    onApply(targetId, choice.id, nextPinned, {
+      ...(showReasoningControl ? { reasoningEffort: nextEffort } : {}),
+      ...(showAutoBiasControl ? { autoBias: nextBias } : {}),
+    });
     onClose();
   };
 
@@ -672,6 +783,23 @@ function RuntimeEngineModelModal({
     return providerDisplayLabel(pendingProvider);
   })();
 
+  const effortOptions = buildEffortSelectOptions(pendingSupportedEfforts, shortLocale);
+  const autoBiasOptions = buildAutoBiasSelectOptions(pendingEngineAutoPolicy?.bias, shortLocale);
+  const footerAxisSuffix = (() => {
+    if (isPendingAuto) {
+      if (showAutoBiasControl && pendingAutoBias) {
+        const label = autoBiasOptions.find((o) => o.value === pendingAutoBias)?.label;
+        return label ? ` · ${label}` : "";
+      }
+      return "";
+    }
+    if (showReasoningControl && pendingSupportedEfforts.length > 0 && effectivePendingEffort) {
+      const label = formatReasoningEffortShortLabel(effectivePendingEffort, shortLocale);
+      return tr(" · 思考：{level}", " · Reasoning: {level}", { level: label });
+    }
+    return "";
+  })();
+
   return (
     <Modal
       open
@@ -680,13 +808,13 @@ function RuntimeEngineModelModal({
       onCancel={onClose}
       actions={(
         <div className="pp-em-footer">
-          <div className="pp-em-footer-summary" title={`${pendingEngineLabel} · ${previewModelText}`}>
+          <div className="pp-em-footer-summary" title={`${pendingEngineLabel} · ${previewModelText}${footerAxisSuffix}`}>
             <span className="pp-em-footer-icon" aria-hidden="true">
               <RuntimeEngineIcon provider={pendingProvider} size={13} />
             </span>
             <span className="pp-em-footer-engine">{pendingEngineLabel}</span>
             <span className="pp-em-footer-sep" aria-hidden="true">·</span>
-            <span className="pp-em-footer-model">{previewModelText}</span>
+            <span className="pp-em-footer-model">{`${previewModelText}${footerAxisSuffix}`}</span>
           </div>
           <div className="pp-em-footer-actions">
             <Button variant="text" onClick={onClose}>{tr("取消", "Cancel")}</Button>
@@ -851,18 +979,73 @@ function RuntimeEngineModelModal({
             <KeylineAiAccess provider={pendingProvider} onRefresh={() => onDiscoverCli?.()} refreshing={probingCli} />
           )}
           {(!builtin || pendingProvider.available) && (
-            <RuntimeModelChoices
-              key={pendingProvider.id}
-              provider={pendingProvider}
-              value={pendingModel}
-              catalog={catalog}
-              loading={loading}
-              loadFailed={loadFailed}
-              allowAuto
-              onRefresh={() => fetchCatalog(true)}
-              onSelect={setPendingModel}
-              onCommit={commitSelection}
-            />
+            <>
+              <RuntimeModelChoices
+                key={pendingProvider.id}
+                provider={pendingProvider}
+                value={pendingModel}
+                catalog={catalog}
+                loading={loading}
+                loadFailed={loadFailed}
+                allowAuto
+                autoTierSummary={pendingAutoSummary}
+                onRefresh={() => fetchCatalog(true)}
+                onSelect={setPendingModel}
+                onCommit={commitSelection}
+              />
+              {isPendingAuto && showAutoBiasControl && providerSupportsAutoRouting(pendingProvider) && (
+                <div className="pp-em-axis-bar">
+                  <div className="pp-em-axis-copy">
+                    <span className="pp-em-axis-label">{tr("自动倾向", "Auto Preference")}</span>
+                    <span className="pp-em-axis-hint">
+                      {tr("控制该伙伴何时切到更高模型与思考深度", "Controls how eagerly this partner escalates model & reasoning")}
+                    </span>
+                  </div>
+                  <CapsuleSelect
+                    className="pp-set-select"
+                    variant="compact"
+                    aria-label={tr("自动倾向", "Auto Preference")}
+                    selectedLabel={autoBiasOptions.find((o) => o.value === pendingAutoBias)?.label ?? autoBiasOptions[0]!.label}
+                    value={pendingAutoBias}
+                    onChange={(e) => setPendingAutoBias(e.target.value as AutoRoutingBias | "")}
+                  >
+                    {autoBiasOptions.map((opt) => (
+                      <option key={opt.value || "inherit"} value={opt.value}>{opt.label}</option>
+                    ))}
+                  </CapsuleSelect>
+                </div>
+              )}
+              {!isPendingAuto && showReasoningControl && providerSupportsReasoningEffort(pendingProvider) && (
+                <div className="pp-em-axis-bar">
+                  {pendingSupportedEfforts.length > 0 ? (
+                    <>
+                      <div className="pp-em-axis-copy">
+                        <span className="pp-em-axis-label">{tr("思考深度", "Reasoning Depth")}</span>
+                        <span className="pp-em-axis-hint">
+                          {tr("该模型支持按需锁定；选「自动」则按难易动态调节", "Supported by this model; leave Auto to adapt by task complexity")}
+                        </span>
+                      </div>
+                      <CapsuleSelect
+                        className="pp-set-select"
+                        variant="compact"
+                        aria-label={tr("思考深度", "Reasoning Depth")}
+                        selectedLabel={effortOptions.find((o) => o.value === effectivePendingEffort)?.label ?? effortOptions[0]!.label}
+                        value={effectivePendingEffort}
+                        onChange={(e) => setPendingEffort(e.target.value as ReasoningEffortLevel | "")}
+                      >
+                        {effortOptions.map((opt) => (
+                          <option key={opt.value || "auto"} value={opt.value}>{opt.label}</option>
+                        ))}
+                      </CapsuleSelect>
+                    </>
+                  ) : (
+                    <span className="pp-em-axis-muted">
+                      {tr("当前所选模型不支持调节思考深度", "Reasoning depth is not supported by the selected model")}
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -875,25 +1058,37 @@ export function RuntimeEngineModelField({
   providerId,
   modelId,
   reasoningEffort = "",
+  autoBias = "",
+  autoByEngine,
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
   onChange,
   onReasoningEffortChange,
+  onAutoBiasChange,
   onStaleModel,
 }: {
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
   reasoningEffort?: ReasoningEffortLevel | "";
+  autoBias?: AutoRoutingBias | "";
+  autoByEngine?: Record<string, RuntimeEngineAutoPolicy>;
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onChange: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onChange: (
+    nextProviderId: string,
+    nextModelId: string,
+    nextPinProviderSlot?: boolean,
+    extras?: RuntimeEngineModelExtras,
+  ) => void;
   onReasoningEffortChange?: (nextEffort: ReasoningEffortLevel | "") => void;
+  onAutoBiasChange?: (nextBias: AutoRoutingBias | "") => void;
   onStaleModel?: (id: string | null) => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const [open, setOpen] = useState(false);
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
@@ -950,8 +1145,28 @@ export function RuntimeEngineModelField({
 
   const ready = selectedProvider ? isRuntimeProviderReady(selectedProvider) : false;
   const ver = selectedProvider && !builtin ? compactEngineVersion(selectedProvider.detectedVersion) : "";
+  const selectedEngineKey = selectedProvider ? runtimeEngineKey(selectedProvider) : "";
+  const selectedEngineAutoPolicy = selectedEngineKey ? autoByEngine?.[selectedEngineKey] : undefined;
+  const selectedAutoSummary = selectedProvider && choice.isAuto && providerSupportsAutoRouting(selectedProvider)
+    ? formatAutoTierPlanSummary({
+        provider: selectedProvider,
+        catalog,
+        policy: selectedEngineAutoPolicy,
+        locale: shortLocale,
+      })
+    : undefined;
+  const selectedSupportedEfforts = selectedProvider && !choice.isAuto
+    ? resolveModelSupportedReasoningEfforts({
+        provider: selectedProvider,
+        modelId: choice.id || undefined,
+        catalog,
+      })
+    : [];
+  const effectiveEffort: ReasoningEffortLevel | "" = !choice.isAuto && reasoningEffort
+    ? (clampReasoningEffortForModel(reasoningEffort, selectedSupportedEfforts) ?? "")
+    : "";
   const modelText = selectedProvider
-    ? choice.label
+    ? (choice.isAuto && selectedAutoSummary ? `${choice.label} · ${selectedAutoSummary}` : choice.label)
     : tr("选择执行引擎与模型", "Choose a runtime and model");
 
   const isMultiSlot = Boolean(selectedGroup?.hasMultiSlots);
@@ -1030,26 +1245,43 @@ export function RuntimeEngineModelField({
       </div>
 
       {selectedProvider
+        && choice.isAuto
+        && onAutoBiasChange
+        && providerSupportsAutoRouting(selectedProvider) && (() => {
+          const biasOptions = buildAutoBiasSelectOptions(selectedEngineAutoPolicy?.bias, shortLocale);
+          const selectedOpt = biasOptions.find((opt) => opt.value === (autoBias || "")) ?? biasOptions[0]!;
+          return (
+            <div className="pp-set-row">
+              <div className="pp-set-copy">
+                <span className="pp-set-label">{tr("自动倾向", "Auto Preference")}</span>
+                <span className="pp-set-desc">
+                  {tr("控制该伙伴在自动模式下何时升级到更强模型与更高思考深度。", "Controls how eagerly this partner escalates model & reasoning depth in Auto mode.")}
+                </span>
+              </div>
+              <div className="pp-set-control">
+                <CapsuleSelect
+                  className="pp-set-select"
+                  variant="compact"
+                  aria-label={tr("自动倾向", "Auto Preference")}
+                  selectedLabel={selectedOpt.label}
+                  value={autoBias || ""}
+                  onChange={(e) => onAutoBiasChange(e.target.value as AutoRoutingBias | "")}
+                >
+                  {biasOptions.map((opt) => (
+                    <option key={opt.value || "inherit"} value={opt.value}>{opt.label}</option>
+                  ))}
+                </CapsuleSelect>
+              </div>
+            </div>
+          );
+        })()}
+
+      {selectedProvider
         && !choice.isAuto
         && onReasoningEffortChange
-        && providerSupportsReasoningEffort(selectedProvider) && (() => {
-          const preset = resolveProviderPresetKey(selectedProvider);
-          const effortOptions: Array<{ value: ReasoningEffortLevel | ""; label: string }> = preset === "keyline"
-            ? [
-                { value: "", label: tr("自动", "Auto") },
-                { value: "off", label: tr("关闭", "Off") },
-                { value: "low", label: tr("简洁", "Low") },
-                { value: "medium", label: tr("标准", "Medium") },
-                { value: "high", label: tr("深入", "High") },
-              ]
-            : [
-                { value: "", label: tr("自动", "Auto") },
-                { value: "low", label: tr("简洁", "Low") },
-                { value: "medium", label: tr("标准", "Medium") },
-                { value: "high", label: tr("深入", "High") },
-                { value: "xhigh", label: tr("极深", "Max") },
-              ];
-          const selectedOpt = effortOptions.find((opt) => opt.value === (reasoningEffort || "")) ?? effortOptions[0]!;
+        && selectedSupportedEfforts.length > 0 && (() => {
+          const effortOptions = buildEffortSelectOptions(selectedSupportedEfforts, shortLocale);
+          const selectedOpt = effortOptions.find((opt) => opt.value === effectiveEffort) ?? effortOptions[0]!;
           return (
             <div className="pp-set-row">
               <div className="pp-set-copy">
@@ -1064,7 +1296,7 @@ export function RuntimeEngineModelField({
                   variant="compact"
                   aria-label={tr("思考深度", "Reasoning Depth")}
                   selectedLabel={selectedOpt.label}
-                  value={reasoningEffort || ""}
+                  value={effectiveEffort}
                   onChange={(e) => onReasoningEffortChange(e.target.value as ReasoningEffortLevel | "")}
                 >
                   {effortOptions.map((opt) => (
@@ -1082,6 +1314,11 @@ export function RuntimeEngineModelField({
           providers={externalProviders}
           providerId={selectedProvider?.id ?? ""}
           modelId={selectedProvider ? modelId : ""}
+          reasoningEffort={effectiveEffort}
+          autoBias={autoBias}
+          autoByEngine={autoByEngine}
+          showReasoningControl={Boolean(onReasoningEffortChange)}
+          showAutoBiasControl={Boolean(onAutoBiasChange)}
           pinProviderSlot={pinProviderSlot}
           probingCli={probingCli}
           onDiscoverCli={onDiscoverCli}

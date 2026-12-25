@@ -1,10 +1,12 @@
 import {
+  normalizeAutoRoutingBias,
   providerSupportsAutoRouting,
   readAgentModelMode,
   readAgentReasoningEffort,
 } from "../../packages/agent/auto-router.ts";
 import {
   normalizeReasoningEffort,
+  type AutoRoutingBias,
   type ReasoningEffortLevel,
   type RuntimeModelCatalog,
   type RuntimeModelOption,
@@ -360,6 +362,26 @@ export function withAgentReasoningEffort(
     next.reasoningEffort = normalized;
   } else {
     delete next.reasoningEffort;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function readAgentAutoBiasOverride(
+  agent?: { runtimeOverride?: Record<string, unknown> } | null,
+): AutoRoutingBias | "" {
+  return normalizeAutoRoutingBias(agent?.runtimeOverride?.autoBias) ?? "";
+}
+
+export function withAgentAutoBias(
+  existingOverride: Record<string, unknown> | undefined,
+  bias: AutoRoutingBias | "" | undefined,
+): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = { ...(existingOverride ?? {}) };
+  const normalized = normalizeAutoRoutingBias(bias);
+  if (normalized) {
+    next.autoBias = normalized;
+  } else {
+    delete next.autoBias;
   }
   return Object.keys(next).length > 0 ? next : undefined;
 }

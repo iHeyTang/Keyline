@@ -977,11 +977,33 @@ export function probeCodexAppServerModels(
             ? item.model.trim()
             : (typeof item.id === "string" ? item.id.trim() : "");
           if (!id) continue;
+          let supportedReasoningEfforts: ReasoningEffortLevel[] | undefined;
+          if (Array.isArray(item.supportedReasoningEfforts)) {
+            const parsedEfforts: ReasoningEffortLevel[] = [];
+            for (const entry of item.supportedReasoningEfforts) {
+              const rawVal = typeof entry === "string"
+                ? entry
+                : (entry && typeof entry === "object"
+                  ? ((entry as Record<string, unknown>).reasoningEffort ?? (entry as Record<string, unknown>).effort)
+                  : undefined);
+              const normalized = normalizeReasoningEffort(rawVal);
+              if (normalized && !parsedEfforts.includes(normalized)) {
+                parsedEfforts.push(normalized);
+              }
+            }
+            supportedReasoningEfforts = parsedEfforts;
+          }
           models.push({
             id,
             displayName: typeof item.displayName === "string" && item.displayName.trim() ? item.displayName.trim() : id,
             ...(typeof item.description === "string" && item.description.trim() ? { description: item.description.trim() } : {}),
             ...(item.isDefault === true ? { isDefault: true } : {}),
+            ...(supportedReasoningEfforts !== undefined
+              ? {
+                  supportsReasoning: supportedReasoningEfforts.length > 0,
+                  supportedReasoningEfforts,
+                }
+              : {}),
           });
         }
         finish(models);
@@ -1145,11 +1167,42 @@ export function probeAgyModels(executable: string, timeoutMs = 12_000): Promise<
 }
 
 const CLAUDE_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [
-  { id: "sonnet", displayName: "Claude Sonnet（推荐）", description: "均衡速度与推理质量，适合日常开发与协作", isDefault: true },
-  { id: "opus", displayName: "Claude Opus", description: "最强深度推理与复杂架构分析" },
-  { id: "haiku", displayName: "Claude Haiku", description: "极速轻量响应，适合高频简单任务" },
-  { id: "sonnet[1m]", displayName: "Claude Sonnet 1M", description: "超长 1M 上下文窗口版本" },
-  { id: "opus[1m]", displayName: "Claude Opus 1M", description: "最强推理 + 1M 超长上下文窗口" },
+  {
+    id: "sonnet",
+    displayName: "Claude Sonnet（推荐）",
+    description: "均衡速度与推理质量，适合日常开发与协作",
+    isDefault: true,
+    supportsReasoning: true,
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "opus",
+    displayName: "Claude Opus",
+    description: "最强深度推理与复杂架构分析",
+    supportsReasoning: true,
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "haiku",
+    displayName: "Claude Haiku",
+    description: "极速轻量响应，适合高频简单任务",
+    supportsReasoning: true,
+    supportedReasoningEfforts: ["low", "medium", "high"],
+  },
+  {
+    id: "sonnet[1m]",
+    displayName: "Claude Sonnet 1M",
+    description: "超长 1M 上下文窗口版本",
+    supportsReasoning: true,
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
+  {
+    id: "opus[1m]",
+    displayName: "Claude Opus 1M",
+    description: "最强推理 + 1M 超长上下文窗口",
+    supportsReasoning: true,
+    supportedReasoningEfforts: ["low", "medium", "high", "xhigh"],
+  },
 ];
 
 const DSH_OFFICIAL_MODELS: readonly RuntimeModelOption[] = [

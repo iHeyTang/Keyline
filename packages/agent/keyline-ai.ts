@@ -254,7 +254,11 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
       providerId: KEYLINE_RUNTIME_ID, source: "builtin_catalog", cloudDefault: quota.model,
       preferredModel, configuredDefault,
       ...(quota.autoTiers ? { autoTiers: quota.autoTiers } : {}),
-      models: quota.models.map(m => ({ ...m, isDefault: m.id === configuredDefault })),
+      models: quota.models.map(m => ({
+        ...m,
+        isDefault: m.id === configuredDefault,
+        supportedReasoningEfforts: m.supportsReasoning ? ["off", "low", "medium", "high"] : [],
+      })),
     };
   }
 
