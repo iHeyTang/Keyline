@@ -993,7 +993,7 @@ export function probeCodexAppServerModels(
         jsonrpc: "2.0",
         id: 1,
         method: "initialize",
-        params: { clientInfo: { name: "keyline", version: "0.4.4" } },
+        params: { clientInfo: { name: "keyline", version: "0.4.5" } },
       })}\n`);
     } catch {
       finish([]);
@@ -5458,7 +5458,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           const initResult = await this.rpc(entry, "initialize", {
             protocolVersion: 1,
             clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-            clientInfo: { name: "keyline", version: "0.4.4" },
+            clientInfo: { name: "keyline", version: "0.4.5" },
           }) as Record<string, unknown> | undefined;
           const agentCaps = (initResult?.agentCapabilities ?? initResult?.agent_capabilities) as Record<string, unknown> | undefined;
           const sessionCaps = (agentCaps?.sessionCapabilities ?? agentCaps?.session_capabilities) as Record<string, unknown> | undefined;
