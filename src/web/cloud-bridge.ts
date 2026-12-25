@@ -193,7 +193,7 @@ async function rawRequest<T>(
     headers.set("X-Keyline-Client-Kind", "web");
   }
   if (!headers.has("X-Keyline-Client-Version")) {
-    headers.set("X-Keyline-Client-Version", "web-0.4.4");
+    headers.set("X-Keyline-Client-Version", "web-0.4.5");
   }
   if (!headers.has("X-Keyline-Protocol-Version")) {
     headers.set("X-Keyline-Protocol-Version", "2");
@@ -739,7 +739,7 @@ export class CloudWebBridge {
       deviceName: detectWebDeviceName(),
       platform: detectWebPlatform(),
       arch: "browser",
-      appVersion: "web-0.4.4",
+      appVersion: "web-0.4.5",
       capabilities: {
         supportsWorkstation: false,
         isWebClient: true,
@@ -1336,7 +1336,7 @@ export class CloudWebBridge {
     }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.4&protocolVersion=2&conversationPage=1`;
+    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.5&protocolVersion=2&conversationPage=1`;
     let socket: WebSocket;
     try {
       socket = new WebSocket(wsUrl);
