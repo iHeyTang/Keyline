@@ -1466,7 +1466,7 @@ export type AutoApproveGateVerdict =
   | { tier: "l0_redline"; reason: string };
 
 /**
- * Unified "aggressive harvest" (`auto_approve`) gatekeeper shared across Codex, Claude, ACP,
+ * Unified `auto_approve` gatekeeper shared across Codex, Claude, ACP,
  * Keyline AI, async commands, and built-in browser tools.
  *
  * Precondition: caller MUST check explicit user `require_ask` tightening rules BEFORE calling
