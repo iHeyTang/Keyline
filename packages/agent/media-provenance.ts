@@ -368,7 +368,7 @@ export function buildMediaRoutingPrompt(
   }
 
   return [
-    "【Keyline 多媒体能力（共享账号算力）】",
+    "【Keyline 多媒体能力（共享账号余额）】",
     ...modelLines,
     "- 默认尊重引擎自身能力：用户未指定模型时，优先按当前引擎自带或默认方式完成，不擅自改走 Keyline 付费媒体。",
     "- 点名即直达：当用户明确提到上述模型名称/别名（或要求通过 Keyline 生成）时，直接调用对应的 `keyline_generate_*` 工具并传入准确 `model`；若用户点名的模型不在上述已启用目录中，如实告知可用清单请用户确认，不要静默替换。",
