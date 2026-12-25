@@ -1879,15 +1879,24 @@ export class ProjectWikiVersionStore {
     orgWorkspaceDir: string;
     project: TaskProject;
     matterId: string;
+    seqs?: readonly number[];
+    expectedCurrentSeqs?: Readonly<Record<string, number>>;
     force?: boolean;
     provenance?: Partial<WikiMutationProvenance>;
     now?: number;
   }): WikiMatterRollbackResult {
-    const revisions = this.listRevisions({
+    const allRevisions = this.listRevisions({
       projectId: params.project.id,
       matterId: params.matterId,
-      limit: 100,
+      limit: 500,
     }).sort((a, b) => a.seq - b.seq);
+
+    const requestedSeqs = params.seqs?.length
+      ? new Set(params.seqs.filter((s) => Number.isInteger(s) && s > 0))
+      : null;
+    const revisions = requestedSeqs && requestedSeqs.size > 0
+      ? allRevisions.filter((r) => r.actorType !== "rollback" && requestedSeqs.has(r.seq))
+      : allRevisions;
 
     if (revisions.length === 0) {
       return { ok: true, conflicts: [], rolledBackPaths: [], skippedAssetPaths: [] };
@@ -1895,12 +1904,19 @@ export class ProjectWikiVersionStore {
 
     const earliestByPath = new Map<string, WikiFileChangeRecord>();
     const latestSeqByPath = new Map<string, number>();
+    const selectedSeqsByPath = new Map<string, Set<number>>();
     for (const rev of revisions) {
       for (const ch of rev.changes) {
         if (!earliestByPath.has(ch.relativePath)) {
           earliestByPath.set(ch.relativePath, ch);
         }
         latestSeqByPath.set(ch.relativePath, Math.max(latestSeqByPath.get(ch.relativePath) ?? 0, rev.seq));
+        let set = selectedSeqsByPath.get(ch.relativePath);
+        if (!set) {
+          set = new Set<number>();
+          selectedSeqsByPath.set(ch.relativePath, set);
+        }
+        set.add(rev.seq);
       }
     }
 
@@ -1910,21 +1926,56 @@ export class ProjectWikiVersionStore {
     const conflicts: WikiMatterRollbackConflict[] = [];
     for (const relPath of touchedPaths) {
       const head = this.getFileHead(params.project.id, relPath);
+      const earliest = earliestByPath.get(relPath)!;
       const matterLast = latestSeqByPath.get(relPath) ?? 0;
+      const selectedForPath = selectedSeqsByPath.get(relPath) ?? new Set<number>();
+
+      // Detect ANY unselected revision of this file after `earliest.seq` — covering both
+      // later edits (`seq > matterLast`) and interleaved edits (`earliest.seq < seq < matterLast`,
+      // e.g. another matter editing the same doc between two selected revisions).
+      const pathChangeRows = this.db
+        .prepare(
+          `SELECT seq FROM wiki_file_changes
+           WHERE project_id = ? AND (relative_path = ? OR old_path = ?) AND seq > ?
+           ORDER BY seq ASC`,
+        )
+        .all(params.project.id, relPath, relPath, earliest.seq) as Array<{ seq: number }>;
+
+      let latestUnselectedSeq = 0;
+      for (const row of pathChangeRows) {
+        const seq = Number(row.seq);
+        if (!selectedForPath.has(seq)) {
+          latestUnselectedSeq = Math.max(latestUnselectedSeq, seq);
+        }
+      }
       if (head && head.latestSeq > matterLast) {
-        const laterRev = this.getRevision(params.project.id, head.latestSeq);
+        latestUnselectedSeq = Math.max(latestUnselectedSeq, head.latestSeq);
+      }
+
+      if (latestUnselectedSeq > 0) {
+        const conflictRev = this.getRevision(params.project.id, latestUnselectedSeq);
+        const currentSeq = head?.latestSeq ?? Math.max(matterLast, latestUnselectedSeq);
         conflicts.push({
           relativePath: relPath,
           matterLastSeq: matterLast,
-          currentSeq: head.latestSeq,
-          laterActorType: laterRev?.actorType,
-          laterMatterId: laterRev?.matterId,
+          currentSeq,
+          laterActorType: conflictRev?.actorType,
+          laterMatterId: conflictRev?.matterId,
         });
       }
     }
 
-    if (conflicts.length > 0 && !params.force) {
-      return { ok: false, conflicts, rolledBackPaths: [], skippedAssetPaths: [] };
+    if (conflicts.length > 0) {
+      if (!params.force) {
+        return { ok: false, conflicts, rolledBackPaths: [], skippedAssetPaths: [] };
+      }
+      if (params.expectedCurrentSeqs) {
+        const expected = params.expectedCurrentSeqs;
+        const staleOrUnexpected = conflicts.some((c) => expected[c.relativePath] !== c.currentSeq);
+        if (staleOrUnexpected) {
+          return { ok: false, conflicts, rolledBackPaths: [], skippedAssetPaths: [] };
+        }
+      }
     }
 
     const mutations: WikiPlannedMutation[] = [];
@@ -1955,6 +2006,10 @@ export class ProjectWikiVersionStore {
       return { ok: true, conflicts, rolledBackPaths: [], skippedAssetPaths };
     }
 
+    const defaultReason = requestedSeqs && requestedSeqs.size > 0
+      ? `撤销任务 ${params.matterId} 的资料库修订（${[...requestedSeqs].sort((a, b) => a - b).map((s) => `v${s}`).join("、")}）`
+      : `撤销任务 ${params.matterId} 对项目资料库的改动`;
+
     const commit = this.applyChangeset({
       orgWorkspaceDir: params.orgWorkspaceDir,
       project: params.project,
@@ -1964,7 +2019,7 @@ export class ProjectWikiVersionStore {
         trustLevel: 3,
         matterId: params.matterId,
         rollbackOfSeq: revisions[revisions.length - 1]!.seq,
-        reason: params.provenance?.reason?.trim() || `撤销任务 ${params.matterId} 对项目资料库的改动`,
+        reason: params.provenance?.reason?.trim() || defaultReason,
         ...(params.provenance?.actorId ? { actorId: params.provenance.actorId } : {}),
       },
       now: params.now,

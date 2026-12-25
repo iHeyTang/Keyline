@@ -144,10 +144,15 @@ import {
 } from "./WorkspaceBottomDrawer";
 import { StagedActionsPanel } from "./StagedActionsPanel";
 import { MatterTriggerSource } from "./MatterTriggerSource";
-import { MatterThreadReceiptRow } from "./MatterThreadReceiptRow";
 import {
-  buildMatterThreadReceipts,
+  InlineTurnWikiReceipts,
+  MatterThreadReceiptRow,
+  MatterWikiStatusDock,
+} from "./MatterThreadReceiptRow";
+import {
   interleaveThreadEntriesAndReceipts,
+  partitionMatterWikiReceipts,
+  summarizeMatterWikiSidebarBadge,
 } from "../shared/matter-thread-receipts";
 import type { WikiHistoryRpcResponse } from "./ProjectWikiHistoryDrawer";
 import { copyableBrowserText, splitBrowserReferences } from "../shared/composer-syntax";
@@ -202,6 +207,36 @@ import {
   type MatterOverviewSectionId,
 } from "../shared/matter-ledger-presentation";
 import { useI18n, tr, getIntlLocale } from "../shared/i18n";
+
+const DISMISSED_ASYNC_WIKI_STORAGE_KEY = "keyline.matter.dismissedAsyncWikiSeq.v1";
+
+function readDismissedAsyncWikiSeqMap(): Record<string, number> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(DISMISSED_ASYNC_WIKI_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+        out[key] = val;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeDismissedAsyncWikiSeqMap(map: Record<string, number>): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(DISMISSED_ASYNC_WIKI_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota or sandbox restrictions
+  }
+}
 
 const RUN_SUMMARY_CACHE = new WeakMap<
   MatterRunSummary,
@@ -1065,6 +1100,24 @@ export const MatterXrayView = memo(function MatterXrayView({
   const workingLedger = matter?.workingLedger;
   const ledgerStats = useMemo(() => summarizeLedgerPresentation(workingLedger), [workingLedger, locale]);
   const matterProjectId = matter?.task.projectId ?? null;
+  const [dismissedAsyncWikiSeqByScope, setDismissedAsyncWikiSeqByScope] = useState<Record<string, number>>(
+    () => readDismissedAsyncWikiSeqMap(),
+  );
+  const asyncWikiDismissScopeKey = matterId
+    ? (matterProjectId ? `${matterProjectId}:${matterId}` : matterId)
+    : "";
+  const dismissedAsyncWikiSeq = asyncWikiDismissScopeKey
+    ? (dismissedAsyncWikiSeqByScope[asyncWikiDismissScopeKey] ?? 0)
+    : 0;
+  const handleDismissAsyncWikiDock = useCallback((seq: number) => {
+    if (!asyncWikiDismissScopeKey || seq <= 0) return;
+    setDismissedAsyncWikiSeqByScope((prev) => {
+      if ((prev[asyncWikiDismissScopeKey] ?? 0) >= seq) return prev;
+      const next = { ...prev, [asyncWikiDismissScopeKey]: seq };
+      writeDismissedAsyncWikiSeqMap(next);
+      return next;
+    });
+  }, [asyncWikiDismissScopeKey]);
   const taskCapabilities = useCapabilityWorkspace(isTauri() && !!matter, {
     agentId:matter?.ownerAgentId, taskId:matter?.task.id,channelId:matter?.task.channelId,
   });
@@ -1485,15 +1538,8 @@ export const MatterXrayView = memo(function MatterXrayView({
     taskSidebar.openExtension("wiki");
   }, [embedded, effectiveWikiRevealRequest?.nonce, effectiveWikiRevealRequest, matterId, taskSidebar.openExtension]);
 
-  const taskWikiExtension = useConversationWikiExtension({
-    project: embedded ? null : matterProject,
-    revealRequest: effectiveWikiRevealRequest,
-    onConsumeRevealRequest: handleConsumeWikiRevealRequest,
-    onOpenLink,
-    onBootstrapProject,
-    onCreateTaskFromDoc: onCreateTaskFromWiki,
-    onProjectsChanged,
-  });
+  const receiptsLoaded = Boolean(matterId && threadReceiptsData.matterId === matterId
+    && threadReceiptsData.projectId === matterProjectId);
 
   const handleSelectCompanionTool = useCallback((
     toolId: string,
@@ -1849,14 +1895,14 @@ export const MatterXrayView = memo(function MatterXrayView({
       ...(taskSideChatExt.extension ? ["sidechat"] : []),
       "overview",
       "files",
-      ...(taskWikiExtension ? ["wiki"] : []),
+      ...(!embedded && matterProject ? ["wiki"] : []),
       "browser",
       ...(taskToolsExt.extension ? ["tools"] : []),
       ...taskCapabilities.views.map((view) => "resource:" + view.slug + ":" + view.id),
       ...taskPluginSidebarExtensions.map((ext) => ext.id),
     ];
     return ids.join("|");
-  }, [taskSideChatExt.extension, taskWikiExtension, taskToolsExt.extension, taskCapabilities.views, taskPluginSidebarExtensions]);
+  }, [embedded, matterProject, taskSideChatExt.extension, taskToolsExt.extension, taskCapabilities.views, taskPluginSidebarExtensions]);
 
   useEffect(() => {
     if (embedded) return;
@@ -2151,28 +2197,94 @@ export const MatterXrayView = memo(function MatterXrayView({
     return () => {
       cancelled = true;
     };
-  }, [matterId, matterProjectId, matter?.task.updatedAt, workspaceRefreshSeq]);
+  }, [
+    matterId,
+    matterProjectId,
+    matter?.task.updatedAt,
+    matterProject?.wikiRevision,
+    matterProject?.wikiCurating,
+    workspaceRefreshSeq,
+  ]);
 
-  const receiptsLoaded = Boolean(matterId && threadReceiptsData.matterId === matterId
-    && threadReceiptsData.projectId === matterProjectId);
   const threadHistoryReady = !waitingForHistory && receiptsLoaded;
-  const threadReceipts = useMemo(() => {
-    if (!receiptsLoaded) return [];
-    // The turn navigator already identifies the actual user prompts. Internal
-    // trace segments and approval events should not split up a batch of edits.
-    const turnTimes = matterTurns?.turns.map((turn) => turn.at);
-    // The receipt RPCs are independent of thread pagination. Group only the
-    // records in the loaded window, including pages with no user bubbles.
+  const wikiPresentation = useMemo(() => {
+    if (!receiptsLoaded || !matter || !threadModel) {
+      return {
+        inlineByEntryId: new Map(),
+        asyncStatus: matterProjectId && matterProject?.wikiCurating
+          ? {
+              projectId: matterProjectId,
+              curating: true,
+              asyncGroupCount: 0,
+              matterRevisionCount: 0,
+              latestAsyncSeq: 0,
+            }
+          : null,
+        streamReceipts: [],
+        matterUpdateCount: 0,
+        latestMatterSeq: 0,
+        latestSeqByPath: new Map<string, number>(),
+        matterSeqsByPath: new Map<string, number[]>(),
+      };
+    }
     const first = historyCursor && timeline.find((ev) => ev.kind === "followup" && ev.taskId === historyCursor);
     const since = first ? (typeof first.metadata?.createdAt === "number" ? first.metadata.createdAt : first.at) : 0;
     const inWindow = (at: number) => at >= since && (!gap || at < gap.since || at >= gap.until);
-    return buildMatterThreadReceipts({
+    return partitionMatterWikiReceipts({
       projectId: matterProjectId ?? undefined,
-      revisions: threadReceiptsData.revisions.filter((rev) => inWindow(rev.createdAt)),
-      executedActions: threadReceiptsData.executedActions.filter((act) => inWindow(act.executedAt ?? act.updatedAt ?? act.createdAt)),
-      threadEntryTimes: turnTimes,
+      revisions: threadReceiptsData.revisions,
+      executedActions: threadReceiptsData.executedActions,
+      entries: threadModel.entries,
+      rootTaskId: matter.task.id,
+      rootRunId: rootRunSummary?.runId ?? matter.task.runId,
+      runsByTask,
+      presentationCtx,
+      wikiCurating: Boolean(matterProject?.wikiCurating),
+      hasUnloadedHistory: Boolean(historyCursor || gap),
+      gap: gap ? { since: gap.since, until: gap.until } : null,
+      actionWindowPredicate: inWindow,
     });
-  }, [receiptsLoaded, matterProjectId, threadReceiptsData, matterTurns, historyCursor, timeline, gap?.since, gap?.until]);
+  }, [
+    receiptsLoaded,
+    matter,
+    threadModel,
+    matterProjectId,
+    matterProject?.wikiCurating,
+    threadReceiptsData,
+    rootRunSummary?.runId,
+    runsByTask,
+    presentationCtx,
+    historyCursor,
+    timeline,
+    gap,
+  ]);
+  const wikiSidebarSummary = useMemo(
+    () => (receiptsLoaded
+      ? summarizeMatterWikiSidebarBadge({
+          revisions: threadReceiptsData.revisions,
+          presentation: wikiPresentation,
+          dismissedAsyncSeq: dismissedAsyncWikiSeq,
+        })
+      : { matterUpdateCount: 0, latestAsyncSeq: 0, hasUnreadAsyncUpdate: false }),
+    [receiptsLoaded, threadReceiptsData.revisions, wikiPresentation, dismissedAsyncWikiSeq],
+  );
+  const taskWikiExtension = useConversationWikiExtension({
+    project: embedded ? null : matterProject,
+    matterId,
+    revealRequest: effectiveWikiRevealRequest,
+    matterWikiUpdateCount: wikiSidebarSummary.matterUpdateCount,
+    hasUnreadAsyncWikiUpdate: wikiSidebarSummary.hasUnreadAsyncUpdate,
+    onConsumeRevealRequest: handleConsumeWikiRevealRequest,
+    onOpenLink,
+    onBootstrapProject,
+    onCreateTaskFromDoc: onCreateTaskFromWiki,
+    onProjectsChanged,
+  });
+  const threadReceipts = wikiPresentation.streamReceipts;
+  const handleWikiReceiptsChanged = useCallback(() => {
+    setWorkspaceRefreshSeq((n) => n + 1);
+    if (matterId) onRefresh(matterId);
+  }, [matterId, onRefresh]);
 
   const interleavedThreadItems = useMemo(
     () => {
@@ -3002,6 +3114,20 @@ export const MatterXrayView = memo(function MatterXrayView({
       </div>
     );
   };
+  const renderInlineTurnWikiReceipts = (entryId: string) => {
+    const receipts = wikiPresentation.inlineByEntryId.get(entryId);
+    if (!receipts?.length) return null;
+    return (
+      <InlineTurnWikiReceipts
+        receipts={receipts}
+        matterId={matter.task.id}
+        compact={isCompactThread || embedded}
+        disabledActions={shareSelectMode}
+        onOpenLink={onOpenLink}
+        onChanged={handleWikiReceiptsChanged}
+      />
+    );
+  };
   const isSidebarArtifactActive = (artifactId: string) => (
     embedded
       ? embeddedPreviewArtifact?.id === artifactId
@@ -3774,6 +3900,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                   logsByRun={logsByRun}
                   entryApprovalsById={entryApprovalsById}
                   entryDocsById={entryDocsById}
+                  entryWikiReceiptsById={wikiPresentation.inlineByEntryId}
+                  wikiLatestSeqByPath={wikiPresentation.latestSeqByPath}
+                  wikiMatterSeqsByPath={wikiPresentation.matterSeqsByPath}
+                  wikiActionsDisabled={shareSelectMode}
                   matterDocs={matterDocs}
                   artifactsById={artifactsById}
                   turnInputAttachmentsByTaskId={turnInputAttachmentsByTaskId}
@@ -3787,6 +3917,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onRetryWithRuntime={onRetryWithRuntime}
                   onLoadLogs={onLoadLogs}
                   onOpenLink={onOpenLink}
+                  onWikiChanged={handleWikiReceiptsChanged}
                   onPreviewArtifact={openArtifactPreview}
                   onPreviewToolImage={setPreviewToolImage}
                 />
@@ -3878,6 +4009,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </div>
                   ) : null}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  {renderInlineTurnWikiReceipts(entry.id)}
                   {(!isActiveMatter || (isRootActive && hasParallelActiveTurns)) && (
                     <div className="pp-assistant-foot">
                       {((!isActiveMatter && rootRunSummary && rootRunSummary.status !== "running")
@@ -3972,6 +4104,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     </div>
                   )}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  {renderInlineTurnWikiReceipts(entry.id)}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
                       {rootRunSummary && rootRunSummary.status !== "running" && (
@@ -4094,6 +4227,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     />
                   )}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  {renderInlineTurnWikiReceipts(entry.id)}
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
                       <Tooltip content={copiedId === "final-report" ? tr("已复制", "Copied") : tr("复制正文", "Copy text")} placement="up" renderAnchor={(props) => (
@@ -4400,6 +4534,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                     />
                   )}
                   {renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                  {renderInlineTurnWikiReceipts(entry.id)}
                   {(!isFollowupActive || (hasParallelActiveTurns && Boolean(ev.taskId))) && (
                     <div className="pp-assistant-foot">
                       <div className="pp-assistant-actions">
@@ -4625,6 +4760,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   )
                 )}
                 {renderInlineMatterDocs(entryDocsById.get(entry.id))}
+                {renderInlineTurnWikiReceipts(entry.id)}
                 {(!isTurnActive || (hasParallelActiveTurns && Boolean(ev.taskId))) && (
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
@@ -4865,6 +5001,20 @@ export const MatterXrayView = memo(function MatterXrayView({
                 onRefresh(matter.task.id);
               }
             }}
+          />
+        )}
+        {!shareSelectMode && (
+          <MatterWikiStatusDock
+            key={matter.task.id}
+            className="pp-matter-async-dock"
+            status={wikiPresentation.asyncStatus}
+            matterId={matter.task.id}
+            dismissedSeq={dismissedAsyncWikiSeq}
+            compact={embedded || isCompactThread}
+            onDismiss={handleDismissAsyncWikiDock}
+            onOpenLink={onOpenLink}
+            onOpenWikiSidebar={!embedded && matterProject ? () => taskSidebar.openExtension("wiki") : undefined}
+            onChanged={handleWikiReceiptsChanged}
           />
         )}
         {queueDock.queuedItems.length > 0 && (

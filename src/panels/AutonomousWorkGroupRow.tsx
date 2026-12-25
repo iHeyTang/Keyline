@@ -25,10 +25,12 @@ import {
   type AutonomousRoundTrigger,
 } from "../shared/matter-autonomous-work";
 import type { MatterRunTraceSegment } from "../shared/matter-thread-order";
+import { mergeWikiUpdateReceipts, type WikiUpdateReceipt } from "../shared/matter-thread-receipts";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { AgentArtifactList, type AgentArtifactFile } from "./AgentArtifactPreview";
 import type { ToolImageTarget } from "./agent-image";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { InlineTurnWikiReceipts } from "./MatterThreadReceiptRow";
 import type { PartnerCompanionScene } from "./mofli-partner";
 import type { CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -56,6 +58,10 @@ export interface AutonomousWorkStepRowProps {
   logsByRun: Record<string, CliLogEntry[]>;
   entryApprovalsById: ReadonlyMap<string, ApprovalRequest[]>;
   entryDocsById: ReadonlyMap<string, MatterDocument[]>;
+  entryWikiReceiptsById?: ReadonlyMap<string, WikiUpdateReceipt[]>;
+  wikiLatestSeqByPath?: ReadonlyMap<string, number>;
+  wikiMatterSeqsByPath?: ReadonlyMap<string, readonly number[]>;
+  wikiActionsDisabled?: boolean;
   matterDocs: readonly MatterDocument[];
   artifactsById: ReadonlyMap<string, Artifact>;
   turnInputAttachmentsByTaskId: ReadonlyMap<string, Artifact[]>;
@@ -69,6 +75,7 @@ export interface AutonomousWorkStepRowProps {
   onRetryWithRuntime?: (rootTaskId: string, providerId: string) => void;
   onLoadLogs?: (runId: string) => void;
   onOpenLink: (url: string) => void;
+  onWikiChanged?: () => void;
   onPreviewArtifact: (artifact: AgentArtifactFile) => void;
   onPreviewToolImage: (target: ToolImageTarget) => void;
 }
@@ -133,6 +140,10 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   logsByRun,
   entryApprovalsById,
   entryDocsById,
+  entryWikiReceiptsById,
+  wikiLatestSeqByPath,
+  wikiMatterSeqsByPath,
+  wikiActionsDisabled,
   matterDocs,
   artifactsById,
   turnInputAttachmentsByTaskId,
@@ -146,6 +157,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   onRetryWithRuntime,
   onLoadLogs,
   onOpenLink,
+  onWikiChanged,
   onPreviewArtifact,
   onPreviewToolImage,
 }: AutonomousWorkStepRowProps) {
@@ -230,6 +242,24 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
     }
     return docs;
   }, [isTailRow, group.rounds, entryDocsById]);
+
+  const roundWikiReceipts = useMemo(
+    () => entryWikiReceiptsById?.get(round.entry.id) ?? [],
+    [entryWikiReceiptsById, round.entry.id],
+  );
+
+  // When collapsed, hoist & merge all explicit wiki updates across the chain onto the tail row
+  // so no receipt is ever orphaned outside the collapsed block.
+  const collapsedChainWikiReceipts = useMemo(() => {
+    if (!isTailRow || !collapsed || !entryWikiReceiptsById) return [];
+    const collected: WikiUpdateReceipt[] = [];
+    for (const item of group.rounds) {
+      const list = entryWikiReceiptsById.get(item.entry.id);
+      if (list?.length) collected.push(...list);
+    }
+    const merged = mergeWikiUpdateReceipts(collected, wikiLatestSeqByPath, wikiMatterSeqsByPath);
+    return merged ? [merged] : [];
+  }, [isTailRow, collapsed, entryWikiReceiptsById, group.rounds, wikiLatestSeqByPath, wikiMatterSeqsByPath]);
 
   const deliverableBody = useMemo(() => {
     if (!isTailRow) return "";
@@ -465,6 +495,17 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
                 />
               </div>
             )}
+
+            {!suppressStepBody && roundWikiReceipts.length > 0 && (
+              <InlineTurnWikiReceipts
+                receipts={roundWikiReceipts}
+                matterId={matterId}
+                compact
+                disabledActions={wikiActionsDisabled}
+                onOpenLink={onOpenLink}
+                onChanged={onWikiChanged}
+              />
+            )}
           </div>
         </div>
       )}
@@ -529,6 +570,15 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
         />
       )}
       {isTailRow && renderInlineMatterDocs(chainDocs)}
+      {isTailRow && (collapsed ? collapsedChainWikiReceipts : (showMainBody ? roundWikiReceipts : [])).length > 0 && (
+        <InlineTurnWikiReceipts
+          receipts={collapsed ? collapsedChainWikiReceipts : roundWikiReceipts}
+          matterId={matterId}
+          disabledActions={wikiActionsDisabled}
+          onOpenLink={onOpenLink}
+          onChanged={onWikiChanged}
+        />
+      )}
 
       {/* Footer: shown only on tail row */}
       {isTailRow && (!isInProgress || (isRunningPhase && hasParallelActiveTurns && Boolean(tail.taskId))) && (

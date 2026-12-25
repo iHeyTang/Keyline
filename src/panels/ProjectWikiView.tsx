@@ -345,6 +345,7 @@ function errorText(err: unknown, fallback: string): string {
 
 export function ProjectWikiView({
   project,
+  matterId,
   revealRequest,
   onConsumeRevealRequest,
   onOpenLink,
@@ -357,6 +358,7 @@ export function ProjectWikiView({
   controllerRef,
 }: {
   project: TaskProject;
+  matterId?: string;
   revealRequest?: ProjectWikiRevealRequest | null;
   onConsumeRevealRequest?: () => void;
   onOpenLink: (url: string) => void;
@@ -2301,6 +2303,7 @@ export function ProjectWikiView({
       {historyOpen && (
         <ProjectWikiHistoryDrawer
           project={project}
+          matterId={matterId}
           activeRelativePath={!activeAsset && doc && !doc.readonly ? doc.relativePath : undefined}
           refreshKey={historyRefreshKey + (project.wikiRevision ?? 0)}
           onClose={() => setHistoryOpen(false)}
