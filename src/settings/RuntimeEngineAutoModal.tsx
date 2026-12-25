@@ -124,15 +124,15 @@ export function RuntimeEngineAutoModal({
   return (
     <Modal
       open
-      className="rt-sheet-modal"
+      className="rt-sheet-modal rt-auto-modal"
       title={tr("{name} · 自动选型配置", "{name} · Auto Routing", { name: engineName })}
       onCancel={onClose}
       actions={(
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", width: "100%", gap: 12 }}>
+        <div className="rt-auto-modal-actions">
           <Button variant="text" disabled={saving} onClick={handleResetDefaults}>
             {tr("恢复默认预设", "Reset to Defaults")}
           </Button>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="rt-auto-modal-actions-right">
             <Button variant="text" disabled={saving} onClick={onClose}>
               {tr("取消", "Cancel")}
             </Button>
@@ -143,8 +143,8 @@ export function RuntimeEngineAutoModal({
         </div>
       )}
     >
-      <div style={{ display: "flex", flexDirection: "column", gap: 14, padding: "4px 0" }}>
-        <p style={{ margin: 0, fontSize: 12.5, color: "var(--text-secondary)", lineHeight: 1.5 }}>
+      <div className="rt-auto-modal-body">
+        <p className="rt-auto-modal-intro">
           {tr(
             "当伙伴将模型设为「自动」时，Keyline 会按任务难易起手定档并在同任务内保持粘性（只升不降，保护缓存与会话续接）。留空项自动沿用官方预设；命中后如遇限流将继续衔接「备用模型」。",
             "When a partner uses Auto model mode, Keyline classifies each task up front with upward-only session stickiness to preserve cache & resume. Leave any tier blank to follow the built-in preset; rate limits still hand off to configured Backup Models.",
@@ -158,25 +158,15 @@ export function RuntimeEngineAutoModal({
             supportsEffort && defTarget.reasoningEffort ? `effort: ${defTarget.reasoningEffort}` : "",
           ].filter(Boolean).join(" · ");
           return (
-            <div
-              key={tier}
-              style={{
-                border: "1px solid var(--border-subtle)",
-                borderRadius: 10,
-                padding: "11px 13px",
-                display: "flex",
-                flexDirection: "column",
-                gap: 8,
-              }}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", gap: 8 }}>
-                <span style={{ fontWeight: 600, fontSize: 13 }}>{tierMeta[tier].title}</span>
-                <span style={{ fontSize: 11.5, color: "var(--text-tertiary)" }}>
+            <div key={tier} className="rt-auto-tier-card">
+              <div className="rt-auto-tier-head">
+                <span className="rt-auto-tier-title">{tierMeta[tier].title}</span>
+                <span className="rt-auto-tier-default">
                   {tr("默认：{summary}", "Default: {summary}", { summary: defSummary })}
                 </span>
               </div>
-              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{tierMeta[tier].desc}</div>
-              <div style={{ display: "grid", gridTemplateColumns: supportsEffort ? "1fr 164px" : "1fr", gap: 8, alignItems: "center" }}>
+              <div className="rt-auto-tier-desc">{tierMeta[tier].desc}</div>
+              <div className="rt-auto-tier-controls" data-has-effort={supportsEffort || undefined}>
                 <RuntimeModelSelect
                   provider={mainProvider}
                   value={tiers[tier].model}
@@ -211,7 +201,7 @@ export function RuntimeEngineAutoModal({
         })}
 
         {error && (
-          <div style={{ fontSize: 12, color: "var(--danger)" }} role="alert">{error}</div>
+          <div className="rt-auto-modal-error" role="alert">{error}</div>
         )}
       </div>
     </Modal>

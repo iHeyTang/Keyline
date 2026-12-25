@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   ReasoningEffortLevel,
   RuntimeModelCatalog,
@@ -1049,32 +1049,28 @@ export function RuntimeEngineModelField({
                 { value: "high", label: tr("深入", "High") },
                 { value: "xhigh", label: tr("极深", "Max") },
               ];
+          const selectedOpt = effortOptions.find((opt) => opt.value === (reasoningEffort || "")) ?? effortOptions[0]!;
           return (
-            <div className="pp-set-row" style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 10, paddingBottom: 10 }}>
+            <div className="pp-set-row">
               <div className="pp-set-copy">
                 <span className="pp-set-label">{tr("思考深度", "Reasoning Depth")}</span>
                 <span className="pp-set-desc">
-                  {tr("固定模型时可按需锁定思考深度；选「自动」则按任务难易动态调节。", "Lock reasoning depth for fixed models, or leave Auto to adapt by task complexity.")}
+                  {tr("固定模型时可按需锁定；选「自动」则按任务难易动态调节。", "Lock depth for fixed models, or leave Auto to adapt by task complexity.")}
                 </span>
               </div>
-              <div className="pp-set-control" role="radiogroup" aria-label={tr("思考深度", "Reasoning Depth")} style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-                {effortOptions.map((opt) => {
-                  const active = (reasoningEffort || "") === opt.value;
-                  return (
-                    <button
-                      key={opt.value || "auto"}
-                      type="button"
-                      role="radio"
-                      aria-checked={active}
-                      className="pp-set-action-btn"
-                      data-active={active || undefined}
-                      style={active ? { background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" } : undefined}
-                      onClick={() => onReasoningEffortChange(opt.value)}
-                    >
-                      {opt.label}
-                    </button>
-                  );
-                })}
+              <div className="pp-set-control">
+                <CapsuleSelect
+                  className="pp-set-select"
+                  variant="compact"
+                  aria-label={tr("思考深度", "Reasoning Depth")}
+                  selectedLabel={selectedOpt.label}
+                  value={reasoningEffort || ""}
+                  onChange={(e) => onReasoningEffortChange(e.target.value as ReasoningEffortLevel | "")}
+                >
+                  {effortOptions.map((opt) => (
+                    <option key={opt.value || "auto"} value={opt.value}>{opt.label}</option>
+                  ))}
+                </CapsuleSelect>
               </div>
             </div>
           );

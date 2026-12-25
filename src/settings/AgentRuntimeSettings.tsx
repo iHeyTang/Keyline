@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, Card, Modal, SegmentedCapsule, Tooltip } from "../../packages/ui/index.js";
 import type {
   AutoRoutingBias,
   RuntimeAuthStateInfo,
@@ -1692,7 +1692,9 @@ export default function AgentRuntimeSettings({
             };
           });
           const autoPolicy = poolState?.settings.autoByEngine?.[group.key];
-          const supportsAuto = providerSupportsAutoRouting(group.primary);
+          const groupHasAvailableSlot = group.slots.some((s) => s.available);
+          const supportsAuto = providerSupportsAutoRouting(group.primary)
+            && (isKeylineRuntime(group.primary) || groupHasAvailableSlot);
           const autoRow = !supportsAuto ? null : isKeylineRuntime(group.primary) ? (() => {
             const currentBias: AutoRoutingBias = autoPolicy?.bias ?? "balanced";
             const biasOptions: Array<{ value: AutoRoutingBias; label: string }> = [
@@ -1701,25 +1703,24 @@ export default function AgentRuntimeSettings({
               { value: "quality", label: tr("质量优先", "Quality") },
             ];
             return (
-              <div className="rt-engine-failover-row">
+              <div className="rt-engine-failover-row rt-engine-auto-row">
                 <div className="rt-engine-failover-copy">
                   <span className="rt-slot-row-label">{tr("自动策略", "Auto Strategy")}</span>
                   <span className="rt-slot-row-sub">
                     {tr("按任务难易自动匹配云端模型与思考深度", "Automatically matches cloud model & reasoning depth by task complexity")}
                   </span>
                 </div>
-                <div role="radiogroup" aria-label={tr("Keyline AI 自动策略", "Keyline AI Auto Strategy")} style={{ display: "flex", gap: 4, flexShrink: 0 }}>
+                <SegmentedCapsule
+                  className="rt-auto-bias-seg"
+                  aria-label={tr("Keyline AI 自动策略", "Keyline AI Auto Strategy")}
+                >
                   {biasOptions.map((opt) => {
                     const active = currentBias === opt.value;
                     return (
-                      <button
+                      <Button
                         key={opt.value}
-                        type="button"
-                        role="radio"
-                        aria-checked={active}
-                        className="rt-pill-btn"
+                        aria-pressed={active}
                         disabled={!poolState || savingAutoBiasKey === group.key}
-                        style={active ? { background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" } : undefined}
                         onClick={() => {
                           if (active) return;
                           setSavingAutoBiasKey(group.key);
@@ -1737,10 +1738,10 @@ export default function AgentRuntimeSettings({
                         }}
                       >
                         {opt.label}
-                      </button>
+                      </Button>
                     );
                   })}
-                </div>
+                </SegmentedCapsule>
               </div>
             );
           })() : (() => {

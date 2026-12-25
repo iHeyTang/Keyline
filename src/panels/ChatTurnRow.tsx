@@ -571,7 +571,7 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                       })}
                       {run.status !== "running" && replyIdx === visibleReplies.length - 1 && (
                         <>
-                          {onDeepRetryRun && canDeepRetry && (
+                          {isLatestRun && onDeepRetryRun && canDeepRetry && (
                             <DeepRetryButton
                               run={run}
                               provider={runProvider}

@@ -255,6 +255,25 @@ test("Keyline AI inline badge shows tier only while TurnDetails exposes real mod
   assert.equal(keylineFast.routingReason, "简短日常问答");
   assert.equal(keylineFast.effortLabel, "关闭（自动）");
 
+  const manualDeep = buildTurnDetails({
+    status: "completed",
+    runtimeKind: "acp_local",
+    runtimeProviderId: "rt:keyline",
+    runtimeModel: "deepseek-v4-pro",
+    provider: keylineProvider,
+    routing: {
+      mode: "manual_deep",
+      tier: "deep",
+      reasoningEffort: "high",
+      effortSource: "auto",
+      reasonCode: "manual_deep_retry",
+      reasonLabel: "深度重做",
+    },
+  });
+  assert.equal(manualDeep.routingLabel, "深度重做");
+  // Avoid repeating identical label in the Reason row
+  assert.equal(manualDeep.routingReason, undefined);
+
   const claudeDeep = formatRunInlineRoutingBadge({
     runtimeProviderId: "rt:claude",
     runtimeModel: "claude-opus-4-6",
