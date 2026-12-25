@@ -27,6 +27,8 @@ import {
 } from "./ConversationSidebar";
 import type { SidebarTabFilesState } from "./conversation-sidebar-tabs";
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
+import { buildFilesTabScrollScopeKey } from "./file-preview-scroll-store";
+import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
 import { fileManagerName } from "../shared/platform-copy";
 import {
   filterSharedEntriesByOrigin,
@@ -267,6 +269,7 @@ export interface UseConversationFilesExtensionOptions {
 
 function ConversationFilesTabPane({
   tabId,
+  targetIdentity,
   scopedTabKey,
   initialFilesState,
   initialTabTitle,
@@ -299,6 +302,7 @@ function ConversationFilesTabPane({
   onOpenLink,
 }: UseConversationFilesExtensionOptions & {
   tabId: string | null;
+  targetIdentity: string;
   scopedTabKey: string;
   initialFilesState: SidebarTabFilesState | null;
   initialTabTitle: string | null;
@@ -554,6 +558,22 @@ function ConversationFilesTabPane({
   }, [open, loadFiles, refreshToken]);
 
   const effectiveRootKey = listing?.rootKey ?? rootKey;
+  const tabScrollScopeKey = buildFilesTabScrollScopeKey(targetIdentity, tabId);
+  const paneVisible = open && active;
+  const localListScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileFilter === "local" && (isSplitView || !inlineFileOpen)
+      ? `${tabScrollScopeKey}::list:local:${effectiveRootKey ?? ""}:${subpath}`
+      : null,
+    ready: Boolean(listing?.exists && listing.entries.length > 0),
+    visible: paneVisible,
+  });
+  const sharedListScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileFilter !== "local" && (isSplitView || !inlineSharedOpen)
+      ? `${tabScrollScopeKey}::list:shared:${fileFilter}`
+      : null,
+    ready: filteredSharedEntries.length > 0,
+    visible: paneVisible,
+  });
 
   const entryToTarget = useCallback((entry: WorkspaceFileEntry): WorkspaceFileTarget => ({
     scope,
@@ -842,7 +862,7 @@ function ConversationFilesTabPane({
         </div>
       </div>
 
-      <div className="pp-ws-list-scroll">
+      <div ref={localListScrollRef} className="pp-ws-list-scroll">
         {!listing && loading ? (
           <div className="pp-ws-empty">
             <p className="pp-ws-empty-desc">{tr("正在读取目录…", "Loading folder…")}</p>
@@ -1062,7 +1082,7 @@ function ConversationFilesTabPane({
     return (
       <>
         {renderFileFilterBar()}
-        <div className="pp-ws-list-scroll">
+        <div ref={sharedListScrollRef} className="pp-ws-list-scroll">
           {filteredSharedEntries.length === 0 ? (
             <div className="pp-ws-empty">
               <div className="pp-ws-empty-title">{emptyTitle}</div>
@@ -1233,6 +1253,8 @@ function ConversationFilesTabPane({
           agentsById={agentsById}
           defaultChannelId={defaultChannelId}
           defaultRootTaskId={defaultRootTaskId}
+          scrollScopeKey={tabScrollScopeKey}
+          scrollVisible={paneVisible}
           onSelectDoc={(docId) => {
             onSelectDoc(docId);
             setSelectedSharedKey(`doc:${docId}`);
@@ -1248,6 +1270,8 @@ function ConversationFilesTabPane({
           compact={opts.compact}
           artifact={activeSharedEntry.item.artifact}
           leadingAction={backBtn}
+          scrollScopeKey={tabScrollScopeKey}
+          scrollVisible={paneVisible}
           onOpenLink={onOpenLink}
         />
       );
@@ -1429,7 +1453,12 @@ function ConversationFilesTabPane({
             </div>
             <div className="pp-ws-split-preview">
               {selectedFileTarget ? (
-                <WorkspaceFilePreview target={selectedFileTarget} onOpenLink={onOpenLink} />
+                <WorkspaceFilePreview
+                  target={selectedFileTarget}
+                  scrollScopeKey={tabScrollScopeKey}
+                  scrollVisible={paneVisible}
+                  onOpenLink={onOpenLink}
+                />
               ) : (
                 <div className="pp-ws-preview-placeholder">
                   <div className="pp-ws-empty-title">{tr("选择一个文件预览", "Select a file to preview")}</div>
@@ -1443,6 +1472,8 @@ function ConversationFilesTabPane({
             <WorkspaceFilePreview
               compact
               target={selectedFileTarget}
+              scrollScopeKey={tabScrollScopeKey}
+              scrollVisible={paneVisible}
               leadingAction={(
                 <SidebarInlineBackButton
                   label={tr("返回本地目录", "Back to local folder")}
@@ -1646,6 +1677,7 @@ export function useConversationFilesExtension(
           active={active}
           fullscreen={fullscreen}
           tabId={tab?.id ?? null}
+          targetIdentity={targetIdentity}
           scopedTabKey={scopedTabKey}
           initialFilesState={tab?.filesState ?? null}
           initialTabTitle={tab?.title ?? null}
