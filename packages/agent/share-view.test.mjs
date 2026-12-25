@@ -50,6 +50,14 @@ function createTempToolPackage(rootDir, slug, code) {
 }
 
 test("sanitizeShareViewPayload recursively redacts secrets/paths/sensitive fields and extracts deduplicated data:image assets", () => {
+  const fakeOpenAiToken = ["sk", "proj", "1234567890abcdefghijklmnop"].join("-");
+  const fakeSlackWebhook = [
+    "https://hooks.slack.com",
+    "services",
+    "T12345678",
+    "B12345678",
+    "abcdefghijklmnopqrstuvwx",
+  ].join("/");
   const rawPayload = {
     schema: SHARE_VIEW_SCHEMA_V1,
     kind: "tool_surface",
@@ -73,7 +81,7 @@ test("sanitizeShareViewPayload recursively redacts secrets/paths/sensitive field
         txt: {
           id: "txt",
           type: "Text",
-          text: "Token sk-proj-1234567890abcdefghijklmnop and https://hooks.slack.com/services/T12345678/B12345678/abcdefghijklmnopqrstuvwx",
+          text: `Token ${fakeOpenAiToken} and ${fakeSlackWebhook}`,
         },
       },
       dataModel: {
