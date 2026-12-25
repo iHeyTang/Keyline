@@ -64,6 +64,7 @@ html[data-window="share-viewer"][data-keyline-appearance="dark"] #root {
   min-height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
   background: var(--pp-paper-bg);
   color: var(--keyline-text-primary, #24262b);
   font-family: var(--keyline-font-sans, -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif);
@@ -912,34 +913,6 @@ html[data-window="share-viewer"][data-keyline-appearance="dark"] .kl-share-shell
 .kl-share-shell .agent-code-action-btn:hover {
   background: var(--pp-row-hover);
   color: var(--keyline-text-primary);
-}
-.kl-share-shell .agent-markdown-table {
-  overflow-x: auto;
-  max-width: 100%;
-  border: 1px solid var(--pp-hairline-strong);
-  border-radius: 9px;
-}
-.kl-share-shell .agent-markdown-table table {
-  border-collapse: collapse;
-  width: 100%;
-  font-size: 13px;
-  line-height: 1.55;
-}
-.kl-share-shell .agent-markdown-table :is(th, td) {
-  padding: 8px 12px;
-  max-width: 48ch;
-  vertical-align: top;
-}
-.kl-share-shell .agent-markdown-table th {
-  background: var(--agent-answer-fill);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--keyline-text-secondary);
-  text-align: start;
-  white-space: nowrap;
-}
-.kl-share-shell .agent-markdown-table td {
-  border-top: 1px solid var(--pp-hairline);
 }
 .kl-share-shell .agent-disclosure {
   border: 1px solid var(--pp-hairline);
