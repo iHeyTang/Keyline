@@ -518,7 +518,12 @@ export type MemberRow = {
 export type SessionRow = {
   id: string; channel_id: string; agent_id: string; task_id: string | null;
   runtime_provider_id: string; external_session_id: string; cwd: string;
-  status: ChannelSessionStatus; updated_at: number;
+  status: ChannelSessionStatus;
+  system_context_digest?: string | null;
+  context_input_tokens?: number | null;
+  context_window_tokens?: number | null;
+  context_turn_count?: number | null;
+  updated_at: number;
 };
 
 export type MailboxRow = {
@@ -677,6 +682,13 @@ export function sessionFromRow(row: SessionRow): ChannelSession {
     externalSessionId: row.external_session_id,
     cwd: localRuntimePath(row.cwd),
     status: row.status,
+    ...(row.system_context_digest ? { systemContextDigest: row.system_context_digest } : {}),
+    ...(typeof row.context_input_tokens === "number" && row.context_input_tokens > 0
+      ? { contextInputTokens: row.context_input_tokens } : {}),
+    ...(typeof row.context_window_tokens === "number" && row.context_window_tokens > 0
+      ? { contextWindowTokens: row.context_window_tokens } : {}),
+    ...(typeof row.context_turn_count === "number" && row.context_turn_count > 0
+      ? { contextTurnCount: row.context_turn_count } : {}),
     updatedAt: row.updated_at,
   };
 }

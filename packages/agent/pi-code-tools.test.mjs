@@ -535,7 +535,7 @@ test("Pi restores persisted disk session after cold memory cache and progressive
   assert.doesNotMatch(JSON.stringify(restoredRequests[0]), /FALLBACK_UNUSED/);
   clearPiSessions(copiedDir);
 
-  // 2. Structured condensation of older JSON tool outputs across a multi-step coding loop
+  // 2. Historical role:"tool" messages remain byte-immutable across a multi-step coding loop for KV cache stability
   const readTool = [{
     name: "read_file", description: "read", annotations: { readOnlyHint: true },
     inputSchema: { type: "object", properties: { path: { type: "string" } } },
@@ -573,7 +573,16 @@ test("Pi restores persisted disk session after cold memory cache and progressive
   });
   const finalToolMessages = loopRequests.at(-1).messages.filter(m => m.role === "tool");
   assert.equal(finalToolMessages.length, 8);
-  assert.match(finalToolMessages[0].content, /"_compacted":true/);
   assert.match(finalToolMessages[0].content, /src\/file-1\.ts/);
-  assert.ok(Buffer.byteLength(finalToolMessages[0].content) < 900);
+  assert.doesNotMatch(finalToolMessages[0].content, /"_compacted":true/);
+  // Verify strict KV prefix immutability: tool result 0 at request[1] is byte-identical in request[8].
+  const firstStepTool0 = loopRequests[1].messages.find(m => m.role === "tool").content;
+  assert.equal(finalToolMessages[0].content, firstStepTool0);
+  for (let step = 0; step < loopRequests.length - 1; step += 1) {
+    assert.deepEqual(
+      loopRequests[step + 1].messages.slice(0, loopRequests[step].messages.length),
+      loopRequests[step].messages,
+      `step ${step} messages must stay an immutable prefix of step ${step + 1}`,
+    );
+  }
 });

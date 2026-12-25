@@ -54,7 +54,8 @@ export function compactMobileBundle(raw: object): Row {
     organizations: rows(data.organizations).map(org => pick(org, ["id", "name", "archived", "color"])),
     projects: rows(data.projects).map(project => pick(project, ["id", "name", "archived", "color"])),
     agents: rows(data.agents).map(agent => pick(agent, [
-      "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description", "updatedAt", "archived",
+      "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description",
+      "runtimeProviderId", "executionSafetyMode", "updatedAt", "archived",
     ])),
     channels: rows(data.channels).map(channel => pick(channel, [
       "id", "orgId", "primaryAgentId", "title", "kind", "archived", "lastActivityAt", "lastReplyAt", "lastViewedAt", "description",

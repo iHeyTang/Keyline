@@ -14,7 +14,10 @@ import type {
   MatterSummary,
   MatterWaitingMeta,
   MatterXray,
+  MemoryLearningReceipt,
+  ReviewVerdict,
   StagedActionRecord,
+  TaskReview,
   WikiRevisionRecord,
 } from "../../../packages/agent/protocol.ts";
 import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-context.ts";
@@ -93,11 +96,15 @@ import {
 } from "./MobileThreadExtras.tsx";
 import { MobileUserBubbleRow } from "./MobileUserMessage.tsx";
 import {
+  buildMobileCollaborationGroups,
+  extractLearningReceiptFromTimelineItem,
   findProjectName,
+  formatMobileAgentEngineSummary,
   formatMobileBytes,
   formatMobileTime,
   mergePendingApprovals,
   mobileCardSummary,
+  type MobileCollaborationGroup,
   type MobileMatterDetailTab,
 } from "./mobile-helpers.ts";
 import {
@@ -111,6 +118,7 @@ import {
   MobileNavBar,
   MobileRecoveryCard,
   MoreIcon,
+  VerifyShieldIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
@@ -189,6 +197,303 @@ function MobileSystemNoticeRow({ notice }: { notice: SystemNoticePresentation })
           {detailText}
         </div>
       )}
+    </div>
+  );
+}
+
+function MobileLearningReceiptRow({
+  receipt,
+  workstationOnline,
+  undone,
+  onUndo,
+}: {
+  receipt: MemoryLearningReceipt;
+  workstationOnline: boolean;
+  undone?: boolean;
+  onUndo?: (receipt: MemoryLearningReceipt) => Promise<void> | void;
+}) {
+  const { tr } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const isAgentScope = receipt.scope.startsWith("agent:");
+  const timeText = formatMobileTime(receipt.createdAt);
+
+  const handleUndo = async () => {
+    if (!onUndo || busy || undone || !workstationOnline) return;
+    setBusy(true);
+    try {
+      await onUndo(receipt);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      className="m-learning-receipt"
+      data-scope-kind={isAgentScope ? "agent" : "global"}
+      data-undone={undone || undefined}
+      role="status"
+    >
+      <div className="m-learning-receipt-main">
+        <span className={`m-pill ${isAgentScope ? "is-purple" : "is-accent"}`}>
+          {receipt.scopeLabel}
+        </span>
+        <span className="m-learning-receipt-summary">{receipt.summary}</span>
+        {timeText && <time className="m-sys-notice-time">{timeText}</time>}
+      </div>
+      {undone ? (
+        <span className="m-learning-undone-tag">{tr("已撤销", "Undone")}</span>
+      ) : onUndo ? (
+        <button
+          type="button"
+          className="m-dock-link-btn m-learning-undo-btn"
+          disabled={!workstationOnline || busy}
+          onClick={() => { void handleUndo(); }}
+        >
+          {busy ? tr("撤销中…", "Undoing…") : tr("撤销", "Undo")}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+function MobileParallelCollabRow({
+  group,
+  agentsById,
+  runsByTask,
+  matterDocs,
+  artifactsById,
+  entryDocsById,
+  entries,
+  workstationOnline,
+  executionTrace,
+  renderArtifactChips,
+  renderInlineDocs,
+  onOpenLink,
+  onRetryTask,
+}: {
+  group: MobileCollaborationGroup;
+  agentsById: MobileWorkspaceStore["agentsById"];
+  runsByTask?: Record<string, MatterRunSummary>;
+  matterDocs: readonly MatterDocument[];
+  artifactsById: ReadonlyMap<string, Artifact>;
+  entryDocsById?: ReadonlyMap<string, readonly MatterDocument[]>;
+  entries: readonly MatterThreadModel["entries"][number][];
+  workstationOnline: boolean;
+  executionTrace: (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) => MobileTraceProps;
+  renderArtifactChips: (arts: readonly Artifact[]) => ReactNode;
+  renderInlineDocs: (docs: readonly MatterDocument[] | undefined) => ReactNode;
+  onOpenLink?: (href: string) => void;
+  onRetryTask?: (targetTaskId: string) => Promise<void> | void;
+}) {
+  const { tr } = useI18n();
+  const [expanded, setExpanded] = useState(false);
+
+  const participants = useMemo(
+    () => group.participantAgentIds.map((id) => ({ id, agent: agentsById.get(id) })),
+    [group.participantAgentIds, agentsById],
+  );
+  const runningAgentIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of group.subtaskSteps) {
+      if ((s.status === "running" || s.status === "queued") && s.agentId) {
+        set.add(s.agentId);
+      }
+    }
+    return set;
+  }, [group.subtaskSteps]);
+
+  const hoistedDocs = useMemo(() => {
+    const seen = new Set<string>();
+    const out: MatterDocument[] = [];
+    for (const step of group.steps) {
+      const list = entryDocsById?.get(step.entry.id);
+      if (!list?.length) continue;
+      for (const doc of list) {
+        if (seen.has(doc.id)) continue;
+        seen.add(doc.id);
+        out.push(doc);
+      }
+    }
+    return out;
+  }, [group.steps, entryDocsById]);
+
+  const { counts, phase } = group;
+  const activeCount = counts.running + counts.queued;
+  const blockedCount = counts.failed + counts.interrupted + counts.stopped;
+  const participantNames = participants
+    .slice(0, 3)
+    .map((p) => p.agent?.name ?? p.id)
+    .join("、");
+
+  const primaryHeadline = counts.total > 0
+    ? phase === "running"
+      ? tr("{n} 位伙伴并行协作中", "{n} specialists collaborating", { n: Math.max(1, participants.length) })
+      : phase === "incomplete"
+        ? tr("协作分工 · {blocked} 项受阻", "Parallel work · {blocked} blocked", { blocked: blockedCount })
+        : tr("并行协作完成 · {total} 项子步骤", "Parallel work · {total} substeps", { total: counts.total })
+    : tr("内部协同记录 ({n})", "Internal collaboration ({n})", { n: group.steps.length });
+
+  const statusParts: string[] = [];
+  if (counts.total > 0) {
+    if (phase === "running") {
+      statusParts.push(tr("{done}/{total} 已完成", "{done}/{total} done", { done: counts.completed, total: counts.total }));
+      if (activeCount > 0) {
+        statusParts.push(tr("{n} 进行中", "{n} active", { n: activeCount }));
+      }
+    } else if (phase === "incomplete") {
+      statusParts.push(tr("{done}/{total} 已完成", "{done}/{total} done", { done: counts.completed, total: counts.total }));
+    }
+  }
+  if (participantNames) statusParts.push(participantNames);
+  const secondaryHeadline = statusParts.join(" · ");
+
+  return (
+    <div
+      className="m-msg-row is-assistant m-autowork-row m-collab-work-row"
+      data-collab-phase={phase}
+    >
+      <div className="m-bubble-assistant m-collab-card">
+        <button
+          type="button"
+          className="m-autowork-trigger m-collab-trigger"
+          aria-expanded={expanded}
+          data-running={phase === "running" || undefined}
+          onClick={() => setExpanded((open) => !open)}
+        >
+          {phase === "running" && <span className="m-autowork-dot" aria-hidden="true" />}
+          {participants.length > 0 && (
+            <span className="m-collab-avatar-stack" aria-hidden="true">
+              {participants.slice(0, 4).map((p) => (
+                <span key={p.id} className="m-collab-avatar-item">
+                  <PartnerAvatar
+                    agent={p.agent}
+                    size="xs"
+                    animated={runningAgentIds.has(p.id)}
+                  />
+                </span>
+              ))}
+              {participants.length > 4 && (
+                <span className="m-collab-avatar-more">+{participants.length - 4}</span>
+              )}
+            </span>
+          )}
+          <span className="m-autowork-headline">
+            <span className="m-autowork-primary">{primaryHeadline}</span>
+            {secondaryHeadline && <span className="m-autowork-secondary"> · {secondaryHeadline}</span>}
+          </span>
+          {phase === "incomplete" && (
+            <span className="m-pill is-warn">{tr("需留意", "Check")}</span>
+          )}
+          <span className="m-sys-notice-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+        </button>
+
+        {expanded && (
+          <ol className="m-autowork-timeline m-collab-timeline" aria-label={tr("并行协作明细", "Parallel collaboration details")}>
+            {group.steps.map((step) => {
+              const stepAgent = step.agentId ? agentsById.get(step.agentId) : undefined;
+              const toAgent = step.toAgentId ? agentsById.get(step.toAgentId) : undefined;
+              const isLive = step.kind === "subtask" && (step.status === "running" || step.status === "queued");
+              const isFailed = step.kind === "subtask" && step.status === "failed";
+              const isInterrupted = step.kind === "subtask" && step.status === "interrupted";
+              const isStopped = step.kind === "subtask" && step.status === "stopped";
+              const isIncomplete = isFailed || isInterrupted || isStopped;
+              const linkedRun = step.kind === "subtask" && step.taskId ? runsByTask?.[step.taskId] : undefined;
+              const stepDocs = entryDocsById?.get(step.entry.id);
+              const stepArts = dedupeTurnArtifacts(
+                step.artifactIds
+                  .map((id) => artifactsById.get(id))
+                  .filter((a): a is Artifact => Boolean(a)),
+                { replyText: step.body || step.title, matterDocs },
+              );
+              const stepLabel = step.presentation.kind === "system_notice"
+                ? step.presentation.label
+                : step.title;
+              const stepTime = formatMobileTime(step.at);
+              return (
+                <li key={step.entry.id} className="m-autowork-tl-step" data-live={isLive || undefined}>
+                  <span
+                    className="m-autowork-glyph"
+                    data-state={isLive ? "live" : isIncomplete ? "warn" : "done"}
+                    aria-hidden="true"
+                  >
+                    {isLive ? <span className="m-autowork-dot" /> : isIncomplete ? "!" : "✓"}
+                  </span>
+                  <div className="m-autowork-step-content">
+                    {linkedRun ? (
+                      <MobileExecutionTrace
+                        key={linkedRun.runId}
+                        {...executionTrace(linkedRun, step.entry.runSegment, step.entry.id)}
+                      >
+                        {({ trigger, detail }) => (
+                          <>
+                            <div className="m-autowork-step-head m-collab-step-head">
+                              {stepAgent && <PartnerAvatar agent={stepAgent} size="xs" />}
+                              <strong className="m-collab-step-actor">{stepAgent?.name ?? step.agentId ?? tr("协作伙伴", "Collaborator")}</strong>
+                              {stepLabel && <span className="m-collab-step-title">{stepLabel}</span>}
+                              {step.presentation.kind === "agent_message" && step.presentation.badge && (
+                                <span className={`m-pill ${noticeTonePillClass(step.presentation.badge.tone)}`}>
+                                  {step.presentation.badge.label}
+                                </span>
+                              )}
+                              {trigger}
+                              {!isLive && stepTime && <time className="m-autowork-time-label">{stepTime}</time>}
+                            </div>
+                            {detail}
+                          </>
+                        )}
+                      </MobileExecutionTrace>
+                    ) : (
+                      <div className="m-autowork-step-head m-collab-step-head">
+                        {stepAgent && <PartnerAvatar agent={stepAgent} size="xs" />}
+                        {(stepAgent || step.agentId) && (
+                          <strong className="m-collab-step-actor">{stepAgent?.name ?? step.agentId}</strong>
+                        )}
+                        {toAgent && <span className="m-thread-to-chip">→ {toAgent.name}</span>}
+                        {stepLabel && <span className="m-collab-step-title">{stepLabel}</span>}
+                        {step.presentation.kind === "agent_message" && step.presentation.badge && (
+                          <span className={`m-pill ${noticeTonePillClass(step.presentation.badge.tone)}`}>
+                            {step.presentation.badge.label}
+                          </span>
+                        )}
+                        {!isLive && stepTime && <time className="m-autowork-time-label">{stepTime}</time>}
+                      </div>
+                    )}
+                    {step.body && (
+                      <div className="m-autowork-step-body">
+                        <MobileMarkdown
+                          text={step.body}
+                          streaming={isLive}
+                          superseded={hasSubsequentConversationAfter(entries, step.entryIndex)}
+                          onOpenLink={onOpenLink}
+                        />
+                      </div>
+                    )}
+                    {!step.body && isLive && (
+                      <div className="m-collab-step-live">
+                        <span className="m-spinner is-sm" />
+                        <span>{step.status === "queued" ? tr("排队中…", "Queued…") : tr("执行中…", "Running…")}</span>
+                      </div>
+                    )}
+                    {isIncomplete && step.taskId && (
+                      <MobileRecoveryCard
+                        status={isFailed ? "failed" : isInterrupted ? "interrupted" : "stopped"}
+                        error={step.error ?? linkedRun?.error}
+                        canRetry={workstationOnline && Boolean(onRetryTask)}
+                        onRetry={onRetryTask ? () => onRetryTask(step.taskId!) : undefined}
+                      />
+                    )}
+                    {renderArtifactChips(stepArts)}
+                    {renderInlineDocs(stepDocs)}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+
+        {!expanded && renderInlineDocs(hoistedDocs)}
+      </div>
     </div>
   );
 }
@@ -478,6 +783,10 @@ export function MobileMatterThread({
   onReceiptsChanged,
   onRetryTask,
   onApprovalResolved,
+  onReviewAction,
+  onUndoLearningReceipt,
+  actedReviews,
+  busyReviewId,
 }: {
   taskId: string;
   matter: MatterSummary | null;
@@ -513,6 +822,10 @@ export function MobileMatterThread({
   onReceiptsChanged?: () => void;
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
   onApprovalResolved?: (approvalId: string) => void;
+  onReviewAction?: (reviewId: string, action: "revise" | "accept") => Promise<void> | void;
+  onUndoLearningReceipt?: (receipt: MemoryLearningReceipt) => Promise<void> | void;
+  actedReviews?: Readonly<Record<string, "revise" | "accept">>;
+  busyReviewId?: string | null;
 }) {
   const { tr } = useI18n();
   const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
@@ -669,6 +982,58 @@ export function MobileMatterThread({
     matter?.activeWakeupWatches,
   ]);
 
+  const collabWork = useMemo(() => {
+    const excluded = new Set<string>(autonomousWork.foldedEntryIds);
+    for (const id of autonomousWork.groupByAnchorEntryId.keys()) excluded.add(id);
+    return buildMobileCollaborationGroups({
+      entries: allEntries,
+      presentations: entryPresentations,
+      excludedEntryIds: excluded,
+    });
+  }, [allEntries, entryPresentations, autonomousWork.foldedEntryIds, autonomousWork.groupByAnchorEntryId]);
+
+  const reviewLookup = useMemo(() => {
+    const byId = new Map<string, TaskReview>();
+    const byRunId = new Map<string, TaskReview>();
+    const list: TaskReview[] = [];
+    for (const group of Object.values(xray?.reviewsByTask ?? {})) {
+      for (const rev of group ?? []) {
+        if (!rev?.id || byId.has(rev.id)) continue;
+        byId.set(rev.id, rev);
+        if (rev.reviewRunId) byRunId.set(rev.reviewRunId, rev);
+        list.push(rev);
+      }
+    }
+    return { list, byId, byRunId };
+  }, [xray?.reviewsByTask]);
+
+  const persistedLearningKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const entry of allEntries) {
+      if (entry.kind !== "timeline") continue;
+      const receipt = extractLearningReceiptFromTimelineItem(entry.item);
+      if (receipt) keys.add(`${receipt.scope}::${receipt.key}`);
+    }
+    return keys;
+  }, [allEntries]);
+
+  const extraLiveLearningReceipts = useMemo(
+    () => (store.liveLearningReceipts ?? []).filter(
+      (rec) => rec.rootTaskId === taskId && !persistedLearningKeys.has(`${rec.scope}::${rec.key}`),
+    ),
+    [store.liveLearningReceipts, taskId, persistedLearningKeys],
+  );
+
+  const effectiveUndoLearning = onUndoLearningReceipt
+    ?? (store.undoLearningReceipt
+      ? (receipt: MemoryLearningReceipt) => store.undoLearningReceipt({ scope: receipt.scope, key: receipt.key }).then(() => {})
+      : undefined);
+
+  const effectiveReviewAction = onReviewAction
+    ?? (store.handleReviewAction
+      ? (reviewId: string, action: "revise" | "accept") => store.handleReviewAction({ taskId, reviewId, action }).then(() => {})
+      : undefined);
+
   return (
     <>
       {historyControl}
@@ -706,8 +1071,29 @@ export function MobileMatterThread({
         const { entry, entryIndex } = threadItem;
         const entries = allEntries;
 
-        if (autonomousWork.foldedEntryIds.has(entry.id)) {
+        if (autonomousWork.foldedEntryIds.has(entry.id) || collabWork.foldedEntryIds.has(entry.id)) {
           return null;
+        }
+        const collabGroup = collabWork.groupByAnchorEntryId.get(entry.id);
+        if (collabGroup) {
+          return (
+            <MobileParallelCollabRow
+              key={collabGroup.id}
+              group={collabGroup}
+              agentsById={store.agentsById}
+              runsByTask={xray?.runsByTask}
+              matterDocs={matterDocs}
+              artifactsById={artifactsById}
+              entryDocsById={entryDocsById}
+              entries={entries}
+              workstationOnline={store.workstationOnline}
+              executionTrace={executionTrace}
+              renderArtifactChips={renderArtifactChips}
+              renderInlineDocs={renderInlineDocs}
+              onOpenLink={onOpenLink}
+              onRetryTask={onRetryTask}
+            />
+          );
         }
         const autonomousGroup = autonomousWork.groupByAnchorEntryId.get(entry.id);
         if (autonomousGroup) {
@@ -881,6 +1267,20 @@ export function MobileMatterThread({
 
         if (entry.kind === "timeline") {
           const item = entry.item;
+          const learningReceipt = extractLearningReceiptFromTimelineItem(item);
+          if (learningReceipt) {
+            const undone = store.undoneLearningKeys?.has(`${learningReceipt.scope}::${learningReceipt.key}`) ?? false;
+            return (
+              <MobileLearningReceiptRow
+                key={entry.id}
+                receipt={learningReceipt}
+                workstationOnline={store.workstationOnline}
+                undone={undone}
+                onUndo={effectiveUndoLearning}
+              />
+            );
+          }
+
           const presentation = classifyMatterTimelineItem(item, presentationCtx);
 
           if (presentation.kind === "hidden") {
@@ -1081,6 +1481,71 @@ export function MobileMatterThread({
             { replyText: bodyText || item.title, matterDocs },
           );
           const entryDocs = entryDocsById?.get(entry.id);
+          const matchedReview: TaskReview | undefined = isReviewTurn
+            ? (() => {
+                const metaReviewId = typeof item.metadata?.reviewId === "string" ? item.metadata.reviewId.trim() : "";
+                if (metaReviewId && reviewLookup.byId.has(metaReviewId)) return reviewLookup.byId.get(metaReviewId);
+                if (item.id.startsWith("review:")) {
+                  const idFromItem = item.id.slice("review:".length);
+                  if (reviewLookup.byId.has(idFromItem)) return reviewLookup.byId.get(idFromItem);
+                }
+                if (linkedRun?.runId && reviewLookup.byRunId.has(linkedRun.runId)) {
+                  return reviewLookup.byRunId.get(linkedRun.runId);
+                }
+                if (item.fromAgentId) {
+                  return [...reviewLookup.list]
+                    .reverse()
+                    .find((r) => r.reviewerAgentId === item.fromAgentId && r.verdict !== "pending");
+                }
+                return undefined;
+              })()
+            : undefined;
+          const reviewId = matchedReview?.id
+            ?? (typeof item.metadata?.reviewId === "string" && item.metadata.reviewId.trim()
+              ? item.metadata.reviewId.trim()
+              : item.id.startsWith("review:")
+                ? item.id.slice("review:".length)
+                : undefined);
+          const reviewVerdict: ReviewVerdict | undefined = matchedReview?.verdict
+            ?? (typeof item.metadata?.reviewVerdict === "string"
+              ? (item.metadata.reviewVerdict as ReviewVerdict)
+              : item.kind === "review"
+                ? (item.subKind as ReviewVerdict)
+                : undefined);
+          const reviewIssues: string[] = matchedReview?.issues?.length
+            ? matchedReview.issues
+            : Array.isArray(item.metadata?.reviewIssues)
+              ? item.metadata.reviewIssues.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              : Array.isArray(item.metadata?.issues)
+                ? item.metadata.issues.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+                : [];
+          const reviewActed = reviewId ? actedReviews?.[reviewId] : undefined;
+          const reviewAlreadyAccepted = reviewActed === "accept"
+            || Boolean(matchedReview?.summary?.includes("老板已确认"));
+          const showReviewVerdictActions = Boolean(
+            isReviewTurn
+            && !isTurnActive
+            && reviewId
+            && !reviewAlreadyAccepted
+            && !reviewActed
+            && (
+              reviewVerdict === "changes_requested"
+              || reviewVerdict === "escalated"
+              || reviewIssues.length > 0
+            ),
+          );
+          const reviewHeaderBadge = isReviewTurn && !presentation.badge
+            ? (reviewVerdict === "changes_requested"
+              ? { label: tr("发现需修订项", "Changes Requested"), tone: "warn" as SystemNoticeTone }
+              : reviewVerdict === "escalated"
+                ? { label: tr("需拍板确认", "Needs Decision"), tone: "warn" as SystemNoticeTone }
+                : reviewVerdict === "approved"
+                  ? { label: tr("独立复核通过", "Verified"), tone: "ready" as SystemNoticeTone }
+                  : presentation.isIndependentReview
+                    ? { label: tr("独立复核", "Independent Verify"), tone: "purple" as SystemNoticeTone }
+                    : undefined)
+            : presentation.badge;
+          const isReviewBusy = Boolean(reviewId && busyReviewId === reviewId);
           if (!bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun && !entryDocs?.length) {
             return null;
           }
@@ -1092,9 +1557,9 @@ export function MobileMatterThread({
                   <PartnerAvatar agent={fromAgent} size="xs" />
                   <strong>{fromAgent?.name ?? item.fromAgentId ?? tr("伙伴", "Partner")}</strong>
                   {toAgent && <span className="m-thread-to-chip">→ {toAgent.name}</span>}
-                  {presentation.badge && (
-                    <span className={`m-pill ${noticeTonePillClass(presentation.badge.tone)}`}>
-                      {presentation.badge.label}
+                  {reviewHeaderBadge && (
+                    <span className={`m-pill ${noticeTonePillClass(reviewHeaderBadge.tone)}`}>
+                      {reviewHeaderBadge.label}
                     </span>
                   )}
                 </>
@@ -1140,6 +1605,45 @@ export function MobileMatterThread({
                   onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
                 />
               ) : null}
+              {isReviewTurn && !isTurnActive && (reviewIssues.length > 0 || showReviewVerdictActions || reviewActed || reviewAlreadyAccepted) && (
+                <div className="m-review-verdict-box" data-verdict={reviewVerdict ?? "unknown"}>
+                  {reviewIssues.length > 0 && (
+                    <ol className="m-review-issues-list" aria-label={tr("复核发现要点", "Review findings")}>
+                      {reviewIssues.map((issue, idx) => (
+                        <li key={idx}>{issue}</li>
+                      ))}
+                    </ol>
+                  )}
+                  {showReviewVerdictActions && reviewId && effectiveReviewAction ? (
+                    <div className="m-review-verdict-actions">
+                      <button
+                        type="button"
+                        className="m-btn m-btn-primary m-btn-sm"
+                        disabled={!store.workstationOnline || isReviewBusy}
+                        onClick={() => { void effectiveReviewAction(reviewId, "revise"); }}
+                      >
+                        {isReviewBusy ? tr("处理中…", "Working…") : tr("按意见修订", "Revise per Feedback")}
+                      </button>
+                      <button
+                        type="button"
+                        className="m-btn m-btn-secondary m-btn-sm"
+                        disabled={!store.workstationOnline || isReviewBusy}
+                        onClick={() => { void effectiveReviewAction(reviewId, "accept"); }}
+                      >
+                        {tr("忽略，直接采用", "Ignore & Accept")}
+                      </button>
+                    </div>
+                  ) : reviewActed === "revise" ? (
+                    <div className="m-review-verdict-done">
+                      <span className="m-pill is-accent">{tr("已下发修订意见", "Revision Dispatched")}</span>
+                    </div>
+                  ) : reviewAlreadyAccepted ? (
+                    <div className="m-review-verdict-done">
+                      <span className="m-pill is-ready">{tr("已确认采用当前交付", "Deliverable Accepted")}</span>
+                    </div>
+                  ) : null}
+                </div>
+              )}
               {renderArtifactChips(attachedArts)}
               {renderInlineDocs(entryDocs)}
             </MobileAssistantMessage>
@@ -1148,6 +1652,16 @@ export function MobileMatterThread({
 
         return null;
       })}
+
+      {extraLiveLearningReceipts.map((receipt) => (
+        <MobileLearningReceiptRow
+          key={`live-learning:${receipt.id}`}
+          receipt={receipt}
+          workstationOnline={store.workstationOnline}
+          undone={store.undoneLearningKeys?.has(`${receipt.scope}::${receipt.key}`) ?? false}
+          onUndo={effectiveUndoLearning}
+        />
+      ))}
 
       <MobileApprovalDeck
         approvals={pendingDecisions}
@@ -1191,6 +1705,12 @@ export function MobileMatterDetail({
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   const [ownerSheetOpen, setOwnerSheetOpen] = useState(false);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
+  const [verifySheetOpen, setVerifySheetOpen] = useState(false);
+  const [verifyReviewerId, setVerifyReviewerId] = useState("");
+  const [verifyFocus, setVerifyFocus] = useState("");
+  const [verifySubmitting, setVerifySubmitting] = useState(false);
+  const [actedReviews, setActedReviews] = useState<Record<string, "revise" | "accept">>({});
+  const [busyReviewId, setBusyReviewId] = useState<string | null>(null);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
   const [docLoadFailed, setDocLoadFailed] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
@@ -1299,6 +1819,12 @@ export function MobileMatterDetail({
     setProjectSheetOpen(false);
     setOwnerSheetOpen(false);
     setDeleteSheetOpen(false);
+    setVerifySheetOpen(false);
+    setVerifyReviewerId("");
+    setVerifyFocus("");
+    setVerifySubmitting(false);
+    setActedReviews({});
+    setBusyReviewId(null);
     setPreviewArtifact(null);
     setPreviewToolImage(null);
     setReceiptsData({ matterId: "", revisions: [], executedActions: [] });
@@ -1936,6 +2462,90 @@ export function MobileMatterDetail({
     }
   };
 
+  const altEnginePeer = useMemo(
+    () => (owner
+      ? activeAgents.find((a) => a.id !== owner.id && a.runtimeProviderId !== owner.runtimeProviderId)
+      : undefined),
+    [activeAgents, owner],
+  );
+
+  const openVerifySheet = useCallback(() => {
+    setMenuOpen(false);
+    setVerifyReviewerId("");
+    setVerifyFocus("");
+    setVerifySheetOpen(true);
+  }, []);
+
+  const handleConfirmIndependentVerify = useCallback(async () => {
+    if (verifySubmitting || !store.workstationOnline) return;
+    setVerifySubmitting(true);
+    try {
+      const res = await store.requestIndependentVerify({
+        taskId,
+        ...(verifyReviewerId ? { reviewerAgentId: verifyReviewerId } : {}),
+        ...(verifyFocus.trim() ? { focusPoints: verifyFocus.trim() } : {}),
+        readOnly: true,
+      });
+      setVerifySheetOpen(false);
+      setVerifyFocus("");
+      if (tab !== "thread") setTab("thread");
+      if (mountedRef.current && taskIdRef.current === taskId && res?.xray?.matter?.task?.id === taskId) {
+        const nextXray = res.xray;
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, nextXray) : nextXray));
+      } else {
+        await loadXray(true);
+      }
+      window.requestAnimationFrame(() => {
+        threadScroll.scrollToBottom("smooth");
+      });
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("发起独立复核失败，请稍后重试", "Failed to start independent verify"),
+        "error",
+      );
+    } finally {
+      if (mountedRef.current) setVerifySubmitting(false);
+    }
+  }, [verifySubmitting, store, taskId, verifyReviewerId, verifyFocus, tab, loadXray, threadScroll, tr]);
+
+  const handleThreadReviewAction = useCallback(async (reviewId: string, action: "revise" | "accept") => {
+    if (busyReviewId || !store.workstationOnline) return;
+    setBusyReviewId(reviewId);
+    try {
+      const res = await store.handleReviewAction({ taskId, reviewId, action });
+      if (!mountedRef.current || taskIdRef.current !== taskId) return;
+      setActedReviews((prev) => ({ ...prev, [reviewId]: action }));
+      const nextXray = res && typeof res === "object" && "matter" in res
+        ? (res as MatterXray)
+        : undefined;
+      if (nextXray?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, nextXray) : nextXray));
+      } else {
+        await loadXray(true);
+      }
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("处理复核意见失败，请稍后重试", "Failed to process review action"),
+        "error",
+      );
+    } finally {
+      setBusyReviewId((curr) => (curr === reviewId ? null : curr));
+    }
+  }, [busyReviewId, store, taskId, loadXray, tr]);
+
+  const handleThreadUndoLearningReceipt = useCallback(async (receipt: MemoryLearningReceipt) => {
+    if (!store.workstationOnline) return;
+    try {
+      await store.undoLearningReceipt({ scope: receipt.scope, key: receipt.key });
+      await loadXray(true);
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("撤销记忆失败，请稍后重试", "Failed to undo learned memory"),
+        "error",
+      );
+    }
+  }, [store, loadXray, tr]);
+
   const cardBusy = !current || !store.workstationOnline || xray?.matter.task.id !== taskId
     || loading || !!error || updating || queued || isRunning || interactionState === "awaiting_approval";
   const cardInteraction: MatterReplyInteractionState = {
@@ -2063,15 +2673,27 @@ export function MobileMatterDetail({
           ) : undefined
         }
         right={
-          <button
-            type="button"
-            className="m-nav-icon-btn"
-            disabled={!store.workstationOnline}
-            aria-label={tr("更多操作", "More actions")}
-            onClick={() => setMenuOpen(true)}
-          >
-            <MoreIcon />
-          </button>
+          <>
+            <button
+              type="button"
+              className="m-nav-icon-btn"
+              disabled={!store.workstationOnline || queued || verifySubmitting}
+              aria-label={tr("独立复核", "Independent Verify")}
+              title={tr("独立复核", "Independent Verify")}
+              onClick={openVerifySheet}
+            >
+              <VerifyShieldIcon />
+            </button>
+            <button
+              type="button"
+              className="m-nav-icon-btn"
+              disabled={!store.workstationOnline}
+              aria-label={tr("更多操作", "More actions")}
+              onClick={() => setMenuOpen(true)}
+            >
+              <MoreIcon />
+            </button>
+          </>
         }
       />
 
@@ -2183,6 +2805,10 @@ export function MobileMatterDetail({
                         setResolvedHere((prev) => [...prev, approvalId]);
                         void loadXray(true);
                       }}
+                      onReviewAction={handleThreadReviewAction}
+                      onUndoLearningReceipt={handleThreadUndoLearningReceipt}
+                      actedReviews={actedReviews}
+                      busyReviewId={busyReviewId}
                     />
                   </MobileCardInteraction.Provider>
                 </MobileCardWorkspace.Provider>
@@ -2321,6 +2947,17 @@ export function MobileMatterDetail({
             )}
 
             <div className="m-overview-lifecycle-bar">
+              {!queued && (
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-block"
+                  disabled={!store.workstationOnline || verifySubmitting}
+                  onClick={openVerifySheet}
+                >
+                  <VerifyShieldIcon />
+                  <span>{tr("独立复核", "Independent Verify")}</span>
+                </button>
+              )}
               {isRunning && (
                 <button
                   type="button"
@@ -2378,6 +3015,22 @@ export function MobileMatterDetail({
       {tab === "deliverables" && (
         <div className="m-scroll">
           <div className="m-scroll-pad">
+            {!queued && (
+              <div className="m-deliverables-action-bar">
+                <span className="m-deliverables-action-hint">
+                  {tr("可一键跨引擎只读独立检验当前交付", "Run a clean cross-engine read-only check on deliverables")}
+                </span>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  disabled={!store.workstationOnline || verifySubmitting}
+                  onClick={openVerifySheet}
+                >
+                  <VerifyShieldIcon />
+                  <span>{tr("独立复核", "Independent Verify")}</span>
+                </button>
+              </div>
+            )}
             {(xray?.documents?.length ?? 0) > 0 && (
               <>
                 <div className="m-section-head">
@@ -2566,6 +3219,16 @@ export function MobileMatterDetail({
         title={tr("任务操作", "Task Actions")}
         onClose={() => setMenuOpen(false)}
       >
+        <button
+          type="button"
+          className="m-action-item"
+          disabled={queued || verifySubmitting}
+          onClick={openVerifySheet}
+        >
+          <span>{tr("独立复核", "Independent Verify")}</span>
+          <span className="m-cell-value">{tr("干净上下文", "Fresh context")}</span>
+        </button>
+
         <button
           type="button"
           className="m-action-item"
@@ -2894,6 +3557,103 @@ export function MobileMatterDetail({
             { title: matter?.task.title || tr("当前任务", "this task") },
           )}
         </p>
+      </MobileBottomSheet>
+
+      <MobileBottomSheet
+        open={verifySheetOpen}
+        title={tr("发起独立复核", "Independent Verify")}
+        onClose={() => setVerifySheetOpen(false)}
+        footer={(
+          <div className="m-doc-review-actions">
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              disabled={verifySubmitting}
+              onClick={() => setVerifySheetOpen(false)}
+            >
+              {tr("取消", "Cancel")}
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-primary m-btn-sm"
+              disabled={verifySubmitting || !store.workstationOnline}
+              onClick={() => { void handleConfirmIndependentVerify(); }}
+            >
+              {verifySubmitting ? tr("派发中…", "Starting…") : tr("发起独立复核", "Start Independent Verify")}
+            </button>
+          </div>
+        )}
+      >
+        <p className="m-verify-sheet-hint">
+          {tr(
+            "使用全新只读隔离上下文交叉审视当前交付与文档，不污染主线程上下文，完成后可一键按意见修订或直接采用。",
+            "Reviews current deliverables in a clean, isolated read-only context without polluting the main thread.",
+          )}
+        </p>
+        <div className="m-field">
+          <span className="m-field-label">{tr("复核伙伴", "Reviewer")}</span>
+          <div className="m-list-group">
+            <button
+              type="button"
+              className="m-list-cell"
+              aria-pressed={verifyReviewerId === ""}
+              onClick={() => setVerifyReviewerId("")}
+            >
+              <span className="m-cell-body">
+                <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
+                  <span className="m-cell-title">{tr("自动选择（优先跨引擎）", "Auto (Cross-Engine Preferred)")}</span>
+                  <span className="m-pill is-accent">{tr("推荐", "Recommended")}</span>
+                </span>
+                <span className="m-cell-sub">
+                  {altEnginePeer
+                    ? tr("将优先由不同引擎的「{name}」在干净上下文复核", "Prefers cross-engine peer “{name}” in a fresh context", { name: altEnginePeer.name })
+                    : tr("在干净只读隔离上下文中独立检验当前交付", "Runs an isolated read-only review in a fresh context")}
+                </span>
+              </span>
+              {verifyReviewerId === "" && <CheckIcon />}
+            </button>
+            {activeAgents.map((agent) => {
+              const selected = verifyReviewerId === agent.id;
+              const isCrossEngine = Boolean(owner && agent.id !== owner.id && agent.runtimeProviderId !== owner.runtimeProviderId);
+              const isLead = Boolean(owner && agent.id === owner.id);
+              const engine = formatMobileAgentEngineSummary(agent);
+              const subText = [engine, agent.roleTitle || agent.description].filter(Boolean).join(" · ");
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  className="m-list-cell"
+                  aria-pressed={selected}
+                  onClick={() => setVerifyReviewerId(agent.id)}
+                >
+                  <PartnerAvatar agent={agent} size="sm" />
+                  <span className="m-cell-body">
+                    <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
+                      <span className="m-cell-title">{agent.name}</span>
+                      {isCrossEngine && <span className="m-pill is-purple">{tr("跨引擎", "Cross-engine")}</span>}
+                      {isLead && <span className="m-pill is-muted">{tr("干净上下文", "Fresh context")}</span>}
+                    </span>
+                    {subText && <span className="m-cell-sub">{subText}</span>}
+                  </span>
+                  {selected && <CheckIcon />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+        <div className="m-field">
+          <label className="m-field-label" htmlFor="m-verify-focus">
+            {tr("重点核查方向（可选）", "Focus Points (optional)")}
+          </label>
+          <textarea
+            id="m-verify-focus"
+            className="m-textarea m-verify-focus-input"
+            rows={3}
+            value={verifyFocus}
+            placeholder={tr("例如：重点核对边界条件、数据准确性或遗漏风险", "e.g. Check edge cases, accuracy, or missing risks")}
+            onChange={(e) => setVerifyFocus(e.target.value)}
+          />
+        </div>
       </MobileBottomSheet>
 
       <MobileDocumentSheet

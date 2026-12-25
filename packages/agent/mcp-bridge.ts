@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   ensureToolSourcesRoot,
@@ -45,7 +47,7 @@ import {
 } from "./mcp/handlers-media.ts";
 import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
-import { PiHostTools } from "./pi-host-tools.ts";
+import { EXTERNAL_MCP_PROXY_DESCRIPTORS, PiHostTools } from "./pi-host-tools.ts";
 import { ALL_CODE_TOOL_NAMES } from "./pi-code-tools.ts";
 
 export type { McpBridgeCallbacks, McpRunGrant, McpHotContextHints, McpToolsetId } from "./mcp/types.ts";
@@ -58,6 +60,100 @@ const MCP_TOOL_HANDLERS = [
   handleBrowserMcpTool,
   handleMediaMcpTool,
 ] as const;
+
+export const MAX_MCP_TEXT_CHARS = 16_384;
+
+const UNCLAMPED_MCP_TOOLS = new Set<string>([
+  "browser_screenshot",
+  "view_image",
+  "keyline_render_tool",
+  ...MEDIA_TOOL_NAMES,
+]);
+
+function safeSliceHead(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return text.slice(0, end);
+}
+
+function safeSliceTail(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const code = text.charCodeAt(start);
+  if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+  return text.slice(start);
+}
+
+function shouldSkipMcpClamping(toolName: string, payload: unknown): boolean {
+  if (UNCLAMPED_MCP_TOOLS.has(toolName)) return true;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+  const rec = payload as Record<string, unknown>;
+  if (typeof rec.base64 === "string") return true;
+  if (typeof rec.data === "string" && typeof rec.mimeType === "string") return true;
+  if (rec.a2ui !== undefined || rec.surfaceId !== undefined || rec.embedSnippet !== undefined) return true;
+  if (
+    Array.isArray(rec.content)
+    && rec.content.some((block) => Boolean(block && typeof block === "object" && (block as { type?: unknown }).type !== "text"))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function spillMcpOutputToDisk(toolName: string, serialized: string, taskDir?: string): string | undefined {
+  const safeTool = toolName.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "tool";
+  const hash = createHash("sha256").update(serialized).digest("hex").slice(0, 12);
+  const fileName = `${safeTool}-${hash}.json`;
+  const candidateDirs: string[] = [];
+  if (typeof taskDir === "string" && taskDir.trim() && existsSync(taskDir)) {
+    candidateDirs.push(join(taskDir, "mcp-outputs"));
+  }
+  candidateDirs.push(join(tmpdir(), "keyline-mcp-outputs"));
+
+  for (const dir of candidateDirs) {
+    try {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const filePath = join(dir, fileName);
+      writeFileSync(filePath, serialized, { encoding: "utf8", mode: 0o600 });
+      return filePath;
+    } catch {
+      // Try fallback spill directory
+    }
+  }
+  return undefined;
+}
+
+export function clampMcpToolOutput(
+  toolName: string,
+  payload: unknown,
+  options?: { maxChars?: number; taskDir?: string; redactToken?: string },
+): { content: Array<{ type: "text"; text: string }> } {
+  const maxChars = options?.maxChars ?? MAX_MCP_TEXT_CHARS;
+  const raw = JSON.stringify(payload) ?? "null";
+  if (raw.length <= maxChars || shouldSkipMcpClamping(toolName, payload)) {
+    return { content: [{ type: "text", text: raw }] };
+  }
+  const safe = options?.redactToken ? raw.replaceAll(options.redactToken, "[redacted]") : raw;
+  const spillPath = spillMcpOutputToDisk(toolName, safe, options?.taskDir);
+  const notice = spillPath
+    ? `\n\n[Output truncated: ${safe.length} chars total. Full output saved to ${spillPath}; read slices if needed.]`
+    : `\n\n[Output truncated: ${safe.length} chars total. Narrow your query or read slices if needed.]`;
+  const divider = "\n... [middle output omitted] ...\n";
+  const budget = Math.max(256, maxChars - notice.length);
+  if (budget > divider.length + 512) {
+    const usable = budget - divider.length;
+    const headChars = Math.floor(usable * 0.72);
+    const tailChars = Math.max(0, usable - headChars);
+    const head = safeSliceHead(safe, headChars);
+    const tail = safeSliceTail(safe, tailChars);
+    return { content: [{ type: "text", text: `${head}${divider}${tail}${notice}` }] };
+  }
+  return { content: [{ type: "text", text: `${safeSliceHead(safe, budget)}${notice}` }] };
+}
 
 class McpMethodNotFoundError extends Error {
   readonly rpcCode = -32601;
@@ -522,10 +618,13 @@ export class LocalMcpBridge {
     // Cold greetings defer host plugin schemas too. Any toolset lookup
     // restores normal discovery. Invocation still checks the live grant.
     if (catalog.onDemandToolsets.has("chat_tools")) return catalog.exposedTools;
+    const lazyProxyTools = grant.lazyExternalMcpProxy && !grant.piHostMode
+      ? EXTERNAL_MCP_PROXY_DESCRIPTORS
+      : [];
     const builtInNames = new Set<string>(catalog.authorizedTools.keys());
     const pluginTools = this.pluginToolsForGrant(grant, builtInNames);
-    if (pluginTools.length === 0) return catalog.exposedTools;
-    return [...catalog.exposedTools, ...pluginTools.map((p) => p.descriptor)];
+    if (pluginTools.length === 0 && lazyProxyTools.length === 0) return catalog.exposedTools;
+    return [...catalog.exposedTools, ...lazyProxyTools, ...pluginTools.map((p) => p.descriptor)];
   }
 
   private handleToolsetHelp(
@@ -679,30 +778,38 @@ export class LocalMcpBridge {
               ((!catalog.authorizedTools.has(name) && !allowExpiredMediaJobFallback) || !this.withinToolLimits(grant, name, args))) {
             throw new Error("此工作区未授权该工具或参数。");
           }
+          const formatResult = (toolName: string, payload: unknown) =>
+            clampMcpToolOutput(toolName, payload, { taskDir: grant.taskDir, redactToken: grant.token });
+
           if (name === "keyline_toolset_help") {
             if (!catalog.authorizedTools.has("keyline_toolset_help")) {
               throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
             }
             const payload = this.handleToolsetHelp(grant, catalog, args);
-            return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+            return formatResult(name, payload);
           }
           if (name === "keyline_toolset_read") {
             if (!catalog.authorizedTools.has("keyline_toolset_read")) {
               throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
             }
             const payload = await this.handleToolsetDispatch(grant, catalog, "read", args, isDisconnected);
-            return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+            return formatResult(resolveCanonicalToolName(String(args.tool ?? name)), payload);
           }
           if (name === "keyline_toolset_exec") {
             if (!catalog.authorizedTools.has("keyline_toolset_exec")) {
               throw new Error(`当前伙伴无权调用 MCP 工具：${name}`);
             }
             const payload = await this.handleToolsetDispatch(grant, catalog, "exec", args, isDisconnected);
-            return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+            return formatResult(resolveCanonicalToolName(String(args.tool ?? name)), payload);
           }
 
           // Authorize direct canonical OR legacy-alias invocation against the full authorized catalog
-          if (!catalog.authorizedTools.has(canonicalName) && !allowExpiredMediaJobFallback) {
+          const isLazyExternalProxyTool = Boolean(
+            grant.lazyExternalMcpProxy
+            && !grant.piHostMode
+            && (name === "external_mcp_list" || name === "external_mcp_call"),
+          );
+          if (!catalog.authorizedTools.has(canonicalName) && !allowExpiredMediaJobFallback && !isLazyExternalProxyTool) {
             const pluginMatch = this.pluginToolsForGrant(grant, new Set<string>(catalog.authorizedTools.keys()))
               .find((p) => p.descriptor.name === name);
             if (pluginMatch && this.callbacks.callPluginAgentTool) {
@@ -720,7 +827,7 @@ export class LocalMcpBridge {
                   ...(grant.rootTaskId ? { rootTaskId: grant.rootTaskId } : {}),
                 },
               );
-              return { content: [{ type: "text", text: JSON.stringify(legacy ? legacy.result(payload) : payload) }] };
+              return formatResult(name, legacy ? legacy.result(payload) : payload);
             }
             if ((grant.externalTrustScope ?? "owner") === "owner" && (this.callbacks.listPluginAgentTools?.({
               agentId:grant.agentId,channelId:grant.channelId,taskId:grant.taskId,
@@ -731,7 +838,7 @@ export class LocalMcpBridge {
           }
           const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, name, args);
           const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected);
-          return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+          return formatResult(canonicalName, payload);
         } catch (err) {
           if (err instanceof McpStructuredToolError) {
             return {
@@ -772,7 +879,10 @@ export class LocalMcpBridge {
     // Browser inputs recheck the grant after approval, immediately before applying
     // clicks, typing or form submissions. Human takeover can outlive its caller.
     const ctx = this.createToolContext(browserToolAccess(name, args) === "input" ? isDisconnected : undefined);
-    if (grant.piHostMode && (ALL_CODE_TOOL_NAMES.has(name) || ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name))) {
+    if (
+      (grant.piHostMode && (ALL_CODE_TOOL_NAMES.has(name) || ["shell", "async_command_start", "external_mcp_list", "external_mcp_call", "project_list_files", "project_read_file", "project_write_file"].includes(name)))
+      || (grant.lazyExternalMcpProxy && (name === "external_mcp_list" || name === "external_mcp_call"))
+    ) {
       ctx.assertActiveGrant(grant);
       let host = this.piHosts.get(grant);
       if (!host) {

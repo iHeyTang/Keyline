@@ -2273,7 +2273,7 @@ export function DynamicIslandWindow() {
                         className="di-roster-avatar"
                         data-active={m.active ? "true" : undefined}
                       >
-                        <PartnerAvatar agent={m.agent} size="xs" animated={false} />
+                        <PartnerAvatar agent={m.agent} size="xs" animated={m.active} scene={m.active ? "tooling" : "idle"} />
                       </span>
                     ))}
                     {card.overflowCount > 0 && (
@@ -2299,7 +2299,7 @@ export function DynamicIslandWindow() {
           onClick={() => openWorkspaceTarget({ section: "chat" })}
         >
           <IslandGlyph icon="users" size={12.5} />
-          <span>{tr("伙伴列表", "Partners")}</span>
+          <span>{tr("伙伴与通道", "Partners")}</span>
         </button>
         <button
           type="button"

@@ -168,37 +168,143 @@ export function watcherInput(args: Record<string, unknown>): FolderWatcherInput 
 
 export { formatDateTokens } from "./schedule-config.ts";
 
+export interface ProjectMatchResolution {
+  confidence: "high" | "ambiguous" | "none";
+  matched?: TaskProject;
+  candidates: TaskProject[];
+}
+
+const ZH_WORD_SEGMENTER = typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
+  ? new Intl.Segmenter("zh", { granularity: "word" })
+  : null;
+
+function extractProjectHintTokens(text: string | undefined): string[] {
+  if (!text?.trim()) return [];
+  const raw = text.toLowerCase();
+  const stopWords = new Set([
+    "http", "https", "true", "false", "null", "project", "default", "workspace",
+    "项目", "工作", "任务", "负责", "使用", "管理", "系统", "默认", "开发", "相关", "以及", "用于", "主要",
+  ]);
+  const tokens = new Set<string>();
+  if (ZH_WORD_SEGMENTER) {
+    for (const seg of ZH_WORD_SEGMENTER.segment(raw)) {
+      if (!seg.isWordLike) continue;
+      const t = seg.segment.trim();
+      if (/^[\u4e00-\u9fff]+$/.test(t)) {
+        if (t.length >= 2 && !stopWords.has(t)) tokens.add(t);
+      } else if (t.length >= 4 && !stopWords.has(t)) {
+        tokens.add(t);
+      }
+    }
+  } else {
+    for (const m of raw.matchAll(/[a-z0-9][a-z0-9._-]{3,}/g)) {
+      if (!stopWords.has(m[0])) tokens.add(m[0]);
+    }
+    for (const m of raw.matchAll(/[\u4e00-\u9fff]{2,4}/g)) {
+      if (!stopWords.has(m[0])) tokens.add(m[0]);
+    }
+  }
+  return [...tokens].slice(0, 32);
+}
+
+/**
+ * 3-tier confidence project matcher used when `projectId === "auto"`:
+ * - `high`: clear single winner (exact name / path / slug or dominant semantic overlap) -> silent bind.
+ * - `ambiguous`: 2+ plausible projects with close scores -> ask Boss via lightweight Decision Card.
+ * - `none`: unrelated personal/general chore -> unassigned independent Matter.
+ */
+export function resolveTaskProjectCandidates(
+  projects: readonly TaskProject[],
+  title: string,
+  text: string,
+  recentProjectId?: string,
+): ProjectMatchResolution {
+  const active = projects.filter((p) => !p.archived);
+  if (active.length === 0) return { confidence: "none", candidates: [] };
+  const haystack = `${title}\n${text}`.toLowerCase();
+  const scored: Array<{ project: TaskProject; score: number; explicitHit: boolean }> = [];
+
+  for (const project of active) {
+    let score = 0;
+    let explicitHit = false;
+    const cleanName = project.name.trim().toLowerCase();
+    if (cleanName.length >= 2 && haystack.includes(cleanName)) {
+      score += 12 + Math.min(cleanName.length, 16);
+      explicitHit = true;
+    }
+    const cleanSlug = project.slug?.trim().toLowerCase();
+    if (cleanSlug && cleanSlug.length >= 3 && haystack.includes(cleanSlug)) {
+      score += 10;
+      explicitHit = true;
+    }
+    if (project.defaultCwd) {
+      const normPath = project.defaultCwd.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
+      if (normPath.length >= 4 && haystack.includes(normPath)) {
+        score += 14;
+        explicitHit = true;
+      } else {
+        const base = normPath.split("/").filter(Boolean).pop();
+        if (base && base.length >= 3 && haystack.includes(base)) {
+          score += 8;
+          explicitHit = true;
+        }
+      }
+    }
+    const hintTokens = extractProjectHintTokens(`${project.description ?? ""} ${project.instructions ?? ""}`);
+    let tokenHits = 0;
+    for (const token of hintTokens) {
+      if (haystack.includes(token)) {
+        tokenHits += 1;
+        if (tokenHits >= 4) break;
+      }
+    }
+    if (tokenHits > 0) {
+      score += Math.min(tokenHits * 3, 9);
+    }
+    if (recentProjectId && project.id === recentProjectId && score > 0) {
+      score += 4;
+    }
+    if (score > 0) {
+      scored.push({ project, score, explicitHit });
+    }
+  }
+
+  if (scored.length === 0) {
+    return { confidence: "none", candidates: [] };
+  }
+  scored.sort((a, b) => b.score - a.score);
+  const top = scored[0]!;
+  const second = scored[1];
+  const topCandidates = scored.slice(0, 3).map((s) => s.project);
+
+  if (second && second.score >= 6 && top.score - second.score <= 5) {
+    return {
+      confidence: "ambiguous",
+      candidates: topCandidates,
+    };
+  }
+  if (top.explicitHit || top.score >= 9) {
+    return {
+      confidence: "high",
+      matched: top.project,
+      candidates: topCandidates,
+    };
+  }
+  if (scored.length >= 2 && top.score >= 6) {
+    return {
+      confidence: "ambiguous",
+      candidates: topCandidates,
+    };
+  }
+  return { confidence: "none", candidates: topCandidates };
+}
+
 export function matchTaskProjectLocally(
   projects: readonly TaskProject[],
   title: string,
   text: string,
 ): TaskProject | undefined {
-  if (projects.length === 0) return undefined;
-  const haystack = `${title}\n${text}`.toLowerCase();
-  let best: { project: TaskProject; score: number } | undefined;
-  for (const project of projects) {
-    if (project.archived) continue;
-    let score = 0;
-    const cleanName = project.name.trim().toLowerCase();
-    if (cleanName.length >= 2 && haystack.includes(cleanName)) {
-      score += 10 + Math.min(cleanName.length, 16);
-    }
-    if (project.defaultCwd) {
-      const normPath = project.defaultCwd.replaceAll("\\", "/").replace(/\/+$/, "").toLowerCase();
-      if (normPath.length >= 4 && haystack.includes(normPath)) {
-        score += 12;
-      } else {
-        const base = normPath.split("/").filter(Boolean).pop();
-        if (base && base.length >= 3 && haystack.includes(base)) {
-          score += 6;
-        }
-      }
-    }
-    if (score > 0 && (!best || score > best.score)) {
-      best = { project, score };
-    }
-  }
-  return best?.project;
+  return resolveTaskProjectCandidates(projects, title, text).matched;
 }
 
 export function interpolateAutomationTemplate(template: string, vars: Record<string, string>): { text: string; usedKeys: Set<string> } {

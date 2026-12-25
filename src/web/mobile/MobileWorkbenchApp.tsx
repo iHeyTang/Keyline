@@ -24,14 +24,18 @@ import {
   MobileTabBar,
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
-import { isMobileChannelUnread, normalizeMobileNewTaskProjectId } from "./mobile-helpers.ts";
+import {
+  isMobileChannelUnread,
+  mobileNewTaskDraftSlotId,
+  normalizeMobileNewTaskProjectId,
+} from "./mobile-helpers.ts";
 import { personalFilesPage, useMobileNavigation, type MobileMePage } from "./mobile-navigation.ts";
 import { useMobileWorkspace } from "./mobile-workspace-store.ts";
 import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./MobileComputerMenu.tsx";
 import type { MobileSession } from "./mobile-session.ts";
 import { isServicesLink } from "../services-link.ts";
-import { findCanonicalDirectChannel } from "../../panels/chat-channel-model.ts";
+import { findCanonicalDirectChannel, isSideChatChannel } from "../../panels/chat-channel-model.ts";
 import { agentExternalUrl, agentInternalLink } from "../../panels/agent-links.ts";
 import type { MatterNewTaskPrefill } from "../../panels/AgentSnippetCard";
 import { mergePrefillIntoDraft } from "../../shared/composer-prefill.ts";
@@ -84,7 +88,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   }, [store.pendingApprovals]);
 
   const partnersHasUnread = useMemo(
-    () => store.channels.some((ch) => !ch.archived && isMobileChannelUnread(ch)),
+    () => store.channels.some((ch) => !ch.archived && !isSideChatChannel(ch) && isMobileChannelUnread(ch)),
     [store.channels],
   );
 
@@ -123,13 +127,13 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const openCardTask = (prefill: MatterNewTaskPrefill) => {
     const projectId = store.projects.find(p => !p.archived && p.id === prefill.projectId)?.id;
     const ownerAgentId = store.agents.find(a => !a.archived && a.id === prefill.agentId)?.id;
-    const { cache, key } = store.draftSlot("new", projectId ?? "");
+    const { cache, key } = store.draftSlot("new", mobileNewTaskDraftSlotId(projectId, ownerAgentId));
     const draft = cache.get(key);
     const merged = mergePrefillIntoDraft(draft?.text ?? "", prefill.text || prefill.title || "");
     cache.set(key, {
       projectId, ownerAgentId, attachments: [], ...draft, text: merged?.text ?? draft?.text ?? "",
     });
-    navigation.pushPage({ kind: "new-task", projectId });
+    navigation.pushPage({ kind: "new-task", projectId, ownerAgentId });
   };
   const openCardLink = (href: string) => {
     const link = agentInternalLink(href);
@@ -238,6 +242,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
             <MobilePartnersTab
               store={store}
               onOpenChat={handleOpenChat}
+              onStartTask={(agentId) => navigation.pushPage({ kind: "new-task", ownerAgentId: agentId })}
               leading={menu}
             />
           )}
@@ -332,6 +337,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               {page.kind === "new-task" && (
                 <MobileNewTaskPage
                   defaultProjectId={page.projectId}
+                  defaultOwnerAgentId={page.ownerAgentId}
+                  backLabel={backLabel}
                   store={store}
                   picker={current ? picker : null}
                   onOpenPicker={navigation.openPicker}

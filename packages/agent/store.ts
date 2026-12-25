@@ -8643,6 +8643,176 @@ export class AgentStore {
     }
   }
 
+  /**
+   * Losslessly migrates non-empty legacy local direct partner chats and standalone
+   * topic chats into closed historical Matters (`disposition = 'closed'`, `closed_at` set)
+   * so active task lists stay clean while 100% of past messages, traces, and artifacts
+   * remain searchable and viewable inside the unified `任务` workspace.
+   *
+   * Never touches `ext:*` external IM channels or `sidechat:*` task side chats.
+   * Idempotent via `request_id = 'migrated-chat:' || channel_id`.
+   */
+  migrateLegacyDirectChatsToArchivedMatters(at = Date.now()): {
+    migratedCount: number;
+    archivedEmptyCount: number;
+    matterIds: string[];
+  } {
+    const channels = this.db.prepare(`SELECT id, org_id AS orgId, title, primary_agent_id AS primaryAgentId,
+      last_activity_at AS lastActivityAt, created_at AS createdAt, updated_at AS updatedAt
+      FROM channels
+      WHERE kind = 'direct'
+        AND archived = 0
+        AND parent_task_id IS NULL
+        AND id NOT LIKE 'ext:%'
+        AND id NOT LIKE 'sidechat:%'`).all() as Array<{
+      id: string;
+      orgId: string | null;
+      title: string;
+      primaryAgentId: string | null;
+      lastActivityAt: number;
+      createdAt: number;
+      updatedAt: number;
+    }>;
+
+    const matterIds: string[] = [];
+    let migratedCount = 0;
+    let archivedEmptyCount = 0;
+
+    const selectRuns = this.db.prepare(`SELECT id, agent_id AS agentId, status, error, created_at AS createdAt, updated_at AS updatedAt
+      FROM runs
+      WHERE channel_id = ? AND background_task_id IS NULL
+      ORDER BY created_at ASC, rowid ASC`);
+    const selectFirstUserMsg = this.db.prepare(`SELECT text FROM messages
+      WHERE run_id = ? AND role = 'user'
+      ORDER BY created_at ASC, rowid ASC LIMIT 1`);
+    const findMigrated = this.db.prepare("SELECT id FROM background_tasks WHERE request_id = ? LIMIT 1");
+    const insertMatter = this.db.prepare(`INSERT INTO background_tasks (
+      id, org_id, project_id, request_id, title, title_source, text, attachments, status, mode,
+      channel_id, run_id, assignee_agent_id, owner_agent_id, collaborator_ids_json,
+      task_kind, root_task_id, parent_task_id, matter_phase, disposition,
+      last_delivered_at, last_viewed_at, closed_at, progress_done, progress_total,
+      boss_summary, created_at, updated_at, finished_at
+    ) VALUES (?, ?, NULL, ?, ?, 'manual', ?, '[]', 'completed', NULL, ?, ?, ?, ?, '[]', 'matter', ?, NULL, 'completed', 'closed', ?, ?, ?, 1, 1, ?, ?, ?, ?)`);
+    const insertFollowup = this.db.prepare(`INSERT INTO background_tasks (
+      id, org_id, project_id, request_id, title, title_source, text, attachments, status, mode,
+      channel_id, run_id, assignee_agent_id, owner_agent_id, collaborator_ids_json,
+      task_kind, root_task_id, parent_task_id, matter_phase, disposition,
+      created_at, updated_at, finished_at
+    ) VALUES (?, ?, NULL, ?, ?, 'manual', ?, '[]', ?, NULL, ?, ?, ?, ?, '[]', 'followup', ?, ?, NULL, NULL, ?, ?, ?)`);
+    const linkRun = this.db.prepare("UPDATE runs SET background_task_id = ? WHERE id = ?");
+    const archiveChannel = this.db.prepare("UPDATE channels SET archived = 1, updated_at = ? WHERE id = ?");
+
+    const secretaryId = (() => {
+      try {
+        return this.workspace.getSecretaryAgent().id;
+      } catch {
+        return DEFAULT_AGENT_ID;
+      }
+    })();
+
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const ch of channels) {
+        const runs = selectRuns.all(ch.id) as Array<{
+          id: string;
+          agentId: string | null;
+          status: string;
+          error: string | null;
+          createdAt: number;
+          updatedAt: number;
+        }>;
+        const isTopic = ch.id.startsWith("channel:topic:") || ch.id.startsWith("channel:sec:");
+        const isCoreDirect = ch.id === DEFAULT_CHANNEL_ID || ch.id === "channel:secretary";
+        if (runs.length === 0) {
+          // Keep core default channel row unarchived for backwards RPC safety when empty;
+          // archive other empty legacy partner/topic shells cleanly.
+          if (!isCoreDirect) {
+            archiveChannel.run(at, ch.id);
+            archivedEmptyCount += 1;
+          }
+          continue;
+        }
+
+        const reqId = `migrated-chat:${ch.id}`;
+        const existing = findMigrated.get(reqId) as { id: string } | undefined;
+        const firstRun = runs[0]!;
+        const lastRun = runs[runs.length - 1]!;
+        const ownerId = ch.primaryAgentId || firstRun.agentId || secretaryId;
+        const ownerAgent = this.workspace.findAgent(ownerId);
+        const firstUserText = ((selectFirstUserMsg.get(firstRun.id) as { text?: string } | undefined)?.text ?? "").trim();
+
+        let matterId = existing?.id;
+        if (!matterId) {
+          matterId = randomUUID();
+          const baseTitle = ch.title?.trim() || ownerAgent?.name || "历史对话";
+          const title = isTopic
+            ? boundText(baseTitle, 80)
+            : boundText(baseTitle.includes("历史") ? baseTitle : `${baseTitle} · 历史对话`, 80);
+          const closedAt = Math.max(lastRun.updatedAt || ch.lastActivityAt || at, firstRun.createdAt || at);
+          insertMatter.run(
+            matterId,
+            ch.orgId ?? null,
+            reqId,
+            title,
+            firstUserText || title,
+            ch.id,
+            firstRun.id,
+            ownerId,
+            ownerId,
+            matterId,
+            closedAt,
+            closedAt,
+            closedAt,
+            `已从「${baseTitle}」无损归档至此（共 ${runs.length} 轮记录），可查阅或基于此发起新任务`,
+            firstRun.createdAt || ch.createdAt || at,
+            closedAt,
+            closedAt,
+          );
+          linkRun.run(matterId, firstRun.id);
+          migratedCount += 1;
+          matterIds.push(matterId);
+        }
+
+        for (let idx = 1; idx < runs.length; idx += 1) {
+          const run = runs[idx]!;
+          const followReqId = `migrated-chat:${ch.id}:turn:${idx}`;
+          if (findMigrated.get(followReqId)) continue;
+          const userText = ((selectFirstUserMsg.get(run.id) as { text?: string } | undefined)?.text ?? "").trim() || "历史跟进";
+          const followId = randomUUID();
+          const followStatus = run.status === "failed" ? "failed" : "completed";
+          insertFollowup.run(
+            followId,
+            ch.orgId ?? null,
+            followReqId,
+            boundText(userText, 64),
+            userText,
+            followStatus,
+            ch.id,
+            run.id,
+            run.agentId || ownerId,
+            ownerId,
+            matterId,
+            matterId,
+            run.createdAt || at,
+            run.updatedAt || run.createdAt || at,
+            run.updatedAt || run.createdAt || at,
+          );
+          linkRun.run(followId, run.id);
+        }
+
+        if (!isCoreDirect) {
+          archiveChannel.run(at, ch.id);
+        }
+      }
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+
+    return { migratedCount, archivedEmptyCount, matterIds };
+  }
+
   close() {
     this.db.close();
   }

@@ -270,6 +270,15 @@ export function ChevronDownIcon() {
   );
 }
 
+export function VerifyShieldIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 2.6 4.2 5.1v4.4c0 3.7 2.5 6.8 5.8 7.9 3.3-1.1 5.8-4.2 5.8-7.9V5.1L10 2.6Z" />
+      <path d="m7.4 10.1 1.8 1.8 3.6-3.7" />
+    </svg>
+  );
+}
+
 /* ============================================================================
    Navigation Bar & Bottom Tab Bar (100% Solid Opaque Keyline Surfaces)
    ============================================================================ */

@@ -21,7 +21,7 @@ type MobilePage =
   | MobileMePage
   | { kind: "matter"; taskId: string; target?: MatterAttentionTarget }
   | { kind: "chat"; target: MobileChatTarget }
-  | { kind: "new-task"; projectId?: string };
+  | { kind: "new-task"; projectId?: string; ownerAgentId?: string };
 
 type MobilePageEntry = MobilePage & { key: string };
 

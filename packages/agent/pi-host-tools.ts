@@ -58,6 +58,8 @@ const external: McpToolDescriptor[] = [{
     properties: { server: string, tool: string, input: { type: "object", additionalProperties: true } } },
 }];
 
+export const EXTERNAL_MCP_PROXY_DESCRIPTORS: McpToolDescriptor[] = external;
+
 function codeReadAuthorized(grant: McpRunGrant) {
   return (grant.piHostMode === "local" || grant.piHostMode === "automation")
     && !grant.externalLink

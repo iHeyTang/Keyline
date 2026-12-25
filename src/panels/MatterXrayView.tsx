@@ -16,9 +16,16 @@ import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
   MatterLedgerPatchInput, MatterRunSummary, MatterScopeDriftSuggestion, MatterSummary, MatterWaitingMeta, MatterXray,
-  QuickAction, Run, RuntimeProviderRecord, StagedActionRecord, TaskProject, ToolRegistryRecord,
+  MemoryLearningReceipt, QuickAction, Run, RuntimeProviderRecord, StagedActionRecord, TaskProject, ToolRegistryRecord,
   WikiRevisionRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
+import {
+  IndependentVerifyButton,
+  LearningReceiptStrip,
+  QuietParallelSquadCard,
+  ReviewVerdictActionBar,
+} from "./MatterReviewAndLearningCards";
+import "./styles/unified-workstation-v2.css";
 import {
   canMarkMatterComplete,
   canShelveMatter,
@@ -778,6 +785,47 @@ export const MatterXrayView = memo(function MatterXrayView({
     hasAttachments: instructionHasAttachments,
   } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
+  const [squadProcessExpanded, setSquadProcessExpanded] = useState(false);
+  const learningReceipts = useMemo<MemoryLearningReceipt[]>(() => {
+    const out: MemoryLearningReceipt[] = [];
+    for (const item of xray?.timeline ?? []) {
+      const rec = item.metadata?.learningReceipt as MemoryLearningReceipt | undefined;
+      if (rec && typeof rec.id === "string" && typeof rec.scope === "string" && typeof rec.key === "string") {
+        out.push(rec);
+      }
+    }
+    return out;
+  }, [xray?.timeline]);
+  const handleTriggerIndependentVerify = useCallback(async (params: {
+    taskId: string;
+    reviewerAgentId?: string;
+    reviewerProviderId?: string;
+    focusPoints?: string;
+  }) => {
+    await invoke("agent_workspace_rpc", {
+      method: "matter_independent_verify",
+      args: params,
+    });
+    onRefresh(params.taskId);
+  }, [onRefresh]);
+  const handleReviewVerdictAction = useCallback(async (params: {
+    taskId: string;
+    reviewId: string;
+    action: "revise" | "accept";
+  }) => {
+    await invoke("agent_workspace_rpc", {
+      method: "matter_review_action",
+      args: params,
+    });
+    onRefresh(params.taskId);
+  }, [onRefresh]);
+  const handleUndoLearningReceipt = useCallback(async (receipt: MemoryLearningReceipt) => {
+    await invoke("agent_workspace_rpc", {
+      method: "memory_undo_learning_receipt",
+      args: { scope: receipt.scope, key: receipt.key },
+    });
+    if (matterId) onRefresh(matterId);
+  }, [matterId, onRefresh]);
   const [headerProjectPickerAnchor, setHeaderProjectPickerAnchor] = useState<{
     el: HTMLElement | null;
     align: "start" | "end";
@@ -4610,6 +4658,21 @@ export const MatterXrayView = memo(function MatterXrayView({
             const kindMeta = presentation.badge;
             const isSubtaskOrReviewTurn = ev.kind === "subtask_event";
             const isReviewTurn = presentation.turnKind === "review";
+            // Quiet parallel folding: when 2+ non-review collaborator subtasks exist and the user hasn't
+            // expanded the squad progress card, fold intermediate collaborator noise out of the main stream.
+            const nonReviewSubtaskCount = subtasks.filter((s) => s.taskKind === "subtask").length;
+            if (isSubtaskOrReviewTurn && !isReviewTurn && nonReviewSubtaskCount >= 2 && !squadProcessExpanded) {
+              return null;
+            }
+            const matchingReviewRecord = isReviewTurn
+              ? Object.values(xray?.reviewsByTask ?? {})
+                  .flat()
+                  .filter((r) => (
+                    (linkedRunSummary?.runId && r.reviewRunId === linkedRunSummary.runId)
+                    || (ev.fromAgentId && r.reviewerAgentId === ev.fromAgentId)
+                  ))
+                  .at(-1)
+              : undefined;
             const turnStatus = presentation.taskStatus;
             const isTurnActive = isSubtaskOrReviewTurn && (turnStatus === "queued" || turnStatus === "running");
             const isTurnFailed = isSubtaskOrReviewTurn && turnStatus === "failed";
@@ -4773,6 +4836,14 @@ export const MatterXrayView = memo(function MatterXrayView({
                 )}
                 {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                 {renderInlineTurnWikiReceipts(entry.id)}
+                {isReviewTurn && !isTurnActive && matchingReviewRecord && matterId && (
+                  <ReviewVerdictActionBar
+                    matterId={matterId}
+                    review={matchingReviewRecord}
+                    reviewer={fromAgent}
+                    onAction={handleReviewVerdictAction}
+                  />
+                )}
                 {(!isTurnActive || (hasParallelActiveTurns && Boolean(ev.taskId))) && (
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
@@ -4979,6 +5050,21 @@ export const MatterXrayView = memo(function MatterXrayView({
                 method: "async_command_status",
                 args: { jobId, tailChars: 4_000 },
               }))}
+          />
+        )}
+        {subtasks.filter((s) => s.taskKind === "subtask").length >= 1 && (
+          <QuietParallelSquadCard
+            subtasks={subtasks}
+            agentsById={agentsById}
+            providersById={providersById}
+            expanded={squadProcessExpanded}
+            onToggleExpand={() => setSquadProcessExpanded((v) => !v)}
+          />
+        )}
+        {learningReceipts.length > 0 && (
+          <LearningReceiptStrip
+            receipts={learningReceipts}
+            onUndo={handleUndoLearningReceipt}
           />
         )}
         {activeWakeupWatches.length > 0 && (
@@ -6246,7 +6332,21 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onOpenPanel={workspacePlugins.openPanel}
                 />
               ) : null}
-              extraActions={headerExtraActions}
+              extraActions={(
+                <>
+                  {matterId && !embedded && (
+                    <IndependentVerifyButton
+                      matterId={matterId}
+                      ownerAgentId={matter.ownerAgentId}
+                      agents={agents}
+                      providers={runtimeProviders}
+                      busy={isActiveMatter}
+                      onTriggerVerify={handleTriggerIndependentVerify}
+                    />
+                  )}
+                  {headerExtraActions}
+                </>
+              )}
             />
           );
         })()}

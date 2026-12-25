@@ -265,9 +265,21 @@ import {
   discoverKnownLocalProviders,
   discoverRuntimeModels,
   extendedEnv,
+  hydrateDeliveredSystemContextDigests,
   probeLocalProvider,
   resolveExecutable,
+  setSystemContextDigestPersistence,
 } from "./runtime-adapter.ts";
+import {
+  buildSessionRotationSummaryNote,
+  createSessionUsageTracker,
+  evaluateExternalSessionRotation,
+} from "./session-context-guard.ts";
+import {
+  buildMemoryLearningReceipt,
+  curateSpecialistMemory,
+  detectHighSignalCraftSignal,
+} from "./specialist-memory-curator.ts";
 import { buildMediaRoutingPrompt } from "./media-provenance.ts";
 import { piAutonomy, piCapabilities } from "./pi-context.ts";
 import { KeylineAiAdapter, keylineProvider } from "./keyline-ai.ts";
@@ -537,6 +549,7 @@ const REMOTE_CLOUD_FORWARDED_EVENTS = new Set([
   "cloud-state-update",
   "agent-runtime-error",
   "plugin-event",
+  "learning-receipt",
 ]);
 
 const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
@@ -704,6 +717,7 @@ import {
   watcherInput,
   formatDateTokens,
   matchTaskProjectLocally,
+  resolveTaskProjectCandidates,
   interpolateAutomationTemplate,
   formatMicroToolOutputText,
   escapeHtmlText,
@@ -971,6 +985,17 @@ export class AgentEngine {
   ) {
     this.store = store;
     this.host = host;
+    // Persist & hydrate external CLI systemContext digests across daemon/app restarts
+    // so resumed ACP/CLI sessions never re-inject the full systemContext and bust prefix cache.
+    setSystemContextDigestPersistence({
+      read: (providerId, sessionId) => this.store.workspace.getPersistedSystemContextDigest(providerId, sessionId),
+      write: (providerId, sessionId, digest) => this.store.workspace.recordPersistedSystemContextDigest(providerId, sessionId, digest),
+    });
+    try {
+      hydrateDeliveredSystemContextDigests(this.store.workspace.listPersistedSystemContextDigests(500));
+    } catch {
+      // Non-fatal on fresh or locked DBs
+    }
     this.publish = (snapshot) => {
       publish(snapshot);
       this.cloudService?.publishTunnelEvent("agent-event", snapshot);
@@ -2969,19 +2994,8 @@ export class AgentEngine {
   }
 
   private scheduleMemoryJobs() {
-    if (this.closed || this.memoryJob) return;
-    this.memoryJob = setImmediate(() => {
-      this.memoryJob = undefined;
-      try {
-        for (let count = 0; count < 8; count++) {
-          if (!this.store.drainMemoryJob()) return;
-        }
-        this.scheduleMemoryJobs();
-      } catch (error) {
-        // A failed transaction leaves the durable job queued for the next run or restart.
-        process.stderr.write(`Agent memory queue: ${errorMessage(error)}\n`);
-      }
-    });
+    // Legacy FTS5 `memory_episodes` recall has zero production callers; skip background drain to save CPU/disk I/O.
+    return;
   }
 
   private snapshot(beforeRunId?: string, channelId = DEFAULT_CHANNEL_ID, conversationPage = false) {
@@ -5618,6 +5632,13 @@ export class AgentEngine {
           ? null
           : validation(args.projectId, "项目标识", 64);
         const updated = this.store.setMatterProject(taskId, rawProjectId);
+        if (rawProjectId && updated.task.status === "completed") {
+          try {
+            this.scheduleProjectWikiSignalForDeliveredMatter(updated.task.id);
+          } catch {
+            // Non-fatal wiki backfill
+          }
+        }
         this.publish(this.snapshot(undefined, updated.task.channelId));
         return updated;
       }
@@ -5647,6 +5668,136 @@ export class AgentEngine {
         const updated = this.store.setMatterReasoningEffort(taskId, effort);
         this.publish(this.snapshot(undefined, updated.task.channelId));
         return updated;
+      }
+      case "workspace_review_settings_get": {
+        return this.store.workspace.getWorkspaceSettingJson<{
+          reviewerAgentId?: string;
+          reviewerProviderId?: string;
+          reasoningEffort?: ReasoningEffortLevel;
+        }>("review.defaultConfig") ?? {};
+      }
+      case "workspace_review_settings_set": {
+        const next: {
+          reviewerAgentId?: string;
+          reviewerProviderId?: string;
+          reasoningEffort?: ReasoningEffortLevel;
+        } = {};
+        if (typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()) {
+          next.reviewerAgentId = validation(args.reviewerAgentId, "默认复核伙伴", 64).trim();
+        }
+        if (typeof args.reviewerProviderId === "string" && args.reviewerProviderId.trim()) {
+          next.reviewerProviderId = validation(args.reviewerProviderId, "默认复核引擎", 64).trim();
+        }
+        const eff = parseOptionalReasoningEffort(args.reasoningEffort);
+        if (eff) next.reasoningEffort = eff;
+        this.store.workspace.setWorkspaceSettingJson("review.defaultConfig", next);
+        return next;
+      }
+      case "matter_independent_verify": {
+        const taskId = validation(args.taskId, "事项标识", 64);
+        const targetTask = this.store.background.task(taskId);
+        const rootId = targetTask.taskKind === "matter" ? targetTask.id : (targetTask.rootTaskId ?? targetTask.id);
+        const rootMatter = this.store.background.task(rootId);
+        const savedReviewCfg = this.store.workspace.getWorkspaceSettingJson<{
+          reviewerAgentId?: string;
+          reviewerProviderId?: string;
+          reasoningEffort?: ReasoningEffortLevel;
+        }>("review.defaultConfig") ?? {};
+        const orgAgents = this.store.workspace.listAgents(false, rootMatter.orgId ?? undefined);
+        const ownerAgentId = rootMatter.ownerAgentId ?? rootMatter.assigneeAgentId ?? DEFAULT_AGENT_ID;
+        const ownerAgent = orgAgents.find((a) => a.id === ownerAgentId) ?? this.store.workspace.findAgent(ownerAgentId);
+
+        let reviewerAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim()
+          ? validation(args.reviewerAgentId, "复核伙伴标识", 64).trim()
+          : (savedReviewCfg.reviewerAgentId && orgAgents.some((a) => a.id === savedReviewCfg.reviewerAgentId)
+            ? savedReviewCfg.reviewerAgentId
+            : undefined);
+        const explicitProviderId = typeof args.reviewerProviderId === "string" && args.reviewerProviderId.trim()
+          ? validation(args.reviewerProviderId, "复核引擎标识", 64).trim()
+          : (!reviewerAgentId ? savedReviewCfg.reviewerProviderId : undefined);
+        const explicitEffort = parseOptionalReasoningEffort(args.reasoningEffort) ?? savedReviewCfg.reasoningEffort;
+
+        if (!reviewerAgentId) {
+          // Prefer a specialist on a DIFFERENT engine (cross-engine second opinion!), then any other specialist,
+          // then the Matter owner in a fresh isolated read-only context.
+          const altEnginePeer = orgAgents.find(
+            (a) => a.id !== ownerAgentId && ownerAgent && a.runtimeProviderId !== ownerAgent.runtimeProviderId,
+          );
+          reviewerAgentId = altEnginePeer?.id ?? ownerAgentId;
+        }
+        const focusPoints = typeof args.focusPoints === "string" && args.focusPoints.trim()
+          ? boundText(args.focusPoints.trim(), 2_000)
+          : undefined;
+        const documentIds = Array.isArray(args.documentIds)
+          ? args.documentIds.filter((d): d is string => typeof d === "string" && d.trim().length > 0).slice(0, 6)
+          : undefined;
+
+        const dispatched = this.orchestrator.dispatchMatterReview({
+          rootTaskId: rootId,
+          reviewerAgentId,
+          ...(explicitProviderId ? { reviewerProviderId: explicitProviderId } : {}),
+          ...(explicitEffort ? { reasoningEffort: explicitEffort } : {}),
+          requestedBy: "boss",
+          readOnly: args.readOnly !== false,
+          ...(focusPoints ? { focusPoints } : {}),
+          ...(documentIds?.length ? { documentIds } : {}),
+          rawUserText: focusPoints ? `独立复核：${focusPoints}` : "发起独立复核（干净只读上下文）",
+          threadPage: matterReplyPage(args),
+        });
+        this.publish(this.snapshot(undefined, rootMatter.channelId));
+        this.tickBackground();
+        return dispatched;
+      }
+      case "matter_review_action": {
+        const taskId = validation(args.taskId, "事项标识", 64);
+        const reviewId = validation(args.reviewId, "复核标识", 64);
+        const action = args.action === "revise" ? "revise" : args.action === "accept" ? "accept" : "";
+        if (!action) throw new Error("请指定复核处理动作（revise 或 accept）。");
+        const targetTask = this.store.background.task(taskId);
+        const rootId = targetTask.taskKind === "matter" ? targetTask.id : (targetTask.rootTaskId ?? targetTask.id);
+        const rootMatter = this.store.background.task(rootId);
+        const review = this.store.workspace.listReviewsForTasks([rootId, ...this.store.listSubtasksForMatter(rootId, true).map((s) => s.id)])
+          .find((r) => r.id === reviewId);
+        if (!review) throw new Error("找不到对应的独立复核记录。");
+        if (action === "revise") {
+          const issuesText = review.issues.length > 0
+            ? `\n\n待修订要点：\n${review.issues.map((i, idx) => `${idx + 1}. ${i}`).join("\n")}`
+            : "";
+          const instruction = `请根据独立复核意见进行针对性修订并重新交付：\n\n复核摘要：${review.summary}${issuesText}`;
+          return this.handleMatterInstruct(
+            rootId,
+            instruction,
+            [],
+            "queue",
+            undefined,
+            rootMatter.ownerAgentId ?? rootMatter.assigneeAgentId,
+            { threadPage: matterReplyPage(args) },
+          );
+        }
+        // action === "accept": acknowledge and accept deliverable cleanly
+        if (review.verdict !== "approved") {
+          this.store.workspace.decideReview(review.id, "approved", `${review.summary}（老板已确认忽略风险并直接采用）`, review.issues);
+        }
+        this.store.updateMatterMeta(rootId, {
+          matterPhase: "completed",
+          disposition: "needs_action",
+          bossSummary: "已确认采用当前交付成果",
+        });
+        this.publish(this.snapshot(undefined, rootMatter.channelId));
+        return this.getMatterXrayWithLiveState(rootId, matterReplyPage(args));
+      }
+      case "workspace_migrate_legacy_chats": {
+        const result = this.store.migrateLegacyDirectChatsToArchivedMatters();
+        this.publish(this.snapshot());
+        return result;
+      }
+      case "memory_undo_learning_receipt": {
+        const scope = validation(args.scope, "记忆作用域", 128).trim();
+        const key = validation(args.key, "记忆键名", 128).trim();
+        const removed = this.store.memoryDelete(scope, key);
+        if (removed) this.invalidateMemory(scope, key);
+        this.publish(this.snapshot());
+        return { ok: true, removed, scope, key };
       }
       case "matter_set_workspace_path": {
         const taskId = validation(args.taskId, "任务标识", 64);
@@ -5949,13 +6100,19 @@ export class AgentEngine {
         const requestedProjectRaw = typeof args.projectId === "string" && args.projectId.trim()
           ? args.projectId.trim() : undefined;
         let resolvedProject: TaskProject | undefined;
+        let ambiguousProjectCandidates: TaskProject[] = [];
         if (requestedProjectRaw === "auto") {
           if (effectiveOrgId) {
-            resolvedProject = matchTaskProjectLocally(
+            const projMatch = resolveTaskProjectCandidates(
               this.store.workspace.listProjects(false, effectiveOrgId),
               title,
               intentText,
             );
+            if (projMatch.confidence === "high") {
+              resolvedProject = projMatch.matched;
+            } else if (projMatch.confidence === "ambiguous" && projMatch.candidates.length >= 2) {
+              ambiguousProjectCandidates = projMatch.candidates;
+            }
           }
         } else if (requestedProjectRaw) {
           const found = this.store.workspace.getProject(requestedProjectRaw);
@@ -6045,6 +6202,35 @@ export class AgentEngine {
               deferTick: true,
             });
           }
+          if (ambiguousProjectCandidates.length >= 2 && !resolvedProject) {
+            const candidateOptions: DecisionOption[] = [
+              ...ambiguousProjectCandidates.map((p) => ({
+                id: `project:${p.id}`,
+                label: p.name,
+                description: p.description?.trim() || p.defaultCwd || "归入该项目并加载其资料库",
+              })),
+              {
+                id: "project:none",
+                label: "不归属项目直接推进",
+                description: "作为独立事项处理，不绑定项目目录或资料库",
+              },
+            ];
+            this.orchestrator.requestApproval({
+              channelId,
+              taskId: task.id,
+              rootTaskId: task.id,
+              agentId: owner.id,
+              actionKind: "owner_escalation",
+              title: "确认该任务的归属项目",
+              summary: `检测到该任务可能与多个项目相关（${ambiguousProjectCandidates.map((p) => `「${p.name}」`).join("、")}），请选择归属项目以避免读错资料库与工作目录。`,
+              options: candidateOptions,
+              detail: {
+                questionKind: "clarify",
+                projectAssignDisambiguation: true,
+                candidateProjectIds: ambiguousProjectCandidates.map((p) => p.id),
+              },
+            });
+          }
           this.tickBackground();
           this.publish(this.snapshot(undefined, channelId));
           if (shouldAutoTitle) {
@@ -6078,18 +6264,10 @@ export class AgentEngine {
           }
         }
 
-        if (resolvedProject?.defaultAgentId) {
-          const projectOwner = agents.find((a) => a.id === resolvedProject!.defaultAgentId && !a.archived);
-          if (projectOwner) {
-            return finalizeMatter({
-              owner: projectOwner,
-              collaboratorIds: [],
-              reason: `已按项目「${resolvedProject.name}」默认分工交由「${projectOwner.name}」推进`,
-              method: "explicit",
-            });
-          }
-        }
-
+        // Orthogonal Project x Specialist routing:
+        // Project provides the site (defaultCwd, Project Wiki, Working Routines, micro-tools) and
+        // must NOT short-circuit specialist selection; specialty routing runs cleanly first,
+        // using `resolvedProject.defaultAgentId` only as a gentle tie-breaker if needed.
         if (isMultiMentionCreate) {
           const leadMentioned = agents.find((a) => a.id === mentionedCreateIds[0] && !a.archived);
           if (leadMentioned) {
@@ -6158,6 +6336,14 @@ export class AgentEngine {
             ? null
             : parseOptionalReasoningEffort(args.reasoningEffort) ?? null;
           this.store.setMatterReasoningEffort(matterTaskId, overrideEffort);
+        }
+        if (rawInstruction.trim() && detectHighSignalCraftSignal(rawInstruction, "correction")) {
+          this.scheduleSpecialistMemoryCuration({
+            rootTaskId: matterTaskId,
+            triggerKind: "correction",
+            userText: rawInstruction,
+            ...(explicitAssigneeAgentId ? { agentId: explicitAssigneeAgentId } : {}),
+          });
         }
         return this.handleMatterInstruct(
           matterTaskId,
@@ -12475,6 +12661,85 @@ export class AgentEngine {
     });
   }
 
+  private scheduleSpecialistMemoryCuration(params: {
+    rootTaskId: string;
+    triggerKind: "correction" | "approval_preference" | "deliverable_accepted";
+    userText: string;
+    assistantText?: string;
+    agentId?: string;
+  }) {
+    if (this.closed || !this.pickQuickExternalRuntime()) return;
+    setImmediate(() => {
+      void (async () => {
+        try {
+          const target = this.store.background.findTask(params.rootTaskId);
+          if (!target) return;
+          const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
+          const rootMatter = this.store.background.findTask(rootId);
+          if (!rootMatter) return;
+          const effectiveAgentId = params.agentId ?? rootMatter.ownerAgentId ?? rootMatter.assigneeAgentId ?? DEFAULT_AGENT_ID;
+          const agent = this.store.workspace.findAgent(effectiveAgentId);
+          if (!agent) return;
+          const project = rootMatter.projectId ? this.store.workspace.findProject(rootMatter.projectId) : undefined;
+          const allMemories = this.store.memory.list();
+          const existingAgentMemories = allMemories
+            .filter((m) => m.scope === `agent:${agent.id}`)
+            .map((m) => ({ key: m.key, value: m.value }));
+          const existingGlobalMemories = allMemories
+            .filter((m) => m.scope === "global")
+            .map((m) => ({ key: m.key, value: m.value }));
+          const plan = await curateSpecialistMemory(
+            {
+              agent,
+              matterId: rootId,
+              matterTitle: rootMatter.title,
+              ...(project ? { projectName: project.name, projectSlug: project.slug, projectCwd: project.defaultCwd } : {}),
+              triggerKind: params.triggerKind,
+              userText: params.userText,
+              ...(params.assistantText ? { assistantText: params.assistantText } : {}),
+              existingAgentMemories,
+              existingGlobalMemories,
+            },
+            (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig),
+          );
+          if (plan.skip || plan.entries.length === 0) return;
+          const channelId = rootMatter.channelId ?? DEFAULT_CHANNEL_ID;
+          for (const entry of plan.entries) {
+            const scope = entry.scope === "agent" ? `agent:${agent.id}` : "global";
+            const saved = this.store.memoryUpdate(scope, entry.key, entry.value, "agent");
+            if (saved.invalidated) this.invalidateMemory(scope, entry.key);
+            const receipt = buildMemoryLearningReceipt({
+              id: randomUUID(),
+              scope,
+              agentName: agent.name,
+              agentId: agent.id,
+              ...(project ? { projectId: project.id } : {}),
+              rootTaskId: rootId,
+              key: entry.key,
+              value: entry.value,
+            });
+            this.store.workspace.sendMail({
+              channelId,
+              taskId: rootId,
+              rootTaskId: rootId,
+              fromAgentId: agent.id,
+              kind: "status",
+              subject: `已沉淀${receipt.scopeLabel}：${entry.key}`,
+              body: receipt.summary,
+              metadata: {
+                learningReceipt: receipt,
+              },
+            });
+            this.emitCustomEvent?.("learning-receipt", receipt);
+          }
+          this.publish(this.snapshot(undefined, channelId));
+        } catch {
+          // Best-effort non-fatal background curation
+        }
+      })();
+    });
+  }
+
   private scheduleProjectWikiSignalForDeliveredMatter(rootId: string) {
     const resolved = this.resolveActiveProjectForTask(rootId);
     if (!resolved) return;
@@ -16599,12 +16864,28 @@ export class AgentEngine {
         });
         if (entry) {
           const agent = this.store.workspace.findAgent(pending.agentId);
-          const scope = agent && agent.memoryMode !== "shared_global"
+          const isSpecialist = Boolean(
+            agent
+            && !agent.isSecretary
+            && agent.id !== DEFAULT_AGENT_ID
+            && agent.id !== "agent:coordinator",
+          );
+          const scope = agent && (agent.memoryMode !== "shared_global" || isSpecialist)
             ? `agent:${agent.id}`
             : "global";
           const saved = this.store.memoryUpdate(scope, entry.key, entry.value, "user");
           if (saved.invalidated) this.invalidateMemory(scope, entry.key);
           rememberedPreference = { scope, key: entry.key, value: entry.value };
+          const receipt = buildMemoryLearningReceipt({
+            id: randomUUID(),
+            scope,
+            agentName: agent?.name,
+            agentId: agent?.id,
+            rootTaskId: pending.rootTaskId,
+            key: entry.key,
+            value: entry.value,
+          });
+          this.emitCustomEvent?.("learning-receipt", receipt);
         }
       }
     }
@@ -16664,6 +16945,21 @@ export class AgentEngine {
         resolved.title,
         params.secretFulfilled.expiresInSeconds,
       );
+    }
+    if (
+      resolved.detail?.projectAssignDisambiguation === true
+      && resolved.status === "approved"
+      && resolved.rootTaskId
+      && typeof resolved.chosenOptionId === "string"
+      && resolved.chosenOptionId.startsWith("project:")
+    ) {
+      const selectedProj = resolved.chosenOptionId.slice("project:".length);
+      const nextProjId = selectedProj === "none" ? null : selectedProj;
+      try {
+        this.store.setMatterProject(resolved.rootTaskId, nextProjId);
+      } catch {
+        // Non-fatal if project was archived in the meantime
+      }
     }
     this.recordMcpElicitationApprovalSideEffect(resolved, source);
         const grantSideEffect = this.recordRuntimeCommandApprovalSideEffect(resolved, source);
@@ -16730,6 +17026,21 @@ export class AgentEngine {
         resolved.title,
         params.secretFulfilled.expiresInSeconds,
       );
+    }
+    if (
+      resolved.detail?.projectAssignDisambiguation === true
+      && resolved.status === "approved"
+      && resolved.rootTaskId
+      && typeof resolved.chosenOptionId === "string"
+      && resolved.chosenOptionId.startsWith("project:")
+    ) {
+      const selectedProj = resolved.chosenOptionId.slice("project:".length);
+      const nextProjId = selectedProj === "none" ? null : selectedProj;
+      try {
+        this.store.setMatterProject(resolved.rootTaskId, nextProjId);
+      } catch {
+        // Non-fatal if project was archived in the meantime
+      }
     }
     this.recordMcpElicitationApprovalSideEffect(resolved, source);
     const grantSideEffect = this.recordRuntimeCommandApprovalSideEffect(resolved, source);
@@ -17190,9 +17501,19 @@ export class AgentEngine {
       : (taskExplicitWorkspacePath ?? projectBaseCwd);
     const sessionTaskScope = backgroundTaskId ? (rootTaskIdEarly ?? backgroundTaskId) : undefined;
     // An isolated run neither resumes nor replaces the partner's regular task session.
-    const candidateResumeSession = isFreshContextTask
+    let candidateResumeSession = isFreshContextTask
       ? undefined
       : this.store.workspace.getActiveSession(channel.id, agent.id, sessionTaskScope);
+    let softRotationNote: string | undefined;
+    if (candidateResumeSession && !isFreshContextTask && !channel.id.startsWith("ext:")) {
+      const rotReason = evaluateExternalSessionRotation(candidateResumeSession);
+      if (rotReason) {
+        this.store.workspace.resetSessionById(candidateResumeSession.id);
+        candidateResumeSession = undefined;
+        softRotationNote = buildSessionRotationSummaryNote(rotReason);
+      }
+    }
+    let liveSessionUsage: { inputTokens?: number; windowTokens?: number } | undefined;
 
     let status: Exclude<RunStatus, "running"> = "completed";
     let failure: string | undefined;
@@ -17323,7 +17644,10 @@ export class AgentEngine {
         }
       }
 
-      const worktreeKey = isFreshContextTask && (task?.taskKind === "review" || isDirectMentionFanoutRequestId(taskRequestId))
+      // Bug #1 fix: independent review / formal review runs on a Matter MUST inspect the owner's
+      // active `matter:<rootId>` worktree (containing uncommitted changes & untracked files)
+      // instead of creating a brand-new `review:<id>` worktree checked out at clean HEAD.
+      const worktreeKey = isFreshContextTask && isDirectMentionFanoutRequestId(taskRequestId)
         ? (backgroundTaskId ? `review:${backgroundTaskId}` : undefined)
         : (rootTaskId
           ? `matter:${rootTaskId}`
@@ -18202,9 +18526,19 @@ export class AgentEngine {
           ? findRelayUserInstruction(this.store.workspace.listMatterRelayMail(rootTaskId), task.id) ?? ""
           : request.text;
         active.workbenchReferenceIds = localOwner ? new Set(workbenchReferenceIds(referenceSource)) : undefined;
+        const lazyExternalMcpProxy = !builtin && supportsMcp && localOwner
+          && extraMcpServers.length >= 3
+          && this.store.workspace.getWorkspaceSettingJson<{ enabled?: boolean }>("mcp.lazyExternalProxy")?.enabled !== false;
+        const eagerCliMcpServers = lazyExternalMcpProxy ? [] : extraMcpServers;
+        if (lazyExternalMcpProxy) {
+          capabilityGuidance.push(
+            `已通过 Keyline 按需代理 ${extraMcpServers.length} 个外部 MCP 服务（${extraMcpServers.map((s) => s.id).join("、")}），避免空闲工具模式挤占上下文。需要时先调用 \`external_mcp_list\` 查工具，再用 \`external_mcp_call\` 调用。`,
+          );
+        }
         const issued = supportsMcp ? await this.mcp.issueToken({
           workbenchReferenceIds: active.workbenchReferenceIds,
           ...(mediaAccountId ? { mediaAccountId, mediaSource } : {}),
+          ...(lazyExternalMcpProxy ? { lazyExternalMcpProxy: true } : {}),
           runId,
           channelId: channel.id,
           agentId: agent.id,
@@ -18260,7 +18594,7 @@ export class AgentEngine {
           configFilePath: executionWorkspace.mcpConfigPath,
           toolTimeoutSeconds: this.capabilities.toolTimeoutSeconds(pluginScope),
         } : undefined;
-        if (mcpEndpoint && !builtin) writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint, extraMcpServers);
+        if (mcpEndpoint && !builtin) writeWorkspaceMcpConfig(executionWorkspace.mcpConfigPath, mcpEndpoint, eagerCliMcpServers);
 
         const runtimeWorkspaceEnv: Record<string, string> = {
           ...(executionWorkspace.env ?? {}),
@@ -18335,15 +18669,19 @@ export class AgentEngine {
               : []),
           ].filter(Boolean).join("\n\n"),
           ...(perTurnContext ? { turnContext: perTurnContext } : {}),
-          ...(resumeFallbackContext ? { resumeFallbackContext } : {}),
+          ...(softRotationNote
+            ? { resumeFallbackContext: [softRotationNote, resumeFallbackContext].filter(Boolean).join("\n\n") }
+            : (resumeFallbackContext ? { resumeFallbackContext } : {})),
           ...(loadResumeFallbackContext ? { loadResumeFallbackContext } : {}),
           attachments: submission.artifacts,
           ...(piAttachmentIds ? { includePiDeliveries: (ids: readonly string[]) => { piAttachmentIds.push(...ids); } } : {}),
           ...(inlineImages.length > 0 ? { inlineImages } : {}),
           resumeSessionId: currentResumeSessionId,
-          onContextUsage: groupUsageReporter(groupContext),
+          onContextUsage: groupUsageReporter(groupContext) ?? (!isFreshContextTask ? createSessionUsageTracker((u) => {
+            liveSessionUsage = u;
+          }) : undefined),
           mcpEndpoint,
-          ...(supportsMcp && extraMcpServers.length ? { mcpServers: extraMcpServers } : { mcpServers: [] }),
+          ...(supportsMcp && eagerCliMcpServers.length ? { mcpServers: eagerCliMcpServers } : { mcpServers: [] }),
           taskDir: executionWorkspace.taskDir,
           inputsDir: executionWorkspace.inputsDir,
           outputsDir: executionWorkspace.outputsDir,
@@ -18477,6 +18815,9 @@ export class AgentEngine {
                   runtimeProviderId: currentProvider.id,
                   externalSessionId: event.externalSessionId,
                   cwd: executionWorkspace.cwd,
+                  ...(liveSessionUsage?.inputTokens ? { contextInputTokens: liveSessionUsage.inputTokens } : {}),
+                  ...(liveSessionUsage?.windowTokens ? { contextWindowTokens: liveSessionUsage.windowTokens } : {}),
+                  incrementTurns: true,
                 });
               }
               break;

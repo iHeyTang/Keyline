@@ -12,16 +12,23 @@ import {
 } from "../shared/mobile-web.ts";
 import { buildMatterThreadModel, filterToolsForSegmentWindow } from "../shared/matter-thread-order.ts";
 import {
+  buildMobileCollaborationGroups,
   buildMobilePartnerRows,
   computeMobileSheetStatusBarColor,
   describeMobileMatterStatus,
   detectMobileInstallEnvironment,
   extractHandoffCodeFromText,
+  extractLearningReceiptFromTimelineItem,
   filterMobileMatters,
+  findChiefOfStaffAgent,
+  formatMobileAgentEngineSummary,
   formatMobileBytes,
   formatMobileTime,
+  isChiefOfStaffAgent,
+  isLegacyLocalChannel,
   isMobileChannelUnread,
   mergePendingApprovals,
+  mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
   resolveAgentAvatarEmoji,
   sanitizeExternalHref,
@@ -643,4 +650,128 @@ test("paged matter mid-turn steer buckets mediaTools chronologically without lea
   assert.match(mobileCssSrc, /\.m-trace-step \.m-pill\.is-warn\s*\{[^}]*#92400e/);
   assert.match(mobileCssSrc, /\.m-media-beats \.m-trace-step\[data-kind="media_gen"\] \.m-trace-tool-main\s*\{\s*flex-wrap:\s*nowrap;/);
   assert.match(mobileCssSrc, /--m-media-accent:/);
+});
+
+test("unified workstation v2 mobile helpers partition Chief, specialists, external messages, legacy chats, and parallel collaboration", () => {
+  const chief = { id: "agent:coordinator", slug: "chief", name: "总管家", isSecretary: true, runtimeProviderId: "rt:claude", runtimeOverride: { model: "sonnet-4" }, archived: false, updatedAt: 100 };
+  const coder = { id: "ag_code", slug: "coder", name: "研发专家", isSecretary: false, runtimeProviderId: "rt:codex", archived: false, updatedAt: 90 };
+  const archived = { id: "ag_old", slug: "old", name: "归档", isSecretary: false, runtimeProviderId: "rt:pi", archived: true, updatedAt: 50 };
+
+  assert.equal(isChiefOfStaffAgent(chief), true);
+  assert.equal(isChiefOfStaffAgent({ id: "agent:general", isSecretary: false }), true);
+  assert.equal(isChiefOfStaffAgent(coder), false);
+  assert.equal(findChiefOfStaffAgent([coder, archived, chief])?.id, chief.id);
+  assert.equal(findChiefOfStaffAgent([coder])?.id, coder.id);
+  assert.equal(formatMobileAgentEngineSummary(chief), "Claude Code · sonnet-4");
+  assert.equal(formatMobileAgentEngineSummary(coder), "Codex");
+  assert.equal(mobileNewTaskDraftSlotId("proj-1", "ag_code"), "proj-1:ag_code");
+  assert.equal(mobileNewTaskDraftSlotId("all", "ag_code"), "agent:ag_code");
+  assert.equal(mobileNewTaskDraftSlotId("all", undefined), "");
+
+  const channels = [
+    { id: "channel:general", kind: "direct", title: "总管家", primaryAgentId: chief.id, archived: false, lastActivityAt: 100 },
+    { id: "channel:ag_code", kind: "direct", title: "研发专家", primaryAgentId: coder.id, archived: false, lastActivityAt: 200, lastReplyAt: 200 },
+    { id: "channel:topic:t1", kind: "direct", title: "旧话题", primaryAgentId: chief.id, archived: false, lastActivityAt: 300 },
+    { id: "ext:feishu:g1", kind: "direct", title: "[飞书] 研发群", primaryAgentId: chief.id, archived: false, lastActivityAt: 400 },
+    { id: "sidechat:m1", kind: "direct", title: "边聊", parentTaskId: "m1", archived: false, lastActivityAt: 500 },
+  ];
+
+  assert.equal(isLegacyLocalChannel(channels[0]), false, "empty core direct channel is not flagged as legacy chat");
+  assert.equal(isLegacyLocalChannel(channels[1]), true, "non-empty direct channel is flagged as legacy chat");
+  assert.equal(isLegacyLocalChannel(channels[2]), true, "topic channel is flagged as legacy chat");
+  assert.equal(isLegacyLocalChannel(channels[3]), false, "ext:* channel is external, never legacy");
+  assert.equal(isLegacyLocalChannel(channels[4]), false, "sidechat is never legacy");
+
+  const rows = buildMobilePartnerRows({
+    agents: [coder, archived, chief],
+    channels,
+    approvals: [],
+    liveRuns: [],
+    activeAsyncCommands: [],
+    matters: [
+      {
+        task: { id: "m1", title: "开发任务", text: "", status: "running", ownerAgentId: coder.id, createdAt: 10, updatedAt: 20 },
+        ownerAgentId: coder.id,
+        collaboratorIds: [],
+        matterPhase: "running",
+        disposition: "in_progress",
+        pendingDecisionCount: 0,
+      },
+    ],
+  });
+  assert.equal(rows.chiefPartner?.agent.id, chief.id);
+  assert.deepEqual(rows.specialists.map((s) => s.agent.id), [coder.id]);
+  assert.equal(rows.specialists[0].activeTaskCount, 1);
+  assert.deepEqual(rows.externalChannels.map((c) => c.id), ["ext:feishu:g1"]);
+  assert.deepEqual(rows.legacyLocalChannels.map((c) => c.id), ["channel:topic:t1", "channel:ag_code"]);
+
+  const receipt = extractLearningReceiptFromTimelineItem({
+    kind: "mail",
+    subKind: "status",
+    at: 1000,
+    title: "已沉淀全局偏好：输出",
+    body: "输出：保持精简",
+    metadata: {
+      learningReceipt: { id: "r1", scope: "global", scopeLabel: "全局偏好", key: "输出", summary: "输出：保持精简", createdAt: 1000 },
+    },
+  });
+  assert.equal(receipt?.scope, "global");
+  assert.equal(receipt?.key, "输出");
+
+  const entries = [
+    { kind: "timeline", id: "e-del", at: 100, item: { id: "i-del", kind: "mail", subKind: "delegate", taskId: "s1", title: "分工", body: "", at: 100, toAgentId: coder.id } },
+    { kind: "timeline", id: "e-s1", at: 200, item: { id: "i-s1", kind: "subtask_event", subKind: "completed", taskId: "s1", fromAgentId: coder.id, title: "子步骤 1", body: "完成", at: 200, metadata: { taskKind: "subtask", status: "completed" } } },
+    { kind: "timeline", id: "e-rev", at: 300, item: { id: "i-rev", kind: "subtask_event", subKind: "review_completed", taskId: "r1", fromAgentId: chief.id, title: "独立复核", body: "建议修正", at: 300, metadata: { taskKind: "review", status: "completed" } } },
+  ];
+  const presentations = new Map([
+    ["i-del", { kind: "system_notice", icon: "branch", tone: "accent", label: "指派子步骤", displayAt: 100 }],
+    ["i-s1", { kind: "agent_message", turnKind: "subtask", taskStatus: "completed" }],
+    ["i-rev", { kind: "agent_message", turnKind: "review", taskStatus: "completed" }],
+  ]);
+  const collab = buildMobileCollaborationGroups({ entries, presentations });
+  assert.equal(collab.groups.length, 1);
+  assert.equal(collab.groups[0].anchorEntryId, "e-del");
+  assert.equal(collab.foldedEntryIds.has("e-s1"), true);
+  assert.equal(collab.foldedEntryIds.has("e-rev"), false, "review turns must never be folded into collaboration card");
+});
+
+test("unified workstation v2 mobile RPCs, UI views, and opaque CSS classes are cleanly wired", () => {
+  const storeSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-workspace-store.ts"), "utf8");
+  const partnersSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnersTab.tsx"), "utf8");
+  const detailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
+  const newTaskSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileNewTaskPage.tsx"), "utf8");
+  const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+
+  assert.match(storeSrc, /"matter_independent_verify"/);
+  assert.match(storeSrc, /"matter_review_action"/);
+  assert.match(storeSrc, /"workspace_migrate_legacy_chats"/);
+  assert.match(storeSrc, /"memory_undo_learning_receipt"/);
+  assert.match(storeSrc, /addEventListener\("learning-receipt"/);
+
+  assert.match(partnersSrc, /m-partner-hero/);
+  assert.match(partnersSrc, /m-specialist-grid/);
+  assert.match(partnersSrc, /外部消息/);
+  assert.match(partnersSrc, /归档历史私聊至任务/);
+  assert.doesNotMatch(partnersSrc, /独立对话 \(/);
+
+  assert.match(detailSrc, /verifySheetOpen/);
+  assert.match(detailSrc, /requestIndependentVerify/);
+  assert.match(detailSrc, /handleReviewAction/);
+  assert.match(detailSrc, /undoLearningReceipt/);
+  assert.match(detailSrc, /MobileParallelCollabRow/);
+  assert.match(detailSrc, /MobileLearningReceiptRow/);
+  assert.match(detailSrc, /按意见修订/);
+  assert.match(detailSrc, /忽略，直接采用/);
+
+  assert.match(newTaskSrc, /"auto"/);
+  assert.match(newTaskSrc, /findChiefOfStaffAgent/);
+  assert.match(newTaskSrc, /m-partner-quick-rail/);
+
+  assert.match(mobileCss, /\.m-partner-hero\s*\{/);
+  assert.match(mobileCss, /\.m-specialist-grid\s*\{/);
+  assert.match(mobileCss, /\.m-review-verdict-box\s*\{/);
+  assert.match(mobileCss, /\.m-learning-receipt\s*\{/);
+  assert.match(mobileCss, /\.m-collab-card\s*\{/);
+  assert.match(mobileCss, /\.m-partner-quick-rail\s*\{/);
+  assert.doesNotMatch(mobileCss, /backdrop-filter\s*:/);
 });
