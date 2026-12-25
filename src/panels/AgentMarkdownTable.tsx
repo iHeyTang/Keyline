@@ -35,17 +35,6 @@ function getHeaderCells(tableEl: HTMLTableElement): HTMLTableCellElement[] {
   return firstRow ? Array.from(firstRow.cells) : [];
 }
 
-function getBodyRowCount(tableEl: HTMLTableElement): number {
-  let count = 0;
-  for (let i = 0; i < tableEl.tBodies.length; i += 1) {
-    count += tableEl.tBodies[i]!.rows.length;
-  }
-  if (count === 0 && !tableEl.tHead && tableEl.rows.length > 1) {
-    return tableEl.rows.length - 1;
-  }
-  return count;
-}
-
 function getLayoutScaleX(tableEl: HTMLTableElement, tableRect: DOMRect): number {
   if (tableEl.offsetWidth <= 0) return 1;
   const ratio = tableRect.width / tableEl.offsetWidth;
@@ -103,7 +92,6 @@ function attachWindowDragGuard(onRelease: () => void): () => void {
 interface ExpandedTableModalProps {
   children?: ReactNode;
   initialColWidths: number[] | null;
-  metaSummary: string;
   previewAppearance?: string;
   onClose: () => void;
 }
@@ -111,7 +99,6 @@ interface ExpandedTableModalProps {
 function ExpandedTableModal({
   children,
   initialColWidths,
-  metaSummary,
   previewAppearance,
   onClose,
 }: ExpandedTableModalProps) {
@@ -239,6 +226,7 @@ function ExpandedTableModal({
 
     e.preventDefault();
     e.stopPropagation();
+    backdropDownRef.current = false;
 
     if (dragRef.current) finishDrag();
 
@@ -372,7 +360,7 @@ function ExpandedTableModal({
         onClose();
       }}
       onPointerDown={(e) => {
-        backdropDownRef.current = e.target === e.currentTarget;
+        backdropDownRef.current = e.button === 0 && e.target === e.currentTarget;
       }}
       onClick={(e) => {
         e.stopPropagation();
@@ -381,137 +369,152 @@ function ExpandedTableModal({
         if (shouldClose) onClose();
       }}
     >
-      <div
-        className="agent-md-table-modal"
-        onAnimationEnd={syncModalGeometry}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="agent-md-table-modal-head">
-          <div className="agent-md-table-modal-title-group">
-            <strong className="agent-md-table-modal-title">{tr("表格放大查看", "Table View")}</strong>
-            {metaSummary && <span className="agent-md-table-meta">{metaSummary}</span>}
-          </div>
-
-          <div className="agent-md-table-modal-controls">
-            {modalColWidths !== null && (
+      <div className="agent-md-table-modal-stage">
+        <div
+          className="agent-md-table-modal-hud"
+          role="toolbar"
+          aria-label={tr("表格缩放与关闭", "Table zoom and close controls")}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {modalColWidths !== null && (
+            <>
               <button
                 type="button"
                 className="agent-md-table-reset-btn"
                 title={tr("恢复默认列宽", "Reset column widths")}
-                onClick={() => setModalColWidths(null)}
+                onClick={(e) => {
+                  const fromKeyboard = e.detail === 0;
+                  setModalColWidths(null);
+                  window.requestAnimationFrame(() => {
+                    if (fromKeyboard) {
+                      closeBtnRef.current?.focus({ preventScroll: true });
+                    } else {
+                      dialogRef.current?.focus({ preventScroll: true });
+                    }
+                  });
+                }}
               >
                 <ResetWidthIcon />
                 <span>{tr("重置列宽", "Reset")}</span>
               </button>
-            )}
+              <span className="agent-md-table-modal-hud-sep" aria-hidden="true" />
+            </>
+          )}
 
-            <div className="agent-md-table-zoom-group" role="group" aria-label={tr("表格缩放", "Table zoom")}>
-              <button
-                type="button"
-                className="agent-md-table-zoom-btn"
-                data-zoom-action="out"
-                disabled={!canZoomOut}
-                aria-label={tr("缩小表格文字", "Zoom out")}
-                title={tr("缩小", "Zoom out")}
-                onClick={() => setZoom((z) => stepMarkdownTableZoom(z, -1))}
-              >
-                −
-              </button>
-              <button
-                type="button"
-                className="agent-md-table-zoom-value"
-                data-zoom-action="reset"
-                title={tr("点击重置为 100%", "Click to reset to 100%")}
-                onClick={() => setZoom(DEFAULT_MARKDOWN_TABLE_ZOOM)}
-              >
-                {zoomPercent}%
-              </button>
-              <button
-                type="button"
-                className="agent-md-table-zoom-btn"
-                data-zoom-action="in"
-                disabled={!canZoomIn}
-                aria-label={tr("放大表格文字", "Zoom in")}
-                title={tr("放大", "Zoom in")}
-                onClick={() => setZoom((z) => stepMarkdownTableZoom(z, 1))}
-              >
-                +
-              </button>
-            </div>
-
+          <div className="agent-md-table-zoom-group" role="group" aria-label={tr("表格缩放", "Table zoom")}>
             <button
-              ref={closeBtnRef}
               type="button"
-              className="agent-md-table-modal-close"
-              aria-label={tr("关闭放大视图", "Close expanded view")}
-              title={tr("关闭 (Esc)", "Close (Esc)")}
-              onClick={onClose}
+              className="agent-md-table-zoom-btn"
+              data-zoom-action="out"
+              disabled={!canZoomOut}
+              aria-label={tr("缩小表格文字", "Zoom out")}
+              title={tr("缩小", "Zoom out")}
+              onClick={() => setZoom((z) => stepMarkdownTableZoom(z, -1))}
             >
-              <CloseModalIcon />
+              −
+            </button>
+            <button
+              type="button"
+              className="agent-md-table-zoom-value"
+              data-zoom-action="reset"
+              title={tr("点击重置为 100%", "Click to reset to 100%")}
+              onClick={() => setZoom(DEFAULT_MARKDOWN_TABLE_ZOOM)}
+            >
+              {zoomPercent}%
+            </button>
+            <button
+              type="button"
+              className="agent-md-table-zoom-btn"
+              data-zoom-action="in"
+              disabled={!canZoomIn}
+              aria-label={tr("放大表格文字", "Zoom in")}
+              title={tr("放大", "Zoom in")}
+              onClick={() => setZoom((z) => stepMarkdownTableZoom(z, 1))}
+            >
+              +
             </button>
           </div>
+
+          <span className="agent-md-table-modal-hud-sep" aria-hidden="true" />
+
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="agent-md-table-modal-close"
+            aria-label={tr("关闭放大视图", "Close expanded view")}
+            title={tr("关闭 (Esc)", "Close (Esc)")}
+            onClick={onClose}
+          >
+            <CloseModalIcon />
+          </button>
         </div>
 
         <div
-          ref={scrollerRef}
-          className="agent-md-table-modal-body agent-markdown agent-markdown-table"
-          data-resized={modalColWidths !== null ? "true" : undefined}
-          data-resizing={activeDragCol !== null ? "true" : undefined}
-          style={{
-            "--md-table-zoom": String(zoom),
-            "--md-table-head-height": `${headHeight}px`,
-          } as CSSProperties}
+          className="agent-md-table-modal"
+          onAnimationEnd={syncModalGeometry}
+          onClick={(e) => e.stopPropagation()}
         >
-          <div className="agent-md-table-canvas">
-            <table ref={tableRef} style={tableInlineStyle}>
-              {colgroupWidths && (
-                <colgroup>
-                  {colgroupWidths.map((width, idx) => (
-                    <col key={idx} style={{ width }} />
-                  ))}
-                </colgroup>
-              )}
-              {children}
-            </table>
+          <div
+            ref={scrollerRef}
+            className="agent-md-table-modal-body agent-markdown agent-markdown-table"
+            data-resized={modalColWidths !== null ? "true" : undefined}
+            data-resizing={activeDragCol !== null ? "true" : undefined}
+            style={{
+              "--md-table-zoom": String(zoom),
+              "--md-table-head-height": `${headHeight}px`,
+            } as CSSProperties}
+          >
+            <div className="agent-md-table-canvas">
+              <table ref={tableRef} style={tableInlineStyle}>
+                {colgroupWidths && (
+                  <colgroup>
+                    {colgroupWidths.map((width, idx) => (
+                      <col key={idx} style={{ width }} />
+                    ))}
+                  </colgroup>
+                )}
+                {children}
+              </table>
 
-            {colEdges.length > 0 && (
-              <div className="agent-md-table-resizers">
-                {colEdges.map((edgeX, colIdx) => {
-                  const isLastEdge = colIdx === colEdges.length - 1;
-                  const leftPos = isLastEdge ? Math.max(0, edgeX - 4.5) : edgeX;
-                  const prevEdge = colIdx > 0 ? colEdges[colIdx - 1]! : 0;
-                  const approxWidth = Math.max(1, Math.round(edgeX - prevEdge));
-                  return (
-                    <div
-                      key={colIdx}
-                      role="separator"
-                      aria-orientation="vertical"
-                      aria-label={tr("调整第 {index} 列宽度", "Resize column {index}", { index: colIdx + 1 })}
-                      aria-valuemin={MIN_MARKDOWN_TABLE_COL_WIDTH}
-                      aria-valuemax={MAX_MARKDOWN_TABLE_COL_WIDTH}
-                      aria-valuenow={approxWidth}
-                      tabIndex={0}
-                      className="agent-md-table-resizer"
-                      data-col-index={colIdx}
-                      data-active={activeDragCol === colIdx ? "true" : undefined}
-                      style={{ left: `${leftPos}px` }}
-                      title={tr("拖动调整列宽 · 双击恢复默认列宽", "Drag to resize column · Double-click to reset widths")}
-                      onPointerDown={(e) => handleResizePointerDown(e, colIdx)}
-                      onPointerMove={handleResizePointerMove}
-                      onPointerUp={handleResizePointerUp}
-                      onPointerCancel={handleResizePointerUp}
-                      onLostPointerCapture={finishDrag}
-                      onDoubleClick={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setModalColWidths(null);
-                      }}
-                      onKeyDown={(e) => handleResizeKeyDown(e, colIdx)}
-                    />
-                  );
-                })}
-              </div>
-            )}
+              {colEdges.length > 0 && (
+                <div className="agent-md-table-resizers">
+                  {colEdges.map((edgeX, colIdx) => {
+                    const isLastEdge = colIdx === colEdges.length - 1;
+                    const leftPos = isLastEdge ? Math.max(0, edgeX - 4.5) : edgeX;
+                    const prevEdge = colIdx > 0 ? colEdges[colIdx - 1]! : 0;
+                    const approxWidth = Math.max(1, Math.round(edgeX - prevEdge));
+                    return (
+                      <div
+                        key={colIdx}
+                        role="separator"
+                        aria-orientation="vertical"
+                        aria-label={tr("调整第 {index} 列宽度", "Resize column {index}", { index: colIdx + 1 })}
+                        aria-valuemin={MIN_MARKDOWN_TABLE_COL_WIDTH}
+                        aria-valuemax={MAX_MARKDOWN_TABLE_COL_WIDTH}
+                        aria-valuenow={approxWidth}
+                        tabIndex={0}
+                        className="agent-md-table-resizer"
+                        data-col-index={colIdx}
+                        data-active={activeDragCol === colIdx ? "true" : undefined}
+                        style={{ left: `${leftPos}px` }}
+                        title={tr("拖动调整列宽 · 双击恢复默认列宽", "Drag to resize column · Double-click to reset widths")}
+                        onPointerDown={(e) => handleResizePointerDown(e, colIdx)}
+                        onPointerMove={handleResizePointerMove}
+                        onPointerUp={handleResizePointerUp}
+                        onPointerCancel={handleResizePointerUp}
+                        onLostPointerCapture={finishDrag}
+                        onDoubleClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setModalColWidths(null);
+                        }}
+                        onKeyDown={(e) => handleResizeKeyDown(e, colIdx)}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -530,11 +533,7 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
   const { tr } = useI18n();
   const [colWidths, setColWidths] = useState<number[] | null>(null);
   const [colEdges, setColEdges] = useState<number[]>([]);
-  const [tableMetrics, setTableMetrics] = useState<{ cols: number; rows: number; headHeight: number }>({
-    cols: 0,
-    rows: 0,
-    headHeight: 34,
-  });
+  const [headHeight, setHeadHeight] = useState(34);
   const [activeDragCol, setActiveDragCol] = useState<number | null>(null);
   const [scrollEdges, setScrollEdges] = useState<{ left: boolean; right: boolean; scrollable: boolean }>({
     left: false,
@@ -583,10 +582,9 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
 
     const currentColWidths = colWidthsRef.current;
     const headerCells = getHeaderCells(tableEl);
-    const bodyRows = getBodyRowCount(tableEl);
     const tableRect = tableEl.getBoundingClientRect();
     const scaleX = getLayoutScaleX(tableEl, tableRect);
-    const headHeight = Math.round(
+    const nextHeadHeight = Math.round(
       tableEl.tHead?.offsetHeight
       || headerCells[0]?.offsetHeight
       || 34,
@@ -609,11 +607,7 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
       return nextEdges;
     });
 
-    setTableMetrics((prev) => (
-      prev.cols === headerCells.length && prev.rows === bodyRows && prev.headHeight === headHeight
-        ? prev
-        : { cols: headerCells.length, rows: bodyRows, headHeight }
-    ));
+    setHeadHeight((prev) => (prev === nextHeadHeight ? prev : nextHeadHeight));
 
     updateScrollEdges();
   }, [clearInlineDragState, updateScrollEdges]);
@@ -800,12 +794,6 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
   const isResizing = activeDragCol !== null;
   const hasCustomWidths = colWidths !== null;
 
-  const metaSummary = tableMetrics.cols > 0
-    ? (tableMetrics.rows > 0
-        ? tr("{cols} 列 · {rows} 行", "{cols} cols · {rows} rows", { cols: tableMetrics.cols, rows: tableMetrics.rows })
-        : tr("{cols} 列", "{cols} cols", { cols: tableMetrics.cols }))
-    : "";
-
   return (
     <div
       ref={shellRef}
@@ -819,7 +807,7 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
         className="agent-md-table-frame"
         data-can-scroll-left={scrollEdges.left ? "true" : undefined}
         data-can-scroll-right={scrollEdges.right ? "true" : undefined}
-        style={{ "--md-table-head-height": `${tableMetrics.headHeight}px` } as CSSProperties}
+        style={{ "--md-table-head-height": `${headHeight}px` } as CSSProperties}
       >
         <div className="agent-md-table-scroller-wrap">
           <div
@@ -923,7 +911,6 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
       {expanded && (
         <ExpandedTableModal
           initialColWidths={colWidths}
-          metaSummary={metaSummary}
           previewAppearance={previewAppearance}
           onClose={handleCloseExpanded}
         >
