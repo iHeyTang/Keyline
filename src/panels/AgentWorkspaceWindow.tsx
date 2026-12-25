@@ -1,4 +1,6 @@
 import { ScheduleRevision } from "./ScheduleRevision";
+import { PartnerSquadHub } from "./PartnerSquadHub";
+import "./styles/unified-workstation-v2.css";
 import { resolveShortcutReuse } from "../shared/proactive-revision";
 import { ProactiveActions, ProactiveHelp } from "./ProactiveHelp";
 import { ProactiveTool } from "./ProactiveTool";
@@ -987,6 +989,7 @@ export function AgentWorkspaceWindow({
   const [pendingDeleteMatter, setPendingDeleteMatter] = useState<MatterSummary | null>(null);
   const [pendingOwnerChange, setPendingOwnerChange] = useState<MatterSummary | null>(null);
   const [deletingMatter, setDeletingMatter] = useState(false);
+  const [partnerHubView, setPartnerHubView] = useState<"hub" | "external_chat">("hub");
   const partnerListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.partnerRailOpen",
   });
@@ -8068,7 +8071,10 @@ export function AgentWorkspaceWindow({
                 : tr("伙伴 ({shortcut}2)", "Partners ({shortcut}2)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
               disabled={activeAgents.length === 0}
-              onClick={() => setSection("chat")}
+              onClick={() => {
+                setPartnerHubView("hub");
+                setSection("chat");
+              }}
             >
               <NavIcon kind="chat" />
               <span className="pp-nav-label">{tr("伙伴", "Partners")}</span>
@@ -8903,14 +8909,26 @@ export function AgentWorkspaceWindow({
             showDotWhisper(lines[idx]!);
           };
 
-          // Render the same history, approvals and composer in either shell.
+          // Render purified Partner Squad & External Channels Hub by default in 伙伴 (⌘2);
+          // only enter legacy channel chat layout when inspecting a live external (Feishu/WeChat/WeCom) channel.
+          const allExternalChannels = (bundle?.channels ?? []).filter((ch) => !ch.archived && isExternalChannel(ch));
+          const legacyUnmigratedLocalChats = (bundle?.channels ?? []).filter((ch) => (
+            !ch.archived
+            && ch.kind === "direct"
+            && !isExternalChannel(ch)
+            && !isSideChatChannelId(ch.id) && !ch.parentTaskId
+            && ch.id !== "channel:general"
+            && ch.id !== "channel:secretary"
+          ));
+          const showingPartnerHub = !isConfigOpen && partnerHubView === "hub";
+
           const renderPartnersPage = (chat: ReactNode) => (
           <div className="pp-view-shell">
             {isConfigOpen ? (
               <DeskHeader
                 leading={(
                   <Button variant="glass" onClick={() => setPartnerConfigMode(null)}>
-                    {tr("← 返回对话", "← Back to Chat")}
+                    {tr("← 返回伙伴", "← Back to Partners")}
                   </Button>
                 )}
                 actions={partnerCategories.single ? (
@@ -8918,17 +8936,31 @@ export function AgentWorkspaceWindow({
                     label={tr("配置分类", "Categories")} />
                 ) : undefined}
                 title={partnerConfigMode.mode === "create"
-                  ? tr("新建伙伴", "New Partner")
+                  ? tr("新建专精伙伴", "New Specialist Partner")
                   : tr("{name} · 配置", "{name} · Settings", { name: editingPartner?.name ?? tr("伙伴", "Partner") })}
+              />
+            ) : showingPartnerHub ? (
+              <DeskHeader
+                title={tr("伙伴与外部通道", "Partners & Channels")}
+                actions={(
+                  <Button variant="glass" size="small" onClick={() => openNewTaskModal()}>
+                    {tr("+ 发起新任务", "+ New Task")}
+                  </Button>
+                )}
               />
             ) : (
             <DeskHeader
               leading={(
-                <DeskListSidebarToggle
-                  open={partnerListRail.open}
-                  onToggle={togglePartnerListRail}
-                  label={tr("伙伴列表", "Partners")}
-                />
+                <>
+                  <Button variant="glass" size="small" onClick={() => setPartnerHubView("hub")}>
+                    {tr("← 返回伙伴", "← Partners")}
+                  </Button>
+                  <DeskListSidebarToggle
+                    open={partnerListRail.open}
+                    onToggle={togglePartnerListRail}
+                    label={tr("通道列表", "Channels")}
+                  />
+                </>
               )}
               title={currentExternalHeaderBadge
                 ? currentExternalHeaderBadge.cleanTitle
@@ -9269,6 +9301,47 @@ export function AgentWorkspaceWindow({
                     setPartnerConfigMode(null);
                     setSettingsPage("connections");
                     setSection("settings");
+                  }}
+                />
+              ) : showingPartnerHub ? (
+                <PartnerSquadHub
+                  agents={activeAgents}
+                  providersById={providersById}
+                  externalChannels={allExternalChannels}
+                  liveRuns={effectiveLiveRuns}
+                  activeRunCountByAgent={effectiveActiveRunCounts.byAgent}
+                  pendingApprovalsByChannel={pendingChatApprovalsByChannel}
+                  legacyChatCount={legacyUnmigratedLocalChats.length}
+                  onStartTaskWithAgent={(ag) => {
+                    setSection("tasks");
+                    openNewTaskModal(ag.id);
+                  }}
+                  onEditPartner={(ag) => setPartnerConfigMode({ mode: "edit", agentId: ag.id })}
+                  onOpenPartnerMemory={(ag) => {
+                    setPartnerConfigMode(null);
+                    setPartnerHubView("external_chat");
+                    void ensureDirectChannel(ag);
+                    setWorkspaceSidebarTab("memory");
+                    setDocSidebarVisible(true);
+                  }}
+                  onCreatePartner={openCreatePartner}
+                  onDiscoverMarketplace={() => openMarketplace("partner")}
+                  onOpenExternalChannel={(ch) => {
+                    setPartnerConfigMode(null);
+                    setChannelId(ch.id);
+                    setPartnerHubView("external_chat");
+                  }}
+                  onPromoteExternalToTask={(ch) => {
+                    setSection("tasks");
+                    openNewTaskModal(ch.primaryAgentId, tr("跟进外部消息「{title}」：", "Follow up on external chat \"{title}\": ", { title: ch.title }));
+                  }}
+                  onMigrateLegacyChats={async () => {
+                    const res = await invoke<{ migratedCount: number; archivedEmptyCount: number }>("agent_workspace_rpc", {
+                      method: "workspace_migrate_legacy_chats",
+                      args: {},
+                    });
+                    await loadBundle();
+                    return res;
                   }}
                 />
               ) : (

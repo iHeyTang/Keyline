@@ -189,6 +189,8 @@ export interface McpRunGrant {
   mediaSource?: string;
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
+  /** Proxy third-party external MCP servers lazily through Keyline bridge to prevent eager CLI schema bloat. */
+  lazyExternalMcpProxy?: boolean;
   /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */
   piCommandPolicy?: {
     mode: () => ExecutionSafetyMode;

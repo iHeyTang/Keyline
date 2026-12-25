@@ -438,6 +438,10 @@ export class WorkspaceStore {
         external_session_id TEXT NOT NULL,
         cwd TEXT NOT NULL,
         status TEXT NOT NULL CHECK(status IN ('active', 'reset', 'expired')),
+        system_context_digest TEXT,
+        context_input_tokens INTEGER,
+        context_window_tokens INTEGER,
+        context_turn_count INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       ) STRICT;
 
@@ -2677,6 +2681,10 @@ export class WorkspaceStore {
   upsertSession(input: {
     channelId: string; agentId: string; taskId?: string;
     runtimeProviderId: string; externalSessionId: string; cwd: string;
+    systemContextDigest?: string;
+    contextInputTokens?: number;
+    contextWindowTokens?: number;
+    incrementTurns?: boolean;
   }, at = Date.now()): ChannelSession {
     this.getChannel(input.channelId);
     this.getAgent(input.agentId);
@@ -2686,17 +2694,73 @@ export class WorkspaceStore {
 
     const existing = this.getActiveSession(input.channelId, input.agentId, input.taskId);
     if (existing) {
+      const sameExtSession = existing.runtimeProviderId === input.runtimeProviderId
+        && existing.externalSessionId === externalSessionId;
+      const nextDigest = input.systemContextDigest !== undefined
+        ? input.systemContextDigest
+        : (sameExtSession ? existing.systemContextDigest ?? null : null);
+      const nextInputTokens = input.contextInputTokens !== undefined
+        ? input.contextInputTokens
+        : (sameExtSession ? existing.contextInputTokens ?? null : null);
+      const nextWindowTokens = input.contextWindowTokens !== undefined
+        ? input.contextWindowTokens
+        : (sameExtSession ? existing.contextWindowTokens ?? null : null);
+      const nextTurnCount = sameExtSession
+        ? (existing.contextTurnCount ?? 0) + (input.incrementTurns ? 1 : 0)
+        : (input.incrementTurns ? 1 : 0);
       this.db.prepare(`UPDATE channel_sessions
-        SET runtime_provider_id = ?, external_session_id = ?, cwd = ?, updated_at = ?
-        WHERE id = ?`).run(input.runtimeProviderId, externalSessionId, cwd, at, existing.id);
+        SET runtime_provider_id = ?, external_session_id = ?, cwd = ?,
+            system_context_digest = ?, context_input_tokens = ?, context_window_tokens = ?, context_turn_count = ?,
+            updated_at = ?
+        WHERE id = ?`).run(
+        input.runtimeProviderId, externalSessionId, cwd,
+        nextDigest, nextInputTokens, nextWindowTokens, nextTurnCount,
+        at, existing.id,
+      );
       return this.getActiveSession(input.channelId, input.agentId, input.taskId)!;
     }
     const id = randomUUID();
     this.db.prepare(`INSERT INTO channel_sessions
-      (id, channel_id, agent_id, task_id, runtime_provider_id, external_session_id, cwd, status, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?)`)
-      .run(id, input.channelId, input.agentId, input.taskId ?? null, input.runtimeProviderId, externalSessionId, cwd, at);
+      (id, channel_id, agent_id, task_id, runtime_provider_id, external_session_id, cwd, status,
+       system_context_digest, context_input_tokens, context_window_tokens, context_turn_count, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`)
+      .run(
+        id, input.channelId, input.agentId, input.taskId ?? null, input.runtimeProviderId, externalSessionId, cwd,
+        input.systemContextDigest ?? null,
+        input.contextInputTokens ?? null,
+        input.contextWindowTokens ?? null,
+        input.incrementTurns ? 1 : 0,
+        at,
+      );
     return this.getActiveSession(input.channelId, input.agentId, input.taskId)!;
+  }
+
+  getPersistedSystemContextDigest(runtimeProviderId: string, externalSessionId: string): string | undefined {
+    const row = this.db.prepare(`SELECT system_context_digest AS digest FROM channel_sessions
+      WHERE runtime_provider_id = ? AND external_session_id = ? AND status = 'active' AND system_context_digest IS NOT NULL
+      ORDER BY updated_at DESC LIMIT 1`).get(runtimeProviderId, externalSessionId) as { digest?: string | null } | undefined;
+    return row?.digest ?? undefined;
+  }
+
+  recordPersistedSystemContextDigest(runtimeProviderId: string, externalSessionId: string, digest: string, at = Date.now()): void {
+    if (!runtimeProviderId || !externalSessionId || !digest) return;
+    this.db.prepare(`UPDATE channel_sessions
+      SET system_context_digest = ?, updated_at = ?
+      WHERE runtime_provider_id = ? AND external_session_id = ? AND status = 'active'`)
+      .run(digest, at, runtimeProviderId, externalSessionId);
+  }
+
+  listPersistedSystemContextDigests(limit = 500): Array<{ providerId: string; sessionId: string; digest: string }> {
+    const rows = this.db.prepare(`SELECT runtime_provider_id AS providerId, external_session_id AS sessionId, system_context_digest AS digest
+      FROM channel_sessions
+      WHERE status = 'active' AND system_context_digest IS NOT NULL AND system_context_digest != ''
+      ORDER BY updated_at DESC LIMIT ?`).all(limit) as Array<{ providerId: string; sessionId: string; digest: string }>;
+    return rows;
+  }
+
+  resetSessionById(sessionId: string, at = Date.now()): void {
+    this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE id = ? AND status = 'active'")
+      .run(at, assertId(sessionId, "会话标识"));
   }
 
   resetChannelSessions(channelId: string, agentId?: string, at = Date.now()): { resetCount: number } {
@@ -2897,7 +2961,20 @@ export class WorkspaceStore {
   areDependenciesMet(taskId: string): boolean {
     const unmet = this.db.prepare(`SELECT 1 FROM task_dependencies d
       JOIN background_tasks t ON t.id = d.depends_on_task_id
-      WHERE d.task_id = ? AND t.status != 'completed' LIMIT 1`).get(assertId(taskId, "任务标识"));
+      WHERE d.task_id = ? AND (
+        t.status != 'completed'
+        OR (
+          t.reviewer_agent_id IS NOT NULL
+          AND t.reviewer_agent_id != ''
+          AND t.reviewer_agent_id != COALESCE(t.assignee_agent_id, '')
+          AND COALESCE((
+            SELECT r.verdict FROM task_reviews r
+            WHERE r.task_id = t.id
+            ORDER BY r.round DESC, r.created_at DESC
+            LIMIT 1
+          ), 'pending') != 'approved'
+        )
+      ) LIMIT 1`).get(assertId(taskId, "任务标识"));
     return !unmet;
   }
 

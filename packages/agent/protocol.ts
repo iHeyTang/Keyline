@@ -1913,7 +1913,23 @@ export interface ChannelSession {
   externalSessionId: string;
   cwd: string;
   status: ChannelSessionStatus;
+  systemContextDigest?: string;
+  contextInputTokens?: number;
+  contextWindowTokens?: number;
+  contextTurnCount?: number;
   updatedAt: number;
+}
+
+export interface MemoryLearningReceipt {
+  id: string;
+  scope: string;
+  scopeLabel: string;
+  key: string;
+  summary: string;
+  agentId?: string;
+  projectId?: string;
+  rootTaskId?: string;
+  createdAt: number;
 }
 
 export interface MailboxMessage {

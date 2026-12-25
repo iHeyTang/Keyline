@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { clampMcpToolOutput, LocalMcpBridge, MAX_MCP_TEXT_CHARS } from "./mcp-bridge.ts";
 import { resolveBridgeScript } from "./mcp/types.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
@@ -423,4 +423,110 @@ test("resolveBridgeScript resolves beside bundled agent-runner.mjs and LocalMcpB
   });
   assert.equal(res.status, 200);
   assert.equal(res.json.error.code, -32601);
+});
+
+test("LocalMcpBridge clamps oversized text responses to head+tail, spills full output to disk, and spares media/image/A2UI frames", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m3-spill-");
+  const store = new AgentStore(join(dir, "db"));
+  onCleanup(() => store.close());
+
+  const taskDir = join(dir, "task-spill");
+  mkdirSync(taskDir, { recursive: true });
+
+  const agent = store.workspace.upsertAgent({
+    id: "agent:spill-worker",
+    slug: "spill-worker",
+    name: "Spill Worker",
+    mcpPolicy: { extensions: true },
+    extensionIds: ["*"],
+  });
+  const run = store.begin({
+    requestId: "mcp-spill-1",
+    text: "spill test",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "spill test");
+
+  const hugePluginPayload = {
+    head: "MCP_HEAD_MARKER_ALPHA",
+    records: Array.from({ length: 600 }, (_, i) => ({ index: i, body: "payload-data-".repeat(8) })),
+    tail: "MCP_TAIL_MARKER_OMEGA",
+  };
+  const bridge = new LocalMcpBridge(store, {
+    listPluginAgentTools: () => [{
+      pluginSlug: "demo-plugin",
+      pluginName: "Demo Plugin",
+      capability: true,
+      tool: {
+        name: "demo_huge_report",
+        description: "Returns a large JSON report",
+        riskLevel: "read",
+        inputSchema: { type: "object", properties: {} },
+      },
+    }],
+    callPluginAgentTool: async () => hugePluginPayload,
+    requestApproval: async () => "approved",
+  });
+  onCleanup(() => bridge.close());
+
+  const issued = await bridge.issueToken({
+    runId: run.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "worker",
+    agent,
+    taskDir,
+    cwd: taskDir,
+    externalTrustScope: "owner",
+  });
+
+  // 1. Live HTTP MCP call returning > MAX_MCP_TEXT_CHARS is clamped with head+tail and spilled to taskDir/mcp-outputs/
+  const res = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0",
+    id: 101,
+    method: "tools/call",
+    params: { name: "demo_huge_report", arguments: {} },
+  });
+  assert.equal(res.status, 200);
+  const text = res.json.result.content[0].text;
+  const fullSerialized = JSON.stringify(hugePluginPayload);
+  assert.ok(fullSerialized.length > MAX_MCP_TEXT_CHARS);
+  assert.ok(text.length <= MAX_MCP_TEXT_CHARS, `Clamped text length ${text.length} must be <= ${MAX_MCP_TEXT_CHARS}`);
+  assert.match(text, /MCP_HEAD_MARKER_ALPHA/);
+  assert.match(text, /MCP_TAIL_MARKER_OMEGA/);
+  const match = /\[Output truncated: (\d+) chars total\. Full output saved to ([^;]+); read slices if needed\.\]/.exec(text);
+  assert.ok(match, `Missing truncation spill notice in: ${text.slice(-300)}`);
+  assert.equal(Number(match[1]), fullSerialized.length);
+  const spillPath = match[2];
+  assert.ok(spillPath.startsWith(join(taskDir, "mcp-outputs")));
+  assert.ok(existsSync(spillPath));
+  assert.equal(readFileSync(spillPath, "utf8"), fullSerialized);
+
+  // 2. Fallback to os.tmpdir()/keyline-mcp-outputs when taskDir is absent, with grant token redaction
+  const secretToken = "tok-secret-never-spill";
+  const tmpClamped = clampMcpToolOutput(
+    "external_plugin_dump",
+    { head: "TMP_HEAD", leaked: secretToken, blob: "Z".repeat(25_000), tail: "TMP_TAIL" },
+    { redactToken: secretToken },
+  );
+  const tmpText = tmpClamped.content[0].text;
+  assert.ok(tmpText.length <= MAX_MCP_TEXT_CHARS);
+  assert.doesNotMatch(tmpText, new RegExp(secretToken));
+  const tmpMatch = /Full output saved to ([^;]+);/.exec(tmpText);
+  assert.ok(tmpMatch?.[1]);
+  assert.ok(existsSync(tmpMatch[1]));
+  const tmpSpilled = readFileSync(tmpMatch[1], "utf8");
+  assert.doesNotMatch(tmpSpilled, new RegExp(secretToken));
+  assert.match(tmpSpilled, /TMP_HEAD/);
+  assert.match(tmpSpilled, /TMP_TAIL/);
+
+  // 3. Explicit binary/image, A2UI frames, and media tools are NEVER truncated/corrupted
+  const bigImage = { mimeType: "image/png", base64: "B".repeat(30_000) };
+  assert.equal(clampMcpToolOutput("browser_screenshot", bigImage, { taskDir }).content[0].text, JSON.stringify(bigImage));
+  assert.equal(clampMcpToolOutput("custom_image_tool", bigImage, { taskDir }).content[0].text, JSON.stringify(bigImage));
+  const bigA2ui = { surfaceId: "surf-1", a2ui: { components: [{ id: "root", text: "C".repeat(25_000) }] } };
+  assert.equal(clampMcpToolOutput("keyline_run_tool", bigA2ui, { taskDir }).content[0].text, JSON.stringify(bigA2ui));
+  const bigMedia = { status: "completed", prompt: "D".repeat(25_000) };
+  assert.equal(clampMcpToolOutput("keyline_generate_image", bigMedia, { taskDir }).content[0].text, JSON.stringify(bigMedia));
 });

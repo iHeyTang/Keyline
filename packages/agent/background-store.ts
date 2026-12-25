@@ -1129,6 +1129,40 @@ export class BackgroundStore {
       LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
   }
 
+  /**
+   * Counts running parallel read-only subtasks for a (Matter, Agent) pair.
+   * Read-only exploration/research subtasks may run concurrently up to a safe cap
+   * instead of serializing behind the strict single-flight write lock.
+   */
+  countRunningReadOnlySubtasks(rootTaskId: string, agentId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
+      WHERE root_task_id = ?
+        AND task_kind = 'subtask'
+        AND status = 'running'
+        AND execution_safety_mode = 'readonly'
+        AND COALESCE(assignee_agent_id, owner_agent_id) = ?`).get(rootTaskId, agentId) as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  hasActiveMutatingMatterAgentTurn(rootTaskId: string, agentId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
+        AND status = 'running'
+        AND NOT (task_kind = 'subtask' AND execution_safety_mode = 'readonly')
+        AND COALESCE(assignee_agent_id, owner_agent_id) = ?
+      LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
+  }
+
+  listRunningWorkspacePaths(rootTaskId: string): string[] {
+    const rows = this.db.prepare(`SELECT workspace_path AS wp FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND status = 'running'
+        AND workspace_path IS NOT NULL AND workspace_path != ''
+        AND COALESCE(execution_safety_mode, '') != 'readonly'`).all(rootTaskId, rootTaskId) as { wp: string }[];
+    return rows.map((r) => r.wp);
+  }
+
   listRunningLeadTaskIds(rootTaskId: string): string[] {
     const rows = this.db.prepare(`SELECT id FROM background_tasks
       WHERE (id = ? OR root_task_id = ?)

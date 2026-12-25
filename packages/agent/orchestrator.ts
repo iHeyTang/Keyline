@@ -4,7 +4,7 @@ import {
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
-  type MatterSummary, type MatterXray, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
+  type MatterSummary, type MatterXray, type ReasoningEffortLevel, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
@@ -43,6 +43,46 @@ import {
 
 function handoffSection(subject: string, summary: string) {
   return `## 交接主题与内容\n主题：${subject}\n\n${summary}`;
+}
+
+export function parseStructuredReviewVerdictFromText(rawText: string): {
+  verdict: Exclude<ReviewVerdict, "pending">;
+  summary: string;
+  issues: string[];
+} {
+  const text = (rawText ?? "").trim();
+  if (!text) {
+    return { verdict: "approved", summary: "独立复核已完成", issues: [] };
+  }
+  const lower = text.toLowerCase();
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const issues: string[] = [];
+  for (const line of lines) {
+    const bulletMatch = line.match(/^(?:[-*•]|\d+[.)、])\s+(?:\*\*|\[)?(.+)$/);
+    if (!bulletMatch) continue;
+    const item = bulletMatch[1]!.replace(/^\s*(?:高风险|中风险|风险|问题|缺陷|blocker|major|critical|bug|issue|warning)[:：\]\*\s-]*/i, (m) => m.trim() ? `${m.trim()} ` : "").trim();
+    if (
+      item.length >= 4
+      && /(?:风险|问题|缺陷|漏洞|遗漏|错误|未通过|需修改|建议修改|不一致|缺失|blocker|critical|major|bug|issue|risk|missing|fail|broken|wrong)/i.test(line)
+    ) {
+      const cleaned = boundText(line.replace(/^(?:[-*•]|\d+[.)、])\s+/, ""), 220);
+      if (!issues.includes(cleaned)) issues.push(cleaned);
+      if (issues.length >= 8) break;
+    }
+  }
+  const explicitNeedsChanges = /(?:结论|裁决|verdict|结论总结)[^。\n]{0,20}(?:不通过|未通过|打回|需修改|需要修改|存在风险|有风险|changes_requested|reject|needs?\s+revision)/i.test(text)
+    || /(?:发现\s*[1-9]\d*\s*(?:个|处|项)(?:高风险|严重|阻断|关键)?(?:问题|风险|缺陷|漏洞))/i.test(text);
+  const explicitApproved = /(?:结论|裁决|verdict|结论总结)[^。\n]{0,20}(?:通过|无明显风险|未发现(?:严重|阻断|高)?风险|可以直接采用|approved|lgtm|pass)/i.test(text);
+
+  let verdict: Exclude<ReviewVerdict, "pending"> = "approved";
+  if (explicitNeedsChanges || (!explicitApproved && issues.length > 0)) {
+    verdict = "changes_requested";
+  } else if (/(?:需老板拍板|升级裁决|escalated|重大分歧)/i.test(lower)) {
+    verdict = "escalated";
+  }
+  const summary = extractReadableSummary(text, 220)
+    || (verdict === "approved" ? "独立复核通过，未发现阻断性问题。" : `发现 ${Math.max(1, issues.length)} 项需关注的问题或风险。`);
+  return { verdict, summary, issues };
 }
 
 /** Preserve the original brief on the receipt, but never pass setup instructions to the new partner. */
@@ -1588,6 +1628,7 @@ export class TeamOrchestrator {
     sourceTaskId?: string;
     reviewerAgentId: string;
     reviewerProviderId?: string;
+    reasoningEffort?: ReasoningEffortLevel;
     requestedBy: "boss" | "agent";
     callerAgentId?: string;
     returnToAgentId?: string;
@@ -1697,6 +1738,7 @@ export class TeamOrchestrator {
       ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
       ...(params.readOnly === true ? { executionSafetyMode: "readonly" as const } : {}),
       ...(params.reviewerProviderId?.trim() ? { runtimeProviderId: params.reviewerProviderId.trim() } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       priority: (matter.priority ?? 0) + 5,
     });
 
@@ -2556,15 +2598,21 @@ export class TeamOrchestrator {
     const chosen: { task: BackgroundTask; attachments: string[] }[] = [];
     const chosenMatterRoots = new Set<string>();
     const chosenMatterAgents = new Set<string>();
+    const chosenReadOnlyCounts = new Map<string, number>();
+    const chosenMutatingDirs = new Set<string>();
+    const MAX_PARALLEL_READONLY_SUBTASKS_PER_AGENT = 4;
 
     for (const candidate of candidates) {
       if (!this.store.workspace.areDependenciesMet(candidate.task.id)) continue;
       // Enforce strict single-flight execution for lead-owner turns (matter / followup / recovery)
-      // within the same Matter, AND strict single-flight per (Matter, Agent) across ALL task kinds
-      // (including relay subtasks and reviews) so the same partner never runs two concurrent turns
-      // on the same worktree or ACP session, while cross-Matter and cross-Agent parallelism stay uncapped.
+      // within the same Matter, AND single-flight per (Matter, Agent) for mutating turns.
+      // Read-only independent exploration/research subtasks may run concurrently (up to cap)
+      // even for the same specialist, while mutating subtasks sharing the same workspacePath
+      // are guarded by a lightweight per-directory write lock (no forced git worktree!).
       const kind = candidate.task.taskKind ?? "matter";
       const isLeadTurn = kind === "matter" || kind === "followup" || kind === "recovery";
+      const isParallelReadOnlySubtask = kind === "subtask"
+        && candidate.task.executionSafetyMode === "readonly";
       const rootKey = kind === "matter" ? candidate.task.id : (candidate.task.rootTaskId ?? candidate.task.id);
       const channelId = candidate.task.channelId ?? "channel:general";
       let fallbackPrimaryAgentId: string | undefined;
@@ -2580,22 +2628,51 @@ export class TeamOrchestrator {
         ?? fallbackPrimaryAgentId
         ?? "agent:general";
       const matterAgentKey = rootKey && effectiveAgentId ? `${rootKey}::${effectiveAgentId}` : "";
+      const mutatingWorkspacePath = !isParallelReadOnlySubtask
+        && candidate.task.executionSafetyMode !== "readonly"
+        && candidate.task.workspacePath?.trim()
+        ? `${rootKey}::${candidate.task.workspacePath.trim()}`
+        : "";
       if (isLeadTurn && rootKey) {
         if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
       }
-      if (matterAgentKey) {
+      if (mutatingWorkspacePath && rootKey) {
+        const activePaths = this.store.background.listRunningWorkspacePaths(rootKey);
         if (
-          chosenMatterAgents.has(matterAgentKey)
-          || this.store.hasActiveMatterAgentTurn(rootKey, effectiveAgentId)
+          chosenMutatingDirs.has(mutatingWorkspacePath)
+          || activePaths.includes(candidate.task.workspacePath!.trim())
         ) {
           continue;
+        }
+      }
+      if (matterAgentKey) {
+        if (isParallelReadOnlySubtask) {
+          const activeRo = this.store.background.countRunningReadOnlySubtasks(rootKey, effectiveAgentId);
+          const plannedRo = chosenReadOnlyCounts.get(matterAgentKey) ?? 0;
+          if (
+            chosenMatterAgents.has(matterAgentKey)
+            || this.store.background.hasActiveMutatingMatterAgentTurn(rootKey, effectiveAgentId)
+            || activeRo + plannedRo >= MAX_PARALLEL_READONLY_SUBTASKS_PER_AGENT
+          ) {
+            continue;
+          }
+          chosenReadOnlyCounts.set(matterAgentKey, plannedRo + 1);
+        } else {
+          if (
+            chosenMatterAgents.has(matterAgentKey)
+            || (chosenReadOnlyCounts.get(matterAgentKey) ?? 0) > 0
+            || this.store.hasActiveMatterAgentTurn(rootKey, effectiveAgentId)
+          ) {
+            continue;
+          }
+          chosenMatterAgents.add(matterAgentKey);
         }
       }
       if (isLeadTurn && rootKey) {
         chosenMatterRoots.add(rootKey);
       }
-      if (matterAgentKey) {
-        chosenMatterAgents.add(matterAgentKey);
+      if (mutatingWorkspacePath) {
+        chosenMutatingDirs.add(mutatingWorkspacePath);
       }
       chosen.push(candidate);
     }
@@ -3043,6 +3120,66 @@ export class TeamOrchestrator {
         });
       }
     } else if (isReview) {
+      const reviewTargetTaskId = task.parentTaskId ?? rootId;
+      const existingReviews = this.store.workspace.listReviews(reviewTargetTaskId);
+      const pendingReview = [...existingReviews]
+        .reverse()
+        .find((r) => r.verdict === "pending" && (!task.assigneeAgentId || r.reviewerAgentId === task.assigneeAgentId));
+
+      if (pendingReview) {
+        // Bug #3 fix: a formal review finished without calling `team_submit_review`.
+        // Never silently close the Matter as `completed` while a formal review verdict is missing!
+        const reviewerName = task.assigneeAgentId
+          ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
+          : "复核伙伴";
+        const parsed = parseStructuredReviewVerdictFromText(resultText);
+        const summary = parsed.summary
+          || `「${reviewerName}」已完成审校分析，但未调用 team_submit_review 提交正式裁决，请确认意见。`;
+        this.store.workspace.decideReview(
+          pendingReview.id,
+          "escalated",
+          summary,
+          parsed.issues.length > 0 ? parsed.issues : ["审校伙伴未提交正式裁决，需老板拍板确认"],
+        );
+        this.escalateMatterToBoss({
+          rootTaskId: rootId,
+          taskId: reviewTargetTaskId,
+          ownerAgentId: task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
+          title: `审校未正式落槌，待你确认（${reviewerName}）`,
+          summary,
+        });
+        this.callbacks.onStateChange(channelId);
+        this.callbacks.scheduleTick();
+        return;
+      }
+
+      // For ad-hoc / Boss-triggered independent verify turns that don't have a formal task_reviews row yet,
+      // persist a structured verdict card onto `task_reviews` so Desktop, Cloud PC, and Mobile can render
+      // one-click 「按意见修订 / 忽略采用」 actions cleanly.
+      const reqId = this.store.background.getTaskRequestId(task.id) ?? "";
+      const isAdHocVerify = reqId.startsWith("boss-review:") || reqId.startsWith("independent-review:");
+      if (isAdHocVerify && task.assigneeAgentId) {
+        const alreadyRecorded = existingReviews.some((r) => r.reviewRunId && task.runId && r.reviewRunId === task.runId);
+        if (!alreadyRecorded) {
+          try {
+            const parsed = parseStructuredReviewVerdictFromText(resultText);
+            const created = this.store.workspace.createReview({
+              taskId: reviewTargetTaskId,
+              reviewerAgentId: task.assigneeAgentId,
+              ...(task.runId ? { reviewRunId: task.runId } : {}),
+            });
+            this.store.workspace.decideReview(
+              created.id,
+              parsed.verdict,
+              parsed.summary || extractReadableSummary(resultText, 240) || "独立复核已完成",
+              parsed.issues,
+            );
+          } catch {
+            // Non-fatal: keep normal review turn display even if structured record fails
+          }
+        }
+      }
+
       this.maybeHandleRelayTurnCompletion(rootId, task, resultText, { treatAsReview: true });
     } else if (isFollowup && !this.maybeHandleRelayTurnCompletion(rootId, task, resultText)) {
       const matter = this.store.background.findTask(rootId);

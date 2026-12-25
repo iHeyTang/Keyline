@@ -373,4 +373,24 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 29,
+    name: "0029_channel_sessions_context_state",
+    mode: "transactional",
+    up({ db }) {
+      const columns = db.prepare("PRAGMA table_info(channel_sessions)").all();
+      if (!columns.some((c) => c.name === "system_context_digest")) {
+        db.exec("ALTER TABLE channel_sessions ADD COLUMN system_context_digest TEXT");
+      }
+      if (!columns.some((c) => c.name === "context_input_tokens")) {
+        db.exec("ALTER TABLE channel_sessions ADD COLUMN context_input_tokens INTEGER");
+      }
+      if (!columns.some((c) => c.name === "context_window_tokens")) {
+        db.exec("ALTER TABLE channel_sessions ADD COLUMN context_window_tokens INTEGER");
+      }
+      if (!columns.some((c) => c.name === "context_turn_count")) {
+        db.exec("ALTER TABLE channel_sessions ADD COLUMN context_turn_count INTEGER NOT NULL DEFAULT 0");
+      }
+    },
+  },
 ];
