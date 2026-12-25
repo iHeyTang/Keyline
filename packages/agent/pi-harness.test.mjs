@@ -198,21 +198,46 @@ test("Pi uses validated grant tools and bounded, redacted results; count input o
   });
 });
 
-test("Pi terminates a whole batch when denied and blocks unknown tools in read-only mode", async t => {
+test("Pi returns user and policy denials to the model without hard-stopping while skipping the rest of the denied batch", async t => {
   const calls = mcp(t, [descriptor("demo"), descriptor("second")]);
   let approvals = 0;
   const rejected = await run({
-    mcpEndpoint: endpoint, onPermissionRequest: async () => { approvals++; return { status: "rejected" }; },
-  }, () => useTools([["demo"], ["second"]]));
-  assert.equal(rejected.last.type, "failed");
-  assert.equal(rejected.requests.length, 1);
+    mcpEndpoint: endpoint,
+    onPermissionRequest: async () => { approvals++; return { status: "rejected", note: "不要改这个目录" }; },
+  }, n => n === 1 ? useTools([["demo"], ["second"]]) : answer("已根据你的拒绝调整为只读建议"));
+  assert.equal(rejected.last.type, "completed");
+  assert.equal(rejected.last.finalText, "已根据你的拒绝调整为只读建议");
+  assert.equal(rejected.requests.length, 2);
   assert.equal(approvals, 1);
+  assert.equal(calls.length, 0);
+  const toolMsgs = rejected.requests[1].messages.filter(m => m.role === "tool").map(m => m.content);
+  assert.equal(toolMsgs.length, 2);
+  assert.match(toolMsgs[0], /用户已拒绝工具「demo」.*不要改这个目录/);
+  assert.match(toolMsgs[1], /同批次前序工具未获授权，已跳过/);
+  assert.deepEqual(
+    rejected.events.filter(e => e.type === "tool_end").map(e => e.error),
+    ["用户已拒绝该工具调用。", "前序工具未获授权，已跳过同批次后续调用。"],
+  );
+  assert.doesNotMatch(JSON.stringify(rejected.events), /不要改这个目录/);
+
   const readonly = await run({
     mcpEndpoint: endpoint, executionSafetyMode: "readonly",
     onPermissionRequest: async () => { approvals++; return "approved"; },
-  }, () => useTools([["demo", { server: "keyline", toolName: "skill_read" }]]));
-  assert.equal(readonly.last.type, "failed");
+  }, n => n === 1
+    ? useTools([["demo", { server: "keyline", toolName: "skill_read" }]])
+    : answer("当前处于只读模式，直接给出文字分析"));
+  assert.equal(readonly.last.type, "completed");
+  assert.equal(readonly.requests.length, 2);
+  assert.match(readonly.requests[1].messages.find(m => m.role === "tool").content, /只读安全模式（readonly）/);
   assert.equal(approvals, 1);
+  assert.equal(calls.length, 0);
+
+  // A stubborn model repeating the exact same policy-denied call is still bounded cleanly.
+  const stubborn = await run({
+    mcpEndpoint: endpoint, executionSafetyMode: "readonly",
+  }, () => useTools([["demo", { server: "keyline", toolName: "skill_read" }]]));
+  assert.equal(stubborn.last.type, "failed");
+  assert.match(stubborn.last.error, /重复|过多/);
   assert.equal(calls.length, 0);
 });
 
@@ -243,17 +268,21 @@ test("Pi rejects duplicate writes, including equivalent arguments with different
   assert.equal(calls.length, 1);
 });
 
-test("Pi respects host denial without asking twice, or executing later actions", async t => {
+test("Pi returns host denial to the model without asking twice or executing later actions in the same batch", async t => {
   const calls = mcp(t, [
     descriptor("boss_request_capability", { annotations: { readOnlyHint: false } }), descriptor("second"),
-  ], { status: "rejected", approved: false });
+  ], { status: "rejected", approved: false, message: "用户拒绝了扩展权限申请" });
   let approvals = 0;
   const result = await run({ mcpEndpoint: endpoint, onPermissionRequest: async () => { approvals++; return "approved"; } },
-    () => useTools([["boss_request_capability"], ["second"]]));
-  assert.equal(result.last.type, "failed");
-  assert.equal(result.requests.length, 1);
+    n => n === 1 ? useTools([["boss_request_capability"], ["second"]]) : answer("未获扩展权限，已改用现有能力完成说明"));
+  assert.equal(result.last.type, "completed");
+  assert.equal(result.last.finalText, "未获扩展权限，已改用现有能力完成说明");
+  assert.equal(result.requests.length, 2);
   assert.equal(approvals, 0);
   assert.equal(calls.length, 1);
+  const toolMsgs = result.requests[1].messages.filter(m => m.role === "tool").map(m => m.content);
+  assert.match(toolMsgs[0], /用户拒绝了扩展权限申请/);
+  assert.match(toolMsgs[1], /同批次前序工具未获授权，已跳过/);
 });
 
 test("Pi session is compact and isolated by account, partner, channel, workspace, trust and logout", async () => {
@@ -435,8 +464,11 @@ test("Keyline AI checks browser arguments for direct and discovered tools before
     ["browser_tabs",{ action:"close", tabId:"x" }],
     ["keyline_toolset_read",{tool:"browser_click",input:{ref:"e1"}}],
   ]) {
-    const rejected = await run(opts, n=> n===1 ? useTools([[name,args]]) : answer());
-    assert.equal(rejected.last.type,"failed");
+    const rejected = await run(opts, n=> n===1 ? useTools([[name,args]]) : answer("只读模式已跳过写操作"));
+    assert.equal(rejected.last.type,"completed");
+    assert.equal(rejected.requests.length,2);
+    assert.equal(rejected.events.find(e=>e.type==="tool_end")?.status,"failed");
+    assert.match(rejected.requests[1].messages.find(m=>m.role==="tool").content,/只读安全模式（readonly）/);
   }
   assert.deepEqual(calls,[]);
   const listed = await run(opts, n=> n===1 ? useTools([["browser_tabs",{action:"list"}]]) : answer());

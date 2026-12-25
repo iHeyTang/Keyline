@@ -1555,3 +1555,70 @@ test("pure Keyline AI users automatically get AI safety review in auto_approve w
   assert.equal(popups[0].detail.aiAutoReview?.providerName, "Keyline AI");
   assert.equal(popups[0].detail.aiCommandExplanation?.status, "ready");
 });
+
+test("Claude Stream Control reports accurate non-interactive policy denial instead of fake user-popup text and continues", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "kl-claude-policy-deny-");
+  const mockClaude = join(dir, "mock-claude-policy-deny.mjs");
+  writeFileSync(
+    mockClaude,
+    `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "claude-pol-1", model: "claude-sonnet-4-6" });
+    send({
+      type: "control_request",
+      request_id: "c-bash-1",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm -rf /tmp/nonexistent" } },
+    });
+  } else if (msg.type === "control_response") {
+    const resp = msg.response?.response;
+    send({ type: "result", subtype: "success", session_id: "claude-pol-1", result: JSON.stringify(resp) });
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  const events = [];
+  await runClaudeStreamControl(
+    {
+      executable: mockClaude,
+      baseArgs: ["-p", "--output-format", "stream-json", "--verbose"],
+      cfg: BUILTIN_CLI_PRESETS.claude.config,
+      request: {
+        runId: "r-claude-pol-1",
+        channelId: "ch-1",
+        agent: { id: "agent:claude", name: "Claude", mcpPolicy: {} },
+        provider: { id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process", command: mockClaude },
+        cwd: dir,
+        taskDir: dir,
+        prompt: "test non-interactive policy deny",
+        systemContext: "",
+        attachments: [],
+        timeoutMs: 10_000,
+        signal: new AbortController().signal,
+        executionSafetyMode: "workspace_write",
+        // Intentionally omit onPermissionRequest to simulate non-interactive policy denial
+      },
+      fullPrompt: "test non-interactive policy deny",
+      env: process.env,
+      safetyMode: "workspace_write",
+      extraWritableDirs: [],
+      engineLabel: "Claude Code",
+      killGracefully: (child) => { try { child.kill("SIGTERM"); } catch {} },
+      formatCliFailureMessage: (raw) => String(raw),
+    },
+    (ev) => events.push(ev),
+  );
+  const completed = events.find((e) => e.type === "completed");
+  assert.ok(completed, `expected completed event, got: ${JSON.stringify(events)}`);
+  const resp = JSON.parse(completed.finalText);
+  assert.equal(resp.behavior, "deny");
+  assert.doesNotMatch(resp.message, /审批弹窗/);
+  assert.match(resp.message, /非交互安全策略/);
+});

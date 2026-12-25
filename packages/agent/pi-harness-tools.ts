@@ -170,8 +170,13 @@ export class PiTools {
   readonly deliveries = new Map<string, string>();
   private readonly changedAt = new Map<string, number>();
   private changes = 0;
+  private batchDenied = false;
   stopped?: string;
   handoff?: string;
+
+  resetBatchDenial() {
+    this.batchDenied = false;
+  }
 
   private readonly request: RuntimeLaunchRequest;
   private readonly signal: AbortSignal;
@@ -330,8 +335,10 @@ export class PiTools {
           failed = true;
         }
         if (approvalDenied(text, failed)) {
-          this.stopped = DENIED;
-          return textResult(DENIED, true);
+          // Do not terminate the entire run on host/user denial; only skip remaining calls in
+          // the same stale batch and hand the actual redacted denial feedback back to the model.
+          this.batchDenied = true;
+          failed = true;
         }
         const safe = redact(text, endpoint.token);
         const clipped = boundText(safe, MAX_RESULT_BYTES);
@@ -346,6 +353,12 @@ export class PiTools {
     this.signal.throwIfAborted();
     if (this.handoff) return { block: true, terminate: true, reason: "已交接后台，跳过重复的前台操作。" };
     if (this.stopped) return this.block(this.stopped);
+    if (this.batchDenied) {
+      return {
+        block: true,
+        reason: "同批次前序工具未获授权，已跳过本次后续调用；请结合前序拒绝反馈重新决定下一步。",
+      };
+    }
     const gateway = this.hasNative(name) && /^keyline_toolset_(read|exec)$/.test(name)
       ? args as Record<string, unknown> : undefined;
     const actual = gateway ? String(gateway.tool) : name;
@@ -364,20 +377,30 @@ export class PiTools {
     }
     if (name === DISCOVER) return;
     const tool = this.catalog.get(name);
-    if (!tool) return this.block(DENIED);
+    if (!tool) return this.deny(`当前安全策略已拒绝工具「${name}」：该工具未在本轮授权目录中。请先查询可用工具或改用其他方式。`);
     const mode = this.request.executionSafetyMode ?? this.request.agent.executionSafetyMode ?? "workspace_write";
     // Only native descriptors have host annotations. Plugin authority comes from
     // the run's grant lookup, never from arguments or a trusted-looking name.
     // These built-ins apply the live grant and action-specific approvals in the host.
     // Never authorize a plugin or external tool based on its name alone.
     const codeReadHosted = tool.annotations && CODE_READ_HOSTED.has(name);
-    if (codeReadHosted && (this.request.externalTrustScope ?? "owner") !== "owner") return this.block(DENIED);
+    if (codeReadHosted && (this.request.externalTrustScope ?? "owner") !== "owner") {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：外部会话信任边界不允许直接访问本地工作区。请改用允许的方式或向用户说明限制。`);
+    }
     const hosted = tool.annotations && WRITE_HOSTED.has(name);
-    if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) return this.block(DENIED);
+    if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) {
+      return this.deny(mode === "readonly"
+        ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止写操作或外部命令。请改用只读方式继续或向用户说明限制。`
+        : `当前安全策略已拒绝工具「${name}」：外部会话信任边界不允许该写操作。请改用允许的方式或向用户说明限制。`);
+    }
     const decision = (hosted || codeReadHosted) ? { decision: "allow" as const, actionKind: "extension_write" as const } : tool.annotations
       ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
-    if (decision?.decision === "reject") return this.block(DENIED);
+    if (decision?.decision === "reject") {
+      return this.deny(mode === "readonly"
+        ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`
+        : `当前安全策略已拒绝工具「${name}」，未执行。请勿重复该调用，自行决定改用替代方案或向用户说明限制。`);
+    }
     const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
       && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
     const mediaReplay = (
@@ -389,7 +412,12 @@ export class PiTools {
     ) && tool.annotations?.idempotentHint;
     if (count > 1 && !read && !scroll && !mediaReplay && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
-    if (mode === "readonly" || !this.request.onPermissionRequest) return this.block(DENIED);
+    if (mode === "readonly") {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`);
+    }
+    if (!this.request.onPermissionRequest) {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：当前运行环境不支持交互式审批。请改用免审批方式或向用户说明限制。`);
+    }
     this.timer.pause();
     try {
       const result = await this.request.onPermissionRequest({
@@ -397,12 +425,22 @@ export class PiTools {
         options: buildRuntimePermissionOptions({ allowSession: false }),
         detail: { engine: "Keyline AI", toolName: name, toolInput: boundText(redact(JSON.stringify(args), this.request.mcpEndpoint?.token), 4_000) },
       });
-      if (result !== "approved" && (typeof result === "string" || result?.status !== "approved")) return this.block(DENIED);
+      if (result !== "approved" && (typeof result === "string" || result?.status !== "approved")) {
+        const note = typeof result === "object" && typeof result?.note === "string" ? result.note.trim() : "";
+        return this.deny(note
+          ? `用户已拒绝工具「${name}」的执行请求（用户附言：${boundText(note, 500)}）。请勿重复发起该操作，结合用户要求调整方案或向用户说明。`
+          : `用户已拒绝工具「${name}」的执行请求，未执行。请勿重复发起该操作，自行决定改用其他方式或向用户说明。`);
+      }
     } catch {
-      return this.block(DENIED);
+      return this.deny(`${DENIED} 请改用其他方式或向用户说明。`);
     } finally {
       this.timer.resume();
     }
+  }
+
+  private deny(reason: string) {
+    this.batchDenied = true;
+    return { block: true, reason };
   }
 
   private block(reason: string) {
