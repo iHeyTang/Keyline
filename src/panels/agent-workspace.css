@@ -525,7 +525,7 @@
   text-align: start;
 }
 
-.agent-modal-select.keyline-capsule-select[data-variant="compact"] > select:where(:focus-visible:not(:disabled)) {
+.agent-modal-select.keyline-capsule-select[data-variant="compact"] > .keyline-select:where(:focus-visible:not(:disabled)) {
   background-color: var(--keyline-state-focus);
 }
 

@@ -24,21 +24,36 @@ export type ExecutionSafetyMode =
   | "auto_approve"
   | "full_auto";
 export const DEFAULT_EXECUTION_SAFETY_MODE: ExecutionSafetyMode = "auto_approve";
-export type ReasoningEffortLevel = "off" | "low" | "medium" | "high" | "xhigh";
+export type ReasoningEffortLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | "ultra"
+  | "persistent"
+  | (string & {});
 export const REASONING_EFFORT_LEVELS: readonly ReasoningEffortLevel[] = [
   "off",
+  "minimal",
   "low",
   "medium",
   "high",
   "xhigh",
+  "max",
+  "ultra",
+  "persistent",
 ] as const;
+const REASONING_EFFORT_TOKEN_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export function normalizeReasoningEffort(raw: unknown): ReasoningEffortLevel | undefined {
   if (typeof raw !== "string") return undefined;
   const v = raw.trim().toLowerCase();
-  if (v === "off" || v === "none" || v === "minimal") return "off";
-  if (v === "low" || v === "medium" || v === "high" || v === "xhigh") return v;
-  if (v === "max") return "xhigh";
-  return undefined;
+  if (!v || v === "auto" || v === "default") return undefined;
+  if (v === "none") return "off";
+  if (!REASONING_EFFORT_TOKEN_RE.test(v)) return undefined;
+  return v;
 }
 export type RuntimePreset =
   | "keyline"
@@ -1279,57 +1294,9 @@ export interface RuntimeEngineFailoverPolicy {
   preferredEngineKey?: string;
 }
 
-export type RuntimeModelMode = "auto" | "default" | "fixed";
-
-export type AutoRoutingTier = "fast" | "standard" | "deep";
-
-export type AutoRoutingBias = "economy" | "balanced" | "quality";
-
-export interface KeylineAiAutoTiers {
-  fast: string;
-  standard: string;
-  deep: string;
-}
-
-export interface RuntimeAutoTierTarget {
-  /** Target model ID on this engine. Omitted means inherit engine default model (modulate reasoning effort only). */
-  model?: string;
-  /** Target reasoning effort for this tier. */
-  reasoningEffort?: ReasoningEffortLevel;
-}
-
-export interface RuntimeEngineAutoPolicy {
-  /** Optional per-tier target overrides on this engine. Missing tiers fall back to engine defaults. */
-  tiers?: Partial<Record<AutoRoutingTier, RuntimeAutoTierTarget>>;
-  /** Optional routing aggressiveness bias (primarily used by Keyline AI). */
-  bias?: AutoRoutingBias;
-}
-
-export type RunRoutingReasonCode =
-  | "quick_mode"
-  | "simple_qa"
-  | "general_task"
-  | "coding_workspace"
-  | "complex_task"
-  | "sticky_carryover"
-  | "manual_deep_retry"
-  | "manual_override";
-
-export interface RunRoutingInfo {
-  mode: "auto" | "fixed" | "default" | "manual_deep";
-  tier?: AutoRoutingTier;
-  reasoningEffort?: ReasoningEffortLevel;
-  effortSource?: "auto" | "manual" | "quick_mode";
-  reasonCode?: RunRoutingReasonCode;
-  reasonLabel?: string;
-  stickyApplied?: boolean;
-  escalatedFromRunId?: string;
-}
-
 export interface RuntimePoolSettings {
   byPreset: Record<string, RuntimePresetPoolPolicy>;
   failoverByEngine?: Record<string, RuntimeEngineFailoverPolicy>;
-  autoByEngine?: Record<string, RuntimeEngineAutoPolicy>;
 }
 
 export interface RuntimePoolSlotRuntimeState {
@@ -1792,8 +1759,12 @@ export interface ActivityFeedItem {
 export interface RuntimeModelOption {
   supportsImages?: boolean;
   supportsReasoning?: boolean;
-  /** Reasoning effort levels explicitly supported by this model (`[]` means reasoning effort is unsupported). */
+  /** Native reasoning effort levels reported or supported by this model (`[]` means unsupported). */
   supportedReasoningEfforts?: ReasoningEffortLevel[];
+  /** Native default reasoning effort reported by the model (e.g. Codex `defaultReasoningEffort`). */
+  defaultReasoningEffort?: ReasoningEffortLevel;
+  /** Optional upstream descriptions keyed by reasoning effort ID. */
+  reasoningEffortDescriptions?: Record<string, string>;
   id: string;
   displayName: string;
   description?: string;
@@ -1803,7 +1774,6 @@ export interface RuntimeModelOption {
 export interface RuntimeModelCatalog {
   cloudDefault?: string;
   preferredModel?: string;
-  autoTiers?: KeylineAiAutoTiers;
   providerId: string;
   source: "live_cli" | "local_config" | "builtin_catalog" | "preset" | "none";
   configuredDefault?: string;
@@ -2296,7 +2266,7 @@ export interface Run {
   runtimeKind?: RuntimeKind | "builtin_api";
   runtimeProviderId?: string;
   runtimeModel?: string;
-  routing?: RunRoutingInfo;
+  reasoningEffort?: ReasoningEffortLevel;
   externalSessionId?: string;
   workspacePath?: string;
   parentRunId?: string;
@@ -2512,7 +2482,6 @@ export interface PartnerCreationState {
   finishedAt?: number;
   runtimeProviderId?: string;
   model?: string;
-  modelMode?: RuntimeModelMode;
   pinProviderSlot?: boolean;
   runtimeSource?: "explicit" | "manual" | "recommended";
   generatorName?: string;
@@ -2534,7 +2503,6 @@ export interface PartnerCreationAction {
   draft?: Partial<PartnerArchitectDraft>;
   runtimeProviderId?: string;
   model?: string;
-  modelMode?: RuntimeModelMode;
   pinProviderSlot?: boolean;
   instruction?: string;
 }
@@ -2733,7 +2701,7 @@ export interface MatterRunSummary {
   runtimeKind?: RuntimeKind;
   runtimeProviderId?: string;
   runtimeModel?: string;
-  routing?: RunRoutingInfo;
+  reasoningEffort?: ReasoningEffortLevel;
   usage?: RunUsage;
   startedAt: number;
   updatedAt: number;
@@ -3585,8 +3553,6 @@ export interface Send {
   mentions?: string[];
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
-  autoTierOverride?: AutoRoutingTier;
-  escalatedFromRunId?: string;
   runtimeProviderId?: string;
   externalOrigin?: MessageExternalOrigin;
   /** Internal engine-triggered turns (e.g. async command completion or wakeup watch) use `"system"`. */

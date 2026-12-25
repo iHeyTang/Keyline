@@ -8,19 +8,15 @@ import type {
   AgentMemoryMode,
   AgentMofliConfig,
   AgentProfile,
-  AutoRoutingBias,
   ExecutionSafetyMode,
   McpServerRecord,
   McpServerTransport,
   Organization,
   ReasoningEffortLevel,
-  RuntimeEngineAutoPolicy,
-  RuntimePoolStateResponse,
   RuntimeProviderRecord,
   ToolRegistryRecord,
   WorkspacePolicy,
 } from "../../packages/agent/protocol.ts";
-import { providerSupportsAutoRouting } from "../../packages/agent/auto-router.ts";
 import type { ExecutionBackendDescriptor } from "../../packages/agent/plugins/types.ts";
 import {
   hasHardcodedOrgName,
@@ -49,18 +45,15 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
-  AUTO_MODEL_UI_VALUE,
   isExternalRuntimeProvider,
   isKeylineRuntime,
   providerSupportsMcp,
-  readAgentAutoBiasOverride,
   readAgentPickerModelValue,
   readAgentPinProviderSlot,
   readAgentReasoningEffortOverride,
   revealInFileManagerLabel,
   runtimeCapabilityBadges,
   sortRuntimeProvidersByReadiness,
-  withAgentAutoBias,
   withAgentModelOverride,
   withAgentPinProviderSlot,
   withAgentReasoningEffort,
@@ -284,7 +277,6 @@ interface PartnerDraft {
   pinProviderSlot: boolean;
   cliModel: string;
   reasoningEffort: ReasoningEffortLevel | "";
-  autoBias: AutoRoutingBias | "";
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
   executionSafetyMode: ExecutionSafetyMode;
@@ -316,10 +308,8 @@ function sameMofliConfig(
 function draftFromAgent(
   agent: AgentProfile,
   fallbackProviderId: string,
-  providers?: readonly RuntimeProviderRecord[],
 ): PartnerDraft {
   const providerId = agent.runtimeProviderId || fallbackProviderId;
-  const boundProvider = providers?.find((p) => p.id === providerId);
   return {
     name: agent.name,
     roleTitle: agent.roleTitle ?? "",
@@ -327,9 +317,8 @@ function draftFromAgent(
     avatarMofli: agent.avatar?.mofli ?? undefined,
     providerId,
     pinProviderSlot: readAgentPinProviderSlot(agent),
-    cliModel: readAgentPickerModelValue(agent, boundProvider),
+    cliModel: readAgentPickerModelValue(agent),
     reasoningEffort: readAgentReasoningEffortOverride(agent),
-    autoBias: readAgentAutoBiasOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
     executionSafetyMode: agent.executionSafetyMode === "readonly" ? "readonly" : "auto_approve",
@@ -353,10 +342,7 @@ function draftFromAgent(
 function emptyDraft(
   fallbackProviderId: string,
   isFirstAgent = false,
-  providers?: readonly RuntimeProviderRecord[],
 ): PartnerDraft {
-  const boundProvider = providers?.find((p) => p.id === fallbackProviderId);
-  const defaultAuto = boundProvider ? providerSupportsAutoRouting(boundProvider) : false;
   return {
     name: "",
     roleTitle: "",
@@ -364,9 +350,8 @@ function emptyDraft(
     avatarMofli: undefined,
     providerId: fallbackProviderId,
     pinProviderSlot: false,
-    cliModel: defaultAuto ? AUTO_MODEL_UI_VALUE : "",
+    cliModel: "",
     reasoningEffort: "",
-    autoBias: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
     executionSafetyMode: "auto_approve",
@@ -397,7 +382,6 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.pinProviderSlot === b.pinProviderSlot
     && a.cliModel === b.cliModel
     && a.reasoningEffort === b.reasoningEffort
-    && a.autoBias === b.autoBias
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
     && a.executionSafetyMode === b.executionSafetyMode
@@ -729,8 +713,8 @@ export function PartnerSettingsView({
   const [connectorCount, setConnectorCount] = useState<number>(0);
   const [draft, setDraft] = useState<PartnerDraft>(() => (
     !startInCreateMode && initialAgent
-      ? draftFromAgent(initialAgent, defaultProviderId, externalProviders)
-      : emptyDraft(defaultProviderId, agents.length === 0, externalProviders)
+      ? draftFromAgent(initialAgent, defaultProviderId)
+      : emptyDraft(defaultProviderId, agents.length === 0)
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
   const [advancedNavOpen, setAdvancedNavOpen] = useState(() => ADVANCED_SECTION_IDS.has(initialSection));
@@ -791,7 +775,6 @@ export function PartnerSettingsView({
   const [catalogSkills, setCatalogSkills] = useState<CatalogSkillSummary[]>([]);
   const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
   const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
-  const [poolAutoByEngine, setPoolAutoByEngine] = useState<Record<string, RuntimeEngineAutoPolicy> | undefined>(undefined);
   const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
   const [monthlyUsageByAgent, setMonthlyUsageByAgent] = useState<MonthlyUsageByAgent>({});
   const [cwdMode, setCwdMode] = useState<"isolated" | "custom">(() => (
@@ -846,8 +829,7 @@ export function PartnerSettingsView({
     setSandboxError(null);
     setSandboxResult(null);
     try {
-      const isAutoDraft = draft.cliModel === AUTO_MODEL_UI_VALUE;
-      const cleanSandboxModel = isAutoDraft ? "" : draft.cliModel.trim();
+      const cleanSandboxModel = draft.cliModel.trim();
       const res = await workspaceRpc<{
         output: string;
         durationMs: number;
@@ -860,9 +842,7 @@ export function PartnerSettingsView({
         systemPrompt: draft.systemPrompt,
         runtimeProviderId: draft.providerId,
         runtimeModel: cleanSandboxModel,
-        modelMode: isAutoDraft ? "auto" : (cleanSandboxModel ? "fixed" : "default"),
-        ...(!isAutoDraft && draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
-        ...(isAutoDraft && draft.autoBias ? { autoBias: draft.autoBias } : {}),
+        ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
         prompt: clean,
       });
       setSandboxResult(res);
@@ -881,16 +861,14 @@ export function PartnerSettingsView({
 
   const refreshCatalogs = useCallback(async () => {
     try {
-      const [skills, tools, mcpServers, poolState] = await Promise.all([
+      const [skills, tools, mcpServers] = await Promise.all([
         workspaceRpc<CatalogSkillSummary[]>("skills_list").catch(() => []),
         workspaceRpc<ToolRegistryRecord[]>("tools_list", { enabledOnly: true }).catch(() => []),
         workspaceRpc<McpServerRecord[]>("mcp_servers_list").catch(() => []),
-        workspaceRpc<RuntimePoolStateResponse>("runtime_pool_state").catch(() => null),
       ]);
       setCatalogSkills(Array.isArray(skills) ? skills : []);
       setCatalogTools(Array.isArray(tools) ? tools : []);
       setCatalogMcpServers(Array.isArray(mcpServers) ? mcpServers : []);
-      setPoolAutoByEngine(poolState?.settings?.autoByEngine);
     } catch {
       /* non-fatal catalog load */
     }
@@ -935,14 +913,14 @@ export function PartnerSettingsView({
     if (agents.length === 0) {
       setCreating(true);
       setActivePresetId("blank");
-      setDraft(emptyDraft(defaultProviderId, true, externalProviders));
+      setDraft(emptyDraft(defaultProviderId, true));
       setAdvancedRulesOpen(false);
       return;
     }
     if (!selectedId || !agents.some((a) => a.id === selectedId)) {
       const first = agents[0]!;
       setSelectedId(first.id);
-      setDraft(draftFromAgent(first, defaultProviderId, externalProviders));
+      setDraft(draftFromAgent(first, defaultProviderId));
       setAdvancedRulesOpen(false);
     }
   }, [agents, creating, defaultProviderId, selectedId]);
@@ -951,7 +929,7 @@ export function PartnerSettingsView({
   useEffect(() => {
     if (!startInCreateMode) return;
     setCreating(true);
-    const base = emptyDraft(initialProviderId || defaultProviderId, agents.length === 0, externalProviders);
+    const base = emptyDraft(initialProviderId || defaultProviderId, agents.length === 0);
     if (initialProviderId && initialModelId) base.cliModel = initialModelId;
     if (initialArchitectDraft) {
       setActivePresetId("architect");
@@ -992,7 +970,7 @@ export function PartnerSettingsView({
     : "";
   useEffect(() => {
     if (creating || !selectedAgent) return;
-    const synced = draftFromAgent(selectedAgent, defaultProviderId, externalProviders);
+    const synced = draftFromAgent(selectedAgent, defaultProviderId);
     setDraft(synced);
     setCwdMode(synced.defaultCwd.trim() ? "custom" : "isolated");
     lastCustomCwdRef.current = synced.defaultCwd.trim();
@@ -1032,7 +1010,7 @@ export function PartnerSettingsView({
   }, [moreMenuOpen]);
 
   const baselineDraft = useMemo(
-    () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId, externalProviders) : emptyDraft(defaultProviderId, agents.length === 0, externalProviders)),
+    () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId) : emptyDraft(defaultProviderId, agents.length === 0)),
     [selectedAgent, defaultProviderId, agents.length, externalProviders],
   );
   const isDirty = creating ? draft.name.trim().length > 0 : !sameDraft(draft, baselineDraft);
@@ -1073,7 +1051,6 @@ export function PartnerSettingsView({
         || draft.pinProviderSlot !== baselineDraft.pinProviderSlot
         || draft.cliModel !== baselineDraft.cliModel
         || draft.reasoningEffort !== baselineDraft.reasoningEffort
-        || draft.autoBias !== baselineDraft.autoBias
       ),
       appearance: !sameMofliConfig(draft.avatarMofli, baselineDraft.avatarMofli),
       prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
@@ -1136,7 +1113,7 @@ export function PartnerSettingsView({
   const handleStartCreate = useCallback(() => {
     setCreating(true);
     setActivePresetId("blank");
-    setDraft(emptyDraft(defaultProviderId, agents.length === 0, externalProviders));
+    setDraft(emptyDraft(defaultProviderId, agents.length === 0));
     setCwdMode("isolated");
     lastCustomCwdRef.current = "";
     setCwdError(null);
@@ -1149,7 +1126,7 @@ export function PartnerSettingsView({
   const handleSelectAgent = useCallback((agent: AgentProfile) => {
     setCreating(false);
     setSelectedId(agent.id);
-    const nextDraft = draftFromAgent(agent, defaultProviderId, externalProviders);
+    const nextDraft = draftFromAgent(agent, defaultProviderId);
     setDraft(nextDraft);
     setCwdMode(nextDraft.defaultCwd.trim() ? "custom" : "isolated");
     lastCustomCwdRef.current = nextDraft.defaultCwd.trim();
@@ -1199,14 +1176,14 @@ export function PartnerSettingsView({
       if (agents[0]) {
         handleSelectAgent(agents[0]);
       } else {
-        setDraft(emptyDraft(defaultProviderId, true, externalProviders));
+        setDraft(emptyDraft(defaultProviderId, true));
         setCwdMode("isolated");
         lastCustomCwdRef.current = "";
       }
       return;
     }
     if (selectedAgent) {
-      const restored = draftFromAgent(selectedAgent, defaultProviderId, externalProviders);
+      const restored = draftFromAgent(selectedAgent, defaultProviderId);
       setDraft(restored);
       setCwdMode(restored.defaultCwd.trim() ? "custom" : "isolated");
       lastCustomCwdRef.current = restored.defaultCwd.trim();
@@ -1298,16 +1275,12 @@ export function PartnerSettingsView({
 
     const wasCreating = creating;
     const existing = creating ? undefined : selectedAgent;
-    const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
-    const nextRuntimeOverride = withAgentAutoBias(
-      withAgentReasoningEffort(
-        withAgentPinProviderSlot(
-          withAgentModelOverride(existing?.runtimeOverride, draft.cliModel, boundProvider),
-          draft.pinProviderSlot,
-        ),
-        draft.cliModel === AUTO_MODEL_UI_VALUE ? "" : draft.reasoningEffort,
+    const nextRuntimeOverride = withAgentReasoningEffort(
+      withAgentPinProviderSlot(
+        withAgentModelOverride(existing?.runtimeOverride, draft.cliModel),
+        draft.pinProviderSlot,
       ),
-      draft.cliModel === AUTO_MODEL_UI_VALUE ? draft.autoBias : "",
+      draft.reasoningEffort,
     );
     const extensionsList = draft.ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = draft.ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
@@ -1367,7 +1340,7 @@ export function PartnerSettingsView({
             },
           }).catch(() => {});
         }
-        const nextDraft = draftFromAgent(saved, defaultProviderId, externalProviders);
+        const nextDraft = draftFromAgent(saved, defaultProviderId);
         setCreating(false);
         setSelectedId(saved.id);
         setDraft(nextDraft);
@@ -1999,8 +1972,6 @@ export function PartnerSettingsView({
                         providerId={draft.providerId}
                         modelId={draft.cliModel}
                         reasoningEffort={draft.reasoningEffort}
-                        autoBias={draft.autoBias}
-                        autoByEngine={poolAutoByEngine}
                         onStaleModel={setStaleModel}
                         pinProviderSlot={draft.pinProviderSlot}
                         probingCli={probingCli}
@@ -2013,17 +1984,11 @@ export function PartnerSettingsView({
                             cliModel: nextModelId,
                             reasoningEffort: extras?.reasoningEffort !== undefined
                               ? extras.reasoningEffort
-                              : (nextModelId === AUTO_MODEL_UI_VALUE ? "" : prev.reasoningEffort),
-                            autoBias: extras?.autoBias !== undefined
-                              ? extras.autoBias
-                              : (nextModelId !== AUTO_MODEL_UI_VALUE ? "" : prev.autoBias),
+                              : prev.reasoningEffort,
                           }));
                         }}
                         onReasoningEffortChange={(nextEffort) => {
                           setDraft((prev) => ({ ...prev, reasoningEffort: nextEffort }));
-                        }}
-                        onAutoBiasChange={(nextBias) => {
-                          setDraft((prev) => ({ ...prev, autoBias: nextBias }));
                         }}
                       />
                       {(() => {

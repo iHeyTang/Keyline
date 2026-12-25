@@ -280,6 +280,10 @@ export function parseOptionalSafetyMode(raw: unknown): ExecutionSafetyMode | und
 
 export function parseOptionalReasoningEffort(raw: unknown): ReasoningEffortLevel | undefined {
   if (raw === undefined || raw === null || raw === "") return undefined;
+  if (typeof raw === "string") {
+    const clean = raw.trim().toLowerCase();
+    if (!clean || clean === "auto" || clean === "default") return undefined;
+  }
   const normalized = normalizeReasoningEffort(raw);
   if (normalized) return normalized;
   throw new Error("推理强度参数无效。");

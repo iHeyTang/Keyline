@@ -1,5 +1,4 @@
 import { EXECUTION_SAFETY_MODES, validation } from "./engine-helpers.ts";
-import { normalizeAutoRoutingTier } from "./auto-router.ts";
 import { MAX_UPLOAD_BYTES, normalizeReasoningEffort, type ExecutionSafetyMode } from "./protocol.ts";
 import { decodeUpload } from "./store.ts";
 
@@ -7,7 +6,7 @@ import { decodeUpload } from "./store.ts";
 // native command must never implicitly expose it to another device.
 const WORKSPACE_METHODS = new Set([
   "channel_workspace_bundle", "snapshot", "history_anchor", "run_trace", "run_logs", "tool_output",
-  "send", "agent_retry_deep", "stop", "restart", "request_lookup", "topic_create", "channel_rewind_to_run",
+  "send", "stop", "restart", "request_lookup", "topic_create", "channel_rewind_to_run",
   "organizations_list", "organization_set_active", "organization_upsert", "organization_delete",
   "agents_list", "agent_get", "agent_workspace_info", "agent_upsert", "agent_archive", "agents_reorder",
   "partner_creation_start", "partner_creation_action", "agent_set_secretary", "agent_set_extensions",
@@ -51,13 +50,12 @@ const fields = new Map<string, string[]>([
   ["matter_usage", ["taskId"]],
   ["run_trace", ["runId", "taskId", "channelId"]],
   ["send", ["requestId", "orgId", "channelId", "taskId", "agentId", "text", "replyTo", "topicAnchorId",
-    "mentions", "runtimeProviderId", "executionSafetyMode", "reasoningEffort", "autoTierOverride", "escalatedFromRunId", "attachments"]],
-  ["agent_retry_deep", ["runId", "instruction"]],
+    "mentions", "runtimeProviderId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_create", ["requestId", "orgId", "channelId", "ownerAgentId", "projectId", "title", "autoTitle", "text",
     "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
     "workRelations", "executionSafetyMode", "reasoningEffort", "attachments"]],
-  ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "agentId", "instruction", "deepRetry", "reasoningEffort"]],
+  ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "agentId", "instruction", "reasoningEffort"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],
 ]);
@@ -85,11 +83,6 @@ export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string
     const normalized = normalizeReasoningEffort(payload.reasoningEffort);
     if (normalized) payload.reasoningEffort = normalized;
     else delete payload.reasoningEffort;
-  }
-  if (payload.autoTierOverride != null) {
-    const normalizedTier = normalizeAutoRoutingTier(payload.autoTierOverride);
-    if (normalizedTier) payload.autoTierOverride = normalizedTier;
-    else delete payload.autoTierOverride;
   }
   return payload;
 }

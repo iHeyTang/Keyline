@@ -13,7 +13,6 @@ import {
   computeTurnDetailsPopoverPosition,
   type TurnDetailsPopoverPosition,
 } from "../shared/turn-details-presentation";
-import { canDeepRetryRun } from "../../packages/agent/auto-router.ts";
 import { useI18n } from "../shared/i18n";
 
 export interface TurnDetailsButtonProps {
@@ -42,79 +41,6 @@ function TurnDetailsIcon() {
     </svg>
   );
 }
-
-function DeepRetryIcon() {
-  return (
-    <svg
-      width="13"
-      height="13"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.45"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M8 2.2 9.4 6l3.8 1.4-3.8 1.4L8 12.6 6.6 8.8 2.8 7.4 6.6 6 8 2.2Z" />
-      <path d="M12.6 11.2v2.4M11.4 12.4h2.4" />
-    </svg>
-  );
-}
-
-export const DeepRetryButton = memo(function DeepRetryButton({
-  run,
-  matterRun,
-  provider,
-  disabled = false,
-  onDeepRetry,
-}: {
-  run?: Run;
-  matterRun?: MatterRunSummary;
-  provider?: RuntimeProviderRecord;
-  disabled?: boolean;
-  onDeepRetry?: () => Promise<void> | void;
-}) {
-  const { tr } = useI18n();
-  const [busy, setBusy] = useState(false);
-
-  const status = matterRun?.status ?? run?.status;
-  const routing = matterRun?.routing ?? run?.routing;
-  const currentModel = (matterRun?.usage?.model ?? matterRun?.runtimeModel)
-    ?? (run?.usage?.model ?? run?.runtimeModel);
-
-  if (!onDeepRetry) return null;
-  if (!canDeepRetryRun({ status, routing, provider, currentModel })) return null;
-
-  const handleClick = async () => {
-    if (busy || disabled) return;
-    setBusy(true);
-    try {
-      await onDeepRetry();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <Tooltip
-      content={tr("深度重做 · 使用深度模型与更高思考力度重新回答", "Deep retry · Re-run with deep model and higher reasoning")}
-      placement="up"
-      renderAnchor={(tooltipProps) => (
-        <button
-          {...tooltipProps}
-          type="button"
-          className="pp-msg-action-btn pp-msg-icon-btn"
-          disabled={disabled || busy}
-          aria-label={tr("深度重做", "Deep retry")}
-          onClick={() => { void handleClick(); }}
-        >
-          <DeepRetryIcon />
-        </button>
-      )}
-    />
-  );
-});
 
 export const TurnDetailsButton = memo(function TurnDetailsButton({
   run,
@@ -284,22 +210,6 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
                 <span className="pp-turn-details-key">{tr("引擎", "Runtime")}</span>
                 <span className="pp-turn-details-val" title={details.engineLabel}>
                   {details.engineLabel}
-                </span>
-              </div>
-            )}
-            {details.routingLabel && (
-              <div className="pp-turn-details-row">
-                <span className="pp-turn-details-key">{tr("选型", "Routing")}</span>
-                <span className="pp-turn-details-val" title={details.routingReason ?? details.routingLabel}>
-                  {details.routingLabel}
-                </span>
-              </div>
-            )}
-            {details.routingReason && (
-              <div className="pp-turn-details-row">
-                <span className="pp-turn-details-key">{tr("依据", "Reason")}</span>
-                <span className="pp-turn-details-val" data-muted="true" title={details.routingReason}>
-                  {details.routingReason}
                 </span>
               </div>
             )}

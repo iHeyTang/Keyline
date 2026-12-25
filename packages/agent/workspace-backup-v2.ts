@@ -40,16 +40,10 @@ import {
   resolveProjectWikiRoot,
   slugifyProjectName,
 } from "./project-wiki.ts";
-import {
-  normalizeAutoRoutingBias,
-  normalizeRuntimeModelMode,
-} from "./auto-router.ts";
 import type {
   AgentProfile,
-  AutoRoutingBias,
   FolderWatcher,
   ReasoningEffortLevel,
-  RuntimeModelMode,
   GitHubWatcher,
   McpServerRecord,
   MemoryKind,
@@ -64,9 +58,7 @@ import { DEFAULT_AGENT_ID, normalizeReasoningEffort } from "./protocol.ts";
 export function buildSyncedAgentRuntimeOverride(
   remote: {
     runtimeModel?: unknown;
-    runtimeModelMode?: unknown;
     runtimeReasoningEffort?: unknown;
-    runtimeAutoBias?: unknown;
   },
   existingOverride?: Record<string, unknown>,
 ): Record<string, unknown> | undefined {
@@ -74,24 +66,17 @@ export function buildSyncedAgentRuntimeOverride(
   const model = typeof remote.runtimeModel === "string" && remote.runtimeModel.trim()
     ? remote.runtimeModel.trim()
     : undefined;
-  const modelMode = !model ? normalizeRuntimeModelMode(remote.runtimeModelMode) : undefined;
   const reasoningEffort = normalizeReasoningEffort(remote.runtimeReasoningEffort);
-  const autoBias = normalizeAutoRoutingBias(remote.runtimeAutoBias);
 
   if (model) {
     next.model = model;
-    delete next.modelMode;
-  } else if (modelMode) {
-    delete next.model;
-    next.modelMode = modelMode;
   } else {
     delete next.model;
-    delete next.modelMode;
   }
+  delete next.modelMode;
+  delete next.autoBias;
   if (reasoningEffort) next.reasoningEffort = reasoningEffort;
   else delete next.reasoningEffort;
-  if (autoBias) next.autoBias = autoBias;
-  else delete next.autoBias;
 
   return Object.keys(next).length > 0 ? next : undefined;
 }
@@ -241,9 +226,7 @@ interface BackupV2WorkspacePayload {
     runtimeProviderId?: string;
     fallbackRuntimeProviderIds?: string[];
     runtimeModel?: string;
-    runtimeModelMode?: RuntimeModelMode;
     runtimeReasoningEffort?: ReasoningEffortLevel;
-    runtimeAutoBias?: AutoRoutingBias;
     defaultCwd?: string;
     workspacePolicy?: AgentProfile["workspacePolicy"];
     executionSafetyMode?: AgentProfile["executionSafetyMode"];
@@ -716,16 +699,12 @@ export async function collectWorkspaceBackupV2Entries(
   const agents = allAgents.filter((a) => !a.archived).map((a) => {
     const cleanOverride = sanitizeObject(a.runtimeOverride) as {
       model?: string;
-      modelMode?: string;
       reasoningEffort?: string;
-      autoBias?: string;
     } | undefined;
     const runtimeModel = typeof cleanOverride?.model === "string" && cleanOverride.model.trim()
       ? cleanOverride.model.trim()
       : undefined;
-    const runtimeModelMode = !runtimeModel ? normalizeRuntimeModelMode(cleanOverride?.modelMode) : undefined;
     const runtimeReasoningEffort = normalizeReasoningEffort(cleanOverride?.reasoningEffort ?? a.reasoningEffort);
-    const runtimeAutoBias = normalizeAutoRoutingBias(cleanOverride?.autoBias);
     return {
       id: a.id,
       ...(a.orgId ? { orgId: a.orgId } : {}),
@@ -736,9 +715,7 @@ export async function collectWorkspaceBackupV2Entries(
       systemPrompt: a.systemPrompt,
       ...(a.runtimeProviderId ? { runtimeProviderId: a.runtimeProviderId } : {}),
       ...(runtimeModel ? { runtimeModel } : {}),
-      ...(runtimeModelMode ? { runtimeModelMode } : {}),
       ...(runtimeReasoningEffort ? { runtimeReasoningEffort } : {}),
-      ...(runtimeAutoBias ? { runtimeAutoBias } : {}),
       ...(a.defaultCwd ? { defaultCwd: normalizeHomePath(a.defaultCwd, home) } : {}),
       ...(a.workspacePolicy ? { workspacePolicy: a.workspacePolicy } : {}),
       ...(a.executionSafetyMode ? { executionSafetyMode: a.executionSafetyMode } : {}),

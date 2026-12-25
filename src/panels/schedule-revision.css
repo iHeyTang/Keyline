@@ -49,7 +49,7 @@
 }
 .sr-panel.pd-draft .pd-field { gap: 5px; }
 .sr-panel .pp-onboard-select.keyline-capsule-select { min-width: 0; }
-.sr-panel .pp-onboard-select.keyline-capsule-select select.keyline-select {
+.sr-panel .pp-onboard-select.keyline-capsule-select .keyline-select {
   border: 0;
   background: transparent;
 }
