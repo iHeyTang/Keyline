@@ -1972,6 +1972,7 @@ export function PartnerSettingsView({
                         providerId={draft.providerId}
                         modelId={draft.cliModel}
                         reasoningEffort={draft.reasoningEffort}
+                        showReasoningControl
                         onStaleModel={setStaleModel}
                         pinProviderSlot={draft.pinProviderSlot}
                         probingCli={probingCli}
@@ -1986,9 +1987,6 @@ export function PartnerSettingsView({
                               ? extras.reasoningEffort
                               : prev.reasoningEffort,
                           }));
-                        }}
-                        onReasoningEffortChange={(nextEffort) => {
-                          setDraft((prev) => ({ ...prev, reasoningEffort: nextEffort }));
                         }}
                       />
                       {(() => {

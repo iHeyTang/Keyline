@@ -202,7 +202,7 @@ test("formatReasoningEffortLabel and formatDefaultReasoningEffortLabel stay fait
 
   assert.equal(
     formatDefaultReasoningEffortLabel({ scope: "partner", modelDefaultEffort: "low", locale: "zh" }),
-    "沿用默认（Low）",
+    "默认（Low）",
   );
   assert.equal(
     formatDefaultReasoningEffortLabel({ scope: "partner", engineEffort: "high", modelDefaultEffort: "low", locale: "zh" }),

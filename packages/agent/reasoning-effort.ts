@@ -223,7 +223,7 @@ export function formatDefaultReasoningEffortLabel(params: {
     const label = formatReasoningEffortLabel(params.modelDefaultEffort, locale);
     return params.scope === "engine"
       ? (locale === "en" ? `Model default (${label})` : `引擎默认（${label}）`)
-      : (locale === "en" ? `Default (${label})` : `沿用默认（${label}）`);
+      : (locale === "en" ? `Default (${label})` : `默认（${label}）`);
   }
   return params.scope === "engine"
     ? (locale === "en" ? "Engine default" : "引擎默认")
