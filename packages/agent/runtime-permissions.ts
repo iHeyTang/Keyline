@@ -1618,10 +1618,14 @@ export function classifyAutoApproveGate(input: {
     const hitsSensitiveOrSystem = targets.some((raw) => {
       const clean = raw.trim();
       if (!clean) return false;
-      if (clean === "/" || clean === "~" || clean === "~/" || isSensitiveReadOnlyPath(clean)) return true;
+      const normClean = clean.replace(/\\/g, "/");
+      if (normClean === "/" || normClean === "~" || normClean === "~/" || isSensitiveReadOnlyPath(clean)) return true;
       const abs = input.cwd && !isAbsolute(clean) ? resolve(input.cwd, clean) : resolve(clean);
+      const normAbs = abs.replace(/\\/g, "/");
+      const systemPathRe = /^(?:[a-z]:)?\/(?:etc|system|usr\/local\/bin|library\/launch|windows)(?:\/|$)/i;
       return isSensitiveReadOnlyPath(abs)
-        || /^\/(?:etc|system|usr\/local\/bin|library\/launch)(?:\/|$)/i.test(abs);
+        || systemPathRe.test(normClean)
+        || systemPathRe.test(normAbs);
     });
     if (hitsSensitiveOrSystem) {
       return { tier: "l0_redline", reason: "涉及敏感凭据或受保护系统路径修改" };
