@@ -61,6 +61,7 @@ export interface AutonomousWorkStepRowProps {
   entryWikiReceiptsById?: ReadonlyMap<string, WikiUpdateReceipt[]>;
   wikiLatestSeqByPath?: ReadonlyMap<string, number>;
   wikiMatterSeqsByPath?: ReadonlyMap<string, readonly number[]>;
+  wikiCompact?: boolean;
   wikiActionsDisabled?: boolean;
   matterDocs: readonly MatterDocument[];
   artifactsById: ReadonlyMap<string, Artifact>;
@@ -143,6 +144,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   entryWikiReceiptsById,
   wikiLatestSeqByPath,
   wikiMatterSeqsByPath,
+  wikiCompact,
   wikiActionsDisabled,
   matterDocs,
   artifactsById,
@@ -574,6 +576,7 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
         <InlineTurnWikiReceipts
           receipts={collapsed ? collapsedChainWikiReceipts : roundWikiReceipts}
           matterId={matterId}
+          compact={wikiCompact}
           disabledActions={wikiActionsDisabled}
           onOpenLink={onOpenLink}
           onChanged={onWikiChanged}

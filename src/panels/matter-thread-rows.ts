@@ -29,26 +29,65 @@ export function matterThreadRows(
   const rows: MatterThreadRow[] = [];
   let previousAssistant = false;
   let previousAutonomousGroupId: string | undefined;
+  let activeAutonomousGroupId: string | undefined;
+  let awaitingAssistantAfterUserBubble = includeRoot;
+  const deferredReceipts: MatterThreadRow[] = [];
   let promptId = includeRoot ? rootId : undefined;
   if (includeRoot) rows.push({ key: rootId, promptId, estimate: 94, item: { kind: "initial" } });
+
+  const flushDeferredReceipts = () => {
+    if (deferredReceipts.length === 0) return;
+    rows.push(...deferredReceipts);
+    deferredReceipts.length = 0;
+    previousAssistant = false;
+    previousAutonomousGroupId = undefined;
+  };
+
   for (const item of items) {
     // Decide spacing from the complete visible sequence, before windowing.
     // A mounted sibling can disappear at the edge of the overscan region.
     let assistant = false;
     let currentAutonomousGroupId: string | undefined;
+    let flushAfterCurrentRow = false;
+
     if (item.kind === "gap") {
+      flushDeferredReceipts();
+      activeAutonomousGroupId = undefined;
+      awaitingAssistantAfterUserBubble = false;
       rows.push({ key: "history-gap", estimate: 48, item });
       promptId = undefined;
     } else if (item.kind === "receipt") {
-      rows.push({ key: item.receipt.id, estimate: 56, promptId, item });
+      const isWikiReceipt = item.receipt.kind === "wiki_update" || item.receipt.kind === "wiki_rollback";
+      const receiptRow: MatterThreadRow = {
+        key: item.receipt.id,
+        estimate: isWikiReceipt ? 28 : 56,
+        promptId,
+        item,
+      };
+      // Never splice receipts into the middle of an autonomous work chain (keeps
+      // the vertical timeline rail unbroken and prevents leaks before collapsed tails),
+      // and never split a user prompt bubble from its immediately following reply.
+      if (activeAutonomousGroupId || awaitingAssistantAfterUserBubble) {
+        deferredReceipts.push(receiptRow);
+        continue;
+      }
+      rows.push(receiptRow);
     } else if (item.kind === "entry") {
       const entry = item.entry;
       if (autonomousWork?.foldedTriggerEntryIds.has(entry.id)) continue;
       const placement = autonomousWork?.roundByEntryId.get(entry.id);
       if (placement) {
         const { group, round, role } = placement;
+        if (activeAutonomousGroupId && activeAutonomousGroupId !== group.tailTaskId) {
+          flushDeferredReceipts();
+          activeAutonomousGroupId = undefined;
+        }
+        awaitingAssistantAfterUserBubble = false;
         const collapsed = Boolean(collapsedChains?.has(group.tailTaskId));
-        if (collapsed && role !== "tail") continue;
+        if (collapsed && role !== "tail") {
+          activeAutonomousGroupId = group.tailTaskId;
+          continue;
+        }
         assistant = true;
         currentAutonomousGroupId = group.tailTaskId;
         const continuesSameChain = !collapsed && previousAutonomousGroupId === group.tailTaskId;
@@ -82,19 +121,45 @@ export function matterThreadRows(
             hasNext: false,
           },
         });
+        if (role === "tail") {
+          activeAutonomousGroupId = undefined;
+          flushAfterCurrentRow = true;
+        } else {
+          activeAutonomousGroupId = group.tailTaskId;
+        }
       } else if (entry.kind === "timeline") {
         const event = entry.item;
         const kind = presentations.get(event.id)?.kind;
         if (kind === "hidden") continue;
-        if (kind === "user_bubble") promptId = event.id;
+        if (activeAutonomousGroupId) {
+          flushDeferredReceipts();
+          activeAutonomousGroupId = undefined;
+        }
+        if (kind === "user_bubble") {
+          flushDeferredReceipts();
+          promptId = event.id;
+          awaitingAssistantAfterUserBubble = true;
+        }
         assistant = kind === "followup" || kind === "agent_message";
+        if (assistant) {
+          awaitingAssistantAfterUserBubble = false;
+          flushAfterCurrentRow = true;
+        }
         rows.push({
           key: event.id, promptId, item,
           taskId: assistant ? event.taskId : undefined,
           estimate: kind === "system_notice" ? 36 : kind === "user_bubble" ? 90 : 228,
         });
       } else {
+        if (activeAutonomousGroupId) {
+          flushDeferredReceipts();
+          activeAutonomousGroupId = undefined;
+        }
         assistant = entry.kind !== "run_segment";
+        if (assistant) {
+          awaitingAssistantAfterUserBubble = false;
+          flushAfterCurrentRow = true;
+        }
         rows.push({ key: entry.id, estimate: 218, promptId, item, taskId: entry.kind === "root_report" ? rootId : undefined });
       }
     }
@@ -104,6 +169,10 @@ export function matterThreadRows(
     }
     previousAssistant = assistant;
     previousAutonomousGroupId = currentAutonomousGroupId;
+    if (flushAfterCurrentRow) {
+      flushDeferredReceipts();
+    }
   }
+  flushDeferredReceipts();
   return rows;
 }

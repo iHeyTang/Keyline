@@ -9,7 +9,6 @@ import {
   createWikiDiffLoader,
   isMatchingPendingRollbackConflict,
   isUnsupportedScopedRollbackError,
-  type MatterAsyncWikiStatus,
   type MatterThreadReceipt,
   type MatterWikiReceiptFile,
   type PendingWikiRollbackConflict,
@@ -433,11 +432,15 @@ function WikiReceiptDiffModal({
 export function MatterThreadReceiptRow({
   receipt,
   matterId,
+  compact,
+  disabledActions,
   onOpenLink,
   onChanged,
 }: {
   receipt: MatterThreadReceipt;
   matterId: string;
+  compact?: boolean;
+  disabledActions?: boolean;
   onOpenLink: (url: string) => void;
   onChanged?: () => void;
 }) {
@@ -458,22 +461,27 @@ export function MatterThreadReceiptRow({
 
   if (receipt.kind === "wiki_rollback") {
     const label = receipt.paths.length > 0
-      ? tr("已撤销项目资料库改动（{files}）", "Reverted Project Library changes ({files})", {
+      ? tr("已撤销资料库改动（{files}）", "Reverted library changes ({files})", {
         files: receipt.paths.join(" · "),
       })
-      : tr("已撤销项目资料库改动", "Reverted Project Library changes");
+      : tr("已撤销资料库改动", "Reverted library changes");
     return (
-      <div className="pp-thread-receipt" data-kind="wiki_rollback" role="status">
-        <div className="pp-thread-receipt-row">
-          <div className="pp-thread-receipt-lead">
-            <span className="pp-thread-receipt-icon" data-tone="muted" aria-hidden="true">
-              <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+      <div
+        className="pp-inline-wiki-strip pp-stream-wiki-strip"
+        data-kind="wiki_rollback"
+        data-compact={compact || undefined}
+        role="status"
+      >
+        <div className="pp-inline-wiki-row">
+          <div className="pp-inline-wiki-lead">
+            <span className="pp-inline-wiki-icon" data-tone="muted" aria-hidden="true">
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M3.5 6.5h6a3.5 3.5 0 1 1 0 7H7" />
                 <path d="M6 4 3.5 6.5 6 9" />
               </svg>
             </span>
-            <span className="pp-thread-receipt-text">{label}</span>
-            <time className="pp-thread-receipt-time">{formatReceiptTime(receipt.at, tr)}</time>
+            <span className="pp-inline-wiki-label">{label}</span>
+            <time className="pp-inline-wiki-time">{formatReceiptTime(receipt.at, tr)}</time>
           </div>
         </div>
       </div>
@@ -518,6 +526,7 @@ export function MatterThreadReceiptRow({
               <button
                 type="button"
                 className="pp-auto-inline-link"
+                disabled={disabledActions}
                 data-browser-link-href={browserLinkHref(resultLink)}
                 onClick={() => onOpenLink(resultLink)}
               >
@@ -526,25 +535,36 @@ export function MatterThreadReceiptRow({
             )}
             <time className="pp-thread-receipt-time">{formatReceiptTime(receipt.at, tr)}</time>
           </div>
-          <div className="pp-thread-receipt-actions">
-            <button
-              type="button"
-              className="pp-thread-receipt-btn"
-              onClick={() => setModalOpen(true)}
-            >
-              {tr("查看详情", "Details")}
-            </button>
-          </div>
+          {!disabledActions && (
+            <div className="pp-thread-receipt-actions">
+              <button
+                type="button"
+                className="pp-thread-receipt-btn"
+                onClick={() => setModalOpen(true)}
+              >
+                {tr("查看详情", "Details")}
+              </button>
+            </div>
+          )}
         </div>
         {detailModalNode && (typeof document !== "undefined" ? createPortal(detailModalNode, document.body) : detailModalNode)}
       </div>
     );
   }
 
-  // kind === "wiki_update"
-  const primary = receipt.files[0]!;
+  // kind === "wiki_update" — quiet borderless micro-strip flowing naturally in the thread
+  const primary = receipt.files[0];
+  if (!primary) return null;
   const totalAdded = receipt.files.reduce((sum, f) => sum + f.added, 0);
   const totalRemoved = receipt.files.reduce((sum, f) => sum + f.removed, 0);
+  const isAllCurator = receipt.revisions.length > 0
+    && receipt.revisions.every((r) => r.actorType === "curator");
+  const isUserApproved = receipt.revisions.some((r) => r.actorType === "user");
+  const leadLabel = isAllCurator
+    ? tr("后台已自动沉淀", "Auto-curated library")
+    : isUserApproved
+      ? tr("已写入资料库", "Applied to library")
+      : tr("已更新资料库", "Updated library");
 
   const diffModalNode = openWikiModalReceipt ? (
     <WikiReceiptDiffModal
@@ -555,28 +575,39 @@ export function MatterThreadReceiptRow({
   ) : null;
 
   return (
-    <div className="pp-thread-receipt" data-kind="wiki_update" role="status">
-      <div className="pp-thread-receipt-row">
-        <div className="pp-thread-receipt-lead">
-          <span className="pp-thread-receipt-icon" data-tone="ok" aria-hidden="true">
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3.5 8.5 6.5 11.5 12.5 5" />
-            </svg>
+    <div
+      className="pp-inline-wiki-strip pp-stream-wiki-strip"
+      data-kind="wiki_update"
+      data-source={isAllCurator ? "curator" : "other"}
+      data-compact={compact || undefined}
+      role="status"
+    >
+      <div className="pp-inline-wiki-row">
+        <div className="pp-inline-wiki-lead">
+          <span className="pp-inline-wiki-icon" aria-hidden="true">
+            {isAllCurator ? (
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M8 2.2 9.4 6.1l3.9 1.4-3.9 1.4L8 12.8 6.6 8.9 2.7 7.5l3.9-1.4L8 2.2Z" />
+              </svg>
+            ) : (
+              <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3.5 8.5 6.5 11.5 12.5 5" />
+              </svg>
+            )}
           </span>
-          <span className="pp-thread-receipt-text">
-            {tr("已更新项目资料库", "Updated Project Library")}
-          </span>
+          <span className="pp-inline-wiki-label">{leadLabel}</span>
           <button
             type="button"
-            className="pp-thread-receipt-file-link"
+            className="pp-inline-wiki-file"
             title={primary.path}
+            disabled={disabledActions}
             onClick={() => onOpenLink(buildWikiUrl(receipt.projectId, primary.path))}
           >
             {primary.path}
           </button>
-          <span className="pp-staged-ver-pill">v{primary.lastSeq}</span>
+          <span className="pp-inline-wiki-ver">v{primary.lastSeq}</span>
           {receipt.files.length > 1 && (
-            <span className="pp-thread-receipt-extra">
+            <span className="pp-inline-wiki-extra">
               {tr("等 {count} 个文档", "+{more} more", {
                 count: receipt.files.length,
                 more: receipt.files.length - 1,
@@ -584,7 +615,7 @@ export function MatterThreadReceiptRow({
             </span>
           )}
           {receipt.revisionCount > 1 && (
-            <span className="pp-thread-receipt-extra">
+            <span className="pp-inline-wiki-extra">
               {tr("{count} 次修订", "{count} revisions", { count: receipt.revisionCount })}
             </span>
           )}
@@ -594,36 +625,39 @@ export function MatterThreadReceiptRow({
               {totalRemoved > 0 && <span className="pp-staged-stat-del">-{totalRemoved}</span>}
             </span>
           )}
-          <time className="pp-thread-receipt-time">{formatReceiptTime(receipt.at, tr)}</time>
+          <time className="pp-inline-wiki-time">{formatReceiptTime(receipt.at, tr)}</time>
         </div>
 
-        <div className="pp-thread-receipt-actions">
-          <button
-            type="button"
-            className="pp-thread-receipt-btn"
-            onClick={() => setOpenWikiModalReceipt(receipt)}
-          >
-            {tr("查看变更", "View Diff")}
-          </button>
-          {receipt.isLatestWikiGroup && (
+        {!disabledActions && (
+          <div className="pp-inline-wiki-actions">
             <button
               type="button"
-              className="pp-thread-receipt-btn"
-              disabled={rollback.undoBusy}
-              onClick={() => { void rollback.runPreflightUndo(); }}
+              className="pp-inline-wiki-action"
+              onClick={() => setOpenWikiModalReceipt(receipt)}
             >
-              {rollback.undoBusy ? tr("撤销中…", "Reverting…") : tr("撤销改动", "Revert")}
+              {tr("查看变更", "View diff")}
             </button>
-          )}
-        </div>
+            {receipt.isLatestWikiGroup && (
+              <button
+                type="button"
+                className="pp-inline-wiki-action"
+                data-destructive=""
+                disabled={rollback.undoBusy}
+                onClick={() => { void rollback.runPreflightUndo(); }}
+              >
+                {rollback.undoBusy ? tr("撤销中…", "Reverting…") : tr("撤销", "Revert")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {rollback.statusError && (
+      {rollback.statusError && !disabledActions && (
         <div className="pp-thread-receipt-error">{rollback.statusError}</div>
       )}
 
-      {rollback.conflictPaths && rollback.conflictPaths.length > 0 && (
-        <div className="pp-thread-receipt-conflict">
+      {rollback.conflictPaths && rollback.conflictPaths.length > 0 && !disabledActions && (
+        <div className="pp-inline-wiki-conflict">
           <span>
             {tr(
               "以下文档在之后有更新改动：{files}。仍要强制恢复到此次改动前的版本吗？",
@@ -631,11 +665,20 @@ export function MatterThreadReceiptRow({
               { files: rollback.conflictPaths.join(", ") },
             )}
           </span>
-          <div className="pp-thread-receipt-actions">
-            <button type="button" className="pp-thread-receipt-btn" disabled={rollback.undoBusy} onClick={() => { void rollback.runForceRestore(); }}>
+          <div className="pp-inline-wiki-actions">
+            <button
+              type="button"
+              className="pp-thread-receipt-btn"
+              disabled={rollback.undoBusy}
+              onClick={() => { void rollback.runForceRestore(); }}
+            >
               {tr("确认强制恢复", "Force Restore")}
             </button>
-            <button type="button" className="pp-thread-receipt-btn" onClick={rollback.clearConflict}>
+            <button
+              type="button"
+              className="pp-thread-receipt-btn"
+              onClick={rollback.clearConflict}
+            >
               {tr("取消", "Cancel")}
             </button>
           </div>
@@ -827,284 +870,5 @@ export function InlineTurnWikiReceipts({
         />
       ))}
     </div>
-  );
-}
-
-/**
- * Lightweight composer dock for asynchronous / background Project Library activity
- * (auto-curation in progress, completed curator updates, approved proposals, rollbacks).
- * Replaces full-width mid-thread banners so async writes never interrupt live dialogue.
- */
-export function MatterWikiStatusDock({
-  status,
-  matterId,
-  dismissedSeq = 0,
-  className,
-  compact,
-  onDismiss,
-  onOpenLink,
-  onOpenWikiSidebar,
-  onChanged,
-}: {
-  status: MatterAsyncWikiStatus | null;
-  matterId: string;
-  dismissedSeq?: number;
-  className?: string;
-  compact?: boolean;
-  onDismiss?: (seq: number) => void;
-  onOpenLink: (url: string) => void;
-  onOpenWikiSidebar?: () => void;
-  onChanged?: () => void;
-}) {
-  const { tr } = useI18n();
-  const [openModalReceipt, setOpenModalReceipt] = useState<WikiUpdateReceipt | null>(null);
-
-  const latestReceipt = status?.latestReceipt;
-  const activeUpdateReceipt = latestReceipt?.kind === "wiki_update" ? latestReceipt : null;
-  const rollback = useScopedWikiRollback({
-    projectId: activeUpdateReceipt?.projectId ?? status?.projectId ?? "",
-    matterId,
-    receiptId: activeUpdateReceipt?.id ?? "",
-    seqs: activeUpdateReceipt ? activeUpdateReceipt.revisions.map((r) => r.seq) : [],
-    onChanged,
-  });
-
-  useEffect(() => {
-    setOpenModalReceipt(null);
-  }, [matterId, status?.projectId]);
-
-  const diffModalNode = openModalReceipt ? (
-    <WikiReceiptDiffModal
-      receipt={openModalReceipt}
-      onOpenLink={onOpenLink}
-      onClose={() => setOpenModalReceipt(null)}
-    />
-  ) : null;
-  const modalPortal = diffModalNode
-    ? (typeof document !== "undefined" ? createPortal(diffModalNode, document.body) : diffModalNode)
-    : null;
-
-  if (!status) return modalPortal;
-  const hasVisibleReceipt = Boolean(latestReceipt && status.latestAsyncSeq > dismissedSeq);
-  if (!status.curating && !hasVisibleReceipt) return modalPortal;
-
-  if (status.curating) {
-    return (
-      <>
-        <section
-          className={`pp-wiki-async-dock${className ? ` ${className}` : ""}`}
-          data-state="curating"
-          data-compact={compact || undefined}
-          role="status"
-          aria-live="polite"
-          aria-label={tr("后台资料库沉淀状态", "Background library curation status")}
-        >
-          <div className="pp-wiki-async-bar">
-            <div className="pp-wiki-async-lead">
-              <span className="pp-wiki-async-dot" aria-hidden="true" />
-              <span className="pp-wiki-async-label">
-                {tr("正在后台沉淀项目资料…", "Curating project library in background…")}
-              </span>
-            </div>
-            {onOpenWikiSidebar && (
-              <div className="pp-wiki-async-actions">
-                <button
-                  type="button"
-                  className="pp-async-cmd-btn"
-                  onClick={onOpenWikiSidebar}
-                >
-                  {tr("资料库", "Library")}
-                </button>
-              </div>
-            )}
-          </div>
-        </section>
-        {modalPortal}
-      </>
-    );
-  }
-
-  if (!latestReceipt) return modalPortal;
-
-  if (latestReceipt.kind === "wiki_rollback") {
-    const label = latestReceipt.paths.length > 0
-      ? tr("已撤销项目资料库改动（{files}）", "Reverted library changes ({files})", {
-          files: latestReceipt.paths.join(" · "),
-        })
-      : tr("已撤销项目资料库改动", "Reverted library changes");
-    return (
-      <>
-        <section
-          className={`pp-wiki-async-dock${className ? ` ${className}` : ""}`}
-          data-state="wiki_rollback"
-          data-compact={compact || undefined}
-          role="status"
-          aria-live="polite"
-          aria-label={tr("资料库撤销通知", "Library revert notice")}
-        >
-          <div className="pp-wiki-async-bar">
-            <div className="pp-wiki-async-lead">
-              <span className="pp-wiki-async-icon" data-tone="muted" aria-hidden="true">
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3.5 6.5h6a3.5 3.5 0 1 1 0 7H7" />
-                  <path d="M6 4 3.5 6.5 6 9" />
-                </svg>
-              </span>
-              <span className="pp-wiki-async-label">{label}</span>
-              <time className="pp-wiki-async-time">{formatReceiptTime(latestReceipt.at, tr)}</time>
-            </div>
-            <div className="pp-wiki-async-actions">
-              {onOpenWikiSidebar && (
-                <button type="button" className="pp-async-cmd-btn" onClick={onOpenWikiSidebar}>
-                  {tr("资料库", "Library")}
-                </button>
-              )}
-              {onDismiss && (
-                <button
-                  type="button"
-                  className="pp-wiki-async-dismiss"
-                  aria-label={tr("关闭提示", "Dismiss")}
-                  title={tr("关闭提示", "Dismiss")}
-                  onClick={() => onDismiss(status.latestAsyncSeq)}
-                >
-                  <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                    <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
-                  </svg>
-                </button>
-              )}
-            </div>
-          </div>
-        </section>
-        {modalPortal}
-      </>
-    );
-  }
-
-  // latestReceipt.kind === "wiki_update"
-  const primary = latestReceipt.files[0];
-  if (!primary) return modalPortal;
-  const totalAdded = latestReceipt.files.reduce((sum, f) => sum + f.added, 0);
-  const totalRemoved = latestReceipt.files.reduce((sum, f) => sum + f.removed, 0);
-  const isAllCurator = latestReceipt.revisions.length > 0
-    && latestReceipt.revisions.every((r) => r.actorType === "curator");
-  const isUserApproved = latestReceipt.revisions.some((r) => r.actorType === "user");
-  const leadLabel = isAllCurator
-    ? tr("后台已自动沉淀", "Auto-curated library")
-    : isUserApproved
-      ? tr("已写入项目资料库", "Applied to library")
-      : tr("已更新项目资料库", "Updated library");
-
-  return (
-    <>
-      <section
-        className={`pp-wiki-async-dock${className ? ` ${className}` : ""}`}
-        data-state="wiki_update"
-        data-source={isAllCurator ? "curator" : "other"}
-        data-compact={compact || undefined}
-        role="status"
-        aria-live="polite"
-        aria-label={tr("项目资料库异步更新通知", "Asynchronous project library update notice")}
-      >
-        <div className="pp-wiki-async-bar">
-          <div className="pp-wiki-async-lead">
-            <span className="pp-wiki-async-icon" data-tone="ok" aria-hidden="true">
-              {isAllCurator ? (
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M8 2.2 9.4 6.1l3.9 1.4-3.9 1.4L8 12.8 6.6 8.9 2.7 7.5l3.9-1.4L8 2.2Z" />
-                </svg>
-              ) : (
-                <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M3.5 8.5 6.5 11.5 12.5 5" />
-                </svg>
-              )}
-            </span>
-            <span className="pp-wiki-async-label">{leadLabel}</span>
-            <button
-              type="button"
-              className="pp-wiki-async-file"
-              title={primary.path}
-              onClick={() => onOpenLink(buildWikiUrl(latestReceipt.projectId, primary.path))}
-            >
-              {primary.path}
-            </button>
-            <span className="pp-staged-ver-pill">v{primary.lastSeq}</span>
-            {latestReceipt.files.length > 1 && (
-              <span className="pp-wiki-async-extra">
-                {tr("等 {count} 个文档", "+{more} more", {
-                  count: latestReceipt.files.length,
-                  more: latestReceipt.files.length - 1,
-                })}
-              </span>
-            )}
-            {(totalAdded > 0 || totalRemoved > 0) && (
-              <span className="pp-staged-diff-stat">
-                {totalAdded > 0 && <span className="pp-staged-stat-add">+{totalAdded}</span>}
-                {totalRemoved > 0 && <span className="pp-staged-stat-del">-{totalRemoved}</span>}
-              </span>
-            )}
-            <time className="pp-wiki-async-time">{formatReceiptTime(latestReceipt.at, tr)}</time>
-          </div>
-
-          <div className="pp-wiki-async-actions">
-            <button
-              type="button"
-              className="pp-async-cmd-btn"
-              onClick={() => setOpenModalReceipt(latestReceipt)}
-            >
-              {tr("查看变更", "View Diff")}
-            </button>
-            {latestReceipt.isLatestWikiGroup && (
-              <button
-                type="button"
-                className="pp-async-cmd-btn"
-                data-destructive=""
-                disabled={rollback.undoBusy}
-                onClick={() => { void rollback.runPreflightUndo(); }}
-              >
-                {rollback.undoBusy ? tr("撤销中…", "Reverting…") : tr("撤销", "Revert")}
-              </button>
-            )}
-            {onDismiss && (
-              <button
-                type="button"
-                className="pp-wiki-async-dismiss"
-                aria-label={tr("关闭提示", "Dismiss")}
-                title={tr("关闭提示", "Dismiss")}
-                onClick={() => onDismiss(status.latestAsyncSeq)}
-              >
-                <svg width="12" height="12" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                  <path d="M3.5 3.5l7 7M10.5 3.5l-7 7" />
-                </svg>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {rollback.statusError && (
-          <div className="pp-wiki-async-error">{rollback.statusError}</div>
-        )}
-
-        {rollback.conflictPaths && rollback.conflictPaths.length > 0 && (
-          <div className="pp-wiki-async-conflict">
-            <span>
-              {tr(
-                "以下文档在之后有更新改动：{files}。仍要强制恢复到此次改动前的版本吗？",
-                "Newer revisions modified: {files}. Force restore to the state before this change?",
-                { files: rollback.conflictPaths.join(", ") },
-              )}
-            </span>
-            <div className="pp-wiki-async-actions">
-              <button type="button" className="pp-async-cmd-btn" data-destructive="" disabled={rollback.undoBusy} onClick={() => { void rollback.runForceRestore(); }}>
-                {tr("确认强制恢复", "Force Restore")}
-              </button>
-              <button type="button" className="pp-async-cmd-btn" onClick={rollback.clearConflict}>
-                {tr("取消", "Cancel")}
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-      {modalPortal}
-    </>
   );
 }

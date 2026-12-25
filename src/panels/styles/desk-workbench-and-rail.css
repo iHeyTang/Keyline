@@ -8590,7 +8590,7 @@
   text-align: center;
 }
 
-/* Inline Chronological Thread Receipts (Wiki updates & executed staged actions) */
+/* Inline Chronological Thread Receipts (executed staged actions) */
 .pp-thread-receipt {
   box-sizing: border-box;
   width: 100%;
@@ -8601,12 +8601,6 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-}
-
-.pp-thread-receipt[data-kind="wiki_rollback"] {
-  background: transparent;
-  border-style: dashed;
-  padding: 5px 10px;
 }
 
 .pp-thread-receipt-row {
@@ -8637,35 +8631,9 @@
   color: var(--keyline-status-success, #16a34a);
 }
 
-.pp-thread-receipt-icon[data-tone="muted"] {
-  color: var(--pp-ink-faint);
-}
-
 .pp-thread-receipt-text {
   font-size: 12px;
   color: var(--keyline-text-secondary);
-}
-
-.pp-thread-receipt-file-link {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-family: var(--keyline-font-mono);
-  font-size: 11.5px;
-  font-weight: var(--keyline-font-weight-medium, 500);
-  color: var(--keyline-text-primary);
-  cursor: pointer;
-}
-
-.pp-thread-receipt-file-link:hover {
-  color: var(--keyline-accent);
-  text-decoration: underline;
-}
-
-.pp-thread-receipt-extra {
-  font-size: 11.5px;
-  color: var(--pp-ink-faint);
 }
 
 .pp-thread-receipt-time {
@@ -8705,18 +8673,6 @@
   cursor: default;
 }
 
-.pp-thread-receipt-conflict {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding-top: 6px;
-  border-top: 1px solid var(--pp-hairline);
-  font-size: 11.5px;
-  color: var(--keyline-status-warning, #b45309);
-}
-
 .pp-thread-receipt-error {
   font-size: 11.5px;
   color: var(--keyline-status-error, #dc2626);
@@ -8741,9 +8697,9 @@
 }
 
 /* ============================================================================
-   Dual-Track Project Library Updates
-   1) Turn-attached quiet borderless micro-strip for explicit partner writes
-   2) Composer-dock lightweight status bar for background async curation
+   Quiet Borderless Project Library Micro-Strips
+   1) Turn-attached micro-strip for explicit partner writes (InlineTurnWikiReceipts)
+   2) Chronological stream micro-strip for background auto-curation / rollbacks
    ============================================================================ */
 
 .pp-inline-wiki-stack {
@@ -8767,6 +8723,17 @@
   max-width: 100%;
   padding: 1px 0;
   color: var(--pp-ink-faint);
+}
+
+.pp-stream-wiki-strip {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0;
+  padding-inline-start: 20px;
+}
+
+.pp-task-thread-col[data-compact-stream="true"] .pp-stream-wiki-strip {
+  padding-inline-start: 14px;
 }
 
 .pp-inline-wiki-row {
@@ -8799,10 +8766,20 @@
   opacity: 0.85;
 }
 
+.pp-inline-wiki-icon[data-tone="muted"] {
+  color: var(--pp-ink-faint);
+  opacity: 0.85;
+}
+
 .pp-inline-wiki-label {
   font-size: 11.5px;
   color: var(--pp-ink-faint);
   white-space: nowrap;
+}
+
+.pp-stream-wiki-strip[data-kind="wiki_rollback"] .pp-inline-wiki-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .pp-inline-wiki-file {
@@ -8821,9 +8798,13 @@
   transition: color 120ms ease;
 }
 
-.pp-inline-wiki-file:hover {
+.pp-inline-wiki-file:hover:not(:disabled) {
   color: var(--keyline-accent);
   text-decoration: underline;
+}
+
+.pp-inline-wiki-file:disabled {
+  cursor: default;
 }
 
 .pp-inline-wiki-file:focus-visible {
@@ -8839,9 +8820,11 @@
   font-variant-numeric: tabular-nums;
 }
 
-.pp-inline-wiki-extra {
+.pp-inline-wiki-extra,
+.pp-inline-wiki-time {
   font-size: 11px;
   color: var(--pp-ink-faint);
+  white-space: nowrap;
 }
 
 .pp-inline-wiki-actions {
@@ -8860,8 +8843,19 @@
 }
 
 .pp-inline-wiki-conflict .pp-inline-wiki-actions::before,
-.pp-inline-wiki-stack[data-compact="true"] .pp-inline-wiki-actions::before {
+.pp-inline-wiki-stack[data-compact="true"] .pp-inline-wiki-actions::before,
+.pp-inline-wiki-strip[data-compact="true"] .pp-inline-wiki-actions::before {
   display: none;
+}
+
+.pp-inline-wiki-stack[data-compact="true"] .pp-inline-wiki-row > .pp-inline-wiki-actions,
+.pp-inline-wiki-strip[data-compact="true"] .pp-inline-wiki-row > .pp-inline-wiki-actions {
+  margin-inline-start: -4px;
+}
+
+.pp-inline-wiki-stack[data-compact="true"] .pp-inline-wiki-row > .pp-inline-wiki-actions .pp-inline-wiki-action,
+.pp-inline-wiki-strip[data-compact="true"] .pp-inline-wiki-row > .pp-inline-wiki-actions .pp-inline-wiki-action {
+  padding: 1px 4px;
 }
 
 .pp-inline-wiki-action {
@@ -8920,209 +8914,6 @@
   word-break: break-word;
 }
 
-/* Composer Dock for Asynchronous / Background Project Library Status */
-.pp-wiki-async-dock {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  min-width: 0;
-  border-radius: 12px;
-  border: 1px solid var(--pp-hairline);
-  background: var(--pp-surface-subtle);
-  overflow: hidden;
-  box-sizing: border-box;
-}
-
-.pp-wiki-async-dock[data-state="curating"] {
-  border-color: color-mix(in srgb, var(--keyline-status-info, #3b82f6) 24%, transparent);
-  background: color-mix(in srgb, var(--keyline-status-info, #3b82f6) 4.5%, var(--pp-paper-bg));
-}
-
-.pp-wiki-async-dock[data-state="wiki_update"] {
-  border-color: color-mix(in srgb, var(--keyline-status-success, #16a34a) 24%, var(--pp-hairline));
-  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 4%, var(--pp-paper-bg));
-}
-
-.pp-wiki-async-dock[data-state="wiki_rollback"] {
-  border-style: dashed;
-  background: transparent;
-}
-
-.pp-wiki-async-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px 8px;
-  padding: 5px 8px 5px 11px;
-  min-height: 32px;
-  min-width: 0;
-  max-width: 100%;
-  box-sizing: border-box;
-  flex-wrap: wrap;
-}
-
-.pp-wiki-async-lead {
-  flex: 1 1 180px;
-  min-width: 0;
-  max-width: 100%;
-  display: flex;
-  align-items: center;
-  gap: 5px 6px;
-  flex-wrap: wrap;
-}
-
-.pp-wiki-async-dot {
-  position: relative;
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
-}
-
-.pp-wiki-async-dot::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--keyline-status-info-dot, var(--keyline-status-info, #3b82f6));
-  opacity: 0;
-  animation: pp-project-dot-pulse 1.9s cubic-bezier(0.22, 1, 0.36, 1) infinite;
-  pointer-events: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pp-wiki-async-dot::after {
-    animation: none;
-    opacity: 0;
-  }
-}
-
-.pp-wiki-async-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.pp-wiki-async-icon[data-tone="ok"] {
-  color: var(--keyline-status-success, #16a34a);
-}
-
-.pp-wiki-async-icon[data-tone="muted"] {
-  color: var(--pp-ink-faint);
-}
-
-.pp-wiki-async-label {
-  font-size: 12px;
-  font-weight: var(--keyline-font-weight-medium, 500);
-  color: var(--keyline-text-secondary);
-  white-space: nowrap;
-}
-
-.pp-wiki-async-dock[data-compact="true"] .pp-wiki-async-label {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.pp-wiki-async-dock[data-state="curating"] .pp-wiki-async-label {
-  color: var(--keyline-text-primary);
-}
-
-.pp-wiki-async-file {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-family: var(--keyline-font-mono);
-  font-size: 11.5px;
-  font-weight: var(--keyline-font-weight-medium, 500);
-  color: var(--keyline-text-primary);
-  cursor: pointer;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  text-align: left;
-  transition: color 120ms ease;
-}
-
-.pp-wiki-async-file:hover {
-  color: var(--keyline-accent);
-  text-decoration: underline;
-}
-
-.pp-wiki-async-file:focus-visible {
-  background-color: var(--keyline-state-focus);
-  color: var(--keyline-text-primary);
-  border-radius: 4px;
-}
-
-.pp-wiki-async-extra,
-.pp-wiki-async-time {
-  font-size: 11px;
-  color: var(--pp-ink-faint);
-  white-space: nowrap;
-}
-
-.pp-wiki-async-actions {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
-.pp-wiki-async-dismiss {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--pp-ink-faint);
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition: background-color 120ms ease, color 120ms ease;
-}
-
-.pp-wiki-async-dismiss:hover {
-  background: var(--pp-surface-subtle);
-  color: var(--keyline-text-primary);
-}
-
-.pp-wiki-async-dismiss:focus-visible {
-  background-color: var(--keyline-state-focus);
-  color: var(--keyline-text-primary);
-}
-
-.pp-wiki-async-error {
-  padding: 0 11px 7px;
-  font-size: 11.5px;
-  color: var(--keyline-status-error, #dc2626);
-}
-
-.pp-wiki-async-conflict {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 7px 11px;
-  border-top: 1px solid var(--pp-hairline);
-  background: var(--keyline-status-warning-bg, rgba(245, 158, 11, 0.1));
-  font-size: 11.5px;
-  color: #92400e;
-}
-
-.pp-wiki-async-conflict > span {
-  flex: 1 1 180px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
-}
-
 .pp-wiki-diff-segments {
   display: flex;
   flex-direction: column;
@@ -9142,22 +8933,19 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-keyline-appearance="light"]) .pp-inline-wiki-icon,
-  :root:not([data-keyline-appearance="light"]) .pp-wiki-async-icon[data-tone="ok"],
+  :root:not([data-keyline-appearance="light"]) .pp-inline-wiki-icon:not([data-tone="muted"]),
   :root:not([data-keyline-appearance="light"]) .pp-staged-stat-add {
     color: #4ade80;
   }
   :root:not([data-keyline-appearance="light"]) .pp-staged-stat-del {
     color: #f87171;
   }
-  :root:not([data-keyline-appearance="light"]) .pp-inline-wiki-conflict,
-  :root:not([data-keyline-appearance="light"]) .pp-wiki-async-conflict {
+  :root:not([data-keyline-appearance="light"]) .pp-inline-wiki-conflict {
     color: #fcd34d;
   }
 }
 
-:root[data-keyline-appearance="dark"] .pp-inline-wiki-icon,
-:root[data-keyline-appearance="dark"] .pp-wiki-async-icon[data-tone="ok"],
+:root[data-keyline-appearance="dark"] .pp-inline-wiki-icon:not([data-tone="muted"]),
 :root[data-keyline-appearance="dark"] .pp-staged-stat-add {
   color: #4ade80;
 }
@@ -9166,7 +8954,6 @@
   color: #f87171;
 }
 
-:root[data-keyline-appearance="dark"] .pp-inline-wiki-conflict,
-:root[data-keyline-appearance="dark"] .pp-wiki-async-conflict {
+:root[data-keyline-appearance="dark"] .pp-inline-wiki-conflict {
   color: #fcd34d;
 }

@@ -230,14 +230,20 @@ export interface MatterAsyncWikiStatus {
   matterRevisionCount: number;
   /** Highest revision seq among async/rollback receipts (0 when only curating). */
   latestAsyncSeq: number;
+  /** Highest active (non-rolled-back) async wiki_update revision seq (0 if none or all reverted). */
+  latestActiveAsyncUpdateSeq?: number;
 }
 
 export interface MatterWikiPresentationModel {
   /** Explicit partner writes (`actorType === "agent"`) attached to their owning turn entry ID. */
   inlineByEntryId: Map<string, WikiUpdateReceipt[]>;
-  /** Background/async wiki status surfaced above the composer & on the right sidebar Wiki tab. */
+  /** Background/async wiki status summary surfaced on the right sidebar Wiki tab. */
   asyncStatus: MatterAsyncWikiStatus | null;
-  /** Non-wiki executed staged actions that remain interleaved in the conversation stream. */
+  /**
+   * Chronological stream receipts rendered inline in the conversation flow:
+   * background/async wiki updates & rollbacks (borderless micro-strips) plus
+   * non-wiki executed staged actions.
+   */
   streamReceipts: MatterThreadReceipt[];
   /** Active (non-rolled-back) wiki revision count for this matter. */
   matterUpdateCount: number;
@@ -504,13 +510,11 @@ export function summarizeMatterWikiSidebarBadge(input: {
 }): MatterWikiSidebarSummary {
   const { revisions, presentation, dismissedAsyncSeq = 0 } = input;
   if (presentation) {
-    const latestReceipt = presentation.asyncStatus?.latestReceipt;
-    const latestAsyncSeq = presentation.asyncStatus?.latestAsyncSeq ?? 0;
-    const hasUnreadAsyncUpdate = Boolean(
-      latestReceipt
-      && latestReceipt.kind === "wiki_update"
-      && latestAsyncSeq > dismissedAsyncSeq,
-    );
+    const asyncStatus = presentation.asyncStatus;
+    const latestAsyncSeq = asyncStatus?.latestAsyncSeq ?? 0;
+    const latestActiveAsyncUpdateSeq = asyncStatus?.latestActiveAsyncUpdateSeq
+      ?? (asyncStatus?.latestReceipt?.kind === "wiki_update" ? latestAsyncSeq : 0);
+    const hasUnreadAsyncUpdate = latestActiveAsyncUpdateSeq > 0 && latestActiveAsyncUpdateSeq > dismissedAsyncSeq;
     return {
       matterUpdateCount: presentation.matterUpdateCount,
       latestAsyncSeq,
@@ -544,15 +548,16 @@ export function summarizeMatterWikiSidebarBadge(input: {
 }
 
 /**
- * Dual-track Project Library presentation model (Scheme A):
+ * Dual-track Project Library presentation model:
  * - Track 1 (Turn-inline explicit writes): Partner-authored `actorType === "agent"`
  *   revisions are matched by `runId` / `taskId` to their owning turn entry so they
  *   render as quiet borderless strips inside that turn/autonomous step — never
  *   breaking vertical autonomous chains or jumping ahead of a streaming turn.
- * - Track 2 (Task-level async status dock): Background auto-curation (`curator`),
- *   approved staged proposals (`user`), rollbacks (`rollback`), and unattributed
- *   mutations stay out of the conversation stream and surface in the lightweight
- *   composer status dock + right sidebar Wiki tab.
+ * - Track 2 (Chronological stream micro-strips + right-sidebar badge): Background
+ *   auto-curation (`curator`), approved staged proposals (`user`), rollbacks
+ *   (`rollback`), and unattributed mutations flow naturally inside `streamReceipts`
+ *   as quiet borderless single-line strips (never pinned above the composer), while
+ *   `asyncStatus` feeds the right sidebar Wiki tab's status dot & badge.
  * - Non-wiki executed `staged_action` receipts remain in `streamReceipts`.
  */
 export function partitionMatterWikiReceipts(input: {
@@ -688,6 +693,7 @@ export function partitionMatterWikiReceipts(input: {
   }
 
   const explicitRevsByEntryId = new Map<string, WikiRevisionRecord[]>();
+  const explicitSeqs: number[] = [];
   const asyncRevisions: WikiRevisionRecord[] = [];
 
   for (const rev of sortedRevs) {
@@ -701,13 +707,15 @@ export function partitionMatterWikiReceipts(input: {
         const list = explicitRevsByEntryId.get(ownerEntryId) ?? [];
         list.push(rev);
         explicitRevsByEntryId.set(ownerEntryId, list);
+        explicitSeqs.push(rev.seq);
         continue;
       }
       // If older pages or a middle pagination gap are unloaded, keep turn-bound
-      // agent writes from those unloaded slices out of the async dock until loaded.
+      // agent writes from those unloaded slices out of the async stream until loaded.
       const inEarlierUnloadedSlice = hasUnloadedHistory && earliestLoadedEntryAt > 0 && rev.createdAt < earliestLoadedEntryAt;
       const inGapUnloadedSlice = Boolean(gap && rev.createdAt >= gap.since && rev.createdAt < gap.until);
       if ((runKey || taskKey) && (inEarlierUnloadedSlice || inGapUnloadedSlice)) {
+        explicitSeqs.push(rev.seq);
         continue;
       }
       asyncRevisions.push(rev);
@@ -730,7 +738,26 @@ export function partitionMatterWikiReceipts(input: {
     }
   }
 
-  // Build Track 2 async/rollback receipt groups
+  const sortedTurnTimes = entries
+    .map((e) => e.at)
+    .filter((t): t is number => typeof t === "number" && Number.isFinite(t) && t > 0)
+    .sort((a, b) => a - b);
+
+  const paginationRegion = (at: number): number => {
+    if (actionWindowPredicate && !actionWindowPredicate(at)) return -1;
+    if (gap) return at < gap.since ? 1 : 2;
+    return 0;
+  };
+  const hasInterveningExplicitSeq = (prevSeq: number, nextSeq: number): boolean => {
+    for (const s of explicitSeqs) {
+      if (s > prevSeq && s < nextSeq) return true;
+      if (s >= nextSeq) break;
+    }
+    return false;
+  };
+
+  // Build Track 2 async/rollback receipt groups without crossing turn, Track 1,
+  // actorType, or pagination/gap boundaries.
   const asyncReceipts: Array<WikiUpdateReceipt | WikiRollbackReceipt> = [];
   let currentAsyncGroup: WikiRevisionRecord[] = [];
   const flushAsyncGroup = () => {
@@ -767,8 +794,11 @@ export function partitionMatterWikiReceipts(input: {
     if (currentAsyncGroup.length > 0) {
       const prev = currentAsyncGroup[currentAsyncGroup.length - 1]!;
       const withinWindow = rev.createdAt - prev.createdAt <= asyncGroupWindowMs;
-      const sameActorBucket = (prev.actorType === "curator") === (rev.actorType === "curator");
-      if (!withinWindow || !sameActorBucket) {
+      const sameActorType = prev.actorType === rev.actorType;
+      const sameRegion = paginationRegion(prev.createdAt) === paginationRegion(rev.createdAt);
+      const interruptedByTurn = hasInterveningTimestamp(sortedTurnTimes, prev.createdAt, rev.createdAt);
+      const interruptedByExplicit = hasInterveningExplicitSeq(prev.seq, rev.seq);
+      if (!withinWindow || !sameActorType || !sameRegion || interruptedByTurn || interruptedByExplicit) {
         flushAsyncGroup();
       }
     }
@@ -786,6 +816,12 @@ export function partitionMatterWikiReceipts(input: {
   const latestAsyncSeq = latestAsyncReceipt
     ? (latestAsyncReceipt.kind === "wiki_update" ? latestAsyncReceipt.lastSeq : latestAsyncReceipt.seq)
     : 0;
+  let latestActiveAsyncUpdateSeq = 0;
+  for (const rev of asyncRevisions) {
+    if (isRevisionActiveAfterRollbacks(rev, revertedFileChangeKeys)) {
+      latestActiveAsyncUpdateSeq = Math.max(latestActiveAsyncUpdateSeq, rev.seq);
+    }
+  }
 
   const effectiveProjectId = projectId || sortedRevs[sortedRevs.length - 1]?.projectId || "";
   const asyncStatus: MatterAsyncWikiStatus | null =
@@ -797,12 +833,18 @@ export function partitionMatterWikiReceipts(input: {
           asyncGroupCount,
           matterRevisionCount: matterUpdateCount,
           latestAsyncSeq,
+          latestActiveAsyncUpdateSeq,
         }
       : null;
 
-  // Non-wiki executed staged actions remain in the stream
+  // Stream receipts: background/async wiki updates & rollbacks (within loaded history
+  // window) plus non-wiki executed staged actions, ordered chronologically.
   const hasWikiReceipt = Boolean(projectId) || sortedRevs.length > 0;
   const streamReceipts: MatterThreadReceipt[] = [];
+  for (const r of asyncReceipts) {
+    if (actionWindowPredicate && !actionWindowPredicate(r.at)) continue;
+    streamReceipts.push(r);
+  }
   for (const act of executedActions) {
     if (act.status !== "executed") continue;
     if (act.actionType === "project_wiki_write" && hasWikiReceipt) continue;
@@ -815,7 +857,9 @@ export function partitionMatterWikiReceipts(input: {
       action: act,
     });
   }
-  streamReceipts.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+  const receiptOrderSeq = (r: MatterThreadReceipt): number =>
+    r.kind === "wiki_update" ? r.lastSeq : r.kind === "wiki_rollback" ? r.seq : 0;
+  streamReceipts.sort((a, b) => a.at - b.at || receiptOrderSeq(a) - receiptOrderSeq(b) || a.id.localeCompare(b.id));
 
   return {
     inlineByEntryId,

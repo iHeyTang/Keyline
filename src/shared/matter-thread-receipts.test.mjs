@@ -290,7 +290,7 @@ test("merges multiple explicit writes in the same turn and hoists multi-round ch
   assert.equal(merged.isLatestWikiGroup, true);
 });
 
-test("routes background curator updates and live curating state exclusively to asyncStatus dock and transfers undo ownership", () => {
+test("routes background curator updates into chronological streamReceipts while keeping sidebar unread status and scoped undo ownership", () => {
   const { matter, runsByTask, threadModel, ctx } = makeAutonomousChainFixture();
 
   const agentWrite = makeRev({
@@ -314,7 +314,7 @@ test("routes background curator updates and live curating state exclusively to a
     linesAdded: 7,
   });
 
-  // While curating with no revisions yet
+  // While curating with no revisions yet: right sidebar tracks curating, stream stays clean
   const liveOnly = partitionMatterWikiReceipts({
     projectId: "proj-keyline",
     revisions: [],
@@ -330,7 +330,7 @@ test("routes background curator updates and live curating state exclusively to a
   assert.equal(liveOnly.asyncStatus?.latestReceipt, undefined);
   assert.equal(liveOnly.streamReceipts.length, 0);
 
-  // After curator finishes v189
+  // After curator finishes v189: curator write flows into streamReceipts as a quiet borderless line
   const afterCurate = partitionMatterWikiReceipts({
     projectId: "proj-keyline",
     revisions: [agentWrite, curatorWrite],
@@ -343,7 +343,10 @@ test("routes background curator updates and live curating state exclusively to a
     wikiCurating: false,
   });
 
-  assert.equal(afterCurate.streamReceipts.length, 0);
+  assert.equal(afterCurate.streamReceipts.length, 1);
+  assert.equal(afterCurate.streamReceipts[0].kind, "wiki_update");
+  assert.equal(afterCurate.streamReceipts[0].lastSeq, 189);
+  assert.equal(afterCurate.streamReceipts[0].isLatestWikiGroup, true);
   // Both revisions touch different files (decisions.md vs overview.md): each receipt is independently scoped-revertable!
   const inlineF2 = afterCurate.inlineByEntryId.get("followup:f-2")?.[0];
   assert.ok(inlineF2);
@@ -380,6 +383,9 @@ test("routes background curator updates and live curating state exclusively to a
     wikiCurating: false,
   });
   assert.equal(afterSameFile.inlineByEntryId.get("followup:f-2")?.[0]?.isLatestWikiGroup, false);
+  assert.equal(afterSameFile.streamReceipts.length, 1);
+  assert.equal(afterSameFile.streamReceipts[0].kind, "wiki_update");
+  assert.equal(afterSameFile.streamReceipts[0].isLatestWikiGroup, true);
   assert.equal(afterSameFile.asyncStatus?.latestReceipt?.kind, "wiki_update");
   assert.equal(afterSameFile.asyncStatus?.latestReceipt?.isLatestWikiGroup, true);
 
@@ -399,6 +405,298 @@ test("routes background curator updates and live curating state exclusively to a
   });
   assert.equal(badgeAfterDismiss.matterUpdateCount, 2);
   assert.equal(badgeAfterDismiss.hasUnreadAsyncUpdate, false);
+});
+
+test("mid-chain and mid-turn async wiki receipts stay out of autonomous vertical rails and Q&A pairs", () => {
+  const { matter, runsByTask, threadModel, presentations, autoModel, ctx } = makeAutonomousChainFixture();
+
+  // Curator finishes at t=10_200, right between autonomous head (t=5_000) and tail (t=26_000)
+  const midChainCurator = makeRev({
+    seq: 189,
+    actorType: "curator",
+    actorId: "system:project_wiki_curator",
+    trustLevel: 1,
+    taskId: undefined,
+    runId: undefined,
+    createdAt: 10_200,
+    path: "wiki/experiment-workflow.md",
+    linesAdded: 2,
+  });
+
+  const model = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [midChainCurator],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+    presentationCtx: ctx,
+  });
+
+  assert.equal(model.streamReceipts.length, 1);
+  const interleaved = interleaveThreadEntriesAndReceipts(threadModel.entries, model.streamReceipts);
+
+  // Expanded autonomous chain: head -> tail rail MUST stay unbroken, receipt sits cleanly right AFTER tail
+  const expandedRows = matterThreadRows(interleaved, presentations, matter.task.id, true, autoModel);
+  const keysExpanded = expandedRows.map((r) => r.key);
+  assert.deepEqual(keysExpanded, ["root-1", "root-report", "followup:f-2", "receipt:wiki-async:189-189"]);
+  assert.equal(expandedRows[1].autonomousStep?.hasNext, true);
+  assert.equal(expandedRows[2].autonomousStep?.hasNext, false);
+  assert.equal(expandedRows[3].estimate, 28);
+
+  // Collapsed autonomous chain: receipt MUST NOT leak before collapsed tail; sits right AFTER tail
+  const collapsedRows = matterThreadRows(
+    interleaved,
+    presentations,
+    matter.task.id,
+    true,
+    autoModel,
+    new Set(["f-2"]),
+  );
+  assert.deepEqual(
+    collapsedRows.map((r) => r.key),
+    ["root-1", "followup:f-2", "receipt:wiki-async:189-189"],
+  );
+  assert.equal(collapsedRows[1].autonomousStep?.collapsed, true);
+
+  // User prompt -> curator finishes mid-flight -> assistant reply: receipt defers after assistant reply
+  const qaTimeline = [
+    {
+      id: "mail-u2",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "用户消息",
+      body: "继续检查下一步",
+      at: 6_000,
+      metadata: { followupTaskId: "f-qa" },
+    },
+    {
+      id: "followup:f-qa",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-qa",
+      fromAgentId: "agent-dev",
+      title: "回复",
+      body: "已检查完毕。",
+      at: 18_000,
+      metadata: { status: "completed", displayAt: 18_000 },
+    },
+  ];
+  const qaRuns = {
+    "root-1": runsByTask["root-1"],
+    "f-qa": { runId: "r-qa", taskId: "f-qa", status: "completed", startedAt: 6_100, updatedAt: 18_000, finishedAt: 18_000, durationMs: 11_900, tools: [], cliLogCount: 0 },
+  };
+  const qaThread = buildMatterThreadModel({ matter, timeline: qaTimeline, rootRunSummary: qaRuns["root-1"], runsByTask: qaRuns, includeRoot: true });
+  const qaCtx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline: qaTimeline };
+  const qaPres = new Map();
+  for (const e of qaThread.entries) {
+    if (e.kind === "timeline") qaPres.set(e.item.id, classifyMatterTimelineItem(e.item, qaCtx));
+  }
+  const qaModel = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [midChainCurator],
+    executedActions: [],
+    entries: qaThread.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: qaRuns["root-1"].runId,
+    runsByTask: qaRuns,
+    presentationCtx: qaCtx,
+  });
+  const qaRows = matterThreadRows(
+    interleaveThreadEntriesAndReceipts(qaThread.entries, qaModel.streamReceipts),
+    qaPres,
+    matter.task.id,
+    true,
+  );
+  assert.deepEqual(
+    qaRows.map((r) => r.key),
+    ["root-1", "root-report", "mail-u2", "followup:f-qa", "receipt:wiki-async:189-189"],
+  );
+
+  // Pagination window predicate excludes out-of-window async curator writes
+  const windowedModel = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [midChainCurator],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+    presentationCtx: ctx,
+    actionWindowPredicate: (at) => at >= 20_000,
+  });
+  assert.equal(windowedModel.streamReceipts.length, 0);
+});
+
+test("async stream grouping respects Track 1 writes, intervening turns, pagination/gap regions, initial prompt pairing, and unrelated rollbacks", () => {
+  const { matter, runsByTask } = makeAutonomousChainFixture();
+  const multiTurnTimeline = [
+    {
+      id: "mail-u2",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "用户追问",
+      body: "请再更新 decisions",
+      at: 30_000,
+      metadata: { followupTaskId: "f-2" },
+    },
+    {
+      id: "followup:f-2",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-2",
+      fromAgentId: "agent-dev",
+      title: "回复",
+      body: "已更新 decisions。",
+      at: 50_000,
+      metadata: { status: "completed", displayAt: 50_000 },
+    },
+  ];
+  const runs = {
+    "root-1": runsByTask["root-1"],
+    "f-2": { runId: "r-2", taskId: "f-2", status: "completed", startedAt: 31_000, updatedAt: 50_000, finishedAt: 50_000, durationMs: 19_000, tools: [], cliLogCount: 0 },
+  };
+  const threadModel = buildMatterThreadModel({ matter, timeline: multiTurnTimeline, rootRunSummary: runs["root-1"], runsByTask: runs, includeRoot: true });
+  const ctx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline: multiTurnTimeline };
+  const pres = new Map();
+  for (const e of threadModel.entries) {
+    if (e.kind === "timeline") pres.set(e.item.id, classifyMatterTimelineItem(e.item, ctx));
+  }
+
+  // 1) v10 curator (15s) -> v11 Track 1 agent (45s) -> v12 curator (60s), all on wiki/decisions.md within 120s:
+  // MUST NOT merge [10, 12] across v11 / Turn 2; v12 keeps Revert button, v10 stays after Turn 1!
+  const v10Curator = makeRev({ seq: 10, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 15_000, path: "wiki/decisions.md" });
+  const v11Agent = makeRev({ seq: 11, actorType: "agent", taskId: "f-2", runId: "r-2", createdAt: 45_000, path: "wiki/decisions.md" });
+  const v12Curator = makeRev({ seq: 12, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 60_000, path: "wiki/decisions.md" });
+
+  const splitModel = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [v10Curator, v11Agent, v12Curator],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runs["root-1"].runId,
+    runsByTask: runs,
+    presentationCtx: ctx,
+  });
+  assert.equal(splitModel.streamReceipts.length, 2);
+  assert.equal(splitModel.streamReceipts[0].lastSeq, 10);
+  assert.equal(splitModel.streamReceipts[0].isLatestWikiGroup, false);
+  assert.equal(splitModel.streamReceipts[1].lastSeq, 12);
+  assert.equal(splitModel.streamReceipts[1].isLatestWikiGroup, true);
+  assert.equal(splitModel.inlineByEntryId.get("followup:f-2")?.[0]?.isLatestWikiGroup, false);
+
+  const rows = matterThreadRows(
+    interleaveThreadEntriesAndReceipts(threadModel.entries, splitModel.streamReceipts),
+    pres,
+    matter.task.id,
+    true,
+  );
+  assert.deepEqual(
+    rows.map((r) => r.key),
+    ["root-1", "root-report", "receipt:wiki-async:10-10", "mail-u2", "followup:f-2", "receipt:wiki-async:12-12"],
+  );
+
+  // 2) Pagination/gap boundary MUST NOT merge unloaded/gap revisions with loaded revisions
+  const preGap = makeRev({ seq: 20, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 95_000, path: "wiki/a.md" });
+  const inGap = makeRev({ seq: 21, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 110_000, path: "wiki/a.md" });
+  const postGap = makeRev({ seq: 22, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 130_000, path: "wiki/a.md" });
+  const gapModel = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [preGap, inGap, postGap],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runs["root-1"].runId,
+    runsByTask: runs,
+    presentationCtx: ctx,
+    hasUnloadedHistory: true,
+    gap: { since: 100_000, until: 125_000 },
+    actionWindowPredicate: (at) => at < 100_000 || at >= 125_000,
+  });
+  assert.deepEqual(
+    gapModel.streamReceipts.map((r) => r.lastSeq),
+    [20, 22],
+  );
+  assert.deepEqual(gapModel.streamReceipts[1].revisions.map((r) => r.seq), [22]);
+
+  // 3) Opening root prompt (`includeRoot: true`) defers mid-root receipts until after root-report,
+  // and mixed wiki_update + staged_action preserve relative chronological order after user_bubble.
+  const midRootCurator = makeRev({ seq: 30, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 3_000, path: "wiki/init.md" });
+  const midTurnWiki = makeRev({ seq: 31, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 35_000, path: "wiki/mid.md" });
+  const midTurnAction = {
+    id: "sa-mid",
+    orgId: "org-1",
+    matterId: "root-1",
+    actionType: "create_workspace_pr",
+    title: "PR #99",
+    status: "executed",
+    params: {},
+    createdAt: 40_000,
+    updatedAt: 40_000,
+    executedAt: 40_000,
+  };
+  const orderModel = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [midRootCurator, midTurnWiki],
+    executedActions: [midTurnAction],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runs["root-1"].runId,
+    runsByTask: runs,
+    presentationCtx: ctx,
+  });
+  const orderedRows = matterThreadRows(
+    interleaveThreadEntriesAndReceipts(threadModel.entries, orderModel.streamReceipts),
+    pres,
+    matter.task.id,
+    true,
+  );
+  assert.deepEqual(
+    orderedRows.map((r) => r.key),
+    ["root-1", "root-report", "receipt:wiki-async:30-30", "mail-u2", "followup:f-2", "receipt:wiki-async:31-31", "receipt:action:sa-mid"],
+  );
+
+  // 4) Unrelated rollback of wiki/b.md does NOT clear unread badge for active curator wiki/a.md
+  const unreadA = makeRev({ seq: 40, actorType: "curator", taskId: undefined, runId: undefined, createdAt: 15_000, path: "wiki/a.md" });
+  const agentB = makeRev({ seq: 41, actorType: "agent", taskId: "f-2", runId: "r-2", createdAt: 45_000, path: "wiki/b.md" });
+  const rollbackB = makeRev({
+    seq: 42,
+    actorType: "rollback",
+    taskId: undefined,
+    runId: undefined,
+    rollbackOfSeq: 41,
+    reason: "撤销任务 root-1 的资料库修订（v41）",
+    createdAt: 55_000,
+    path: "wiki/b.md",
+    linesAdded: 0,
+    linesRemoved: 8,
+  });
+  const unrelatedRbModel = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [unreadA, agentB, rollbackB],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runs["root-1"].runId,
+    runsByTask: runs,
+    presentationCtx: ctx,
+  });
+  assert.equal(
+    summarizeMatterWikiSidebarBadge({ revisions: [unreadA, agentB, rollbackB], presentation: unrelatedRbModel, dismissedAsyncSeq: 0 }).hasUnreadAsyncUpdate,
+    true,
+  );
+  assert.equal(
+    summarizeMatterWikiSidebarBadge({ revisions: [unreadA, agentB, rollbackB], dismissedAsyncSeq: 0 }).hasUnreadAsyncUpdate,
+    true,
+  );
+  assert.equal(
+    summarizeMatterWikiSidebarBadge({ revisions: [unreadA, agentB, rollbackB], presentation: unrelatedRbModel, dismissedAsyncSeq: 42 }).hasUnreadAsyncUpdate,
+    false,
+  );
 });
 
 test("rollback clears undoable flags across both inline and async surfaces and resets sidebar badge", () => {
@@ -429,6 +727,8 @@ test("rollback clears undoable flags across both inline and async surfaces and r
   });
 
   assert.equal(model.inlineByEntryId.get("followup:f-2")?.[0]?.isLatestWikiGroup, false);
+  assert.equal(model.streamReceipts.length, 1);
+  assert.equal(model.streamReceipts[0].kind, "wiki_rollback");
   assert.equal(model.asyncStatus?.latestReceipt?.kind, "wiki_rollback");
   assert.equal(model.asyncStatus?.latestAsyncSeq, 189);
   assert.equal(model.matterUpdateCount, 0);
@@ -988,6 +1288,7 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
   const drawerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectWikiHistoryDrawer.tsx"), "utf8");
   const winSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-workbench-and-rail.css"), "utf8");
+  const shareCssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/conversation-share-select.css"), "utf8");
   const engineSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/engine.ts"), "utf8");
   const remoteWsSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/remote-workspace.ts"), "utf8");
   const agentRsSrc = fs.readFileSync(path.join(repoRoot, "src-tauri/src/agent.rs"), "utf8");
@@ -995,8 +1296,10 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
   assert.match(xraySrc, /matterProject\?\.wikiRevision/);
   assert.match(xraySrc, /matterProject\?\.wikiCurating/);
   assert.match(xraySrc, /partitionMatterWikiReceipts\(/);
-  assert.match(xraySrc, /<MatterWikiStatusDock[\s\S]*?key=\{matter\.task\.id\}/);
-  assert.match(xraySrc, /\{!shareSelectMode && \(\s*<MatterWikiStatusDock/);
+  assert.doesNotMatch(xraySrc, /<MatterWikiStatusDock/);
+  assert.match(xraySrc, /<MatterThreadReceiptRow[\s\S]*?compact=\{isCompactThread \|\| embedded\}[\s\S]*?disabledActions=\{shareSelectMode\}/);
+  assert.match(xraySrc, /taskSidebar\.open \|\| taskSidebar\.activeExtensionId !== "wiki"/);
+  assert.match(xraySrc, /wikiCompact=\{isCompactThread \|\| embedded\}/);
   assert.match(xraySrc, /wikiActionsDisabled=\{shareSelectMode\}/);
   assert.match(xraySrc, /wikiLatestSeqByPath=\{wikiPresentation\.latestSeqByPath\}/);
   assert.match(xraySrc, /wikiMatterSeqsByPath=\{wikiPresentation\.matterSeqsByPath\}/);
@@ -1006,6 +1309,7 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
   assert.match(xraySrc, /hasUnreadAsyncWikiUpdate:\s*wikiSidebarSummary\.hasUnreadAsyncUpdate/);
 
   assert.match(autoSrc, /<InlineTurnWikiReceipts/);
+  assert.match(autoSrc, /compact=\{wikiCompact\}/);
   assert.match(autoSrc, /mergeWikiUpdateReceipts\(collected, wikiLatestSeqByPath, wikiMatterSeqsByPath\)/);
   assert.match(extSrc, /hasUnreadAsyncWikiUpdate/);
   assert.match(extSrc, /matterWikiUpdateCount/);
@@ -1013,6 +1317,8 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
   // Dedicated RPC for scoped rollback (prevents old desktop from downgrading to whole-matter rollback)
   assert.match(receiptSrc, /method:\s*"project_wiki_rollback_revisions"/);
   assert.doesNotMatch(receiptSrc, /method:\s*"project_wiki_rollback_matter"/);
+  assert.doesNotMatch(receiptSrc, /export function MatterWikiStatusDock/);
+  assert.match(receiptSrc, /pp-inline-wiki-strip pp-stream-wiki-strip/);
   assert.match(receiptSrc, /useScopedWikiRollback/);
   assert.match(receiptSrc, /expectedCurrentSeqs/);
   assert.match(receiptSrc, /createWikiDiffLoader/);
@@ -1035,7 +1341,12 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
 
   assert.match(winSrc, /sectionRef\.current === "tasks" \|\| !event\.payload\?\.channelId/);
 
+  assert.doesNotMatch(cssSrc, /\.pp-wiki-async-dock\b/);
+  assert.match(cssSrc, /\.pp-stream-wiki-strip\b/);
+  assert.match(cssSrc, /\.pp-stream-wiki-strip\[data-kind="wiki_rollback"\]\s+\.pp-inline-wiki-label/);
+  assert.match(cssSrc, /\.pp-inline-wiki-file:hover:not\(:disabled\)/);
   assert.match(cssSrc, /\.pp-inline-wiki-action:focus-visible/);
-  assert.match(cssSrc, /\.pp-wiki-async-dismiss:focus-visible/);
-  assert.match(cssSrc, /\.pp-wiki-async-conflict > span/);
+  assert.match(cssSrc, /\.pp-inline-wiki-conflict > span/);
+  assert.match(cssSrc, /\.pp-inline-wiki-icon:not\(\[data-tone="muted"\]\)/);
+  assert.match(shareCssSrc, /\.pp-task-thread-inner\[data-share-select="true"\]\s+\.pp-stream-wiki-strip/);
 });
