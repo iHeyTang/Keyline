@@ -23,8 +23,10 @@ import {
   prepareSafeArgPrompt,
   probeAgyModels,
   probeCodexAppServerModels,
+  probeRuntimeCommand,
   resolveAcpLaunchArgs,
 } from "./runtime-adapter.ts";
+import { resolveCodeBuddyAuthFilePath } from "./codebuddy-control.ts";
 import { RUNTIME_ENGINE_CATALOG, findRuntimeCatalogEntry } from "./runtime-catalog.ts";
 import { mergeUsage, parseStructuredCliLine } from "./execution-trace.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
@@ -351,11 +353,15 @@ test("WorkBuddy discovers the actual CLI model IDs and default without sending a
   const { dir } = createTemporaryDirectory(t, "keyline-buddy-models-");
   const command = writeMockRuntime(dir, "codebuddy", `#!/usr/bin/env node
 import { createInterface } from "node:readline";
+import { writeFileSync } from "node:fs";
+if (process.env.CAPTURE_IN_MEMORY) {
+  writeFileSync(process.env.CAPTURE_IN_MEMORY, process.env.CODEBUDDY_CREDENTIALS_IN_MEMORY ?? "");
+}
 createInterface({ input: process.stdin }).on("line", (line) => {
   const frame = JSON.parse(line);
   if (frame.type !== "control_request" || frame.request.subtype !== "initialize") process.exit(2);
   const response = {
-    account: process.env.SIGNED_IN ? { email: "test@example.com" } : null,
+    account: process.env.SIGNED_IN && process.env.CODEBUDDY_CREDENTIALS_IN_MEMORY !== "1" ? { email: "test@example.com" } : null,
     currentModelId: "custom-local:fast",
     models: [{ id: "default-model", name: "Auto" }, { id: "custom-local:fast", name: "My Fast" }],
   };
@@ -366,7 +372,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 `);
   const provider = {
     id: "rt:codebuddy", name: "WorkBuddy CLI", preset: "codebuddy", kind: "cli_process",
-    command, available: true, config: { env: { SIGNED_IN: "1" } },
+    command, available: true, config: { env: { HOME: dir, SIGNED_IN: "1" } },
   };
   const catalog = await discoverRuntimeModels(provider);
   assert.equal(catalog.source, "live_cli");
@@ -376,13 +382,30 @@ createInterface({ input: process.stdin }).on("line", (line) => {
   ]);
   assert.equal(catalog.note, undefined);
   assert.doesNotMatch(JSON.stringify(catalog), /test@example/);
-  const guest = await discoverRuntimeModels({ ...provider, config: { env: { SIGNED_IN: "" } } });
+  const guest = await discoverRuntimeModels({ ...provider, config: { env: { HOME: dir, SIGNED_IN: "" } } });
   assert.match(guest.note, /登录 WorkBuddy/);
+
+  // When a local session file exists, model discovery forces CODEBUDDY_CREDENTIALS_IN_MEMORY=1
+  // so it never triggers an immediate refresh-token rotation while still reflecting signed-in state.
+  const authPath = resolveCodeBuddyAuthFilePath({ HOME: dir });
+  mkdirSync(join(authPath, ".."), { recursive: true });
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "u-local" },
+    auth: { accessToken: "jwt-local", expiresAt: Date.now() + 60_000 },
+  }));
+  const captureFile = join(dir, "in-memory-flag.txt");
+  const localSignedIn = await discoverRuntimeModels({
+    ...provider,
+    config: { env: { HOME: dir, SIGNED_IN: "1", CAPTURE_IN_MEMORY: captureFile } },
+  });
+  assert.equal(readFileSync(captureFile, "utf8"), "1");
+  assert.equal(localSignedIn.note, undefined);
+  assert.equal(localSignedIn.models.length, 2);
 
   writeFileSync(join(dir, "settings.json"), JSON.stringify({ model: "my-local-default" }));
   const unavailable = await discoverRuntimeModels({
     ...provider, command: join(dir, "missing"),
-    config: { env: { CODEBUDDY_CONFIG_DIR: dir, CODEBUDDY_MODEL: "" } },
+    config: { env: { HOME: dir, CODEBUDDY_CONFIG_DIR: dir, CODEBUDDY_MODEL: "" } },
   });
   assert.equal(unavailable.source, "local_config");
   assert.equal(unavailable.configuredDefault, "my-local-default");
@@ -392,8 +415,20 @@ createInterface({ input: process.stdin }).on("line", (line) => {
 test("WorkBuddy preserves the selected model when switching to interactive ACP and omits it for default", async (t) => {
   const { dir } = createTemporaryDirectory(t, "keyline-buddy-acp-");
   const command = writeMockRuntime(dir, "codebuddy", `#!/usr/bin/env node
-if (process.argv.includes("--help")) console.log("--acp");
+if (process.argv.includes("--version")) {
+  if (process.env.CODEBUDDY_CREDENTIALS_IN_MEMORY !== "1") process.exit(3);
+  console.log("2.191.9 (CodeBuddy Code)");
+  process.exit(0);
+}
+if (process.argv.includes("--help")) {
+  if (process.env.CODEBUDDY_CREDENTIALS_IN_MEMORY !== "1") process.exit(4);
+  console.log("--acp");
+}
 `);
+  const versionProbe = await probeRuntimeCommand(command);
+  assert.equal(versionProbe.launched, true);
+  assert.match(versionProbe.version ?? "", /2\.191\.9/);
+  clearCliInteractiveProtocolCache();
   const launches = [];
   const adapter = new CliProcessAdapter({
     async run(request) { launches.push(request.provider.config.args); },

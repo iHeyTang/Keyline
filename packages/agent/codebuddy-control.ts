@@ -1,7 +1,97 @@
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import type { RuntimeModelOption } from "./protocol.ts";
 import { spawnRuntime } from "./runtime-command.ts";
 
 export type CodeBuddySite = "internal" | "external";
+
+const CODEBUDDY_EXTENSION_DATA_DIR = "CodeBuddyExtension";
+const CODEBUDDY_AUTH_FILE_NAME = "Tencent-Cloud.coding-copilot.info";
+
+function resolveCodeBuddyHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
+  const envHome = env.HOME?.trim();
+  const envUserProfile = env.USERPROFILE?.trim();
+  if (platform === "win32") {
+    if (envHome && !envHome.startsWith("/")) return envHome;
+    if (envUserProfile) return envUserProfile;
+  }
+  return envHome || envUserProfile || homedir();
+}
+
+export function resolveCodeBuddyAuthFilePath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  const home = resolveCodeBuddyHome(env, platform);
+  const baseDir = platform === "darwin"
+    ? join(home, "Library", "Application Support", CODEBUDDY_EXTENSION_DATA_DIR)
+    : platform === "win32"
+      ? join(home, "AppData", "Local", CODEBUDDY_EXTENSION_DATA_DIR)
+      : join(home, ".local", "share", CODEBUDDY_EXTENSION_DATA_DIR);
+  return join(baseDir, "Data", "Public", "auth", CODEBUDDY_AUTH_FILE_NAME);
+}
+
+function isEncryptedFieldWrapper(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (record.$wbEncrypted !== 1) return false;
+  if (typeof record.envelope !== "string" || !record.envelope.trim()) return false;
+  if (record.scheme !== undefined && record.scheme !== "asym-v1") return false;
+  return true;
+}
+
+function hasUsableCredentialValue(value: unknown): boolean {
+  return (typeof value === "string" && value.trim().length > 0) || isEncryptedFieldWrapper(value);
+}
+
+/**
+ * Inspects CodeBuddy / WorkBuddy's local session state read-only without spawning the CLI.
+ * Spawning and quickly closing/killing `codebuddy` triggers an immediate background
+ * single-use refresh-token rotation (`[AuthRefresh] trigger=immediate`) whenever >30s
+ * have elapsed since the previous refresh, risking permanent 401s if interrupted mid-flight.
+ *
+ * Returns `undefined` when no local session file or logout marker exists so callers can
+ * safely fall back to `inspectCodeBuddy` (which does not refresh when no session is on disk).
+ */
+export function readLocalCodeBuddyAuthStatus(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { platform?: NodeJS.Platform; nowMs?: number } = {},
+): "authenticated" | "unauthenticated" | undefined {
+  if (env.CODEBUDDY_API_KEY?.trim() || env.CODEBUDDY_AUTH_TOKEN?.trim()) {
+    return "authenticated";
+  }
+  if (env.CODEBUDDY_CREDENTIALS_IN_MEMORY === "1") {
+    return undefined;
+  }
+  const authPath = resolveCodeBuddyAuthFilePath(env, options.platform);
+  if (existsSync(`${authPath}.logged-out`)) {
+    return "unauthenticated";
+  }
+  if (!existsSync(authPath)) {
+    return undefined;
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(authPath, "utf8")) as { account?: unknown; auth?: unknown } | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+    if (!parsed.account || typeof parsed.account !== "object" || Array.isArray(parsed.account)) return undefined;
+    if (!parsed.auth || typeof parsed.auth !== "object" || Array.isArray(parsed.auth)) return undefined;
+    const auth = parsed.auth as Record<string, unknown>;
+    if (!hasUsableCredentialValue(auth.accessToken)) return undefined;
+    const now = options.nowMs ?? Date.now();
+    const accessExpired = typeof auth.expiresAt === "number" && Number.isFinite(auth.expiresAt) && auth.expiresAt <= now;
+    if (accessExpired) {
+      const hasRefresh = hasUsableCredentialValue(auth.refreshToken);
+      const refreshExpired = typeof auth.refreshExpiresAt === "number"
+        && Number.isFinite(auth.refreshExpiresAt)
+        && auth.refreshExpiresAt <= now;
+      if (!hasRefresh || refreshExpired) return "unauthenticated";
+    }
+    return "authenticated";
+  } catch {
+    return undefined;
+  }
+}
 
 interface CodeBuddyInfo {
   authenticated: boolean;
@@ -64,20 +154,29 @@ function runControl(executable: string, env: NodeJS.ProcessEnv, action: ControlA
     const timeoutMsg = signIn ? "WorkBuddy 登录超时，请重试。" : action.kind === "logout" ? LOGOUT_FAILED : UNKNOWN;
     const timer = setTimeout(() => fail(timeoutMsg), timeoutMs);
     const abort = () => fail(action.kind === "logout" ? "已取消退出登录。" : "已取消登录。");
-    function finish() {
+    function finish(graceful = false) {
       done = true;
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
+      if (graceful) {
+        try { child.stdin.end(); } catch { /* ignore */ }
+        const forceKill = setTimeout(() => {
+          try { child.kill(); } catch { /* ignore */ }
+        }, 500);
+        forceKill.unref();
+        child.once("close", () => clearTimeout(forceKill));
+        return;
+      }
       child.kill();
     }
     function fail(message: string) {
       if (done) return;
-      finish();
+      finish(false);
       reject(new Error(message));
     }
     function complete() {
       if (!info) return fail(UNKNOWN);
-      finish();
+      finish(true);
       resolve(info);
     }
     function send(subtype: string, fields = {}) {

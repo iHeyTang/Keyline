@@ -17,12 +17,16 @@ function makeTempDir(prefix) {
   return mkdtempSync(join(tmpdir(), prefix));
 }
 
-test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.claude, ~/.kimi-code, ~/.trae and env overrides", () => {
+test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.claude, ~/.kimi-code, ~/.trae, CodeBuddyExtension and env overrides", () => {
   const fakeHome = "/tmp/fake-home-kl";
   const dirs = resolveRuntimeSandboxStateDirs({
     GEMINI_CLI_HOME: "/tmp/custom-gemini-home",
     CODEX_HOME: "/tmp/custom-codex-home",
     CLAUDE_CONFIG_DIR: "/tmp/custom-claude-home",
+    GROK_HOME: "/tmp/custom-grok-home",
+    AMP_HOME: "/tmp/custom-amp-home",
+    COPILOT_HOME: "/tmp/custom-copilot-home",
+    PI_CODING_AGENT_DIR: "/tmp/custom-pi-home",
   }, fakeHome);
 
   for (const expected of [
@@ -34,17 +38,32 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
     join(fakeHome, ".kimi"),
     join(fakeHome, ".kimi-code"),
     join(fakeHome, ".trae"),
+    join(fakeHome, ".codebuddy"),
+    join(fakeHome, ".workbuddy"),
+    join(fakeHome, ".doubao"),
+    join(fakeHome, ".iflow"),
+    join(fakeHome, ".augment"),
     join(fakeHome, ".config"),
     join(fakeHome, ".cache"),
     join(fakeHome, ".local"),
     join("/tmp/custom-gemini-home", ".gemini"),
     "/tmp/custom-codex-home",
     "/tmp/custom-claude-home",
+    "/tmp/custom-grok-home",
+    "/tmp/custom-amp-home",
+    "/tmp/custom-copilot-home",
+    "/tmp/custom-pi-home",
+    ...(process.platform === "darwin" ? [
+      join(fakeHome, "Library", "Application Support", "CodeBuddyExtension"),
+      join(fakeHome, "Library", "Application Support", "CodeBuddy"),
+      join(fakeHome, "Library", "Application Support", "WorkBuddy"),
+      join(fakeHome, "Library", "Application Support", "doubao_cli"),
+    ] : []),
   ]) {
     assert.ok(dirs.includes(expected), `expected ${expected} in sandbox state dirs`);
   }
 
-  // Seatbelt profile with these state dirs allows ~/.gemini writes while still denying ~/.ssh and ~/.aws
+  // Seatbelt profile with these state dirs allows ~/.gemini and CodeBuddyExtension writes while still denying ~/.ssh and ~/.aws
   const sbpl = buildMacOsSeatbeltProfile({
     safetyMode: "auto_approve",
     homeDir: fakeHome,
@@ -52,6 +71,9 @@ test("Harness #1: resolveRuntimeSandboxStateDirs covers ~/.gemini, ~/.codex, ~/.
     protectSensitivePaths: true,
   });
   assert.match(sbpl, /\(allow file-write\* \(subpath ".*\/\.gemini"\)\)/);
+  if (process.platform === "darwin") {
+    assert.match(sbpl, /\(allow file-write\* \(subpath ".*\/Library\/Application Support\/CodeBuddyExtension"\)\)/);
+  }
   assert.match(sbpl, /\(deny file-read\* file-write\* \(subpath ".*\/\.ssh"\)\)/);
   assert.match(sbpl, /\(deny file-read\* file-write\* \(subpath ".*\/\.aws"\)\)/);
 });
