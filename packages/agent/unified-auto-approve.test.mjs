@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   extractConciseAutoReviewUserIntent,
@@ -893,7 +893,10 @@ test("aggressive harvest auto_approve fast-allows non-catastrophic dev/git/workt
   const worktreeCwd = "/tmp/demo-project/.worktrees/feat-a/app";
   const siblingWorktreeFile = "/tmp/demo-project/.worktrees/feat-b/app/src/index.ts";
   const expanded = expandAuthorizedDirsForWorktrees(worktreeCwd);
-  assert.ok(expanded.includes("/tmp/demo-project/.worktrees"), "sibling worktrees root must auto-expand");
+  assert.ok(
+    expanded.includes(resolve("/tmp/demo-project/.worktrees")),
+    "sibling worktrees root must auto-expand",
+  );
 
   // 1. 0ms fast-allow cases
   const fastAllowCommands = [

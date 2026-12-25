@@ -398,28 +398,33 @@ pub fn trash_path(target: &Path) -> Result<(), String> {
     };
     let simplified = dunce::simplified(target);
     let path_str = HSTRING::from(simplified.as_os_str());
-    let result: windows::core::Result<()> = unsafe {
-        let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        op.SetOperationFlags(FOF_ALLOWUNDO | FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE)?;
-        let item: IShellItem = SHCreateItemFromParsingName(&path_str, None)?;
-        op.DeleteItem(&item, None)?;
-        op.PerformOperations()?;
-        if op.GetAnyOperationsAborted()?.as_bool() {
-            return Err(crate::i18n::tr(
-                "移到回收站操作已中止。",
-                "Move to Recycle Bin was aborted.",
-            )
-            .into());
+    let aborted = (|| -> windows::core::Result<bool> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(
+                FOF_ALLOWUNDO | FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE,
+            )?;
+            let item: IShellItem = SHCreateItemFromParsingName(&path_str, None)?;
+            op.DeleteItem(&item, None)?;
+            op.PerformOperations()?;
+            Ok(op.GetAnyOperationsAborted()?.as_bool())
         }
-        Ok(())
-    };
-    result.map_err(|_| {
+    })()
+    .map_err(|_| -> String {
         crate::i18n::tr(
             "无法移到回收站（该位置可能不支持回收站或缺少权限）。",
             "Unable to move item to Recycle Bin (location may not support Recycle Bin or permissions denied).",
         )
         .into()
-    })
+    })?;
+    if aborted {
+        return Err(crate::i18n::tr(
+            "移到回收站操作已中止。",
+            "Move to Recycle Bin was aborted.",
+        )
+        .into());
+    }
+    Ok(())
 }
 
 pub fn open_terminal_dir(target: &Path) -> Result<(), String> {
