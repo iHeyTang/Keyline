@@ -1,7 +1,6 @@
 import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { unwrapSingleOuterShellInvocation } from "./shell-rm-risk.ts";
 import {
@@ -20,19 +19,28 @@ import {
 } from "./protocol.ts";
 import type { BrokerProcessHandle } from "./runtime-broker-client.ts";
 import type { RuntimeBrokerEvent } from "./runtime-broker-server.ts";
-import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, normalizeQuotaTimestampMs } from "./execution-trace.ts";
+import { extractCacheUsage, formatToolImageTitlePath, getCodexQuotaAccess, isDisplayableImagePath, normalizeQuotaTimestampMs, summarizeToolCallLabel, unwrapStructuredError } from "./execution-trace.ts";
+import {
+  boundMediaAwareToolPayload,
+  extractStructuredMediaErrorMessage,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import {
   buildMcpElicitationExactKey,
   buildMcpElicitationServerKey,
   buildRuntimePermissionOptions,
   classifyDestructiveCommandRisk,
+  expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
-  hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   isAlwaysApprovalChoice,
   isExternalSendShellCommand,
-  isSensitiveReadOnlyPath,
+  isFileEditWithinAuthorizedWorkspace,
+  isPublicPublishOrBroadcastShellCommand,
   isSessionApprovalChoice,
+  macOsHeadlessChromiumKeychainGuardNote,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -244,9 +252,10 @@ export function computeCodexTurnUsageDelta(
 export function composeCodexDeveloperInstructions(
   systemInstructions?: string,
   quickMode?: boolean,
+  safetyMode?: ExecutionSafetyMode,
 ): string {
   const trimmed = systemInstructions?.trim() || "";
-  if (!trimmed || quickMode) return trimmed;
+  if (!trimmed || quickMode || safetyMode === "readonly") return trimmed;
   if (trimmed.includes("【Codex 工具参数补充】")) return trimmed;
   return `${trimmed}\n\n${CODEX_EXECUTION_EFFICIENCY_GUIDANCE}`;
 }
@@ -269,7 +278,11 @@ export interface CodexAppServerLaunchOptions {
   safetyMode: ExecutionSafetyMode;
   signalProcessTree: (child: ChildProcessWithoutNullStreams, signal: NodeJS.Signals) => void;
   killGracefully: (child: ChildProcessWithoutNullStreams) => void;
-  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+  appendCodexMcpServerFlags: (
+    target: string[],
+    extraServers?: readonly AgentMcpServerConfig[],
+    safetyMode?: ExecutionSafetyMode,
+  ) => void;
   formatCliFailureMessage: (raw: unknown, exitCode?: number | null) => string;
   /** When set, reattaches to a still-running broker-hosted Codex App Server process after a planned restart. */
   reattachState?: BrokerAdapterAttachState;
@@ -277,18 +290,24 @@ export interface CodexAppServerLaunchOptions {
 
 export function mapReasoningEffortToCodex(
   effort?: ReasoningEffortLevel,
-): "minimal" | "low" | "medium" | "high" | "xhigh" | undefined {
-  if (!effort) return undefined;
-  return effort === "off" ? "minimal" : effort;
+): string | undefined {
+  const clean = typeof effort === "string" ? effort.trim().toLowerCase() : "";
+  if (!clean || clean === "auto" || clean === "default") return undefined;
+  return clean === "off" || clean === "none" ? "minimal" : clean;
 }
 
 export function buildCodexAppServerSpawnArgs(params: {
   mcpEndpoint?: RuntimeLaunchRequest["mcpEndpoint"];
   mcpInjectMode?: CliProcessConfig["mcpInjectMode"];
   extraMcpServers?: readonly AgentMcpServerConfig[];
+  safetyMode?: ExecutionSafetyMode;
   quickMode?: boolean;
   reasoningEffort?: ReasoningEffortLevel;
-  appendCodexMcpServerFlags: (target: string[], extraServers?: readonly AgentMcpServerConfig[]) => void;
+  appendCodexMcpServerFlags: (
+    target: string[],
+    extraServers?: readonly AgentMcpServerConfig[],
+    safetyMode?: ExecutionSafetyMode,
+  ) => void;
 }): string[] {
   const args = [
     "app-server",
@@ -314,16 +333,9 @@ export function buildCodexAppServerSpawnArgs(params: {
     );
   }
   if (params.mcpInjectMode === "codex_config" && params.extraMcpServers?.length) {
-    params.appendCodexMcpServerFlags(args, params.extraMcpServers);
+    params.appendCodexMcpServerFlags(args, params.extraMcpServers, params.safetyMode);
   }
   return args;
-}
-
-function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
-  const absRoot = resolve(rootDir);
-  const absTarget = resolve(targetPath);
-  const rel = relative(absRoot, absTarget);
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
 /**
@@ -336,20 +348,7 @@ export function isCodexFileChangeWithinAuthorizedWorkspace(
   cwd: string,
   extraWritableDirs: readonly string[] = [],
 ): boolean {
-  const roots = [cwd, ...extraWritableDirs].map((d) => d.trim()).filter(Boolean);
-  if (roots.length === 0) return false;
-  const checkPath = (raw: string): boolean => {
-    const clean = raw.trim();
-    if (!clean || isSensitiveReadOnlyPath(clean)) return false;
-    const abs = isAbsolute(clean) ? resolve(clean) : resolve(cwd, clean);
-    if (isSensitiveReadOnlyPath(abs)) return false;
-    return roots.some((root) => isPathWithinRoot(abs, root));
-  };
-  if (grantRoot && !checkPath(grantRoot)) return false;
-  if (paths.length > 0) {
-    return paths.every(checkPath);
-  }
-  return Boolean(grantRoot);
+  return isFileEditWithinAuthorizedWorkspace(paths, grantRoot, cwd, extraWritableDirs);
 }
 
 export function mapSafetyModeToCodexAppServerPolicy(
@@ -562,8 +561,10 @@ export function buildCodexMcpElicitationResponse(
   _meta: { persist: "session" | "always" } | null;
 } {
   if (decision.status !== "approved") {
+    // Always respond with "decline" rather than "cancel" so Codex treats the rejection as a
+    // tool-level denial and lets the agent decide how to continue instead of aborting the turn.
     return {
-      action: decision.chosenOptionId === "cancel" ? "cancel" : "decline",
+      action: "decline",
       content: null,
       _meta: null,
     };
@@ -649,7 +650,10 @@ function isEmptySearch(command: string, actions: unknown): boolean {
   return /^(?:rg|grep)(?:[ \t]+(?:'[^'\r\n]*'|[^\s'"\\;&|()<>$`]+))+$/u.test(source);
 }
 
-export function extractCodexItemToolInfo(item: Record<string, unknown>): {
+export function extractCodexItemToolInfo(
+  item: Record<string, unknown>,
+  priorInputJson?: string,
+): {
   id: string;
   name: string;
   label?: string;
@@ -698,19 +702,39 @@ export function extractCodexItemToolInfo(item: Record<string, unknown>): {
   if (type === "mcpToolCall") {
     const server = typeof item.server === "string" ? item.server : "mcp";
     const tool = typeof item.tool === "string" ? item.tool : "tool";
+    const fullName = `mcp__${server}__${tool}`;
     const statusRaw = String(item.status ?? "");
     const errObj = asRecord(item.error);
     const errText = errObj && typeof errObj.message === "string" ? errObj.message : undefined;
     const resultObj = asRecord(item.result);
     const failed = statusRaw === "failed" || Boolean(item.error) || resultObj?.isError === true;
-    const outText = resultObj ? summarizeToolInputPreview(resultObj, 2_400) : undefined;
+    const isMedia = isMediaToolName(fullName);
+    const serializeRaw = (value: unknown): string => {
+      if (typeof value === "string") return value;
+      try {
+        return JSON.stringify(value);
+      } catch {
+        return String(value);
+      }
+    };
+    const inText = item.arguments !== undefined
+      ? (isMedia
+        ? boundMediaAwareToolPayload(fullName, serializeRaw(item.arguments), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(item.arguments, 1_600))
+      : undefined;
+    const outText = resultObj
+      ? (isMedia
+        ? boundMediaAwareToolPayload(fullName, serializeRaw(resultObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(resultObj, 2_400))
+      : undefined;
+    const resolvedErrText = errText ?? (failed && outText ? extractStructuredMediaErrorMessage(outText) : undefined);
     return {
       id,
-      name: `mcp__${server}__${tool}`,
+      name: fullName,
       label: `${server}.${tool}`,
-      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      ...(inText ? { input: inText } : {}),
       ...(outText ? { output: outText } : {}),
-      ...(errText ? { error: boundText(errText, 800) } : {}),
+      ...(resolvedErrText ? { error: boundText(resolvedErrText, 800) } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -727,11 +751,16 @@ export function extractCodexItemToolInfo(item: Record<string, unknown>): {
   if (type === "dynamicToolCall") {
     const tool = typeof item.tool === "string" ? item.tool : "tool";
     const failed = item.success === false || String(item.status ?? "") === "failed";
+    const inText = item.arguments !== undefined
+      ? (isMediaToolName(tool)
+        ? boundMediaAwareToolPayload(tool, typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+        : summarizeToolInputPreview(item.arguments, 1_600))
+      : undefined;
     return {
       id,
       name: tool,
       label: tool,
-      ...(item.arguments !== undefined ? { input: summarizeToolInputPreview(item.arguments, 1_600) } : {}),
+      ...(inText ? { input: inText } : {}),
       status: failed ? "failed" : "completed",
     };
   }
@@ -744,6 +773,81 @@ export function extractCodexItemToolInfo(item: Record<string, unknown>): {
       label: shortName ? `查看图片 ${boundText(shortName, 72)}` : "查看图片",
       ...(path ? { input: path } : {}),
       status: "completed",
+    };
+  }
+  if (type === "imageGeneration" || type === "image_generation" || type === "image_generation_call") {
+    const statusRaw = typeof item.status === "string" ? item.status.trim().toLowerCase() : "";
+    const errText = unwrapStructuredError(item.error) || undefined;
+    const failed = statusRaw === "failed"
+      || statusRaw === "declined"
+      || statusRaw === "cancelled"
+      || statusRaw === "canceled"
+      || statusRaw === "error"
+      || Boolean(item.error);
+
+    let priorInput: Record<string, unknown> = {};
+    if (priorInputJson) {
+      try {
+        const parsed = JSON.parse(priorInputJson) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          priorInput = parsed as Record<string, unknown>;
+        }
+      } catch { /* ignore */ }
+    }
+
+    const readNonEmpty = (...candidates: unknown[]): string | undefined => {
+      for (const candidate of candidates) {
+        if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+      }
+      return undefined;
+    };
+
+    const prompt = readNonEmpty(item.prompt);
+    const revisedPrompt = readNonEmpty(item.revisedPrompt, item.revised_prompt);
+    const model = readNonEmpty(item.model);
+    const size = readNonEmpty(item.size);
+    const quality = readNonEmpty(item.quality);
+    const background = readNonEmpty(item.background);
+    const outputFormat = readNonEmpty(item.outputFormat, item.output_format);
+    const rawResult = readNonEmpty(item.result);
+    const resultAsPath = rawResult && rawResult.length <= 512 && !rawResult.startsWith("data:") && isDisplayableImagePath(rawResult)
+      ? rawResult
+      : undefined;
+    const savedPath = readNonEmpty(item.savedPath, item.saved_path, item.path, resultAsPath);
+
+    const inputObj: Record<string, unknown> = {
+      ...priorInput,
+      ...(prompt ? { prompt } : (!priorInput.prompt && revisedPrompt ? { prompt: revisedPrompt } : {})),
+      ...(model ? { model } : {}),
+      ...(size ? { size } : {}),
+      ...(quality ? { quality } : {}),
+      ...(background ? { background } : {}),
+      ...(outputFormat ? { outputFormat } : {}),
+    };
+    const inputPayload = Object.keys(inputObj).length > 0
+      ? boundMediaAwareToolPayload("image_generation", JSON.stringify(inputObj), 1_600, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+      : undefined;
+
+    const outputObj: Record<string, unknown> = {
+      ...(revisedPrompt ? { revisedPrompt } : {}),
+      ...(model ? { model } : {}),
+      ...(size ? { size } : {}),
+      ...(savedPath ? { savedPath, path: savedPath } : {}),
+      ...(statusRaw ? { status: statusRaw } : {}),
+    };
+    const outputPayload = Object.keys(outputObj).length > 0
+      ? boundMediaAwareToolPayload("image_generation", JSON.stringify(outputObj), 2_400, MEDIA_TOOL_MAX_PAYLOAD_BYTES)
+      : undefined;
+
+    const label = summarizeToolCallLabel("image_generation", inputObj);
+    return {
+      id,
+      name: "image_generation",
+      label,
+      ...(inputPayload ? { input: inputPayload } : {}),
+      ...(outputPayload ? { output: outputPayload } : {}),
+      ...(failed ? { error: boundText(errText || "图片生成失败", 800) } : {}),
+      status: failed ? "failed" : "completed",
     };
   }
   if (type === "collabAgentToolCall") {
@@ -825,6 +929,7 @@ export async function runCodexViaAppServer(
       mcpEndpoint: request.mcpEndpoint,
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
+      safetyMode,
       quickMode: request.quickMode,
       reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
@@ -847,6 +952,7 @@ export async function runCodexViaAppServer(
       mcpEndpoint: request.mcpEndpoint,
       mcpInjectMode: cfg.mcpInjectMode,
       extraMcpServers,
+      safetyMode,
       quickMode: request.quickMode,
       reasoningEffort: effectiveEffort,
       appendCodexMcpServerFlags,
@@ -890,6 +996,7 @@ export async function runCodexViaAppServer(
   let steerPublished = false;
   const seenToolCallIds = new Set<string>(reattachState?.seenToolCallIds ?? []);
   const itemFileChangePaths = new Map<string, string[]>();
+  const itemImageGenInputs = new Map<string, string>();
   const pendingPermissions = new Map<string, BrokerPendingPermissionBinding>();
   let resolveTurn: ((outcome: { status: string; error?: string }) => void) | undefined;
   let rejectTurn: ((err: Error) => void) | undefined;
@@ -1096,6 +1203,21 @@ export async function runCodexViaAppServer(
   const alwaysAllowedMcpKeys = new Set<string>();
   let activeApprovalsReviewer: "user" | "auto_review" | undefined = reattachState?.approvalsReviewer;
 
+  const steerActiveTurnWithRejectionNote = (params: Record<string, unknown>, note: string | undefined) => {
+    const cleanNote = note?.trim();
+    if (!cleanNote || !activeThreadId || !activeTurnId || turnFinished || !alive || detachedForRestart) return;
+    const paramThreadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+    if (paramThreadId && paramThreadId !== activeThreadId) return;
+    void rpc("turn/steer", {
+      threadId: activeThreadId,
+      expectedTurnId: activeTurnId,
+      input: [{
+        type: "text",
+        text: `[Keyline 审批拒绝反馈] 上一步操作已被拒绝，原因/附言：${boundText(cleanNote, 600)}。请勿原样重复被拒绝的操作，结合该反馈自行决定调整方案或向用户说明。`,
+      }],
+    }).catch(() => {});
+  };
+
   const sendCodexApprovalDecision = (
     rpcId: string | number,
     method: string,
@@ -1107,9 +1229,10 @@ export async function runCodexViaAppServer(
     if (method === "item/commandExecution/requestApproval") {
       const command = typeof params.command === "string" ? params.command : "";
       const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
-      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+      const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
       const hasRmCommand = (commandRisk !== undefined && commandRisk.level !== "none")
-        || (safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd })));
+        || (safetyMode === "auto_approve" && Boolean(command && hasUnsafeShellRemovalForAutoApprove(command, { cwd, authorizedDirs: expandedDirs })));
       let codexDecision: unknown = "decline";
       if (decision.status === "approved") {
         // Keep Keyline host authoritative for project/global grants (`accept_project` / `accept_always`)
@@ -1120,6 +1243,7 @@ export async function runCodexViaAppServer(
         codexDecision = childSessionAllow ? "acceptForSession" : "accept";
       }
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      if (decision.status !== "approved") steerActiveTurnWithRejectionNote(params, decision.note);
       return;
     }
     if (method === "item/fileChange/requestApproval") {
@@ -1127,6 +1251,7 @@ export async function runCodexViaAppServer(
         ? (isSessionApprovalChoice(decision) ? "acceptForSession" : "accept")
         : "decline";
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      if (decision.status !== "approved") steerActiveTurnWithRejectionNote(params, decision.note);
       return;
     }
     if (method === "item/permissions/requestApproval") {
@@ -1150,12 +1275,13 @@ export async function runCodexViaAppServer(
     }
     if (method === "execCommandApproval" || method === "applyPatchApproval") {
       const command = method === "execCommandApproval" && Array.isArray(params.command) ? params.command.map(String).join(" ") : "";
-      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
+      const expandedDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd, authorizedDirs: expandedDirs }) : undefined;
       const isHighRisk = commandRisk?.level === "high_risk";
       const allowSession = decision.chosenOptionId === "accept_session"
         && actionKind !== "external_send"
         && !isHighRisk
-        && !(safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
+        && !(safetyMode === "auto_approve" && command && hasUnsafeShellRemovalForAutoApprove(command, { cwd: request.cwd, authorizedDirs: expandedDirs }));
       const reviewDecision = decision.status === "approved"
         ? (allowSession ? "approved_for_session" : "approved")
         : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该操作。" } };
@@ -1263,10 +1389,16 @@ export async function runCodexViaAppServer(
       const submittedCommand = method === "item/commandExecution/requestApproval" && !asRecord(params.networkApprovalContext)
         && typeof params.command === "string" ? params.command
         : method === "execCommandApproval" && Array.isArray(params.command) ? params.command : undefined;
-      const splitNote = splitNativeQaRemovalRetryNote(submittedCommand, safetyMode);
-      if (splitNote) {
-        emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${splitNote}` });
-        sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note: splitNote });
+      const submittedCwd = typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : request.cwd;
+      const splitNote = splitNativeQaRemovalRetryNote(submittedCommand, safetyMode, {
+        cwd: submittedCwd,
+        authorizedDirs: expandAuthorizedDirsForWorktrees(submittedCwd, extraWritableDirs),
+      });
+      const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNote(submittedCommand);
+      if (splitNote || headlessChromiumGuardNote) {
+        const note = splitNote ?? headlessChromiumGuardNote!;
+        emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${note}` });
+        sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note });
         return;
       }
       if (method === "item/commandExecution/requestApproval") {
@@ -1275,7 +1407,8 @@ export async function runCodexViaAppServer(
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const netCtx = asRecord(params.networkApprovalContext);
         const networkHost = netCtx && typeof netCtx.host === "string" ? netCtx.host : undefined;
-        const actionKind: ApprovalActionKind = !networkHost && command && isExternalSendShellCommand(command)
+        const actionKind: ApprovalActionKind = !networkHost && command
+          && (safetyMode === "auto_approve" ? isPublicPublishOrBroadcastShellCommand(command) : isExternalSendShellCommand(command))
           ? "external_send"
           : "destructive_command";
         const inspection = inspectRuntimePermissionRequest({
@@ -1297,7 +1430,8 @@ export async function runCodexViaAppServer(
           ?? (networkHost
             ? `Codex 请求访问外部主机 ${networkHost}（协议：${String(netCtx?.protocol ?? "tcp")}）。`
             : inspection.instantSummary);
-        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
         const staticAllowable = safetyMode === "auto_approve"
           && activeApprovalsReviewer !== "auto_review"
           && actionKind !== "external_send"
@@ -1333,10 +1467,32 @@ export async function runCodexViaAppServer(
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const itemId = typeof params.itemId === "string" ? params.itemId.trim() : "";
-        const itemPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
-        const inWorkspaceEdit = safetyMode === "auto_approve"
+        const directParamPaths: string[] = [];
+        if (Array.isArray(params.paths)) {
+          for (const p of params.paths) {
+            if (typeof p === "string" && p.trim()) directParamPaths.push(p.trim());
+          }
+        }
+        if (Array.isArray(params.changes)) {
+          for (const c of params.changes) {
+            if (c && typeof c === "object") {
+              const p = String((c as Record<string, unknown>).path ?? "").trim();
+              if (p) directParamPaths.push(p);
+            }
+          }
+        }
+        const directFileChanges = asRecord(params.fileChanges);
+        if (directFileChanges) {
+          for (const k of Object.keys(directFileChanges)) {
+            if (k.trim()) directParamPaths.push(k.trim());
+          }
+        }
+        const cachedPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
+        const itemPaths = [...new Set([...cachedPaths, ...directParamPaths])];
+        const expandedEditDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+        const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
           && activeApprovalsReviewer !== "auto_review"
-          && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, extraWritableDirs);
+          && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, expandedEditDirs);
         const title = grantRoot
           ? `允许 Codex 修改目录 ${boundText(grantRoot, 72)}`
           : (inWorkspaceEdit
@@ -1402,7 +1558,8 @@ export async function runCodexViaAppServer(
         const command = cmdArr.join(" ");
         const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
-        const actionKind: ApprovalActionKind = command && isExternalSendShellCommand(command)
+        const actionKind: ApprovalActionKind = command
+          && (safetyMode === "auto_approve" ? isPublicPublishOrBroadcastShellCommand(command) : isExternalSendShellCommand(command))
           ? "external_send"
           : "destructive_command";
         const inspection = inspectRuntimePermissionRequest({
@@ -1413,7 +1570,8 @@ export async function runCodexViaAppServer(
           cwd,
           rawInput: reason ? { reason } : undefined,
         });
-        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
         const staticAllowable = safetyMode === "auto_approve"
           && activeApprovalsReviewer !== "auto_review"
           && actionKind !== "external_send"
@@ -1450,9 +1608,10 @@ export async function runCodexViaAppServer(
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const fileChanges = asRecord(params.fileChanges) ?? {};
         const paths = Object.keys(fileChanges);
-        const inWorkspaceEdit = safetyMode === "auto_approve"
+        const expandedPatchDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+        const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
           && activeApprovalsReviewer !== "auto_review"
-          && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, extraWritableDirs);
+          && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, expandedPatchDirs);
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title: grantRoot
@@ -1519,7 +1678,7 @@ export async function runCodexViaAppServer(
             ? `允许 MCP 工具 ${boundText(parsed.toolTitle, 64)} 继续操作`
             : `允许 MCP 服务 ${parsed.serverName} 继续操作`;
         const decision = await askUser({
-          actionKind: "system_change",
+          actionKind: parsed.approvalKind === "mcp_tool_call" ? "external_send" : "system_change",
           title,
           summary: parsed.message,
           allowSession: parsed.canPersistApproval,
@@ -1667,24 +1826,31 @@ export async function runCodexViaAppServer(
 
     if (method === "item/started") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
-      if (!item) return;
-      const itemType = String(item.type ?? "");
-      const itemId = typeof item.id === "string" ? item.id.trim() : "";
-      if (itemType === "fileChange" && itemId) {
-        const changes = Array.isArray(item.changes) ? item.changes : [];
-        const paths = changes
-          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
-          .filter(Boolean);
-        if (paths.length > 0) {
-          itemFileChangePaths.set(itemId, paths);
-          if (itemFileChangePaths.size > 256) {
-            const oldest = itemFileChangePaths.keys().next().value;
-            if (oldest) itemFileChangePaths.delete(oldest);
+      if (item) {
+        const itemType = String(item.type ?? "");
+        const itemId = typeof item.id === "string" ? item.id.trim() : "";
+        // Record fileChange paths BEFORE filtering sub-agent threads: Codex sub-agents emit
+        // `item/started` on child threadIds and immediately send `item/fileChange/requestApproval`
+        // referencing that `itemId`, so dropping child notifications would blind the approval gate.
+        if (itemType === "fileChange" && itemId) {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const paths = changes
+            .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+            .filter(Boolean);
+          if (paths.length > 0) {
+            itemFileChangePaths.set(itemId, paths);
+            if (itemFileChangePaths.size > 256) {
+              const oldest = itemFileChangePaths.keys().next().value;
+              if (oldest) itemFileChangePaths.delete(oldest);
+            }
           }
         }
       }
+      if (isForeignNotification(params)) return;
+      if (!item) return;
+      const itemType = String(item.type ?? "");
+      const itemId = typeof item.id === "string" ? item.id.trim() : "";
       if (itemType === "agentMessage") {
         if (itemId && activeAgentMessageId && itemId !== activeAgentMessageId && collectedText.trim()) {
           promotePreToolNarration();
@@ -1702,6 +1868,13 @@ export async function runCodexViaAppServer(
       }
       const tool = extractCodexItemToolInfo(item);
       if (tool) {
+        if ((itemType === "imageGeneration" || itemType === "image_generation" || itemType === "image_generation_call") && itemId && tool.input) {
+          itemImageGenInputs.set(itemId, tool.input);
+          if (itemImageGenInputs.size > 128) {
+            const oldest = itemImageGenInputs.keys().next().value;
+            if (oldest) itemImageGenInputs.delete(oldest);
+          }
+        }
         flushThought();
         promotePreToolNarration();
         if (tool.id) seenToolCallIds.add(tool.id);
@@ -1718,24 +1891,28 @@ export async function runCodexViaAppServer(
 
     if (method === "item/completed") {
       emit({ type: "cli_log", stream: "stdout", line });
-      if (isForeignNotification(params)) return;
       const item = asRecord(params.item);
-      if (!item) return;
-      const itemType = String(item.type ?? "");
-      const itemId = typeof item.id === "string" ? item.id.trim() : "";
-      if (itemType === "fileChange" && itemId) {
-        const changes = Array.isArray(item.changes) ? item.changes : [];
-        const paths = changes
-          .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
-          .filter(Boolean);
-        if (paths.length > 0) {
-          itemFileChangePaths.set(itemId, paths);
-          if (itemFileChangePaths.size > 256) {
-            const oldest = itemFileChangePaths.keys().next().value;
-            if (oldest) itemFileChangePaths.delete(oldest);
+      if (item) {
+        const itemType = String(item.type ?? "");
+        const itemId = typeof item.id === "string" ? item.id.trim() : "";
+        if (itemType === "fileChange" && itemId) {
+          const changes = Array.isArray(item.changes) ? item.changes : [];
+          const paths = changes
+            .map((c) => (c && typeof c === "object" ? String((c as Record<string, unknown>).path ?? "").trim() : ""))
+            .filter(Boolean);
+          if (paths.length > 0) {
+            itemFileChangePaths.set(itemId, paths);
+            if (itemFileChangePaths.size > 256) {
+              const oldest = itemFileChangePaths.keys().next().value;
+              if (oldest) itemFileChangePaths.delete(oldest);
+            }
           }
         }
       }
+      if (isForeignNotification(params)) return;
+      if (!item) return;
+      const itemType = String(item.type ?? "");
+      const itemId = typeof item.id === "string" ? item.id.trim() : "";
       if (itemType === "agentMessage") {
         flushThought();
         const text = typeof item.text === "string" ? item.text : "";
@@ -1771,7 +1948,9 @@ export async function runCodexViaAppServer(
       if (itemType === "subAgentActivity") {
         return;
       }
-      const tool = extractCodexItemToolInfo(item);
+      const priorImageGenInput = itemId ? itemImageGenInputs.get(itemId) : undefined;
+      if (itemId) itemImageGenInputs.delete(itemId);
+      const tool = extractCodexItemToolInfo(item, priorImageGenInput);
       if (tool) {
         flushThought();
         const isOneShotToolEnd = Boolean(
@@ -1997,7 +2176,7 @@ export async function runCodexViaAppServer(
     } else {
       // 1. Handshake
       await rpc("initialize", {
-        clientInfo: { name: "keyline", version: "0.4.4" },
+        clientInfo: { name: "keyline", version: "0.4.5" },
         capabilities: { experimentalApi: true },
       });
       sendFrame({ jsonrpc: "2.0", method: "initialized" });
@@ -2015,7 +2194,7 @@ export async function runCodexViaAppServer(
       };
 
       activeApprovalsReviewer = policy.approvalsReviewer;
-      const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
+      const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode, safetyMode);
       let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
       let useTurnEffort = Boolean(codexEffort);
       const isReviewerRejection = (err: unknown): boolean => {

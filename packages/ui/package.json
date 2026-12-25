@@ -42,7 +42,7 @@
     "./selection-list.css": "./selection-list.css"
   },
   "files": [
-    "index.js", "index.d.ts", "styles.css", "tokens.css", "controls.css", "button.css", "shortcut-keys.css", "disclosure.css", "checkbox.css", "card.css", "capsule.css",
+    "index.js", "index.d.ts", "styles.css", "tokens.css", "controls.css", "button.css", "shortcut-keys.css", "disclosure.css", "checkbox.css", "card.css", "capsule.css", "capsule-select.js",
     "popover.js", "popover.css", "menu.js", "menu.css",
     "modal.js", "modal.d.ts", "modal.css", "modal-react.js",
     "tooltip.js", "tooltip.d.ts", "tooltip.css", "tooltip-react.js",

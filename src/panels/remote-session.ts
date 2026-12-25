@@ -1,5 +1,5 @@
 import type { RunTrace, Snapshot } from "../../packages/agent/protocol.ts";
-import { deviceDisplayName, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation.ts";
+import { deviceDisplayName, isRemoteAccessBlocked, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation.ts";
 import { tr } from "../shared/i18n.ts";
 import { DIRECT_WORKSPACE_COMMAND_MAP, OFFLINE_WORKSPACE_METHODS, downloadArtifactInBrowser, pickBrowserFiles } from "../shared/remote-commands.ts";
 import { nativeComputerMenu } from "../shared/workstation-presentation.ts";
@@ -25,6 +25,8 @@ const ACCOUNT_METHODS = new Set([
   "team_list", "team_create", "team_join", "space_detail_get", "space_members_list", "space_invites_list",
   "space_invite_preview", "space_invite_create", "space_invite_revoke", "space_member_update_role", "space_member_remove",
   "personal_resources",
+  "share_view_list_mine", "share_view_update", "share_view_rotate_token", "share_view_delete",
+  "space_share_views_list", "space_share_view_pin", "space_share_view_revoke",
 ]);
 
 function record(value: unknown): Params {
@@ -97,7 +99,7 @@ export class RemoteSession {
   update(props: RemoteWorkbenchProps) {
     const { status, device } = props;
     const { serverUrl, userId, targetDeviceId } = this.target;
-    if (!status.signedIn || status.personalCloudEnabled === false || status.serverUrl !== serverUrl
+    if (!status.signedIn || isRemoteAccessBlocked(status) || status.serverUrl !== serverUrl
       || status.user?.id !== userId || device.deviceId !== targetDeviceId
       || !otherComputers(status).some(d => d.deviceId === targetDeviceId)) {
       this.dispose();

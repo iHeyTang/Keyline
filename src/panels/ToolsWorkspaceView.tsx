@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties } from "react";
+import type { A2UISurfaceState } from "../../packages/agent/a2ui.ts";
 import { ToolGlyph } from "./ToolGlyph";
+import type { ShareViewModalTarget } from "./ShareViewModal";
 import type {
   AgentProfile,
   BrowserWorkspaceSnapshot,
@@ -137,6 +139,7 @@ export function ToolsWorkspaceView({
   onMovePlaybookProject,
   onOpenProjectShortcuts,
   onShareTool,
+  onShareToolSurface,
   onSharePlaybook,
   onCreateToolTask,
   onSelectToolPartner,
@@ -177,6 +180,7 @@ export function ToolsWorkspaceView({
   onMovePlaybookProject?: (playbookId: string, targetProjectId: string | null) => Promise<void> | void;
   onOpenProjectShortcuts?: (projectId: string) => void;
   onShareTool?: (tool: ToolRegistryRecord) => void;
+  onShareToolSurface?: (target: Extract<ShareViewModalTarget, { kind: "tool_surface" }>) => void;
   onSharePlaybook?: (playbook: QuickAction) => void;
   matters?: readonly MatterSummary[];
   recentMatterId?: string | null;
@@ -221,8 +225,13 @@ export function ToolsWorkspaceView({
   const setError = useNotice("error");
   const showNotice = useNotice();
   const [schemaStatus, setSchemaStatus] = useState<SchemaRunStatus | null>(null);
+  const liveSurfaceRef = useRef<A2UISurfaceState | null>(null);
   const importRef = useRef<HTMLInputElement>(null);
   const menuWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    liveSurfaceRef.current = null;
+  }, [selectedId, sessionResetNonce]);
 
   useEffect(() => {
     if (externalTools && externalTools.length > 0) {
@@ -765,6 +774,52 @@ export function ToolsWorkspaceView({
         ) : (
           <div className="pp-header-action-group tools-ws-actions">
             <CapabilityBoundaryButton current="micro_tool" />
+            {selectedTool && selectedTool.enabled && !manageRequest && onShareToolSurface && (
+              selectedTool.uiKind === "webview" ? (
+                <Tooltip
+                  content={tr("插件 WebView 界面快照将在后续版本支持", "Plugin WebView surface snapshots will be supported in a future release")}
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <Button {...props} variant="glass" size="small" disabled>
+                      {tr("分享界面", "Share View")}
+                    </Button>
+                  )}
+                />
+              ) : (
+                <Tooltip
+                  content={tr("将当前工具界面与实时结果生成公开或团队只读快照", "Create a public or team read-only snapshot of this tool view")}
+                  placement="down"
+                  renderAnchor={(props) => (
+                    <Button
+                      {...props}
+                      variant="glass"
+                      size="small"
+                      disabled={!supportsA2UI && !schemaStatus?.result}
+                      onClick={() => {
+                        onShareToolSurface({
+                          kind: "tool_surface",
+                          toolId: selectedTool.id,
+                          toolSlug: selectedTool.slug,
+                          toolTitle: selectedTool.title,
+                          sourceKind: selectedTool.sourceKind,
+                          ...(supportsA2UI
+                            ? { surface: liveSurfaceRef.current ?? undefined }
+                            : {
+                                schemaResult: {
+                                  input: schemaStatus?.input,
+                                  output: schemaStatus?.result?.output,
+                                  durationMs: schemaStatus?.result?.durationMs,
+                                },
+                              }),
+                        });
+                      }}
+                    >
+                      {tr("分享界面", "Share View")}
+                    </Button>
+                  )}
+                />
+              )
+            )}
             {hasSidebar ? (
               quoteLabel && (
                 <Button variant="glass" size="small" disabled={quoteDisabled}
@@ -1175,6 +1230,9 @@ export function ToolsWorkspaceView({
                       pluginToolSlug={selectedTool.pluginToolSlug}
                       initialInput={activeInitialInput}
                       captureContextRef={captureContext}
+                      onSurfaceChange={(nextSurface) => {
+                        liveSurfaceRef.current = nextSurface;
+                      }}
                       onOpenTool={handleOpenToolFromA2UI}
                       onOpenLink={onOpenLink}
                       onUsageChanged={() => {

@@ -258,10 +258,10 @@ test("project wiki entry lives in DeskHeader right actions and rail groups share
 
   // Task topbar, Info tab status label, two-step confirmation for task state mutations, WaitMatterModal dropdown/input polish, and distinct shelved/completed composer borders
   const waitModalSrc = fs.readFileSync(path.join(repoRoot, "src/panels/WaitMatterModal.tsx"), "utf8");
-  assert.match(xraySrc, /if \(showShelveAction && onSetDisposition\)/);
+  assert.match(xraySrc, /const showComposerShelve = !embedded && !composerStateTone && canShelveMatter\(interactionState\) && Boolean\(onSetDisposition\);/);
   assert.match(xraySrc, /onSetDisposition\(matter\.task\.id,\s*"waiting"\)/);
   assert.match(viewsSrc, /onConfirm=\{\(\) => runQuickDisposition\(ctxMatter\.task\.id,\s*kind === "shelve" \? "waiting"/);
-  assert.match(xraySrc, /openActionConfirm\("shelve",\s*(?:e\.currentTarget|anchorEl \?\? headerMoreBtnRef\.current)\)/);
+  assert.match(xraySrc, /openActionConfirm\("shelve",\s*e\.currentTarget\)/);
   assert.match(viewsSrc, /<span className="pp-task-filter-label">(?:设置搁置条件…|\{tr\("设置搁置条件…",[^}]*\})<\/span>/);
   assert.match(waitModalSrc, /className="pp-wait-dep-trigger"/);
   assert.match(waitModalSrc, /role="listbox"/);

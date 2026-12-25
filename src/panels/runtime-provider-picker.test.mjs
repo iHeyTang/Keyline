@@ -7,7 +7,9 @@ import {
   isBindOnlyOAuthSlot,
   isOAuthLikeSlot,
   readAgentModelOverride,
+  readAgentPickerModelValue,
   readAgentPinProviderSlot,
+  readAgentReasoningEffortOverride,
   readProviderAuthMode,
   readProviderSlotLabel,
   readProviderSlotRole,
@@ -17,6 +19,7 @@ import {
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
   withAgentPinProviderSlot,
+  withAgentReasoningEffort,
 } from "./runtime-provider-picker.ts";
 
 function makeProvider(id, overrides = {}) {
@@ -265,4 +268,33 @@ test("strict compliance grouping distinguishes bind-only oauth_isolated slots fr
   assert.equal(mixedGroup.hasAutoPool, true, "default + api_key fallback forms a compliant auto-pool");
   assert.deepEqual(mixedGroup.poolEligibleSlots.map((s) => s.id), ["rt:codex", "rt:codex:api"]);
   assert.equal(isOAuthLikeSlot(withApiBackup[2]), false);
+});
+
+test("model override strips legacy auto fields and preserves native reasoningEffort", () => {
+  const keyline = makeProvider("rt:keyline", { kind: "acp_local", preset: "keyline", name: "Keyline AI" });
+
+  // Legacy modelMode/auto sentinel degrade cleanly to engine default ""
+  assert.equal(readAgentPickerModelValue({ runtimeProviderId: "rt:keyline" }), "");
+  assert.equal(readAgentPickerModelValue({ runtimeOverride: { modelMode: "auto" } }), "");
+  assert.equal(readAgentPickerModelValue({ runtimeOverride: { model: "__auto__" } }), "");
+
+  // Saving cleans up legacy modelMode/autoBias fields while preserving explicit model
+  const fixedOverride = withAgentModelOverride({ modelMode: "auto", autoBias: "quality" }, "gpt-6.2-sol");
+  assert.deepEqual(fixedOverride, { model: "gpt-6.2-sol" });
+  assert.equal(readAgentModelOverride({ runtimeOverride: fixedOverride }), "gpt-6.2-sol");
+
+  // Clearing model returns undefined when no other override fields exist
+  assert.equal(withAgentModelOverride({ model: "gpt-6.2-sol", modelMode: "auto" }, ""), undefined);
+
+  // Native reasoning effort values (including max / ultra / persistent) round-trip cleanly
+  const withUltra = withAgentReasoningEffort(fixedOverride, "ultra");
+  assert.deepEqual(withUltra, { model: "gpt-6.2-sol", reasoningEffort: "ultra" });
+  assert.equal(readAgentReasoningEffortOverride({ runtimeOverride: withUltra }), "ultra");
+  assert.deepEqual(withAgentReasoningEffort(withUltra, ""), { model: "gpt-6.2-sol" });
+  assert.deepEqual(withAgentReasoningEffort(withUltra, "auto"), { model: "gpt-6.2-sol" });
+
+  // runtimeModelChoice treats legacy __auto__ as empty default choice
+  const choice = runtimeModelChoice(keyline, null, "__auto__");
+  assert.equal(choice.id, "");
+  assert.equal(choice.invalid, false);
 });

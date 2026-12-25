@@ -1,6 +1,6 @@
 [package]
 name = "keyline-setup"
-version = "0.4.4"
+version = "0.4.5"
 description = "Keyline Setup"
 license = "MIT"
 edition = "2021"

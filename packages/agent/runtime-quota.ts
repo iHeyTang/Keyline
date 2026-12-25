@@ -1,4 +1,4 @@
-import { spawnRuntime, execRuntimeFile } from "./runtime-command.ts";
+import { spawnRuntime } from "./runtime-command.ts";
 import { type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -1024,28 +1024,68 @@ function runExecFileQuiet(
   timeoutMs: number,
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolveRun) => {
-    execRuntimeFile(
-      executable,
-      [...args],
-      { timeout: timeoutMs, env, maxBuffer: 2 * 1024 * 1024 },
-      (error, stdout, stderr) => {
-        const exitCode = error && typeof (error as { code?: unknown }).code === "number"
-          ? (error as { code: number }).code
-          : error ? 1 : 0;
-        resolveRun({ code: exitCode, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
-      },
-    );
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    const maxBytes = 2 * 1024 * 1024;
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawnRuntime(executable, [...args], {
+        env,
+        stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
+      });
+    } catch (error) {
+      resolveRun({ code: 1, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
+      return;
+    }
+    try { child.stdin.end(); } catch { /* ignore */ }
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolveRun({ code, stdout, stderr });
+    };
+    const timer = setTimeout(() => {
+      killChildQuietly(child);
+      finish(1);
+    }, timeoutMs);
+    timer.unref?.();
+    child.stdout.on("data", (chunk: Buffer | string) => {
+      if (stdout.length < maxBytes) stdout += String(chunk);
+    });
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      if (stderr.length < maxBytes) stderr += String(chunk);
+    });
+    child.on("error", (error) => {
+      if (!stderr) stderr = error.message;
+      finish(1);
+    });
+    child.on("close", (code) => {
+      finish(code ?? 0);
+    });
   });
 }
 
 function killChildQuietly(child: ChildProcessWithoutNullStreams): void {
-  try {
-    if (!child.killed) child.kill("SIGTERM");
-  } catch { /* ignore */ }
-  setTimeout(() => {
+  const signalTarget = (sig: NodeJS.Signals) => {
+    if (process.platform !== "win32" && typeof child.pid === "number" && child.pid > 0) {
+      try {
+        process.kill(-child.pid, sig);
+        return;
+      } catch { /* fallback to direct child */ }
+    }
     try {
-      if (!child.killed && child.exitCode === null) child.kill("SIGKILL");
+      child.kill(sig);
     } catch { /* ignore */ }
+  };
+  if (child.exitCode === null && child.signalCode === null) {
+    signalTarget("SIGTERM");
+  }
+  setTimeout(() => {
+    if (child.exitCode === null && child.signalCode === null) {
+      signalTarget("SIGKILL");
+    }
   }, 400).unref();
 }
 
@@ -1061,6 +1101,7 @@ function probeCodexAppServer(
       child = spawnRuntime(executable, ["app-server"], {
         env,
         stdio: ["pipe", "pipe", "pipe"],
+        detached: process.platform !== "win32",
       });
     } catch {
       resolveProbe(null);
@@ -1140,7 +1181,7 @@ function probeCodexAppServer(
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { clientInfo: { name: "keyline", version: "0.4.4" }, capabilities: null },
+      params: { clientInfo: { name: "keyline", version: "0.4.5" }, capabilities: null },
     });
   });
 }
@@ -1735,8 +1776,59 @@ export class RuntimeQuotaService {
     const now = this.nowFn();
     const localUsageMap = options.localUsageMap ?? this.getLocalUsageByProvider(now);
     const cached = this.snapshotCache.get(provider.id);
-    if (!options.force && cached && now - cached.checkedAt < QUOTA_CACHE_TTL_MS
-        && (provider.id !== KEYLINE_RUNTIME_ID || !cached.windows.some(w => w.resetsAt !== undefined && w.resetsAt <= now))) {
+    const cachedWindowExpired = Boolean(cached?.windows.some(w => w.resetsAt !== undefined && w.resetsAt <= now));
+    const keylineWindowExpired = provider.id === KEYLINE_RUNTIME_ID && cachedWindowExpired;
+    if (!options.force && cached && now - cached.checkedAt < QUOTA_CACHE_TTL_MS && !keylineWindowExpired) {
+      return this.hydrateSnapshot(cached, localUsageMap, now);
+    }
+
+    const startProbe = () => {
+      const existing = this.inflightProbes.get(provider.id);
+      if (!options.force && existing) return existing;
+      const hardTimeoutMs = Math.max(AGY_USAGE_TIMEOUT_MS, CODEX_APP_SERVER_TIMEOUT_MS) + 5_000;
+      let hardTimer: NodeJS.Timeout | undefined;
+      const fallbackSnapshot = (): RuntimeQuotaSnapshot => {
+        const entry = findRuntimeCatalogEntry(provider);
+        const preset = provider.preset ?? entry?.preset;
+        const localUsage = localUsageMap[provider.id] ?? emptyLocalUsageSummary(provider.id);
+        return this.hydrateSnapshot(cached ?? {
+          providerId: provider.id,
+          ...(preset ? { preset } : {}),
+          coverage: "local_only",
+          source: "Keyline 本地用量统计",
+          billingMode: "unknown",
+          windows: [],
+          ...(entry?.usagePageUrl ? { usagePageUrl: entry.usagePageUrl } : {}),
+          note: "额度探测超时，已保留本地统计并稍后重试",
+          localUsage,
+          checkedAt: this.nowFn(),
+        }, localUsageMap, this.nowFn());
+      };
+      const probePromise = Promise.race([
+        this.probeSingleProvider(provider, localUsageMap),
+        new Promise<RuntimeQuotaSnapshot>((resolve) => {
+          hardTimer = setTimeout(() => resolve(fallbackSnapshot()), hardTimeoutMs);
+          hardTimer.unref?.();
+        }),
+      ])
+        .then((snapshot) => {
+          this.snapshotCache.set(provider.id, snapshot);
+          return snapshot;
+        })
+        .finally(() => {
+          if (hardTimer) clearTimeout(hardTimer);
+          if (this.inflightProbes.get(provider.id) === probePromise) {
+            this.inflightProbes.delete(provider.id);
+          }
+        });
+      this.inflightProbes.set(provider.id, probePromise);
+      return probePromise;
+    };
+
+    // Stale-while-revalidate: return cached snapshot immediately while refreshing in background
+    // so UI/Dynamic Island never stall 5–12s waiting on external CLI probes (unless a reset window already expired).
+    if (!options.force && cached && !cachedWindowExpired) {
+      void startProbe().catch(() => {});
       return this.hydrateSnapshot(cached, localUsageMap, now);
     }
 
@@ -1746,19 +1838,7 @@ export class RuntimeQuotaService {
       return this.hydrateSnapshot(resolved, localUsageMap, this.nowFn());
     }
 
-    const probePromise = this.probeSingleProvider(provider, localUsageMap)
-      .then((snapshot) => {
-        this.snapshotCache.set(provider.id, snapshot);
-        return snapshot;
-      })
-      .finally(() => {
-        if (this.inflightProbes.get(provider.id) === probePromise) {
-          this.inflightProbes.delete(provider.id);
-        }
-      });
-
-    this.inflightProbes.set(provider.id, probePromise);
-    return probePromise;
+    return startProbe();
   }
 
   async getQuotaStatuses(

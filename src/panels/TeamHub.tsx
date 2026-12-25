@@ -1,17 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Button, ConfirmModal, Modal } from "../../packages/ui/index.js";
 import type { CloudSpaceSummary } from "../../packages/agent/space-client.ts";
 import type {
   MarketplaceCatalogItem,
   MarketplaceCatalogListResult,
 } from "../../packages/agent/template-marketplace-client.ts";
+import type { ShareViewKind, SpaceSharedViewSummaryDto } from "../shared/share-view";
 import { useI18n } from "../shared/i18n";
 import { copyTextToClipboard } from "../shared/clipboard-text";
 import { InlineTeamInvite, SpaceMembersSection, type JoinedTeam } from "./SpaceCollaborationModal";
 import { sharingChanged } from "./PersonalResources";
 import type { TemplateInspectTarget } from "./TemplateRemixModal";
 import "./team-hub.css";
+import "./share-view-modal.css";
 
 function rpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -251,9 +253,10 @@ function TeamDetail({
   onShare,
 }: HubProps & { team: CloudSpaceSummary }) {
   const { tr } = useI18n();
-  const [tab, setTab] = useState<"resources" | "members">("members");
+  const [tab, setTab] = useState<"members" | "views" | "resources">("members");
   const tabs = {
     members: tr("成员与权限", "Members & access"),
+    views: tr("共享视图", "Shared views"),
     resources: tr("共享资源", "Resources"),
   };
   return (
@@ -279,6 +282,7 @@ function TeamDetail({
           </button>
         ))}
       </div>
+      {tab === "views" && <TeamSharedViews team={team} />}
       {tab === "resources" && (
         <TeamResources team={team} canShare={canShare} onInspect={onInspect} renderManagement={renderManagement} />
       )}
@@ -474,6 +478,210 @@ export function TeamResources({
         onConfirm={() => {
           if (removing) void change(removing, true);
         }}
+      />
+    </>
+  );
+}
+
+function openSharedViewLink(url: string) {
+  if (isTauri()) {
+    void invoke("agent_open_link", { url }).catch(() => {
+      window.open(url, "_blank", "noopener,noreferrer");
+    });
+    return;
+  }
+  window.open(url, "_blank", "noopener,noreferrer");
+}
+
+export function TeamSharedViews({ team }: { team: CloudSpaceSummary }) {
+  const { tr } = useI18n();
+  const [items, setItems] = useState<SpaceSharedViewSummaryDto[]>();
+  const [kindFilter, setKindFilter] = useState<"all" | ShareViewKind>("all");
+  const [q, setQuery] = useState("");
+  const [revision, bump] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [copiedId, setCopiedId] = useState("");
+  const [error, setError] = useState("");
+  const [revoking, setRevoking] = useState<SpaceSharedViewSummaryDto>();
+  const spaceId = team.id;
+
+  useEffect(() => {
+    const reload = () => {
+      setItems(undefined);
+      setRevoking(undefined);
+      bump((v) => v + 1);
+    };
+    window.addEventListener("keyline-sharing-change", reload);
+    return () => window.removeEventListener("keyline-sharing-change", reload);
+  }, []);
+
+  useEffect(() => {
+    let ignore = false;
+    const timer = setTimeout(() => {
+      setError("");
+      rpc<{ items: SpaceSharedViewSummaryDto[]; total: number }>("space_share_views_list", {
+        spaceId,
+        ...(kindFilter !== "all" ? { kind: kindFilter } : {}),
+        ...(q.trim() ? { q: q.trim() } : {}),
+        limit: 100,
+      })
+        .then((res) => {
+          if (!ignore) setItems(res.items ?? []);
+        })
+        .catch((err) => {
+          if (!ignore) {
+            setItems(undefined);
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        });
+    }, q ? 200 : 0);
+    return () => {
+      ignore = true;
+      clearTimeout(timer);
+    };
+  }, [spaceId, kindFilter, q, revision]);
+
+  const handleTogglePin = async (item: SpaceSharedViewSummaryDto) => {
+    setBusy(true);
+    setError("");
+    try {
+      await rpc("space_share_view_pin", {
+        spaceId,
+        shareId: item.id,
+        spacePinned: !item.spacePinned,
+      });
+      sharingChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmRevoke = async () => {
+    if (!revoking) return;
+    setBusy(true);
+    setError("");
+    try {
+      await rpc("space_share_view_revoke", { spaceId, shareId: revoking.id });
+      sharingChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+      setRevoking(undefined);
+    }
+  };
+
+  return (
+    <>
+      <p>
+        {tr(
+          "团队成员分享的对话流快照与工具界面快照会集中展示在这里，仅本团队成员登录后可见。",
+          "Conversation and tool view snapshots shared by teammates appear here. Only signed-in team members can open them.",
+        )}
+      </p>
+      <div className="kl-team-row">
+        <div className="kl-share-views-filter">
+          {(["all", "conversation", "tool_surface"] as const).map((k) => (
+            <Button
+              key={k}
+              size="small"
+              variant={kindFilter === k ? "filled" : "glass"}
+              onClick={() => setKindFilter(k)}
+            >
+              {k === "all"
+                ? tr("全部", "All")
+                : k === "conversation"
+                  ? tr("对话流", "Conversations")
+                  : tr("工具界面", "Tool Views")}
+            </Button>
+          ))}
+        </div>
+        <input
+          type="search"
+          aria-label={tr("搜索团队共享视图", "Search shared views")}
+          placeholder={tr("搜索标题或摘要", "Search title or summary")}
+          value={q}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <Button variant="text" size="small" onClick={() => bump((v) => v + 1)}>
+          {tr("刷新", "Refresh")}
+        </Button>
+      </div>
+      {error && (
+        <p className="kl-space-error" role="alert">
+          {error}
+        </p>
+      )}
+      {!items && !error && <p role="status">{tr("正在读取共享视图…", "Loading shared views…")}</p>}
+      {items?.length === 0 && (
+        <p>
+          {q || kindFilter !== "all"
+            ? tr("没有匹配的共享视图。", "No matching shared views.")
+            : tr(
+                "暂无共享视图。可在任意对话顶栏点击「分享对话」或在工具顶栏点击「分享界面」分享到此团队。",
+                "No shared views yet. Use \"Share conversation\" in any chat or \"Share View\" on any tool to share with this team.",
+              )}
+        </p>
+      )}
+      {items?.map((item) => (
+        <div className="kl-team-row" key={item.id}>
+          <div className="kl-team-copy">
+            <strong>
+              {item.spacePinned ? "↑ " : ""}
+              <span className="kl-share-kind-pill">
+                {item.kind === "tool_surface" ? tr("工具界面", "Tool View") : tr("对话流", "Conversation")}
+              </span>
+              {item.title}
+            </strong>
+            <small>
+              {item.authorName} · {tr("{n} 次查看", "{n} views", { n: item.viewCount })}
+              {item.summary ? ` · ${item.summary}` : ""}
+            </small>
+          </div>
+          <Button size="small" variant="glass" onClick={() => openSharedViewLink(item.shareUrl)}>
+            {tr("打开查看", "Open")}
+          </Button>
+          <Button
+            size="small"
+            variant="text"
+            onClick={() => {
+              void copyTextToClipboard(item.shareUrl)
+                .then(() => {
+                  setCopiedId(item.id);
+                  window.setTimeout(() => setCopiedId((curr) => (curr === item.id ? "" : curr)), 1500);
+                })
+                .catch((err) => setError(String(err)));
+            }}
+          >
+            {copiedId === item.id ? tr("已复制", "Copied") : tr("复制链接", "Copy link")}
+          </Button>
+          {team.myRole !== "member" && (
+            <Button size="small" variant="text" disabled={busy} onClick={() => { void handleTogglePin(item); }}>
+              {item.spacePinned ? tr("取消置顶", "Unpin") : tr("置顶", "Pin")}
+            </Button>
+          )}
+          {item.canManage && (
+            <Button size="small" variant="text" disabled={busy} onClick={() => setRevoking(item)}>
+              {tr("撤销", "Revoke")}
+            </Button>
+          )}
+        </div>
+      ))}
+      <ConfirmModal
+        open={!!revoking}
+        destructive
+        busy={busy}
+        title={tr("从本团队撤销此共享视图？", "Revoke this shared view from the team?")}
+        description={tr("「{team}」成员将无法再查看「{title}」。", "Members of {team} will no longer be able to view “{title}”.", {
+          team: team.name,
+          title: revoking?.title ?? "",
+        })}
+        confirmLabel={tr("撤销分享", "Revoke")}
+        cancelLabel={tr("取消", "Cancel")}
+        onCancel={() => setRevoking(undefined)}
+        onConfirm={() => { void handleConfirmRevoke(); }}
       />
     </>
   );

@@ -8,6 +8,7 @@ import type {
   ProjectWikiTreeResult,
   StagedActionRecord,
   TaskProject,
+  WorkingRoutine,
 } from "../../packages/agent/protocol.ts";
 import {
   ProjectWikiHistoryDrawer,
@@ -29,6 +30,7 @@ import {
 } from "./project-wiki-layout";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, useI18n } from "../shared/i18n";
+import { fileManagerName, formatShortcutKey } from "../shared/platform-copy";
 import { captureToolViewContext, type ToolViewContext } from "../shared/tool-view-context";
 import type { ProjectWikiActiveView } from "./conversation-wiki-model";
 import "./project-wiki.css";
@@ -343,6 +345,7 @@ function errorText(err: unknown, fallback: string): string {
 
 export function ProjectWikiView({
   project,
+  matterId,
   revealRequest,
   onConsumeRevealRequest,
   onOpenLink,
@@ -355,6 +358,7 @@ export function ProjectWikiView({
   controllerRef,
 }: {
   project: TaskProject;
+  matterId?: string;
   revealRequest?: ProjectWikiRevealRequest | null;
   onConsumeRevealRequest?: () => void;
   onOpenLink: (url: string) => void;
@@ -409,6 +413,9 @@ export function ProjectWikiView({
   const [protectionOpen, setProtectionOpen] = useState(false);
   const [updatingProtection, setUpdatingProtection] = useState(false);
   const [pendingProposals, setPendingProposals] = useState<StagedActionRecord[]>([]);
+  const [projectRoutines, setProjectRoutines] = useState<WorkingRoutine[]>([]);
+  const [routinesOpen, setRoutinesOpen] = useState(false);
+  const [busyRoutineId, setBusyRoutineId] = useState<string | null>(null);
   const [expandedProposalId, setExpandedProposalId] = useState<string | null>(null);
   const [resolvingProposalId, setResolvingProposalId] = useState<string | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
@@ -465,6 +472,56 @@ export function ProjectWikiView({
   useEffect(() => {
     void loadPendingProposals();
   }, [loadPendingProposals, historyRefreshKey, project.wikiRevision]);
+
+  const loadProjectRoutines = useCallback(async () => {
+    try {
+      const res = await invoke<{ routines: WorkingRoutine[] }>("agent_workspace_rpc", {
+        method: "working_routines_list",
+        args: { projectId: project.id, includePaused: true },
+      });
+      setProjectRoutines((res.routines ?? []).filter((r) => r.projectId === project.id));
+    } catch {
+      // Non-fatal
+    }
+  }, [project.id]);
+
+  useEffect(() => {
+    setRoutinesOpen(false);
+    void loadProjectRoutines();
+  }, [loadProjectRoutines, historyRefreshKey]);
+
+  const handleToggleRoutineStatus = useCallback(async (routine: WorkingRoutine) => {
+    if (busyRoutineId) return;
+    setBusyRoutineId(routine.id);
+    try {
+      const nextStatus = routine.status === "paused" ? "active" : "paused";
+      await invoke("agent_workspace_rpc", {
+        method: "working_routine_upsert",
+        args: { id: routine.id, status: nextStatus },
+      });
+      await loadProjectRoutines();
+    } catch {
+      // Non-fatal
+    } finally {
+      setBusyRoutineId(null);
+    }
+  }, [busyRoutineId, loadProjectRoutines]);
+
+  const handleDeleteRoutine = useCallback(async (routineId: string) => {
+    if (busyRoutineId) return;
+    setBusyRoutineId(routineId);
+    try {
+      await invoke("agent_workspace_rpc", {
+        method: "working_routine_delete",
+        args: { id: routineId },
+      });
+      await loadProjectRoutines();
+    } catch {
+      // Non-fatal
+    } finally {
+      setBusyRoutineId(null);
+    }
+  }, [busyRoutineId, loadProjectRoutines]);
 
   const activeDocProposals = useMemo(() => {
     const targetPath = doc?.relativePath;
@@ -970,7 +1027,7 @@ export function ProjectWikiView({
         relativePath: relativePath ?? (doc ? doc.relativePath : undefined),
       });
     } catch (err) {
-      showNotice(errorText(err, tr("无法在访达中打开", "Failed to reveal in Finder")), { tone: "error" });
+      showNotice(errorText(err, tr("无法在{fm}中打开", "Failed to reveal in {fm}", { fm: fileManagerName() })), { tone: "error" });
     }
   };
 
@@ -1481,13 +1538,73 @@ export function ProjectWikiView({
                 </div>
               </div>
             )}
+
+            {projectRoutines.length > 0 && (
+              <div className="pw-routines-box">
+                <button
+                  type="button"
+                  className="pw-routines-toggle"
+                  aria-expanded={routinesOpen}
+                  onClick={() => setRoutinesOpen((v) => !v)}
+                >
+                  <span>{tr("已记住的办事习惯（{n}）", "Remembered Habits ({n})", { n: projectRoutines.length })}</span>
+                  <span className="pw-routines-caret">{routinesOpen ? "▾" : "▸"}</span>
+                </button>
+                {routinesOpen && (
+                  <div className="pw-routines-list">
+                    {projectRoutines.map((routine) => {
+                      const stepLine = routine.steps
+                        .map((s) => {
+                          const mode = s.autonomy === "auto"
+                            ? tr("自动继续", "auto")
+                            : s.autonomy === "async_wait"
+                              ? tr("自动等结果", "wait")
+                              : tr("停下确认", "ask");
+                          return `${s.label}（${mode}）`;
+                        })
+                        .join(" → ");
+                      const isBusy = busyRoutineId === routine.id;
+                      return (
+                        <div key={routine.id} className="pw-routine-item" data-paused={routine.status === "paused" || undefined}>
+                          <div className="pw-routine-head">
+                            <span className="pw-routine-title">{routine.title}</span>
+                            {routine.status === "paused" && (
+                              <span className="pw-routine-tag">{tr("已暂停", "Paused")}</span>
+                            )}
+                          </div>
+                          <div className="pw-routine-steps">{stepLine}</div>
+                          <div className="pw-routine-actions">
+                            <button
+                              type="button"
+                              className="pw-routine-act"
+                              disabled={isBusy}
+                              onClick={() => { void handleToggleRoutineStatus(routine); }}
+                            >
+                              {routine.status === "paused" ? tr("恢复", "Resume") : tr("暂停", "Pause")}
+                            </button>
+                            <button
+                              type="button"
+                              className="pw-routine-act pw-routine-act--danger"
+                              disabled={isBusy}
+                              onClick={() => { void handleDeleteRoutine(routine.id); }}
+                            >
+                              {tr("忘记", "Forget")}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="pw-tree-foot">
             <button
               type="button"
               className="pw-tree-foot-btn"
-              title={tree?.wikiRootPath || tr("在访达中打开项目资料库目录", "Reveal project library folder in Finder")}
+              title={tree?.wikiRootPath || tr("在{fm}中打开项目资料库目录", "Reveal project library folder in {fm}", { fm: fileManagerName() })}
               onClick={() => { void handleRevealInFinder("wiki", ""); }}
             >
               <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2147,8 +2264,9 @@ export function ProjectWikiView({
                 value={draftContent}
                 spellCheck={false}
                 placeholder={tr(
-                  "使用 Markdown 编写项目规范或 Wiki 文档，支持 [[文档名]] 双链，⌘S 保存…",
-                  "Write project conventions or Wiki docs in Markdown. Supports [[wikilinks]]; press ⌘S to save…",
+                  "使用 Markdown 编写项目规范或 Wiki 文档，支持 [[文档名]] 双链，{shortcut} 保存…",
+                  "Write project conventions or Wiki docs in Markdown. Supports [[wikilinks]]; press {shortcut} to save…",
+                  { shortcut: formatShortcutKey("S") },
                 )}
                 onChange={(e) => setDraftContent(e.target.value)}
                 onKeyDown={handleEditorKeyDown}
@@ -2162,7 +2280,7 @@ export function ProjectWikiView({
                   className="pw-editor-textarea"
                   value={draftContent}
                   spellCheck={false}
-                  placeholder={tr("Markdown 源码（⌘S 保存）…", "Markdown source (⌘S to save)…")}
+                  placeholder={tr("Markdown 源码（{shortcut} 保存）…", "Markdown source ({shortcut} to save)…", { shortcut: formatShortcutKey("S") })}
                   onChange={(e) => setDraftContent(e.target.value)}
                   onKeyDown={handleEditorKeyDown}
                 />
@@ -2185,6 +2303,7 @@ export function ProjectWikiView({
       {historyOpen && (
         <ProjectWikiHistoryDrawer
           project={project}
+          matterId={matterId}
           activeRelativePath={!activeAsset && doc && !doc.readonly ? doc.relativePath : undefined}
           refreshKey={historyRefreshKey + (project.wikiRevision ?? 0)}
           onClose={() => setHistoryOpen(false)}

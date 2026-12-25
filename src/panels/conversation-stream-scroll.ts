@@ -356,7 +356,8 @@ export function useConversationStreamScroll({
         followLayout(streamEl);
       } else if (!stateRef.current.pinned) {
         const metrics = readScrollMetrics(streamEl);
-        if (isNearBottom(metrics, threshold)) {
+        const hasOverflow = metrics.scrollHeight > metrics.clientHeight + threshold;
+        if (hasOverflow && performance.now() >= scrollInputUntilRef.current && isNearBottom(metrics, threshold)) {
           stateRef.current = applyProgrammaticPin(stateRef.current, metrics, false, threshold);
           setShowLatest(false);
         }

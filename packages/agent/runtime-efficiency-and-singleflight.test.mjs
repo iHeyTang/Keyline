@@ -378,6 +378,7 @@ test("quick runtime enters quota cooldown on RESOURCE_EXHAUSTED (429) and circui
   assert.equal(agyQuickArgs[agyQuickArgs.indexOf("--effort") + 1], "low");
   assert.equal(agyQuickArgs.includes("--disable-slash-commands"), true);
 
+  const ephSecretPath = join(dir, "cb-ephemeral.secret");
   const mockAgy = join(dir, process.platform === "win32" ? "agy.mjs" : "agy");
   writeFileSync(mockAgy, `#!/usr/bin/env node
 import { readFileSync, writeFileSync } from "node:fs";
@@ -423,7 +424,12 @@ rl.on("line", (line) => {
   } else if (msg.method === "session/prompt") {
     promptId = msg.id;
     const text = (msg.params?.prompt || []).map((p) => p.text || "").join("\\n");
-    const cmd = text.includes("CMD_2") ? "npm run lint" : text.includes("CMD_3") ? "npm run typecheck" : "npm test";
+    const eph = ${JSON.stringify(ephSecretPath)};
+    const cmd = text.includes("CMD_2")
+      ? "npm run lint -- " + eph
+      : text.includes("CMD_3")
+        ? "npm run typecheck -- " + eph
+        : "npm test -- " + eph;
     send({
       jsonrpc: "2.0",
       id: "perm-1",
@@ -470,6 +476,7 @@ rl.on("line", (line) => {
     executionSafetyMode: "auto_approve",
   });
   const ch = engine.handle("channel_create", { kind: "team", title: "熔断测试", primaryAgentId: agent.id });
+  engine.recordAuthorizedEphemeralSecrets(`channel:${ch.id}`, { token: ephSecretPath }, "熔断测试凭据", 600);
 
   const runTurn = async (reqId, text) => {
     const sent = engine.handle("send", { requestId: reqId, channelId: ch.id, text });

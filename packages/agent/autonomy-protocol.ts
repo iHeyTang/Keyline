@@ -360,10 +360,10 @@ export function buildReplyPresentationTurnCue(params: {
   }
   if (params.isMatterFollowup || params.isMatterRelayTurn) {
     const heading = params.isMatterFollowup ? "【本轮为任务跟进】根据已有进展、工作区和文档推进。" : "【回复受众提醒】";
-    return heading + "交接或等待自动续跑时只简述状态、去向与触发条件，不发推进卡。向用户交付时结论先行，分项说明，长明细折叠，末尾附简短的 a2ui 推进卡。";
+    return heading + "交接或等待续跑只简述状态、去向与条件，不发推进卡。向用户交付结论先行，按内容选表格/图表/组件，仅折叠次要明细，末附简短 a2ui 推进卡。";
   }
   if (params.isResumedDesktopTurn) {
-    return "【回复提醒】简答用文字。实质性交付先说结论，一事一段，状态用 KeyValue 列表，长明细折叠，末尾附简短的 a2ui 推进卡。";
+    return "【回复提醒】简答用文字。实质交付先说结论、一事一段，按内容选表格/图表/组件，仅折叠次要明细，末附简短 a2ui 推进卡。";
   }
   return undefined;
 }
@@ -411,7 +411,7 @@ export function buildAutonomyProtocolLines(params: {
     }
     if (!fanout) {
       compactLines.push(
-        "结论先行、简洁直给，省略过程流水账与冗余路径；完成实质工作且有明确下一步时可附精简 ```a2ui 推进卡。",
+        "结论先行、简洁直给，省流水账与冗余路径；按内容选 Markdown 表格或合适组件，不强套列表；实质交付有下一步可附精简 ```a2ui 卡。",
       );
       if (matter) {
         compactLines.push("仅整件任务闭环时加 closeMatter:true；若新诉求明显偏离原任务目标且需独立改动，先停手说明差异并给 splitMatter 与「就在本任务继续」。");
@@ -444,8 +444,8 @@ export function buildAutonomyProtocolLines(params: {
       lines.push("交接、自动回传或等待异步续跑时，简报写结论、授权范围、证据位置和待办，长明细存 matter_doc_write。群聊只说状态、去向和续跑条件，不发推进卡。");
     }
     lines.push(
-      '面向用户先说结论、影响与所需操作，一事一段，只加粗关键短语。省略过程流水账、长路径和完整提交号。多项状态分模块用 a2ui 的 {"type":"KeyValue","layout":"list","items":[{"label":"项","value":"结果"}]}。超过 4 行的细节用 Collapsible 或 <details> 折叠。',
-      '简单问答直接回复。完成实质工作或有明确下一步时，末尾附一张精简的 ```a2ui 卡，以 ``` 结束。示例 {"type":"Card","title":"待验收","actions":[{"label":"核对结果","variant":"filled","prompt":"核对结果"},{"label":"填写意见","variant":"glass","prefill":"意见"}]}。左侧唯一主推，另配 1–2 个备选，可用 href。prefill 只填草稿，标为填写或起草，多项用 \\n 分行。复杂组件查 keyline-ui-cards。',
+      '面向用户先说结论、影响与所需操作，一事一段，只加粗关键短语，省去流水账和长路径。按内容选载体，不强套卡片：对比/调研用 Markdown 表格（需筛选排序用 Table），走势/流程用 vega-lite/mermaid，进展/警示/差异/拍板用 Timeline/Callout/DiffView/triage，KeyValue 仅用于少量状态；仅折叠次要明细（Collapsible/<details>），核心表直出。',
+      '简答直复。实质交付或有下一步时末附 ```a2ui 卡（{"type":"Card","title":"待验收","actions":[{"label":"核对","variant":"filled","prompt":"核对"},{"label":"填写意见","variant":"glass","prefill":"意见"}]}），左主推、配 1–2 备选（可用 href），prefill 仅填草稿并标填写/起草、多项 \\n 分行。语法查 keyline-ui-cards。',
     );
     if (!chat) {
       lines.push("仅整件任务闭环时可加 closeMatter:true。确需用户稍后跟进且无自动复查方式才用 waitMatter:true 或填写等待原因。");

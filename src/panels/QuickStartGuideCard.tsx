@@ -13,6 +13,7 @@ import {
 } from "../shared/quick-start-guide";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
 import { useI18n } from "../shared/i18n";
+import { fileManagerName } from "../shared/platform-copy";
 import "./quick-start.css";
 
 type LauncherBinding = { kind: "doubleCommand" } | { kind: "chord"; accelerator: string };
@@ -20,7 +21,6 @@ type LauncherBinding = { kind: "doubleCommand" } | { kind: "chord"; accelerator:
 interface LiveShortcutInfo {
   launcherCombo: KeyComboDisplay;
   screenshotTokens: string[] | null;
-  clipboardTokens: string[] | null;
   pttKeyCap: string | null;
   contextEnabled: boolean;
   contextReady: boolean;
@@ -49,7 +49,6 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
   const [rawLive, setRawLive] = useState<LiveShortcutInfo>(() => ({
     launcherCombo: isMac ? { prefix: "双击", keys: ["⌘"] } : { keys: ["Ctrl", "Shift", "空格"] },
     screenshotTokens: isMac ? ["⇧", "⌥", "A"] : ["Ctrl", "Shift", "A"],
-    clipboardTokens: null,
     pttKeyCap: isMac ? "右 ⌥" : null, // i18n-audit-ignore (localized via localizeKeyToken)
     contextEnabled: true,
     contextReady: true,
@@ -64,8 +63,7 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
       invoke<{ enabled: boolean; accelerator: string }>("screenshot_shortcut_settings").catch(() => null),
       invoke<{ enabled: boolean; key: string; supported: boolean }>("ptt_shortcut_settings").catch(() => null),
       invoke<{ enabled: boolean; accessibility: boolean; inputMonitoring: boolean; holdDurationMs?: number }>("context_permission_status").catch(() => null),
-      invoke<{ enabled: boolean; accelerator: string }>("clipboard_shortcut_settings").catch(() => null),
-    ]).then(([launcher, shot, ptt, ctx, clip]) => {
+    ]).then(([launcher, shot, ptt, ctx]) => {
       if (!mounted) return;
       setRawLive({
         launcherCombo: toLauncherKeyCombo(launcher?.binding, isMac),
@@ -75,10 +73,6 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
             : shot && !shot.enabled
               ? null
               : (isMac ? ["⇧", "⌥", "A"] : ["Ctrl", "Shift", "A"]),
-        clipboardTokens:
-          clip && clip.enabled && clip.accelerator
-            ? formatAcceleratorTokens(clip.accelerator, isMac)
-            : null,
         pttKeyCap:
           ptt && ptt.supported && ptt.enabled
             ? formatPttKeyCap(ptt.key)
@@ -100,7 +94,6 @@ function useLiveShortcuts(active: boolean, isMac: boolean): LiveShortcutInfo {
       keys: rawLive.launcherCombo.keys.map((k) => localizeKeyToken(k, tr)),
     },
     screenshotTokens: rawLive.screenshotTokens?.map((k) => localizeKeyToken(k, tr)) ?? null,
-    clipboardTokens: rawLive.clipboardTokens?.map((k) => localizeKeyToken(k, tr)) ?? null,
     pttKeyCap: rawLive.pttKeyCap ? localizeKeyToken(rawLive.pttKeyCap, tr) : null,
   }), [rawLive, tr]);
 }
@@ -257,7 +250,7 @@ function StepIllustration({ stepId }: { stepId: QuickStartStepId }) {
           <div className="qs-mock-popover-item">{tr("总结核心要点", "Summarize key points")}</div>
           <div className="qs-mock-popover-item">{tr("交给伙伴处理", "Send to Partner")}</div>
         </div>
-        <span className="qs-scene-tag">{tr("在浏览器 / 文档 / 访达中长按右键", "Hold right-click in browser, docs, or Finder")}</span>
+        <span className="qs-scene-tag">{tr("在浏览器 / 文档 / {fm}中长按右键", "Hold right-click in browser, docs, or {fm}", { fm: fileManagerName() })}</span>
       </div>
     );
   }
@@ -349,7 +342,7 @@ function useGuideSteps(live: LiveShortcutInfo, isMac: boolean): GuideStepSpec[] 
       title: tr("选中后长按右键", "Select & Hold Right-Click"),
       subtitle: tr("随境菜单", "Context Panel"),
       howHint: tr("选中后按住约 {sec} 秒", "Hold for ~{sec}s after selecting", { sec: (live.contextHoldMs / 1000).toFixed(1) }),
-      where: tr("浏览器、文档或访达中选中文字、图片或文件后", "After selecting text, images, or files in a browser, doc, or Finder"),
+      where: tr("浏览器、文档或{fm}中选中文字、图片或文件后", "After selecting text, images, or files in a browser, doc, or {fm}", { fm: fileManagerName() }),
       what: tr("就地弹出快捷菜单，一键翻译、总结要点或交给伙伴处理。", "Opens a contextual menu in place to translate, summarize, or hand off to a Partner."),
       combo: { prefix: tr("长按", "Hold"), keys: [tr("右键", "Right-click")] },
       needsPermission: !live.contextReady,
@@ -556,13 +549,6 @@ function ShortcutsReferencePanel({
         />
       ),
     },
-    ...(live.clipboardTokens
-      ? [{
-          id: "clipboard",
-          label: tr("剪贴板历史", "Clipboard History"),
-          renderKey: () => <KeyCombo combo={{ keys: live.clipboardTokens! }} />,
-        }]
-      : []),
     ...(isMac
       ? [{
           id: "ptt",

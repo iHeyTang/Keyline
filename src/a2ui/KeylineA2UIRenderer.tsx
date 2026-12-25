@@ -31,6 +31,7 @@ import {
   type MenuGroup,
 } from "../../packages/ui/index.js";
 import {
+  A2UI_DIFF_AUTO_UNIFIED_MAX_WIDTH,
   classifyInlineA2UIAction,
   coerceA2UIBadge,
   coerceA2UIText,
@@ -42,11 +43,13 @@ import {
   resolveA2UIValue,
   resolveActionContext,
   resolveBoundPath,
+  resolveDiffViewPresentation,
   resolveEffectiveKeyValueLayout,
   resolveKeyValueListPresentation,
   setDataAtPath,
   type A2UIActionSpec,
   type A2UIComponent,
+  type A2UIDiffViewMode,
   type A2UIIconName,
   type A2UIInlineActionKind,
   type A2UIKeyValueItem,
@@ -115,6 +118,8 @@ export interface KeylineA2UIRendererProps {
   renderToolEmbed?: (spec: A2UIToolEmbedSpec) => ReactNode;
   busy?: boolean;
   inline?: boolean;
+  /** Read-only snapshot mode: keeps pure frontend inspection (table filter/sort/page, charts, collapsibles, JSON tree, diff, copy, external https links) active while disabling backend/mutating controls and keyline:// links. */
+  readOnly?: boolean;
   selectChartPoints?: boolean;
 }
 
@@ -700,7 +705,9 @@ function JsonTreeNode({
 function A2UIDiffView({
   before,
   after,
-  mode,
+  initialMode,
+  showHeaderBar,
+  allowModeSwitch,
   ignoreWhitespace,
   changesOnly,
   beforeLabel,
@@ -708,21 +715,49 @@ function A2UIDiffView({
 }: {
   before: string;
   after: string;
-  mode: "side-by-side" | "unified";
+  initialMode: A2UIDiffViewMode | "auto";
+  showHeaderBar: boolean;
+  allowModeSwitch: boolean;
   ignoreWhitespace: boolean;
   changesOnly: boolean;
   beforeLabel?: string;
   afterLabel?: string;
 }) {
   const { tr } = useI18n();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [autoMode, setAutoMode] = useState<A2UIDiffViewMode>("side-by-side");
+  const [userMode, setUserMode] = useState<A2UIDiffViewMode | null>(null);
+
   const diff = useMemo(
     () => computeTextDiff(before, after, { ignoreWhitespace, beforeLabel, afterLabel }),
     [before, after, ignoreWhitespace, beforeLabel, afterLabel],
   );
+  const hasDiffContent = Boolean((before || after) && !diff.stats.identical);
+
+  useEffect(() => {
+    setUserMode(null);
+  }, [initialMode, allowModeSwitch]);
+
+  useEffect(() => {
+    if (initialMode !== "auto" || !hasDiffContent) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const width = el.clientWidth;
+      if (width <= 0) return;
+      const next: A2UIDiffViewMode = width < A2UI_DIFF_AUTO_UNIFIED_MAX_WIDTH ? "unified" : "side-by-side";
+      setAutoMode((prev) => (prev === next ? prev : next));
+    };
+    updateWidth();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(updateWidth);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [initialMode, hasDiffContent]);
 
   if (!before && !after) {
     return (
-      <div className="a2ui-diff">
+      <div ref={containerRef} className="a2ui-diff">
         <div className="a2ui-empty">
           <div className="a2ui-empty-icon">{renderGlyph("diff")}</div>
           <div className="a2ui-empty-title">{tr("输入两段文本即可实时对比", "Enter two texts to compare in real time")}</div>
@@ -739,7 +774,7 @@ function A2UIDiffView({
 
   if (diff.stats.identical) {
     return (
-      <div className="a2ui-diff">
+      <div ref={containerRef} className="a2ui-diff">
         <div className="a2ui-empty">
           <div className="a2ui-empty-title">{tr("两段文本完全一致", "Both texts are identical")}</div>
           <div className="a2ui-empty-desc">
@@ -756,10 +791,88 @@ function A2UIDiffView({
     );
   }
 
-  if (mode === "unified") {
+  const effectiveMode: A2UIDiffViewMode = allowModeSwitch && userMode
+    ? userMode
+    : (initialMode === "auto" ? autoMode : initialMode);
+
+  const handleSelectMode = (nextMode: A2UIDiffViewMode) => {
+    if (!allowModeSwitch || nextMode === effectiveMode) return;
+    setUserMode(nextMode);
+  };
+
+  const addedCount = diff.stats.added + diff.stats.modified;
+  const removedCount = diff.stats.removed + diff.stats.modified;
+  const trimmedBefore = beforeLabel?.trim() || "";
+  const trimmedAfter = afterLabel?.trim() || "";
+  const labelPairText = trimmedBefore || trimmedAfter
+    ? `${trimmedBefore || tr("原文本", "Original")} → ${trimmedAfter || tr("新文本", "Modified")}`
+    : undefined;
+
+  const headerBar = showHeaderBar ? (
+    <div className="a2ui-diff-head">
+      <div className="a2ui-diff-head-meta">
+        {labelPairText ? (
+          <span className="a2ui-diff-head-labels" title={labelPairText}>{labelPairText}</span>
+        ) : (
+          <span className="a2ui-diff-head-tag">DIFF</span>
+        )}
+        {(addedCount > 0 || removedCount > 0) && (
+          <span className="a2ui-diff-stats" aria-label={tr("变更行数统计", "Diff line stats")}>
+            {addedCount > 0 && <span className="a2ui-diff-stat" data-kind="add">+{addedCount}</span>}
+            {removedCount > 0 && <span className="a2ui-diff-stat" data-kind="del">-{removedCount}</span>}
+          </span>
+        )}
+      </div>
+      {allowModeSwitch && (
+        <div
+          className="a2ui-diff-mode-switch"
+          role="group"
+          aria-label={tr("切换对比视图", "Switch diff view mode")}
+        >
+          <button
+            type="button"
+            className="a2ui-diff-mode-btn"
+            data-mode="side-by-side"
+            aria-pressed={effectiveMode === "side-by-side"}
+            title={tr("左右分屏对比", "Side-by-side diff")}
+            onClick={() => handleSelectMode("side-by-side")}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="2.6" width="12" height="10.8" rx="1.8" />
+              <path d="M8 2.6v10.8" />
+            </svg>
+            <span>{tr("分屏", "Split")}</span>
+          </button>
+          <button
+            type="button"
+            className="a2ui-diff-mode-btn"
+            data-mode="unified"
+            aria-pressed={effectiveMode === "unified"}
+            title={tr("单屏补丁视图", "Unified patch diff")}
+            onClick={() => handleSelectMode("unified")}
+          >
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <rect x="2" y="2.6" width="12" height="10.8" rx="1.8" />
+              <path d="M4.8 6.2h6.4M4.8 9.8h6.4" />
+            </svg>
+            <span>{tr("单屏", "Unified")}</span>
+          </button>
+        </div>
+      )}
+    </div>
+  ) : null;
+
+  if (effectiveMode === "unified") {
     const lines = diff.unified.split("\n");
     return (
-      <div className="a2ui-diff">
+      <div
+        ref={containerRef}
+        className="a2ui-diff"
+        data-mode="unified"
+        data-has-header={showHeaderBar ? "true" : undefined}
+        data-switchable={allowModeSwitch ? "true" : undefined}
+      >
+        {headerBar}
         <div className="a2ui-diff-scroll">
           {lines.map((line, idx) => {
             let kind: "add" | "del" | "hunk" | "meta" | "ctx" = "ctx";
@@ -781,7 +894,14 @@ function A2UIDiffView({
   const visibleRows = changesOnly ? diff.rows.filter((r) => r.kind !== "equal") : diff.rows;
 
   return (
-    <div className="a2ui-diff">
+    <div
+      ref={containerRef}
+      className="a2ui-diff"
+      data-mode="side-by-side"
+      data-has-header={showHeaderBar ? "true" : undefined}
+      data-switchable={allowModeSwitch ? "true" : undefined}
+    >
+      {headerBar}
       <div className="a2ui-diff-scroll">
         <table className="a2ui-diff-side-table">
           <thead>
@@ -1909,9 +2029,24 @@ export function KeylineA2UIRenderer({
   renderToolEmbed,
   busy = false,
   inline = false,
+  readOnly = false,
   selectChartPoints = false,
 }: KeylineA2UIRendererProps) {
   const { tr } = useI18n();
+  const readOnlyActionHint = tr("只读快照暂不支持触发后台操作", "Read-only snapshot: backend actions are disabled");
+  const isSafeReadOnlyAction = useCallback((
+    spec: A2UIActionSpec,
+    dataModel: Record<string, unknown>,
+    scopePath?: string,
+  ): boolean => {
+    const kind = classifyInlineA2UIAction(spec.name);
+    if (kind === "copy") return true;
+    if (kind === "link") {
+      const ctx = resolveActionContext(spec.context, dataModel, scopePath);
+      return Boolean(browserLinkHref(isSafeA2UIHref(ctx.href ?? ctx.url)));
+    }
+    return false;
+  }, []);
   const debounceTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const latestDataRef = useRef(surface.dataModel);
   latestDataRef.current = surface.dataModel;
@@ -1932,6 +2067,9 @@ export function KeylineA2UIRenderer({
     scopePath?: string,
   ) => {
     const dm = nextDataModel ?? latestDataRef.current;
+    if (readOnly && !isSafeReadOnlyAction(spec, dm, scopePath)) {
+      return;
+    }
     const context = {
       ...resolveActionContext(spec.context, dm, scopePath),
       ...(extraContext ?? {}),
@@ -1943,7 +2081,7 @@ export function KeylineA2UIRenderer({
       context,
       dataModel: dm,
     });
-  }, [onUserAction, surface.surfaceId]);
+  }, [isSafeReadOnlyAction, onUserAction, readOnly, surface.surfaceId]);
 
   const scheduleAction = useCallback((
     sourceComponentId: string,
@@ -2229,6 +2367,7 @@ export function KeylineA2UIRenderer({
         const boundPath = bound(comp.value);
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
+        const tabsLockedByReadOnly = readOnly && Boolean(comp.action);
         return (
           <div key={nodeKey} className="a2ui-tabs-wrap">
             <SegmentedCapsule>
@@ -2240,8 +2379,11 @@ export function KeylineA2UIRenderer({
                     key={optValue}
                     variant="capsule"
                     size="small"
+                    disabled={tabsLockedByReadOnly && activeVal !== optValue}
+                    title={tabsLockedByReadOnly && activeVal !== optValue ? readOnlyActionHint : undefined}
                     aria-pressed={activeVal === optValue}
                     onClick={() => {
+                      if (tabsLockedByReadOnly) return;
                       const nextDm = boundPath ? setDataAtPath(dm, boundPath, optValue) : dm;
                       if (boundPath) {
                         latestDataRef.current = nextDm;
@@ -2527,7 +2669,16 @@ export function KeylineA2UIRenderer({
       case "DiffView": {
         const before = txt(comp.before) ?? "";
         const after = txt(comp.after) ?? "";
-        const mode = (val(comp.mode) ?? "side-by-side") as "side-by-side" | "unified";
+        const resolvedMode = val(comp.mode);
+        const presentation = resolveDiffViewPresentation({
+          rawModeSpec: comp.mode,
+          resolvedMode,
+          defaultMode: comp.defaultMode,
+          allowModeSwitch: comp.allowModeSwitch,
+          showHeaderBar: comp.showHeaderBar,
+          inline,
+          scopePath,
+        });
         const ignoreWhitespace = Boolean(val<boolean>(comp.ignoreWhitespace));
         const changesOnly = Boolean(val<boolean>(comp.changesOnly));
         return (
@@ -2535,7 +2686,9 @@ export function KeylineA2UIRenderer({
             key={nodeKey}
             before={before}
             after={after}
-            mode={mode}
+            initialMode={presentation.initialMode}
+            showHeaderBar={presentation.showHeaderBar}
+            allowModeSwitch={presentation.allowModeSwitch}
             ignoreWhitespace={ignoreWhitespace}
             changesOnly={changesOnly}
             beforeLabel={coerceA2UIText(comp.beforeLabel)}
@@ -2603,6 +2756,7 @@ export function KeylineA2UIRenderer({
         const boundSelected = bound(comp.selectedId);
 
         const selectItem = (item: A2UIListItem) => {
+          if (readOnly) return;
           const nextDm = boundSelected ? setDataAtPath(dm, boundSelected, item.id) : dm;
           if (boundSelected) {
             latestDataRef.current = nextDm;
@@ -2614,7 +2768,7 @@ export function KeylineA2UIRenderer({
         };
 
         const handleKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-          if (!comp.keyboardNav || items.length === 0) return;
+          if (readOnly || !comp.keyboardNav || items.length === 0) return;
           const curIdx = Math.max(0, items.findIndex((it) => it.id === selectedId));
           if (e.key === "ArrowDown") {
             e.preventDefault();
@@ -2670,7 +2824,7 @@ export function KeylineA2UIRenderer({
                   data-selected={selected ? "true" : undefined}
                   onClick={() => selectItem(item)}
                   onDoubleClick={() => {
-                    if (comp.activateAction) {
+                    if (!readOnly && comp.activateAction) {
                       fire(comp.activateAction, dm, { id: itemId, item });
                     }
                   }}
@@ -2714,23 +2868,25 @@ export function KeylineA2UIRenderer({
             </div>
             {actionLabel && comp.action && (() => {
               const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
-              const disabled = busy || Boolean(resolvedState?.disabled);
+              const blockedByReadOnly = readOnly && !isSafeReadOnlyAction(comp.action, dm, scopePath);
+              const disabled = busy || blockedByReadOnly || Boolean(resolvedState?.disabled);
               const label = resolvedState?.labelOverride ?? actionLabel;
               const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
               const linkHref = !disabled
                 ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
                 : undefined;
               const glyph = resolveButtonGlyph(effectiveKind, label, inline);
+              const disabledTitle = blockedByReadOnly ? readOnlyActionHint : resolvedState?.title;
               const tooltipContent = !disabled && resolvedState?.tooltip
                 ? renderActionTooltipContent(resolvedState.tooltip)
-                : (disabled && resolvedState?.title ? resolvedState.title : null);
+                : (disabled && disabledTitle ? disabledTitle : null);
               const renderBtn = (anchorProps?: Record<string, unknown>) => (
                 <Button
                   {...anchorProps}
                   variant="capsule"
                   size="small"
                   disabled={disabled}
-                  title={tooltipContent ? undefined : resolvedState?.title}
+                  title={tooltipContent ? undefined : disabledTitle}
                   data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
                   data-browser-link-href={linkHref}
                   onClick={() => fire(comp.action!)}
@@ -2764,23 +2920,25 @@ export function KeylineA2UIRenderer({
             {desc && <div className="a2ui-empty-desc">{desc}</div>}
             {actionLabel && comp.action && (() => {
               const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
-              const disabled = busy || Boolean(resolvedState?.disabled);
+              const blockedByReadOnly = readOnly && !isSafeReadOnlyAction(comp.action, dm, scopePath);
+              const disabled = busy || blockedByReadOnly || Boolean(resolvedState?.disabled);
               const label = resolvedState?.labelOverride ?? actionLabel;
               const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
               const linkHref = !disabled
                 ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
                 : undefined;
               const glyph = resolveButtonGlyph(effectiveKind, label, inline);
+              const disabledTitle = blockedByReadOnly ? readOnlyActionHint : resolvedState?.title;
               const tooltipContent = !disabled && resolvedState?.tooltip
                 ? renderActionTooltipContent(resolvedState.tooltip)
-                : (disabled && resolvedState?.title ? resolvedState.title : null);
+                : (disabled && disabledTitle ? disabledTitle : null);
               const renderBtn = (anchorProps?: Record<string, unknown>) => (
                 <Button
                   {...anchorProps}
                   variant="capsule"
                   size="small"
                   disabled={disabled}
-                  title={tooltipContent ? undefined : resolvedState?.title}
+                  title={tooltipContent ? undefined : disabledTitle}
                   data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
                   data-browser-link-href={linkHref}
                   onClick={() => fire(comp.action!)}
@@ -2814,6 +2972,7 @@ export function KeylineA2UIRenderer({
         const isPassword = comp.inputType === "password";
 
         const updateVal = (nextVal: string) => {
+          if (readOnly) return;
           const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
           if (boundPath) {
             latestDataRef.current = nextDm;
@@ -2829,15 +2988,16 @@ export function KeylineA2UIRenderer({
             type={isSearch ? "text" : (comp.inputType ?? "text")}
             value={textVal}
             disabled={disabled}
+            readOnly={readOnly}
             aria-invalid={errorMsg ? true : undefined}
-            autoFocus={comp.autoFocus}
+            autoFocus={!readOnly && comp.autoFocus}
             autoComplete={isPassword ? "new-password" : undefined}
             placeholder={placeholder}
             spellCheck={false}
             style={comp.mono ? { fontFamily: "var(--keyline-font-mono)" } : undefined}
             onChange={(e) => updateVal(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && comp.submitAction && !disabled) {
+              if (!readOnly && e.key === "Enter" && comp.submitAction && !disabled) {
                 e.preventDefault();
                 fire(comp.submitAction, latestDataRef.current, { value: textVal });
               }
@@ -2850,7 +3010,7 @@ export function KeylineA2UIRenderer({
             <div key={fieldLabel || errorMsg || comp.grow ? undefined : nodeKey} className="a2ui-search-box" data-invalid={errorMsg ? "true" : undefined}>
               <span className="a2ui-search-icon" aria-hidden="true">{renderGlyph("search")}</span>
               {inputNode}
-              {comp.clearable && textVal && !disabled && (
+              {comp.clearable && textVal && !disabled && !readOnly && (
                 <Tooltip className="a2ui-search-clear-anchor" content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
@@ -2877,7 +3037,7 @@ export function KeylineA2UIRenderer({
           );
         }
 
-        const fieldInput = comp.clearable && textVal && !disabled ? (
+        const fieldInput = comp.clearable && textVal && !disabled && !readOnly ? (
           <div className="a2ui-input-clearable-wrap">
             {inputNode}
             <Tooltip className="a2ui-search-clear-anchor" content={tr("清空输入", "Clear input")} placement="down" renderAnchor={(props) => (
@@ -2923,7 +3083,7 @@ export function KeylineA2UIRenderer({
             <textarea
               className="a2ui-textarea"
               rows={comp.rows ?? 5}
-              readOnly={comp.readOnly}
+              readOnly={comp.readOnly || readOnly}
               disabled={disabled}
               aria-invalid={errorMsg ? true : undefined}
               spellCheck={false}
@@ -2932,6 +3092,7 @@ export function KeylineA2UIRenderer({
               value={textVal}
               placeholder={placeholder}
               onChange={(e) => {
+                if (readOnly) return;
                 const nextVal = e.target.value;
                 const nextDm = boundPath ? setDataAtPath(dm, boundPath, nextVal) : dm;
                 if (boundPath) {
@@ -2952,7 +3113,7 @@ export function KeylineA2UIRenderer({
         const isMulti = comp.multiple === true;
         const isEnhanced = isMulti || comp.searchable === true;
         const fieldLabel = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
@@ -3066,7 +3227,7 @@ export function KeylineA2UIRenderer({
       case "Switch": {
         const checked = Boolean(val<boolean>(comp.checked));
         const label = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const boundPath = bound(comp.checked);
         const switchNode = (
@@ -3107,7 +3268,7 @@ export function KeylineA2UIRenderer({
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
         const label = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const boundPath = bound(comp.values);
 
@@ -3169,7 +3330,7 @@ export function KeylineA2UIRenderer({
         const rawOptions = val<A2UIOption[]>(comp.options);
         const options = Array.isArray(rawOptions) ? rawOptions : [];
         const label = txt(comp.label);
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const boundPath = bound(comp.value);
         const radioName = `${surface.surfaceId}-${nodeKey}`;
@@ -3229,7 +3390,7 @@ export function KeylineA2UIRenderer({
         const sliderVal = Number.isFinite(rawVal) ? Math.max(min, Math.min(max, rawVal)) : min;
         const label = txt(comp.label);
         const unit = coerceA2UIText(comp.unit) ?? "";
-        const disabled = Boolean(val<boolean>(comp.disabled));
+        const disabled = Boolean(val<boolean>(comp.disabled)) || readOnly;
         const errorMsg = txt(comp.error);
         const showValue = comp.showValue !== false;
         const boundPath = bound(comp.value);
@@ -3287,8 +3448,8 @@ export function KeylineA2UIRenderer({
               size={comp.size ?? "small"}
               tone={comp.tone ?? "default"}
               icon={comp.icon}
-              disabled={disabledBase}
-              tooltip={compTooltip}
+              disabled={disabledBase || readOnly}
+              tooltip={readOnly ? readOnlyActionHint : compTooltip}
               items={menuItems}
               onSelect={(item) => fire(item.action)}
             />
@@ -3297,16 +3458,18 @@ export function KeylineA2UIRenderer({
 
         if (!comp.action || typeof comp.action.name !== "string") return null;
         const resolvedState = resolveActionState?.(comp.action, dm, scopePath);
+        const blockedByReadOnly = readOnly && !isSafeReadOnlyAction(comp.action, dm, scopePath);
         const label = resolvedState?.labelOverride ?? rawLabel;
-        const disabled = disabledBase || Boolean(resolvedState?.disabled);
+        const disabled = disabledBase || blockedByReadOnly || Boolean(resolvedState?.disabled);
         const effectiveKind = resolvedState?.actionKind ?? classifyInlineA2UIAction(comp.action.name);
         const linkHref = !disabled
           ? resolveA2UIActionBrowserHref(comp.action, dm, scopePath, resolvedState?.href)
           : undefined;
         const glyph = comp.icon ? renderGlyph(comp.icon, 13) : resolveButtonGlyph(effectiveKind, label, inline);
+        const disabledTitle = blockedByReadOnly ? readOnlyActionHint : resolvedState?.title;
         const tooltipContent = !disabled && resolvedState?.tooltip
           ? renderActionTooltipContent(resolvedState.tooltip)
-          : (disabled && resolvedState?.title ? resolvedState.title : (compTooltip ?? null));
+          : (disabled && disabledTitle ? disabledTitle : (compTooltip ?? null));
         const renderBtn = (anchorProps?: Record<string, unknown>) => (
           <Button
             {...anchorProps}
@@ -3314,7 +3477,7 @@ export function KeylineA2UIRenderer({
             variant={comp.variant ?? "capsule"}
             size={comp.size ?? "small"}
             disabled={disabled}
-            title={tooltipContent ? undefined : resolvedState?.title}
+            title={tooltipContent ? undefined : disabledTitle}
             data-action-kind={effectiveKind !== "other" ? effectiveKind : undefined}
             data-browser-link-href={linkHref}
             className={comp.tone === "danger" ? "a2ui-btn-danger" : undefined}
@@ -3346,6 +3509,21 @@ export function KeylineA2UIRenderer({
         const footerNodes = (Array.isArray(comp.footerIds) ? comp.footerIds : [])
           .map((cid) => renderNode(cid, nextVisited, scopePath))
           .filter((node): node is Exclude<ReactNode, null | undefined | boolean> => Boolean(node));
+        if (readOnly) {
+          return (
+            <div key={nodeKey} className="a2ui-image-stage" data-readonly="true">
+              {previewSrc ? (
+                <img className="a2ui-image-img" src={previewSrc} alt={label || tr("预览图片", "Preview image")} />
+              ) : (
+                <div className="a2ui-empty" style={{ padding: "18px 12px" }}>
+                  <div className="a2ui-empty-title">{label || tr("文件区域", "File area")}</div>
+                  <div className="a2ui-empty-desc">{tr("只读快照暂不支持上传文件", "File uploads are disabled in read-only snapshots")}</div>
+                </div>
+              )}
+              {footerNodes.length > 0 && <div className="a2ui-stage-footer">{footerNodes}</div>}
+            </div>
+          );
+        }
         return (
           <A2UIFileDropView
             key={nodeKey}
@@ -3393,7 +3571,7 @@ export function KeylineA2UIRenderer({
             columns={columns}
             rows={rows}
             selectedId={txt(comp.selectedId)}
-            selectable={selectable}
+            selectable={!readOnly && selectable}
             selectedIds={selectedIds}
             pageSize={pageSize}
             rowHeight={typeof comp.rowHeight === "number" && Number.isFinite(comp.rowHeight) && comp.rowHeight >= 1
@@ -3407,7 +3585,7 @@ export function KeylineA2UIRenderer({
             grow={comp.grow}
             busy={busy}
             onOpenLink={onOpenLink}
-            onRowClick={comp.rowAction ? (row, index) => {
+            onRowClick={!readOnly && comp.rowAction ? (row, index) => {
               const rowId = typeof row.id === "string" || typeof row.id === "number" ? String(row.id) : undefined;
               const nextDm = boundSelectedId && rowId !== undefined ? setDataAtPath(dm, boundSelectedId, rowId) : dm;
               if (boundSelectedId && rowId !== undefined) {
@@ -3416,7 +3594,7 @@ export function KeylineA2UIRenderer({
               }
               fire(comp.rowAction!, nextDm, { row, index });
             } : undefined}
-            onSelectionChange={selectable ? (nextIds, selectedRows) => {
+            onSelectionChange={!readOnly && selectable ? (nextIds, selectedRows) => {
               const nextDm = boundSelectedIds ? setDataAtPath(dm, boundSelectedIds, nextIds) : dm;
               if (boundSelectedIds) {
                 latestDataRef.current = nextDm;
@@ -3426,7 +3604,7 @@ export function KeylineA2UIRenderer({
                 fire(comp.selectAction, nextDm, { selectedIds: nextIds, selectedRows });
               }
             } : undefined}
-            onCellAction={(spec, row, index, column) => {
+            onCellAction={readOnly ? undefined : (spec, row, index, column) => {
               fire(spec, dm, { row, index, column });
             }}
             resolveCellActionHref={(spec, row) => resolveA2UIActionBrowserHref(
@@ -3578,7 +3756,7 @@ export function KeylineA2UIRenderer({
   };
 
   return (
-    <div className="a2ui-surface" data-surface-id={surface.surfaceId}>
+    <div className="a2ui-surface" data-surface-id={surface.surfaceId} data-readonly={readOnly ? "true" : undefined}>
       {renderNode(surface.rootId, new Set())}
     </div>
   );

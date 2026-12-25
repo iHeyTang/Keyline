@@ -1260,7 +1260,27 @@ export function deriveRuntimePermissionGrantRule(input: {
   }
 
   const trimmedCmd = command?.trim() ?? "";
-  if (!trimmedCmd) return undefined;
+  if (!trimmedCmd) {
+    const trimmedTool = input.toolName?.trim() ?? "";
+    const foreignMcpMatch = /^mcp__([a-z0-9_-]+)__([a-z0-9_.-]+)$/i.exec(trimmedTool);
+    if (foreignMcpMatch && foreignMcpMatch[1]!.toLowerCase() !== "keyline") {
+      const server = foreignMcpMatch[1]!.toLowerCase();
+      const tool = foreignMcpMatch[2]!.toLowerCase();
+      const target = `mcp:${server}:${tool}`;
+      const shortLabel = `${server}.${tool}`;
+      return {
+        exactKey: `mcp:${actionKind}:${server}::${tool}`,
+        label: `外部 MCP ${shortLabel}`,
+        buttonTarget: shortLabel.length <= 16 ? shortLabel : server,
+        requiredTargets: [target],
+        actionKind,
+        canSession: true,
+        canProject: true,
+        canAlways: false,
+      };
+    }
+    return undefined;
+  }
 
   const risk = classifyDestructiveCommandRisk(trimmedCmd, { cwd: input.cwd });
   const highRisk = risk.level === "high_risk";

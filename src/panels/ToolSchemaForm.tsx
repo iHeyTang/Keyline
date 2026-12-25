@@ -10,7 +10,7 @@ import {
 } from "../shared/tool-schema-form";
 import { captureToolViewContext, cleanToolViewContext, type ToolContextCapture } from "../shared/tool-view-context";
 import { useI18n } from "../shared/i18n";
-import { AgentArtifactCard, AgentArtifactPreview } from "./AgentArtifactPreview";
+import { AgentArtifactList, AgentArtifactPreview } from "./AgentArtifactPreview";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
 
 export interface ToolExecutionDisplayResult {
@@ -370,15 +370,10 @@ export function ToolSchemaForm({
               <div className="pp-insp-heading">
                 {tr("生成产物（{count}）", "Artifacts ({count})", { count: result.artifacts.length })}
               </div>
-              <div className="agent-artifacts">
-                {result.artifacts.map((art) => (
-                  <AgentArtifactCard
-                    key={art.id}
-                    artifact={art}
-                    onOpenPreview={() => setPreviewArtifact(art)}
-                  />
-                ))}
-              </div>
+              <AgentArtifactList
+                artifacts={result.artifacts}
+                onOpenPreview={setPreviewArtifact}
+              />
             </div>
           )}
         </div>

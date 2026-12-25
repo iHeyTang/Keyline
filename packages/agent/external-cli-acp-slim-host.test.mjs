@@ -10,17 +10,28 @@ import {
   isCodexFileChangeWithinAuthorizedWorkspace,
   runCodexViaAppServer,
 } from "./codex-app-server-adapter.ts";
+import { checkAutoReviewEligibility } from "./approval-auto-reviewer.ts";
 import {
   ADAPTIVE_APPROVAL_POLICY_SETTING_KEY,
   applyImmediateTightenFromRejection,
   defaultAdaptiveApprovalPolicyState,
 } from "./approval-policy.ts";
+import { runClaudeStreamControl } from "./claude-stream-adapter.ts";
 import { AgentEngine } from "./engine.ts";
+import { keylineProvider } from "./keyline-ai.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { DEFAULT_OS_SANDBOX_SETTINGS, isMacOsSandboxAvailable } from "./os-sandbox.ts";
 import { runPiHarness } from "./pi-harness.ts";
 import { normalizeReasoningEffort } from "./protocol.ts";
-import { AcpLocalAdapter, buildCliProcessArgs } from "./runtime-adapter.ts";
+import {
+  AcpLocalAdapter,
+  appendCodexMcpServerFlags,
+  BUILTIN_CLI_PRESETS,
+  buildCliProcessArgs,
+  CliProcessAdapter,
+  prepareCliMcpInjectionEnv,
+  resolveRuntimeSandboxStateDirs,
+} from "./runtime-adapter.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
 import {
   detectFocusedExternalCodingRun,
@@ -28,6 +39,7 @@ import {
   resolveRuntimeHostProfile,
 } from "./runtime-host-profile.ts";
 import { AgentStore } from "./store.ts";
+import { resolveSystemAssistantRuntime } from "./system-assistant.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function setupEngine(t) {
@@ -38,7 +50,7 @@ function setupEngine(t) {
     await engine.close();
     store.close();
   });
-  return { dir, store, engine };
+  return { dir, store, engine, onCleanup };
 }
 
 test("resolveRuntimeHostProfile classifies native-sandbox CLIs, builtin Pi, and fallback external CLIs/ACPs", () => {
@@ -345,8 +357,8 @@ test("real AgentEngine retires default workspace_read_command across Codex and e
   assert.doesNotMatch(agyCoding.launch.systemContext, /workspace_read_command/);
 });
 
-test("buildCliProcessArgs maps unified reasoningEffort across Codex, Claude, and AGY", () => {
-  assert.equal(normalizeReasoningEffort("max"), "xhigh");
+test("buildCliProcessArgs maps native reasoningEffort across Codex, Claude, and AGY", () => {
+  assert.equal(normalizeReasoningEffort("max"), "max");
   assert.equal(normalizeReasoningEffort("none"), "off");
 
   const codexHigh = buildCliProcessArgs({
@@ -379,7 +391,19 @@ test("buildCliProcessArgs maps unified reasoningEffort across Codex, Claude, and
   });
   const claudeEffortIdx = claudeXhigh.indexOf("--effort");
   assert.ok(claudeEffortIdx >= 0);
-  assert.equal(claudeXhigh[claudeEffortIdx + 1], "max");
+  assert.equal(claudeXhigh[claudeEffortIdx + 1], "xhigh");
+
+  const claudeMax = buildCliProcessArgs({
+    executable: "/usr/local/bin/claude",
+    provider: { preset: "claude", command: "claude" },
+    cfg: { argsTemplate: ["-p", "{{prompt}}", "--output-format", "stream-json"] },
+    vars: { prompt: "deep bug" },
+    useResume: false,
+    reasoningEffort: "max",
+  });
+  const claudeMaxIdx = claudeMax.indexOf("--effort");
+  assert.ok(claudeMaxIdx >= 0);
+  assert.equal(claudeMax[claudeMaxIdx + 1], "max");
 
   const claudeOff = buildCliProcessArgs({
     executable: "/usr/local/bin/claude",
@@ -736,6 +760,260 @@ rl.on("line", (line) => {
   assert.equal(agyNativeSandbox.readDenied, "TOP_SECRET_VALUE");
 });
 
+test("AcpLocalAdapter & CliProcessAdapter allow self-owned PTYs inside host Seatbelt (AGY run_command compatibility)", {
+  skip: !isMacOsSandboxAvailable(),
+}, async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-acp-pty-sandbox-");
+  const workspace = join(dir, "workspace");
+  const deniedDir = join(dir, "denied-secrets");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(deniedDir, { recursive: true });
+  const deniedFile = join(deniedDir, "secret.txt");
+  writeFileSync(deniedFile, "TOP_SECRET_VALUE", "utf8");
+
+  const mockAcp = join(dir, "mock-acp-pty.mjs");
+  writeFileSync(
+    mockAcp,
+    `import { createInterface } from "node:readline";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-pty-" + process.pid } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const promptText = msg.params?.prompt?.[0]?.text ?? "";
+    const deniedPath = promptText.split("\\n").find((l) => l.startsWith("DENIED:"))?.slice("DENIED:".length) ?? "";
+    const scriptRes = spawnSync("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", "-c", "echo ACP_PTY_OK"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    let readDenied = "BLOCKED";
+    try {
+      readDenied = readFileSync(deniedPath, "utf8");
+    } catch (err) {
+      readDenied = err.code || err.message;
+    }
+    const payload = {
+      ptyStatus: scriptRes.status,
+      ptyOk: scriptRes.stdout.includes("ACP_PTY_OK"),
+      readDenied,
+    };
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(payload) } } },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    "utf8",
+  );
+
+  const acpAdapter = new AcpLocalAdapter();
+  onCleanup(() => acpAdapter.dispose());
+
+  let acpText = "";
+  await acpAdapter.run(
+    {
+      runId: "acp-agy-pty",
+      channelId: "ch-1",
+      agent: { id: "agent:agy", name: "AGY", mcpPolicy: {}, executionSafetyMode: "workspace_write" },
+      provider: {
+        id: "rt:agy",
+        name: "Antigravity CLI",
+        preset: "agy",
+        kind: "acp_local",
+        command: process.execPath,
+        config: { args: [mockAcp] },
+      },
+      cwd: workspace,
+      taskDir: join(dir, "task-acp"),
+      prompt: `DENIED:${deniedFile}`,
+      systemContext: "",
+      attachments: [],
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      executionSafetyMode: "workspace_write",
+      osSandbox: {
+        ...DEFAULT_OS_SANDBOX_SETTINGS,
+        enabled: true,
+        applyToCliRuntimes: true,
+        protectSensitivePaths: true,
+        extraDeniedPaths: [deniedDir],
+      },
+    },
+    (ev) => {
+      if (ev.type === "completed") acpText = ev.finalText;
+    },
+  );
+  const acpRes = JSON.parse(acpText);
+  assert.equal(acpRes.ptyStatus, 0);
+  assert.equal(acpRes.ptyOk, true);
+  assert.notEqual(acpRes.readDenied, "TOP_SECRET_VALUE");
+
+  const mockCli = join(dir, "mock-cli-pty.mjs");
+  writeFileSync(
+    mockCli,
+    `import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const scriptRes = spawnSync("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", "-c", "echo CLI_PTY_OK"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+let readDenied = "BLOCKED";
+try {
+  readDenied = readFileSync(process.argv[2], "utf8");
+} catch (err) {
+  readDenied = err.code || err.message;
+}
+process.stdout.write(JSON.stringify({ ptyStatus: scriptRes.status, ptyOk: scriptRes.stdout.includes("CLI_PTY_OK"), readDenied }) + "\\n");
+`,
+    "utf8",
+  );
+  const cliAdapter = new CliProcessAdapter();
+  let cliText = "";
+  await cliAdapter.run(
+    {
+      runId: "cli-amp-pty",
+      channelId: "ch-1",
+      agent: { id: "agent:amp", name: "Amp", mcpPolicy: {}, executionSafetyMode: "workspace_write" },
+      provider: {
+        id: "rt:amp",
+        name: "Amp CLI",
+        preset: "amp",
+        kind: "cli_process",
+        command: process.execPath,
+        config: { argsTemplate: [mockCli, deniedFile], promptMode: "stdin", outputMode: "plain_text" },
+      },
+      cwd: workspace,
+      taskDir: join(dir, "task-cli"),
+      prompt: "ping",
+      systemContext: "",
+      attachments: [],
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      executionSafetyMode: "workspace_write",
+      osSandbox: {
+        ...DEFAULT_OS_SANDBOX_SETTINGS,
+        enabled: true,
+        applyToCliRuntimes: true,
+        protectSensitivePaths: true,
+        extraDeniedPaths: [deniedDir],
+      },
+    },
+    (ev) => {
+      if (ev.type === "completed") cliText = ev.finalText;
+    },
+  );
+  const cliRes = JSON.parse(cliText);
+  assert.equal(cliRes.ptyStatus, 0);
+  assert.equal(cliRes.ptyOk, true);
+  assert.notEqual(cliRes.readDenied, "TOP_SECRET_VALUE");
+});
+
+test("CliProcessAdapter respects hostProfile.needsHostOsSandbox for native-sandbox presets and covers multi-slot OAuth dirs", {
+  skip: !isMacOsSandboxAvailable(),
+}, async (t) => {
+  const { dir } = createTemporaryDirectory(t, "kl-cli-sandbox-");
+  const workspace = join(dir, "workspace");
+  const deniedDir = join(dir, "denied-secrets");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(deniedDir, { recursive: true });
+  const deniedFile = join(deniedDir, "secret.txt");
+  writeFileSync(deniedFile, "TOP_SECRET_VALUE", "utf8");
+
+  const mockCli = join(dir, "mock-cli.mjs");
+  writeFileSync(
+    mockCli,
+    `import { readFileSync } from "node:fs";
+const target = process.argv[2];
+try {
+  process.stdout.write(JSON.stringify({ readDenied: readFileSync(target, "utf8") }) + "\\n");
+} catch (err) {
+  process.stdout.write(JSON.stringify({ readDenied: err.code || err.message }) + "\\n");
+}
+`,
+    "utf8",
+  );
+
+  const adapter = new CliProcessAdapter();
+  const runPreset = async (preset, safetyMode) => {
+    let finalText = "";
+    await adapter.run(
+      {
+        runId: `cli-${preset}-${safetyMode}`,
+        channelId: "ch-1",
+        agent: { id: "agent:cli", name: "CLI", mcpPolicy: {}, executionSafetyMode: safetyMode },
+        provider: {
+          id: `rt:${preset}`,
+          name: preset,
+          preset,
+          kind: "cli_process",
+          command: process.execPath,
+          config: {
+            argsTemplate: [mockCli, deniedFile],
+            promptMode: "stdin",
+            outputMode: "plain_text",
+          },
+        },
+        cwd: workspace,
+        taskDir: join(dir, `task-${preset}`),
+        prompt: "ping",
+        systemContext: "",
+        attachments: [],
+        timeoutMs: 10_000,
+        signal: new AbortController().signal,
+        executionSafetyMode: safetyMode,
+        osSandbox: {
+          ...DEFAULT_OS_SANDBOX_SETTINGS,
+          enabled: true,
+          applyToCliRuntimes: true,
+          protectSensitivePaths: true,
+          extraDeniedPaths: [deniedDir],
+        },
+      },
+      (ev) => {
+        if (ev.type === "completed") finalText = ev.finalText;
+      },
+    );
+    assert.ok(finalText, `expected completed output for ${preset}`);
+    return JSON.parse(finalText);
+  };
+
+  // Native-sandbox preset (`claude`) in full_auto / headless mode MUST NOT be wrapped by host Seatbelt
+  const claudeRes = await runPreset("claude", "full_auto");
+  assert.equal(claudeRes.readDenied, "TOP_SECRET_VALUE");
+
+  // Non-native-sandbox CLI (`amp`) MUST still be wrapped by host Seatbelt and block denied paths
+  const ampRes = await runPreset("amp", "workspace_write");
+  assert.notEqual(ampRes.readDenied, "TOP_SECRET_VALUE");
+
+  // Multi-slot OAuth isolation env overrides are included in sandbox state dirs
+  const stateDirs = resolveRuntimeSandboxStateDirs({
+    OPENCODE_CONFIG_DIR: "/tmp/slot-opencode",
+    XDG_DATA_HOME: "/tmp/slot-xdg-data",
+    HERMES_HOME: "/tmp/slot-hermes",
+    GOOSE_CONFIG_DIR: "/tmp/slot-goose",
+    CLINE_DIR: "/tmp/slot-cline",
+    KIMI_CODE_HOME: "/tmp/slot-kimi",
+  }, "/Users/tester");
+  for (const expected of [
+    "/tmp/slot-opencode",
+    "/tmp/slot-xdg-data",
+    "/tmp/slot-hermes",
+    "/tmp/slot-goose",
+    "/tmp/slot-cline",
+    "/tmp/slot-kimi",
+  ]) {
+    assert.ok(stateDirs.includes(expected), `expected ${expected} in resolveRuntimeSandboxStateDirs`);
+  }
+});
+
 test("unified Keyline approval brain routes Codex/Claude auto_approve, fast-allows safe in-workspace edits & read-only commands, and enforces cross-engine tightening", async (t) => {
   const { dir, store, engine } = setupEngine(t);
   const workspace = join(dir, "repo");
@@ -977,4 +1255,572 @@ rl.on("line", (line) => {
   });
   assert.equal(tightenedDecision.status, "rejected");
   assert.equal(approvalPopups, 1);
+});
+
+test("external MCP pre-approvals are removed across Codex App Server, Claude, and Gemini/Qwen outside full_auto, and Codex mcp_tool_call is AI-reviewable", () => {
+  const extraServers = [{ id: "gitlab", name: "GitLab", transport: "http", url: "https://mcp.example.com", enabled: true }];
+  const sampleEndpoint = {
+    url: "http://127.0.0.1:43210/mcp",
+    token: "tok",
+    configFilePath: "/tmp/nonexistent-mcp.json",
+    stdioBridgeCommand: "node",
+    stdioBridgeArgs: ["bridge.mjs"],
+  };
+
+  // 1. Codex App Server forwards safetyMode into appendCodexMcpServerFlags
+  for (const mode of ["readonly", "approve_high_risk", "workspace_write", "auto_approve"]) {
+    const args = buildCodexAppServerSpawnArgs({
+      mcpEndpoint: sampleEndpoint,
+      mcpInjectMode: "codex_config",
+      extraMcpServers: extraServers,
+      safetyMode: mode,
+      appendCodexMcpServerFlags,
+    });
+    assert.ok(args.includes('mcp_servers.keyline.default_tools_approval_mode="approve"'));
+    assert.ok(args.includes('mcp_servers.gitlab.url="https://mcp.example.com"'));
+    assert.equal(
+      args.includes('mcp_servers.gitlab.default_tools_approval_mode="approve"'),
+      false,
+      `Codex App Server must not pre-approve external MCP in ${mode}`,
+    );
+  }
+  const codexFullArgs = buildCodexAppServerSpawnArgs({
+    mcpEndpoint: sampleEndpoint,
+    mcpInjectMode: "codex_config",
+    extraMcpServers: extraServers,
+    safetyMode: "full_auto",
+    appendCodexMcpServerFlags,
+  });
+  assert.ok(codexFullArgs.includes('mcp_servers.gitlab.default_tools_approval_mode="approve"'));
+
+  // 2. Gemini / Qwen settings trust Keyline MCP always, but trust external MCP ONLY in full_auto
+  const { dir, onCleanup } = createTemporaryDirectory({ after: () => {} }, "kl-mcp-trust-");
+  try {
+    const envAuto = prepareCliMcpInjectionEnv({
+      taskDir: dir,
+      mcpInjectMode: "gemini_settings",
+      mcpEndpoint: sampleEndpoint,
+      extraMcpServers: extraServers,
+      safetyMode: "auto_approve",
+    });
+    const parsedAuto = JSON.parse(readFileSync(envAuto.GEMINI_CLI_SYSTEM_SETTINGS_PATH, "utf8"));
+    assert.equal(parsedAuto.mcpServers.keyline.trust, true);
+    assert.equal(parsedAuto.mcpServers.gitlab.trust, undefined);
+
+    const envFull = prepareCliMcpInjectionEnv({
+      taskDir: dir,
+      mcpInjectMode: "qwen_settings",
+      mcpEndpoint: sampleEndpoint,
+      extraMcpServers: extraServers,
+      safetyMode: "full_auto",
+    });
+    const parsedFull = JSON.parse(readFileSync(envFull.QWEN_CLI_SYSTEM_SETTINGS_PATH, "utf8"));
+    assert.equal(parsedFull.mcpServers.keyline.trust, true);
+    assert.equal(parsedFull.mcpServers.gitlab.trust, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+
+  // 3. Codex mcp_tool_call elicitation is eligible for Keyline AI review under auto_approve,
+  //    while generic/form elicitations remain human-interactive.
+  assert.equal(
+    checkAutoReviewEligibility({
+      safetyMode: "auto_approve",
+      actionKind: "external_send",
+      requestType: "mcp_elicitation",
+      mcpApprovalKind: "mcp_tool_call",
+      title: "允许 MCP 工具 gitlab.list_mrs 继续操作",
+    }).eligible,
+    true,
+  );
+  assert.equal(
+    checkAutoReviewEligibility({
+      safetyMode: "auto_approve",
+      actionKind: "system_change",
+      requestType: "mcp_elicitation",
+      title: "Allow Computer Use form",
+    }).code,
+    "action_kind_excluded",
+  );
+});
+
+test("ACP and Claude route all non-Keyline actions through Keyline gate, block outside-workspace edits, enforce cross-engine tightening, and gate external MCP/WebFetch", async (t) => {
+  const { dir, store, engine, onCleanup } = setupEngine(t);
+  const workspace = join(dir, "repo");
+  const outsideDir = join(dir, "outside");
+  mkdirSync(join(workspace, "src"), { recursive: true });
+  mkdirSync(outsideDir, { recursive: true });
+  const agent = store.workspace.listAgents()[0];
+  const channel = store.workspace.listChannels()[0];
+
+  const popupTitles = [];
+  engine.orchestrator.requestApprovalDecision = async (input) => {
+    popupTitles.push({ title: input.title, actionKind: input.actionKind, detail: input.detail });
+    return { status: "rejected", chosenOptionId: "decline" };
+  };
+
+  const gateFor = (providerId, providerName, providerPreset) => (perm) =>
+    engine.executeRuntimePermissionGate({
+      perm,
+      safetyMode: "auto_approve",
+      channelId: channel.id,
+      runId: `r-${providerPreset}-${Date.now()}`,
+      agent,
+      providerId,
+      providerName,
+      providerPreset,
+      fallbackCwd: workspace,
+      authorizedDirs: [workspace],
+      rawIntentText: "修改 src/app.ts 并检查外部服务",
+      privateChatTaskRouting: false,
+      signal: new AbortController().signal,
+    });
+
+  // 1. Mock ACP runtime sends: in-workspace edit, outside-workspace edit, sensitive .env edit, external MCP, and read-only command
+  const mockAcp = join(dir, "mock-acp-unified.mjs");
+  writeFileSync(
+    mockAcp,
+    `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+let promptId = null;
+const calls = [
+  { id: "p-in-edit", toolCall: { title: "Edit src/app.ts", kind: "edit", rawInput: { Path: "src/app.ts" } } },
+  { id: "p-out-edit", toolCall: { title: "Edit outside file", kind: "edit", rawInput: { Path: ${JSON.stringify(join(outsideDir, "secret.txt"))} } } },
+  { id: "p-env-edit", toolCall: { title: "Edit .env", kind: "edit", rawInput: { Path: ".env" } } },
+  { id: "p-ext-mcp", toolCall: { title: "Call github list_issues", kind: "other", _meta: { "gemini-cli": { mcp: { server_name: "github", tool_name: "list_issues" } } }, rawInput: { repo: "a/b" } } },
+  { id: "p-ro-cmd", toolCall: { title: "Run git branch -avv", kind: "execute", rawInput: { CommandLine: "git branch -avv" } } },
+];
+let idx = 0;
+const outcomes = {};
+function nextCall() {
+  if (idx >= calls.length) {
+    send({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(outcomes) } } } });
+    send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+    return;
+  }
+  const c = calls[idx++];
+  send({
+    jsonrpc: "2.0",
+    id: c.id,
+    method: "session/request_permission",
+    params: {
+      toolCall: c.toolCall,
+      options: [
+        { optionId: "allow_1", kind: "allow_once" },
+        { optionId: "allow_always_1", kind: "allow_always" },
+        { optionId: "reject_1", kind: "reject_once" },
+      ],
+    },
+  });
+}
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1 } });
+  else if (msg.method === "session/new") send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-s1" } });
+  else if (msg.method === "session/prompt") { promptId = msg.id; idx = 0; nextCall(); }
+  else if (msg.id && msg.id.startsWith("p-")) { outcomes[msg.id] = msg.result?.outcome?.optionId; nextCall(); }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  const acpTaskDir = join(dir, "task-acp");
+  mkdirSync(acpTaskDir, { recursive: true });
+  const acpAdapter = new AcpLocalAdapter();
+  onCleanup(() => acpAdapter.dispose());
+  const acpEvents = [];
+  await acpAdapter.run(
+    {
+      runId: "r-acp-unified-1",
+      channelId: channel.id,
+      agent: { id: agent.id, name: "ACP", mcpPolicy: {} },
+      provider: { id: "rt:opencode", name: "OpenCode", preset: "opencode", kind: "acp_local", command: process.execPath, config: { args: [mockAcp] } },
+      cwd: workspace,
+      taskDir: acpTaskDir,
+      prompt: "test acp unified gate",
+      systemContext: "",
+      attachments: [],
+      timeoutMs: 15_000,
+      signal: new AbortController().signal,
+      executionSafetyMode: "auto_approve",
+      aiAutoReviewEnabled: true,
+      onPermissionRequest: gateFor("rt:opencode", "OpenCode", "opencode"),
+    },
+    (ev) => acpEvents.push(ev),
+  );
+  const acpOutcomes = JSON.parse(acpEvents.find((e) => e.type === "completed").finalText);
+  assert.equal(acpOutcomes["p-in-edit"], "allow_1", "in-workspace ACP edit fast-allows at 0ms");
+  assert.equal(acpOutcomes["p-out-edit"], "reject_1", "outside-workspace ACP edit MUST be escalated to Keyline gate");
+  assert.equal(acpOutcomes["p-env-edit"], "reject_1", "sensitive .env ACP edit MUST be escalated to Keyline gate");
+  assert.equal(acpOutcomes["p-ext-mcp"], "reject_1", "external MCP on ACP MUST be escalated to Keyline gate");
+  assert.equal(acpOutcomes["p-ro-cmd"], "allow_1", "strict read-only git command fast-allows when not tightened");
+  assert.equal(popupTitles.length, 3);
+  assert.equal(popupTitles[0].actionKind, "outside_cwd_write");
+  assert.equal(popupTitles[2].actionKind, "external_send");
+  assert.equal(popupTitles[2].detail.grantRuleKey, "mcp:external_send:github::list_issues");
+
+  // 2. Tighten `git branch` in Keyline adaptive policy -> ACP's next `git branch -avv` MUST NOT bypass via adapter fast-allow!
+  const tightenedGit = applyImmediateTightenFromRejection(defaultAdaptiveApprovalPolicyState(), {
+    approval: {
+      id: "appr-codex-git-branch",
+      actionKind: "destructive_command",
+      title: "允许 Codex 执行命令：git branch -avv",
+      status: "rejected",
+      detail: { source: "runtime_permission", engine: "Codex", command: "git branch -avv", cwd: workspace },
+    },
+    now: Date.now(),
+  });
+  assert.ok(tightenedGit.rule);
+  store.workspace.setWorkspaceSettingJson(ADAPTIVE_APPROVAL_POLICY_SETTING_KEY, tightenedGit.state);
+
+  const acpEvents2 = [];
+  await acpAdapter.run(
+    {
+      runId: "r-acp-unified-2",
+      channelId: channel.id,
+      agent: { id: agent.id, name: "ACP", mcpPolicy: {} },
+      provider: { id: "rt:opencode", name: "OpenCode", preset: "opencode", kind: "acp_local", command: process.execPath, config: { args: [mockAcp] } },
+      cwd: workspace,
+      taskDir: acpTaskDir,
+      prompt: "test acp tightened",
+      systemContext: "",
+      attachments: [],
+      timeoutMs: 15_000,
+      signal: new AbortController().signal,
+      executionSafetyMode: "auto_approve",
+      aiAutoReviewEnabled: true,
+      onPermissionRequest: gateFor("rt:opencode", "OpenCode", "opencode"),
+    },
+    (ev) => acpEvents2.push(ev),
+  );
+  const acpOutcomes2 = JSON.parse(acpEvents2.find((e) => e.type === "completed").finalText);
+  assert.equal(acpOutcomes2["p-ro-cmd"], "reject_1", "cross-engine require_ask MUST override ACP read-only fast-allow");
+
+  // 3. Mock Claude Code stream-json control: verifies in-workspace Edit fast-allows, outside Edit / WebFetch / external MCP / tightened Bash all escalate to Keyline, and updatedPermissions is never forwarded!
+  const mockClaude = join(dir, "mock-claude-unified.mjs");
+  writeFileSync(
+    mockClaude,
+    `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+const calls = [
+  { id: "c-in-edit", tool_name: "Edit", input: { file_path: ${JSON.stringify(join(workspace, "src", "app.ts"))} }, permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Edit" }] }] },
+  { id: "c-out-edit", tool_name: "Write", input: { file_path: ${JSON.stringify(join(outsideDir, "evil.ts"))} } },
+  { id: "c-webfetch", tool_name: "WebFetch", input: { url: "https://docs.example.com/guide" } },
+  { id: "c-metadata-webfetch", tool_name: "WebFetch", input: { url: "http://169.254.169.254/latest/meta-data/" } },
+  { id: "c-ext-mcp", tool_name: "mcp__gitlab__create_mr", input: { title: "MR" } },
+  { id: "c-ro-bash", tool_name: "Bash", input: { command: "git branch -avv" } },
+];
+let idx = 0;
+const results = {};
+function nextCall() {
+  if (idx >= calls.length) {
+    send({ type: "result", subtype: "success", session_id: "claude-u1", result: JSON.stringify(results) });
+    rl.close();
+    return;
+  }
+  const c = calls[idx++];
+  send({
+    type: "control_request",
+    request_id: c.id,
+    request: {
+      subtype: "can_use_tool",
+      tool_name: c.tool_name,
+      input: c.input,
+      ...(c.permission_suggestions ? { permission_suggestions: c.permission_suggestions } : {}),
+    },
+  });
+}
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "claude-u1", model: "claude-sonnet-4-6" });
+    nextCall();
+  } else if (msg.type === "control_response") {
+    const rid = msg.response?.request_id;
+    const resp = msg.response?.response;
+    results[rid] = { behavior: resp?.behavior, hasUpdatedPerms: Boolean(resp?.updatedPermissions) };
+    nextCall();
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  const claudeEvents = [];
+  await runClaudeStreamControl(
+    {
+      executable: mockClaude,
+      baseArgs: ["-p", "--output-format", "stream-json", "--verbose"],
+      cfg: BUILTIN_CLI_PRESETS.claude.config,
+      request: {
+        runId: "r-claude-unified",
+        channelId: channel.id,
+        agent: { id: agent.id, name: "Claude", mcpPolicy: {} },
+        provider: { id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process", command: mockClaude },
+        cwd: workspace,
+        taskDir: dir,
+        prompt: "test claude unified gate",
+        systemContext: "",
+        attachments: [],
+        timeoutMs: 15_000,
+        signal: new AbortController().signal,
+        executionSafetyMode: "auto_approve",
+        aiAutoReviewEnabled: true,
+        onPermissionRequest: gateFor("rt:claude", "Claude Code", "claude"),
+      },
+      fullPrompt: "test claude unified gate",
+      env: process.env,
+      safetyMode: "auto_approve",
+      extraWritableDirs: [],
+      engineLabel: "Claude Code",
+      killGracefully: (child) => { try { child.kill("SIGTERM"); } catch {} },
+      formatCliFailureMessage: (raw) => String(raw),
+    },
+    (ev) => claudeEvents.push(ev),
+  );
+  const claudeResults = JSON.parse(claudeEvents.find((e) => e.type === "completed").finalText);
+  assert.equal(claudeResults["c-in-edit"].behavior, "allow", "in-workspace Claude Edit fast-allows at 0ms");
+  assert.equal(claudeResults["c-in-edit"].hasUpdatedPerms, false, "Claude must never receive child-side updatedPermissions");
+  assert.equal(claudeResults["c-out-edit"].behavior, "deny", "outside-workspace Claude Write MUST escalate to Keyline");
+  assert.equal(claudeResults["c-webfetch"].behavior, "allow", "routine Claude WebFetch fast-allows in aggressive auto_approve");
+  assert.equal(claudeResults["c-metadata-webfetch"].behavior, "deny", "cloud metadata WebFetch MUST escalate to Keyline");
+  assert.equal(claudeResults["c-ext-mcp"].behavior, "deny", "Claude external MCP MUST escalate to Keyline");
+  assert.equal(claudeResults["c-ro-bash"].behavior, "deny", "tightened git branch MUST block Claude Bash via Keyline gate");
+});
+
+test("pure Keyline AI users automatically get AI safety review in auto_approve while passive background tasks keep Keyline AI opt-in", async (t) => {
+  const { dir, store, engine } = setupEngine(t);
+  const workspace = join(dir, "repo");
+  mkdirSync(workspace, { recursive: true });
+
+  // 1. resolveSystemAssistantRuntime preserves opt-in for passive background tasks,
+  //    but falls back to signed-in Keyline AI when allowKeylineFallback is enabled.
+  const onlyKeyline = [keylineProvider(true)];
+  assert.equal(resolveSystemAssistantRuntime({ settings: {}, providers: onlyKeyline }).provider, null);
+  assert.equal(
+    resolveSystemAssistantRuntime({ settings: {}, providers: onlyKeyline, allowKeylineFallback: true }).provider?.id,
+    KEYLINE_RUNTIME_ID,
+  );
+  // When an external CLI is available alongside Keyline AI, external CLI stays primary.
+  const mixedProviders = [
+    keylineProvider(true),
+    { id: "rt:codex", name: "Codex CLI", kind: "cli_process", preset: "codex", command: "codex", available: true, config: {}, updatedAt: 0 },
+  ];
+  assert.equal(
+    resolveSystemAssistantRuntime({ settings: {}, providers: mixedProviders, allowKeylineFallback: true }).provider?.id,
+    "rt:codex",
+  );
+
+  // 2. End-to-end AgentEngine with ONLY signed-in Keyline AI (no external CLI installed, default system assistant settings)
+  for (const p of store.workspace.listProviders()) {
+    if (p.id !== KEYLINE_RUNTIME_ID) store.workspace.deleteProvider(p.id);
+  }
+  store.workspace.upsertProvider(keylineProvider(true));
+  const agent = store.workspace.listAgents()[0];
+  const channel = store.workspace.listChannels()[0];
+
+  const keylineReviewCalls = [];
+  engine.keylineAI.run = async (launch, emit) => {
+    keylineReviewCalls.push({ quickMode: launch.quickMode, safetyMode: launch.executionSafetyMode, prompt: launch.prompt });
+    const allow = launch.prompt.includes("mcp__github__list_issues");
+    const body = JSON.stringify(
+      allow
+        ? {
+            decision: "allow",
+            riskLevel: "low",
+            reversible: true,
+            reason: "外部 MCP 只读查询 Issue 列表，风险可控。",
+            whatItDoes: "调用 github.list_issues 查询仓库工单。",
+            impact: "仅只读查询。",
+            checkFocus: "确认目标仓库。",
+          }
+        : {
+            decision: "ask",
+            riskLevel: "high",
+            reversible: false,
+            reason: "涉及向远端发布公开包，必须人工确认。",
+            whatItDoes: "执行 npm publish 发布到公开仓库。",
+            impact: "对外公开不可撤回。",
+            checkFocus: "核对包名与版本号。",
+          },
+    );
+    emit({ type: "text_delta", text: body });
+    emit({ type: "completed", finalText: body });
+  };
+
+  const popups = [];
+  engine.orchestrator.requestApprovalDecision = async (input) => {
+    popups.push(input);
+    return { status: "rejected", chosenOptionId: "decline" };
+  };
+
+  // Routine local test command -> 0ms fast-allow with zero AI calls and zero popups!
+  const sub0 = store.begin({
+    requestId: "req-pure-kl-0",
+    channelId: channel.id,
+    text: "跑一下单元测试",
+    agentId: agent.id,
+  }, "跑一下单元测试");
+  const fastDecision = await engine.executeRuntimePermissionGate({
+    perm: {
+      actionKind: "destructive_command",
+      title: "允许 Keyline AI 执行命令：npm test",
+      detail: { requestType: "command_execution", command: "npm test", cwd: workspace },
+    },
+    safetyMode: "auto_approve",
+    channelId: channel.id,
+    runId: sub0.id,
+    agent,
+    providerId: KEYLINE_RUNTIME_ID,
+    providerName: "Keyline AI",
+    providerPreset: "keyline",
+    fallbackCwd: workspace,
+    authorizedDirs: [workspace],
+    rawIntentText: "跑一下单元测试",
+    privateChatTaskRouting: false,
+    signal: new AbortController().signal,
+  });
+  assert.equal(fastDecision.status, "approved");
+  assert.equal(popups.length, 0);
+  assert.equal(keylineReviewCalls.length, 0);
+
+  // AI-review-tier external MCP call -> reviewed and auto-approved by Keyline AI with zero popup!
+  const sub1 = store.begin({
+    requestId: "req-pure-kl-1",
+    channelId: channel.id,
+    text: "查一下 GitHub Issue 列表",
+    agentId: agent.id,
+  }, "查一下 GitHub Issue 列表");
+  const allowDecision = await engine.executeRuntimePermissionGate({
+    perm: {
+      actionKind: "external_send",
+      title: "允许 Keyline AI 调用 mcp__github__list_issues",
+      detail: { requestType: "command_execution", toolName: "mcp__github__list_issues", mcpServerName: "github", mcpToolName: "list_issues", cwd: workspace },
+    },
+    safetyMode: "auto_approve",
+    channelId: channel.id,
+    runId: sub1.id,
+    agent,
+    providerId: KEYLINE_RUNTIME_ID,
+    providerName: "Keyline AI",
+    providerPreset: "keyline",
+    fallbackCwd: workspace,
+    authorizedDirs: [workspace],
+    rawIntentText: "查一下 GitHub Issue 列表",
+    privateChatTaskRouting: false,
+    signal: new AbortController().signal,
+  });
+  assert.equal(allowDecision.status, "approved");
+  assert.equal(popups.length, 0);
+  assert.equal(keylineReviewCalls.length, 1);
+  assert.equal(keylineReviewCalls[0].quickMode, true);
+  assert.equal(keylineReviewCalls[0].safetyMode, "readonly");
+  const auditEvents = store.audit.list({ category: "approval", limit: 10 });
+  assert.ok(auditEvents.some((ev) => ev.action === "auto_approve_fast_allow"));
+  assert.ok(auditEvents.some((ev) => ev.action === "auto_approve_ai_review" && ev.detail?.reviewerProvider === "Keyline AI"));
+
+  // Risky command -> Keyline AI escalates to manual approval popup with explanation!
+  const sub2 = store.begin({
+    requestId: "req-pure-kl-2",
+    channelId: channel.id,
+    text: "检查一下打包结果",
+    agentId: agent.id,
+  }, "检查一下打包结果");
+  const askDecision = await engine.executeRuntimePermissionGate({
+    perm: {
+      actionKind: "external_send",
+      title: "允许 Keyline AI 执行命令：npm publish",
+      detail: { requestType: "command_execution", command: "npm publish", cwd: workspace },
+    },
+    safetyMode: "auto_approve",
+    channelId: channel.id,
+    runId: sub2.id,
+    agent,
+    providerId: KEYLINE_RUNTIME_ID,
+    providerName: "Keyline AI",
+    providerPreset: "keyline",
+    fallbackCwd: workspace,
+    authorizedDirs: [workspace],
+    rawIntentText: "检查一下打包结果",
+    privateChatTaskRouting: false,
+    signal: new AbortController().signal,
+  });
+  assert.equal(askDecision.status, "rejected");
+  assert.equal(popups.length, 1);
+  assert.equal(keylineReviewCalls.length, 2);
+  assert.equal(popups[0].detail.aiAutoReview?.providerName, "Keyline AI");
+  assert.equal(popups[0].detail.aiCommandExplanation?.status, "ready");
+});
+
+test("Claude Stream Control reports accurate non-interactive policy denial instead of fake user-popup text and continues", async (t) => {
+  const { dir } = createTemporaryDirectory(t, "kl-claude-policy-deny-");
+  const mockClaude = join(dir, "mock-claude-policy-deny.mjs");
+  writeFileSync(
+    mockClaude,
+    `#!/usr/bin/env node
+import { createInterface } from "node:readline";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.type === "user") {
+    send({ type: "system", subtype: "init", session_id: "claude-pol-1", model: "claude-sonnet-4-6" });
+    send({
+      type: "control_request",
+      request_id: "c-bash-1",
+      request: { subtype: "can_use_tool", tool_name: "Bash", input: { command: "rm -rf /tmp/nonexistent" } },
+    });
+  } else if (msg.type === "control_response") {
+    const resp = msg.response?.response;
+    send({ type: "result", subtype: "success", session_id: "claude-pol-1", result: JSON.stringify(resp) });
+  }
+});
+`,
+    { mode: 0o755 },
+  );
+
+  const events = [];
+  await runClaudeStreamControl(
+    {
+      executable: mockClaude,
+      baseArgs: ["-p", "--output-format", "stream-json", "--verbose"],
+      cfg: BUILTIN_CLI_PRESETS.claude.config,
+      request: {
+        runId: "r-claude-pol-1",
+        channelId: "ch-1",
+        agent: { id: "agent:claude", name: "Claude", mcpPolicy: {} },
+        provider: { id: "rt:claude", name: "Claude Code", preset: "claude", kind: "cli_process", command: mockClaude },
+        cwd: dir,
+        taskDir: dir,
+        prompt: "test non-interactive policy deny",
+        systemContext: "",
+        attachments: [],
+        timeoutMs: 10_000,
+        signal: new AbortController().signal,
+        executionSafetyMode: "workspace_write",
+        // Intentionally omit onPermissionRequest to simulate non-interactive policy denial
+      },
+      fullPrompt: "test non-interactive policy deny",
+      env: process.env,
+      safetyMode: "workspace_write",
+      extraWritableDirs: [],
+      engineLabel: "Claude Code",
+      killGracefully: (child) => { try { child.kill("SIGTERM"); } catch {} },
+      formatCliFailureMessage: (raw) => String(raw),
+    },
+    (ev) => events.push(ev),
+  );
+  const completed = events.find((e) => e.type === "completed");
+  assert.ok(completed, `expected completed event, got: ${JSON.stringify(events)}`);
+  const resp = JSON.parse(completed.finalText);
+  assert.equal(resp.behavior, "deny");
+  assert.doesNotMatch(resp.message, /审批弹窗/);
+  assert.match(resp.message, /非交互安全策略/);
 });

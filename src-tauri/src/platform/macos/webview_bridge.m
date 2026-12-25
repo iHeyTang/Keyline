@@ -2,6 +2,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <Foundation/Foundation.h>
 #import <WebKit/WebKit.h>
+#import <objc/runtime.h>
 #import <stddef.h>
 #import <stdint.h>
 #include <stdbool.h>
@@ -87,16 +88,37 @@ static BOOL keyline_is_safe_navigation_url(NSURL * _Nullable url, BOOL isMainFra
     return NO;
 }
 
+static void keyline_enable_clips_to_bounds(NSView * _Nullable view) {
+    if (view != nil && [view respondsToSelector:@selector(setClipsToBounds:)]) {
+        view.clipsToBounds = YES;
+    }
+}
+
 @interface KeylineBackstageView : NSView
 @end
 
 @implementation KeylineBackstageView
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    self = [super initWithFrame:frameRect];
+    if (self != nil) {
+        keyline_enable_clips_to_bounds(self);
+    }
+    return self;
+}
+
 - (NSView * _Nullable)hitTest:(NSPoint __unused)point {
     return nil;
 }
 @end
 
 @class KeylineBrowserHost;
+
+@interface KeylineHostTrackingProxy : NSObject
+@property (nonatomic, weak) KeylineBrowserHost *host;
+@property (nonatomic, weak) id targetOwner;
+@property (nonatomic, assign) BOOL pointerOccluded;
+- (instancetype)initWithHost:(KeylineBrowserHost *)host targetOwner:(id)targetOwner;
+@end
 
 static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
 
@@ -143,9 +165,14 @@ static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
 @property (nonatomic, assign) NSRect viewportDomRect;
 @property (nonatomic, strong, nullable) id localEventMonitor;
 @property (nonatomic, assign) BOOL observingHostFrame;
+@property (nonatomic, strong) NSMapTable<NSTrackingArea *, NSTrackingArea *> *hostTrackingWrappers;
+@property (nonatomic, strong) NSMapTable<NSTrackingArea *, KeylineHostTrackingProxy *> *hostTrackingProxies;
 + (instancetype)shared;
 - (void)attachHostWebView:(NSView *)hostWv;
 - (BOOL)isTabVisibleInViewport:(NSString *)tabId;
+- (BOOL)isWindowPointOccludedByActiveTab:(NSPoint)windowPoint;
+- (NSTrackingArea *)wrapHostTrackingAreaIfNeeded:(NSTrackingArea *)area;
+- (NSTrackingArea *)unwrapHostTrackingAreaIfNeeded:(NSTrackingArea *)area;
 - (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId preview:(BOOL)preview;
 - (BOOL)navigateTab:(NSString *)tabId action:(NSString *)action urlString:(NSString * _Nullable)urlString;
 - (void)closeTab:(NSString *)tabId;
@@ -668,6 +695,153 @@ bool keyline_browser_press_hit(CGEventRef event) {
     return hit;
 }
 
+static void (*gOrigWKAddTrackingArea)(id, SEL, NSTrackingArea *) = NULL;
+static void (*gOrigWKRemoveTrackingArea)(id, SEL, NSTrackingArea *) = NULL;
+
+static void keyline_wk_addTrackingArea(id self, SEL _cmd, NSTrackingArea *area) {
+    KeylineBrowserHost *host = [KeylineBrowserHost shared];
+    NSTrackingArea *effective = (self == host.hostWebView && area != nil)
+        ? [host wrapHostTrackingAreaIfNeeded:area]
+        : area;
+    gOrigWKAddTrackingArea(self, _cmd, effective);
+}
+
+static void keyline_wk_removeTrackingArea(id self, SEL _cmd, NSTrackingArea *area) {
+    KeylineBrowserHost *host = [KeylineBrowserHost shared];
+    NSTrackingArea *effective = (self == host.hostWebView && area != nil)
+        ? [host unwrapHostTrackingAreaIfNeeded:area]
+        : area;
+    gOrigWKRemoveTrackingArea(self, _cmd, effective);
+}
+
+static void keyline_install_host_tracking_swizzle(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class cls = [WKWebView class];
+        SEL addSel = @selector(addTrackingArea:);
+        Method addMethod = class_getInstanceMethod(cls, addSel);
+        if (addMethod != NULL) {
+            gOrigWKAddTrackingArea = (void (*)(id, SEL, NSTrackingArea *))method_getImplementation(addMethod);
+            if (!class_addMethod(cls, addSel, (IMP)keyline_wk_addTrackingArea, method_getTypeEncoding(addMethod))) {
+                method_setImplementation(addMethod, (IMP)keyline_wk_addTrackingArea);
+            }
+        }
+        SEL remSel = @selector(removeTrackingArea:);
+        Method remMethod = class_getInstanceMethod(cls, remSel);
+        if (remMethod != NULL) {
+            gOrigWKRemoveTrackingArea = (void (*)(id, SEL, NSTrackingArea *))method_getImplementation(remMethod);
+            if (!class_addMethod(cls, remSel, (IMP)keyline_wk_removeTrackingArea, method_getTypeEncoding(remMethod))) {
+                method_setImplementation(remMethod, (IMP)keyline_wk_removeTrackingArea);
+            }
+        }
+    });
+}
+
+@implementation KeylineHostTrackingProxy
+
+- (instancetype)initWithHost:(KeylineBrowserHost *)host targetOwner:(id)targetOwner {
+    self = [super init];
+    if (self != nil) {
+        _host = host;
+        _targetOwner = targetOwner;
+        _pointerOccluded = NO;
+    }
+    return self;
+}
+
+- (NSEvent * _Nullable)syntheticEnterExit:(NSEventType)type fromEvent:(NSEvent *)event location:(NSPoint)location {
+    NSWindow *win = event.window ?: _host.hostWindow;
+    if (win == nil) {
+        return nil;
+    }
+    return [NSEvent enterExitEventWithType:type
+                                  location:location
+                             modifierFlags:event.modifierFlags
+                                 timestamp:event.timestamp
+                              windowNumber:win.windowNumber
+                                   context:nil
+                               eventNumber:event.eventNumber
+                            trackingNumber:0
+                                  userData:NULL];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    id owner = _targetOwner;
+    if (owner == nil) {
+        return;
+    }
+    if ([_host isWindowPointOccludedByActiveTab:event.locationInWindow]) {
+        _pointerOccluded = YES;
+        return;
+    }
+    _pointerOccluded = NO;
+    if ([owner respondsToSelector:@selector(mouseEntered:)]) {
+        [owner mouseEntered:event];
+    }
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    id owner = _targetOwner;
+    BOOL wasOccluded = _pointerOccluded;
+    _pointerOccluded = NO;
+    if (wasOccluded || owner == nil) {
+        return;
+    }
+    if ([owner respondsToSelector:@selector(mouseExited:)]) {
+        [owner mouseExited:event];
+    }
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    id owner = _targetOwner;
+    if (owner == nil) {
+        return;
+    }
+    if ([_host isWindowPointOccludedByActiveTab:event.locationInWindow]) {
+        if (!_pointerOccluded) {
+            _pointerOccluded = YES;
+            if ([owner respondsToSelector:@selector(mouseExited:)]) {
+                NSEvent *exitEvent = [self syntheticEnterExit:NSEventTypeMouseExited
+                                                    fromEvent:event
+                                                     location:NSMakePoint(-1.0, -1.0)];
+                if (exitEvent != nil) {
+                    [owner mouseExited:exitEvent];
+                }
+            }
+        }
+        return;
+    }
+    if (_pointerOccluded) {
+        _pointerOccluded = NO;
+        if ([owner respondsToSelector:@selector(mouseEntered:)]) {
+            NSEvent *enterEvent = [self syntheticEnterExit:NSEventTypeMouseEntered
+                                                 fromEvent:event
+                                                  location:event.locationInWindow];
+            if (enterEvent != nil) {
+                [owner mouseEntered:enterEvent];
+            }
+        }
+    }
+    if ([owner respondsToSelector:@selector(mouseMoved:)]) {
+        [owner mouseMoved:event];
+    }
+}
+
+- (void)cursorUpdate:(NSEvent *)event {
+    id owner = _targetOwner;
+    if (owner == nil) {
+        return;
+    }
+    if ([_host isWindowPointOccludedByActiveTab:event.locationInWindow]) {
+        return;
+    }
+    if ([owner respondsToSelector:@selector(cursorUpdate:)]) {
+        [owner cursorUpdate:event];
+    }
+}
+
+@end
+
 @implementation KeylineBrowserHost
 
 - (void)updateGestureBounds:(NSNotification * __unused)note {
@@ -705,8 +879,117 @@ bool keyline_browser_press_hit(CGEventRef event) {
         _viewportVisible = NO;
         _viewportDomRect = NSZeroRect;
         _observingHostFrame = NO;
+        _hostTrackingWrappers = [NSMapTable strongToStrongObjectsMapTable];
+        _hostTrackingProxies = [NSMapTable strongToStrongObjectsMapTable];
     }
     return self;
+}
+
+- (BOOL)isWindowPointOccludedByActiveTab:(NSPoint)windowPoint {
+    if (!_viewportVisible || _activeTabId == nil || _hostWindow == nil) {
+        return NO;
+    }
+    WKWebView *activeWv = _tabs[_activeTabId];
+    if (activeWv == nil || activeWv.hidden || activeWv.superview == _backstageView || activeWv.window != _hostWindow) {
+        return NO;
+    }
+    NSPoint localPt = [activeWv convertPoint:windowPoint fromView:nil];
+    if (!NSPointInRect(localPt, activeWv.bounds)) {
+        return NO;
+    }
+    NSView *contentView = _hostWindow.contentView;
+    if (contentView == nil) {
+        return NO;
+    }
+    NSPoint hitPt = contentView.superview != nil
+        ? [contentView.superview convertPoint:windowPoint fromView:nil]
+        : windowPoint;
+    NSView *hit = [contentView hitTest:hitPt];
+    return hit == activeWv || (hit != nil && [hit isDescendantOf:activeWv]);
+}
+
+- (NSTrackingArea *)wrapHostTrackingAreaIfNeeded:(NSTrackingArea *)area {
+    if (area == nil || (area.options & NSTrackingMouseMoved) == 0) {
+        return area;
+    }
+    id owner = area.owner;
+    if (owner == nil || [owner isKindOfClass:[KeylineHostTrackingProxy class]]) {
+        return area;
+    }
+    NSTrackingArea *existing = [_hostTrackingWrappers objectForKey:area];
+    if (existing != nil) {
+        return existing;
+    }
+    KeylineHostTrackingProxy *proxy = [[KeylineHostTrackingProxy alloc] initWithHost:self targetOwner:owner];
+    NSTrackingArea *wrapped = [[NSTrackingArea alloc] initWithRect:area.rect
+                                                           options:area.options
+                                                             owner:proxy
+                                                          userInfo:area.userInfo];
+    [_hostTrackingWrappers setObject:wrapped forKey:area];
+    [_hostTrackingProxies setObject:proxy forKey:area];
+    return wrapped;
+}
+
+- (NSTrackingArea *)unwrapHostTrackingAreaIfNeeded:(NSTrackingArea *)area {
+    if (area == nil) {
+        return area;
+    }
+    NSTrackingArea *wrapped = [_hostTrackingWrappers objectForKey:area];
+    if (wrapped == nil) {
+        return area;
+    }
+    [_hostTrackingWrappers removeObjectForKey:area];
+    [_hostTrackingProxies removeObjectForKey:area];
+    return wrapped;
+}
+
+- (void)unwrapAllHostTrackingAreasForView:(NSView * _Nullable)view {
+    if (view == nil || _hostTrackingWrappers.count == 0) {
+        [_hostTrackingWrappers removeAllObjects];
+        [_hostTrackingProxies removeAllObjects];
+        return;
+    }
+    NSArray<NSTrackingArea *> *originals = [_hostTrackingWrappers.keyEnumerator.allObjects copy];
+    for (NSTrackingArea *orig in originals) {
+        NSTrackingArea *wrapped = [_hostTrackingWrappers objectForKey:orig];
+        [_hostTrackingWrappers removeObjectForKey:orig];
+        [_hostTrackingProxies removeObjectForKey:orig];
+        if (wrapped != nil) {
+            if ([view isKindOfClass:[WKWebView class]] && gOrigWKRemoveTrackingArea != NULL && gOrigWKAddTrackingArea != NULL) {
+                gOrigWKRemoveTrackingArea(view, @selector(removeTrackingArea:), wrapped);
+                gOrigWKAddTrackingArea(view, @selector(addTrackingArea:), orig);
+            } else {
+                [view removeTrackingArea:wrapped];
+                [view addTrackingArea:orig];
+            }
+        }
+    }
+}
+
+- (void)wrapExistingHostTrackingAreas:(NSView *)hostWv {
+    if (hostWv == nil) {
+        return;
+    }
+    NSArray<NSTrackingArea *> *existing = [hostWv.trackingAreas copy];
+    for (NSTrackingArea *area in existing) {
+        if ((area.options & NSTrackingMouseMoved) == 0) {
+            continue;
+        }
+        id owner = area.owner;
+        if (owner == nil || [owner isKindOfClass:[KeylineHostTrackingProxy class]]) {
+            continue;
+        }
+        NSTrackingArea *wrapped = [self wrapHostTrackingAreaIfNeeded:area];
+        if (wrapped != area) {
+            if ([hostWv isKindOfClass:[WKWebView class]] && gOrigWKRemoveTrackingArea != NULL && gOrigWKAddTrackingArea != NULL) {
+                gOrigWKRemoveTrackingArea(hostWv, @selector(removeTrackingArea:), area);
+                gOrigWKAddTrackingArea(hostWv, @selector(addTrackingArea:), wrapped);
+            } else {
+                [hostWv removeTrackingArea:area];
+                [hostWv addTrackingArea:wrapped];
+            }
+        }
+    }
 }
 
 - (void)ensureLocalEventMonitor {
@@ -802,8 +1085,10 @@ bool keyline_browser_press_hit(CGEventRef event) {
     if (hostWv == nil) {
         return;
     }
+    keyline_install_host_tracking_swizzle();
     NSView *prevHost = _hostWebView;
     if (prevHost != hostWv) {
+        [self unwrapAllHostTrackingAreasForView:prevHost];
         if (_observingHostFrame && prevHost != nil) {
             [[NSNotificationCenter defaultCenter] removeObserver:self
                                                             name:NSViewFrameDidChangeNotification
@@ -827,8 +1112,12 @@ bool keyline_browser_press_hit(CGEventRef event) {
                                                      name:NSViewFrameDidChangeNotification
                                                    object:hostWv];
         _observingHostFrame = YES;
-    } else if (_hostWindow == nil && hostWv.window != nil) {
-        _hostWindow = hostWv.window;
+        [self wrapExistingHostTrackingAreas:hostWv];
+    } else {
+        if (_hostWindow == nil && hostWv.window != nil) {
+            _hostWindow = hostWv.window;
+        }
+        [self wrapExistingHostTrackingAreas:hostWv];
     }
 
     NSView *superview = hostWv.superview;
@@ -838,6 +1127,7 @@ bool keyline_browser_press_hit(CGEventRef event) {
             _backstageView.wantsLayer = YES;
             _backstageView.alphaValue = 1.0;
             _backstageView.hidden = NO;
+            keyline_enable_clips_to_bounds(_backstageView);
         }
         if (_backstageView.superview != superview) {
             [_backstageView removeFromSuperview];
@@ -906,6 +1196,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     }
 
     WKWebView *wv = [[WKWebView alloc] initWithFrame:initialFrame configuration:config];
+    keyline_enable_clips_to_bounds(wv);
     wv.allowsBackForwardNavigationGestures = YES;
     wv.allowsMagnification = YES;
     if ([wv respondsToSelector:@selector(setInspectable:)]) {
@@ -1066,6 +1357,7 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
         _backstageView.wantsLayer = YES;
         _backstageView.alphaValue = 1.0;
         _backstageView.hidden = NO;
+        keyline_enable_clips_to_bounds(_backstageView);
     }
     if (_backstageView.superview != superview) {
         [_backstageView removeFromSuperview];
@@ -1111,10 +1403,15 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
         if (isActiveVisible) {
             [delegate cancelIdleTimer];
             delegate.detached = NO;
+            BOOL reparented = NO;
             if (wv.superview != superview) {
                 [wv removeFromSuperview];
+                if (!NSEqualRects(wv.frame, targetFrame)) {
+                    wv.frame = targetFrame;
+                }
                 [superview addSubview:wv positioned:NSWindowAbove relativeTo:hostWv];
                 [delegate recoverDocumentIfNeeded];
+                reparented = YES;
             } else {
                 NSArray<NSView *> *subs = superview.subviews;
                 NSUInteger hostIdx = [subs indexOfObject:hostWv];
@@ -1122,13 +1419,19 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
                 if (hostIdx != NSNotFound && wvIdx != NSNotFound && wvIdx < hostIdx) {
                     [wv removeFromSuperview];
                     [superview addSubview:wv positioned:NSWindowAbove relativeTo:hostWv];
+                    reparented = YES;
+                }
+                if (!NSEqualRects(wv.frame, targetFrame)) {
+                    wv.frame = targetFrame;
                 }
             }
-            if (!NSEqualRects(wv.frame, targetFrame)) {
-                wv.frame = targetFrame;
-            }
+            keyline_enable_clips_to_bounds(wv);
             wv.hidden = NO;
             wv.alphaValue = 1.0;
+            if (reparented) {
+                [wv setNeedsLayout:YES];
+                [wv setNeedsDisplay:YES];
+            }
         } else {
             if (delegate.detached) continue;
             if (wv.superview != _backstageView) {
@@ -1455,6 +1758,73 @@ void keyline_browser_snapshot_tab(
         runSnapshot();
     } else {
         dispatch_async(dispatch_get_main_queue(), runSnapshot);
+    }
+}
+
+void keyline_browser_snapshot_poster(
+    const char *tab_id_utf8,
+    void *ctx,
+    KeylineWkSnapshotCallback cb
+) {
+    if (cb == NULL) {
+        return;
+    }
+    if (tab_id_utf8 == NULL) {
+        cb(ctx, NULL, 0, "Tab ID pointer is null");
+        return;
+    }
+    NSString *tabId = [NSString stringWithUTF8String:tab_id_utf8];
+    if (tabId == nil) {
+        cb(ctx, NULL, 0, "Tab ID is not valid UTF-8");
+        return;
+    }
+
+    void (^runPoster)(void) = ^{
+        KeylineBrowserHost *host = [KeylineBrowserHost shared];
+        WKWebView *wv = host.tabs[tabId];
+        KeylineTabDelegate *delegate = host.delegates[tabId];
+        if (wv == nil || delegate == nil || delegate.detached || delegate.documentLost
+            || wv.window == nil || wv.superview == host.backstageView || wv.hidden
+            || wv.bounds.size.width < 4.0 || wv.bounds.size.height < 4.0) {
+            cb(ctx, NULL, 0, "Target browser tab is not visible in viewport");
+            return;
+        }
+        WKSnapshotConfiguration *config = [[WKSnapshotConfiguration alloc] init];
+        config.snapshotWidth = @(MAX(1.0, round(wv.bounds.size.width)));
+        [wv takeSnapshotWithConfiguration:config completionHandler:^(NSImage * _Nullable image, NSError * _Nullable error) {
+            @autoreleasepool {
+                if (error != nil || image == nil) {
+                    NSString *errText = error.localizedDescription ?: @"Failed to capture WKWebView poster";
+                    cb(ctx, NULL, 0, errText.UTF8String);
+                    return;
+                }
+                NSData *jpegData = nil;
+                NSDictionary *props = @{ NSImageCompressionFactor: @(0.85) };
+                CGImageRef cgImage = [image CGImageForProposedRect:NULL context:nil hints:nil];
+                if (cgImage != NULL) {
+                    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:cgImage];
+                    jpegData = [rep representationUsingType:NSBitmapImageFileTypeJPEG properties:props];
+                }
+                if (jpegData == nil) {
+                    NSData *tiff = [image TIFFRepresentation];
+                    if (tiff != nil) {
+                        NSBitmapImageRep *rep = [NSBitmapImageRep imageRepWithData:tiff];
+                        jpegData = [rep representationUsingType:NSBitmapImageFileTypeJPEG properties:props];
+                    }
+                }
+                if (jpegData != nil && jpegData.length > 0) {
+                    cb(ctx, (const unsigned char *)jpegData.bytes, (size_t)jpegData.length, NULL);
+                } else {
+                    cb(ctx, NULL, 0, "Failed to encode WKWebView poster as JPEG");
+                }
+            }
+        }];
+    };
+
+    if ([NSThread isMainThread]) {
+        runPoster();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), runPoster);
     }
 }
 

@@ -17,7 +17,13 @@ import {
   validateA2UIResponse,
   validateA2UISurface,
 } from "./a2ui-catalog.ts";
-import { applyA2UIMessages, normalizeA2UIResponse } from "./a2ui.ts";
+import {
+  applyA2UIMessages,
+  normalizeA2UIResponse,
+  parseInlineA2UIBlock,
+  parseStreamingA2UIBlock,
+  resolveDiffViewPresentation,
+} from "./a2ui.ts";
 import { testMicroToolDraft } from "./micro-tool-runner.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -209,4 +215,232 @@ export function onAction() {
   assert.ok(defectiveDraft.validation?.errors.some((e) => e.path === "init.components[cb].values"));
   assert.ok(defectiveDraft.validation?.warnings.some((w) => w.path === "init.components[cb].value" && w.message.includes('"values"')));
   assert.ok(defectiveDraft.validation?.warnings.some((w) => w.code === "missing_effect_permission" && w.path === "action.effects[0]"));
+});
+
+test("DiffView catalog schema, presentation rules, and inline parsing support auto switching, locking, and panel compatibility", () => {
+  // 1. Catalog validation accepts all new DiffView props and rejects invalid values
+  const valid = normalizeA2UIResponse({
+    rootId: "root",
+    dataModel: { mode: "unified" },
+    components: [
+      { id: "root", type: "Column", children: ["d_auto", "d_opt_in", "d_bound", "d_locked"] },
+      { id: "d_auto", type: "DiffView", before: "a\nb", after: "a\nc", mode: "auto", defaultMode: "unified" },
+      { id: "d_opt_in", type: "DiffView", before: "a", after: "b", showHeaderBar: true, allowModeSwitch: true },
+      { id: "d_bound", type: "DiffView", before: "a", after: "b", mode: { path: "/mode" } },
+      { id: "d_locked", type: "DiffView", before: "a", after: "b", mode: "side-by-side", allowModeSwitch: false, showHeaderBar: false },
+    ],
+  });
+  assert.ok(valid);
+  const validReport = validateA2UIResponse(valid, { scope: "panel" });
+  assert.equal(validReport.ok, true);
+  assert.equal(validReport.errors.length, 0);
+  assert.equal(validReport.warnings.length, 0);
+
+  const invalid = normalizeA2UIResponse({
+    rootId: "root",
+    components: [
+      { id: "root", type: "DiffView", before: "a", after: "b", defaultMode: "auto", showHeaderBar: { path: "/show" }, allowModeSwitch: "yes" },
+    ],
+  });
+  assert.ok(invalid);
+  const invalidReport = validateA2UIResponse(invalid, { scope: "panel" });
+  assert.equal(invalidReport.ok, false);
+  assert.ok(invalidReport.errors.some((e) => e.path === "components[root].defaultMode" && e.code === "invalid_enum"));
+  assert.ok(invalidReport.errors.some((e) => e.path === "components[root].showHeaderBar" && e.code === "not_bindable"));
+  assert.ok(invalidReport.errors.some((e) => e.path === "components[root].allowModeSwitch" && e.code === "invalid_prop_type"));
+
+  // 2. resolveDiffViewPresentation matrix across inline chat & standalone panel
+  // Inline bare / auto -> header bar + switchable auto mode
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true }), {
+    isModeBound: false,
+    isAutoMode: true,
+    showHeaderBar: true,
+    allowModeSwitch: true,
+    initialMode: "auto",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: "auto", resolvedMode: "auto", defaultMode: "unified" }), {
+    isModeBound: false,
+    isAutoMode: true,
+    showHeaderBar: true,
+    allowModeSwitch: true,
+    initialMode: "unified",
+  });
+  // Inline explicit fixed mode -> fixed without header bar
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: "unified", resolvedMode: "unified" }), {
+    isModeBound: false,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: "side-by-side", resolvedMode: "side-by-side" }), {
+    isModeBound: false,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "side-by-side",
+  });
+  // Inline locked with allowModeSwitch: false -> fixed without switcher
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, allowModeSwitch: false }), {
+    isModeBound: false,
+    isAutoMode: true,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "auto",
+  });
+  // Inline fixed mode explicitly unlocked -> starts in unified and allows switching
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: "unified", resolvedMode: "unified", allowModeSwitch: true }), {
+    isModeBound: false,
+    isAutoMode: false,
+    showHeaderBar: true,
+    allowModeSwitch: true,
+    initialMode: "unified",
+  });
+  // Explicit showHeaderBar: true with fixed mode -> header bar without mode switch
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: "unified", resolvedMode: "unified", showHeaderBar: true }), {
+    isModeBound: false,
+    isAutoMode: false,
+    showHeaderBar: true,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  // Explicit showHeaderBar: false suppresses header & switch even if allowModeSwitch: true
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, showHeaderBar: false, allowModeSwitch: true }), {
+    isModeBound: false,
+    isAutoMode: true,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "auto",
+  });
+  // DataModel-bound mode (e.g. Card + Tabs or text-diff panel) -> no duplicate bar, even if allowModeSwitch=true
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: { path: "/mode" }, resolvedMode: "unified" }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: { path: "/mode" }, resolvedMode: "unified", allowModeSwitch: true }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: true, rawModeSpec: { path: "/mode" }, resolvedMode: "unified", showHeaderBar: true, allowModeSwitch: true }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: true,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: false, rawModeSpec: { path: "/diffRenderMode" }, resolvedMode: "side-by-side" }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "side-by-side",
+  });
+  // Official v0.8 `{ path, literalString }` binding is still recognized as bound
+  assert.deepEqual(resolveDiffViewPresentation({
+    inline: true,
+    rawModeSpec: { path: "/mode", literalString: "unified" },
+    resolvedMode: "unified",
+  }), {
+    isModeBound: true,
+    isAutoMode: false,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "unified",
+  });
+  // Panel bare -> mirrors CodeBlock.showHeaderBar default (false); panel opt-in -> true
+  assert.deepEqual(resolveDiffViewPresentation({ inline: false }), {
+    isModeBound: false,
+    isAutoMode: true,
+    showHeaderBar: false,
+    allowModeSwitch: false,
+    initialMode: "auto",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: false, showHeaderBar: true }), {
+    isModeBound: false,
+    isAutoMode: true,
+    showHeaderBar: true,
+    allowModeSwitch: true,
+    initialMode: "auto",
+  });
+  assert.deepEqual(resolveDiffViewPresentation({ inline: false, allowModeSwitch: true }), {
+    isModeBound: false,
+    isAutoMode: true,
+    showHeaderBar: true,
+    allowModeSwitch: true,
+    initialMode: "auto",
+  });
+
+  // 3. Inline parsing normalizes aliases, preserves official v0.8 `{ path, literalString }` bindings, and streaming recognizes DiffView content
+  const parsed = parseInlineA2UIBlock(JSON.stringify({
+    type: "DiffView",
+    mode: "split",
+    defaultMode: "patch",
+    allowModeSwitch: true,
+    beforeLabel: "旧",
+    afterLabel: "新",
+    before: "a=1",
+    after: "a=2",
+  }));
+  assert.ok(parsed);
+  const comp = parsed.components[parsed.rootId];
+  assert.equal(comp?.type, "DiffView");
+  if (comp?.type === "DiffView") {
+    assert.equal(comp.mode, "side-by-side");
+    assert.equal(comp.defaultMode, "unified");
+    assert.equal(comp.allowModeSwitch, true);
+  }
+
+  // Official v0.8 nested card & JSONL `{ path, literalString }` bindings stay intact (both bound value and fallback literal)
+  const v08Nested = parseInlineA2UIBlock(JSON.stringify({
+    type: "DiffView",
+    before: { path: "/oldText", literalString: "fallback-before" },
+    after: { path: "/newText", literalString: "fallback-after" },
+    mode: { path: "/viewMode", literalString: "unified" },
+    dataModel: { oldText: "live-before" },
+  }));
+  assert.ok(v08Nested);
+  const v08Comp = v08Nested.components[v08Nested.rootId];
+  assert.equal(v08Comp?.type, "DiffView");
+  if (v08Comp?.type === "DiffView") {
+    assert.deepEqual(v08Comp.before, { path: "/oldText", literalString: "fallback-before" });
+    assert.deepEqual(v08Comp.after, { path: "/newText", literalString: "fallback-after" });
+    assert.deepEqual(v08Comp.mode, { path: "/viewMode", literalString: "unified" });
+  }
+
+  const v08Jsonl = parseInlineA2UIBlock([
+    JSON.stringify({ beginRendering: { surfaceId: "s-diff", root: "d" } }),
+    JSON.stringify({
+      surfaceUpdate: {
+        surfaceId: "s-diff",
+        components: [{
+          id: "d",
+          component: {
+            DiffView: {
+              before: { path: "/a", literalString: "v1" },
+              after: { path: "/b", literalString: "v2" },
+              mode: { literalString: "split" },
+            },
+          },
+        }],
+      },
+    }),
+  ].join("\n"));
+  assert.ok(v08Jsonl);
+  const v08JsonlComp = v08Jsonl.components.d;
+  assert.equal(v08JsonlComp?.type, "DiffView");
+  if (v08JsonlComp?.type === "DiffView") {
+    assert.deepEqual(v08JsonlComp.before, { path: "/a", literalString: "v1" });
+    assert.deepEqual(v08JsonlComp.after, { path: "/b", literalString: "v2" });
+    assert.equal(v08JsonlComp.mode, "side-by-side");
+  }
+
+  const streamed = parseStreamingA2UIBlock('{"type":"DiffView","before":"timeout: 30","after":"timeout: 60"');
+  assert.ok(streamed);
+  assert.equal(streamed.components[streamed.rootId]?.type, "DiffView");
 });

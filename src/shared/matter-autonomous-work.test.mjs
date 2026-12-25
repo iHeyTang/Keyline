@@ -1,0 +1,746 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildMatterThreadModel } from "./matter-thread-order.ts";
+import { classifyMatterTimelineItem } from "./matter-thread-presentation.ts";
+import {
+  buildAutonomousWorkHeadline,
+  buildMatterAutonomousWorkModel,
+  formatAutonomousDurationLabel,
+  formatAutonomousRoundPreview,
+  formatAutonomousRoundTime,
+  getAutonomousRecentRounds,
+} from "./matter-autonomous-work.ts";
+
+function makeMatter(overrides = {}) {
+  const baseTask = {
+    id: "root-1",
+    title: "排查后台锁屏录音丢识别",
+    text: "帮我排查后台锁屏录音丢识别的问题并修复",
+    status: "completed",
+    taskKind: "matter",
+    ownerAgentId: "agent-dev",
+    assigneeAgentId: "agent-dev",
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    finishedAt: 5_000,
+    result: {
+      text: "正在排查后台锁屏录音丢识别的根因，已在后台启动只读诊断任务。",
+      artifacts: [],
+    },
+    ...(overrides.task ?? {}),
+  };
+  return {
+    task: baseTask,
+    ownerAgentId: "agent-dev",
+    matterPhase: "completed",
+    disposition: "in_progress",
+    ...overrides,
+    task: baseTask,
+  };
+}
+
+function buildModel({
+  matter,
+  timeline = [],
+  runsByTask = {},
+  activeAsyncCommands = [],
+  activeWakeupWatches = [],
+  nowMs = 60_000,
+}) {
+  const threadModel = buildMatterThreadModel({
+    matter,
+    timeline,
+    runsByTask,
+    includeRoot: true,
+  });
+  const ctx = {
+    rootTaskId: matter.task.id,
+    matterTitle: matter.task.title,
+    timeline,
+  };
+  const presentations = new Map();
+  for (const entry of threadModel.entries) {
+    if (entry.kind === "timeline") {
+      presentations.set(entry.item.id, classifyMatterTimelineItem(entry.item, ctx));
+    }
+  }
+  const autoModel = buildMatterAutonomousWorkModel({
+    matter,
+    entries: threadModel.entries,
+    presentations,
+    runsByTask,
+    activeAsyncCommands,
+    activeWakeupWatches,
+    nowMs,
+  });
+  return { threadModel, presentations, autoModel };
+}
+
+test("collapses consecutive async_command_completed rounds into one delivered autonomous work group", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-cmd-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】\n- 任务标签：Inspect iPhone container",
+      at: 6_000,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Inspect iPhone container，退出码 0，耗时 46s），已自动续跑",
+        followupTaskId: "f-2",
+        asyncSourceTaskId: "root-1",
+        asyncCommandStatus: "completed",
+      },
+    },
+    {
+      id: "followup:f-2",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-2",
+      fromAgentId: "agent-dev",
+      title: "命令完成续跑",
+      body: "正在拉取 e32068d0.pcm 并对照音频会话实现。",
+      at: 12_000,
+      metadata: { status: "completed", displayAt: 12_000 },
+    },
+    {
+      id: "mail-cmd-2",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】\n- 任务标签：Pull e32068d0.pcm",
+      at: 14_000,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Pull e32068d0.pcm，退出码 0，耗时 4.6s），已自动续跑",
+        followupTaskId: "f-3",
+        asyncSourceTaskId: "f-2",
+        asyncCommandStatus: "completed",
+      },
+    },
+    {
+      id: "followup:f-3",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-3",
+      fromAgentId: "agent-dev",
+      title: "命令完成续跑",
+      body: "已完成排查并修复：根因是锁屏后 AVAudioSession 被系统中断未恢复。",
+      at: 20_000,
+      metadata: { status: "completed", displayAt: 20_000 },
+    },
+  ];
+  const runsByTask = {
+    "root-1": { runId: "r-1", taskId: "root-1", status: "completed", startedAt: 1_000, updatedAt: 5_000, finishedAt: 5_000, durationMs: 260_000, tools: [], cliLogCount: 0, usage: { inputTokens: 600_000, outputTokens: 74_600 } },
+    "f-2": { runId: "r-2", taskId: "f-2", status: "completed", startedAt: 6_000, updatedAt: 12_000, finishedAt: 12_000, durationMs: 305_000, tools: [], cliLogCount: 0, usage: { inputTokens: 600_000, outputTokens: 66_600 } },
+    "f-3": { runId: "r-3", taskId: "f-3", status: "completed", startedAt: 14_000, updatedAt: 20_000, finishedAt: 20_000, durationMs: 215_000, tools: [], cliLogCount: 0, usage: { inputTokens: 700_000, outputTokens: 11_600 } },
+  };
+
+  const { autoModel } = buildModel({ matter, timeline, runsByTask });
+  assert.equal(autoModel.groups.length, 1);
+
+  const group = autoModel.groups[0];
+  assert.equal(group.id, "autowork:f-3");
+  assert.equal(group.tailTaskId, "f-3");
+  assert.equal(group.anchorEntryId, "followup:f-3");
+  assert.equal(group.phase, "delivered");
+  assert.equal(group.rounds.length, 3);
+  assert.equal(group.resumeCount, 2);
+  assert.equal(group.totalDurationMs, 780_000);
+  assert.equal(group.totalTokens, 2_052_800);
+
+  // Per-round placement maps every round entry ID while foldedTriggerEntryIds hides only wake trigger notices
+  assert.equal(autoModel.roundByEntryId.get("root-report")?.role, "head");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-2")?.role, "middle");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-3")?.role, "tail");
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-1"), true);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-2"), true);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("root-report"), false);
+  assert.equal(autoModel.foldedEntryIds.has("root-report"), true);
+  assert.equal(autoModel.foldedEntryIds.has("followup:f-2"), true);
+  assert.equal(autoModel.foldedEntryIds.has("followup:f-3"), false);
+
+  // Causal outcome trigger linking
+  assert.equal(group.rounds[0].outcomeTrigger?.shortLabel, "后台命令 · 46s");
+  assert.equal(group.rounds[1].wokenBy?.shortLabel, "后台命令 · 46s");
+  assert.equal(group.rounds[1].outcomeTrigger?.shortLabel, "后台命令 · 4.6s");
+  assert.equal(group.rounds[2].wokenBy?.shortLabel, "后台命令 · 4.6s");
+
+  const headline = buildAutonomousWorkHeadline(group);
+  assert.equal(headline.tone, "delivered");
+  assert.equal(headline.primary, "推进过程");
+  assert.doesNotMatch(headline.primary, /轮/);
+  assert.match(headline.secondary ?? "", /13 分钟/);
+  assert.match(headline.secondary ?? "", /2\.1M tok/);
+});
+
+test("exposes waiting phase with latest 1-2 recent rounds when active async command is running", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-cmd-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 6_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Step 1，退出码 0，耗时 46s），已自动续跑", followupTaskId: "f-2" },
+    },
+    {
+      id: "followup:f-2",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-2",
+      fromAgentId: "agent-dev",
+      title: "命令完成续跑",
+      body: "第 2 轮：拉取 PCM",
+      at: 10_000,
+      metadata: { status: "completed", displayAt: 10_000 },
+    },
+    {
+      id: "mail-cmd-2",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 12_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Step 2，退出码 0，耗时 5s），已自动续跑", followupTaskId: "f-3" },
+    },
+    {
+      id: "followup:f-3",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-3",
+      fromAgentId: "agent-dev",
+      title: "命令完成续跑",
+      body: "第 3 轮：核对 VolcASRClient 并执行诊断脚本",
+      at: 16_000,
+      metadata: { status: "completed", displayAt: 16_000 },
+    },
+    {
+      id: "mail-cmd-3",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 18_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Step 3，退出码 0，耗时 12s），已自动续跑", followupTaskId: "f-4" },
+    },
+    {
+      id: "followup:f-4",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-4",
+      fromAgentId: "agent-dev",
+      title: "命令完成续跑",
+      body: "第 4 轮：已启动 Phase 1 诊断脚本，后台采集实机证据。",
+      at: 22_000,
+      metadata: { status: "completed", displayAt: 22_000 },
+    },
+  ];
+
+  const activeAsyncCommands = [
+    {
+      jobId: "acmd_c53729c654",
+      label: "Phase 1 diag: PCM stats",
+      command: "python3 diag.py",
+      cwd: "/tmp",
+      agentId: "agent-dev",
+      channelId: "channel:general",
+      taskId: "f-4",
+      rootTaskId: "root-1",
+      startedAt: 21_500,
+      timeoutSec: 600,
+      logPath: "/tmp/diag.log",
+      outputBytes: 120,
+      wakeOnComplete: true,
+    },
+  ];
+
+  const { autoModel } = buildModel({ matter, timeline, activeAsyncCommands });
+  assert.equal(autoModel.groups.length, 1);
+  const group = autoModel.groups[0];
+  assert.equal(group.phase, "waiting");
+  assert.equal(group.rounds.length, 4);
+
+  const recent = getAutonomousRecentRounds(group, 2);
+  assert.equal(recent.hiddenEarlierCount, 2);
+  assert.deepEqual(recent.visibleRounds.map((r) => r.roundNumber), [3, 4]);
+
+  const headline = buildAutonomousWorkHeadline(group);
+  assert.equal(headline.tone, "waiting");
+  assert.equal(headline.primary, "自主推进中");
+  assert.doesNotMatch(headline.primary, /轮/);
+  assert.match(headline.secondary ?? "", /Phase 1 diag/);
+});
+
+test("formatAutonomousRoundTime uses clock start/end times and formatAutonomousDurationLabel formats hours cleanly", () => {
+  const base = new Date(2026, 11, 24, 15, 12, 0).getTime();
+  const endSameDay = new Date(2026, 11, 24, 15, 17, 0).getTime();
+  const nowSameDay = new Date(2026, 11, 24, 15, 20, 0).getTime();
+
+  assert.equal(
+    formatAutonomousRoundTime({ startedAt: base, at: endSameDay, status: "completed" }, { nowMs: nowSameDay }),
+    "15:12 – 15:17",
+  );
+  assert.equal(
+    formatAutonomousRoundTime({ startedAt: base, at: base + 15_000, status: "completed" }, { nowMs: nowSameDay }),
+    "15:12",
+  );
+  assert.equal(
+    formatAutonomousRoundTime({ startedAt: endSameDay, at: nowSameDay, status: "running" }, { nowMs: nowSameDay }),
+    "15:17",
+  );
+  assert.equal(formatAutonomousDurationLabel(3_709_000), "1 小时 1 分");
+});
+
+test("merges wakeup watches, dependency/schedule auto-resumes, and signal flows, while breaking at user messages or collaborator turns", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-sched-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "定时续跑",
+      body: "已到约定时间（备注：检查构建），请继续推进本任务。",
+      at: 6_000,
+      metadata: { triggerKind: "auto_resume_schedule", triggerLabel: "提醒到期（检查构建），已自动续跑", followupTaskId: "f-2" },
+    },
+    {
+      id: "followup:f-2",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-2",
+      fromAgentId: "agent-dev",
+      title: "定时续跑",
+      body: "已挂载异步监听等待 CI。",
+      at: 8_000,
+      metadata: { status: "completed", displayAt: 8_000 },
+    },
+    {
+      id: "mail-watch-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "监听命中",
+      body: "【Keyline 长周期异步唤醒通知】CI 已通过",
+      at: 10_000,
+      metadata: { triggerKind: "async_wakeup_triggered", triggerLabel: "CI 监听命中，已自动续跑", followupTaskId: "f-3" },
+    },
+    {
+      id: "followup:f-3",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-3",
+      fromAgentId: "agent-dev",
+      title: "异步唤醒续跑",
+      body: "第一阶段交付完成。",
+      at: 12_000,
+      metadata: { status: "completed", displayAt: 12_000 },
+    },
+    // Real user message MUST break the chain
+    {
+      id: "mail-user-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "补充指示",
+      body: "再帮我顺便跑一下真机回归",
+      at: 20_000,
+      metadata: { followupTaskId: "f-4" },
+    },
+    {
+      id: "followup:f-4",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-4",
+      fromAgentId: "agent-dev",
+      title: "跟进响应",
+      body: "正在启动真机回归脚本。",
+      at: 22_000,
+      metadata: { status: "completed", displayAt: 22_000 },
+    },
+    {
+      id: "mail-dep-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "前置任务完成",
+      body: "前置等待的任务「真机编译」已完成",
+      at: 25_000,
+      metadata: { triggerKind: "auto_resume_dependency", triggerLabel: "前置任务「真机编译」已完成，已自动续跑", followupTaskId: "f-5" },
+    },
+    {
+      id: "followup:f-5",
+      kind: "followup",
+      subKind: "followup_running",
+      taskId: "f-5",
+      fromAgentId: "agent-dev",
+      title: "自动续跑",
+      body: "",
+      at: 28_000,
+      metadata: { status: "running", displayAt: 28_000 },
+    },
+  ];
+
+  const { autoModel } = buildModel({ matter, timeline });
+  assert.equal(autoModel.groups.length, 2);
+
+  // Chain 1: root -> f-2 (schedule) -> f-3 (watch) [delivered]
+  assert.equal(autoModel.groups[0].id, "autowork:f-3");
+  assert.equal(autoModel.groups[0].phase, "delivered");
+  assert.equal(autoModel.groups[0].rounds.length, 3);
+  assert.equal(autoModel.groups[0].anchorEntryId, "followup:f-3");
+
+  // User message is NEVER folded
+  assert.equal(autoModel.foldedEntryIds.has("mail-user-1"), false);
+
+  // Chain 2: f-4 -> f-5 (dependency) [running]
+  assert.equal(autoModel.groups[1].id, "autowork:f-5");
+  assert.equal(autoModel.groups[1].phase, "running");
+  assert.equal(autoModel.groups[1].rounds.length, 2);
+  assert.equal(autoModel.groups[1].anchorEntryId, "followup:f-5");
+});
+
+test("leaves single-round turns in standard presentation even while waiting on a background command", () => {
+  const matter = makeMatter();
+  const normal = buildModel({ matter, timeline: [] });
+  assert.equal(normal.autoModel.groups.length, 0);
+
+  const singleWaiting = buildModel({
+    matter,
+    timeline: [],
+    activeAsyncCommands: [
+      {
+        jobId: "acmd_1",
+        label: "Inspect iPhone container",
+        command: "ls",
+        cwd: "/tmp",
+        agentId: "agent-dev",
+        channelId: "channel:general",
+        taskId: "root-1",
+        rootTaskId: "root-1",
+        startedAt: 4_500,
+        timeoutSec: 300,
+        logPath: "/tmp/1.log",
+        outputBytes: 0,
+        wakeOnComplete: true,
+      },
+    ],
+  });
+  assert.equal(singleWaiting.autoModel.groups.length, 0);
+});
+
+test("does not absorb orphan trigger notices followed by a user message without a followup", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-orphan-cmd",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 6_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成：Build" },
+    },
+    {
+      id: "mail-user",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "补充",
+      body: "先暂停一下",
+      at: 7_000,
+    },
+  ];
+  const { autoModel } = buildModel({ matter, timeline });
+  assert.equal(autoModel.groups.length, 0);
+  assert.equal(autoModel.foldedEntryIds.has("mail-orphan-cmd"), false);
+});
+
+test("formatAutonomousRoundPreview strips markdown and a2ui blocks into concise readable text", () => {
+  const preview = formatAutonomousRoundPreview(
+    "### 当前进展\n\n已启动 **Phase 1** 诊断脚本（`acmd_123`），采集以下证据：\n- 扫描 `meetings.json`\n- 比对 [配置](https://example.com)\n\n```a2ui\n{\"type\":\"card\"}\n```",
+  );
+  assert.doesNotMatch(preview, /###|\*\*|`|```|a2ui/);
+  assert.match(preview, /当前进展/);
+  assert.match(preview, /Phase 1/);
+  assert.match(preview, /meetings\.json/);
+});
+
+test("handles incomplete tail round, mid-chain continuity notices, collaborator breaks, and streaming final detection", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-restart-mid",
+      kind: "mail",
+      subKind: "status",
+      taskId: "root-1",
+      title: "已更新至新版本，已自动续跑",
+      body: "已更新至新版本，已自动续跑",
+      at: 5_500,
+      metadata: { systemNotice: "planned_restart_resumed" },
+    },
+    {
+      id: "mail-cmd-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 6_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Step 1，退出码 0，耗时 12s），已自动续跑", followupTaskId: "f-2" },
+    },
+    {
+      id: "followup:f-2",
+      kind: "followup",
+      subKind: "followup_failed",
+      taskId: "f-2",
+      fromAgentId: "agent-dev",
+      title: "命令完成续跑",
+      body: "",
+      at: 8_000,
+      metadata: { status: "failed", error: "连接真机超时", displayAt: 8_000 },
+    },
+    // Different agent turn must stay separate
+    {
+      id: "subtask:qa-1",
+      kind: "subtask_event",
+      subKind: "review_completed",
+      taskId: "qa-1",
+      fromAgentId: "agent-qa",
+      title: "独立审校",
+      body: "审校意见",
+      at: 10_000,
+      metadata: { status: "completed", taskKind: "review" },
+    },
+  ];
+  const { autoModel } = buildModel({ matter, timeline });
+  assert.equal(autoModel.groups.length, 1);
+  const group = autoModel.groups[0];
+  assert.equal(group.phase, "incomplete");
+  assert.equal(group.rounds.length, 2);
+  assert.equal(group.rounds[1].continuityNotices.length, 1);
+  assert.equal(autoModel.foldedEntryIds.has("mail-restart-mid"), true);
+  assert.equal(autoModel.foldedEntryIds.has("subtask:qa-1"), false);
+
+  // Tail streaming final detection: running with body text and no async tool call vs with async tool call
+  const streamingMatter = makeMatter();
+  const streamTimeline = [
+    {
+      id: "mail-cmd-a",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 6_000,
+      metadata: { triggerKind: "async_command_completed", triggerLabel: "后台命令已完成（Step 1，退出码 0，耗时 5s），已自动续跑", followupTaskId: "f-stream" },
+    },
+    {
+      id: "followup:f-stream",
+      kind: "followup",
+      subKind: "followup_running",
+      taskId: "f-stream",
+      fromAgentId: "agent-dev",
+      title: "命令完成续跑",
+      body: "最终修复已完成，改动如下：",
+      at: 9_000,
+      metadata: { status: "running", displayAt: 9_000 },
+    },
+  ];
+  const finalStreaming = buildModel({
+    matter: streamingMatter,
+    timeline: streamTimeline,
+    runsByTask: {
+      "f-stream": { runId: "rs-1", taskId: "f-stream", status: "running", startedAt: 6_500, updatedAt: 9_000, durationMs: 2_500, tools: [], cliLogCount: 0 },
+    },
+  });
+  assert.equal(finalStreaming.autoModel.groups[0].tailStreamingFinal, true);
+
+  const interimAsyncStreaming = buildModel({
+    matter: streamingMatter,
+    timeline: streamTimeline,
+    runsByTask: {
+      "f-stream": {
+        runId: "rs-1",
+        taskId: "f-stream",
+        status: "running",
+        startedAt: 6_500,
+        updatedAt: 9_000,
+        durationMs: 2_500,
+        tools: [{ id: "t1", name: "mcp__keyline__async_command_start", status: "completed", startedAt: 7_000, finishedAt: 7_500 }],
+        cliLogCount: 0,
+      },
+    },
+  });
+  assert.equal(interimAsyncStreaming.autoModel.groups[0].tailStreamingFinal, false);
+});
+
+test("absorbs leading autonomous trigger on a partial tail page when followed by a multi-round chain", () => {
+  const matter = makeMatter({ task: { text: "", result: { text: "", artifacts: [] } } });
+  const timeline = [
+    {
+      id: "mail-cmd-4",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 20_000,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Step 4，退出码 0，耗时 10s），已自动续跑",
+        followupTaskId: "f-5",
+      },
+    },
+    {
+      id: "followup:f-5",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-5",
+      fromAgentId: "agent-dev",
+      title: "续跑",
+      body: "正在执行 Step 5",
+      at: 22_000,
+      metadata: { status: "completed", displayAt: 22_000 },
+    },
+    {
+      id: "mail-cmd-5",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "命令完成续跑",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 24_000,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Step 5，退出码 0，耗时 8s），已自动续跑",
+        followupTaskId: "f-6",
+      },
+    },
+    {
+      id: "followup:f-6",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-6",
+      fromAgentId: "agent-dev",
+      title: "续跑",
+      body: "最终交付",
+      at: 26_000,
+      metadata: { status: "completed", displayAt: 26_000 },
+    },
+  ];
+  const threadModel = buildMatterThreadModel({ matter, timeline, includeRoot: false });
+  const ctx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline };
+  const presentations = new Map();
+  for (const entry of threadModel.entries) {
+    if (entry.kind === "timeline") presentations.set(entry.item.id, classifyMatterTimelineItem(entry.item, ctx));
+  }
+  const autoModel = buildMatterAutonomousWorkModel({
+    matter,
+    entries: threadModel.entries,
+    presentations,
+    runsByTask: {},
+  });
+  assert.equal(autoModel.groups.length, 1);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-4"), true, "leading trigger must not dangle at rows[0] on partial tail page");
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-5"), true);
+  assert.equal(autoModel.groups[0].rounds[0].wokenBy?.entryId, "mail-cmd-4");
+});
+
+test("keeps silent_continuity_advance and superseded followups inside one continuous autonomous timeline", () => {
+  const matter = makeMatter();
+  const timeline = [
+    {
+      id: "mail-cmd-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "后台命令完成",
+      body: "【Keyline 异步后台命令完成通知】",
+      at: 2_500,
+      metadata: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Final v4 build，退出码 0，耗时 12s），已自动续跑",
+        followupTaskId: "f-mid",
+        asyncSourceTaskId: "root-1",
+      },
+    },
+    {
+      id: "followup:f-mid",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-mid",
+      fromAgentId: "agent-dev",
+      title: "续跑",
+      body: "终轮构建完成，正在复核页面截图。",
+      at: 3_500,
+      metadata: { status: "completed", displayAt: 3_500 },
+    },
+    {
+      id: "mail-cont-1",
+      kind: "mail",
+      subKind: "boss_instruction",
+      taskId: "root-1",
+      title: "自动衔接",
+      body: "【自动衔接下一步：修正黑猫视觉还原】继续修正粒子化问题",
+      at: 3_600,
+      metadata: {
+        triggerKind: "silent_continuity_advance",
+        silentContinuity: true,
+        supersededTaskId: "f-mid",
+        nextStepLabel: "修正黑猫视觉还原",
+        triggerLabel: "正在修正黑猫视觉还原",
+        followupTaskId: "f-next",
+      },
+    },
+    {
+      id: "followup:f-next",
+      kind: "followup",
+      subKind: "followup_completed",
+      taskId: "f-next",
+      fromAgentId: "agent-dev",
+      title: "自动衔接",
+      body: "已核对原图与截图，定位到两类根因并修复完毕。",
+      at: 5_000,
+      metadata: { status: "completed", displayAt: 5_000 },
+    },
+  ];
+
+  const { autoModel, presentations } = buildModel({
+    matter,
+    timeline,
+    runsByTask: {
+      "root-1": { runId: "r-root", status: "completed", startedAt: 1_000, updatedAt: 2_000, finishedAt: 2_000, durationMs: 30_000, tools: [] },
+      "f-mid": { runId: "r-mid", status: "completed", startedAt: 2_600, updatedAt: 3_500, finishedAt: 3_500, durationMs: 25_000, tools: [] },
+      "f-next": { runId: "r-next", status: "completed", startedAt: 3_700, updatedAt: 5_000, finishedAt: 5_000, durationMs: 40_000, tools: [] },
+    },
+  });
+
+  // `classifyMatterTimelineItem` still classifies `f-mid` as system_notice and `mail-cont-1` as hidden,
+  // yet `buildMatterAutonomousWorkModel` keeps all three rounds inside ONE continuous chain!
+  assert.equal(presentations.get("followup:f-mid")?.kind, "system_notice");
+  assert.equal(presentations.get("mail-cont-1")?.kind, "hidden");
+
+  assert.equal(autoModel.groups.length, 1, "must not split into two separate autonomous chains");
+  const group = autoModel.groups[0];
+  assert.deepEqual(group.taskIds, ["root-1", "f-mid", "f-next"]);
+  assert.equal(group.rounds.length, 3);
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cmd-1"), true, "async command trigger must not leak outside timeline");
+  assert.equal(autoModel.foldedTriggerEntryIds.has("mail-cont-1"), true);
+  assert.equal(group.rounds[0].outcomeTrigger?.kind, "async_command_completed");
+  assert.equal(group.rounds[1].outcomeTrigger?.kind, "silent_continuity_advance");
+  assert.equal(group.rounds[1].outcomeTrigger?.shortLabel, "自动衔接 · 修正黑猫视觉还原");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-mid")?.role, "middle");
+  assert.equal(autoModel.roundByEntryId.get("followup:f-next")?.role, "tail");
+});

@@ -114,7 +114,8 @@ const KNOWN_ENTITY_KEYS: Record<Exclude<SyncUnknownEntityType, "__workspace_root
   ]),
   agent: new Set([
     "id", "orgId", "name", "slug", "roleTitle", "description", "systemPrompt",
-    "runtimeProviderId", "fallbackRuntimeProviderIds", "runtimeModel", "defaultCwd",
+    "runtimeProviderId", "fallbackRuntimeProviderIds", "runtimeModel",
+    "runtimeReasoningEffort", "defaultCwd",
     "workspacePolicy", "executionSafetyMode", "memoryMode", "mcpPolicy", "avatar",
     "contextRules", "skillIds", "extensionIds", "monthlyBudgetUsd", "isSecretary",
   ]),

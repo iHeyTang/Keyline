@@ -12,6 +12,7 @@ import type { AgentStore } from "./store.ts";
 import { resolveAgentRuntimeSkillsDir, syncAgentRuntimeSkills } from "./workspace-isolation.ts";
 import {
   MAX_BODY_BYTES,
+  McpStructuredToolError,
   UNHANDLED_MCP_TOOL,
   resolveBridgeScript,
   type McpBridgeCallbacks,
@@ -35,6 +36,13 @@ import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { handleConnectorsMcpTool } from "./mcp/handlers-connectors.ts";
 import { handleBrowserMcpTool } from "./mcp/handlers-browser.ts";
+import {
+  canUseMediaJob,
+  handleMediaMcpTool,
+  isMediaJobSessionExpired,
+  MEDIA_TOOL_NAMES,
+  mediaGetJobTool,
+} from "./mcp/handlers-media.ts";
 import { scopeLegacyWorkspaceTool } from "./plugins/legacy-workspace-scope.ts";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 import { PiHostTools } from "./pi-host-tools.ts";
@@ -48,6 +56,7 @@ const MCP_TOOL_HANDLERS = [
   handleToolsAndSkillsMcpTool,
   handleConnectorsMcpTool,
   handleBrowserMcpTool,
+  handleMediaMcpTool,
 ] as const;
 
 class McpMethodNotFoundError extends Error {
@@ -71,6 +80,9 @@ export class LocalMcpBridge {
   // In-process catalog inspection (Pi, prompts, settings) does not count.
   private readonly catalogs = new WeakMap<McpRunGrant, () => void>();
   private readonly grants = new Map<string, McpRunGrant>();
+  // Tracks grants that were legitimately authorized for keyline_get_media_job so a later
+  // session logout still returns structured auth_required on tools/call instead of a raw error.
+  private readonly mediaJobAuthorizedGrants = new WeakSet<McpRunGrant>();
   // Connections and credentials stay in the host, scoped to one live grant.
   private readonly piHosts = new Map<McpRunGrant, PiHostTools>();
   private readonly approvedLegacyReads = new WeakMap<McpRunGrant, Map<string, Promise<"approved" | "rejected">>>();
@@ -145,6 +157,9 @@ export class LocalMcpBridge {
     ]);
     const grant = { ...input, unlockedToolsets, token };
     this.grants.set(token, grant);
+    if (canUseMediaJob(this.createToolContext(), grant)) {
+      this.mediaJobAuthorizedGrants.add(grant);
+    }
     let ready = false;
     const pending = new Set<() => void>();
     this.catalogs.set(grant, () => {
@@ -180,10 +195,15 @@ export class LocalMcpBridge {
   async restoreRunGrant(grant: McpRunGrant): Promise<string> {
     const upstreamUrl = await this.ensureStarted();
     this.revokeToken(grant.token);
-    this.grants.set(grant.token, {
+    const restoredGrant: McpRunGrant = {
       ...grant,
       unlockedToolsets: new Set<McpToolsetId>(grant.unlockedToolsets ?? []),
-    });
+    };
+    this.grants.set(grant.token, restoredGrant);
+    const ctx = this.createToolContext();
+    if (canUseMediaJob(ctx, restoredGrant) || isMediaJobSessionExpired(ctx, restoredGrant)) {
+      this.mediaJobAuthorizedGrants.add(restoredGrant);
+    }
     return upstreamUrl;
   }
 
@@ -340,7 +360,17 @@ export class LocalMcpBridge {
   }
 
   private catalogForGrant(grant: McpRunGrant): ResolvedMcpCatalog {
-    return buildMcpCatalogForGrant(grant, this.createToolContext());
+    const catalog = buildMcpCatalogForGrant(grant, this.createToolContext());
+    if (catalog.authorizedTools.has("keyline_get_media_job")) {
+      this.mediaJobAuthorizedGrants.add(grant);
+    }
+    return catalog;
+  }
+
+  private canFallbackExpiredMediaJob(grant: McpRunGrant, args?: Record<string, unknown>): boolean {
+    if (!this.mediaJobAuthorizedGrants.has(grant)) return false;
+    if (!this.withinToolLimits(grant, "keyline_get_media_job", args)) return false;
+    return isMediaJobSessionExpired(this.createToolContext(), grant);
   }
 
   /** A compact relay is safe only if this run can retrieve every page of the original. */
@@ -378,7 +408,7 @@ export class LocalMcpBridge {
         agent.extensionIds.includes("*") || agent.extensionIds.includes(slug));
     for (const item of listed) {
       const toolName = item.tool.name?.trim();
-      if (!toolName || seen.has(toolName) || counts.get(toolName) !== 1) continue;
+      if (!toolName || MEDIA_TOOL_NAMES.has(toolName) || seen.has(toolName) || counts.get(toolName) !== 1) continue;
       // A read-only catalog must not free up a hidden browser tool name
       // for a plugin to serve as a different operation.
       if (this.callbacks.browser && browserToolAccess(toolName)) continue;
@@ -579,7 +609,13 @@ export class LocalMcpBridge {
       throw new Error(`不允许嵌套调用网关元工具：${rawToolName}。`);
     }
     const canonicalName = resolveCanonicalToolName(rawToolName);
-    const descriptor = catalog.authorizedTools.get(canonicalName);
+    let descriptor = catalog.authorizedTools.get(canonicalName);
+    const usedExpiredMediaJobFallback = !descriptor
+      && canonicalName === "keyline_get_media_job"
+      && this.canFallbackExpiredMediaJob(grant);
+    if (usedExpiredMediaJobFallback) {
+      descriptor = mediaGetJobTool;
+    }
     if (!descriptor) {
       throw new Error(`当前伙伴无权调用 MCP 工具：${rawToolName}`);
     }
@@ -591,6 +627,9 @@ export class LocalMcpBridge {
         : undefined);
     if (!rawInput) {
       throw new Error(`工具 ${rawToolName} 的 input 必须是一个 JSON 对象。`);
+    }
+    if (usedExpiredMediaJobFallback && !this.canFallbackExpiredMediaJob(grant, rawInput)) {
+      throw new Error(`当前伙伴无权调用 MCP 工具：${rawToolName}`);
     }
 
     if (rawToolName === canonicalName) {
@@ -632,8 +671,12 @@ export class LocalMcpBridge {
         const catalog = this.catalogForGrant(grant);
 
         try {
+          const canonicalName = resolveCanonicalToolName(name);
+          const allowExpiredMediaJobFallback = canonicalName === "keyline_get_media_job"
+            && !catalog.authorizedTools.has(canonicalName)
+            && this.canFallbackExpiredMediaJob(grant, args);
           if ((grant.nativeToolAllowlist || this.callbacks.allowsNativeTool) &&
-              (!catalog.authorizedTools.has(name) || !this.withinToolLimits(grant, name, args))) {
+              ((!catalog.authorizedTools.has(name) && !allowExpiredMediaJobFallback) || !this.withinToolLimits(grant, name, args))) {
             throw new Error("此工作区未授权该工具或参数。");
           }
           if (name === "keyline_toolset_help") {
@@ -659,8 +702,7 @@ export class LocalMcpBridge {
           }
 
           // Authorize direct canonical OR legacy-alias invocation against the full authorized catalog
-          const canonicalName = resolveCanonicalToolName(name);
-          if (!catalog.authorizedTools.has(canonicalName)) {
+          if (!catalog.authorizedTools.has(canonicalName) && !allowExpiredMediaJobFallback) {
             const pluginMatch = this.pluginToolsForGrant(grant, new Set<string>(catalog.authorizedTools.keys()))
               .find((p) => p.descriptor.name === name);
             if (pluginMatch && this.callbacks.callPluginAgentTool) {
@@ -690,6 +732,14 @@ export class LocalMcpBridge {
           const { handlerToolName, handlerArgs } = normalizeCanonicalToolInvocation(grant, name, args);
           const payload = await this.executeHandlerTool(grant, handlerToolName, handlerArgs, isDisconnected);
           return { content: [{ type: "text", text: JSON.stringify(payload) }] };
+        } catch (err) {
+          if (err instanceof McpStructuredToolError) {
+            return {
+              isError: true,
+              content: [{ type: "text", text: JSON.stringify(err.payload) }],
+            };
+          }
+          throw err;
         } finally {
           if (this.grants.get(grant.token) === grant) this.callbacks.onToolActivity?.(grant.runId);
         }

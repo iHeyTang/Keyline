@@ -21,7 +21,8 @@ import { boundText, type AgentProfile, type ApprovalActionKind, type ExecutionSa
 import type { McpRunGrant, McpToolContext, McpToolDescriptor } from "./mcp/types.ts";
 import {
   classifyRuntimePermissionAction, isExternalSendShellCommand, isHighRiskDestructiveCommand,
-  isStrictlySafeReadOnlyShellCommand, isWorkspaceInspectionCommand,
+  isPublicPublishOrBroadcastShellCommand, isStrictlySafeReadOnlyShellCommand, isWorkspaceInspectionCommand,
+  macOsHeadlessChromiumKeychainGuardNote,
 } from "./runtime-permissions.ts";
 import { buildInspectedPermissionOptions, buildInspectionDetailFields, inspectRuntimePermissionRequest } from "./approval-command-inspector.ts";
 import { MAX_REVIEW_COMMAND_CHARS } from "./approval-explainer.ts";
@@ -280,10 +281,22 @@ export class PiHostTools {
     const risk = commandApproval(command, false, cwd);
     if (!risk && mode !== "approve_high_risk") return;
     const title = "允许执行命令 " + boundText(command, 100);
-    // Single repository read-only queries can go straight to the reviewer.
-    const query = /^(?:gh|glab) (?:issue|pr|mr) (?:view|list|status|diff|checks)\b[\w .,:/@=-]*(?:2>&1 *)?(?:\| *head +-([cn] +)?\d+)?$/.test(command);
-    if ((risk === "external_send" && !query) || risk === "destructive_command" || command.length > MAX_REVIEW_COMMAND_CHARS) {
-      return this.approve(risk ?? actionKind, title, detail);
+    // In auto_approve, only narrow L0 public publish/broadcast and high-risk
+    // destructive commands short-circuit to explicit approval; routine git push, gh/glab, curl,
+    // and multi-line dev scripts flow through the unified policy gate (0ms fast-allow unless L0/tightened).
+    if (mode === "auto_approve") {
+      if (isPublicPublishOrBroadcastShellCommand(command)) {
+        return this.approve("external_send", title, detail);
+      }
+      if (risk === "destructive_command") {
+        return this.approve("destructive_command", title, detail);
+      }
+    } else {
+      // Single repository read-only queries can go straight to the reviewer.
+      const query = /^(?:gh|glab) (?:issue|pr|mr) (?:view|list|status|diff|checks)\b[\w .,:/@=-]*(?:2>&1 *)?(?:\| *head +-([cn] +)?\d+)?$/.test(command);
+      if ((risk === "external_send" && !query) || risk === "destructive_command" || command.length > MAX_REVIEW_COMMAND_CHARS) {
+        return this.approve(risk ?? actionKind, title, detail);
+      }
     }
     // The host has no general-purpose OS sandbox. Deliberately omit static
     // fallback approval if the reviewer is unavailable.
@@ -306,6 +319,8 @@ export class PiHostTools {
     if (!manager || !command || command.length > 16_000 || command.includes("\0")) throw new Error("请提供有效的 Shell 命令。");
     if (/\b(?:gh|glab)\s+auth\s+token\b|\bprintenv\b/i.test(command) || redactCommandOutput(command) !== command)
       throw new Error("请使用已授权的工具，不要读取或明文传递密钥。");
+    const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNote(command);
+    if (headlessChromiumGuardNote) throw new Error(headlessChromiumGuardNote);
     const cwd = projectCwd(grant.cwd, text(args.cwd));
     const policy = grant.piProjectEdit || grant.nativeToolAllowlist ? undefined : grant.piCommandPolicy;
     const mode = policy?.mode();
@@ -346,6 +361,7 @@ export class PiHostTools {
       ? {
           enabled: true,
           safetyMode: effectiveMode,
+          allowPseudoTty: true,
           allowedWriteDirs,
           deniedPaths: sandboxSettings.extraDeniedPaths,
           protectSensitivePaths: sandboxSettings.protectSensitivePaths,

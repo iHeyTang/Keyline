@@ -18,6 +18,7 @@ export function useMobileConversationHistory({
   const request = useRef<string | null>(null);
   const stream = useRef<HTMLDivElement | null>(null);
   const lastTop = useRef(0);
+  const lastHeight = useRef(0);
   const setStream = useCallback((element: HTMLDivElement | null) => {
     stream.current = element;
     scroll.streamRef(element);
@@ -50,7 +51,8 @@ export function useMobileConversationHistory({
       await loadEarlier(cursor, () => {
         if (request.current !== token || scroll.isPinned()) return;
         const viewportTop = el.getBoundingClientRect().top;
-        const element = Array.from(el.querySelectorAll(".m-msg-row, .m-bubble-system"))
+        // Anchor to individual timeline steps first when an autonomous chain spans a page boundary.
+        const element = Array.from(el.querySelectorAll(".m-autowork-tl-step, .m-msg-row, .m-bubble-system"))
           .find((item) => item.getBoundingClientRect().bottom > viewportTop);
         if (element) anchor.current = { element, top: element.getBoundingClientRect().top };
       });
@@ -69,9 +71,11 @@ export function useMobileConversationHistory({
     handleScroll(event: UIEvent<HTMLDivElement>) {
       const el = event.currentTarget;
       const movedUp = el.scrollTop < lastTop.current;
+      const shrank = el.scrollHeight < lastHeight.current - 2;
       lastTop.current = el.scrollTop;
+      lastHeight.current = el.scrollHeight;
       scroll.handleScroll(event);
-      if (movedUp && el.scrollTop <= 72 && !failed) void load();
+      if (movedUp && !shrank && el.scrollTop <= 72 && !failed) void load();
     },
     control: cursor ? (
       <div className="m-history-control">

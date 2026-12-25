@@ -70,6 +70,11 @@ extern "C" {
         ctx: *mut c_void,
         cb: SnapshotCallback,
     );
+    fn keyline_browser_snapshot_poster(
+        tab_id_utf8: *const c_char,
+        ctx: *mut c_void,
+        cb: SnapshotCallback,
+    );
     fn keyline_browser_popup_bookmark_menu(
         host_wkwebview: *mut c_void,
         x: f64,
@@ -277,7 +282,10 @@ pub(crate) fn initialize(app: &AppHandle) {
                 match kind {
                     "shortcut" => {
                         #[cfg(target_os = "windows")]
-                        if event.get("key").and_then(Value::as_str) == Some("l") {
+                        if matches!(
+                            event.get("key").and_then(Value::as_str),
+                            Some("l" | "k" | "1" | "2" | "3" | "4" | "5" | "6")
+                        ) {
                             use tauri::Manager;
                             if let Some(win) = handle.get_webview_window(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL) {
                                 let _ = win.set_focus();
@@ -873,6 +881,49 @@ pub(crate) fn browser_viewport_sync(
     }
 }
 
+#[tauri::command]
+pub(crate) async fn browser_capture_poster(
+    app: AppHandle,
+    tab_id: String,
+) -> Result<Value, String> {
+    let trimmed = tab_id.trim().to_owned();
+    if trimmed.is_empty() {
+        return Err("Missing tabId".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = app;
+            let c_tab_id = CString::new(trimmed).map_err(|_| "Invalid tabId".to_owned())?;
+            let (tx, rx) = bounded::<Result<Vec<u8>, String>>(1);
+            let ctx = Box::into_raw(Box::new(tx)) as *mut c_void;
+            unsafe {
+                keyline_browser_snapshot_poster(c_tab_id.as_ptr(), ctx, snapshot_trampoline);
+            }
+            let bytes = rx
+                .recv_timeout(Duration::from_millis(1500))
+                .map_err(|_| "Poster snapshot timed out".to_owned())??;
+            Ok(json!({
+                "base64": STANDARD.encode(&bytes),
+                "mimeType": "image/jpeg"
+            }))
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            crate::platform::webview_browser::tab_screenshot(&app, &trimmed)
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = (app, trimmed);
+            Err("Poster snapshot unsupported on this platform".into())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BookmarkMenuSelection {
@@ -979,10 +1030,139 @@ pub(crate) async fn browser_popup_bookmark_menu(
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WinBrowserAccelerator {
+    ForwardToHost(&'static str),
+    Reload,
+    Back,
+    Forward,
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn classify_windows_browser_accelerator(
+    vk: u16,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+) -> Option<WinBrowserAccelerator> {
+    // Win32 virtual-key codes (kept numeric here so macOS unit tests can run directly).
+    const VK_LEFT: u16 = 0x25;
+    const VK_RIGHT: u16 = 0x27;
+    const VK_1: u16 = 0x31;
+    const VK_2: u16 = 0x32;
+    const VK_3: u16 = 0x33;
+    const VK_4: u16 = 0x34;
+    const VK_5: u16 = 0x35;
+    const VK_6: u16 = 0x36;
+    const VK_D: u16 = 0x44;
+    const VK_K: u16 = 0x4B;
+    const VK_L: u16 = 0x4C;
+    const VK_R: u16 = 0x52;
+    const VK_T: u16 = 0x54;
+    const VK_W: u16 = 0x57;
+    const VK_F5: u16 = 0x74;
+
+    if ctrl && !shift && !alt {
+        return match vk {
+            VK_L => Some(WinBrowserAccelerator::ForwardToHost("l")),
+            VK_T => Some(WinBrowserAccelerator::ForwardToHost("t")),
+            VK_W => Some(WinBrowserAccelerator::ForwardToHost("w")),
+            VK_K => Some(WinBrowserAccelerator::ForwardToHost("k")),
+            VK_R | VK_F5 => Some(WinBrowserAccelerator::Reload),
+            VK_1 => Some(WinBrowserAccelerator::ForwardToHost("1")),
+            VK_2 => Some(WinBrowserAccelerator::ForwardToHost("2")),
+            VK_3 => Some(WinBrowserAccelerator::ForwardToHost("3")),
+            VK_4 => Some(WinBrowserAccelerator::ForwardToHost("4")),
+            VK_5 => Some(WinBrowserAccelerator::ForwardToHost("5")),
+            VK_6 => Some(WinBrowserAccelerator::ForwardToHost("6")),
+            _ => None,
+        };
+    }
+    if ctrl && shift && !alt && vk == VK_R {
+        return Some(WinBrowserAccelerator::Reload);
+    }
+    if !ctrl && !shift && !alt && vk == VK_F5 {
+        return Some(WinBrowserAccelerator::Reload);
+    }
+    if !ctrl && !shift && alt {
+        return match vk {
+            VK_LEFT => Some(WinBrowserAccelerator::Back),
+            VK_RIGHT => Some(WinBrowserAccelerator::Forward),
+            VK_D => Some(WinBrowserAccelerator::ForwardToHost("l")),
+            _ => None,
+        };
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{is_url_safe, BrowserSidecarQueue};
+    use super::{
+        classify_windows_browser_accelerator, is_url_safe, BrowserSidecarQueue,
+        WinBrowserAccelerator,
+    };
     use serde_json::json;
+
+    #[test]
+    fn classifies_windows_browser_accelerators_without_hijacking_altgr() {
+        assert_eq!(
+            classify_windows_browser_accelerator(0x4C, true, false, false),
+            Some(WinBrowserAccelerator::ForwardToHost("l"))
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x54, true, false, false),
+            Some(WinBrowserAccelerator::ForwardToHost("t"))
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x57, true, false, false),
+            Some(WinBrowserAccelerator::ForwardToHost("w"))
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x4B, true, false, false),
+            Some(WinBrowserAccelerator::ForwardToHost("k"))
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x31, true, false, false),
+            Some(WinBrowserAccelerator::ForwardToHost("1"))
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x36, true, false, false),
+            Some(WinBrowserAccelerator::ForwardToHost("6"))
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x52, true, false, false),
+            Some(WinBrowserAccelerator::Reload)
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x52, true, true, false),
+            Some(WinBrowserAccelerator::Reload)
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x74, false, false, false),
+            Some(WinBrowserAccelerator::Reload)
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x74, true, false, false),
+            Some(WinBrowserAccelerator::Reload)
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x25, false, false, true),
+            Some(WinBrowserAccelerator::Back)
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x27, false, false, true),
+            Some(WinBrowserAccelerator::Forward)
+        );
+        assert_eq!(
+            classify_windows_browser_accelerator(0x44, false, false, true),
+            Some(WinBrowserAccelerator::ForwardToHost("l"))
+        );
+        // AltGr on Windows reports Ctrl+Alt; never hijack those combinations.
+        assert_eq!(classify_windows_browser_accelerator(0x4C, true, false, true), None);
+        assert_eq!(classify_windows_browser_accelerator(0x44, true, false, true), None);
+        assert_eq!(classify_windows_browser_accelerator(0x31, true, true, false), None);
+    }
 
     #[test]
     fn validates_safe_browser_urls() {

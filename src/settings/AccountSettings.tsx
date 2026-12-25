@@ -13,6 +13,7 @@ import {
   deviceNameForId,
   formatCloudRegionLabel,
   formatCloudWsStatusLabel,
+  isRemoteAccessBlocked,
   otherComputers,
   summarizeAvailableDeviceEngines,
   type CloudDeviceView,
@@ -119,29 +120,124 @@ function DeviceRemarkEditor({ device, onClose, onSaved }: {
   );
 }
 
+export type AccountLoadPhase = "loading" | "ready" | "error";
+
+export async function loadAccountCloudStatus(params: {
+  hasSnapshot: () => boolean;
+  skipLocalSnapshot?: boolean;
+  fetchStatus: (args?: { refreshMeta?: boolean; refreshDevices?: boolean }) => Promise<CloudStatusSnapshotView>;
+  onSnapshot: (status: CloudStatusSnapshotView, source: "local" | "refresh") => boolean;
+}): Promise<void> {
+  if (!params.skipLocalSnapshot && !params.hasSnapshot()) {
+    const cached = await params.fetchStatus();
+    if (!params.onSnapshot(cached, "local")) return;
+  }
+  const fresh = await params.fetchStatus({ refreshMeta: true, refreshDevices: true });
+  params.onSnapshot(fresh, "refresh");
+}
+
+function didCloudAccountChange(
+  prev: CloudStatusSnapshotView | null,
+  next: CloudStatusSnapshotView,
+): boolean {
+  if (!prev) return false;
+  return (
+    prev.signedIn !== next.signedIn
+    || prev.user?.id !== next.user?.id
+    || prev.serverUrl !== next.serverUrl
+  );
+}
+
 export function AccountSettings({
+  initialCloudStatus,
   onOpenBackup,
   onOpenServices,
 }: {
+  initialCloudStatus?: CloudStatusSnapshotView | null;
   onOpenBackup?: () => void;
   onOpenServices?: () => void;
 }) {
   const { tr } = useI18n();
-  const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
+  const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(() => initialCloudStatus ?? null);
+  const [loadPhase, setLoadPhase] = useState<AccountLoadPhase>(() => (initialCloudStatus ? "ready" : "loading"));
+  const [loadErrorMessage, setLoadErrorMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [kickingDeviceId, setKickingDeviceId] = useState<string | null>(null);
   const [remarkTarget, setRemarkTarget] = useState<{ deviceId: string; account: string }>();
   const showNotice = useNotice();
   const setError = useNotice("error");
+  const cloudStatusRef = useRef<CloudStatusSnapshotView | null>(initialCloudStatus ?? null);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const snapshotVersionRef = useRef(0);
+  const userActionVersionRef = useRef(0);
 
-  const load = useCallback(async () => {
-    try {
-      const status = await workspaceRpc<CloudStatusSnapshotView>("cloud_status_get", { refreshMeta: true, refreshDevices: true });
-      setCloudStatus(status);
-    } catch (failure) {
-      setError(typeof failure === "string" ? failure : trCurrent("读取账号状态失败。", "Failed to load account status."));
+  const applyCloudStatus = useCallback((
+    next: CloudStatusSnapshotView,
+    options?: { userAction?: boolean },
+  ) => {
+    const accountChanged = didCloudAccountChange(cloudStatusRef.current, next);
+    snapshotVersionRef.current += 1;
+    if (options?.userAction || accountChanged) {
+      userActionVersionRef.current += 1;
     }
+    cloudStatusRef.current = next;
+    setCloudStatus(next);
+    setLoadPhase("ready");
+    setLoadErrorMessage("");
   }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialCloudStatus || cloudStatusRef.current) return;
+    applyCloudStatus(initialCloudStatus);
+  }, [applyCloudStatus, initialCloudStatus]);
+
+  const load = useCallback(async (options?: { skipLocalSnapshot?: boolean }) => {
+    const seq = ++loadSeqRef.current;
+    const startSnapshotVersion = snapshotVersionRef.current;
+    const startUserActionVersion = userActionVersionRef.current;
+    if (!cloudStatusRef.current) {
+      setLoadPhase("loading");
+      setLoadErrorMessage("");
+    }
+    try {
+      await loadAccountCloudStatus({
+        hasSnapshot: () => Boolean(cloudStatusRef.current),
+        skipLocalSnapshot: options?.skipLocalSnapshot,
+        fetchStatus: (args) => workspaceRpc<CloudStatusSnapshotView>("cloud_status_get", args ?? {}),
+        onSnapshot: (status, source) => {
+          if (!mountedRef.current || loadSeqRef.current !== seq || userActionVersionRef.current !== startUserActionVersion) {
+            return false;
+          }
+          if (source === "local" && snapshotVersionRef.current !== startSnapshotVersion) {
+            return true;
+          }
+          applyCloudStatus(status);
+          return true;
+        },
+      });
+    } catch (failure) {
+      if (!mountedRef.current || loadSeqRef.current !== seq || userActionVersionRef.current !== startUserActionVersion) return;
+      const message = failure instanceof Error && failure.message
+        ? failure.message
+        : typeof failure === "string" && failure.trim()
+          ? failure
+          : trCurrent("读取账号状态失败。", "Failed to load account status.");
+      if (!cloudStatusRef.current) {
+        setLoadPhase("error");
+        setLoadErrorMessage(message);
+      } else {
+        setError(message);
+      }
+    }
+  }, [applyCloudStatus, setError]);
 
   useEffect(() => {
     void load();
@@ -152,7 +248,7 @@ export function AccountSettings({
     let dispose: UnlistenFn | undefined;
     void listen<CloudStatusSnapshotView>("cloud-state-update", ({ payload }) => {
       if (!mounted || !payload) return;
-      setCloudStatus(payload);
+      applyCloudStatus(payload);
     }).then((unlisten) => {
       if (mounted) dispose = unlisten;
       else unlisten();
@@ -161,7 +257,7 @@ export function AccountSettings({
       mounted = false;
       dispose?.();
     };
-  }, []);
+  }, [applyCloudStatus]);
 
   const handleRefreshDevices = async () => {
     setBusy(true);
@@ -169,7 +265,7 @@ export function AccountSettings({
     showNotice("");
     try {
       const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_devices_refresh");
-      if (res?.status) setCloudStatus(res.status);
+      if (res?.status) applyCloudStatus(res.status, { userAction: true });
       showNotice(tr("已刷新在线设备状态。", "Refreshed online device status."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("刷新设备列表失败。", "Failed to refresh device list."));
@@ -184,7 +280,7 @@ export function AccountSettings({
     showNotice("");
     try {
       const res = await workspaceRpc<{ status: CloudStatusSnapshotView }>("cloud_device_kick", { deviceId });
-      if (res?.status) setCloudStatus(res.status);
+      if (res?.status) applyCloudStatus(res.status, { userAction: true });
       showNotice(tr("已下线设备「{deviceName}」。", "Signed out device \"{deviceName}\".", { deviceName }));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("踢出设备失败。", "Failed to sign out device."));
@@ -211,7 +307,7 @@ export function AccountSettings({
         ...(chosenOptionId ? { chosenOptionId } : {}),
       });
       if (res?.status && typeof res.status === "object" && "signedIn" in res.status) {
-        setCloudStatus(res.status);
+        applyCloudStatus(res.status, { userAction: true });
       }
       showNotice(
         status === "approved"
@@ -237,7 +333,7 @@ export function AccountSettings({
     showNotice("");
     try {
       const next = await workspaceRpc<CloudStatusSnapshotView>("cloud_auth_logout");
-      setCloudStatus(next);
+      applyCloudStatus(next, { userAction: true });
       showNotice(tr("已退出 Keyline 账号，本机数据均完整保留。", "Signed out of your Keyline account. All local data remains intact."));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("退出登录失败。", "Failed to sign out."));
@@ -248,6 +344,7 @@ export function AccountSettings({
 
   const signedIn = Boolean(cloudStatus?.signedIn && cloudStatus.user);
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
+  const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const account = cloudStatus?.serverUrl + "/" + cloudStatus?.user?.id;
   const editingDevice = cloudStatus?.supportsDeviceRemarks && remarkTarget?.account === account
     ? cloudStatus.devices.find(d => d.deviceId === remarkTarget.deviceId)
@@ -257,7 +354,24 @@ export function AccountSettings({
 
   return (
     <div className="settings-page sync-page">
-      {!signedIn ? (
+      {!cloudStatus ? (
+        loadPhase === "error" ? (
+          <SettingsGroup>
+            <SettingsRow
+              label={tr("暂时无法读取账号状态", "Could not load account status")}
+              description={loadErrorMessage || tr("请检查连接后重试。", "Check your connection and try again.")}
+            >
+              <Button variant="capsule" size="small" onClick={() => void load()}>
+                {tr("重试", "Retry")}
+              </Button>
+            </SettingsRow>
+          </SettingsGroup>
+        ) : (
+          <p className="settings-note" role="status">
+            {tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}
+          </p>
+        )
+      ) : !signedIn ? (
         <SettingsGroup>
           <div className="account-welcome-card">
             <div className="account-welcome-head">
@@ -271,8 +385,8 @@ export function AccountSettings({
                 <div className="account-welcome-title">{tr("登录 Keyline", "Sign in to Keyline")}</div>
                 <div className="account-welcome-sub">
                   {tr(
-                    "登录后可免费使用基础 AI 额度、加入团队和接收分享。远程访问和跨设备审批需开通个人云服务。",
-                    "Sign in for a free AI allowance, team membership and shared resources. Remote access and approvals require personal cloud.",
+                    "登录后可免费使用 P2P 直连、在线文本转发与异机审批；新用户可获限时赠送额度体验内置 AI。跨设备附件/文件传输和团队主动分享需开通个人云服务。",
+                    "Sign in for free P2P direct, live text relay and remote approvals, plus new-user bonus credit for built-in AI. Cross-device file transfers and team publishing require Personal Cloud.",
                   )}
                 </div>
               </div>
@@ -314,13 +428,13 @@ export function AccountSettings({
                 size="small"
                 onClick={() => openKeylineAccountAuthModal({
                   onSuccess: (next) => {
-                    setCloudStatus(next);
+                    applyCloudStatus(next, { userAction: true });
                     showNotice(
                       tr("欢迎使用 Keyline，{name}。", "Welcome to Keyline, {name}.", {
                         name: next.user?.displayName || next.user?.email || trCurrent("Keyline 用户", "Keyline User"),
                       }),
                     );
-                    void load();
+                    void load({ skipLocalSnapshot: true });
                   },
                 })}
               >
@@ -369,7 +483,7 @@ export function AccountSettings({
           </SettingsGroup>
 
           <SettingsGroup title={tr("我的设备", "My Devices")}>
-            {cloudInactive ? (
+            {remoteBlocked ? (
               <SettingsRow label={tr("个人云服务未开通", "Personal cloud inactive")}
                 description={tr("开通后可跨设备 P2P 直连或在线转发访问电脑与审批，服务端不留存个人业务数据。本机工作和备份不受影响。", "Activate for cross-device P2P or live relay access and approvals with zero server retention. Local work and backups remain available.")}>
                 {onOpenServices && (
@@ -377,23 +491,35 @@ export function AccountSettings({
                 )}
               </SettingsRow>
             ) : (
-              <SettingsRow
-                label={tr("远程访问", "Remote Access")}
-                description={tr(
-                  "优先通过 P2P 直连访问在线电脑，无法直连时由服务端实时转发，服务端不留存个人对话、任务和文件。",
-                  "Connects to your online computer via P2P first or live relay. The server retains no personal chats, tasks, or files.",
-                )}
-              >
-                <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
-                  {onlinePeersCount > 0
+              <>
+                <SettingsRow
+                  label={tr("远程访问", "Remote Access")}
+                  description={cloudInactive
                     ? tr(
-                      "{count} 台电脑在线",
-                      onlinePeersCount === 1 ? "{count} online workstation" : "{count} online workstations",
-                      { count: onlinePeersCount },
+                      "P2P 直连、在线文本操作与远程审批免费可用，服务端不留存个人业务数据。跨设备附件上传与远程文件/产物传输需开通个人云服务。",
+                      "Free P2P direct, live text relay and remote approvals with zero server retention. Cross-device attachments and file/artifact transfers require Personal Cloud.",
                     )
-                    : tr("暂无其他在线电脑", "No other online computers")}
-                </span>
-              </SettingsRow>
+                    : tr(
+                      "优先通过 P2P 直连访问在线电脑，无法直连时由服务端实时转发，服务端不留存个人对话、任务和文件。",
+                      "Connects to your online computer via P2P first or live relay. The server retains no personal chats, tasks, or files.",
+                    )}
+                >
+                  <div className="sync-inline-controls">
+                    <span className={`sync-pill ${onlinePeersCount > 0 ? "is-green" : "is-idle"}`}>
+                      {onlinePeersCount > 0
+                        ? tr(
+                          "{count} 台电脑在线",
+                          onlinePeersCount === 1 ? "{count} online workstation" : "{count} online workstations",
+                          { count: onlinePeersCount },
+                        )
+                        : tr("暂无其他在线电脑", "No other online computers")}
+                    </span>
+                    {cloudInactive && onOpenServices && (
+                      <Button variant="capsule" size="small" onClick={onOpenServices}>{tr("个人云权益", "Cloud benefits")}</Button>
+                    )}
+                  </div>
+                </SettingsRow>
+              </>
             )}
             {onOpenBackup && (
               <SettingsRow label={tr("换用新电脑", "Move to a new computer")}
@@ -418,7 +544,7 @@ export function AccountSettings({
                 const engines = summarizeAvailableDeviceEngines(dev);
                 const name = deviceDisplayName(dev);
                 const isCurrent = dev.isCurrentDevice || dev.deviceId === cloudStatus?.deviceId;
-                const canVisit = !cloudInactive && isTauri() && computers.some(computer => computer.deviceId === dev.deviceId);
+                const canVisit = !remoteBlocked && isTauri() && computers.some(computer => computer.deviceId === dev.deviceId);
                 return (
                   <SettingsRow
                     key={dev.deviceId}
@@ -484,12 +610,16 @@ export function AccountSettings({
             <DeviceRemarkEditor
               device={editingDevice}
               onClose={() => setRemarkTarget(undefined)}
-              onSaved={status => setCloudStatus(current => current?.serverUrl === status.serverUrl
-                && current.user?.id === status.user?.id ? status : current)}
+              onSaved={status => {
+                const current = cloudStatusRef.current;
+                if (current?.serverUrl === status.serverUrl && current.user?.id === status.user?.id) {
+                  applyCloudStatus(status, { userAction: true });
+                }
+              }}
             />
           )}
 
-          {!cloudInactive && (cloudStatus?.remotePendingApprovals?.length ?? 0) > 0 && (
+          {!remoteBlocked && (cloudStatus?.remotePendingApprovals?.length ?? 0) > 0 && (
             <SettingsGroup
               title={tr("异机待办审批（{count}）", "Pending Remote Approvals ({count})", {
                 count: cloudStatus!.remotePendingApprovals.length,

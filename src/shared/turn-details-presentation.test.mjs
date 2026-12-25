@@ -222,8 +222,44 @@ test("TurnDetailsButton is wired in assistant footers for both MatterXrayView an
 
   assert.match(chatTurnRow, /import \{ TurnDetailsButton \} from "\.\/TurnDetailsButton";/);
   assert.match(chatTurnRow, /<TurnDetailsButton[\s\S]*run=\{run\}/);
+  assert.doesNotMatch(chatTurnRow, /DeepRetryButton/);
+  assert.doesNotMatch(matterView, /DeepRetryButton/);
 
   assert.match(buttonSrc, /pp-msg-action-btn pp-msg-icon-btn/);
   assert.match(buttonSrc, /pp-turn-details-popover/);
   assert.match(buttonSrc, /createPortal/);
+});
+
+test("buildTurnDetails formats native reasoningEffort values cleanly without synthetic Auto labels", () => {
+  const codexProvider = { id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process" };
+
+  const ultra = buildTurnDetails({
+    status: "completed",
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:codex",
+    runtimeModel: "gpt-6.2-sol",
+    reasoningEffort: "ultra",
+    provider: codexProvider,
+  });
+  assert.equal(ultra.modelLabel, "gpt-6.2-sol");
+  assert.equal(ultra.effortLabel, "Ultra");
+
+  const maxEffort = buildTurnDetails({
+    status: "completed",
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:codex",
+    runtimeModel: "gpt-6.2-sol",
+    reasoningEffort: "max",
+    provider: codexProvider,
+  });
+  assert.equal(maxEffort.effortLabel, "Max");
+
+  const unset = buildTurnDetails({
+    status: "completed",
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:codex",
+    runtimeModel: "gpt-6.2-sol",
+    provider: codexProvider,
+  });
+  assert.equal(unset.effortLabel, undefined);
 });

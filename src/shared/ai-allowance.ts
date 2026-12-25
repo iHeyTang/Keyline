@@ -8,3 +8,13 @@ export function weeklyResetLabel(resetsAt?: number | null): string {
     time: formatDateTime(resetsAt, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }),
   });
 }
+
+export function formatCny(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  const sign = safe < 0 ? "-" : "";
+  const abs = Math.abs(safe);
+  if (abs > 0 && abs < 0.01) {
+    return `${sign}¥${abs.toFixed(4).replace(/0+$/, "").replace(/\.$/, "")}`;
+  }
+  return `${sign}¥${abs.toFixed(2)}`;
+}

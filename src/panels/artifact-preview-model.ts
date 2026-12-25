@@ -1,3 +1,4 @@
+import { formatArtifactProvenanceTag, type ArtifactMediaProvenance } from "../../packages/agent/media-provenance.ts";
 import { tr } from "../shared/i18n.ts";
 
 export type ArtifactPreviewKind =
@@ -51,7 +52,7 @@ const CSV_EXT_RE = /\.(?:csv|tsv)$/i;
 const MARKDOWN_EXT_RE = /\.(?:md|markdown|mdx)$/i;
 const MERMAID_EXT_RE = /\.(?:mmd|mermaid)$/i;
 const VEGA_EXT_RE = /\.(?:vl|vega-lite|vegalite)\.json$/i;
-const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|pyi|rs|go|java|kt|kts|swift|rb|php|c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|sass|less|sql|sh|zsh|bash|fish|ps1|bat|cmd|ya?ml|toml|json|jsonc|json5|jsonl|ndjson|geojson|webmanifest|xml|xhtml|plist|ini|cfg|conf|env|properties|diff|patch|vue|svelte|astro|proto|graphql|gql|dart|lua|scala|zig|nix|r|m|mm|pl|pm|ex|exs|erl|clj|cljs|hs|ml|mli|tf|tfvars|hcl|prisma|gradle|cmake|mk|xcconfig|pbxproj|tex|bib|awk|sed|lock|dockerfile|makefile)$/i;
+const CODE_EXT_RE = /\.(?:[cm]?[jt]sx?|py|pyi|rs|go|java|kt|kts|swift|rb|php|c|cc|cpp|cxx|h|hh|hpp|cs|css|scss|sass|less|sql|sh|zsh|bash|fish|ps1|bat|cmd|ya?ml|toml|json|jsonc|json5|jsonl|ndjson|geojson|webmanifest|code-workspace|xml|xhtml|plist|ini|cfg|conf|env|properties|diff|patch|vue|svelte|astro|proto|graphql|gql|dart|lua|scala|zig|nix|r|m|mm|pl|pm|ex|exs|erl|clj|cljs|hs|ml|mli|tf|tfvars|hcl|prisma|gradle|cmake|mk|xcconfig|pbxproj|tex|bib|awk|sed|lock|dockerfile|makefile)$/i;
 const TEXT_EXT_RE = /\.(?:txt|log|srt|vtt|ass|ssa|lrc|ics|vcf|cue|nfo|rst|adoc|asciidoc|org|text)$/i;
 
 const KNOWN_TEXT_BASENAMES = new Set([
@@ -371,7 +372,12 @@ export function formatArtifactSize(bytes: number): string {
   return `${Number((bytes / (1024 * 1024)).toFixed(1))} MiB`;
 }
 
-export function formatArtifactDetails(file: { name: string; mimeType: string; size: number }): string {
+export function formatArtifactDetails(file: {
+  name: string;
+  mimeType: string;
+  size: number;
+  mediaProvenance?: ArtifactMediaProvenance;
+}): string {
   const ext = fileExtension(file.name).toUpperCase();
   const kind = detectArtifactPreviewKind(file);
   let label = "";
@@ -451,7 +457,9 @@ export function formatArtifactDetails(file: { name: string; mimeType: string; si
     default:
       label = ext ? tr("{ext} 文件", "{ext} File", { ext }) : file.mimeType;
   }
-  return `${label} · ${formatArtifactSize(file.size)}`;
+  const base = `${label} · ${formatArtifactSize(file.size)}`;
+  const provenanceTag = formatArtifactProvenanceTag(file.mediaProvenance, tr);
+  return provenanceTag ? `${provenanceTag} · ${base}` : base;
 }
 
 /* --------------------------------------------------------------------------
@@ -842,18 +850,34 @@ export function parseTarArchive(bytes: Uint8Array, maxEntries = 1000): TarEntryI
    Media Aspect-Ratio Layout & Time Formatting
    -------------------------------------------------------------------------- */
 
+export type MediaGalleryTileFit = "exact" | "cover-top" | "cover-center" | "contain";
+
 export interface InlineMediaLayout {
   cardWidth: number;
   stageWidth: number;
   stageHeight: number;
   aspectRatio: string;
   exactFit: boolean;
+  fit: MediaGalleryTileFit;
 }
+
+const INLINE_MEDIA_MAX_HEIGHT = 228;
+const SINGLE_IMAGE_MAX_WIDTH = 480;
+const GALLERY_DEFAULT_IMAGE_RATIO = 16 / 10;
+const GALLERY_DEFAULT_VIDEO_RATIO = 16 / 9;
+const GALLERY_MIN_IMAGE_RATIO = 0.56;
+const GALLERY_MAX_IMAGE_RATIO = 3.6;
+const GALLERY_MIN_VIDEO_RATIO = 0.72;
+const GALLERY_MAX_VIDEO_RATIO = 2.6;
+const GALLERY_MIN_IMAGE_TILE_WIDTH = 84;
+const GALLERY_MIN_VIDEO_TILE_WIDTH = 120;
 
 /**
  * Computes compact inline card & media stage dimensions from natural video/image pixels
  * so portrait (9:16), square (1:1), and landscape (16:9) media stay scannable in chat
- * without hogging vertical space, while letting multi-media turns sit side by side.
+ * without hogging vertical space. Single images share the gallery's max-height cap and
+ * extreme aspect-ratio clamping so full-page captures and ultra-wide strips never collapse
+ * into slivers or leave wide letterbox bars.
  */
 export function computeInlineMediaLayout(
   naturalWidth: number,
@@ -869,18 +893,54 @@ export function computeInlineMediaLayout(
     return null;
   }
   const ratio = naturalWidth / naturalHeight;
-  const minCardWidth = kind === "video" ? 156 : 148;
+
+  if (kind === "image") {
+    let effectiveRatio = ratio;
+    let fit: MediaGalleryTileFit = "exact";
+    let aspectRatio = `${Math.round(naturalWidth)} / ${Math.round(naturalHeight)}`;
+
+    if (ratio < GALLERY_MIN_IMAGE_RATIO) {
+      effectiveRatio = GALLERY_MIN_IMAGE_RATIO;
+      fit = "cover-top";
+      aspectRatio = `${GALLERY_MIN_IMAGE_RATIO}`;
+    } else if (ratio > GALLERY_MAX_IMAGE_RATIO) {
+      effectiveRatio = GALLERY_MAX_IMAGE_RATIO;
+      fit = "cover-center";
+      aspectRatio = `${GALLERY_MAX_IMAGE_RATIO}`;
+    }
+
+    let stageWidth: number;
+    let stageHeight: number;
+    if (SINGLE_IMAGE_MAX_WIDTH / effectiveRatio <= INLINE_MEDIA_MAX_HEIGHT) {
+      stageWidth = SINGLE_IMAGE_MAX_WIDTH;
+      stageHeight = Math.round(SINGLE_IMAGE_MAX_WIDTH / effectiveRatio);
+    } else {
+      stageHeight = INLINE_MEDIA_MAX_HEIGHT;
+      stageWidth = Math.round(INLINE_MEDIA_MAX_HEIGHT * effectiveRatio);
+    }
+
+    return {
+      cardWidth: stageWidth,
+      stageWidth,
+      stageHeight,
+      aspectRatio,
+      exactFit: true,
+      fit,
+    };
+  }
+
+  const minCardWidth = 156;
   let maxWidth: number;
   let maxHeight: number;
   if (ratio < 0.9) {
-    maxWidth = kind === "video" ? 180 : 176;
-    maxHeight = kind === "video" ? 208 : 196;
+    maxWidth = 180;
+    maxHeight = 208;
   } else if (ratio <= 1.1) {
-    maxWidth = kind === "video" ? 184 : 176;
-    maxHeight = kind === "video" ? 184 : 176;
+    maxWidth = 184;
+    maxHeight = 184;
   } else {
-    maxWidth = kind === "video" ? 288 : 272;
-    maxHeight = kind === "video" ? 168 : 168;
+    maxWidth = 288;
+    maxHeight = 168;
   }
 
   let stageWidth: number;
@@ -894,13 +954,295 @@ export function computeInlineMediaLayout(
   }
 
   const cardWidth = Math.max(minCardWidth, stageWidth);
+  const exactFit = cardWidth === stageWidth;
   return {
     cardWidth,
     stageWidth,
     stageHeight,
     aspectRatio: `${Math.round(naturalWidth)} / ${Math.round(naturalHeight)}`,
-    exactFit: cardWidth === stageWidth,
+    exactFit,
+    fit: exactFit ? "exact" : "contain",
   };
+}
+
+export interface MediaGalleryItemInput {
+  id: string;
+  kind: "image" | "video";
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface MediaGalleryTileLayout {
+  id: string;
+  kind: "image" | "video";
+  width: number;
+  height: number;
+  effectiveRatio: number;
+  fit: MediaGalleryTileFit;
+}
+
+export interface MediaGalleryRowLayout {
+  height: number;
+  justified: boolean;
+  items: MediaGalleryTileLayout[];
+}
+
+export interface MediaGalleryLayoutOptions {
+  gap?: number;
+  targetHeight?: number;
+  minRowHeight?: number;
+  maxRowHeight?: number;
+  maxLastRowJustifyHeight?: number;
+}
+
+interface NormalizedGalleryItem {
+  id: string;
+  kind: "image" | "video";
+  effectiveRatio: number;
+  fit: MediaGalleryTileFit;
+}
+
+function normalizeGalleryItem(item: MediaGalleryItemInput): NormalizedGalleryItem {
+  const hasDims = (
+    typeof item.width === "number"
+    && typeof item.height === "number"
+    && Number.isFinite(item.width)
+    && Number.isFinite(item.height)
+    && item.width > 0
+    && item.height > 0
+  );
+  if (!hasDims) {
+    return {
+      id: item.id,
+      kind: item.kind,
+      effectiveRatio: item.kind === "video" ? GALLERY_DEFAULT_VIDEO_RATIO : GALLERY_DEFAULT_IMAGE_RATIO,
+      fit: "exact",
+    };
+  }
+  const naturalRatio = item.width! / item.height!;
+  if (item.kind === "video") {
+    if (naturalRatio < GALLERY_MIN_VIDEO_RATIO) {
+      return { id: item.id, kind: "video", effectiveRatio: GALLERY_MIN_VIDEO_RATIO, fit: "contain" };
+    }
+    if (naturalRatio > GALLERY_MAX_VIDEO_RATIO) {
+      return { id: item.id, kind: "video", effectiveRatio: GALLERY_MAX_VIDEO_RATIO, fit: "contain" };
+    }
+    return { id: item.id, kind: "video", effectiveRatio: naturalRatio, fit: "exact" };
+  }
+  if (naturalRatio < GALLERY_MIN_IMAGE_RATIO) {
+    return { id: item.id, kind: "image", effectiveRatio: GALLERY_MIN_IMAGE_RATIO, fit: "cover-top" };
+  }
+  if (naturalRatio > GALLERY_MAX_IMAGE_RATIO) {
+    return { id: item.id, kind: "image", effectiveRatio: GALLERY_MAX_IMAGE_RATIO, fit: "cover-center" };
+  }
+  return { id: item.id, kind: "image", effectiveRatio: naturalRatio, fit: "exact" };
+}
+
+/**
+ * Partitions multi-media visual items into equal-height rows using optimal dynamic programming,
+ * keeping each image/video scaled proportionally without distortion while gently clamping only
+ * extreme aspect ratios (such as full-page vertical captures or ultra-wide ribbons).
+ */
+export function computeMediaGalleryRows(
+  items: readonly MediaGalleryItemInput[],
+  containerWidth: number,
+  options: MediaGalleryLayoutOptions = {},
+): MediaGalleryRowLayout[] {
+  const n = items.length;
+  if (n === 0) return [];
+
+  const width = Number.isFinite(containerWidth) && containerWidth > 0 ? containerWidth : 704;
+  const gap = Math.max(0, options.gap ?? 8);
+  const targetHeight = Math.max(80, options.targetHeight ?? 180);
+  const minRowHeight = Math.max(64, options.minRowHeight ?? 124);
+  const maxRowHeight = Math.max(targetHeight, options.maxRowHeight ?? INLINE_MEDIA_MAX_HEIGHT);
+  const maxLastRowJustifyHeight = Math.max(targetHeight, options.maxLastRowJustifyHeight ?? INLINE_MEDIA_MAX_HEIGHT);
+
+  const normalized = items.map(normalizeGalleryItem);
+
+  interface RowCandidate {
+    end: number;
+    height: number;
+    justified: boolean;
+    cost: number;
+  }
+
+  const dpCost = new Array<number>(n + 1).fill(Number.POSITIVE_INFINITY);
+  const dpChoice = new Array<RowCandidate | null>(n).fill(null);
+  dpCost[n] = 0;
+
+  for (let i = n - 1; i >= 0; i -= 1) {
+    let ratioSum = 0;
+    for (let j = i; j < n; j += 1) {
+      const count = j - i + 1;
+      const availableWidth = width - gap * (count - 1);
+      if (count > 1 && availableWidth <= 0) break;
+
+      ratioSum += normalized[j]!.effectiveRatio;
+      const fullHeight = availableWidth > 0 ? availableWidth / ratioSum : minRowHeight;
+      const isLastRow = j === n - 1;
+
+      let height: number;
+      let justified: boolean;
+      let rowCost: number;
+
+      if (isLastRow) {
+        if (fullHeight <= maxLastRowJustifyHeight) {
+          justified = true;
+          height = fullHeight;
+          const logDev = Math.log(Math.max(1, height) / targetHeight);
+          rowCost = logDev * logDev;
+          if (count > 1 && height < minRowHeight) {
+            const under = (minRowHeight - height) / minRowHeight;
+            rowCost += 2.5 + under * under * 12;
+          }
+        } else {
+          justified = false;
+          height = Math.min(targetHeight, fullHeight);
+          const rowWidth = ratioSum * height + gap * (count - 1);
+          const fillRatio = Math.min(1, rowWidth / width);
+          const shortfall = 1 - fillRatio;
+          rowCost = 0.35 * shortfall * shortfall;
+        }
+      } else if (fullHeight <= maxRowHeight) {
+        justified = true;
+        height = fullHeight;
+        const logDev = Math.log(Math.max(1, height) / targetHeight);
+        rowCost = logDev * logDev;
+        if (count > 1 && height < minRowHeight) {
+          const under = (minRowHeight - height) / minRowHeight;
+          rowCost += 2.5 + under * under * 12;
+        }
+      } else {
+        justified = false;
+        height = Math.min(targetHeight, fullHeight);
+        const over = Math.log(fullHeight / maxRowHeight);
+        rowCost = 2.0 + over * over * 6;
+      }
+
+      if (count > 1) {
+        for (let m = i; m <= j; m += 1) {
+          const tile = normalized[m]!;
+          const tileWidth = height * tile.effectiveRatio;
+          const minTileWidth = tile.kind === "video" ? GALLERY_MIN_VIDEO_TILE_WIDTH : GALLERY_MIN_IMAGE_TILE_WIDTH;
+          if (tileWidth < minTileWidth) {
+            const deficit = (minTileWidth - tileWidth) / minTileWidth;
+            rowCost += 1.2 + deficit * deficit * 6;
+          }
+        }
+      }
+
+      const totalCost = rowCost + dpCost[j + 1]!;
+      if (totalCost < dpCost[i]!) {
+        dpCost[i] = totalCost;
+        dpChoice[i] = { end: j, height, justified, cost: rowCost };
+      }
+
+      if (count > 1 && fullHeight < minRowHeight * 0.55) {
+        break;
+      }
+    }
+  }
+
+  const rows: MediaGalleryRowLayout[] = [];
+  let cursor = 0;
+  while (cursor < n) {
+    const choice = dpChoice[cursor];
+    const end = choice ? choice.end : cursor;
+    const slice = normalized.slice(cursor, end + 1);
+    const count = slice.length;
+    const availableWidth = Math.max(1, Math.round(width) - gap * (count - 1));
+    const ratioSum = slice.reduce((sum, item) => sum + item.effectiveRatio, 0);
+    const rawHeight = choice ? choice.height : Math.min(targetHeight, availableWidth / ratioSum);
+    const rowHeight = Math.max(48, Math.round(rawHeight));
+    const justified = Boolean(choice?.justified && availableWidth > 0);
+
+    const tiles: MediaGalleryTileLayout[] = [];
+    if (justified) {
+      let consumedRatio = 0;
+      let prevEdge = 0;
+      for (let idx = 0; idx < count; idx += 1) {
+        const item = slice[idx]!;
+        consumedRatio += item.effectiveRatio;
+        const nextEdge = idx === count - 1
+          ? availableWidth
+          : Math.round((consumedRatio / ratioSum) * availableWidth);
+        const tileWidth = Math.max(1, nextEdge - prevEdge);
+        prevEdge = nextEdge;
+        tiles.push({
+          id: item.id,
+          kind: item.kind,
+          width: tileWidth,
+          height: rowHeight,
+          effectiveRatio: item.effectiveRatio,
+          fit: item.fit,
+        });
+      }
+    } else {
+      for (const item of slice) {
+        const tileWidth = Math.max(1, Math.min(Math.round(width), Math.round(rowHeight * item.effectiveRatio)));
+        tiles.push({
+          id: item.id,
+          kind: item.kind,
+          width: tileWidth,
+          height: rowHeight,
+          effectiveRatio: item.effectiveRatio,
+          fit: item.fit,
+        });
+      }
+    }
+
+    rows.push({
+      height: rowHeight,
+      justified,
+      items: tiles,
+    });
+    cursor = end + 1;
+  }
+
+  return rows;
+}
+
+export type ArtifactGallerySegment<T extends ArtifactLike> =
+  | { type: "gallery"; items: { artifact: T; kind: "image" | "video" }[] }
+  | { type: "single"; artifact: T };
+
+/**
+ * Groups consecutive inline visual media (images and videos) of length >= 2 into
+ * justified gallery segments while preserving original artifact ordering for single
+ * visual items, audio cards, and document file cards.
+ */
+export function partitionArtifactGallerySegments<T extends ArtifactLike>(
+  artifacts: readonly T[],
+  inlineMedia = true,
+): ArtifactGallerySegment<T>[] {
+  if (!inlineMedia) {
+    return artifacts.map((artifact) => ({ type: "single", artifact }));
+  }
+
+  const segments: ArtifactGallerySegment<T>[] = [];
+  let visualRun: { artifact: T; kind: "image" | "video" }[] = [];
+
+  const flushVisualRun = () => {
+    if (visualRun.length >= 2) {
+      segments.push({ type: "gallery", items: visualRun });
+    } else if (visualRun.length === 1) {
+      segments.push({ type: "single", artifact: visualRun[0]!.artifact });
+    }
+    visualRun = [];
+  };
+
+  for (const artifact of artifacts) {
+    const kind = detectArtifactPreviewKind(artifact);
+    if (kind === "image" || kind === "video") {
+      visualRun.push({ artifact, kind });
+    } else {
+      flushVisualRun();
+      segments.push({ type: "single", artifact });
+    }
+  }
+  flushVisualRun();
+  return segments;
 }
 
 /**
@@ -1046,4 +1388,17 @@ export async function resolvePreviewTextForCopy(
   }
 
   return { text, copiedFullFile: false };
+}
+
+/**
+ * Native AVFoundation video poster extraction is macOS-only; on Windows/Linux
+ * returning false lets ArtifactVideoPlayer fall back directly to smart frame
+ * seeking without issuing 404 requests to the poster endpoint.
+ */
+export function supportsNativeVideoPoster(
+  name: string,
+  platform: string = typeof navigator !== "undefined" ? navigator.platform : "",
+  tauriRuntime = false,
+): boolean {
+  return tauriRuntime && /^mac/i.test(platform) && /\.(?:mp4|m4v|mov|3gp)$/i.test(name);
 }

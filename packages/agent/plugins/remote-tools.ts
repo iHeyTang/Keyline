@@ -37,6 +37,9 @@ function targetValue(keys:string[], sources:unknown[], urlId?:string) {
   return ids.size > 1 ? null : ids.values().next().value;
 }
 
+const CATALOG_TTL_MS = 300_000;
+const CATALOG_FAILURE_BACKOFF_MS = 30_000;
+
 // Discovery is separate from execution. Never grant a new method automatically,
 // use an admin discovery session to run a task, or reuse another task's target.
 export class RemoteTools {
@@ -49,38 +52,68 @@ export class RemoteTools {
     return !this.unavailable.has(scopeKey(endpoint,scope));
   }
   private scanning = new Map<string,Promise<void>>();
+  private failedUntil = new Map<string,{until:number;message:string}>();
   constructor(client:CapabilityMcp) { this.client = client; }
 
-  async inspect(m:McpAccount, endpoint:string) {
-    const catalog = this.directories.get(endpoint);
-    if (catalog && catalog.expires > Date.now()) return;
-    const ongoing = this.scanning.get(endpoint);
-    if (ongoing) return ongoing;
+  private startInspect(m:McpAccount, endpoint:string): Promise<void> {
     const scan = this.client.discover(m,"catalog").then(snapshot => {
+      this.failedUntil.delete(endpoint);
       if (this.scanning.get(endpoint) === scan) this.update(m,endpoint,snapshot);
+    }, error => {
+      const message = error instanceof Error ? error.message : "暂时无法读取 MCP 工具，请稍后刷新";
+      this.failedUntil.set(endpoint, { until: Date.now() + CATALOG_FAILURE_BACKOFF_MS, message });
+      throw error;
     }).finally(() => { if (this.scanning.get(endpoint) === scan) this.scanning.delete(endpoint); });
     this.scanning.set(endpoint,scan);
     return scan;
   }
+
+  async inspect(m:McpAccount, endpoint:string, options?: { force?: boolean }) {
+    const force = options?.force === true;
+    const now = Date.now();
+    const catalog = this.directories.get(endpoint);
+    if (!force && catalog) {
+      if (catalog.expires > now) return;
+      // Stale-while-revalidate: return cached catalog immediately and refresh in background.
+      if (!this.scanning.has(endpoint)) {
+        void this.startInspect(m, endpoint).catch(() => {});
+      }
+      return;
+    }
+    if (!force) {
+      const failed = this.failedUntil.get(endpoint);
+      if (failed && failed.until > now) throw new Error(failed.message);
+    }
+    const ongoing = this.scanning.get(endpoint);
+    if (ongoing) return ongoing;
+    return this.startInspect(m, endpoint);
+  }
   private update(m:McpAccount,endpoint:string,snapshot:McpDiscovery) {
-    this.directories.set(endpoint,{slug:m.pluginSlug,actions:snapshot.tools.map(t => describe(m,t)),expires:Date.now()+300_000});
+    this.failedUntil.delete(endpoint);
+    this.directories.set(endpoint,{slug:m.pluginSlug,actions:snapshot.tools.map(t => describe(m,t)),expires:Date.now()+CATALOG_TTL_MS});
   }
   actions(endpoint:string) { return this.directories.get(endpoint)?.actions ?? []; }
   // A manual connection test supersedes any cached or in-flight catalog.
   verified(m:McpAccount,endpoint:string,discovery:McpDiscovery) {
     this.scanning.delete(endpoint);
+    this.failedUntil.delete(endpoint);
     this.update(m,endpoint,discovery);
   }
   forgetCatalog(endpoint:string) {
     this.scanning.delete(endpoint);
+    this.failedUntil.delete(endpoint);
     this.directories.delete(endpoint);
     for (const [key,s] of this.sessions) if (s.endpoint === endpoint) this.sessions.delete(key);
+  }
+  noteInspectFailure(endpoint:string, message:string) {
+    this.failedUntil.set(endpoint, { until: Date.now() + CATALOG_FAILURE_BACKOFF_MS, message });
   }
   clear(slug:string) {
     for (const [key,s] of this.sessions) if (s.slug === slug) this.sessions.delete(key);
     for (const [id,s] of this.directories) if (s.slug === slug) this.directories.delete(id);
     for (const [id,owner] of this.unavailable) if (owner===slug) this.unavailable.delete(id);
     this.scanning.clear();
+    this.failedUntil.clear();
   }
   async prepare(m:McpAccount,endpoint:string,scope:CapabilityScope) {
     check(scope.agentId && (scope.taskId || scope.channelId),"远程工具需要本地任务或会话");

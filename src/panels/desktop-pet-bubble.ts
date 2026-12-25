@@ -1,8 +1,11 @@
-import type { ApprovalRequest, DecisionOption, MatterSummary } from "../../packages/agent/protocol.ts";
+import type { ApprovalRequest, Channel, DecisionOption, MatterSummary } from "../../packages/agent/protocol.ts";
 import {
   formatApprovalDisplayTitle,
   isRejectApprovalOption,
+  isSideChatApproval,
+  isSideChatChannelId,
   requiresFullApprovalDetails,
+  resolveApprovalSideChatParentTaskId,
 } from "../shared/approval-presentation.ts";
 import {
   getMatterDeliveredTimestamp,
@@ -184,6 +187,7 @@ export function resolvePetBubbleActionHint(
 
 export function buildApprovalNotificationTarget(
   approval: Pick<ApprovalRequest, "id" | "actionKind" | "rootTaskId" | "channelId" | "agentId" | "detail">,
+  channelsById?: ReadonlyMap<string, Pick<Channel, "id" | "parentTaskId">>,
 ): Record<string, unknown> {
   if (approval.actionKind === "browser_takeover") {
     const tabId = typeof approval.detail?.tabId === "string" && approval.detail.tabId.trim()
@@ -206,7 +210,15 @@ export function buildApprovalNotificationTarget(
       approvalId: approval.id,
     };
   }
-  if (approval.channelId) {
+  const sideChatParentTaskId = resolveApprovalSideChatParentTaskId(approval, channelsById);
+  if (sideChatParentTaskId) {
+    return {
+      taskId: sideChatParentTaskId,
+      ...(approval.channelId ? { sideChatChannelId: approval.channelId } : {}),
+      approvalId: approval.id,
+    };
+  }
+  if (approval.channelId && !isSideChatChannelId(approval.channelId)) {
     return {
       section: "chat",
       channelId: approval.channelId,
@@ -236,21 +248,29 @@ export function resolveApprovalNotificationTitle(
 
 export function buildApprovalNotificationPayload(
   approval: ApprovalRequest,
-  ctx?: { agentName?: string | null; matterTitle?: string | null },
+  ctx?: {
+    agentName?: string | null;
+    matterTitle?: string | null;
+    channelsById?: ReadonlyMap<string, Pick<Channel, "id" | "parentTaskId">>;
+  },
 ): DesktopNotifyInvokePayload {
   const matterTitle = ctx?.matterTitle?.trim() || undefined;
+  const sideChat = isSideChatApproval(approval, ctx?.channelsById);
+  const contextLabel = sideChat
+    ? (matterTitle ? tr("侧边对话 · {name}", "Side Chat · {name}", { name: matterTitle }) : tr("侧边对话", "Side Chat"))
+    : matterTitle;
   const displayTitle = formatApprovalDisplayTitle(approval, { contextTitle: matterTitle });
   const engineLabel = typeof approval.detail?.engine === "string" && approval.detail.engine.trim()
     ? approval.detail.engine.trim()
     : (typeof approval.detail?.runtimeName === "string" ? approval.detail.runtimeName.trim() : "");
-  const subtitle = [ctx?.agentName?.trim(), matterTitle, engineLabel].filter(Boolean).join(" · ")
+  const subtitle = [ctx?.agentName?.trim(), contextLabel, engineLabel].filter(Boolean).join(" · ")
     || tr("伙伴执行审批", "Partner execution approval");
   return {
     id: `live-approval:${approval.id}`,
     title: resolveApprovalNotificationTitle(approval.actionKind),
     subtitle,
     body: displayTitle || approval.summary || tr("伙伴正在等待你的确认", "Partner is waiting for your confirmation"),
-    target: buildApprovalNotificationTarget(approval),
+    target: buildApprovalNotificationTarget(approval, ctx?.channelsById),
   };
 }
 

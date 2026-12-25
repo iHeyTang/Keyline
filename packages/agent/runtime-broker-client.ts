@@ -13,9 +13,9 @@ import {
   statSync,
 } from "node:fs";
 import * as net from "node:net";
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { managedNpmRuntimeCommand } from "./runtime-command.ts";
+import { runtimeCommand } from "./runtime-command.ts";
 import { errorMessage, type RuntimeBrokerManifest } from "./protocol.ts";
 import {
   RUNTIME_BROKER_MANIFEST_FILENAME,
@@ -74,6 +74,11 @@ function resolveBrokerEntrypointSource(): { path: string; isTypeScript: boolean 
   return null;
 }
 
+export function isBundledKeylineNodeExecutable(execPath: string): boolean {
+  const leaf = execPath.trim().split(/[\\/]/).pop() ?? "";
+  return /^keyline-node(?:\.exe)?$/i.test(leaf);
+}
+
 function stageBrokerArtifacts(dataDir: string): { nodePath: string; scriptPath: string; isTypeScript: boolean } {
   const src = resolveBrokerEntrypointSource();
   if (!src) {
@@ -95,8 +100,9 @@ function stageBrokerArtifacts(dataDir: string): { nodePath: string; scriptPath: 
   renameSync(tmpScript, destScript);
 
   let nodePath = process.execPath;
-  if (basename(process.execPath) === "keyline-node") {
-    const destNode = join(brokerDir, "keyline-node");
+  if (isBundledKeylineNodeExecutable(process.execPath)) {
+    const destName = process.platform === "win32" ? "keyline-node.exe" : "keyline-node";
+    const destNode = join(brokerDir, destName);
     const srcStat = statSync(process.execPath);
     const needCopy = !existsSync(destNode) || statSync(destNode).size !== srcStat.size;
     if (needCopy) {
@@ -110,7 +116,15 @@ function stageBrokerArtifacts(dataDir: string): { nodePath: string; scriptPath: 
         copyFileSync(process.execPath, tmpNode);
       }
       try { chmodSync(tmpNode, 0o755); } catch { /* ignore */ }
-      renameSync(tmpNode, destNode);
+      try {
+        renameSync(tmpNode, destNode);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        try { rmSync(tmpNode, { force: true }); } catch { /* ignore */ }
+        if (!(process.platform === "win32" && existsSync(destNode) && (code === "EPERM" || code === "EBUSY" || code === "EACCES"))) {
+          throw err;
+        }
+      }
     }
     nodePath = destNode;
   }
@@ -379,6 +393,7 @@ export class RuntimeBrokerClient {
       const child = spawn(staged.nodePath, nodeArgs, {
         cwd: this.options.dataDir,
         detached: true,
+        windowsHide: true,
         stdio: ["ignore", "ignore", logFd ?? "ignore"],
       });
       childPid = child.pid ?? 0;
@@ -590,10 +605,11 @@ export class RuntimeBrokerClient {
     const staging: RuntimeBrokerEvent[] = [];
     this.attachingBuffers.set(requestedProcId, staging);
     try {
-      const launch = managedNpmRuntimeCommand(params.executable, params.args);
+      const launch = runtimeCommand(params.executable, params.args);
       const info = await this.call<RuntimeBrokerProcessInfo>("proc.spawn", {
-        executable: launch?.executable ?? params.executable,
-        args: launch?.args ?? params.args,
+        executable: launch.executable,
+        args: launch.args,
+        ...(launch.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
         cwd: params.cwd,
         env: params.env,
         ...(params.runId ? { runId: params.runId } : {}),
@@ -662,6 +678,16 @@ export class RuntimeBrokerClient {
     if (!this.isConnected()) return [];
     const res = await this.call<{ processes: RuntimeBrokerProcessInfo[] }>("proc.list");
     return res.processes ?? [];
+  }
+
+  async killProcess(procId: string): Promise<void> {
+    if (!this.isConnected()) return;
+    await this.call("proc.kill", { procId });
+  }
+
+  async releaseProcess(procId: string, opts?: { killIfAlive?: boolean }): Promise<void> {
+    if (!this.isConnected()) return;
+    await this.call("proc.release", { procId, ...(opts?.killIfAlive ? { killIfAlive: true } : {}) });
   }
 
   /** Signals broker that the engine is doing a planned restart: keep all processes & queue MCP. */

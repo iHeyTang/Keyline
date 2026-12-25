@@ -43,6 +43,7 @@ import {
 import type {
   AgentProfile,
   FolderWatcher,
+  ReasoningEffortLevel,
   GitHubWatcher,
   McpServerRecord,
   MemoryKind,
@@ -52,7 +53,33 @@ import type {
   TaskSchedule,
   ToolRegistryRecord,
 } from "./protocol.ts";
-import { DEFAULT_AGENT_ID } from "./protocol.ts";
+import { DEFAULT_AGENT_ID, normalizeReasoningEffort } from "./protocol.ts";
+
+export function buildSyncedAgentRuntimeOverride(
+  remote: {
+    runtimeModel?: unknown;
+    runtimeReasoningEffort?: unknown;
+  },
+  existingOverride?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = existingOverride ? { ...existingOverride } : {};
+  const model = typeof remote.runtimeModel === "string" && remote.runtimeModel.trim()
+    ? remote.runtimeModel.trim()
+    : undefined;
+  const reasoningEffort = normalizeReasoningEffort(remote.runtimeReasoningEffort);
+
+  if (model) {
+    next.model = model;
+  } else {
+    delete next.model;
+  }
+  delete next.modelMode;
+  delete next.autoBias;
+  if (reasoningEffort) next.reasoningEffort = reasoningEffort;
+  else delete next.reasoningEffort;
+
+  return Object.keys(next).length > 0 ? next : undefined;
+}
 import type {
   ConnectorOutboundPolicy,
   ConnectorPlatform,
@@ -199,6 +226,7 @@ interface BackupV2WorkspacePayload {
     runtimeProviderId?: string;
     fallbackRuntimeProviderIds?: string[];
     runtimeModel?: string;
+    runtimeReasoningEffort?: ReasoningEffortLevel;
     defaultCwd?: string;
     workspacePolicy?: AgentProfile["workspacePolicy"];
     executionSafetyMode?: AgentProfile["executionSafetyMode"];
@@ -669,7 +697,14 @@ export async function collectWorkspaceBackupV2Entries(
     }
   }
   const agents = allAgents.filter((a) => !a.archived).map((a) => {
-    const cleanOverride = sanitizeObject(a.runtimeOverride) as { model?: string } | undefined;
+    const cleanOverride = sanitizeObject(a.runtimeOverride) as {
+      model?: string;
+      reasoningEffort?: string;
+    } | undefined;
+    const runtimeModel = typeof cleanOverride?.model === "string" && cleanOverride.model.trim()
+      ? cleanOverride.model.trim()
+      : undefined;
+    const runtimeReasoningEffort = normalizeReasoningEffort(cleanOverride?.reasoningEffort ?? a.reasoningEffort);
     return {
       id: a.id,
       ...(a.orgId ? { orgId: a.orgId } : {}),
@@ -679,9 +714,8 @@ export async function collectWorkspaceBackupV2Entries(
       ...(a.description ? { description: a.description } : {}),
       systemPrompt: a.systemPrompt,
       ...(a.runtimeProviderId ? { runtimeProviderId: a.runtimeProviderId } : {}),
-      ...(typeof cleanOverride?.model === "string" && cleanOverride.model.trim()
-        ? { runtimeModel: cleanOverride.model.trim() }
-        : {}),
+      ...(runtimeModel ? { runtimeModel } : {}),
+      ...(runtimeReasoningEffort ? { runtimeReasoningEffort } : {}),
       ...(a.defaultCwd ? { defaultCwd: normalizeHomePath(a.defaultCwd, home) } : {}),
       ...(a.workspacePolicy ? { workspacePolicy: a.workspacePolicy } : {}),
       ...(a.executionSafetyMode ? { executionSafetyMode: a.executionSafetyMode } : {}),
@@ -1613,6 +1647,7 @@ async function restoreParsedWorkspaceBackupV2(
         }
       }
       const resolvedAgentCwd = resolveRestoredPath(agent.defaultCwd, match?.defaultCwd);
+      const syncedOverride = buildSyncedAgentRuntimeOverride(agent, match?.runtimeOverride);
       const saved = store.workspace.upsertAgent({
         ...(match ? { id: match.id } : {}),
         ...(targetOrg ? { orgId: targetOrg } : {}),
@@ -1621,7 +1656,7 @@ async function restoreParsedWorkspaceBackupV2(
         ...(agent.description ? { description: agent.description } : {}),
         systemPrompt: agent.systemPrompt,
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(agent.runtimeModel ? { runtimeOverride: { model: agent.runtimeModel } } : {}),
+        ...(syncedOverride ? { runtimeOverride: syncedOverride } : {}),
         ...(resolvedAgentCwd ? { defaultCwd: resolvedAgentCwd } : {}),
         ...(agent.workspacePolicy ? { workspacePolicy: agent.workspacePolicy } : {}),
         ...(agent.executionSafetyMode ? { executionSafetyMode: agent.executionSafetyMode } : {}),
@@ -2222,7 +2257,8 @@ async function restoreParsedWorkspaceBackupV2(
     try {
       restored.encryptedSecrets = await input.secretCallbacks.restoreSecrets(decryptedSecrets);
     } catch (err) {
-      warnings.push(`部分凭据写回系统钥匙串失败：${err instanceof Error ? err.message : String(err)}`);
+      const storeLabel = process.platform === "darwin" ? "系统钥匙串" : "系统凭据库";
+      warnings.push(`部分凭据写回${storeLabel}失败：${err instanceof Error ? err.message : String(err)}`);
     }
   }
 

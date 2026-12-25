@@ -138,3 +138,10 @@ test("a host changing its active organization cannot redirect the viewer's draft
   await session.menu.openInBrowser();
   assert.deepEqual(calls.at(-1), { cmd: "agent_runtime_open_url", url: "https://cloud.invalid/app/?device=office" });
 });
+
+test("freeRemoteAccess keeps the remote session active when Personal Cloud is inactive", async t => {
+  const { session, props, rpc } = setup(t);
+  session.update({ ...props, status: { ...state, personalCloudEnabled: false, freeRemoteAccess: true } });
+  await rpc("channel_workspace_bundle");
+  await session.invoke("agent_send", { request: { text: "free remote message", channelId: "chat" } });
+});

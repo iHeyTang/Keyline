@@ -482,7 +482,7 @@ export function AccountAuthModal({
           </div>
           <h2 id="kl-auth-title" className="kl-auth-title">{tr("登录 Keyline 账号", "Sign In to Keyline")}</h2>
           <p className="kl-auth-subtitle">
-            {contextHint || tr("登录后可使用免费 AI 额度、加入团队和接收分享", "Sign in for a free AI allowance, team membership and shared resources")}
+            {contextHint || tr("登录后可使用内置 AI、加入团队和接收分享", "Sign in for built-in AI, team membership and shared resources")}
           </p>
         </div>
 

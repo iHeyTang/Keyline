@@ -2,6 +2,57 @@
 type AiAllowance = { dailyTokens: number; packTokens?: never } | { packTokens: number; dailyTokens?: never };
 type CloudCapacity = { storageMB?: number; retentionDays?: number; hubItems?: number | null };
 
+export interface PrepaidSummary {
+  balanceTokens: number;
+  balanceCny: number;
+  paidTokens: number;
+  paidCny: number;
+  bonusTokens: number;
+  bonusCny: number;
+  expiringBonusTokens: number;
+  nextBonusExpiresAt: number | null;
+}
+
+export interface FreeAllowanceSummary {
+  enabled: boolean;
+  limitTokens: number;
+  usedTokens: number;
+  remainingTokens: number;
+  remainingPercent: number;
+  resetPeriodDays: number;
+  resetsAt: number | null;
+}
+
+export interface ComputeLedgerItem {
+  id: string;
+  kind: "topup" | "bonus" | "adjust";
+  deltaTokens: number;
+  deltaCny: number;
+  amountFen: number | null;
+  balanceAfterTokens: number;
+  balanceAfterCny: number;
+  expiresAt: number | null;
+  createdAt: number;
+}
+
+export type ComputeUsageCategory = "chat" | "image" | "video" | "music" | "speech";
+
+export interface ComputeUsageItem {
+  id: string;
+  state: string;
+  category?: ComputeUsageCategory;
+  publicModel?: string;
+  mediaSource?: string;
+  chargedTokens: number;
+  costCny: number;
+  walletTokens: number;
+  walletCny: number;
+  packTokens: number;
+  freeTokens: number;
+  createdAt: number;
+  finishedAt: number | null;
+}
+
 export type ServicePlan = {
   id: string;
   name: string;
@@ -25,12 +76,21 @@ export interface ServiceSummary {
     status: "active" | "expired" | "revoked";
   }>;
   ai: {
-    enabled: boolean; remainingPercent: number; resetsAt: number | null; resetPeriodDays?: number;
+    enabled: boolean;
+    billingModel?: "prepaid_payg";
+    remainingPercent: number;
+    resetsAt: number | null;
+    resetPeriodDays?: number;
     packRemainingPercent: number | null;
+    prepaid?: PrepaidSummary;
+    freeAllowance?: FreeAllowanceSummary;
+    recentLedger?: ComputeLedgerItem[];
+    recentUsage?: ComputeUsageItem[];
   };
   // Servers before personal sharing omit both counters. Never infer ownership from team limits.
   cloud: {
     enabled?: boolean;
+    freeRemoteAccess?: boolean;
     storageMB?: number | null;
     usedBytes?: number;
     retentionDays?: number;
@@ -58,9 +118,138 @@ export type ServiceResult =
   | { state: "signedOut" | "unsupported" | "upgrade" | "error" };
 
 // Only the gateway's account-specific response may produce this failure.
-export const AI_ACCOUNT_LIMIT = "本次请求的 Keyline AI 额度不足，请缩短上下文或等待额度重置。";
-export const AI_REQUEST_TOO_LARGE = "Keyline AI 额度不足，请缩短本次请求或切换引擎。";
-export const AI_ACCOUNT_EMPTY = "Keyline AI 额度已用完，请稍后重试或手动更换引擎。";
+export const AI_ACCOUNT_LIMIT = "本次请求的 Keyline AI 余额不足，请充值、缩短上下文或切换引擎。";
+export const AI_REQUEST_TOO_LARGE = "Keyline AI 余额不足，请缩短本次请求、充值或切换引擎。";
+export const AI_ACCOUNT_EMPTY = "Keyline AI 余额已用完，请充值或手动更换引擎。";
+
+function finiteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function sanitizePrepaid(raw: unknown): PrepaidSummary | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  if (
+    !finiteNumber(r.balanceTokens) || !finiteNumber(r.balanceCny)
+    || !finiteNumber(r.paidTokens) || !finiteNumber(r.paidCny)
+    || !finiteNumber(r.bonusTokens) || !finiteNumber(r.bonusCny)
+    || !finiteNumber(r.expiringBonusTokens)
+  ) {
+    return undefined;
+  }
+  const nextBonusExpiresAt = finiteNumber(r.nextBonusExpiresAt) ? r.nextBonusExpiresAt : null;
+  return {
+    balanceTokens: Math.max(0, r.balanceTokens),
+    balanceCny: Math.max(0, r.balanceCny),
+    paidTokens: Math.max(0, r.paidTokens),
+    paidCny: Math.max(0, r.paidCny),
+    bonusTokens: Math.max(0, r.bonusTokens),
+    bonusCny: Math.max(0, r.bonusCny),
+    expiringBonusTokens: Math.max(0, r.expiringBonusTokens),
+    nextBonusExpiresAt,
+  };
+}
+
+function sanitizeFreeAllowance(raw: unknown): FreeAllowanceSummary | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.enabled !== "boolean"
+    || !finiteNumber(r.limitTokens) || !finiteNumber(r.usedTokens)
+    || !finiteNumber(r.remainingTokens) || !finiteNumber(r.remainingPercent)
+    || !finiteNumber(r.resetPeriodDays)
+  ) {
+    return undefined;
+  }
+  return {
+    enabled: r.enabled,
+    limitTokens: Math.max(0, r.limitTokens),
+    usedTokens: Math.max(0, r.usedTokens),
+    remainingTokens: Math.max(0, r.remainingTokens),
+    remainingPercent: Math.max(0, Math.min(100, r.remainingPercent)),
+    resetPeriodDays: r.resetPeriodDays,
+    resetsAt: finiteNumber(r.resetsAt) ? r.resetsAt : null,
+  };
+}
+
+function sanitizeLedger(raw: unknown): ComputeLedgerItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items: ComputeLedgerItem[] = [];
+  for (const entry of raw.slice(0, 20)) {
+    if (!entry || typeof entry !== "object") continue;
+    const r = entry as Record<string, unknown>;
+    if (
+      typeof r.id !== "string" || !r.id
+      || (r.kind !== "topup" && r.kind !== "bonus" && r.kind !== "adjust")
+      || !finiteNumber(r.deltaTokens) || !finiteNumber(r.deltaCny)
+      || !finiteNumber(r.balanceAfterTokens) || !finiteNumber(r.balanceAfterCny)
+      || !finiteNumber(r.createdAt)
+    ) {
+      continue;
+    }
+    items.push({
+      id: r.id,
+      kind: r.kind,
+      deltaTokens: r.deltaTokens,
+      deltaCny: r.deltaCny,
+      amountFen: finiteNumber(r.amountFen) ? r.amountFen : null,
+      balanceAfterTokens: r.balanceAfterTokens,
+      balanceAfterCny: r.balanceAfterCny,
+      expiresAt: finiteNumber(r.expiresAt) ? r.expiresAt : null,
+      createdAt: r.createdAt,
+    });
+  }
+  return items;
+}
+
+const VALID_USAGE_CATEGORIES = new Set<ComputeUsageCategory>(["chat", "image", "video", "music", "speech"]);
+const SAFE_PUBLIC_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+const SAFE_MEDIA_SOURCE_RE = /^[a-z0-9][a-z0-9._-]{0,31}$/;
+
+function sanitizeUsage(raw: unknown): ComputeUsageItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items: ComputeUsageItem[] = [];
+  for (const entry of raw.slice(0, 20)) {
+    if (!entry || typeof entry !== "object") continue;
+    const r = entry as Record<string, unknown>;
+    if (
+      typeof r.id !== "string" || !r.id
+      || typeof r.state !== "string"
+      || !finiteNumber(r.chargedTokens) || !finiteNumber(r.costCny)
+      || !finiteNumber(r.walletTokens) || !finiteNumber(r.walletCny)
+      || !finiteNumber(r.packTokens) || !finiteNumber(r.freeTokens)
+      || !finiteNumber(r.createdAt)
+    ) {
+      continue;
+    }
+    // Intentionally omit internal upstream chat model IDs; only pass through safe public media provenance.
+    const category = typeof r.category === "string" && VALID_USAGE_CATEGORIES.has(r.category as ComputeUsageCategory)
+      ? r.category as ComputeUsageCategory
+      : undefined;
+    const publicModel = typeof r.publicModel === "string" && SAFE_PUBLIC_MODEL_RE.test(r.publicModel)
+      ? r.publicModel
+      : undefined;
+    const mediaSource = typeof r.mediaSource === "string" && SAFE_MEDIA_SOURCE_RE.test(r.mediaSource)
+      ? r.mediaSource
+      : undefined;
+    items.push({
+      id: r.id,
+      state: r.state,
+      ...(category ? { category } : {}),
+      ...(publicModel ? { publicModel } : {}),
+      ...(mediaSource ? { mediaSource } : {}),
+      chargedTokens: r.chargedTokens,
+      costCny: r.costCny,
+      walletTokens: r.walletTokens,
+      walletCny: r.walletCny,
+      packTokens: r.packTokens,
+      freeTokens: r.freeTokens,
+      createdAt: r.createdAt,
+      finishedAt: finiteNumber(r.finishedAt) ? r.finishedAt : null,
+    });
+  }
+  return items;
+}
 
 export async function readEntitlements(
   identity: () => { userId?: string; serverUrl: string },
@@ -83,6 +272,10 @@ export async function readEntitlements(
       id, subjectId, gift, startsAt, expiresAt, status,
       plan: { id: plan.id, name: plan.name, kind: plan.kind, limits: plan.limits } as ServicePlan,
     }));
+    const prepaid = sanitizePrepaid(ai.prepaid);
+    const freeAllowance = sanitizeFreeAllowance(ai.freeAllowance);
+    const recentLedger = sanitizeLedger(ai.recentLedger);
+    const recentUsage = sanitizeUsage(ai.recentUsage);
     // Older servers can ignore view=usage and return offers, prices and administration metadata.
     return {
       state: "ready",
@@ -92,11 +285,20 @@ export async function readEntitlements(
         account: { id: account.id, email: account.email },
         grants,
         ai: {
-          enabled: ai.enabled, remainingPercent: ai.remainingPercent, resetsAt: ai.resetsAt,
-          resetPeriodDays: ai.resetPeriodDays, packRemainingPercent: ai.packRemainingPercent,
+          enabled: ai.enabled,
+          ...(ai.billingModel === "prepaid_payg" ? { billingModel: "prepaid_payg" as const } : {}),
+          remainingPercent: ai.remainingPercent,
+          resetsAt: ai.resetsAt,
+          resetPeriodDays: ai.resetPeriodDays,
+          packRemainingPercent: ai.packRemainingPercent,
+          ...(prepaid ? { prepaid } : {}),
+          ...(freeAllowance ? { freeAllowance } : {}),
+          ...(recentLedger ? { recentLedger } : {}),
+          ...(recentUsage ? { recentUsage } : {}),
         },
         cloud: {
           enabled: cloud.enabled,
+          ...(cloud.freeRemoteAccess === true ? { freeRemoteAccess: true } : {}),
           ...(cloud.storageMB !== undefined ? { storageMB: cloud.storageMB } : {}),
           ...(cloud.usedBytes !== undefined ? { usedBytes: cloud.usedBytes } : {}),
           ...(cloud.retentionDays !== undefined ? { retentionDays: cloud.retentionDays } : {}),

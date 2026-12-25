@@ -330,7 +330,10 @@ test("Phase 2 enhancements & new form controls: Select showLabel/dynamic options
   // Legacy Select does NOT emit visible <label>旧下拉</label>; showLabel Select DOES
   assert.doesNotMatch(html, /<label class="a2ui-field-label">旧下拉<\/label>/);
   assert.match(html, /<label class="a2ui-field-label">状态筛选<\/label>/);
-  assert.match(html, /<option value="done"[^>]*>已完成<\/option>/);
+  assert.match(
+    html,
+    /<button[^>]*role="option"[^>]*aria-selected="true"[^>]*>[\s\S]*?<span class="keyline-capsule-select-option-label">已完成<\/span>/,
+  );
   assert.match(html, /必须选择有效状态/);
   assert.match(html, /备注不能为空/);
   assert.match(html, /权限不足/);

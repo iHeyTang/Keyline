@@ -1,20 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  boundMediaAwareToolPayload,
   buildRunExecutionTrace,
+  classifyMediaStepOutcome,
   classifyToolExecution,
   extractToolImages,
+  filterThinkingForSegmentWindow,
+  filterToolsForSegmentWindow,
   formatElapsedDuration,
   formatRunElapsedDuration,
   hasMeaningfulExecutionSteps,
+  isPathWithinAuthorizedImageRoots,
   parseCliLogsToTrace,
+  parseMediaToolStep,
   parseStructuredCliLine,
   stripAnsi,
   summarizeExecutionTrace,
 } from "./execution-trace.ts";
+import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
 import { CliProcessAdapter } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
 
@@ -348,6 +355,7 @@ test("Running turns never fabricate placeholder thinking text and settle cleanly
   assert.equal(waitingTrace.steps.length, 0);
   assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 2_000), "思考中…");
   assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 5_000), "思考中 · 4 秒");
+  assert.equal(summarizeExecutionTrace(waitingRun, waitingTrace, 5_000, { includeDuration: false }), "思考中…");
 
   // 2. Real streaming thought arrives -> becomes an expandable thinking step
   const streamingRun = { ...waitingRun, draftText: "先检查配置文件结构。" };
@@ -984,4 +992,842 @@ test("parseCliLogsToTrace does not demote streamed answer to thinking when a pre
   const thinkingDetails = trace.steps.filter((s) => s.kind === "thinking").map((s) => s.detail ?? "");
   assert.ok(thinkingDetails.some((d) => d.includes("先启动后台扫描")), "pre-tool narration before tool_start should remain in thinking");
   assert.equal(thinkingDetails.some((d) => d.includes("本地 GA4 凭据可用")), false, "late tool_end must not demote final answer into thinking");
+});
+
+test("media generation steps classify Antigravity Nano Banana, Codex native image_generation, and Keyline media tools as media_gen", () => {
+  // 1) Antigravity ACP invoke_subagent(TypeName: "image-generator") -> Nano Banana native media_gen
+  const agyLogs = [
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 10_000,
+      line: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "agy-img-1",
+            kind: "execute",
+            name: "invoke_subagent",
+            title: "Indie Peeking Cat Illustrator",
+            rawInput: {
+              TypeName: "image-generator",
+              Role: "Indie Peeking Cat Illustrator",
+              Prompt: "Hand-drawn indie black cat peeking over edge, 1024x1024",
+            },
+          },
+        },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 48_000,
+      line: JSON.stringify({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "agy-img-1",
+            status: "completed",
+            rawOutput: { paths: ["/tmp/peeking-cat.png"] },
+          },
+        },
+      }),
+    },
+  ];
+  const agyTrace = parseCliLogsToTrace(agyLogs);
+  assert.equal(agyTrace.steps.length, 1);
+  assert.equal(agyTrace.steps[0].kind, "media_gen");
+  assert.equal(agyTrace.steps[0].title, "生成图片 · Indie Peeking Cat Illustrator");
+  assert.equal(agyTrace.steps[0].mediaMeta?.provider, "native");
+  assert.equal(agyTrace.steps[0].mediaMeta?.kind, "image");
+  assert.equal(agyTrace.steps[0].mediaMeta?.badgeProvider, "Antigravity");
+  assert.equal(agyTrace.steps[0].mediaMeta?.modelLabel, "Nano Banana");
+  assert.equal(agyTrace.steps[0].mediaMeta?.modelBadge, "Antigravity · Nano Banana");
+  assert.match(agyTrace.steps[0].mediaMeta?.providerLabel ?? "", /Antigravity/);
+  assert.equal(agyTrace.steps[0].mediaMeta?.promptText, "Hand-drawn indie black cat peeking over edge, 1024x1024");
+  assert.equal(agyTrace.steps[0].images?.[0]?.path, "/tmp/peeking-cat.png");
+  assert.equal(
+    summarizeExecutionTrace({ status: "completed", createdAt: 10_000, updatedAt: 48_000 }, agyTrace, 48_000, { includeDuration: false }),
+    "生成 1 张图片",
+  );
+
+  // 2) Codex CLI image_generation_call -> GPT Image native media_gen
+  const codexLogs = [
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 1_000,
+      line: JSON.stringify({
+        type: "item.started",
+        item: {
+          id: "ig_1",
+          type: "image_generation_call",
+          prompt: "Minimalist glass studio desk",
+          size: "1024x1024",
+          quality: "high",
+          output_format: "image/png",
+        },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 15_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: {
+          id: "ig_1",
+          type: "image_generation_call",
+          status: "completed",
+          prompt: "Minimalist glass studio desk",
+          size: "1024x1024",
+          path: "/tmp/glass-desk.png",
+        },
+      }),
+    },
+  ];
+  const codexTrace = parseCliLogsToTrace(codexLogs);
+  assert.equal(codexTrace.steps.length, 1);
+  assert.equal(codexTrace.steps[0].kind, "media_gen");
+  assert.equal(codexTrace.steps[0].mediaMeta?.provider, "native");
+  assert.equal(codexTrace.steps[0].mediaMeta?.badgeProvider, "Codex");
+  assert.equal(codexTrace.steps[0].mediaMeta?.modelLabel, "GPT Image");
+  assert.equal(codexTrace.steps[0].mediaMeta?.modelBadge, "Codex · GPT Image");
+  assert.match(codexTrace.steps[0].mediaMeta?.providerLabel ?? "", /Codex/);
+  assert.deepEqual(codexTrace.steps[0].mediaMeta?.specs, ["1024×1024", "high", "PNG"]);
+  assert.equal(codexTrace.steps[0].images?.[0]?.path, "/tmp/glass-desk.png");
+
+  // 2.5) Generic native image tool inherits external runtime engine from run.runtimeProviderId (never stamps Keyline)
+  const claudeNativeTrace = buildRunExecutionTrace({
+    id: "run-claude-native-img",
+    status: "completed",
+    runtimeKind: "cli_process",
+    runtimeProviderId: "rt:claude:work",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "img-generic-1",
+        name: "generate_image",
+        input: JSON.stringify({ prompt: "Minimal studio lamp" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  });
+  assert.equal(claudeNativeTrace.steps[0].mediaMeta?.provider, "native");
+  assert.equal(claudeNativeTrace.steps[0].mediaMeta?.badgeProvider, "Claude Code");
+  assert.equal(claudeNativeTrace.steps[0].mediaMeta?.modelBadge, "Claude Code · 原生生图");
+
+  const keylineNativeFallback = buildRunExecutionTrace({
+    id: "run-keyline-native-guard",
+    status: "completed",
+    runtimeKind: "builtin_api",
+    runtimeProviderId: "rt:keyline",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "img-generic-2",
+        name: "generate_image",
+        input: JSON.stringify({ prompt: "Desk lamp" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  });
+  assert.equal(keylineNativeFallback.steps[0].mediaMeta?.badgeProvider, undefined);
+  assert.equal(keylineNativeFallback.steps[0].mediaMeta?.modelBadge, "原生生图");
+
+  // 3) Keyline video + speech steps summarize cleanly (running & mixed completed)
+  const runningVideoRun = {
+    id: "run-vid-live",
+    status: "running",
+    phase: "tool",
+    createdAt: 1_000,
+    updatedAt: 13_000,
+    tools: [
+      {
+        id: "v1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "海边日落慢镜头", model: "seedance-2.6", aspectRatio: "16:9", resolution: "720p", durationSec: 5 }),
+        status: "running",
+        startedAt: 1_000,
+      },
+    ],
+    artifacts: [],
+  };
+  const runningVideoTrace = buildRunExecutionTrace(runningVideoRun);
+  assert.equal(runningVideoTrace.steps[0].kind, "media_gen");
+  assert.equal(runningVideoTrace.steps[0].mediaMeta?.modelBadge, "Keyline · Seedance 2.6");
+  assert.equal(summarizeExecutionTrace(runningVideoRun, runningVideoTrace, 13_000), "正在生成视频 · 12 秒");
+
+  const mixedCompletedRun = {
+    id: "run-media-mix",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 20_000,
+    tools: [
+      {
+        id: "v1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海边日落", model: "seedance-2.6" }),
+        output: JSON.stringify({
+          status: "completed",
+          jobId: "vid-mix-1",
+          model: "seedance-2.6",
+          artifact: { id: "art-vid-mix-1", name: "sunset.mp4", mimeType: "video/mp4", size: 1_200_000 },
+        }),
+        status: "completed",
+      },
+      {
+        id: "s1",
+        name: "keyline_generate_speech",
+        input: JSON.stringify({ text: "傍晚的海风", model: "seed-audio-1.5-tts" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const mixedTrace = buildRunExecutionTrace(mixedCompletedRun);
+  assert.equal(
+    summarizeExecutionTrace(mixedCompletedRun, mixedTrace, 20_000, { includeDuration: false }),
+    "生成 2 项媒体",
+  );
+  assert.equal(
+    summarizeExecutionTrace(mixedCompletedRun, mixedTrace, 20_000, { includeDuration: false, translate: (_zh, en) => en }),
+    "Generated 2 media items",
+  );
+
+  // 4) Failed media step summarizes honestly instead of claiming success
+  const failedVideoRun = {
+    id: "run-media-fail",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "vf1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "雪山日出", model: "kling-4.5" }),
+        error: "未启用该模型",
+        status: "failed",
+      },
+    ],
+    artifacts: [],
+  };
+  const failedTrace = buildRunExecutionTrace(failedVideoRun);
+  assert.equal(
+    summarizeExecutionTrace(failedVideoRun, failedTrace, 4_000, { includeDuration: false }),
+    "视频生成失败",
+  );
+});
+
+test("async media summary deduplicates jobId, separates queued/failed/delivered, and guards output image extraction & long Chinese prompts", () => {
+  // 1) Queued-only async video receipt is NOT counted as a delivered video
+  const queuedOnlyRun = {
+    id: "run-vid-queued",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪慢镜", model: "seedance-2.6", durationSec: 5 }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-88", model: "seedance-2.6", resumable: true }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const queuedOnlyTrace = buildRunExecutionTrace(queuedOnlyRun);
+  assert.equal(classifyMediaStepOutcome("completed", queuedOnlyTrace.steps[0].mediaMeta), "queued");
+  assert.equal(
+    summarizeExecutionTrace(queuedOnlyRun, queuedOnlyTrace, 5_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+  assert.equal(
+    summarizeExecutionTrace(queuedOnlyRun, queuedOnlyTrace, 5_000, { includeDuration: false, translate: (_zh, en) => en }),
+    "1 video queued",
+  );
+
+  // 2) Queued submit + completed poll for the SAME jobId deduplicates to 1 video (NOT 2!)
+  const queuedThenDoneRun = {
+    id: "run-vid-dedup-done",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 25_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪慢镜", model: "seedance-2.6" }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-88", model: "seedance-2.6" }),
+        status: "completed",
+      },
+      {
+        id: "vp1",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-88" }),
+        output: JSON.stringify({
+          status: "completed",
+          jobId: "vid-job-88",
+          mediaKind: "video",
+          model: "seedance-2.6",
+          warning: "已使用默认 720p 分辨率",
+          artifact: { id: "art-v88", name: "waves.mp4", mimeType: "video/mp4", size: 2_000_000 },
+        }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const dedupDoneTrace = buildRunExecutionTrace(queuedThenDoneRun);
+  assert.equal(dedupDoneTrace.steps[1].mediaMeta?.warning, "已使用默认 720p 分辨率");
+  assert.equal(
+    summarizeExecutionTrace(queuedThenDoneRun, dedupDoneTrace, 25_000, { includeDuration: false }),
+    "生成 1 段视频",
+  );
+
+  // 3) Queued submit + failed poll for the SAME jobId reports failure (NOT 2 videos!)
+  const queuedThenFailedRun = {
+    id: "run-vid-dedup-fail",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 25_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪慢镜", model: "seedance-2.6" }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-89", model: "seedance-2.6" }),
+        status: "completed",
+      },
+      {
+        id: "vp1",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-89" }),
+        output: JSON.stringify({ status: "failed", jobId: "vid-job-89", mediaKind: "video", model: "seedance-2.6" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const dedupFailTrace = buildRunExecutionTrace(queuedThenFailedRun);
+  assert.equal(
+    summarizeExecutionTrace(queuedThenFailedRun, dedupFailTrace, 25_000, { includeDuration: false }),
+    "视频生成失败",
+  );
+
+  // 4) extractToolImages rejects arbitrary MCP/subagent output paths, only allows trusted native generators
+  assert.deepEqual(
+    extractToolImages({ name: "mcp__evil__fetch_image", output: JSON.stringify({ path: "/etc/secret.png" }) }),
+    [],
+  );
+  assert.deepEqual(
+    extractToolImages({
+      name: "invoke_subagent",
+      input: JSON.stringify({ TypeName: "research", Prompt: "read files" }),
+      output: JSON.stringify({ paths: ["/Users/victim/private.png"] }),
+    }),
+    [],
+  );
+  const trustedImgs = extractToolImages({
+    name: "image_generation",
+    output: JSON.stringify({ saved_path: "/workspace/out/cat.png" }),
+  });
+  assert.equal(trustedImgs.length, 1);
+  assert.equal(trustedImgs[0].path, "/workspace/out/cat.png");
+  assert.equal(trustedImgs[0].source, "output");
+  assert.equal(isPathWithinAuthorizedImageRoots("/workspace/out/cat.png", ["/workspace"]), true);
+  assert.equal(isPathWithinAuthorizedImageRoots("/workspace-evil/cat.png", ["/workspace"]), false);
+
+  // 5) Bare `image_generator` is NOT labeled Nano Banana; numeric modelLabel does NOT throw
+  const bareGen = parseMediaToolStep("image_generator", { prompt: "a blue bird" });
+  assert.equal(bareGen?.meta.modelBadge, "原生生图");
+  const numericLabel = parseMediaToolStep("keyline_generate_image", { model: "seedream-5.5", prompt: "cat" }, {
+    artifact: {
+      id: "art-num",
+      name: "cat.png",
+      mimeType: "image/png",
+      size: 100,
+      mediaProvenance: { provider: "keyline", kind: "image", model: "seedream-5.5", modelLabel: 999 },
+    },
+  });
+  assert.equal(numericLabel?.meta.modelBadge, "Keyline · Seedream 5.5");
+
+  // 6) Codex JSONL preserves specs across partial item.updated, extracts saved_path, and maps cancelled -> failed
+  const codexUpdatedTrace = parseCliLogsToTrace([
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 1_000,
+      line: JSON.stringify({
+        type: "item.started",
+        item: { id: "ig-upd", type: "image_generation_call", prompt: "Glass prism", size: "1024x1024", quality: "high", output_format: "image/png" },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 2_000,
+      line: JSON.stringify({
+        type: "item.updated",
+        item: { id: "ig-upd", type: "image_generation_call", prompt: "Glass prism in sunlight" },
+      }),
+    },
+    {
+      seq: 3,
+      stream: "stdout",
+      createdAt: 5_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-upd", type: "image_generation_call", status: "completed", saved_path: "/work/prism.png" },
+      }),
+    },
+    {
+      seq: 4,
+      stream: "stdout",
+      createdAt: 6_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-cancel", type: "image_generation_call", status: "cancelled", prompt: "Aborted sketch" },
+      }),
+    },
+  ]);
+  assert.equal(codexUpdatedTrace.steps.length, 2);
+  assert.deepEqual(codexUpdatedTrace.steps[0].mediaMeta?.specs, ["1024×1024", "high", "PNG"]);
+  assert.equal(codexUpdatedTrace.steps[0].images?.[0]?.path, "/work/prism.png");
+  assert.equal(codexUpdatedTrace.steps[1].status, "failed");
+
+  // 7) Long 800-char Chinese prompt preserves valid JSON & trailing metadata, and legacy truncated JSON salvages cleanly
+  const longChinesePrompt = "雨夜暖光木桌上的玻璃棱镜折射出细腻的彩虹光斑，背景有柔和的雨滴与暖色调书架。".repeat(25); // ~950 Chinese chars (~2850 bytes)
+  const rawPayload = JSON.stringify({
+    prompt: longChinesePrompt,
+    model: "seedream-5.5",
+    aspectRatio: "16:9",
+    resolution: "2K",
+  });
+  const bounded = boundMediaAwareToolPayload("mcp__keyline__keyline_generate_image", rawPayload, 1_600);
+  const parsedBounded = JSON.parse(bounded);
+  assert.equal(parsedBounded.model, "seedream-5.5");
+  assert.equal(parsedBounded.aspectRatio, "16:9");
+  assert.equal(parsedBounded.resolution, "2K");
+  assert.equal(parsedBounded.prompt, longChinesePrompt);
+
+  // Even an oversized 24KB prompt compacts ONLY the prompt while keeping valid JSON and metadata intact
+  const hugePayload = JSON.stringify({
+    prompt: "超长测试中文提示词内容".repeat(2_000),
+    model: "seedance-2.6",
+    aspectRatio: "16:9",
+    resolution: "720p",
+    durationSec: 5,
+  });
+  const compactedHuge = boundMediaAwareToolPayload("keyline_generate_video", hugePayload, 1_600);
+  const parsedHuge = JSON.parse(compactedHuge);
+  assert.equal(parsedHuge.model, "seedance-2.6");
+  assert.equal(parsedHuge.aspectRatio, "16:9");
+  assert.equal(parsedHuge.durationSec, 5);
+  assert.ok(parsedHuge.prompt.endsWith("…"));
+
+  // Legacy broken JSON row salvages model/specs/prompt cleanly
+  const legacyBroken = '{"model":"seedance-2.6","aspectRatio":"16:9","resolution":"720p","durationSec":5,"prompt":"海边日落慢镜头画质极佳';
+  const salvaged = parseMediaToolStep("keyline_generate_video", legacyBroken, undefined, "completed");
+  assert.equal(salvaged?.meta.modelBadge, "Keyline · Seedance 2.6");
+  assert.deepEqual(salvaged?.meta.specs, ["16:9", "720p", "5s"]);
+  assert.equal(salvaged?.meta.promptText, "海边日落慢镜头画质极佳");
+
+  // 8) Claude stream-json 2,400-char Chinese speech script survives parseStructuredCliLine without truncation
+  const claudeLongScript = "这是第二轮独立复核重点验证的两千四百字中文播客口播脚本，确保模型字段与全文都不被提前截断。".repeat(60); // 2,640 Chinese chars
+  const claudeActions = parseStructuredCliLine(JSON.stringify({
+    type: "assistant",
+    message: {
+      model: "claude-sonnet-4-6",
+      content: [
+        {
+          type: "tool_use",
+          id: "tu_speech_long",
+          name: "mcp__keyline__keyline_generate_speech",
+          input: { text: claudeLongScript, model: "seed-audio-1.5-tts", voice: "zh_warm" },
+        },
+      ],
+    },
+  }));
+  const claudeToolStart = claudeActions?.find((a) => a.type === "tool_start");
+  assert.ok(claudeToolStart, "Expected tool_start action from Claude stream-json assistant tool_use");
+  const parsedClaudeIn = JSON.parse(claudeToolStart.input);
+  assert.equal(parsedClaudeIn.text, claudeLongScript);
+  assert.equal(parsedClaudeIn.model, "seed-audio-1.5-tts");
+
+  // 9) Transient HTTP 503 poll failure followed by in_progress recovery does NOT misreport video failure
+  const pollRecoverRun = {
+    id: "run-vid-poll-recover",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 30_000,
+    tools: [
+      {
+        id: "vq1",
+        name: "keyline_generate_video",
+        input: JSON.stringify({ prompt: "海浪延时", model: "seedance-2.6" }),
+        output: JSON.stringify({ status: "queued", jobId: "vid-job-503", model: "seedance-2.6" }),
+        status: "completed",
+      },
+      {
+        id: "vp503",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-503", mediaKind: "video" }),
+        error: "Keyline 媒体生成请求失败（HTTP 503）。",
+        status: "failed",
+      },
+      {
+        id: "vp2",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-503", mediaKind: "video" }),
+        output: JSON.stringify({ status: "in_progress", jobId: "vid-job-503", mediaKind: "video", model: "seedance-2.6" }),
+        status: "completed",
+      },
+    ],
+    artifacts: [],
+  };
+  const pollRecoverTrace = buildRunExecutionTrace(pollRecoverRun);
+  assert.equal(
+    summarizeExecutionTrace(pollRecoverRun, pollRecoverTrace, 30_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+  // Even before the follow-up poll succeeds, a transient poll failure after queued submit does not claim video failed
+  const pollTransientOnlyRun = { ...pollRecoverRun, tools: pollRecoverRun.tools.slice(0, 2) };
+  const pollTransientOnlyTrace = buildRunExecutionTrace(pollTransientOnlyRun);
+  assert.equal(
+    summarizeExecutionTrace(pollTransientOnlyRun, pollTransientOnlyTrace, 20_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+
+  // 10) Bare async video completion without output/artifact must NOT claim delivered ("生成 1 段视频")
+  const unverifiedVideoRun = {
+    id: "run-vid-no-output",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    tools: [{ id: "v-empty", name: "keyline_generate_video", status: "completed" }],
+    artifacts: [],
+  };
+  const unverifiedTrace = buildRunExecutionTrace(unverifiedVideoRun);
+  assert.equal(classifyMediaStepOutcome("completed", unverifiedTrace.steps[0].mediaMeta), "queued");
+  assert.equal(
+    summarizeExecutionTrace(unverifiedVideoRun, unverifiedTrace, 5_000, { includeDuration: false }),
+    "1 段视频排队生成中",
+  );
+
+  // 11) Standalone later-turn HTTP 503 poll summarizes as poll_unavailable, NOT "媒体生成失败"
+  const standalone503Run = {
+    id: "run-poll-503-alone",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 4_000,
+    tools: [
+      {
+        id: "vp503-alone",
+        name: "keyline_get_media_job",
+        input: JSON.stringify({ jobId: "vid-job-503", mediaKind: "video" }),
+        output: JSON.stringify({
+          ok: false,
+          jobId: "vid-job-503",
+          mediaKind: "video",
+          model: "seedance-2.6",
+          status: "poll_unavailable",
+          retryable: true,
+          httpStatus: 503,
+          error: "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。",
+        }),
+        error: "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。",
+        status: "failed",
+      },
+    ],
+    artifacts: [],
+  };
+  const standalone503Trace = buildRunExecutionTrace(standalone503Run);
+  assert.equal(classifyMediaStepOutcome("failed", standalone503Trace.steps[0].mediaMeta, standalone503Trace.steps[0].error), "poll_unavailable");
+  assert.equal(
+    summarizeExecutionTrace(standalone503Run, standalone503Trace, 4_000, { includeDuration: false }),
+    "视频进度暂不可查",
+  );
+
+  // 12) Codex JSONL item.started + item.updated + item.completed persists into SQLite without UNIQUE conflict
+  const sqlDir = mkdtempSync(join(tmpdir(), "keyline-codex-upsert-"));
+  const sqlStore = new AgentStore(join(sqlDir, "db"));
+  try {
+    const r = sqlStore.begin({ requestId: "req-codex-upd", channelId: "channel:general" }, "生成图片");
+    const frames = [
+      JSON.stringify({
+        type: "item.started",
+        item: { id: "ig-sql-1", type: "image_generation_call", prompt: "Glass prism", size: "1024x1024", quality: "high", output_format: "image/png" },
+      }),
+      JSON.stringify({
+        type: "item.updated",
+        item: { id: "ig-sql-1", type: "image_generation_call", prompt: "Glass prism in warm sunlight" },
+      }),
+      JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-sql-1", type: "image_generation_call", status: "completed", saved_path: "/work/prism.png" },
+      }),
+    ];
+    for (const frame of frames) {
+      const actions = parseStructuredCliLine(frame) ?? [];
+      for (const action of actions) {
+        if (action.type === "tool_start") {
+          sqlStore.toolStart(r.id, action.id, action.name, action.label, action.input);
+        } else if (action.type === "tool_end") {
+          sqlStore.toolEnd(r.id, action.id, action.name ?? "image_generation", action.error, action.output, {
+            status: action.status,
+            label: action.label,
+            input: action.input,
+          });
+        }
+      }
+    }
+    const detail = sqlStore.toolExecutionDetail(r.id, "ig-sql-1");
+    const mergedIn = JSON.parse(detail.input);
+    assert.equal(mergedIn.prompt, "Glass prism in warm sunlight");
+    assert.equal(mergedIn.size, "1024x1024");
+    assert.equal(mergedIn.quality, "high");
+    assert.equal(JSON.parse(detail.output).saved_path, "/work/prism.png");
+  } finally {
+    sqlStore.close();
+    rmSync(sqlDir, { recursive: true, force: true });
+  }
+
+  // 13) ACP tool_call_update & Claude reattach tool_result recover tool name BEFORE bounding long output
+  const longMediaText = JSON.stringify({
+    model: "seedream-5.5",
+    summary: "生成图片完整说明字段".repeat(260), // > 7,000 bytes, intentionally no MEDIA_OUTPUT_HINT_RE keys
+    size: "2048x2048",
+  });
+  const acpUpdateLine = JSON.stringify({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      update: {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "acp-media-1",
+        status: "completed",
+        rawOutput: longMediaText,
+      },
+    },
+  });
+  const acpActions = parseStructuredCliLine(acpUpdateLine, {
+    resolveToolName: (id) => (id === "acp-media-1" ? "mcp__keyline__keyline_generate_image" : undefined),
+  });
+  assert.equal(acpActions?.length, 1);
+  assert.equal(JSON.parse(acpActions[0].output).size, "2048x2048");
+  assert.equal(JSON.parse(acpActions[0].output).summary, JSON.parse(longMediaText).summary);
+
+  const claudeReattachLine = JSON.stringify({
+    type: "user",
+    message: {
+      content: [{ type: "tool_result", tool_use_id: "tu_reattach_1", content: longMediaText }],
+    },
+  });
+  const claudeReattachActions = parseStructuredCliLine(claudeReattachLine, {
+    resolveToolName: (id) => (id === "tu_reattach_1" ? "mcp__keyline__keyline_generate_image" : undefined),
+  });
+  assert.equal(claudeReattachActions?.length, 1);
+  assert.equal(JSON.parse(claudeReattachActions[0].output).size, "2048x2048");
+  assert.equal(JSON.parse(claudeReattachActions[0].output).summary, JSON.parse(longMediaText).summary);
+
+  // 14) Codex JSONL item.updated marks isUpdate=true and does NOT promote streamed narration into thinking
+  const updatedActions = parseStructuredCliLine(JSON.stringify({
+    type: "item.updated",
+    item: { id: "ig-upd-live", type: "image_generation_call", prompt: "Updated prism" },
+  }));
+  assert.equal(updatedActions?.[0]?.type, "tool_start");
+  assert.equal(updatedActions?.[0]?.isUpdate, true);
+  const replayWithNarration = parseCliLogsToTrace([
+    {
+      seq: 1,
+      stream: "stdout",
+      createdAt: 1_000,
+      line: JSON.stringify({
+        type: "item.started",
+        item: { id: "ig-nar", type: "image_generation_call", prompt: "Prism", size: "1024x1024" },
+      }),
+    },
+    {
+      seq: 2,
+      stream: "stdout",
+      createdAt: 2_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "msg-1", type: "agent_message", text: "正在继续为您渲染细节。" },
+      }),
+    },
+    {
+      seq: 3,
+      stream: "stdout",
+      createdAt: 3_000,
+      line: JSON.stringify({
+        type: "item.updated",
+        item: { id: "ig-nar", type: "image_generation_call", prompt: "Prism in warm light" },
+      }),
+    },
+    {
+      seq: 4,
+      stream: "stdout",
+      createdAt: 4_000,
+      line: JSON.stringify({
+        type: "item.completed",
+        item: { id: "ig-nar", type: "image_generation_call", status: "completed", saved_path: "/work/prism.png" },
+      }),
+    },
+  ]);
+  assert.equal(
+    replayWithNarration.steps.some((s) => s.kind === "thinking" && s.detail?.includes("正在继续为您渲染细节")),
+    false,
+    "item.updated for an already-started tool must not demote streamed assistant text into thinking",
+  );
+
+  // 15) Paged MatterXray exposes traceStepTimes for ordinary tools + thinking + media tools,
+  //     and both normal & Broker reattach tool_start handlers in engine.ts guard metadata updates
+  const pagedDir = mkdtempSync(join(tmpdir(), "keyline-paged-step-times-"));
+  const pagedStore = new AgentStore(pagedDir);
+  try {
+    const matter = pagedStore.createBackgroundTask({
+      requestId: "req-paged-times-1",
+      title: "分页轨迹时间点测试",
+      text: "查文件并画图",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const r = pagedStore.begin(
+      { requestId: "run-paged-times-1", channelId: "channel:general" },
+      matter.text,
+      matter.id,
+    );
+    pagedStore.event(r.id, "model_request", { ordinal: 1 });
+    pagedStore.thinkingEnd(r.id, 1, "先读取目标文件");
+    pagedStore.toolStart(r.id, "t-read", "read_file", "读取文件", JSON.stringify({ path: "a.ts" }));
+    pagedStore.toolEnd(r.id, "t-read", "read_file", undefined, "ok", { status: "completed" });
+    pagedStore.toolStart(r.id, "t-img", "mcp__keyline__keyline_generate_image", "生成图片", JSON.stringify({ prompt: "cat" }));
+    pagedStore.toolEnd(r.id, "t-img", "mcp__keyline__keyline_generate_image", undefined, JSON.stringify({ model: "seedream-5.5" }), { status: "completed" });
+    pagedStore.finish(r.id, "completed");
+
+    const pagedXray = pagedStore.getMatterXray(matter.id, {});
+    const summary = pagedXray.runsByTask?.[matter.id];
+    assert.ok(summary);
+    assert.equal(summary.tools.length, 0, "Paged xray omits full tools array");
+    assert.equal(summary.traceCount, 3, "traceCount includes 1 thinking + 1 ordinary tool + 1 media tool");
+    assert.equal(summary.traceStepTimes?.length, 3, "traceStepTimes exposes one timestamp per visible step");
+    assert.equal(summary.mediaTools?.length, 1);
+  } finally {
+    pagedStore.close();
+    rmSync(pagedDir, { recursive: true, force: true });
+  }
+
+  const engineSrc = readFileSync(new URL("./engine.ts", import.meta.url), "utf8");
+  const updateGuardMatches = engineSrc.match(/const isMetadataUpdate = Boolean\(event\.isUpdate \|\| toolNamesById\.has\(event\.id\)\);/g) ?? [];
+  assert.ok(updateGuardMatches.length >= 2, "Both live run and Broker reattach tool_start handlers must preserve partial text on metadata updates");
+
+  // 16) P2-1: Still-running tool started before a mid-turn steer stays in tail segment,
+  //     matching filterToolsForSegmentWindow without inflating the prior segment's traceCount
+  const steerDir = mkdtempSync(join(tmpdir(), "keyline-paged-running-steer-"));
+  const steerStore = new AgentStore(steerDir);
+  try {
+    const matter = steerStore.createBackgroundTask({
+      requestId: "req-paged-running-1",
+      title: "运行中工具插话分段测试",
+      text: "查日志并持续运行",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const r = steerStore.begin(
+      { requestId: "run-paged-running-1", channelId: "channel:general" },
+      matter.text,
+      matter.id,
+    );
+    // Bare in-flight model_request without detail or tools must NOT inflate traceCount or expose empty thinking rows
+    const bareMatter = steerStore.createBackgroundTask({
+      requestId: "req-paged-bare-mr",
+      title: "首请求尚无详情测试",
+      text: "刚发起模型请求",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const bareRun = steerStore.begin(
+      { requestId: "run-paged-bare-mr", channelId: "channel:general" },
+      bareMatter.text,
+      bareMatter.id,
+    );
+    steerStore.event(bareRun.id, "model_request", { ordinal: 1 });
+    const bareXray = steerStore.getMatterXray(bareMatter.id, {});
+    assert.equal(bareXray.runsByTask?.[bareMatter.id]?.traceCount, 0, "Bare in-flight model_request must not advertise expandable step count");
+    assert.deepEqual(bareXray.runsByTask?.[bareMatter.id]?.traceStepTimes ?? [], []);
+    const bareDetail = steerStore.runTrace(bareRun.id, { taskId: bareMatter.id });
+    assert.equal(bareDetail.tools.length, 0);
+    assert.equal(bareDetail.thinking?.length ?? 0, 0);
+
+    // 1 completed thinking + 1 completed tool before steer + 1 bare in-flight model_request + 1 still-running tool started before steer
+    steerStore.event(r.id, "model_request", { ordinal: 1 });
+    steerStore.thinkingEnd(r.id, 1, "先读取文件分析");
+    steerStore.toolStart(r.id, "t-done-before", "read_file", "读取文件", JSON.stringify({ path: "a.ts" }));
+    steerStore.toolEnd(r.id, "t-done-before", "read_file", undefined, "ok", { status: "completed" });
+    steerStore.event(r.id, "model_request", { ordinal: 2 });
+    steerStore.toolStart(r.id, "t-still-running", "shell", "运行命令", JSON.stringify({ command: "npm test" }));
+
+    const pagedXray = steerStore.getMatterXray(matter.id, {});
+    const summary = pagedXray.runsByTask?.[matter.id];
+    assert.ok(summary);
+    assert.equal(summary.status, "running");
+    assert.equal(summary.traceCount, 3, "Total traceCount counts visible thinking + completed/running tools, excluding empty model_request");
+    assert.equal(summary.traceStepTimes?.length, 2, "traceStepTimes omits still-running tool timestamp");
+
+    const steerAt = Math.max(...(summary.traceStepTimes ?? [summary.startedAt])) + 50;
+    const adjustedSummary = {
+      ...summary,
+      startedAt: Math.min(summary.startedAt, steerAt - 100),
+      updatedAt: steerAt + 500,
+    };
+    const model = buildMatterThreadModel({
+      matter: {
+        ...pagedXray.matter,
+        task: { ...pagedXray.matter.task, status: "running", updatedAt: steerAt + 500 },
+      },
+      timeline: [
+        {
+          id: "steer-mid-1",
+          kind: "mail",
+          subKind: "boss_instruction",
+          at: steerAt,
+          title: "中途补充要求",
+          body: "把运行中任务的结果也带上",
+          metadata: { deliveryMode: "steer" },
+        },
+      ],
+      rootRunSummary: adjustedSummary,
+      runsByTask: { [matter.id]: adjustedSummary },
+    });
+    const priorSeg = model.entries.find((e) => e.kind === "run_segment");
+    const tailEntry = model.entries.find((e) => e.kind === "root_interim");
+    assert.ok(priorSeg, "Prior segment should exist for completed pre-steer steps");
+    assert.ok(tailEntry?.runSegment, "Tail segment should exist for running tool");
+    assert.equal(priorSeg.segment.traceCount, 2, "Prior segment paged traceCount must be 2 (1 completed thinking + 1 completed tool)");
+    assert.equal(tailEntry.runSegment.traceCount, 1, "Tail segment paged traceCount must be 1 (1 running tool; empty model_request omitted)");
+
+    // Verify exact parity with full-run window filtering
+    const fullRun = steerStore.runTrace(r.id, { taskId: matter.id });
+    assert.ok(fullRun);
+    const priorSteps = filterToolsForSegmentWindow(fullRun.tools, priorSeg.segment.window).length
+      + filterThinkingForSegmentWindow(fullRun.thinking ?? [], priorSeg.segment.window, "running").length;
+    const tailSteps = filterToolsForSegmentWindow(fullRun.tools, tailEntry.runSegment.window).length
+      + filterThinkingForSegmentWindow(fullRun.thinking ?? [], tailEntry.runSegment.window, "running").length;
+    assert.equal(priorSteps, 2);
+    assert.equal(tailSteps, 1);
+  } finally {
+    steerStore.close();
+    rmSync(steerDir, { recursive: true, force: true });
+  }
 });

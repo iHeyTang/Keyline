@@ -50,7 +50,7 @@ export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSa
     tone: "neutral",
     engineHints: {
       codex: "Codex workspace-write · on-request",
-      get claude() { return tr("Claude acceptEdits · 越界/命令需确认", "Claude acceptEdits · Confirm out-of-bounds/commands"); },
+      get claude() { return tr("Claude default · 工作区内放行，越界/命令/外部MCP需确认", "Claude default · Allow workspace edits; confirm out-of-bounds, commands & external MCP"); },
       get other() { return tr("工作区内编辑放行，命令与越界需审批", "Allow workspace edits; commands & out-of-bounds need approval"); },
     },
   },
@@ -62,7 +62,7 @@ export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSa
     tone: "auto",
     engineHints: {
       get codex() { return tr("Codex workspace-write · Keyline 统一安全审查与项目学习", "Codex workspace-write · Unified Keyline safety review & project learning"); },
-      get claude() { return tr("Claude acceptEdits · Keyline 统一安全审查与项目学习", "Claude acceptEdits · Unified Keyline safety review & project learning"); },
+      get claude() { return tr("Claude default · Keyline 统一安全审查与项目学习", "Claude default · Unified Keyline safety review & project learning"); },
       get other() { return tr("Keyline 统一安全审查 · 支持项目级同类放行与动态学习", "Unified Keyline safety review · Supports project grants & adaptive learning"); },
     },
   },

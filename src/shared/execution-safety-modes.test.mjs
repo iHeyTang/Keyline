@@ -24,7 +24,7 @@ test("all 5 execution safety modes are ordered from lowest to highest autonomy w
     assert.ok(meta.description.length > 0);
   }
   assert.match(resolveSafetyModeEngineHint("auto_approve", { preset: "codex", name: "Codex" }), /Keyline 统一安全审查/);
-  assert.match(resolveSafetyModeEngineHint("auto_approve", { preset: "claude", name: "Claude Code" }), /acceptEdits/);
+  assert.match(resolveSafetyModeEngineHint("auto_approve", { preset: "claude", name: "Claude Code" }), /Claude default/);
   assert.match(resolveSafetyModeEngineHint("full_auto", { preset: "gemini", name: "Gemini CLI" }), /免确认/);
 });
 

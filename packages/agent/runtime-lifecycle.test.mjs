@@ -500,3 +500,58 @@ if (args === "--no-auto-update whoami --format json") {
   assert.equal(malformed.status, "unknown");
   assert.doesNotMatch(JSON.stringify([pre, job, post, malformed]), /private@example\.test|hasAccessToken/);
 });
+
+test("RuntimeLifecycleService deduplicates concurrent checkAuthStatus probes and shields cache from stale invalidated probes", async (t) => {
+  const dir = makeTempDir(t, "keyline-auth-dedupe-");
+  const traceFile = join(dir, "invocations.log");
+  const stateFile = join(dir, "auth-state.txt");
+  writeFileSync(stateFile, "logged-in");
+  const command = writeMockRuntime(dir, "grok", `#!/usr/bin/env node
+import { appendFileSync, readFileSync } from "node:fs";
+const trace = ${JSON.stringify(traceFile)};
+const stateFile = ${JSON.stringify(stateFile)};
+const state = readFileSync(stateFile, "utf8").trim();
+appendFileSync(trace, state + "\\n");
+const delayMs = state === "slow-unauth" ? 220 : 60;
+setTimeout(() => {
+  console.log(JSON.stringify({ isAuthenticated: state === "logged-in" }));
+}, delayMs);
+`);
+  const svc = new RuntimeLifecycleService({ dataDir: dir, onProviderUpsert: (input) => input });
+  t.after(() => svc.shutdown());
+  const provider = {
+    id: "rt:grok", preset: "grok", name: "Grok Build", kind: "acp_local",
+    available: true, command, config: {}, createdAt: 1, updatedAt: 1,
+  };
+
+  // Concurrent calls (e.g. Dynamic Island quota + auth polling at the same tick) coalesce into a single CLI spawn
+  const [a, b, c] = await Promise.all([
+    svc.checkAuthStatus(provider, true),
+    svc.checkAuthStatus(provider, false),
+    svc.checkAuthStatus(provider, true),
+  ]);
+  assert.equal(a.status, "authenticated");
+  assert.equal(b.status, "authenticated");
+  assert.equal(c.status, "authenticated");
+  const firstRuns = readFileSync(traceFile, "utf8").trim().split("\n");
+  assert.equal(firstRuns.length, 1, "concurrent checkAuthStatus calls must share one in-flight probe");
+
+  // If invalidateAuthCache happens while a slow probe is in flight, a fresh probe runs and the stale one cannot overwrite cache
+  writeFileSync(stateFile, "slow-unauth");
+  const slowProbe = svc.checkAuthStatus(provider, true);
+  // Wait deterministically until the slow probe process has actually read "slow-unauth"
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const lines = readFileSync(traceFile, "utf8").trim().split("\n");
+    if (lines.includes("slow-unauth")) break;
+    await delay(10);
+  }
+  assert.ok(readFileSync(traceFile, "utf8").includes("slow-unauth"), "slow probe must read slow-unauth before invalidation");
+  writeFileSync(stateFile, "logged-in");
+  svc.invalidateAuthCache(provider.id);
+  const fresh = await svc.checkAuthStatus(provider, false);
+  assert.equal(fresh.status, "authenticated");
+  const stale = await slowProbe;
+  assert.equal(stale.status, "unauthenticated");
+  assert.equal((await svc.checkAuthStatus(provider, false)).status, "authenticated");
+});

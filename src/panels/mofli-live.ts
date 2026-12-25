@@ -107,13 +107,15 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   const petting = new PettingDetector();
   let lastDynamics: MountDynamicsMap = {};
 
-  // Adaptive frame pacing (100% silky active motion, cool ambient idle, never uncapped 120Hz):
-  // - Active interaction / busy scene: ~60fps (16ms)
-  // - Calm ambient breathing: ~30fps (33ms)
-  // - Unfocused in-window interactive companion: ~12fps (84ms)
+  // Adaptive frame pacing (smooth active motion, cool ambient idle, never uncapped 120Hz):
+  // - Direct user interaction (pointer/tap/gaze boost): ~60fps (16ms)
+  // - Ambient busy activity (background task running, no user pointer): ~30fps (33ms)
+  // - Calm ambient breathing: ~20fps (50ms)
+  // - Unfocused in-window interactive companion: ~10fps (100ms)
   const activeFrameMs = 16;
-  const idleFrameMs = 33;
-  const unfocusedFrameMs = 84;
+  const ambientBusyFrameMs = 33;
+  const idleFrameMs = 50;
+  const unfocusedFrameMs = 100;
   const INTERACTION_BOOST_MS = 1600;
 
   if (interactive) {
@@ -234,7 +236,8 @@ export function mountMofliPet(options: MountMofliPetOptions): MountedMofliPet {
   const resolveMinFrameMs = (nowMs: number): number => {
     if (!alwaysOnTopWindow && !isWindowFocused) return unfocusedFrameMs;
     const interacting = pointer !== null || nowMs - lastInteractionMs < INTERACTION_BOOST_MS;
-    if (interacting || currentActivity !== "idle") return activeFrameMs;
+    if (interacting) return activeFrameMs;
+    if (currentActivity !== "idle") return ambientBusyFrameMs;
     return idleFrameMs;
   };
 

@@ -65,6 +65,7 @@ export interface WorkspaceBundle {
   organizations?: Organization[];
   activeOrgId?: string | null;
   channels: Channel[];
+  sideChatChannels?: Channel[];
   agents: AgentProfile[];
   secretaryAgentId?: string;
   providers: RuntimeProviderRecord[];
@@ -100,6 +101,7 @@ export interface WorkspaceOpenTarget {
   settingsPage?: SettingsPageId;
   openRuntimeInstallModal?: boolean;
   channelId?: string;
+  sideChatChannelId?: string;
   agentId?: string;
   taskId?: string;
   approvalId?: string;

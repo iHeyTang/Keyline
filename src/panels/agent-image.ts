@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { WorkspaceFileChunk, WorkspaceFileScope } from "../../packages/agent/protocol.ts";
 import { tr } from "../shared/i18n.ts";
+import { fileManagerName } from "../shared/platform-copy.ts";
 import { fileExtension, inferPreviewMimeType } from "./artifact-preview-model";
 import {
   base64ToBytes,
@@ -23,6 +24,7 @@ export interface WorkspaceFileTarget {
   orgId?: string;
   projectId?: string;
   rootKey?: string;
+  rootPath?: string;
   relativePath: string;
   name: string;
   mimeType: string;
@@ -76,6 +78,7 @@ export function workspaceFileStreamUrl(target: WorkspaceFileTarget): string {
   if (target.orgId) params.set("orgId", target.orgId);
   if (target.projectId) params.set("projectId", target.projectId);
   if (target.rootKey) params.set("rootKey", target.rootKey);
+  if (target.rootPath) params.set("rootPath", target.rootPath);
   params.set("path", target.relativePath);
   if (target.updatedAt) params.set("v", String(target.updatedAt));
   return `${origin}/_ws/${tail}?${params.toString()}`;
@@ -91,13 +94,14 @@ export function workspaceFilePosterUrl(target: WorkspaceFileTarget): string {
   if (target.orgId) params.set("orgId", target.orgId);
   if (target.projectId) params.set("projectId", target.projectId);
   if (target.rootKey) params.set("rootKey", target.rootKey);
+  if (target.rootPath) params.set("rootPath", target.rootPath);
   params.set("path", target.relativePath);
   if (target.updatedAt) params.set("v", String(target.updatedAt));
   return `${origin}/_ws_poster/poster.jpg?${params.toString()}`;
 }
 
 export async function readWorkspaceFileSliceRpc(
-  target: Pick<WorkspaceFileTarget, "scope" | "agentId" | "taskId" | "orgId" | "projectId" | "rootKey" | "relativePath">,
+  target: Pick<WorkspaceFileTarget, "scope" | "agentId" | "taskId" | "orgId" | "projectId" | "rootKey" | "rootPath" | "relativePath">,
   offset = 0,
   length = 256 * 1024,
 ): Promise<WorkspaceFileChunk> {
@@ -110,6 +114,7 @@ export async function readWorkspaceFileSliceRpc(
       ...(target.orgId ? { orgId: target.orgId } : {}),
       ...(target.projectId ? { projectId: target.projectId } : {}),
       ...(target.rootKey ? { rootKey: target.rootKey } : {}),
+      ...(target.rootPath ? { rootPath: target.rootPath } : {}),
       relativePath: target.relativePath,
       offset,
       length,
@@ -211,11 +216,12 @@ export async function readWorkspaceFileBytes(
 ): Promise<Uint8Array> {
   if (!target.size || target.size > MAX_IN_MEMORY_PREVIEW_BYTES) {
     throw new Error(tr(
-      "文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在访达中查看。",
-      "File exceeds the 64 MiB in-browser preview limit. Open it with a system app or reveal it in Finder.",
+      "文件超出 64 MiB 浏览器内存展开上限，请用系统应用打开或在{fm}中查看。",
+      "File exceeds the 64 MiB in-browser preview limit. Open it with a system app or reveal it in {fm}.",
+      { fm: fileManagerName() },
     ));
   }
-  const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
+  const cacheKey = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.rootPath ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
   const hit = artifactBytesCache.get(cacheKey);
   if (hit && hit.size === target.size) {
     artifactBytesCache.delete(cacheKey);

@@ -15,8 +15,8 @@ const WORKSPACE_METHODS = new Set([
   "projects_list", "project_upsert", "projects_reorder", "project_set_archived", "project_delete",
   "project_bootstrap_task", "project_pin_document", "project_wiki_tree", "project_wiki_read", "project_wiki_write",
   "project_wiki_mkdir", "project_wiki_rename", "project_wiki_delete", "project_wiki_promote_doc",
-  "project_wiki_history", "project_wiki_diff", "project_wiki_rollback", "project_wiki_rollback_matter",
-  "project_wiki_audit", "project_wiki_resolve_proposal", "project_wiki_set_protection",
+  "project_wiki_history", "project_wiki_diff", "project_wiki_rollback", "project_wiki_rollback_matter", "project_wiki_rollback_revisions",
+  "project_wiki_audit", "project_wiki_garden", "project_wiki_resolve_proposal", "project_wiki_set_protection",
   "doc_get", "doc_list", "doc_upsert", "doc_revisions", "doc_set_status", "doc_delete",
   "matter_list", "matters_list", "matter_xray", "matter_usage", "matter_create", "matter_instruct", "matter_mark_viewed", "matter_rename",
   "matter_set_disposition", "matter_set_project", "matter_set_owner", "matter_set_safety_mode", "matter_set_reasoning_effort",
@@ -55,6 +55,7 @@ const fields = new Map<string, string[]>([
     "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
     "workRelations", "executionSafetyMode", "reasoningEffort", "attachments"]],
+  ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "agentId", "instruction", "reasoningEffort"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],
 ]);
@@ -62,6 +63,13 @@ const fields = new Map<string, string[]>([
 export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string, unknown> {
   if (!WORKSPACE_METHODS.has(method)) throw new Error("无法远程执行此操作。");
   const args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  if (
+    (method === "workspace_files_list" || method === "workspace_files_search" || method === "workspace_file_read")
+    && typeof args.scope === "string"
+    && args.scope.trim() === "local"
+  ) {
+    throw new Error("浏览本机任意目录仅限在本机桌面端执行。");
+  }
   const allowed = fields.get(method);
   if (!allowed) {
     const { targetDeviceId, sourceDeviceId, userId, serverUrl, connection, attachments, ...payload } = args;

@@ -68,16 +68,33 @@ function TokenBreakdown({ usage, agentsById, providersById }: UsageProps) {
   );
 }
 
+function formatDuration(ms: number): string {
+  const safe = Number.isFinite(ms) ? Math.max(0, ms) : 0;
+  return safe > 0 && safe < 1000 ? tr("< 1 秒", "< 1s") : formatAsyncElapsed(safe);
+}
+
 export function TaskUsageSummary({ usage, ...identities }: UsageProps) {
-  const { durationMs, totalTokens, unreportedRuns } = usage;
+  const { durationMs, humanWaitMs, totalTokens, unreportedRuns } = usage;
   const missingAll = !totalTokens && unreportedRuns > 0;
+  const hasHumanWait = typeof humanWaitMs === "number" && Number.isFinite(humanWaitMs);
   return (
     <>
       <div className="pp-task-preview-totals">
         <div>
           {tr("实际运行", "Active time")}
-          <strong>{durationMs > 0 && durationMs < 1000 ? tr("< 1 秒", "< 1s") : formatAsyncElapsed(durationMs)}</strong>
+          <strong>{formatDuration(durationMs)}</strong>
         </div>
+        {hasHumanWait && (
+          <div
+            title={tr(
+              "审批、决策、接管等需要人工介入时的等待时长（不含正常轮次间隔）",
+              "Time waiting for human approvals, decisions, or takeovers (excludes idle gaps between completed turns)",
+            )}
+          >
+            {tr("等待人工", "Human wait")}
+            <strong>{formatDuration(humanWaitMs)}</strong>
+          </div>
+        )}
         <div>
           {tr("Token 总计", "Total tokens")}
           <strong>{missingAll ? tr("未上报", "Not reported") : <TokenCount value={totalTokens} />}</strong>
@@ -94,19 +111,35 @@ export function TaskUsageSummary({ usage, ...identities }: UsageProps) {
   );
 }
 
+const recentUsageCache = new Map<string, MatterUsage>();
+function rememberUsage(taskId: string, usage: MatterUsage) {
+  recentUsageCache.delete(taskId);
+  recentUsageCache.set(taskId, usage);
+  if (recentUsageCache.size > 64) {
+    const oldest = recentUsageCache.keys().next().value;
+    if (oldest !== undefined) recentUsageCache.delete(oldest);
+  }
+}
+
 function TaskUsage({ taskId, active, ...identities }: UsageIdentities & { taskId: string; active: boolean }) {
-  const [usage, setUsage] = useState<MatterUsage | null>();
+  const [usage, setUsage] = useState<MatterUsage | null | undefined>(() => recentUsageCache.get(taskId));
   useEffect(() => {
+    setUsage(recentUsageCache.get(taskId));
     let disposed = false;
     let timer: number | undefined;
     async function refresh() {
+      if (typeof document !== "undefined" && document.hidden) {
+        if (!disposed && active) timer = window.setTimeout(refresh, 3000);
+        return;
+      }
       try {
         const data = await workspaceRpc<MatterUsage>("matter_usage", { taskId });
         if (disposed) return;
+        if (data) rememberUsage(taskId, data);
         setUsage(data ?? null);
-        if (data && (data.running || active)) timer = window.setTimeout(refresh, 3000);
+        if (data && (data.running || data.waitingForHuman || active)) timer = window.setTimeout(refresh, 3000);
       } catch {
-        if (!disposed) setUsage(null);
+        if (!disposed) setUsage((prev) => prev ?? null);
       }
     }
     void refresh();
@@ -182,7 +215,13 @@ export function TaskRailPreview({
           {subtitle}
         </div>
       )}
-      {open && <TaskUsage taskId={task.id} active={!!matter.hasActiveTaskWork} {...identities} />}
+      {open && (
+        <TaskUsage
+          taskId={task.id}
+          active={!!matter.hasActiveTaskWork || (matter.pendingDecisionCount ?? 0) > 0}
+          {...identities}
+        />
+      )}
       {(quickAction || secondaryAction) && (
         <div className="pp-task-preview-actions">
           {quickAction && (

@@ -6,11 +6,20 @@ import type {
   MatterTimelineItem,
 } from "../../packages/agent/protocol.ts";
 import { tr } from "./i18n.ts";
-import { isSyntheticBossInstructionItem } from "./matter-thread-presentation.ts";
+import {
+  classifyMatterTimelineItem,
+  isSyntheticBossInstructionItem,
+} from "./matter-thread-presentation.ts";
 
 const LEGACY_ATTACHMENT_SUFFIX_RE = /(?:\r?\n){1,2}\[附件[：:][^\]]+\]\s*$/u;
 const LEGACY_ATTACHMENT_ONLY_RE = /^\[附件[：:][^\]]+\]\s*$/u;
 const SYNTHETIC_ATTACHMENT_PROMPT_RE = /^(?:附上\s+.+?，请结合这些文件继续推进。|请结合附件继续推进。)$/u;
+const ALREADY_RESUMED_SUFFIX_RE = /[，,]\s*(?:已自动(?:续跑|唤醒(?:处理|排查)?)|已自动续跑任务)\s*$/u;
+const ASYNC_CMD_LABEL_LINE_RE = /^-\s*任务标签[：:]\s*(.+?)(?:\s*[（(]jobId:[^)）]+[)）])?\s*$/mu;
+const ASYNC_CMD_DURATION_RE = /(?:总耗时|耗时)\s*([^\n，,）)]+)/u;
+const ASYNC_CMD_TIMEOUT_RE = /超过\s*(\d+s)/u;
+const ASYNC_CMD_EXIT_CODE_RE = /(?:exitCode=|退出码\s*)(-?\d+)/u;
+const ASYNC_WAKEUP_LABEL_LINE_RE = /^-\s*监听名称[：:]\s*(.+?)(?:\s*[（(]watchId:[^)）]+[)）])?\s*$/mu;
 
 /**
  * Strips redundant legacy `[附件：...]` suffix or auto-generated attachment placeholder text
@@ -32,6 +41,8 @@ export function stripLegacyAttachmentDisplayText(
   return trimmed.replace(LEGACY_ATTACHMENT_SUFFIX_RE, "").trimEnd();
 }
 
+export type MatterQueuedBadgeTone = "accent" | "warn" | "muted";
+
 export interface MatterQueuedFollowupItem {
   taskId: string;
   followupItemId: string;
@@ -39,6 +50,9 @@ export interface MatterQueuedFollowupItem {
   text: string;
   rawText: string;
   displaySummary: string;
+  expandedDetail?: string;
+  sourceBadge?: { label: string; tone: MatterQueuedBadgeTone };
+  metaHint?: string;
   attachments: Artifact[];
   attachmentNames: string[];
   createdAt: number;
@@ -133,6 +147,176 @@ function buildAttachmentFallbackSummary(attachments: readonly Artifact[], attach
       : tr("附上 {count} 个附件", "{count} attachments", { count: attachmentNames.length });
   }
   return "";
+}
+
+function asTrimmedString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function stripAlreadyResumedSuffix(text: string): string {
+  return text.replace(ALREADY_RESUMED_SUFFIX_RE, "").trim();
+}
+
+function firstNonEmptyLine(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (trimmed) return trimmed;
+  }
+  return "";
+}
+
+function buildSyntheticQueuedPresentation(
+  linkedMail: MatterTimelineItem,
+  rawText: string,
+  followupTitle?: string,
+): {
+  displaySummary: string;
+  sourceBadge: { label: string; tone: MatterQueuedBadgeTone };
+  metaHint?: string;
+  expandedDetail?: string;
+} {
+  const meta = linkedMail.metadata;
+  const triggerKind = asTrimmedString(meta?.triggerKind);
+  const triggerLabel = asTrimmedString(meta?.triggerLabel);
+  const withDetail = (
+    displaySummary: string,
+    sourceBadge: { label: string; tone: MatterQueuedBadgeTone },
+    metaHint?: string,
+  ) => ({
+    displaySummary,
+    sourceBadge,
+    ...(metaHint ? { metaHint } : {}),
+    ...(rawText && rawText !== displaySummary ? { expandedDetail: rawText } : {}),
+  });
+
+  if (triggerKind === "async_command_completed" || rawText.startsWith("【Keyline 异步后台命令完成通知】")) {
+    const rawStatus = asTrimmedString(meta?.asyncCommandStatus);
+    const cmdStatus = rawStatus
+      || (/超时终止/.test(rawText) ? "timed_out" : /执行失败/.test(rawText) ? "failed" : "completed");
+    const sourceBadge: { label: string; tone: MatterQueuedBadgeTone } = cmdStatus === "failed"
+      ? { label: tr("命令失败", "Cmd failed"), tone: "warn" }
+      : cmdStatus === "timed_out"
+        ? { label: tr("命令超时", "Cmd timed out"), tone: "warn" }
+        : { label: tr("命令完成", "Cmd done"), tone: "accent" };
+
+    const cmdLabel = asTrimmedString(meta?.asyncCommandLabel)
+      || rawText.match(ASYNC_CMD_LABEL_LINE_RE)?.[1]?.trim();
+    const cleanedTrigger = triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : undefined;
+    const displaySummary = cmdLabel
+      || cleanedTrigger
+      || (cmdStatus === "failed"
+        ? tr("后台命令执行失败", "Background command failed")
+        : cmdStatus === "timed_out"
+          ? tr("后台命令超时终止", "Background command timed out")
+          : tr("后台命令已完成", "Background command completed"));
+
+    let metaHint: string | undefined;
+    if (cmdLabel) {
+      const metaParts: string[] = [];
+      const exitCode = typeof meta?.asyncCommandExitCode === "number" && Number.isFinite(meta.asyncCommandExitCode)
+        ? meta.asyncCommandExitCode
+        : (() => {
+            const m = (triggerLabel ?? rawText).match(ASYNC_CMD_EXIT_CODE_RE);
+            return m ? Number(m[1]) : undefined;
+          })();
+      if (cmdStatus === "failed" && exitCode !== undefined && Number.isFinite(exitCode)) {
+        metaParts.push(tr("退出码 {code}", "exit {code}", { code: exitCode }));
+      }
+      if (cmdStatus === "timed_out") {
+        const timeoutLimit = (triggerLabel ?? rawText).match(ASYNC_CMD_TIMEOUT_RE)?.[1]?.trim();
+        if (timeoutLimit) {
+          metaParts.push(tr("超过 {limit}", "> {limit}", { limit: timeoutLimit }));
+        }
+      }
+      const duration = (triggerLabel ?? rawText).match(ASYNC_CMD_DURATION_RE)?.[1]?.trim();
+      if (duration) {
+        metaParts.push(tr("耗时 {duration}", "{duration}", { duration }));
+      }
+      if (metaParts.length > 0) {
+        metaHint = metaParts.join(" · ");
+      }
+    }
+
+    return withDetail(displaySummary, sourceBadge, metaHint);
+  }
+
+  if (triggerKind === "async_wakeup_triggered" || rawText.startsWith("【Keyline 长周期异步唤醒通知】")) {
+    const reason = asTrimmedString(meta?.wakeupTriggerReason)
+      || (/超时唤醒/.test(rawText) ? "timeout" : /探测异常/.test(rawText) ? "error_threshold" : undefined);
+    const sourceBadge: { label: string; tone: MatterQueuedBadgeTone } = reason === "timeout"
+      ? { label: tr("监听超时", "Watch timed out"), tone: "warn" }
+      : reason === "error_threshold"
+        ? { label: tr("监听异常", "Watch failed"), tone: "warn" }
+        : { label: tr("异步唤醒", "Auto wake"), tone: "accent" };
+
+    const watchLabel = asTrimmedString(meta?.wakeupWatchLabel)
+      || rawText.match(ASYNC_WAKEUP_LABEL_LINE_RE)?.[1]?.trim();
+    const cleanedTrigger = triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : undefined;
+    const displaySummary = watchLabel
+      || cleanedTrigger
+      || (reason === "timeout" || reason === "error_threshold"
+        ? tr("异步监听异常或超时", "Async watch failed or timed out")
+        : tr("异步监听已命中", "Async watch triggered"));
+
+    return withDetail(displaySummary, sourceBadge);
+  }
+
+  if (triggerKind === "silent_continuity_advance" || meta?.silentContinuity === true) {
+    const nextStepLabel = asTrimmedString(meta?.nextStepLabel);
+    const displaySummary = (triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : "")
+      || (nextStepLabel ? tr("自动继续：{step}", "Continue: {step}", { step: nextStepLabel }) : "")
+      || tr("自动衔接下一步", "Auto-continuing next step");
+    return withDetail(displaySummary, { label: tr("自动衔接", "Auto next"), tone: "muted" });
+  }
+
+  if (triggerKind === "auto_resume_dependency" || triggerKind === "auto_resume_schedule") {
+    const pres = classifyMatterTimelineItem(linkedMail, { rootTaskId: linkedMail.taskId ?? "" });
+    const rawLabel = (pres.kind === "system_notice" ? pres.label : undefined)
+      || triggerLabel
+      || firstNonEmptyLine(rawText)
+      || tr("自动续跑任务", "Auto-resume task");
+    return withDetail(
+      stripAlreadyResumedSuffix(rawLabel) || rawLabel,
+      { label: tr("自动续跑", "Auto resume"), tone: "accent" },
+    );
+  }
+
+  if (triggerKind === "signal_flow_wake") {
+    const displaySummary = (triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : "")
+      || firstNonEmptyLine(rawText)
+      || followupTitle?.trim()
+      || tr("订阅信号已触发", "Signal flow triggered");
+    return withDetail(displaySummary, { label: tr("信号唤醒", "Signal wake"), tone: "accent" });
+  }
+
+  if (triggerKind === "trigger_handoff") {
+    const displaySummary = triggerLabel
+      || firstNonEmptyLine(rawText)
+      || followupTitle?.trim()
+      || tr("伙伴接手处理", "Partner handoff");
+    return withDetail(displaySummary, { label: tr("交接处理", "Handoff"), tone: "accent" });
+  }
+
+  const classified = classifyMatterTimelineItem(linkedMail, { rootTaskId: linkedMail.taskId ?? "" });
+  if (classified.kind === "system_notice") {
+    const tone: MatterQueuedBadgeTone = classified.tone === "warn" || classified.tone === "error"
+      ? "warn"
+      : classified.tone === "accent" || classified.tone === "ready"
+        ? "accent"
+        : "muted";
+    const summary = stripAlreadyResumedSuffix(classified.label) || classified.label;
+    return withDetail(
+      summary,
+      { label: tr("自动续跑", "Auto"), tone },
+      classified.note,
+    );
+  }
+
+  const fallbackSummary = (triggerLabel ? stripAlreadyResumedSuffix(triggerLabel) : "")
+    || firstNonEmptyLine(rawText)
+    || followupTitle?.trim()
+    || tr("系统自动唤醒", "Queued system wakeup");
+  return withDetail(fallbackSummary, { label: tr("自动唤醒", "Auto"), tone: "muted" });
 }
 
 /**
@@ -234,8 +418,15 @@ export function extractMatterQueueDockState(params: {
       linkedMail?.metadata?.emptyText === true,
     ).trim();
     const attachmentSummary = buildAttachmentFallbackSummary(attachments, attachmentNames);
-    const displaySummary = text || attachmentSummary || followup.title?.trim() || tr("排队补充要求", "Queued follow-up");
     const isSynthetic = linkedMail ? isSyntheticBossInstructionItem(linkedMail) : false;
+    const syntheticPresentation = isSynthetic && linkedMail
+      ? buildSyntheticQueuedPresentation(linkedMail, rawText, followup.title)
+      : undefined;
+    const displaySummary = syntheticPresentation?.displaySummary
+      || text
+      || attachmentSummary
+      || followup.title?.trim()
+      || tr("排队补充要求", "Queued follow-up");
     const interveningAgentId = typeof linkedMail?.metadata?.interveningAgentId === "string"
       ? linkedMail.metadata.interveningAgentId
       : undefined;
@@ -250,6 +441,9 @@ export function extractMatterQueueDockState(params: {
         text,
         rawText,
         displaySummary,
+        ...(syntheticPresentation?.expandedDetail ? { expandedDetail: syntheticPresentation.expandedDetail } : {}),
+        ...(syntheticPresentation?.sourceBadge ? { sourceBadge: syntheticPresentation.sourceBadge } : {}),
+        ...(syntheticPresentation?.metaHint ? { metaHint: syntheticPresentation.metaHint } : {}),
         attachments,
         attachmentNames,
         createdAt,

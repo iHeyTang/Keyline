@@ -6,7 +6,9 @@ import { describe, it } from "node:test";
 import { AgentEngine } from "./engine.ts";
 import {
   buildFailoverHandoffPrompt,
+  describeFailoverReason,
   isFailoverEligibleError,
+  isProviderWideFailoverError,
   resolveProviderChain,
 } from "./runtime-failover.ts";
 import { RuntimePoolScheduler } from "./runtime-pool.ts";
@@ -129,7 +131,23 @@ describe("runtime failover & retry-with-runtime", () => {
     assert.equal(isFailoverEligibleError("HTTP 429 Too Many Requests: rate limit exceeded"), true);
     assert.equal(isFailoverEligibleError("Unauthorized: invalid api key"), true);
     assert.equal(isFailoverEligibleError("spawn codex ENOENT"), true);
+    assert.equal(
+      isFailoverEligibleError("Antigravity 执行器初始化失败，模型表未就绪（unknown model key MODEL_PLACEHOLDER_M535: model not found）。"),
+      true,
+    );
+    assert.equal(isFailoverEligibleError("Unknown model ID: gemini-4-neon-xhigh"), true);
     assert.equal(isFailoverEligibleError("SyntaxError in user code"), false);
+    assert.equal(
+      isProviderWideFailoverError("Antigravity 执行器初始化失败，模型表未就绪（unknown model key MODEL_PLACEHOLDER_M535: model not found）。"),
+      false,
+    );
+    assert.equal(
+      describeFailoverReason("Antigravity 执行器初始化失败，模型表未就绪（unknown model key MODEL_PLACEHOLDER_M535: model not found）。"),
+      "模型表未就绪或模型不可用",
+    );
+    assert.equal(describeFailoverReason("Unknown model ID: gemini-4-neon-xhigh"), "模型表未就绪或模型不可用");
+    assert.equal(describeFailoverReason("spawn codex ENOENT"), "引擎命令不可用");
+    assert.equal(describeFailoverReason("command not found: agy"), "引擎命令不可用");
 
     const quota = new RuntimeQuotaService({
       getLocalUsageByProvider: () => ({}),
@@ -315,6 +333,108 @@ describe("runtime failover & retry-with-runtime", () => {
           ]);
         }
         assert.equal(engine.runtimeQuota.getQuickHealth(agy).status, quoted ? "ok" : "rate_limited");
+      } finally {
+        await engine.close();
+        store.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
+  for (const scenario of ["transient cold-start recovery", "persistent switch to backup", "persistent no backup"]) {
+    it(`handles Antigravity empty-model-catalog executor warning: ${scenario}`, async () => {
+      const dir = mkdtempSync(join(tmpdir(), "keyline-agy-executor-failover-"));
+      const store = new AgentStore(dir);
+      const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+      try {
+        const counterFile = join(dir, "spawns.txt");
+        writeFileSync(counterFile, "0", "utf8");
+        const warning = "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found\n";
+        const transient = scenario === "transient cold-start recovery";
+        const script = makeMockCli(dir, "mock-agy-executor.mjs", `
+          import { readFileSync, writeFileSync } from "node:fs";
+          import { createInterface } from "node:readline";
+          const counterFile = ${JSON.stringify(counterFile)};
+          const warning = ${JSON.stringify(warning)};
+          const transient = ${JSON.stringify(transient)};
+          const send = (value) => console.log(JSON.stringify(value));
+          if (process.argv.includes("--help")) {
+            console.log("  acp  Agent Client Protocol");
+          } else {
+            const count = Number(readFileSync(counterFile, "utf8").trim() || "0") + 1;
+            writeFileSync(counterFile, String(count), "utf8");
+            const broken = !transient || count === 1;
+            createInterface({ input: process.stdin }).on("line", (line) => {
+              const { id, method, params } = JSON.parse(line);
+              const reply = (payload) => send({ jsonrpc: "2.0", id, ...payload });
+              if (method === "initialize") reply({ result: { protocolVersion: 1 } });
+              else if (method === "session/new") reply({ result: { sessionId: "agy-exec-" + count } });
+              else if (method === "session/set_model") {
+                if (broken) reply({ error: { code: -32602, message: "Unknown model ID: " + params.modelId } });
+                else reply({ result: { currentModelId: params.modelId } });
+              } else if (method === "session/prompt") {
+                const text = broken ? warning : "AGY_RECOVERED";
+                send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: params.sessionId,
+                  update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+                reply({ result: { stopReason: "end_turn" } });
+              } else if (id != null) reply({ result: {} });
+            });
+          }
+        `);
+        const agy = store.workspace.upsertProvider({
+          id: "rt:agy", name: "Antigravity", kind: "cli_process", preset: "agy",
+          command: script, config: {}, available: true,
+        });
+        const backup = store.workspace.upsertProvider({
+          id: "rt:backup", name: "Backup", kind: "cli_process", preset: "custom", available: true,
+          command: makeMockCli(dir, "backup.mjs", `
+            import { readFileSync } from "node:fs";
+            const prompt = readFileSync(0, "utf8");
+            if (!prompt.includes("继续执行")) throw new Error("Missing original task");
+            console.log(prompt.includes("MODEL_PLACEHOLDER_M535") || prompt.includes("failed to construct executor") ? "LEAKED" : "BACKUP_OK");
+          `),
+          config: { promptMode: "stdin" },
+        });
+        if (scenario !== "persistent no backup") {
+          await engine.handle("runtime_pool_settings_update", {
+            engineKey: runtimeEngineKey(agy),
+            failoverPolicy: { backupEngineKeys: [runtimeEngineKey(backup)], reservePercent: 0 },
+          });
+        }
+        const agent = store.workspace.upsertAgent({
+          name: "AGY 空模型表恢复测试", runtimeProviderId: agy.id,
+          runtimeOverride: { model: "gemini-4-neon-xhigh" }, workspacePolicy: "isolated_dir",
+        });
+        const matter = await engine.handle("matter_create", {
+          title: `测试 ${scenario}`, text: "继续执行", ownerAgentId: agent.id,
+        });
+        const deadline = Date.now() + 12_000;
+        let task = store.getMatterXray(matter.task.id).matter.task;
+        while (Date.now() < deadline && !["completed", "failed"].includes(task.status)) {
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          task = store.getMatterXray(matter.task.id).matter.task;
+        }
+        const switches = store.db.prepare("SELECT payload FROM events WHERE kind = 'runtime_failover' AND run_id = ? ORDER BY seq")
+          .all(task.runId).map(({ payload }) => JSON.parse(payload));
+        assert.equal(Number(readFileSync(counterFile, "utf8").trim()), 2, "should spawn once + 1x cold-start retry");
+        assert.equal(engine.runtimeQuota.getQuickHealth(agy).status, "ok", "executor init error must not falsely mark quota rate_limited");
+        if (transient) {
+          assert.equal(task.status, "completed", task.error);
+          assert.equal(task.result.text, "AGY_RECOVERED");
+          assert.deepEqual(switches, []);
+        } else if (scenario === "persistent switch to backup") {
+          assert.equal(task.status, "completed", task.error);
+          assert.equal(task.result.text, "BACKUP_OK");
+          assert.equal(switches.length, 1);
+          assert.equal(switches[0].fromProviderId, agy.id);
+          assert.equal(switches[0].toProviderId, backup.id);
+          assert.equal(switches[0].reason, "模型表未就绪或模型不可用");
+        } else {
+          assert.equal(task.status, "failed");
+          assert.match(task.error, /模型表未就绪.*MODEL_PLACEHOLDER_M535/);
+          assert.ok(!task.result?.text?.includes("failed to construct executor"));
+          assert.deepEqual(switches, []);
+        }
       } finally {
         await engine.close();
         store.close();

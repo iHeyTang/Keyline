@@ -6,6 +6,7 @@ import type {
   RuntimeEngineFailoverPolicy,
   RuntimeKind,
   RuntimeLoginJob,
+  RuntimeLogoutResult,
   RuntimeModelCatalog,
   RuntimePoolStateResponse,
   RuntimePreset,
@@ -18,6 +19,11 @@ import type {
   SystemAssistantState,
 } from "../../packages/agent/protocol.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
+import {
+  formatMediaKindLabel,
+  type MediaCatalogSnapshot,
+  type OfficialMediaKind,
+} from "../../packages/agent/media-provenance.ts";
 import { getEngineFailoverRules } from "../../packages/agent/runtime-failover-policy.ts";
 import {
   canAutoInstallRuntime,
@@ -96,6 +102,37 @@ interface LoginModalTarget {
   entry: RuntimeCatalogEntry;
   provider?: RuntimeProviderRecord;
   codeBuddySite?: "internal" | "external";
+  reauth?: boolean;
+}
+
+interface ResetModalTarget {
+  provider: RuntimeProviderRecord;
+  entry?: RuntimeCatalogEntry;
+  displayTitle: string;
+  alsoLogout: boolean;
+}
+
+interface RemoveModalTarget {
+  provider: RuntimeProviderRecord;
+  entry?: RuntimeCatalogEntry;
+  displayTitle: string;
+  managedInstall: boolean;
+  uninstallManaged: boolean;
+  slotCount: number;
+}
+
+function providerHasConfiguredApiKey(
+  provider: RuntimeProviderRecord,
+  entry?: RuntimeCatalogEntry,
+): boolean {
+  const cfg = provider.config && typeof provider.config === "object"
+    ? provider.config as Record<string, unknown>
+    : {};
+  const env = cfg.env && typeof cfg.env === "object" && !Array.isArray(cfg.env)
+    ? cfg.env as Record<string, unknown>
+    : {};
+  const presetVars = (entry?.multiSlotSpec?.apiKeyPresets ?? []).map((p) => p.apiKeyEnvVar);
+  return presetVars.some((key) => typeof env[key] === "string" && env[key].trim().length > 0);
 }
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -261,6 +298,29 @@ function formatCooldownRemaining(cooldownUntil?: number): string {
   return `${mins}m`;
 }
 
+function formatExternalMediaBadgeTooltip(
+  catalog: MediaCatalogSnapshot,
+  trFn: (zh: string, en: string) => string,
+): string {
+  const parts: string[] = [];
+  const entries: Array<[OfficialMediaKind, { enabled: boolean; models: Array<{ displayName: string }> }]> = [
+    ["image", catalog.images],
+    ["video", catalog.videos],
+    ["music", catalog.music],
+    ["speech", catalog.speech],
+  ];
+  for (const [kind, cat] of entries) {
+    if (!cat.enabled || cat.models.length === 0) continue;
+    const names = cat.models.slice(0, 3).map((m) => m.displayName).join("、");
+    parts.push(`${formatMediaKindLabel(kind, trFn)}（${names}）`);
+  }
+  const summary = parts.join("；");
+  return trFn(
+    `默认走本引擎自身能力；对话中点名 Keyline 提供的媒体模型（${summary}）或本引擎无对应能力时自动调用，共用 Keyline 账号余额。`,
+    `Uses this engine's own defaults first. Naming Keyline media models (${summary}) or requesting a capability this engine lacks automatically calls Keyline Media using your Keyline account balance.`,
+  );
+}
+
 export default function AgentRuntimeSettings({
   pendingLoginRequest,
   onConsumePendingLogin,
@@ -274,6 +334,7 @@ export default function AgentRuntimeSettings({
   const [updatesById, setUpdatesById] = useState<Record<string, RuntimeUpdateInfo>>({});
   const [authById, setAuthById] = useState<Record<string, RuntimeAuthStateInfo>>({});
   const [quotaById, setQuotaById] = useState<Record<string, RuntimeQuotaSnapshot>>({});
+  const [mediaCatalog, setMediaCatalog] = useState<MediaCatalogSnapshot | null>(null);
   const [quotaLoading, setQuotaLoading] = useState(false);
   const [refreshingQuotaId, setRefreshingQuotaId] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -329,6 +390,10 @@ export default function AgentRuntimeSettings({
   const [loginBusy, setLoginBusy] = useState(false);
   const [loginError, setLoginError] = useState("");
   const openedAuthUrlRef = useRef<string>("");
+  const [loggingOutProviderId, setLoggingOutProviderId] = useState<string | null>(null);
+  const [resetTarget, setResetTarget] = useState<ResetModalTarget | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<RemoveModalTarget | null>(null);
+  const [engineActionBusy, setEngineActionBusy] = useState(false);
 
   // Close overflow menu on outside click or Escape
   useEffect(() => {
@@ -386,13 +451,15 @@ export default function AgentRuntimeSettings({
         setQuotaLoading(false);
       });
 
-    const [updates, auths, quotas, nextPool] = await Promise.all([
+    const [updates, auths, quotas, nextPool, nextMedia] = await Promise.all([
       updatesTask,
       authTask,
       quotaTask,
       workspaceRpc<RuntimePoolStateResponse>("runtime_pool_settings_get").catch(() => null),
+      workspaceRpc<MediaCatalogSnapshot>("cloud_media_catalog_get", { force }).catch(() => null),
     ]);
     if (nextPool) setPoolState(nextPool);
+    setMediaCatalog(nextMedia);
     return { updates, auths, quotas };
   }, []);
 
@@ -847,10 +914,14 @@ export default function AgentRuntimeSettings({
     }
   }
 
-  async function openLoginModal(entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord,
-    codeBuddySite: LoginModalTarget["codeBuddySite"] = locale === "en-US" ? "external" : "internal") {
+  async function openLoginModal(
+    entry: RuntimeCatalogEntry,
+    provider?: RuntimeProviderRecord,
+    codeBuddySite: LoginModalTarget["codeBuddySite"] = locale === "en-US" ? "external" : "internal",
+    reauth = false,
+  ) {
     setOpenMenuKey(null);
-    setLoginTarget({ entry, provider, codeBuddySite });
+    setLoginTarget({ entry, provider, codeBuddySite, reauth });
     setLoginJob(null);
     setLoginTerminalCmd(null);
     setLoginError("");
@@ -865,6 +936,7 @@ export default function AgentRuntimeSettings({
           ...(entry.preset === "codebuddy" ? { codeBuddySite } : {}),
           ...(entry.preset === "kimi" ? { kimiRegion: codeBuddySite === "external" ? "global" : "mainland-cn" } : {}),
           ...(provider?.id ? { providerId: provider.id } : {}),
+          ...(reauth ? { reauth: true } : {}),
         });
         setLoginJob(started);
         if (!started.opensBrowser && started.authUrl && openedAuthUrlRef.current !== started.authUrl) {
@@ -886,6 +958,170 @@ export default function AgentRuntimeSettings({
       )
         .then((resolved) => setLoginTerminalCmd(resolved))
         .catch(() => {});
+    }
+  }
+
+  async function launchTerminalLogout(entry: RuntimeCatalogEntry, provider?: RuntimeProviderRecord) {
+    const resolved = await workspaceRpc<{ executable: string; args: string[]; display: string; env?: Record<string, string> }>(
+      "runtime_terminal_login_command",
+      {
+        preset: entry.preset,
+        ...(provider?.id ? { providerId: provider.id } : {}),
+        action: "logout",
+      },
+    );
+    await invoke("agent_runtime_open_terminal_login", {
+      executable: resolved.executable,
+      args: resolved.args,
+      ...(resolved.env && Object.keys(resolved.env).length > 0 ? { env: resolved.env } : {}),
+    });
+  }
+
+  async function logoutProvider(entry: RuntimeCatalogEntry, provider: RuntimeProviderRecord) {
+    setOpenMenuKey(null);
+    setLoggingOutProviderId(provider.id);
+    setError("");
+    setStatus("");
+    try {
+      const res = await workspaceRpc<RuntimeLogoutResult>("runtime_logout", {
+        preset: entry.preset,
+        providerId: provider.id,
+      });
+      if (res.loggedOut) {
+        await load(true, true);
+        setStatus(tr(
+          "已退出「{name}」登录，现在可以重新登录或切换账号。",
+          "Signed out of \"{name}\". You can now sign in again or switch accounts.",
+          { name: entry.shortName },
+        ));
+      } else if (res.requiresTerminal) {
+        await launchTerminalLogout(entry, provider);
+        setStatus(tr(
+          "已为你打开终端，请在终端内输入 /logout 或按提示退出「{name}」登录，完成后点击「重新检测」。",
+          "Opened a terminal to sign out of \"{name}\". Run /logout (or follow the prompt), then click \"Rescan\".",
+          { name: entry.shortName },
+        ));
+      }
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setLoggingOutProviderId((curr) => (curr === provider.id ? null : curr));
+    }
+  }
+
+  async function confirmResetEngine() {
+    if (!resetTarget || engineActionBusy) return;
+    setEngineActionBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const res = await workspaceRpc<{
+        provider: RuntimeProviderRecord;
+        resetSessionCount: number;
+        logoutResult?: RuntimeLogoutResult;
+        logoutError?: string;
+      }>("runtime_engine_reset", {
+        providerId: resetTarget.provider.id,
+        logout: resetTarget.alsoLogout,
+      });
+      const name = resetTarget.displayTitle;
+      const entry = resetTarget.entry;
+      const provider = resetTarget.provider;
+      setResetTarget(null);
+      await load(true, true);
+      if (res.logoutResult?.requiresTerminal && entry) {
+        await launchTerminalLogout(entry, provider).catch(() => {});
+        setStatus(tr(
+          "已重置「{name}」配置与活跃会话；已打开终端以便执行 /logout 退出账号。",
+          "Reset \"{name}\" configuration and active sessions; opened a terminal so you can run /logout.",
+          { name },
+        ));
+      } else if (res.logoutError) {
+        setStatus(tr(
+          "已重置「{name}」配置与活跃会话（退出登录未完成：{err}）。",
+          "Reset \"{name}\" configuration and active sessions (sign-out incomplete: {err}).",
+          { name, err: res.logoutError },
+        ));
+      } else if (res.logoutResult?.loggedOut) {
+        setStatus(tr(
+          "已重置「{name}」配置、清除活跃会话并退出当前登录。",
+          "Reset \"{name}\" configuration, cleared active sessions, and signed out.",
+          { name },
+        ));
+      } else {
+        setStatus(tr(
+          "已重置「{name}」配置并清除活跃会话。",
+          "Reset \"{name}\" configuration and cleared active sessions.",
+          { name },
+        ));
+      }
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setEngineActionBusy(false);
+    }
+  }
+
+  async function confirmRemoveEngine() {
+    if (!removeTarget || engineActionBusy) return;
+    setEngineActionBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const res = await workspaceRpc<{
+        removedIds: string[];
+        migratedAgentCount: number;
+        uninstalled: boolean;
+        dismissed: boolean;
+      }>("runtime_engine_remove", {
+        providerId: removeTarget.provider.id,
+        uninstallManaged: removeTarget.managedInstall && removeTarget.uninstallManaged,
+      });
+      const name = removeTarget.displayTitle;
+      setRemoveTarget(null);
+      await load(true, true);
+      const parts: string[] = [
+        res.uninstalled
+          ? tr("已卸载并移除「{name}」", "Uninstalled and removed \"{name}\"", { name })
+          : tr("已移除「{name}」", "Removed \"{name}\"", { name }),
+      ];
+      if (res.migratedAgentCount > 0) {
+        parts.push(tr(
+          "并将 {count} 位伙伴自动迁移至其他可用引擎",
+          "and migrated {count} partner(s) to another available runtime",
+          { count: res.migratedAgentCount },
+        ));
+      }
+      setStatus(`${parts.join("，")}。`);
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setEngineActionBusy(false);
+    }
+  }
+
+  async function restoreCatalogEngine(entry: RuntimeCatalogEntry) {
+    setOpenMenuKey(null);
+    setBusy(true);
+    setError("");
+    setStatus("");
+    try {
+      const res = await workspaceRpc<{ restored: boolean; provider?: RuntimeProviderRecord }>(
+        "runtime_engine_restore",
+        { preset: entry.preset },
+      );
+      if (res.restored) {
+        await load(true, true);
+        setStatus(tr("已重新接入「{name}」。", "Reconnected \"{name}\".", { name: entry.shortName }));
+      } else if (canAutoInstallRuntime(entry, windows)) {
+        startInstallOrUpgrade(entry);
+      } else {
+        openCatalogPathModal(entry);
+      }
+    } catch (failure) {
+      setError(errorMessage(failure));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1099,8 +1335,8 @@ export default function AgentRuntimeSettings({
     setBusy(true);
     setError("");
     try {
-      await workspaceRpc("runtime_provider_delete", { id });
-      await load();
+      await workspaceRpc("runtime_engine_remove", { providerId: id, uninstallManaged: false });
+      await load(true, true);
     } catch (failure) {
       setError(errorMessage(failure));
     } finally {
@@ -1441,6 +1677,7 @@ export default function AgentRuntimeSettings({
               text: [`${sourceText} → ${chainText}`, statusText].filter(Boolean).join(" · "),
             };
           });
+
           const failoverRow = (
             <div className="rt-engine-failover-row">
               <div className="rt-engine-failover-copy">
@@ -1659,6 +1896,7 @@ export default function AgentRuntimeSettings({
                   provider={provider}
                   quota={quota}
                   auth={authById[provider.id]}
+                  mediaCatalog={mediaCatalog}
                   busy={refreshing || scanning || quotaLoading}
                   onRefresh={refreshBuiltin}
                   resetText={formatQuotaResetTime(quota?.windows[0]?.resetsAt)}
@@ -1669,12 +1907,31 @@ export default function AgentRuntimeSettings({
             );
           }
 
+          const supportsKeylineMedia = Boolean(
+            mediaCatalog?.available && (!catalogEntry || catalogEntry.supportsMcp),
+          );
+          const externalMediaBadge = supportsKeylineMedia && mediaCatalog ? (
+            <Tooltip
+              content={formatExternalMediaBadgeTooltip(mediaCatalog, tr)}
+              placement="up"
+              renderAnchor={(props) => (
+                <span {...props} className="rt-badge" data-tone="muted">
+                  {tr("可点名 Keyline 媒体", "Keyline Media")}
+                </span>
+              )}
+            />
+          ) : null;
+
           // ---- Single-slot engine card (clean original layout + optional multi-slot trigger) ----
           if (!group.hasMultiSlots) {
             const authInfo = authById[provider.id];
             const quota = quotaById[provider.id];
             const runtimeState = poolState?.slotStates[provider.id];
             const isUnauthenticated = provider.available && authInfo?.status === "unauthenticated";
+            const hasApiKeyPresets = (multiSlotSpec.apiKeyPresets?.length ?? 0) > 0;
+            const hasApiKeyConfigured = providerHasConfiguredApiKey(provider, catalogEntry);
+            const needsApiKeySetup = Boolean(provider.available && catalogEntry && !catalogEntry.authSpec && hasApiKeyPresets && !hasApiKeyConfigured);
+            const isManagedInstall = Boolean(runtimeState?.managedInstall);
             const isLimitAlert = Boolean(quota?.limitReached || quota?.rateLimitAlert || runtimeState?.status === "rate_limited");
             const isRefreshingQuota = refreshingQuotaId === provider.id;
             const usagePageUrl = quota?.usagePageUrl ?? catalogEntry?.usagePageUrl;
@@ -1705,6 +1962,10 @@ export default function AgentRuntimeSettings({
                     <div className="rt-installed-copy" title={provider.command || undefined}>
                       <div className="rt-installed-title-line">
                         <span className="rt-installed-name">{displayTitle}</span>
+                        {provider.available && hasApiKeyConfigured && (
+                          <span className="rt-badge" data-tone="muted">API Key</span>
+                        )}
+                        {provider.available && externalMediaBadge}
                         {showPlanBadge && quota?.planLabel && (
                           <span
                             className="rt-badge"
@@ -1754,6 +2015,22 @@ export default function AgentRuntimeSettings({
                               onClick={() => { void openLoginModal(catalogEntry, provider); }}
                             >
                               {tr("登录", "Sign In")}
+                            </button>
+                          )}
+                          {needsApiKeySetup && catalogEntry && (
+                            <button
+                              type="button"
+                              className="rt-pill-btn"
+                              data-tone="warn"
+                              disabled={busy}
+                              onClick={() => setSlotEditorTarget({
+                                mode: "edit",
+                                entry: catalogEntry,
+                                provider,
+                                isPrimary: true,
+                              })}
+                            >
+                              {tr("配置 API Key", "Set API Key")}
                             </button>
                           )}
                           {isUpdatingThis ? (
@@ -1877,7 +2154,9 @@ export default function AgentRuntimeSettings({
                                   });
                                 }}
                               >
-                                {tr("编辑默认槽位配置…", "Edit Default Slot…")}
+                                {hasApiKeyPresets
+                                  ? tr("修改 API Key / 配置…", "Edit API Key & Settings…")
+                                  : tr("编辑默认槽位配置…", "Edit Default Slot…")}
                               </button>
                             )}
                             {provider.available && (
@@ -1914,15 +2193,35 @@ export default function AgentRuntimeSettings({
                                 {tr("打开官方用量页 ↗", "Open Official Usage Page ↗")}
                               </button>
                             )}
-                            {provider.available && catalogEntry?.authSpec && !isUnauthenticated && (
-                              <button
-                                type="button"
-                                className="rt-menu-item"
-                                role="menuitem"
-                                onClick={() => { void openLoginModal(catalogEntry, provider); }}
-                              >
-                                {tr("登录 / 重新授权", "Sign In / Re-authorize")}
-                              </button>
+                            {provider.available && catalogEntry?.authSpec && !isUnauthenticated && !hasApiKeyConfigured && (
+                              <>
+                                <button
+                                  type="button"
+                                  className="rt-menu-item"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    void openLoginModal(
+                                      catalogEntry,
+                                      provider,
+                                      locale === "en-US" ? "external" : "internal",
+                                      true,
+                                    );
+                                  }}
+                                >
+                                  {tr("重新授权 / 切换账号", "Re-authorize / Switch Account")}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="rt-menu-item"
+                                  role="menuitem"
+                                  disabled={loggingOutProviderId === provider.id}
+                                  onClick={() => { void logoutProvider(catalogEntry, provider); }}
+                                >
+                                  {loggingOutProviderId === provider.id
+                                    ? tr("正在退出登录…", "Signing out…")
+                                    : tr("退出登录", "Sign Out")}
+                                </button>
+                              </>
                             )}
                             <button
                               type="button"
@@ -1945,19 +2244,57 @@ export default function AgentRuntimeSettings({
                                 {tr("复制路径", "Copy Path")}
                               </button>
                             )}
-                            {!provider.available && (
+                            <div className="rt-menu-sep" role="separator" />
+                            {provider.available ? (
                               <>
-                                <div className="rt-menu-sep" role="separator" />
+                                <button
+                                  type="button"
+                                  className="rt-menu-item"
+                                  role="menuitem"
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    setResetTarget({
+                                      provider,
+                                      entry: catalogEntry,
+                                      displayTitle,
+                                      alsoLogout: false,
+                                    });
+                                  }}
+                                >
+                                  {tr("重置引擎配置…", "Reset Runtime…")}
+                                </button>
                                 <button
                                   type="button"
                                   className="rt-menu-item"
                                   data-tone="danger"
                                   role="menuitem"
-                                  onClick={() => { void removeProvider(provider.id); }}
+                                  onClick={() => {
+                                    setOpenMenuKey(null);
+                                    setRemoveTarget({
+                                      provider,
+                                      entry: catalogEntry,
+                                      displayTitle,
+                                      managedInstall: isManagedInstall,
+                                      uninstallManaged: isManagedInstall,
+                                      slotCount: group.slots.length,
+                                    });
+                                  }}
                                 >
-                                  {tr("移除失效记录", "Remove Unavailable Entry")}
+                                  {isManagedInstall
+                                    ? tr("卸载 / 移除引擎…", "Uninstall / Remove Runtime…")
+                                    : tr("移除引擎…", "Remove Runtime…")}
                                 </button>
                               </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="rt-menu-item"
+                                data-tone="danger"
+                                role="menuitem"
+                                onClick={() => { void removeProvider(provider.id); }}
+                              >
+                                {tr("移除失效记录", "Remove Unavailable Entry")}
+                              </button>
                             )}
                           </div>
                         )}
@@ -2017,6 +2354,7 @@ export default function AgentRuntimeSettings({
                       <span className="rt-badge rt-badge-pool">
                         {tr("{count} 槽位", "{count} slots", { count: group.slots.length })}
                       </span>
+                      {group.slots.some((s) => s.available) && externalMediaBadge}
                       {hasUpdate && updateInfo?.latestVersion && (
                         <span className="rt-badge" data-tone="update">
                           {tr("新版 {version}", "New {version}", { version: updateInfo.latestVersion })}
@@ -2157,6 +2495,45 @@ export default function AgentRuntimeSettings({
                               {tr("复制可执行路径", "Copy Executable Path")}
                             </button>
                           )}
+                          <div className="rt-menu-sep" role="separator" />
+                          <button
+                            type="button"
+                            className="rt-menu-item"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuKey(null);
+                              setResetTarget({
+                                provider,
+                                entry: catalogEntry,
+                                displayTitle,
+                                alsoLogout: false,
+                              });
+                            }}
+                          >
+                            {tr("重置默认槽位配置…", "Reset Default Slot…")}
+                          </button>
+                          <button
+                            type="button"
+                            className="rt-menu-item"
+                            data-tone="danger"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenMenuKey(null);
+                              const managedInstall = Boolean(poolState?.slotStates[provider.id]?.managedInstall);
+                              setRemoveTarget({
+                                provider,
+                                entry: catalogEntry,
+                                displayTitle,
+                                managedInstall,
+                                uninstallManaged: managedInstall,
+                                slotCount: group.slots.length,
+                              });
+                            }}
+                          >
+                            {poolState?.slotStates[provider.id]?.managedInstall
+                              ? tr("卸载 / 移除整个引擎…", "Uninstall / Remove Runtime…")
+                              : tr("移除整个引擎…", "Remove Runtime…")}
+                          </button>
                         </div>
                       )}
                     </div>
@@ -2321,18 +2698,44 @@ export default function AgentRuntimeSettings({
                                         });
                                       }}
                                     >
-                                      {tr("编辑槽位配置…", "Edit Slot…")}
+                                      {slotAuthMode === "api_key" || (isPrimary && (multiSlotSpec.apiKeyPresets?.length ?? 0) > 0)
+                                        ? tr("修改 API Key / 槽位配置…", "Edit API Key & Slot…")
+                                        : tr("编辑槽位配置…", "Edit Slot…")}
                                     </button>
                                   )}
                                   {slot.available && catalogEntry?.authSpec && slotAuthMode !== "api_key" && (
-                                    <button
-                                      type="button"
-                                      className="rt-menu-item"
-                                      role="menuitem"
-                                      onClick={() => { void openLoginModal(catalogEntry, slot); }}
-                                    >
-                                      {tr("登录 / 重新授权", "Sign In / Re-authorize")}
-                                    </button>
+                                    <>
+                                      <button
+                                        type="button"
+                                        className="rt-menu-item"
+                                        role="menuitem"
+                                        onClick={() => {
+                                          void openLoginModal(
+                                            catalogEntry,
+                                            slot,
+                                            locale === "en-US" ? "external" : "internal",
+                                            !slotUnauth,
+                                          );
+                                        }}
+                                      >
+                                        {slotUnauth
+                                          ? tr("登录授权", "Sign In")
+                                          : tr("重新授权 / 切换账号", "Re-authorize / Switch Account")}
+                                      </button>
+                                      {!slotUnauth && (
+                                        <button
+                                          type="button"
+                                          className="rt-menu-item"
+                                          role="menuitem"
+                                          disabled={loggingOutProviderId === slot.id}
+                                          onClick={() => { void logoutProvider(catalogEntry, slot); }}
+                                        >
+                                          {loggingOutProviderId === slot.id
+                                            ? tr("正在退出登录…", "Signing out…")
+                                            : tr("退出登录", "Sign Out")}
+                                        </button>
+                                      )}
+                                    </>
                                   )}
                                   {slot.available && (
                                     <button
@@ -2501,6 +2904,7 @@ export default function AgentRuntimeSettings({
             <div className="rt-catalog-grid">
               {visibleCatalog.map((entry) => {
                 const existing = configuredByKey.get(entry.id) ?? configuredByKey.get(`preset:${entry.preset}`);
+                const isDismissed = Boolean(poolState?.dismissedPresets?.includes(entry.preset));
                 const autoInstall = canAutoInstallRuntime(entry, windows);
                 const isInstallingThis = isPresetRunning(installState, entry.preset);
                 const isQueuedThis = isPresetQueued(installState, entry.preset);
@@ -2553,6 +2957,16 @@ export default function AgentRuntimeSettings({
                           >
                             {tr("安装失败", "Install Failed")}
                           </button>
+                        ) : isDismissed ? (
+                          <button
+                            type="button"
+                            className="rt-pill-btn"
+                            data-tone="primary"
+                            disabled={busy}
+                            onClick={() => { void restoreCatalogEngine(entry); }}
+                          >
+                            {tr("重新接入", "Reconnect")}
+                          </button>
                         ) : autoInstall ? (
                           <button
                             type="button"
@@ -2571,7 +2985,7 @@ export default function AgentRuntimeSettings({
                             {tr("指定路径", "Set Path")}
                           </button>
                         )}
-                        {(!windows || autoInstall) && (
+                        {(!windows || autoInstall || isDismissed) && (
                           <div className="rt-menu-anchor" data-rt-menu-root>
                             <Tooltip content={tr("更多选项", "More options")} placement="down" renderAnchor={(props) => (
                               <button
@@ -2588,7 +3002,17 @@ export default function AgentRuntimeSettings({
                             )} />
                             {menuOpen && (
                               <div className="rt-menu-popover" role="menu">
-                                {autoInstall && (
+                                {isDismissed && autoInstall && (
+                                  <button
+                                    type="button"
+                                    className="rt-menu-item"
+                                    role="menuitem"
+                                    onClick={() => startInstallOrUpgrade(entry)}
+                                  >
+                                    {tr("重新安装…", "Reinstall…")}
+                                  </button>
+                                )}
+                                {(autoInstall || isDismissed) && (
                                   <button
                                     type="button"
                                     className="rt-menu-item"
@@ -2804,19 +3228,29 @@ export default function AgentRuntimeSettings({
             <>
               {loginTarget.entry.preset === "codebuddy" || loginTarget.entry.preset === "kimi" ? (
                 <Button variant="text" disabled={loginBusy} onClick={() => {
-                  void openLoginModal(loginTarget.entry, loginTarget.provider, loginTarget.codeBuddySite === "internal" ? "external" : "internal");
+                  void openLoginModal(
+                    loginTarget.entry,
+                    loginTarget.provider,
+                    loginTarget.codeBuddySite === "internal" ? "external" : "internal",
+                    true,
+                  );
                 }}>
                   {loginTarget.codeBuddySite === "internal" ? tr("切换到国际站", "Use international site") : tr("切换到国内站", "Use China site")}
                 </Button>
-              ) : <Button variant="text" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry, loginTarget.provider); }}>
-                {tr("改用系统终端", "Use System Terminal Instead")}
-              </Button>}
+              ) : null}
+              {(loginTarget.entry.preset !== "codebuddy" || loginJob?.status === "failed") && (
+                <Button variant="text" onClick={() => { void launchTerminalLoginFallback(loginTarget.entry, loginTarget.provider); }}>
+                  {tr("改用系统终端", "Use System Terminal Instead")}
+                </Button>
+              )}
               <div className="rt-path-modal-spacer" />
               <Button variant="text" onClick={() => { void closeLoginModal(); }}>
                 {tr("关闭", "Close")}
               </Button>
               {loginJob?.status === "failed" && (
-                <Button variant="filled" onClick={() => { void openLoginModal(loginTarget.entry, loginTarget.provider, loginTarget.codeBuddySite); }}>
+                <Button variant="filled" onClick={() => {
+                  void openLoginModal(loginTarget.entry, loginTarget.provider, loginTarget.codeBuddySite, Boolean(loginTarget.reauth));
+                }}>
                   {tr("重试登录", "Retry Sign-In")}
                 </Button>
               )}
@@ -2964,6 +3398,102 @@ export default function AgentRuntimeSettings({
           setStatus(tr("已更新轮换与冷却策略。", "Updated rotation & cooldown policy."));
         }}
       />
+
+      {/* 5. Reset Runtime Confirmation Modal */}
+      <Modal
+        open={Boolean(resetTarget)}
+        className="rt-sheet-modal"
+        title={resetTarget ? tr("重置「{name}」配置", "Reset \"{name}\"", { name: resetTarget.displayTitle }) : ""}
+        description={tr(
+          "将恢复默认路径与预设参数，清空自定义 API Key、环境变量和默认模型覆盖，并重置绑定到该引擎的活跃会话。",
+          "Restores the default path and preset parameters, clears custom API keys, environment variables, and model overrides, and resets active chat sessions bound to this runtime.",
+        )}
+        onCancel={() => { if (!engineActionBusy) setResetTarget(null); }}
+        actions={resetTarget ? (
+          <>
+            <div className="rt-path-modal-spacer" />
+            <Button variant="text" disabled={engineActionBusy} onClick={() => setResetTarget(null)}>
+              {tr("取消", "Cancel")}
+            </Button>
+            <Button variant="filled" disabled={engineActionBusy} onClick={() => { void confirmResetEngine(); }}>
+              {engineActionBusy ? tr("重置中…", "Resetting…") : tr("确认重置", "Reset Runtime")}
+            </Button>
+          </>
+        ) : undefined}
+      >
+        {resetTarget?.entry?.authSpec && resetTarget.provider.available && (
+          <div className="rt-slot-group">
+            <div className="rt-slot-row rt-slot-row-tall">
+              <div className="rt-slot-row-stack">
+                <span className="rt-slot-row-label">{tr("同时退出当前账号登录", "Also sign out of current account")}</span>
+                <span className="rt-slot-row-sub">
+                  {tr("清除本机 CLI 登录态，重置后可重新登录或切换其他账号。", "Clears local CLI sign-in so you can re-authorize or switch accounts.")}
+                </span>
+              </div>
+              <SettingsSwitch
+                aria-label={tr("同时退出当前账号登录", "Also sign out of current account")}
+                checked={resetTarget.alsoLogout}
+                disabled={engineActionBusy}
+                onChange={(e) => setResetTarget((curr) => (curr ? { ...curr, alsoLogout: e.target.checked } : curr))}
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* 6. Remove / Uninstall Runtime Confirmation Modal */}
+      <Modal
+        open={Boolean(removeTarget)}
+        className="rt-sheet-modal"
+        title={removeTarget ? tr("移除「{name}」", "Remove \"{name}\"", { name: removeTarget.displayTitle }) : ""}
+        description={removeTarget
+          ? (removeTarget.slotCount > 1
+            ? tr(
+              "将从 Keyline 移除该引擎及其全部 {count} 个槽位；已绑定的伙伴会自动迁往其他可用引擎或 Keyline AI，之后随时可从下方「可添加的引擎」重新接入。",
+              "Removes this runtime and all {count} of its slots from Keyline. Bound partners migrate automatically to another available runtime or Keyline AI, and you can reconnect it anytime from Available Runtimes.",
+              { count: removeTarget.slotCount },
+            )
+            : tr(
+              "将从 Keyline 移除该引擎；已绑定的伙伴会自动迁往其他可用引擎或 Keyline AI，之后随时可从下方「可添加的引擎」重新接入。",
+              "Removes this runtime from Keyline. Bound partners migrate automatically to another available runtime or Keyline AI, and you can reconnect it anytime from Available Runtimes.",
+            ))
+          : undefined}
+        onCancel={() => { if (!engineActionBusy) setRemoveTarget(null); }}
+        actions={removeTarget ? (
+          <>
+            <div className="rt-path-modal-spacer" />
+            <Button variant="text" disabled={engineActionBusy} onClick={() => setRemoveTarget(null)}>
+              {tr("取消", "Cancel")}
+            </Button>
+            <Button variant="filled" disabled={engineActionBusy} onClick={() => { void confirmRemoveEngine(); }}>
+              {engineActionBusy
+                ? tr("处理中…", "Removing…")
+                : removeTarget.managedInstall && removeTarget.uninstallManaged
+                  ? tr("卸载并移除", "Uninstall & Remove")
+                  : tr("确认移除", "Remove Runtime")}
+            </Button>
+          </>
+        ) : undefined}
+      >
+        {removeTarget?.managedInstall && (
+          <div className="rt-slot-group">
+            <div className="rt-slot-row rt-slot-row-tall">
+              <div className="rt-slot-row-stack">
+                <span className="rt-slot-row-label">{tr("同时卸载 Keyline 托管安装的 CLI", "Also uninstall Keyline-managed CLI")}</span>
+                <span className="rt-slot-row-sub">
+                  {tr("从 Keyline 托管目录中移除该命令行程序，不会影响系统全局安装的其他工具。", "Removes the package from Keyline's managed directory without touching system-wide tools.")}
+                </span>
+              </div>
+              <SettingsSwitch
+                aria-label={tr("同时卸载 Keyline 托管安装的 CLI", "Also uninstall Keyline-managed CLI")}
+                checked={removeTarget.uninstallManaged}
+                disabled={engineActionBusy}
+                onChange={(e) => setRemoveTarget((curr) => (curr ? { ...curr, uninstallManaged: e.target.checked } : curr))}
+              />
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

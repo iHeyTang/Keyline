@@ -907,7 +907,10 @@ export class SkillStore {
     if (!this.skillsDir) throw new Error("当前环境未启用技能目录存储。");
     mkdirSync(this.skillsDir, { recursive: true, mode: 0o700 });
     if (!id) return realpathSync(this.skillsDir);
-    if (builtins.has(id)) throw new Error("内置技能为只读资源，不支持在访达中打开。");
+    if (builtins.has(id)) {
+      const fileManager = process.platform === "darwin" ? "访达" : process.platform === "win32" ? "资源管理器" : "文件管理器";
+      throw new Error(`内置技能为只读资源，不支持在${fileManager}中打开。`);
+    }
     const existing = this.get(id);
     if (!existing) throw new Error("没有找到这个技能。");
     this.ensureSkillDocOnDisk(existing);

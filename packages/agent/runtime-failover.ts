@@ -1,7 +1,8 @@
 import { boundText, type RuntimeProviderRecord } from "./protocol.ts";
 import { detectRateLimitFromErrorText, type RuntimeQuickHealth } from "./runtime-quota.ts";
 
-const AUTH_OR_UNAVAILABLE_RE = /\b(?:401|403|503|529|enoent|not found|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired|overloaded|service unavailable)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用|过载/i;
+const MODEL_OR_EXECUTOR_UNAVAILABLE_RE = /\b(?:failed to construct executor|unknown model(?:\s+(?:key|id))?|model not found)\b|模型表未就绪|执行器初始化失败|模型不可用/i;
+const AUTH_OR_UNAVAILABLE_RE = /\b(?:401|403|503|529|enoent|not found|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired|overloaded|service unavailable|failed to construct executor|unknown model(?:\s+(?:key|id))?)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用|过载|模型表未就绪|执行器初始化失败|模型不可用/i;
 const PROVIDER_WIDE_ERROR_RE = /\b(?:401|403|enoent|command not found|unauthorized|unauthenticated|invalid[_ ]?api[_ ]?key|authentication required|not logged in|session expired)\b|未登录|登录已失效|认证失败|找不到.*命令|引擎不可用/i;
 
 export interface FailoverSwitchInfo {
@@ -49,6 +50,9 @@ export function describeFailoverReason(errorText?: string | null, health?: Runti
   }
   if (errorText && /401|403|unauth|login|未登录|认证/i.test(errorText)) {
     return "登录或认证失效";
+  }
+  if (errorText && MODEL_OR_EXECUTOR_UNAVAILABLE_RE.test(errorText)) {
+    return "模型表未就绪或模型不可用";
   }
   if (errorText && /enoent|not found|找不到/i.test(errorText)) {
     return "引擎命令不可用";

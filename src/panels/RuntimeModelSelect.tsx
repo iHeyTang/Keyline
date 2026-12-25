@@ -1,11 +1,21 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
+  ReasoningEffortLevel,
   RuntimeModelCatalog,
   RuntimeModelOption,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+import {
+  clampReasoningEffortForModel,
+  formatDefaultReasoningEffortLabel,
+  formatReasoningEffortLabel,
+  providerSupportsReasoningEffort,
+  readProviderReasoningEffort,
+  resolveModelReasoningEffortSpec,
+  type ModelReasoningEffortSpec,
+} from "../../packages/agent/reasoning-effort.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
@@ -275,7 +285,9 @@ function RuntimeModelChoices({
         {filteredModels.map((model) => {
           const isSelected = selectedId === model.id;
           const showIdTag = !builtin && model.displayName.toLowerCase() !== model.id.toLowerCase();
-          const isDefaultTag = Boolean(model.isDefault || (catalog?.configuredDefault && catalog.configuredDefault === model.id));
+          const isDefaultTag = catalog?.configuredDefault
+            ? catalog.configuredDefault === model.id
+            : Boolean(model.isDefault);
           return (
             <button
               key={model.id}
@@ -523,11 +535,39 @@ export function RuntimeModelSelect({
   );
 }
 
+export interface RuntimeEngineModelExtras {
+  reasoningEffort?: ReasoningEffortLevel | "";
+}
+
+function buildEffortSelectOptions(params: {
+  spec: ModelReasoningEffortSpec;
+  engineEffort?: ReasoningEffortLevel;
+  locale: "zh" | "en";
+}): Array<{ value: ReasoningEffortLevel | ""; label: string; description?: string }> {
+  const { spec, engineEffort, locale } = params;
+  const defaultLabel = formatDefaultReasoningEffortLabel({
+    engineEffort,
+    modelDefaultEffort: spec.defaultEffort,
+    scope: "partner",
+    locale,
+  });
+  return [
+    { value: "", label: defaultLabel },
+    ...spec.supported.map((level) => ({
+      value: level,
+      label: formatReasoningEffortLabel(level, locale),
+      ...(spec.descriptions?.[level] ? { description: spec.descriptions[level] } : {}),
+    })),
+  ];
+}
+
 function RuntimeEngineModelModal({
   open,
   providers,
   providerId,
   modelId,
+  reasoningEffort = "",
+  showReasoningControl = false,
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
@@ -538,13 +578,21 @@ function RuntimeEngineModelModal({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  reasoningEffort?: ReasoningEffortLevel | "";
+  showReasoningControl?: boolean;
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onApply: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onApply: (
+    nextProviderId: string,
+    nextModelId: string,
+    nextPinProviderSlot?: boolean,
+    extras?: RuntimeEngineModelExtras,
+  ) => void;
   onClose: () => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
     [providers],
@@ -554,6 +602,7 @@ function RuntimeEngineModelModal({
   const [modelByProvider, setModelByProvider] = useState<Record<string, string>>(() => ({
     [providerId]: modelId,
   }));
+  const [pendingEffort, setPendingEffort] = useState<ReasoningEffortLevel | "">(reasoningEffort);
 
   const initialized = useRef(false);
   useEffect(() => {
@@ -571,7 +620,8 @@ function RuntimeEngineModelModal({
     setPendingProviderId(initialId);
     setPendingPinned(pinProviderSlot);
     setModelByProvider(initialId ? { [initialId]: initialId === providerId ? modelId : "" } : {});
-  }, [open, providerId, modelId, pinProviderSlot, externalProviders, pendingProviderId]);
+    setPendingEffort(reasoningEffort);
+  }, [open, providerId, modelId, reasoningEffort, pinProviderSlot, externalProviders, pendingProviderId]);
 
   const engineGroups = useMemo(() => {
     const groups = groupRuntimeProvidersByEngine(externalProviders);
@@ -604,20 +654,45 @@ function RuntimeEngineModelModal({
   const builtin = isKeylineRuntime(pendingProvider);
   const { label: previewModelText, invalid } = runtimeModelChoice(pendingProvider, catalog, pendingModel);
 
+  const pendingEffortSpec = useMemo(() => {
+    if (!pendingProvider) return { supported: [] };
+    return resolveModelReasoningEffortSpec({
+      provider: pendingProvider,
+      modelId: pendingModel || undefined,
+      catalog,
+    });
+  }, [pendingProvider, pendingModel, catalog]);
+
+  const effectivePendingEffort: ReasoningEffortLevel | "" = useMemo(() => {
+    if (!pendingEffort) return "";
+    return clampReasoningEffortForModel(pendingEffort, pendingEffortSpec.supported) ?? "";
+  }, [pendingEffort, pendingEffortSpec.supported]);
+
   const setPendingModel = (nextModel: string) => {
     if (!pendingProvider) return;
     setModelByProvider((prev) => ({ ...prev, [pendingProvider.id]: nextModel }));
   };
 
   const commitSelection = (overrideModel?: string) => {
-    const choice = runtimeModelChoice(pendingProvider, catalog, overrideModel ?? pendingModel);
+    const targetRawModel = overrideModel ?? pendingModel;
+    const choice = runtimeModelChoice(pendingProvider, catalog, targetRawModel);
     if (!pendingProvider || (builtin && !pendingProvider.available) || choice.invalid) return;
     const isMulti = Boolean(pendingGroup?.hasMultiSlots);
     const bindOnly = isBindOnlyOAuthSlot(pendingProvider);
     const canUsePool = Boolean(pendingGroup?.hasAutoPool) && !bindOnly;
     const targetId = canUsePool && !pendingPinned ? pendingGroup!.primary.id : pendingProvider.id;
     const nextPinned = isMulti ? (bindOnly || !pendingGroup?.hasAutoPool ? true : pendingPinned) : false;
-    onApply(targetId, choice.id, nextPinned);
+    const commitSpec = resolveModelReasoningEffortSpec({
+      provider: pendingProvider,
+      modelId: choice.id || undefined,
+      catalog,
+    });
+    const nextEffort = !pendingEffort
+      ? ""
+      : (clampReasoningEffortForModel(pendingEffort, commitSpec.supported) ?? "");
+    onApply(targetId, choice.id, nextPinned, {
+      ...(showReasoningControl ? { reasoningEffort: nextEffort } : {}),
+    });
     onClose();
   };
 
@@ -634,6 +709,16 @@ function RuntimeEngineModelModal({
     return providerDisplayLabel(pendingProvider);
   })();
 
+  const pendingEngineEffort = readProviderReasoningEffort(pendingProvider);
+  const effortOptions = buildEffortSelectOptions({
+    spec: pendingEffortSpec,
+    engineEffort: pendingEngineEffort,
+    locale: shortLocale,
+  });
+  const footerAxisSuffix = showReasoningControl && pendingEffortSpec.supported.length > 0 && effectivePendingEffort
+    ? tr(" · 思考：{level}", " · Reasoning: {level}", { level: formatReasoningEffortLabel(effectivePendingEffort, shortLocale) })
+    : "";
+
   return (
     <Modal
       open
@@ -642,13 +727,13 @@ function RuntimeEngineModelModal({
       onCancel={onClose}
       actions={(
         <div className="pp-em-footer">
-          <div className="pp-em-footer-summary" title={`${pendingEngineLabel} · ${previewModelText}`}>
+          <div className="pp-em-footer-summary" title={`${pendingEngineLabel} · ${previewModelText}${footerAxisSuffix}`}>
             <span className="pp-em-footer-icon" aria-hidden="true">
               <RuntimeEngineIcon provider={pendingProvider} size={13} />
             </span>
             <span className="pp-em-footer-engine">{pendingEngineLabel}</span>
             <span className="pp-em-footer-sep" aria-hidden="true">·</span>
-            <span className="pp-em-footer-model">{previewModelText}</span>
+            <span className="pp-em-footer-model">{`${previewModelText}${footerAxisSuffix}`}</span>
           </div>
           <div className="pp-em-footer-actions">
             <Button variant="text" onClick={onClose}>{tr("取消", "Cancel")}</Button>
@@ -813,17 +898,55 @@ function RuntimeEngineModelModal({
             <KeylineAiAccess provider={pendingProvider} onRefresh={() => onDiscoverCli?.()} refreshing={probingCli} />
           )}
           {(!builtin || pendingProvider.available) && (
-            <RuntimeModelChoices
-              key={pendingProvider.id}
-              provider={pendingProvider}
-              value={pendingModel}
-              catalog={catalog}
-              loading={loading}
-              loadFailed={loadFailed}
-              onRefresh={() => fetchCatalog(true)}
-              onSelect={setPendingModel}
-              onCommit={commitSelection}
-            />
+            <>
+              <RuntimeModelChoices
+                key={pendingProvider.id}
+                provider={pendingProvider}
+                value={pendingModel}
+                catalog={catalog}
+                loading={loading}
+                loadFailed={loadFailed}
+                onRefresh={() => fetchCatalog(true)}
+                onSelect={setPendingModel}
+                onCommit={commitSelection}
+              />
+              {showReasoningControl && providerSupportsReasoningEffort(pendingProvider) && (
+                <div className="pp-em-axis-bar">
+                  {pendingEffortSpec.supported.length > 0 ? (
+                    <>
+                      <div className="pp-em-axis-copy">
+                        <span className="pp-em-axis-label">{tr("思考深度", "Reasoning Effort")}</span>
+                        <span className="pp-em-axis-hint">
+                          {tr("默认沿用模型原生设置", "Uses the model's native default")}
+                        </span>
+                      </div>
+                      <CapsuleSelect
+                        className="pp-set-select pp-em-axis-select"
+                        variant="compact"
+                        aria-label={tr("思考深度", "Reasoning Effort")}
+                        selectedLabel={effortOptions.find((o) => o.value === effectivePendingEffort)?.label ?? effortOptions[0]!.label}
+                        value={effectivePendingEffort}
+                        onChange={(e) => setPendingEffort(e.target.value as ReasoningEffortLevel | "")}
+                      >
+                        {effortOptions.map((opt) => (
+                          <option
+                            key={opt.value || "default"}
+                            value={opt.value}
+                            data-description={opt.description}
+                          >
+                            {opt.label}
+                          </option>
+                        ))}
+                      </CapsuleSelect>
+                    </>
+                  ) : (
+                    <span className="pp-em-axis-muted">
+                      {tr("当前所选模型不支持独立调节思考深度", "Independent reasoning effort is not supported by the selected model")}
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -835,6 +958,8 @@ export function RuntimeEngineModelField({
   providers,
   providerId,
   modelId,
+  reasoningEffort = "",
+  showReasoningControl = false,
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
@@ -844,13 +969,21 @@ export function RuntimeEngineModelField({
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  reasoningEffort?: ReasoningEffortLevel | "";
+  showReasoningControl?: boolean;
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
-  onChange: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onChange: (
+    nextProviderId: string,
+    nextModelId: string,
+    nextPinProviderSlot?: boolean,
+    extras?: RuntimeEngineModelExtras,
+  ) => void;
   onStaleModel?: (id: string | null) => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, locale } = useI18n();
+  const shortLocale: "zh" | "en" = locale.startsWith("en") ? "en" : "zh";
   const [open, setOpen] = useState(false);
   const externalProviders = useMemo(
     () => providers.filter(isExternalRuntimeProvider),
@@ -907,8 +1040,21 @@ export function RuntimeEngineModelField({
 
   const ready = selectedProvider ? isRuntimeProviderReady(selectedProvider) : false;
   const ver = selectedProvider && !builtin ? compactEngineVersion(selectedProvider.detectedVersion) : "";
+  const selectedEffortSpec: ModelReasoningEffortSpec = selectedProvider
+    ? resolveModelReasoningEffortSpec({
+        provider: selectedProvider,
+        modelId: choice.id || undefined,
+        catalog,
+      })
+    : { supported: [] };
+  const effectiveEffort: ReasoningEffortLevel | "" = reasoningEffort
+    ? (clampReasoningEffortForModel(reasoningEffort, selectedEffortSpec.supported) ?? "")
+    : "";
+  const effortSummarySuffix = showReasoningControl && effectiveEffort
+    ? tr(" · 思考：{level}", " · Reasoning: {level}", { level: formatReasoningEffortLabel(effectiveEffort, shortLocale) })
+    : "";
   const modelText = selectedProvider
-    ? choice.label
+    ? `${choice.label}${effortSummarySuffix}`
     : tr("选择执行引擎与模型", "Choose a runtime and model");
 
   const isMultiSlot = Boolean(selectedGroup?.hasMultiSlots);
@@ -992,6 +1138,8 @@ export function RuntimeEngineModelField({
           providers={externalProviders}
           providerId={selectedProvider?.id ?? ""}
           modelId={selectedProvider ? modelId : ""}
+          reasoningEffort={effectiveEffort}
+          showReasoningControl={showReasoningControl}
           pinProviderSlot={pinProviderSlot}
           probingCli={probingCli}
           onDiscoverCli={onDiscoverCli}

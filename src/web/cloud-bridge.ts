@@ -6,7 +6,13 @@ import { readChallenge, type HumanAnswer, type HumanChallenge } from "../../pack
 import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { DEFAULT_CHANNEL_ID, MAX_UPLOAD_BYTES, type RunTrace, type Snapshot } from "../../packages/agent/protocol.ts";
 import { consumeDeviceLink } from "./services-link.ts";
-import { deviceDisplayName, isDesktopWorkstationDevice } from "../shared/cloud-presentation.ts";
+import {
+  deviceDisplayName,
+  FREE_REMOTE_ACCESS_CAPABILITY,
+  isDesktopWorkstationDevice,
+  isPersonalCloudWorkspaceRpc,
+  personalCloudFileTransferMessage,
+} from "../shared/cloud-presentation.ts";
 import { getLocale, tr } from "../shared/i18n.ts";
 
 export interface CloudUser {
@@ -187,7 +193,7 @@ async function rawRequest<T>(
     headers.set("X-Keyline-Client-Kind", "web");
   }
   if (!headers.has("X-Keyline-Client-Version")) {
-    headers.set("X-Keyline-Client-Version", "web-0.4.4");
+    headers.set("X-Keyline-Client-Version", "web-0.4.5");
   }
   if (!headers.has("X-Keyline-Protocol-Version")) {
     headers.set("X-Keyline-Protocol-Version", "2");
@@ -270,6 +276,7 @@ export class CloudWebBridge {
   private workstationEpoch = 0;
   private bundleSequence = 0;
   private personalCloudEnabled?: boolean;
+  private freeRemoteAccess = false;
   private accessRequest = 0;
   private accessFailed = false;
   private accessTimer?: number;
@@ -284,7 +291,8 @@ export class CloudWebBridge {
   private peerRefresh?: number;
   private readonly peers = new WorkspacePeers({
     create: browserRtc,
-    allowed: () => !!this.session && this.ws?.readyState === 1 && this.personalCloudEnabled === true
+    allowed: () => !!this.session && this.ws?.readyState === 1
+      && (this.personalCloudEnabled === true || this.supportsFreeRemoteAccess())
       && typeof globalThis.RTCPeerConnection === "function",
     signal: frame => {
       if (this.ws?.readyState !== 1) return false;
@@ -421,10 +429,15 @@ export class CloudWebBridge {
     return "keyline_web_workstation_v1:" + this.session?.user.id;
   }
 
+  private supportsFreeRemoteAccess(): boolean {
+    return this.meta?.capabilities?.includes(FREE_REMOTE_ACCESS_CAPABILITY) === true || this.freeRemoteAccess;
+  }
+
   // Remember the target per tab and account. Presence updates must never redirect a task.
   private resetWorkstation(): void {
     this.accessRequest++;
     this.personalCloudEnabled = undefined;
+    this.freeRemoteAccess = false;
     this.accessFailed = false;
     if (this.accessTimer !== undefined) window.clearTimeout(this.accessTimer);
     this.accessTimer = undefined;
@@ -483,7 +496,7 @@ export class CloudWebBridge {
   }
 
   selectWorkstation(deviceId: string): void {
-    if (this.personalCloudEnabled === false || !this.session || !this.meta?.capabilities?.includes("workspace_device.v1")) return;
+    if ((this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess()) || !this.session || !this.meta?.capabilities?.includes("workspace_device.v1")) return;
     const selected = this.devices.find(d => d.deviceId === deviceId && isDesktopWorkstationDevice(d));
     if (!selected || this.workstationId === selected.deviceId) return;
     this.resetWorkspaceReads();
@@ -493,9 +506,10 @@ export class CloudWebBridge {
   }
 
   private getWorkstation(): Pick<CloudBridgeSnapshot, "workstation" | "workstationState" | "lastRecordAt"> {
+    const freeRemote = this.supportsFreeRemoteAccess();
     // Keep the account, devices and inbound shares available even without a paid workstation.
-    if (this.personalCloudEnabled === false) return { workstation: null, workstationState: "inactive" };
-    if (this.session && this.meta?.capabilities?.includes("personal_cloud.v1") && !this.personalCloudEnabled) {
+    if (this.personalCloudEnabled === false && !freeRemote) return { workstation: null, workstationState: "inactive" };
+    if (this.session && this.meta?.capabilities?.includes("personal_cloud.v1") && !this.personalCloudEnabled && !freeRemote) {
       return { workstation: null, workstationState: this.accessFailed ? "entitlementError" : "loading" };
     }
     if (!this.deviceListLoaded) {
@@ -601,6 +615,7 @@ export class CloudWebBridge {
       devices,
       supportsDeviceRemarks: this.supportsDeviceRemarks,
       personalCloudEnabled: this.personalCloudEnabled,
+      ...(this.supportsFreeRemoteAccess() ? { freeRemoteAccess: true } : {}),
       supportsPersonalSharing: this.meta?.capabilities?.includes("personal_sharing.v1") === true,
       onlineWorkstationCount: onlineWorkstations.length,
       workstationId: workstation?.deviceId,
@@ -653,7 +668,7 @@ export class CloudWebBridge {
     if (enabled === this.personalCloudEnabled && !this.accessFailed) return;
     this.accessFailed = false;
     this.personalCloudEnabled = enabled;
-    if (!enabled) {
+    if (!enabled && !this.supportsFreeRemoteAccess()) {
       this.pendingApprovals = [];
       this.resetWorkspaceReads();
     }
@@ -672,6 +687,7 @@ export class CloudWebBridge {
     if (request !== this.accessRequest) return result;
     if (result.state === "ready") {
       const { cloud, grants } = result.summary;
+      if (cloud.freeRemoteAccess === true) this.freeRemoteAccess = true;
       // A pre-subscription server does not send enabled. Its existing access remains unchanged.
       if (cloud.enabled !== undefined || this.meta?.capabilities?.includes("personal_cloud.v1")) {
         this.applyCloudAccess(cloud.enabled !== false);
@@ -683,7 +699,7 @@ export class CloudWebBridge {
           this.accessTimer = window.setTimeout(() => void this.getEntitlements(), Math.min(delay, 2_147_483_647));
         }
       }
-    } else if (this.personalCloudEnabled === undefined && this.meta?.capabilities?.includes("personal_cloud.v1")) {
+    } else if (this.personalCloudEnabled === undefined && this.meta?.capabilities?.includes("personal_cloud.v1") && !this.supportsFreeRemoteAccess()) {
       this.accessFailed = true;
       this.emitState();
     }
@@ -723,7 +739,7 @@ export class CloudWebBridge {
       deviceName: detectWebDeviceName(),
       platform: detectWebPlatform(),
       arch: "browser",
-      appVersion: "web-0.4.4",
+      appVersion: "web-0.4.5",
       capabilities: {
         supportsWorkstation: false,
         isWebClient: true,
@@ -907,8 +923,13 @@ export class CloudWebBridge {
           snapshot: { messages: [], memory: [], runs: [], tasks: [], approvals: [] },
         } as T;
       }
-      if (this.personalCloudEnabled === false) {
+      if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess()) {
         throw new CloudApiError(tr("远程访问需开通个人云服务。", "Remote access requires personal cloud."), {
+          status: 403, code: "CLOUD_SERVICE_REQUIRED",
+        });
+      }
+      if (this.personalCloudEnabled === false && isPersonalCloudWorkspaceRpc(method, args)) {
+        throw new CloudApiError(personalCloudFileTransferMessage(), {
           status: 403, code: "CLOUD_SERVICE_REQUIRED",
         });
       }
@@ -939,6 +960,13 @@ export class CloudWebBridge {
     const bundleSequence = method === "channel_workspace_bundle" ? ++this.bundleSequence : undefined;
     const { targetDeviceId, ...payload } = args;
     const device = String(targetDeviceId);
+    const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, payload);
+    if (needsPersonalCloud && this.personalCloudEnabled === false) {
+      throw new CloudApiError(personalCloudFileTransferMessage(), {
+        status: 403,
+        code: "CLOUD_SERVICE_REQUIRED",
+      });
+    }
     const relay = async (name: string, data: Record<string, unknown>) => {
       assertCurrent();
       const parameters: Record<string, unknown> = { ...data, targetDeviceId };
@@ -976,7 +1004,10 @@ export class CloudWebBridge {
       }
     };
     let directArgs = payload;
-    const tryDirect = this.peers.isDirect(device) && (!hasLocalFiles(payload.attachments)
+    const allowDirectForRpc = !needsPersonalCloud
+      || this.personalCloudEnabled === true
+      || !this.meta?.capabilities?.includes("personal_cloud.v1");
+    const tryDirect = allowDirectForRpc && this.peers.isDirect(device) && (!hasLocalFiles(payload.attachments)
       || payload.attachments.reduce((n, item) => n + inlineBytes(item), 0) <= MAX_UPLOAD_BYTES);
     if (tryDirect && hasLocalFiles(payload.attachments)) {
       const files = [];
@@ -1017,8 +1048,15 @@ export class CloudWebBridge {
   }
 
   async prepareWorkspaceAttachment(file: Blob, name: string, mimeType: string) {
+    if (this.personalCloudEnabled === false) {
+      throw new CloudApiError(personalCloudFileTransferMessage(), {
+        status: 403,
+        code: "CLOUD_SERVICE_REQUIRED",
+      });
+    }
     const device = this.getWorkstation().workstation;
-    if (device && this.peers.isDirect(device.deviceId) && file.size > 0 && file.size <= MAX_UPLOAD_BYTES) {
+    const allowDirectDraft = this.personalCloudEnabled === true || !this.meta?.capabilities?.includes("personal_cloud.v1");
+    if (allowDirectDraft && device && this.peers.isDirect(device.deviceId) && file.size > 0 && file.size <= MAX_UPLOAD_BYTES) {
       // Drafts are memory-only and scoped to one account and workstation.
       return { stagedAttachmentId: "draft_" + crypto.randomUUID(), name, mimeType, sizeBytes: file.size, localFile: file };
     }
@@ -1036,6 +1074,12 @@ export class CloudWebBridge {
     mimeType: string;
     sizeBytes: number;
   }> {
+    if (this.personalCloudEnabled === false) {
+      throw new CloudApiError(personalCloudFileTransferMessage(), {
+        status: 403,
+        code: "CLOUD_SERVICE_REQUIRED",
+      });
+    }
     const target = this.getWorkstation().workstation;
     if (!target || !target.online) {
       throw new Error(tr("目标电脑当前离线，请打开桌面端 Keyline 后再发送附件。", "The selected computer is offline. Open Keyline Desktop to send attachments."));
@@ -1292,7 +1336,7 @@ export class CloudWebBridge {
     }
 
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.4&protocolVersion=2&conversationPage=1`;
+    const wsUrl = `${proto}//${window.location.host}/v1/ws?token=${encodeURIComponent(active.accessToken)}&clientKind=web&clientVersion=web-0.4.5&protocolVersion=2&conversationPage=1`;
     let socket: WebSocket;
     try {
       socket = new WebSocket(wsUrl);
@@ -1471,6 +1515,9 @@ export class CloudWebBridge {
       return;
     }
     if (type === "welcome") {
+      if (Array.isArray(msg.capabilities) && msg.capabilities.includes(FREE_REMOTE_ACCESS_CAPABILITY)) {
+        this.freeRemoteAccess = true;
+      }
       this.peers.configure(msg);
       if (this.mobileViewer) this.updateViewerMode();
       if (typeof msg.personalCloudEnabled === "boolean") this.applyCloudAccess(msg.personalCloudEnabled);
@@ -1504,7 +1551,7 @@ export class CloudWebBridge {
       return;
     }
 
-    if (this.personalCloudEnabled === false && type !== "device:kicked") return;
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess() && type !== "device:kicked") return;
 
     if (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event")) {
       if (!msg.sourceDeviceId || msg.sourceDeviceId !== this.getWorkstation().workstation?.deviceId) return;

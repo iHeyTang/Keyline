@@ -10,6 +10,7 @@ import {
   PaperclipIcon,
 } from "./MobilePrimitives.tsx";
 import { useMobileDraft } from "./mobile-draft.ts";
+import { normalizeMobileNewTaskProjectId } from "./mobile-helpers.ts";
 import type { MobileTaskPicker } from "./mobile-navigation.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
@@ -31,8 +32,9 @@ export function MobileNewTaskPage({
   const { tr } = useI18n();
   const activeAgents = store.agents.filter((agent) => !agent.archived);
   const activeProjects = store.projects.filter((project) => !project.archived);
-  const { draft, edit, setAttachments, clearSubmitted } = useMobileDraft(store.draftSlot("new", defaultProjectId ?? ""));
-  const { text, attachments, ownerAgentId, projectId = defaultProjectId } = draft;
+  const normalizedDefaultProjectId = normalizeMobileNewTaskProjectId(defaultProjectId);
+  const { draft, edit, setAttachments, clearSubmitted } = useMobileDraft(store.draftSlot("new", normalizedDefaultProjectId ?? ""));
+  const { text, attachments, ownerAgentId, projectId = normalizedDefaultProjectId } = draft;
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);

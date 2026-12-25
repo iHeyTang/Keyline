@@ -213,6 +213,14 @@ export const TurnDetailsButton = memo(function TurnDetailsButton({
                 </span>
               </div>
             )}
+            {details.effortLabel && (
+              <div className="pp-turn-details-row">
+                <span className="pp-turn-details-key">{tr("思考深度", "Reasoning")}</span>
+                <span className="pp-turn-details-val" title={details.effortLabel}>
+                  {details.effortLabel}
+                </span>
+              </div>
+            )}
           </div>
 
           <div className="pp-turn-details-section" data-divided="">

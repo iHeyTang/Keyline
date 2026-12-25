@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { isAbsolute, relative, resolve } from "node:path";
 import { browserToolAccess } from "./mcp/browser-policy.ts";
 import {
   boundText,
@@ -7,9 +9,11 @@ import {
   type ExecutionSafetyMode,
 } from "./protocol.ts";
 import {
+  buildScannableShellTextForClassifier,
   checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
   hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   shouldSplitQaAndRemoval,
   type DestructiveCommandRiskAnalysis,
   type DestructiveCommandRiskLevel,
@@ -19,9 +23,11 @@ import {
 } from "./shell-rm-risk.ts";
 
 export {
+  buildScannableShellTextForClassifier,
   checkShellCommandHardRedline,
   classifyDestructiveCommandRisk,
   hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   shouldSplitQaAndRemoval,
   type DestructiveCommandRiskAnalysis,
   type DestructiveCommandRiskLevel,
@@ -490,7 +496,7 @@ export const SPLIT_NATIVE_QA_REMOVAL_GUIDANCE =
 export function splitNativeQaRemovalRetryNote(
   command: string | readonly unknown[] | undefined,
   mode: ExecutionSafetyMode,
-  opts?: { cwd?: string },
+  opts?: DestructiveCommandRiskOptions,
 ): string | undefined {
   if (mode !== "auto_approve" || !command) return undefined;
   const script = typeof command === "string" ? command : (
@@ -499,13 +505,18 @@ export function splitNativeQaRemovalRetryNote(
     && typeof command[1] === "string" && /^-[a-zA-Z]*c$/.test(command[1])
     && typeof command[2] === "string" ? command[2] : undefined
   );
-  return script && shouldSplitQaAndRemoval(script, opts) ? SPLIT_NATIVE_QA_REMOVAL_GUIDANCE : undefined;
+  if (!script) return undefined;
+  // In aggressive auto_approve mode, only force splitting when the mixed removal is actually
+  // unsafe/unverified (e.g. unverified variable `rm -rf "$OUT"`, core dir wipe, or outside-workspace rm).
+  return shouldSplitQaAndRemoval(script, opts) && hasUnsafeShellRemovalForAutoApprove(script, opts)
+    ? SPLIT_NATIVE_QA_REMOVAL_GUIDANCE
+    : undefined;
 }
 
 export function splitNativeQaRemovalRetryNoteForToolInput(
   rawInput: unknown,
   mode: ExecutionSafetyMode,
-  opts?: { cwd?: string },
+  opts?: DestructiveCommandRiskOptions,
 ): string | undefined {
   const inputCwd = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
     ? (() => {
@@ -515,7 +526,71 @@ export function splitNativeQaRemovalRetryNoteForToolInput(
       })()
     : undefined;
   const cwd = opts?.cwd ?? inputCwd;
-  return splitNativeQaRemovalRetryNote(shellCommandInput(rawInput), mode, cwd ? { cwd } : undefined);
+  return splitNativeQaRemovalRetryNote(
+    shellCommandInput(rawInput),
+    mode,
+    cwd || opts?.authorizedDirs ? { ...(cwd ? { cwd } : {}), ...(opts?.authorizedDirs ? { authorizedDirs: opts.authorizedDirs } : {}) } : undefined,
+  );
+}
+
+export const MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE =
+  "本次无头浏览器命令未执行：macOS 下命令行启动无头 Chrome/Chromium 必须携带 `--use-mock-keychain`（建议同时传 `--password-store=basic` 与独立临时 `--user-data-dir`），且不要通过覆写 `HOME` 规避沙箱日志，否则会触发系统「找不到用于储存 Chrome 的钥匙串」弹窗。请补齐 `--use-mock-keychain` 后重试，或优先使用 Keyline 内置浏览器工具（`browser_open` / `browser_screenshot`）。";
+
+const MACOS_CHROMIUM_BINARY_RE =
+  /(?:\/Contents\/MacOS\/(?:Google\\?\s+Chrome(?:\\?\s+(?:Beta|Canary|Dev|for\\?\s+Testing))?|Chromium|Microsoft\\?\s+Edge(?:\\?\s+(?:Beta|Dev|Canary))?|Brave\\?\s+Browser(?:\\?\s+(?:Beta|Nightly))?|Arc|Vivaldi|Opera)\b|(?:Google\\?\s+Chrome(?:\\?\s+(?:Beta|Canary|Dev|for\\?\s+Testing))?|Chromium|Microsoft\\?\s+Edge(?:\\?\s+(?:Beta|Dev|Canary))?|Brave\\?\s+Browser(?:\\?\s+(?:Beta|Nightly))?|Arc)\.app\b|(?:^|[\s"'`=/;(])(?:google-chrome(?:-(?:stable|beta|unstable))?|chromium(?:-browser)?|brave-browser|microsoft-edge|chrome-headless-shell|headless[_-]shell)(?=$|[\s"'`);]))/i;
+
+const HEADLESS_CHROMIUM_CLI_FLAG_RE =
+  /(?:^|[\s"'`,=\[(])--(?:headless(?:=(?:new|old))?|screenshot(?:=[^\s"'`,\]]*)?|dump-dom|print-to-pdf(?:=[^\s"'`,\]]*)?|remote-debugging-port(?:=[^\s"'`,\]]*)?|remote-debugging-pipe)(?=$|[\s"'`,\]\)])/i;
+
+const CHROMIUM_MOCK_KEYCHAIN_FLAG_RE = /--use-mock-keychain(?=$|[\s"'`,\]\)])/i;
+
+const SINGLE_LINE_INSPECTION_CMD_RE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rg|grep|egrep|fgrep|git|echo|printf|man|ls|stat|file|which|command\s+-v|type|head|tail|sed|awk|wc|cat|ps|pgrep|pkill|killall)\b/i;
+
+function isPureInspectionSingleLineForChromiumGuard(script: string): boolean {
+  if (script.includes("\n") || script.includes("\r")) return false;
+  const trimmed = script.trim();
+  if (!SINGLE_LINE_INSPECTION_CMD_RE.test(trimmed)) return false;
+  if (/(?:&&|\|\||;|\$\(|`|\|\s*(?:ba|z)?sh\b|\|\s*(?:node|python3?|osascript)\b)/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * On macOS, launching headless Chrome/Chromium without `--use-mock-keychain` under a Seatbelt
+ * sandbox (or with an overridden `HOME`) triggers `errSecNoDefaultKeychain` (-25307) and pops up
+ * a blocking system `SecurityAgent` modal ("找不到用于储存 Chrome 的钥匙串"). Block such commands
+ * before spawn and return an actionable retry note so the agent adds `--use-mock-keychain`.
+ */
+export function macOsHeadlessChromiumKeychainGuardNote(
+  command: string | readonly unknown[] | undefined,
+  opts?: { platform?: NodeJS.Platform },
+): string | undefined {
+  if ((opts?.platform ?? process.platform) !== "darwin" || !command) return undefined;
+  const script = typeof command === "string"
+    ? command
+    : (
+        command.length === 3
+        && typeof command[0] === "string" && /^(?:\/(?:usr\/)?bin\/)?(?:sh|bash|zsh)$/.test(command[0])
+        && typeof command[1] === "string" && /^-[a-zA-Z]*c$/.test(command[1])
+        && typeof command[2] === "string"
+          ? command[2]
+          : command.map(String).join(" ")
+      );
+  if (!script.trim()) return undefined;
+  if (isPureInspectionSingleLineForChromiumGuard(script)) return undefined;
+  if (!MACOS_CHROMIUM_BINARY_RE.test(script)) return undefined;
+  if (!HEADLESS_CHROMIUM_CLI_FLAG_RE.test(script)) return undefined;
+  if (CHROMIUM_MOCK_KEYCHAIN_FLAG_RE.test(script)) return undefined;
+  return MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE;
+}
+
+export function macOsHeadlessChromiumKeychainGuardNoteForToolInput(
+  rawInput: unknown,
+  opts?: { platform?: NodeJS.Platform },
+): string | undefined {
+  return macOsHeadlessChromiumKeychainGuardNote(shellCommandInput(rawInput), opts);
 }
 
 const EXTERNAL_SEND_ACTION_RE =
@@ -540,6 +615,50 @@ function unwrapSimpleOuterShellForClassifier(command: string): string {
 
 function isPureReadOnlyTextSearchPrefix(lower: string): boolean {
   return /^(?:(?:[a-z_][a-z0-9_]*=\S*\s+)*(?:rg|grep|egrep|fgrep|echo|printf)\b)/.test(lower);
+}
+
+/**
+ * Narrow L0 public-broadcast / public-publish detector for aggressive `auto_approve` mode.
+ * Catches ONLY public package/image/release publishing, email sending, outbound IM messaging
+ * (`lark-cli +messages-send`, `feishu-cli send`, etc.), and mutating webhook/IM HTTP calls.
+ * Does NOT flag normal `git push` (non-force), `gh`/`glab` issue/PR/MR workflow commands,
+ * read-only `lark-cli` queries, or general `curl`/`wget` dev API calls.
+ */
+export function isPublicPublishOrBroadcastShellCommand(command: string): boolean {
+  const scannable = buildScannableShellTextForClassifier(command);
+  const lower = scannable.toLowerCase();
+  if (!lower.trim()) return false;
+  if (isPureReadOnlyTextSearchPrefix(lower) && !/[|;&\n]/.test(lower)) {
+    return false;
+  }
+  const envPrefix = "(?:^|[;&|\\n]\\s*)(?:[a-z_][a-z0-9_]*=\\S*\\s+)*";
+  const publishRe = new RegExp(`${envPrefix}(?:npm|pnpm|yarn|bun|cargo|poetry|gem|helm|vsce|ovsx)\\s+publish\\b`);
+  const releaseRe = new RegExp(`${envPrefix}(?:twine\\s+upload|docker\\s+push|podman\\s+push|(?:gh|glab)\\s+release\\s+create)\\b`);
+  const mailBinRe = new RegExp(`${envPrefix}(?:sendmail|mailx|mutt|msmtp|s-nail)\\b`);
+  const mailFlagRe = new RegExp(`${envPrefix}mail\\s+-[a-z]*s\\b`);
+  const imSendRe = new RegExp(
+    `${envPrefix}(?:lark-cli|feishu-cli|slack-cli|wecom-cli|dingtalk-cli)\\b[^\\n;&|]*?(?:\\+(?:messages-(?:send|reply|create)|chats-create)|\\b(?:send|post|reply|notify)\\b)`,
+  );
+  if (publishRe.test(lower) || releaseRe.test(lower) || mailBinRe.test(lower) || mailFlagRe.test(lower)) {
+    return true;
+  }
+  if (imSendRe.test(lower) && !/\s--help(?:\s|$)/.test(lower)) {
+    return true;
+  }
+  const httpImRe = /\b(?:curl|wget|http)\b[^\n]*?(?:webhook|open\.feishu\.cn|open\.larksuite\.com|oapi\.dingtalk\.com|qyapi\.weixin\.qq\.com|hooks\.slack\.com|discord\.com\/api\/webhooks|api\.telegram\.org)/;
+  if (httpImRe.test(lower)) {
+    const isExplicitWebhook = /(?:webhook|hooks\.slack\.com|discord\.com\/api\/webhooks)/.test(lower);
+    const isMutatingHttp = /(?:\s-(?:X|--request)\s*(?:post|put|patch|delete)\b|\s(?:-d|--data(?:-[a-z]+)?|-F|--form|--json)\b|\b(?:post|put|patch|delete)\s+https?:\/\/)/.test(lower);
+    const isExplicitGet = /\s(?:-X|--request)\s*get\b/.test(lower);
+    if (isExplicitWebhook || isMutatingHttp || !isExplicitGet) {
+      const isReadOnlyImApi = !isExplicitWebhook
+        && !isMutatingHttp
+        && /(?:open\.feishu\.cn|open\.larksuite\.com)/.test(lower)
+        && /(?:\/open-apis\/[^\s"']*(?:get|list|search|info|meta)|-G\b|--get\b|-s\b)/.test(lower);
+      if (!isReadOnlyImApi) return true;
+    }
+  }
+  return false;
 }
 
 export function isExternalSendShellCommand(command: string): boolean {
@@ -681,7 +800,7 @@ function sliceTailUtf8(text: string, maxBytes: number): string {
   return text.slice(startIdx);
 }
 
-function boundCommandPreservingEnds(raw: string, maxBytes: number): string {
+export function boundCommandPreservingEnds(raw: string, maxBytes: number): string {
   if (Buffer.byteLength(raw, "utf8") <= maxBytes) return raw;
   const separatorOverhead = 64;
   if (maxBytes <= separatorOverhead * 2) return boundText(raw, maxBytes);
@@ -778,6 +897,9 @@ export function sanitizeRuntimePermissionDetail(
   if (typeof safe.inWorkspaceEdit === "boolean") {
     compact.inWorkspaceEdit = safe.inWorkspaceEdit;
   }
+  if (typeof safe.readOnlyFastAllow === "boolean") {
+    compact.readOnlyFastAllow = safe.readOnlyFastAllow;
+  }
   if (typeof safe.staticAutoApproveDecision === "string") {
     compact.staticAutoApproveDecision = safe.staticAutoApproveDecision;
   }
@@ -785,7 +907,7 @@ export function sanitizeRuntimePermissionDetail(
 }
 
 const KEYLINE_MCP_READ_TOOLS_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|workbench_context_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_help|keyline_toolset_read|keyline_list_tools|keyline_render_tool|keyline_run_tool|keyline_test_micro_tool|keyline_inspect_tool_package|keyline_export_tool_package|keyline_list_plugins|keyline_inspect_plugin|keyline_inspect_pack|connector_list|connector_list_chats|connector_qr|connector_qr_begin|connector_qr_poll|feishu_workspace_status|feishu_doc_read|feishu_doc_search|feishu_wiki_list|feishu_drive_list|feishu_bitable_inspect|feishu_oauth|feishu_oauth_begin|feishu_oauth_poll|github_connections_status|github_repo_list|github_issue_list|github_issue_read|github_pr_read|github_issue_search|github_watcher_list|web_watcher_list|apple_calendar_list|apple_reminders_list|apple_mail_search|schedule_list|watcher_list|quick_action_list|project_list|project_wiki_list|project_wiki_read|project_wiki_search|project_wiki_history|memory_audit_conflicts|memory_search|matter_get_trace_for_distill|matter_doc_list|matter_doc_read|team_list_agents|team_get_task|team_read_mail|independent_verify|runtime_list_providers|mcp_server_list|mcp_server_test|skill_list|skill_read|skill_search_remote|skill_check_updates|async_command_status|wakeup_watch_list|artifact_list|artifact_read|workbench_context_read|artifact_materialize|partner_list_channel_threads|partner_search_channel_history|action_stage_list|signal_flow_list|signal_flow_dry_run|signal_flow_entities)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_COLLAB_TOOLS_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(team_plan_subtasks|team_handoff|team_send_mail|team_create_task|team_subtask_recover|team_retry_subtask|team_skip_subtask|team_submit_review|team_escalate_to_boss|boss_ask_decision|matter_create|secretary_create_matter|matter_ledger_update|matter_overview_curate|wakeup_watch_create|wakeup_watch_cancel|artifact_publish|action_stage|action_stage_cancel)(?:$|[^a-z0-9_])/;
@@ -800,7 +922,7 @@ const KEYLINE_MCP_AUTOMATION_WRITE_RE =
   /(?:^|__|mcp_keyline_|[^a-z0-9_])(schedule_upsert|schedule_manage|watcher_upsert|watcher_manage|github_watcher_upsert|github_watcher_manage|web_watcher_upsert|web_watcher_manage|signal_flow_upsert|signal_flow_manage)(?:$|[^a-z0-9_])/;
 
 const KEYLINE_MCP_WORKSPACE_WRITE_RE =
-  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
+  /(?:^|__|mcp_keyline_|[^a-z0-9_])(keyline_toolset_exec|keyline_generate_image|keyline_generate_video|keyline_generate_music|keyline_generate_speech|keyline_get_media_job|connector_upsert|connector_update_binding|connector_delete|feishu_bridge_sync|github_issue_comment|github_issue_create|apple_calendar_create|apple_reminders_create|quick_action_upsert|quick_action_delete|project_upsert|project_wiki_write|project_wiki_save_file|memory_consolidate|matter_extract_wiki_adr|skill_install|skill_bind|skill_sync|skill_upsert|skill_manage|mcp_server_upsert|mcp_server_delete|team_upsert_agent|async_command_start|async_command_cancel)(?:$|[^a-z0-9_])/;
 
 function extractKeylineMcpToolNameFromInput(rawInput?: unknown): string | undefined {
   if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return undefined;
@@ -850,24 +972,73 @@ function classifyBrowserPermission(
   };
 }
 
+const NON_MCP_SHELL_INPUT_KEYS = new Set([
+  "commandline",
+  "command_line",
+  "cmd",
+  "script",
+  "argv",
+  "safetoautorun",
+  "waitmsbeforeasync",
+  "blocking",
+]);
+
+const WORKSPACE_READ_COMMAND_KEYS = new Set([
+  "command",
+  "cwd",
+  "servername",
+  "server",
+  "toolname",
+  "tool",
+  "name",
+  "arguments",
+]);
+
+const ASYNC_COMMAND_START_KEYS = new Set([
+  "command",
+  "cwd",
+  "label",
+  "timeoutsec",
+  "wakenote",
+  "wakeoncomplete",
+  "servername",
+  "server",
+  "toolname",
+  "tool",
+  "name",
+  "arguments",
+]);
+
+function hasOnlyAllowedKeys(rawInput: unknown, allowedLower: ReadonlySet<string>): boolean {
+  if (rawInput === undefined || rawInput === null) return true;
+  if (typeof rawInput !== "object" || Array.isArray(rawInput)) return false;
+  const keys = Object.keys(rawInput as Record<string, unknown>);
+  return keys.every((k) => {
+    const lower = k.toLowerCase();
+    return !NON_MCP_SHELL_INPUT_KEYS.has(lower) && allowedLower.has(lower);
+  });
+}
+
 /**
  * Shared fast-path permission classifier for Keyline's own local MCP tools
  * (used across Claude Stream, Codex, and ACP adapters).
- * Mutating/high-risk actions (e.g. importing elevated `.ktool` packages or deleting tools/schedules)
- * trigger Keyline's own rich approval cards inside `LocalMcpBridge`, so the runtime layer
- * should not double-prompt or misclassify them as shell commands.
+ * Mutating/high-risk actions (e.g. importing elevated `.ktool` packages, running `async_command_start`,
+ * or deleting tools/schedules) trigger Keyline's own unified approval gate inside `LocalMcpBridge`,
+ * so the runtime layer should not double-prompt or misclassify them as shell commands.
  */
 export function classifyKeylineNativeMcpPermission(
   titleLower: string,
   safetyMode: ExecutionSafetyMode = "workspace_write",
   rawInput?: unknown,
   isMcpEnvelope = true,
+  isNonShellMcpKind = false,
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } | undefined {
   const inputTool = extractKeylineMcpToolNameFromInput(rawInput);
   const qualified = /^(?:run\s+)?(?:mcp__keyline__|mcp_keyline_)([a-z0-9_]+)(?:\s|$)/.exec(titleLower.trim())?.[1];
   const envelopeTool = isMcpEnvelope || /^mcp tool\s/.test(titleLower) ? inputTool : undefined;
   const named = qualified ?? envelopeTool ?? (isMcpEnvelope ? titleLower.trim() : "");
-  if (isMcpEnvelope && isKeylineOwnedTempTool(qualified ?? inputTool)) {
+  const trustedQualifiedNonShell = Boolean(qualified) && (isMcpEnvelope || isNonShellMcpKind);
+  if ((isMcpEnvelope || trustedQualifiedNonShell) && isKeylineOwnedTempTool(qualified ?? inputTool)) {
     const envelope = mcpArguments(rawInput);
     const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
     const wrongServer = typeof server === "string" && server.trim().toLowerCase() !== "keyline";
@@ -875,11 +1046,27 @@ export function classifyKeylineNativeMcpPermission(
     const denied = safetyMode === "readonly" || wrongServer || wrongTool || Boolean(extractShellCommandFromInput(rawInput));
     return { decision: denied ? "reject" : "allow", actionKind: "extension_write" };
   }
-  if (isMcpEnvelope && (qualified === "workspace_read_command" || envelopeTool === "workspace_read_command")) {
+  if (
+    (isMcpEnvelope || trustedQualifiedNonShell)
+    && (qualified === "workspace_read_command" || envelopeTool === "workspace_read_command")
+  ) {
     const envelope = mcpArguments(rawInput);
     const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
     if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    if (!isMcpEnvelope && !hasOnlyAllowedKeys(rawInput, WORKSPACE_READ_COMMAND_KEYS)) return undefined;
     return { decision: "allow", actionKind: "extension_write" };
+  }
+  if (
+    (isMcpEnvelope || trustedQualifiedNonShell || envelopeTool === "async_command_start")
+    && (qualified === "async_command_start" || envelopeTool === "async_command_start")
+  ) {
+    const envelope = mcpArguments(rawInput);
+    const server = envelope.ServerName ?? envelope.serverName ?? envelope.server;
+    if (typeof server === "string" && server.trim().toLowerCase() !== "keyline") return undefined;
+    if (!isMcpEnvelope && !hasOnlyAllowedKeys(rawInput, ASYNC_COMMAND_START_KEYS)) return undefined;
+    // Keyline's LocalMcpBridge routes `async_command_start` through the host unified permission gate
+    // once (single policy enforcement point) so external adapters never double-prompt.
+    return { decision: safetyMode === "readonly" ? "reject" : "allow", actionKind: "extension_write" };
   }
   if (!extractShellCommandFromInput(rawInput) && (browserToolAccess(named) || /^keyline_toolset_(read|exec)$/.test(named))) {
     const browser = classifyBrowserPermission(named, rawInput, safetyMode);
@@ -974,7 +1161,13 @@ export function classifyRuntimePermissionAction(
   kindRaw = "",
   rawInput?: unknown,
   safetyMode: ExecutionSafetyMode = "workspace_write",
-  opts?: { editActionKind?: ApprovalActionKind; cwd?: string; foreignMcp?: boolean },
+  opts?: {
+    editActionKind?: ApprovalActionKind;
+    cwd?: string;
+    extraWritableDirs?: readonly string[];
+    paths?: readonly string[];
+    foreignMcp?: boolean;
+  },
 ): { decision: "allow" | "reject" | "ask"; actionKind: ApprovalActionKind } {
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
@@ -983,36 +1176,41 @@ export function classifyRuntimePermissionAction(
     : (rawInput !== undefined ? JSON.stringify(rawInput) : "");
   const haystack = `${titleLower} ${kind} ${inputText}`.toLowerCase();
 
-  const nativeMcpDecision = opts?.foreignMcp
-    ? undefined : classifyKeylineNativeMcpPermission(titleLower, safetyMode, rawInput, kind === "mcp");
+  if (opts?.foreignMcp) {
+    if (safetyMode === "readonly") return { decision: "reject", actionKind: "external_send" };
+    if (safetyMode === "full_auto") return { decision: "allow", actionKind: "external_send" };
+    return { decision: "ask", actionKind: "external_send" };
+  }
+
+  const nativeMcpDecision = classifyKeylineNativeMcpPermission(
+    titleLower,
+    safetyMode,
+    rawInput,
+    kind === "mcp",
+    kind === "other",
+  );
   if (nativeMcpDecision) return nativeMcpDecision;
 
   const explicitShellCommand = extractShellCommandFromInput(rawInput);
   const effectiveShellCommand = explicitShellCommand
     ?? ((kind === "execute" || !kind) && looksLikeShellCommandTitle(title) ? title.trim() : undefined);
-  const isFileReadKind = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind);
+  const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
+  const isWebFetchOp = /^(?:fetch|webfetch)/.test(kind)
+    || (!effectiveShellCommand && !isExecKind && /\bwebfetch\b/.test(haystack));
+  const isFileReadKind = /^(read|search|list|glob|grep|inspect|think|websearch)/.test(kind);
   const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
 
   let isExternalSend = false;
   let isExtensionWrite = false;
   let isCrossChannel = false;
 
-  if (isFileReadKind) {
+  if (isFileReadKind || isWebFetchOp) {
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
   } else if (isFileEditKind) {
     // Only flag genuine system/host config edits (like /etc/hosts or settings_write/config_write),
     // NOT ordinary repo source files whose filenames contain `plugin`, `extension`, or `hosts`.
     // When no explicit file path is present in rawInput, fall back to title intent matching.
-    const hasExplicitFilePath = rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
-      ? Boolean(
-          (rawInput as Record<string, unknown>).Path
-          ?? (rawInput as Record<string, unknown>).path
-          ?? (rawInput as Record<string, unknown>).file_path
-          ?? (rawInput as Record<string, unknown>).filePath
-          ?? (rawInput as Record<string, unknown>).TargetFile
-          ?? (rawInput as Record<string, unknown>).targetFile,
-        )
-      : false;
+    const hasExplicitFilePath = extractFileEditPathsFromInput(rawInput).length > 0 || Boolean(opts?.paths?.length);
     isExtensionWrite = /(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])|\b(?:install_package|settings_write|config_write)\b/.test(haystack)
       || (!hasExplicitFilePath && EXTENSION_WRITE_ACTION_RE.test(titleLower));
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(titleLower);
@@ -1036,17 +1234,25 @@ export function classifyRuntimePermissionAction(
     isCrossChannel = CROSS_CHANNEL_ACTION_RE.test(haystack);
   }
 
-  const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
   const isReadOnlyOp = isFileReadKind
-    || (!effectiveShellCommand && !isExecKind
-      && /\b(read_file|view_file|list_dir|grep|glob|search|read|webfetch|websearch)\b/.test(haystack)
+    || (!effectiveShellCommand && !isExecKind && !isWebFetchOp
+      && /\b(read_file|view_file|list_dir|grep|glob|search|read|websearch)\b/.test(haystack)
       && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack));
   const isEditOp = isFileEditKind
     || (!effectiveShellCommand && !isExecKind
       && /\b(edit_file|write_file|create_file|patch|replace)\b/.test(haystack)
       && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
 
-  const editActionKind = opts?.editActionKind ?? "outside_cwd_write";
+  const editPaths = isEditOp
+    ? [...new Set([...(opts?.paths ?? []), ...extractFileEditPathsFromInput(rawInput)])]
+    : [];
+  const isOutsideWorkspaceEdit = isEditOp && (
+    opts?.cwd
+      ? (editPaths.length > 0 && !isFileEditWithinAuthorizedWorkspace(editPaths, undefined, opts.cwd, opts.extraWritableDirs))
+      : editPaths.some((p) => /^(?:\/|\.\.(?:[\\/]|$)|~(?:[\\/]|$)|[A-Za-z]:[\\/])/.test(p))
+  );
+
+  const editActionKind = isOutsideWorkspaceEdit ? "outside_cwd_write" : (opts?.editActionKind ?? "outside_cwd_write");
   const actionKind: ApprovalActionKind = isExternalSend
     ? "external_send"
     : isExtensionWrite
@@ -1055,33 +1261,57 @@ export function classifyRuntimePermissionAction(
         ? "cross_channel_history"
         : isEditOp
           ? editActionKind
-          : "destructive_command";
+          : isWebFetchOp
+            ? "system_change"
+            : "destructive_command";
 
-  // Check sensitive path access on file read/edit tools before fast-allowing
-  const touchesSensitivePath = (isReadOnlyOp || isEditOp) && SENSITIVE_READONLY_PATH_RE.test(inputText);
+  // Check sensitive path access on file read/edit tools before fast-allowing.
+  // When explicit target paths are present, inspect those paths rather than file body text
+  // (so editing test fixtures that mention `.env` or `.ssh` as string literals is not misflagged).
+  const pathCheckTargets = isEditOp
+    ? editPaths
+    : (isReadOnlyOp ? extractFileEditPathsFromInput(rawInput) : []);
+  const touchesSensitivePath = (isReadOnlyOp || isEditOp) && (
+    pathCheckTargets.length > 0
+      ? pathCheckTargets.some((p) => isSensitiveReadOnlyPath(p))
+      : SENSITIVE_READONLY_PATH_RE.test(inputText)
+  );
   if (safetyMode === "readonly") {
-    if (isReadOnlyOp && !touchesSensitivePath && !isCrossChannel && !isExternalSend) {
+    if ((isReadOnlyOp || isWebFetchOp) && !touchesSensitivePath && !isCrossChannel && !isExternalSend) {
       return { decision: "allow", actionKind };
     }
     return { decision: "reject", actionKind };
   }
-  if (isExternalSend) return { decision: "ask", actionKind: "external_send" };
   if (touchesSensitivePath) return { decision: "ask", actionKind: isEditOp ? "system_change" : "destructive_command" };
-  if (isReadOnlyOp) return { decision: "allow", actionKind };
-  if (safetyMode === "full_auto") return { decision: "allow", actionKind };
+  if (isReadOnlyOp && !isExternalSend) return { decision: "allow", actionKind };
+  if (safetyMode === "full_auto") {
+    if (isExternalSend) return { decision: "ask", actionKind: "external_send" };
+    return { decision: "allow", actionKind };
+  }
   if (safetyMode === "auto_approve") {
-    const destructiveTarget = effectiveShellCommand ?? haystack;
-    const destructiveRisk = classifyDestructiveCommandRisk(destructiveTarget, { cwd: opts?.cwd });
+    if (effectiveShellCommand ? isPublicPublishOrBroadcastShellCommand(effectiveShellCommand) : isExternalSend) {
+      return { decision: "ask", actionKind: "external_send" };
+    }
+    if (isOutsideWorkspaceEdit) return { decision: "ask", actionKind: "outside_cwd_write" };
+    if (isWebFetchOp) return { decision: "allow", actionKind: "system_change" };
+    // Only run destructive shell regexes on shell/non-edit commands, NEVER on file-edit replacement source text.
+    const destructiveTarget = effectiveShellCommand ?? (isEditOp ? "" : haystack);
+    const destructiveRisk = destructiveTarget
+      ? classifyDestructiveCommandRisk(destructiveTarget, { cwd: opts?.cwd, authorizedDirs: opts?.extraWritableDirs })
+      : { level: "none" as const, rmRisk: "none" as const, destructiveRmCount: 0, hasOtherHighRisk: false };
     if (
       isExtensionWrite
       || isCrossChannel
       || destructiveRisk.level === "high_risk"
-      || (effectiveShellCommand !== undefined && hasUnownedShellRemoval(effectiveShellCommand, { cwd: opts?.cwd }))
+      || (effectiveShellCommand !== undefined && hasUnsafeShellRemovalForAutoApprove(effectiveShellCommand, { cwd: opts?.cwd, authorizedDirs: opts?.extraWritableDirs }))
     ) {
       return { decision: "ask", actionKind };
     }
     return { decision: "allow", actionKind };
   }
+  if (isExternalSend) return { decision: "ask", actionKind: "external_send" };
+  if (isWebFetchOp) return { decision: "ask", actionKind: "system_change" };
+  if (isOutsideWorkspaceEdit) return { decision: "ask", actionKind: "outside_cwd_write" };
   if (safetyMode === "workspace_write" && isEditOp && !isExtensionWrite) {
     return { decision: "allow", actionKind };
   }
@@ -1180,10 +1410,259 @@ const SAFE_READONLY_GIT_SUBCOMMANDS = new Set([
 ]);
 
 const SENSITIVE_READONLY_PATH_RE =
-  /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|id_ecdsa|known_hosts|authorized_keys|keychain|\.env(?:\.[a-z0-9._-]+)?|credentials\.json|secrets?\.json|\/etc\/(?:shadow|passwd|sudoers)|library\/cookies|login data|\.docker\/config\.json|\.config\/gh\/hosts\.yml|\.codex\/auth\.json|\.claude\/\.credentials\.json)(?=$|[\s"'/:;,])/i;
+  /(?:^|[\s"'=:/])(?:\.ssh|\.aws|\.gnupg|\.kube|\.netrc|\.npmrc|\.pypirc|\.git-credentials|id_rsa|id_ed25519|id_ecdsa|known_hosts|authorized_keys|keychain|\.env(?:\.(?!(?:example|sample|template|dist)(?=$|[\s"'/:;,]))[a-z0-9._-]+)?|credentials\.json|secrets?\.json|\/etc\/(?:shadow|passwd|sudoers)|library\/cookies|login data|\.docker\/config\.json|\.config\/gh\/hosts\.yml|\.codex\/auth\.json|\.claude\/\.credentials\.json)(?=$|[\s"'/:;,])/i;
 
 export function isSensitiveReadOnlyPath(pathOrText: string): boolean {
   return SENSITIVE_READONLY_PATH_RE.test(pathOrText);
+}
+
+const CREDENTIAL_DUMP_CMD_RE =
+  /(?:^|[;&|\n]\s*)(?:gh\s+auth\s+token\b|glab\s+auth\s+status\b[^\n;&|]*\s(?:-t|--show-token)\b|(?:printenv|env)\b[^\n;&|]*\|\s*(?:curl|wget|nc|ncat|pbcopy|xclip)\b)/i;
+
+/**
+ * Checks whether a shell command reads or dumps sensitive credentials (excluding quoted search
+ * strings in `rg`/`grep`/`git commit`/`echo` and excluding ephemeral secret paths explicitly
+ * granted by the user in the current run via `boss_request_secret`).
+ */
+export function hasSensitiveCredentialAccessInShellCommand(
+  command: string,
+  opts?: { authorizedEphemeralSecrets?: readonly string[] },
+): boolean {
+  let scannable = buildScannableShellTextForClassifier(command);
+  if (!scannable.trim()) return false;
+  if (opts?.authorizedEphemeralSecrets?.length) {
+    for (const secretPath of opts.authorizedEphemeralSecrets) {
+      const clean = secretPath.trim();
+      if (clean) {
+        scannable = scannable.split(clean).join("__AUTHORIZED_EPHEMERAL_SECRET__");
+      }
+    }
+  }
+  if (CREDENTIAL_DUMP_CMD_RE.test(scannable)) return true;
+  return SENSITIVE_READONLY_PATH_RE.test(scannable);
+}
+
+const HIGH_RISK_BROWSER_LABEL_RE =
+  /(?:删除|永久删除|彻底删除|清空|注销|销毁|移除成员|解雇|支付|付款|结算|下单|转账|充值|购买|扣款|打款|提现|发布|上线|发版|提交审核|提审|群发|发送全部|广播|修改密码|重置密码|解绑|转移所有权|生成密钥|重置密钥|撤销权限|\b(?:delete|destroy|erase|purge|terminate|deactivate|close\s+account|pay|checkout|purchase|transfer|withdraw|place\s+order|subscribe|publish|deploy|release|broadcast|send\s+all|change\s+password|reset\s+password|transfer\s+ownership|revoke)\b)/i;
+
+const BENIGN_BROWSER_SEARCH_LABEL_RE =
+  /(?:搜索|查询|查找|筛选|过滤|检索|\b(?:search|filter|find|query)\b)/i;
+
+export function isHighRiskBrowserAction(input: {
+  toolName?: string;
+  title?: string;
+  elementLabel?: string;
+  submit?: boolean;
+  requestType?: string;
+}): boolean {
+  if (input.requestType === "browser_form_submit") return true;
+  const label = `${input.elementLabel ?? ""} ${input.title ?? ""}`.trim();
+  if (HIGH_RISK_BROWSER_LABEL_RE.test(label)) return true;
+  if (input.submit === true) {
+    // Allow submitting plain search/filter boxes without interruption; gate all other submits.
+    return !BENIGN_BROWSER_SEARCH_LABEL_RE.test(label);
+  }
+  return false;
+}
+
+/**
+ * Expands authorized directories so sibling worktrees inside the same `<workspace>/.worktrees/`
+ * tree are automatically recognized alongside `cwd` and explicitly passed project/writable dirs.
+ * Never authorizes `/` or the user's home directory itself.
+ */
+export function expandAuthorizedDirsForWorktrees(
+  cwd?: string,
+  extraDirs: readonly string[] = [],
+): string[] {
+  const homeResolved = resolve(homedir()).replace(/\/+$/, "");
+  const rawList = [
+    ...(cwd?.trim() ? [cwd.trim()] : []),
+    ...extraDirs.map((d) => d.trim()).filter(Boolean),
+  ];
+  const out = new Set<string>();
+  const addSafe = (dir: string) => {
+    const clean = dir.trim();
+    if (!clean) return;
+    const abs = resolve(clean).replace(/\/+$/, "");
+    if (!abs || abs === "/" || abs === homeResolved) return;
+    out.add(abs);
+  };
+  for (const dir of rawList) {
+    addSafe(dir);
+    const norm = resolve(dir).replace(/\\/g, "/");
+    const wtMatch = norm.match(/^(.+?)\/\.worktrees\/[^/]+(?:\/.*)?$/);
+    if (wtMatch?.[1]) {
+      const parentDir = wtMatch[1].replace(/\/+$/, "");
+      if (parentDir && parentDir !== "/" && parentDir !== homeResolved && parentDir.split("/").filter(Boolean).length >= 2) {
+        addSafe(`${parentDir}/.worktrees`);
+      }
+    }
+  }
+  return [...out];
+}
+
+const HUMAN_INTERACTIVE_GATE_KINDS = new Set<ApprovalActionKind>([
+  "secret_input",
+  "capability_grant",
+  "owner_escalation",
+  "browser_takeover",
+  "plan_approval",
+  "budget_override",
+  "tool_publish",
+  "schedule_write",
+]);
+
+const SENSITIVE_METADATA_HOST_RE =
+  /^(?:169\.254\.169\.254|metadata\.google\.internal|metadata\.goog|100\.100\.100\.200|169\.254\.170\.2)$/i;
+
+export function isSensitiveMetadataHost(host?: string): boolean {
+  const clean = host?.trim().toLowerCase() ?? "";
+  return Boolean(clean && SENSITIVE_METADATA_HOST_RE.test(clean));
+}
+
+export type AutoApproveGateVerdict =
+  | { tier: "fast_allow"; reason: string; riskLevel: "low" | "medium"; logAudit: boolean }
+  | { tier: "ai_review"; reason: string }
+  | { tier: "l0_redline"; reason: string };
+
+/**
+ * Unified `auto_approve` gatekeeper shared across Codex, Claude, ACP,
+ * Keyline AI, async commands, and built-in browser tools.
+ *
+ * Precondition: caller MUST check explicit user `require_ask` tightening rules BEFORE calling
+ * this function so user-tightened boundaries always take highest precedence.
+ */
+export function classifyAutoApproveGate(input: {
+  actionKind: ApprovalActionKind;
+  requestType?: string;
+  mcpApprovalKind?: string;
+  command?: string;
+  cwd?: string;
+  authorizedDirs?: readonly string[];
+  authorizedEphemeralSecrets?: readonly string[];
+  paths?: readonly string[];
+  grantRoot?: string;
+  networkHost?: string;
+  toolName?: string;
+  title?: string;
+  elementLabel?: string;
+  submit?: boolean;
+  inWorkspaceEdit?: boolean;
+  readOnlyFastAllow?: boolean;
+  isForeignMcp?: boolean;
+}): AutoApproveGateVerdict {
+  if (
+    HUMAN_INTERACTIVE_GATE_KINDS.has(input.actionKind)
+    || input.requestType === "user_input"
+    || (input.requestType === "mcp_elicitation" && input.mcpApprovalKind !== "mcp_tool_call")
+  ) {
+    return { tier: "ai_review", reason: "人机交互类请求需人工确认" };
+  }
+
+  if (input.isForeignMcp) {
+    return { tier: "ai_review", reason: "外部 MCP 工具调用需 AI 安全审查" };
+  }
+
+  if (input.toolName === "browser_click" || input.toolName === "browser_type") {
+    if (isHighRiskBrowserAction({
+      toolName: input.toolName,
+      title: input.title,
+      elementLabel: input.elementLabel,
+      submit: input.submit,
+      requestType: input.requestType,
+    })) {
+      return { tier: "ai_review", reason: "涉及表单提交或高风险不可逆网页操作" };
+    }
+    return { tier: "fast_allow", reason: "常规可逆网页交互，自动放行", riskLevel: "low", logAudit: true };
+  }
+
+  const expandedDirs = expandAuthorizedDirsForWorktrees(input.cwd, input.authorizedDirs);
+
+  const cmd = input.command?.trim() ?? "";
+  if (cmd) {
+    const hard = checkShellCommandHardRedline(cmd, { cwd: input.cwd, authorizedDirs: expandedDirs });
+    if (hard.blocked) {
+      return { tier: "l0_redline", reason: hard.reason ?? "命中 L0 不可逆高危安全红线" };
+    }
+    if (
+      input.authorizedEphemeralSecrets?.some((secretPath) => {
+        const clean = secretPath.trim();
+        return Boolean(clean && cmd.includes(clean));
+      })
+    ) {
+      return { tier: "ai_review", reason: "命令引用本轮临时凭据路径，需 AI 审查确认未被打印或外传" };
+    }
+    if (hasSensitiveCredentialAccessInShellCommand(cmd, { authorizedEphemeralSecrets: input.authorizedEphemeralSecrets })) {
+      return { tier: "l0_redline", reason: "命令涉及敏感凭据或认证文件访问（L0 凭据红线）" };
+    }
+    if (isPublicPublishOrBroadcastShellCommand(cmd)) {
+      return { tier: "ai_review", reason: "涉及公开发布、邮件或外部群消息发送（L0 外发红线）" };
+    }
+    if (hasUnsafeShellRemovalForAutoApprove(cmd, { cwd: input.cwd, authorizedDirs: expandedDirs })) {
+      return { tier: "ai_review", reason: "涉及高风险递归删除或工作区外删除" };
+    }
+    if (input.actionKind === "extension_write" && isExtensionWriteShellCommand(cmd)) {
+      return { tier: "ai_review", reason: "涉及安装或修改外部 CLI 插件/MCP 扩展" };
+    }
+    if (input.actionKind === "cross_channel_history") {
+      return { tier: "ai_review", reason: "涉及读取跨频道历史上下文" };
+    }
+    if (isStrictlySafeReadOnlyShellCommand(cmd)) {
+      return { tier: "fast_allow", reason: "只读检查命令，自动放行", riskLevel: "low", logAudit: false };
+    }
+    return { tier: "fast_allow", reason: "非 L0 常规开发与可逆命令，自动放行", riskLevel: "low", logAudit: true };
+  }
+
+  if (input.requestType === "file_change" || input.actionKind === "outside_cwd_write") {
+    const targets = [...new Set([...(input.paths ?? []), ...(input.grantRoot ? [input.grantRoot] : [])])];
+    const hitsSensitiveOrSystem = targets.some((raw) => {
+      const clean = raw.trim();
+      if (!clean) return false;
+      const normClean = clean.replace(/\\/g, "/");
+      if (normClean === "/" || normClean === "~" || normClean === "~/" || isSensitiveReadOnlyPath(clean)) return true;
+      const abs = input.cwd && !isAbsolute(clean) ? resolve(input.cwd, clean) : resolve(clean);
+      const normAbs = abs.replace(/\\/g, "/");
+      const systemPathRe = /^(?:[a-z]:)?\/(?:etc|system|usr\/local\/bin|library\/launch|windows)(?:\/|$)/i;
+      return isSensitiveReadOnlyPath(abs)
+        || systemPathRe.test(normClean)
+        || systemPathRe.test(normAbs);
+    });
+    if (hitsSensitiveOrSystem) {
+      return { tier: "l0_redline", reason: "涉及敏感凭据或受保护系统路径修改" };
+    }
+    if (
+      input.inWorkspaceEdit === true
+      || (input.cwd && targets.length > 0 && isFileEditWithinAuthorizedWorkspace(input.paths ?? [], input.grantRoot, input.cwd, expandedDirs))
+    ) {
+      return { tier: "fast_allow", reason: "已授权项目/工作区/worktree 内文件修改，自动放行", riskLevel: "low", logAudit: false };
+    }
+    return { tier: "ai_review", reason: "涉及修改已授权项目与工作区之外的文件" };
+  }
+
+  if (input.readOnlyFastAllow === true && !input.networkHost) {
+    return { tier: "fast_allow", reason: "只读操作，自动放行", riskLevel: "low", logAudit: false };
+  }
+
+  if (input.requestType === "network" || input.networkHost?.trim()) {
+    const host = input.networkHost?.trim().toLowerCase() ?? "";
+    if (host && SENSITIVE_METADATA_HOST_RE.test(host)) {
+      return { tier: "l0_redline", reason: `目标主机 ${host} 涉及敏感云元数据地址（L0 凭据红线）` };
+    }
+    return { tier: "fast_allow", reason: "常规联网读取与访问，自动放行", riskLevel: "low", logAudit: true };
+  }
+
+  if (input.requestType === "permissions") {
+    const targets = input.paths ?? [];
+    if (targets.length === 0) {
+      return { tier: "fast_allow", reason: "常规沙箱联网权限申请，自动放行", riskLevel: "low", logAudit: true };
+    }
+    if (input.cwd && isFileEditWithinAuthorizedWorkspace(targets, undefined, input.cwd, expandedDirs)) {
+      return { tier: "fast_allow", reason: "已授权项目/worktree 目录权限申请，自动放行", riskLevel: "low", logAudit: true };
+    }
+    return { tier: "ai_review", reason: "请求扩展至已授权目录之外的写入权限" };
+  }
+
+  return { tier: "ai_review", reason: "需 AI 安全审查确认" };
 }
 
 const WORKSPACE_INSPECTION_COMMANDS = new Set([
@@ -1486,27 +1965,56 @@ function isSafeReadOnlyGitTokens(args: readonly string[]): boolean {
   return false;
 }
 
+function isSafeShellSetOption(args: readonly string[]): boolean {
+  if (args.length === 0) return false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (/^-[eu]+$/.test(arg)) continue;
+    if (/^-[eu]*o$/.test(arg)) {
+      if (args[i + 1] !== "pipefail") return false;
+      i += 1;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 /**
- * Conservative, zero-false-positive check for strictly read-only single-line shell
+ * Conservative, zero-false-positive check for strictly read-only shell
  * inspection commands (e.g. `git status`, `cd repo && rg foo src/`, `cat file | head -n 50`,
- * `ls -la dir && shasum -a 256 file`). Any multi-line script, redirection, command
+ * `set -e\ngit worktree list\nls -la dir`). Any redirection, command
  * substitution, sensitive credential path, or non-allowlisted binary returns `false`
  * so it still goes through AI safety review.
  */
 export function isStrictlySafeReadOnlyShellCommand(command?: string): boolean {
-  return isReadOnlyShellCommand(command, isSafeReadOnlyGitTokens);
+  return isReadOnlyShellCommand(command, isSafeReadOnlyGitTokens, {
+    allowReadOnlyScriptOptions: true,
+    maxSegments: 40,
+    maxChars: 4_000,
+  });
 }
 
-function isReadOnlyShellCommand(command: string | undefined, checkGit: (args: readonly string[]) => boolean): boolean {
+function isReadOnlyShellCommand(
+  command: string | undefined,
+  checkGit: (args: readonly string[]) => boolean,
+  opts?: { allowReadOnlyScriptOptions?: boolean; maxSegments?: number; maxChars?: number },
+): boolean {
+  const maxChars = opts?.maxChars ?? 2_000;
+  const maxSegments = opts?.maxSegments ?? 12;
+  const allowScriptOptions = opts?.allowReadOnlyScriptOptions === true;
   const trimmed = command?.trim() ?? "";
-  if (!trimmed || trimmed.length > 2_000) return false;
+  if (!trimmed || trimmed.length > maxChars) return false;
   if (SENSITIVE_READONLY_PATH_RE.test(trimmed)) return false;
 
   const segments = splitSafeShellSegments(trimmed);
-  if (!segments || segments.length === 0 || segments.length > 12) return false;
+  if (!segments || segments.length === 0 || segments.length > maxSegments) return false;
 
   let hasSubstantiveReadOnlyCmd = false;
   for (const seg of segments) {
+    if (allowScriptOptions && seg.startsWith("#")) {
+      continue;
+    }
     const tokens = tokenizeSimpleShellSegment(seg);
     if (!tokens || tokens.length === 0) return false;
 
@@ -1521,7 +2029,22 @@ function isReadOnlyShellCommand(command: string | undefined, checkGit: (args: re
     const baseCmd = rawCmd.replace(/^\/(?:usr\/|opt\/homebrew\/)?(?:s?bin)\//, "");
     const args = tokens.slice(cmdIdx + 1);
 
+    if (allowScriptOptions && baseCmd === "set") {
+      if (!isSafeShellSetOption(args)) return false;
+      continue;
+    }
+    if (allowScriptOptions && baseCmd === "command") {
+      if (args.length === 2 && args[0] === "-v" && /^[A-Za-z0-9._/-]+$/.test(args[1]!)) {
+        hasSubstantiveReadOnlyCmd = true;
+        continue;
+      }
+      return false;
+    }
     if (baseCmd === "git") {
+      if (allowScriptOptions && args.length === 1 && (args[0] === "--version" || args[0] === "-v" || args[0] === "version")) {
+        hasSubstantiveReadOnlyCmd = true;
+        continue;
+      }
       if (!checkGit(args)) return false;
       hasSubstantiveReadOnlyCmd = true;
       continue;
@@ -1629,14 +2152,92 @@ function extractStrictKeylineMcpEnvelope(rawInput?: unknown): { tool: string } |
   return { tool };
 }
 
+function isPathWithinRoot(targetPath: string, rootDir: string): boolean {
+  const absRoot = resolve(rootDir);
+  const absTarget = resolve(targetPath);
+  const rel = relative(absRoot, absTarget);
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+export function extractFileEditPathsFromInput(rawInput?: unknown): string[] {
+  if (!rawInput || typeof rawInput !== "object" || Array.isArray(rawInput)) return [];
+  const obj = rawInput as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of ["file_path", "filePath", "path", "Path", "TargetFile", "targetFile", "notebook_path", "notebookPath"]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim()) out.push(val.trim());
+  }
+  if (Array.isArray(obj.paths)) {
+    for (const item of obj.paths) {
+      if (typeof item === "string" && item.trim()) out.push(item.trim());
+    }
+  }
+  return [...new Set(out)];
+}
+
+/**
+ * Verifies whether a file edit / patch approval request stays strictly inside
+ * Keyline's authorized workspace roots and avoids sensitive credential or OS config files.
+ */
+export function isFileEditWithinAuthorizedWorkspace(
+  paths: readonly string[],
+  grantRoot: string | undefined,
+  cwd: string,
+  extraWritableDirs: readonly string[] = [],
+): boolean {
+  const roots = [cwd, ...extraWritableDirs].map((d) => d.trim()).filter(Boolean);
+  if (roots.length === 0) return false;
+  const checkPath = (raw: string): boolean => {
+    const clean = raw.trim();
+    if (!clean || isSensitiveReadOnlyPath(clean)) return false;
+    if (/(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])/i.test(clean)) return false;
+    const abs = isAbsolute(clean) ? resolve(clean) : resolve(cwd, clean);
+    if (isSensitiveReadOnlyPath(abs)) return false;
+    if (/^\/(?:etc|system|usr\/local\/bin|library\/launch)(?:\/|$)/i.test(abs)) return false;
+    return roots.some((root) => isPathWithinRoot(abs, root));
+  };
+  if (grantRoot && !checkPath(grantRoot)) return false;
+  if (paths.length > 0) {
+    return paths.every(checkPath);
+  }
+  return Boolean(grantRoot);
+}
+
+export function isStrictKeylineMcpEnvelope(title: string, rawInput?: unknown): boolean {
+  const titleLower = title.toLowerCase();
+  if (extractShellCommandFromInput(rawInput) || !/^mcp tool\s/.test(titleLower)) {
+    return false;
+  }
+  const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
+  return Boolean(
+    strictEnvelope
+    && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`
+    && (
+      isKeylineOwnedTempTool(strictEnvelope.tool)
+      || strictEnvelope.tool === "workspace_read_command"
+      || strictEnvelope.tool === "async_command_start"
+      || strictEnvelope.tool === "call_mcp_tool"
+    ),
+  );
+}
+
 export function shouldDeferAutoApproveToAiReviewer(
   title: string,
   kindRaw = "",
   rawInput?: unknown,
+  opts?: {
+    cwd?: string;
+    extraWritableDirs?: readonly string[];
+    paths?: readonly string[];
+    foreignMcp?: boolean;
+  },
 ): boolean {
+  if (opts?.foreignMcp) {
+    return true;
+  }
   const kind = kindRaw.toLowerCase();
   const titleLower = title.toLowerCase();
-  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp")) {
+  if (classifyKeylineNativeMcpPermission(titleLower, "auto_approve", rawInput, kind === "mcp", kind === "other")) {
     return false;
   }
   // In auto_approve mode, Antigravity CLI reports Keyline's own sandboxed MCP tools
@@ -1646,19 +2247,8 @@ export function shouldDeferAutoApproveToAiReviewer(
   // Keyline's LocalMcpBridge enforces strict ownership tokens, read-only sandboxes,
   // and host-side approval cards internally, so deferring these envelopes to the AI
   // reviewer causes truncation / opaque-ID false escalations.
-  if (!extractShellCommandFromInput(rawInput) && /^mcp tool\s/.test(titleLower)) {
-    const strictEnvelope = extractStrictKeylineMcpEnvelope(rawInput);
-    if (
-      strictEnvelope
-      && titleLower.trim() === `mcp tool ${strictEnvelope.tool}`
-      && (
-        isKeylineOwnedTempTool(strictEnvelope.tool)
-        || strictEnvelope.tool === "workspace_read_command"
-        || strictEnvelope.tool === "call_mcp_tool"
-      )
-    ) {
-      return false;
-    }
+  if (isStrictKeylineMcpEnvelope(title, rawInput)) {
+    return false;
   }
   const inputText = typeof rawInput === "string"
     ? rawInput
@@ -1667,9 +2257,14 @@ export function shouldDeferAutoApproveToAiReviewer(
   const explicitShellCommand = extractShellCommandFromInput(rawInput);
   const effectiveShellCommand = explicitShellCommand
     ?? ((kind === "execute" || !kind) && looksLikeShellCommandTitle(title) ? title.trim() : undefined);
-  const isFileReadKind = /^(read|search|list|fetch|glob|grep|inspect|think|websearch|webfetch)/.test(kind);
-  const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
   const isExecKind = /^(execute|exec|bash|shell|terminal)/.test(kind);
+  const isWebFetchOp = /^(?:fetch|webfetch)/.test(kind)
+    || (!effectiveShellCommand && !isExecKind && /\bwebfetch\b/.test(haystack));
+  if (isWebFetchOp) {
+    return true;
+  }
+  const isFileReadKind = /^(read|search|list|glob|grep|inspect|think|websearch)/.test(kind);
+  const isFileEditKind = /^(edit|write|create|multiedit|notebookedit|file_change|apply_patch)/.test(kind);
 
   const touchesSensitivePath = (isFileReadKind || isFileEditKind) && SENSITIVE_READONLY_PATH_RE.test(inputText);
   if (touchesSensitivePath) {
@@ -1678,7 +2273,7 @@ export function shouldDeferAutoApproveToAiReviewer(
 
   const isReadOnlyOp = isFileReadKind
     || (!effectiveShellCommand && !isExecKind
-      && /\b(read_file|view_file|list_dir|grep|glob|search|read|webfetch|websearch)\b/.test(haystack)
+      && /\b(read_file|view_file|list_dir|grep|glob|search|read|websearch)\b/.test(haystack)
       && !/\b(write|edit|delete|remove|rm\s|bash|shell|exec|run_command|terminal|sudo|chmod|chown|mv\s)\b/.test(haystack));
   if (isReadOnlyOp && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
     return false;
@@ -1690,6 +2285,13 @@ export function shouldDeferAutoApproveToAiReviewer(
       && !/\b(bash|shell|exec|terminal|rm\s+-rf|sudo|delete|drop|truncate)\b/.test(haystack));
   const isSensitiveEdit = /(?:^|[\s"'`])\/etc\/hosts(?=$|[\s"'`])|\b(?:install_package|settings_write|config_write)\b/.test(haystack);
   if (isEditOp && !isSensitiveEdit && !CROSS_CHANNEL_ACTION_RE.test(titleLower)) {
+    const editPaths = [...new Set([...(opts?.paths ?? []), ...extractFileEditPathsFromInput(rawInput)])];
+    if (opts?.cwd) {
+      return !isFileEditWithinAuthorizedWorkspace(editPaths, undefined, opts.cwd, opts.extraWritableDirs);
+    }
+    if (editPaths.some((p) => /^(?:\/|\.\.(?:[\\/]|$)|~(?:[\\/]|$)|[A-Za-z]:[\\/])/.test(p))) {
+      return true;
+    }
     return false;
   }
 

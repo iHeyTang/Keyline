@@ -17,7 +17,7 @@ const sample = () => ({
   matters: Array.from({ length: 80 }, (_, i) => ({
     task: {
       id: "t" + i, projectId: "p", title: "Task " + i, status: "completed", text: "Find me",
-      ...(i === 0 ? { automationSource: { kind: "schedule", ruleId: "sched-1" } } : {}),
+      ...(i === 0 ? { sourceRunId: "run-origin-0", automationSource: { kind: "schedule", ruleId: "sched-1" } } : {}),
       result: { text: "excluded".repeat(1500) }, previousAttempts: [{ error: "excluded" }],
       workingLedger: { goal: "excluded" }, workspacePath: "/excluded",
     },
@@ -46,6 +46,7 @@ test("summary keeps mobile navigation, decisions and live badges without the des
   assert.deepEqual(summary.matters[0].latestDeliverable, original.matters[0].latestDeliverable);
   assert.equal(summary.matters[0].activeWakeupWatches[0].status, "active");
   assert.equal(summary.matters[0].task.text, "Find me");
+  assert.equal(summary.matters[0].task.sourceRunId, "run-origin-0");
   assert.deepEqual(summary.matters[0].task.automationSource, { kind: "schedule", ruleId: "sched-1" });
   assert.equal(summary.matters[0].userIntervened, true);
   assert.equal(summary.activeAsyncCommands[0].wakeOnComplete, true);

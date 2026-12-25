@@ -80,6 +80,8 @@ export interface ProjectWikiCuratorState {
   version: 1;
   lastCuratedAt?: number;
   lastWriteAt?: number;
+  lastGardenedAt?: number;
+  lastGardenAttemptAt?: number;
   lastEvidenceHash?: string;
   lastWrittenPaths?: string[];
   matters: Record<string, ProjectWikiMatterWatermark>;
@@ -107,12 +109,22 @@ export interface ProjectWikiCandidateArtifact {
   at: number;
 }
 
+export interface ProjectWikiCatalogSectionExcerpt {
+  heading: string;
+  content: string;
+  bulletCount: number;
+  locked?: boolean;
+}
+
 export interface ProjectWikiCatalogEntry {
   relativePath: string;
   title: string;
   headings: string[];
+  totalHeadings?: number;
+  byteSize?: number;
   updatedAt: number;
   excerpt?: string;
+  relevantSections?: ProjectWikiCatalogSectionExcerpt[];
   protectedLevel?: 3;
   lockedHeadings?: string[];
 }
@@ -134,6 +146,14 @@ export type ProjectWikiCuratorOperation =
       relativePath: string;
       pageTitle?: string;
       sectionHeading: string;
+      content: string;
+    }
+  | {
+      op: "merge_sections";
+      relativePath: string;
+      pageTitle?: string;
+      targetHeading: string;
+      sourceHeadings: string[];
       content: string;
     }
   | {
@@ -200,13 +220,21 @@ export const DEFAULT_WIKI_COOLDOWN_MS = 90_000;
 
 const MAX_TRACKED_MATTERS = 40;
 const MAX_OPERATIONS_PER_PASS = 3;
-const MAX_SECTION_CHARS = 2_800;
+const MAX_SECTION_CHARS = 3_600;
+const MAX_MERGED_SECTION_BYTES = 4_800;
+const MAX_SOURCE_HEADINGS_PER_MERGE = 8;
 const MAX_BULLETS_PER_OP = 12;
-const MAX_BULLET_CHARS = 320;
+const MAX_BULLET_CHARS = 640;
 const MAX_EVIDENCE_ITEMS = 14;
 const MAX_CANDIDATE_ARTIFACTS = 12;
+const MAX_CATALOG_HEADINGS = 60;
+const MAX_PROMPT_HEADINGS = 40;
 const MAX_CATALOG_EXCERPT_FILES = 4;
-const MAX_CATALOG_EXCERPT_CHARS = 1_150;
+const MAX_CATALOG_EXCERPT_CHARS = 2_400;
+const MAX_RELEVANT_SECTIONS_TOTAL = 8;
+const MAX_RELEVANT_SECTIONS_PER_FILE = 4;
+const MAX_SECTION_EXCERPT_BYTES = 2_400;
+const MAX_TOTAL_EXCERPT_BYTES = 14_000;
 const MAX_CURATOR_AUTO_ARCHIVE_BYTES = 25 * 1024 * 1024;
 
 const CURATOR_SENSITIVE_ARTIFACT_EXTS = new Set([
@@ -345,6 +373,8 @@ export function normalizeProjectWikiCuratorState(raw: unknown): ProjectWikiCurat
     version: 1,
     ...(typeof obj.lastCuratedAt === "number" && Number.isFinite(obj.lastCuratedAt) ? { lastCuratedAt: obj.lastCuratedAt } : {}),
     ...(typeof obj.lastWriteAt === "number" && Number.isFinite(obj.lastWriteAt) ? { lastWriteAt: obj.lastWriteAt } : {}),
+    ...(typeof obj.lastGardenedAt === "number" && Number.isFinite(obj.lastGardenedAt) ? { lastGardenedAt: obj.lastGardenedAt } : {}),
+    ...(typeof obj.lastGardenAttemptAt === "number" && Number.isFinite(obj.lastGardenAttemptAt) ? { lastGardenAttemptAt: obj.lastGardenAttemptAt } : {}),
     ...(typeof obj.lastEvidenceHash === "string" && obj.lastEvidenceHash.trim() ? { lastEvidenceHash: obj.lastEvidenceHash.trim() } : {}),
     ...(Array.isArray(obj.lastWrittenPaths)
       ? { lastWrittenPaths: obj.lastWrittenPaths.filter((p): p is string => typeof p === "string" && p.trim().length > 0).slice(0, 12) }
@@ -517,26 +547,50 @@ export function computeWikiCurationDelayMs(params: {
   return Math.max(baseDebounce, cooldownRemaining);
 }
 
-function extractH2Headings(markdown: string): string[] {
-  const body = stripYamlFrontmatter(markdown);
-  const headings: string[] = [];
-  let inFence = false;
-  for (const rawLine of body.split(/\r?\n/)) {
-    const trimmed = rawLine.trim();
-    if (/^(`{3,}|~{3,})/.test(trimmed)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    const match = trimmed.match(/^##\s+(.+?)\s*#*\s*$/);
-    if (match?.[1]) {
-      headings.push(match[1].trim().slice(0, 100));
-    }
-  }
-  return headings;
+export interface ParsedWikiH2Section {
+  index: number;
+  heading: string;
+  key: string;
+  startLine: number;
+  endLine: number; // exclusive (relative to frontmatter-stripped body lines)
+  body: string;
+  bulletCount: number;
+  byteSize: number;
 }
 
-function tokenizeKeywords(text: string): Set<string> {
+export function parseMarkdownH2Sections(raw: string): ParsedWikiH2Section[] {
+  const body = stripYamlFrontmatter(raw).replace(/\r\n/g, "\n");
+  const lines = body.split("\n");
+  const spans = scanH2Spans(lines);
+  return spans.map((span, index) => {
+    const secLines = lines.slice(span.startLine + 1, span.endLine);
+    const secBody = secLines.join("\n").trim();
+    let bulletCount = 0;
+    let inFence = false;
+    for (const line of secLines) {
+      const trimmed = line.trim();
+      if (/^(`{3,}|~{3,})/.test(trimmed)) {
+        inFence = !inFence;
+        continue;
+      }
+      if (!inFence && /^\s*[-*+•]\s+\S/.test(line)) {
+        bulletCount += 1;
+      }
+    }
+    return {
+      index,
+      heading: span.heading.slice(0, 120),
+      key: span.key,
+      startLine: span.startLine,
+      endLine: span.endLine,
+      body: secBody,
+      bulletCount,
+      byteSize: Buffer.byteLength(`## ${span.heading}\n\n${secBody}`, "utf8"),
+    };
+  });
+}
+
+export function tokenizeWikiKeywords(text: string): Set<string> {
   const clean = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
   const tokens = new Set<string>();
   for (const part of clean.split(/\s+/)) {
@@ -545,12 +599,14 @@ function tokenizeKeywords(text: string): Set<string> {
       for (let i = 0; i < part.length - 1; i += 1) {
         tokens.add(part.slice(i, i + 2));
       }
-    } else if (part.length >= 3) {
+    } else if (part.length >= 2) {
       tokens.add(part);
     }
   }
   return tokens;
 }
+
+const tokenizeKeywords = tokenizeWikiKeywords;
 
 function overlapCount(a: Set<string>, b: Set<string>): number {
   let count = 0;
@@ -558,6 +614,35 @@ function overlapCount(a: Set<string>, b: Set<string>): number {
     if (b.has(t)) count += 1;
   }
   return count;
+}
+
+function selectCatalogHeadingsForPrompt(
+  sections: ReadonlyArray<{ heading: string; score: number }>,
+  limit: number,
+): string[] {
+  if (sections.length <= limit) {
+    return sections.map((s) => s.heading);
+  }
+  // Always include top-scored relevant headings + recent tail headings + initial headings, preserving doc order
+  const selectedIdx = new Set<number>();
+  const byScore = sections
+    .map((s, idx) => ({ idx, score: s.score }))
+    .filter((s) => s.score > 0)
+    .sort((a, b) => b.score - a.score || b.idx - a.idx);
+  const relevantQuota = Math.min(Math.floor(limit * 0.5), byScore.length);
+  for (let i = 0; i < relevantQuota; i += 1) {
+    selectedIdx.add(byScore[i]!.idx);
+  }
+  // Fill recent tail headings first (where recent incremental additions live)
+  const tailTarget = Math.min(limit, selectedIdx.size + Math.ceil((limit - selectedIdx.size) * 0.65));
+  for (let i = sections.length - 1; i >= 0 && selectedIdx.size < tailTarget; i -= 1) {
+    selectedIdx.add(i);
+  }
+  // Fill remaining from head
+  for (let i = 0; i < sections.length && selectedIdx.size < limit; i += 1) {
+    selectedIdx.add(i);
+  }
+  return [...selectedIdx].sort((a, b) => a - b).map((idx) => sections[idx]!.heading);
 }
 
 export function buildProjectWikiCatalogForCurator(params: {
@@ -581,7 +666,7 @@ export function buildProjectWikiCatalogForCurator(params: {
   const agentsPath = join(wikiRootPath, PROJECT_AGENTS_FILENAME);
   if (existsSync(agentsPath)) {
     try {
-      agentsExcerpt = boundText(stripYamlFrontmatter(readFileSync(agentsPath, "utf8")).trim(), 1_200);
+      agentsExcerpt = boundText(stripYamlFrontmatter(readFileSync(agentsPath, "utf8")).trim(), 1_600);
     } catch {
       agentsExcerpt = "";
     }
@@ -590,6 +675,10 @@ export function buildProjectWikiCatalogForCurator(params: {
   const files = collectWikiFilesFlat(wikiRootPath)
     .filter((f) => f.relativePath !== PROJECT_AGENTS_FILENAME)
     .slice(0, 40);
+
+  const headsByPath = params.versionStore
+    ? new Map(params.versionStore.listFileHeads(params.project.id).map((h) => [h.relativePath, h]))
+    : null;
 
   const evidenceTokens = tokenizeKeywords(params.evidenceText);
   const parsedFiles = files.map((file) => {
@@ -600,23 +689,84 @@ export function buildProjectWikiCatalogForCurator(params: {
       raw = "";
     }
     const title = extractMarkdownTitle(raw, basename(file.absolutePath));
-    const headings = extractH2Headings(raw);
+    const parsedSections = parseMarkdownH2Sections(raw);
     const body = stripYamlFrontmatter(raw).trim();
-    const fileTokens = tokenizeKeywords(`${file.relativePath} ${title} ${headings.join(" ")}`);
-    const relevance = overlapCount(evidenceTokens, fileTokens);
+    const head = headsByPath?.get(file.relativePath);
+    const lockedKeys = new Set(
+      (head && !head.deleted && head.trustLevel >= 3 ? head.lockedHeadings : []).map((h) => normalizeHeadingKey(h)),
+    );
+    const scoredSections = parsedSections.map((sec) => {
+      const headingTokens = tokenizeKeywords(sec.heading);
+      const bodyTokens = tokenizeKeywords(boundText(sec.body, 2_400));
+      const headingHits = overlapCount(evidenceTokens, headingTokens);
+      const bodyHits = overlapCount(evidenceTokens, bodyTokens);
+      // Weight heading matches strongly so existing sections on the same topic are always recalled
+      const score = headingHits * 4 + bodyHits;
+      return {
+        ...sec,
+        score,
+        locked: lockedKeys.has(sec.key),
+      };
+    });
+    const fileHeaderTokens = tokenizeKeywords(`${file.relativePath} ${title}`);
+    const maxSecScore = scoredSections.reduce((m, s) => Math.max(m, s.score), 0);
+    const relevance = overlapCount(evidenceTokens, fileHeaderTokens) * 2 + maxSecScore;
     const canonicalRank = CANONICAL_WIKI_PRIORITY.get(file.relativePath.toLowerCase()) ?? 99;
     return {
       relativePath: file.relativePath,
       title,
-      headings,
+      sections: scoredSections,
+      allHeadings: parsedSections.map((s) => s.heading),
       updatedAt: file.updatedAt,
+      byteSize: Buffer.byteLength(raw, "utf8"),
       body,
       relevance,
       canonicalRank,
     };
   });
 
-  // Choose up to MAX_CATALOG_EXCERPT_FILES most relevant files to include bounded excerpts
+  // Section-level relevance recall: pull the best-matching H2 sections across the whole library
+  // regardless of where they live in the file (solving top-of-file truncation blindness).
+  const candidateSections = parsedFiles.flatMap((file) =>
+    file.sections
+      .filter((sec) => sec.score > 0 && sec.body.length > 0)
+      .map((sec) => ({
+        relativePath: file.relativePath,
+        canonicalRank: file.canonicalRank,
+        updatedAt: file.updatedAt,
+        section: sec,
+      })),
+  );
+  candidateSections.sort(
+    (a, b) =>
+      (b.section.score - a.section.score)
+      || (b.section.index - a.section.index)
+      || (a.canonicalRank - b.canonicalRank)
+      || (b.updatedAt - a.updatedAt),
+  );
+
+  const relevantByPath = new Map<string, ProjectWikiCatalogSectionExcerpt[]>();
+  let totalExcerptBytes = 0;
+  let totalRelevantCount = 0;
+  for (const cand of candidateSections) {
+    if (totalRelevantCount >= MAX_RELEVANT_SECTIONS_TOTAL) break;
+    const list = relevantByPath.get(cand.relativePath) ?? [];
+    if (list.length >= MAX_RELEVANT_SECTIONS_PER_FILE) continue;
+    const boundedContent = boundText(cand.section.body, MAX_SECTION_EXCERPT_BYTES);
+    const cost = Buffer.byteLength(boundedContent, "utf8") + Buffer.byteLength(cand.section.heading, "utf8");
+    if (totalRelevantCount > 0 && totalExcerptBytes + cost > MAX_TOTAL_EXCERPT_BYTES) continue;
+    list.push({
+      heading: cand.section.heading,
+      content: boundedContent,
+      bulletCount: cand.section.bulletCount,
+      ...(cand.section.locked ? { locked: true } : {}),
+    });
+    relevantByPath.set(cand.relativePath, list);
+    totalExcerptBytes += cost;
+    totalRelevantCount += 1;
+  }
+
+  // Fallback for H2-less docs or when no section matched keywords: give bounded excerpts for top files
   const excerptTargets = new Set(
     [...parsedFiles]
       .sort((a, b) => (
@@ -628,25 +778,40 @@ export function buildProjectWikiCatalogForCurator(params: {
       .map((f) => f.relativePath),
   );
 
-  const headsByPath = params.versionStore
-    ? new Map(params.versionStore.listFileHeads(params.project.id).map((h) => [h.relativePath, h]))
-    : null;
-
   const catalog: ProjectWikiCatalogEntry[] = parsedFiles.map((f) => {
     const head = headsByPath?.get(f.relativePath);
     const isProtected = Boolean(head && !head.deleted && head.trustLevel >= 3);
+    const recalled = relevantByPath.get(f.relativePath);
+    const fallbackRecentSections: ProjectWikiCatalogSectionExcerpt[] | undefined =
+      !recalled && excerptTargets.has(f.relativePath) && f.sections.length > 0 && totalExcerptBytes < MAX_TOTAL_EXCERPT_BYTES
+        ? f.sections.slice(-2).map((sec) => {
+            const content = boundText(sec.body, Math.min(MAX_SECTION_EXCERPT_BYTES, 1_400));
+            totalExcerptBytes += Buffer.byteLength(content, "utf8");
+            return {
+              heading: sec.heading,
+              content,
+              bulletCount: sec.bulletCount,
+              ...(sec.locked ? { locked: true } : {}),
+            };
+          })
+        : undefined;
+    const relevantSections = recalled ?? fallbackRecentSections;
+    const needsFlatExcerpt = (!relevantSections || relevantSections.length === 0)
+      && excerptTargets.has(f.relativePath)
+      && Boolean(f.body);
     return {
       relativePath: f.relativePath,
       title: f.title,
-      headings: f.headings.slice(0, 20),
+      headings: selectCatalogHeadingsForPrompt(f.sections, MAX_CATALOG_HEADINGS),
+      totalHeadings: f.allHeadings.length,
+      byteSize: f.byteSize,
       updatedAt: f.updatedAt,
-      ...(excerptTargets.has(f.relativePath) && f.body
-        ? { excerpt: boundText(f.body, MAX_CATALOG_EXCERPT_CHARS) }
-        : {}),
+      ...(needsFlatExcerpt ? { excerpt: boundText(f.body, MAX_CATALOG_EXCERPT_CHARS) } : {}),
+      ...(relevantSections && relevantSections.length > 0 ? { relevantSections } : {}),
       ...(isProtected
         ? {
             protectedLevel: 3 as const,
-            ...(head && head.lockedHeadings.length > 0 ? { lockedHeadings: head.lockedHeadings.slice(0, 12) } : {}),
+            ...(head && head.lockedHeadings.length > 0 ? { lockedHeadings: head.lockedHeadings.slice(0, 20) } : {}),
           }
         : {}),
     };
@@ -657,7 +822,7 @@ export function buildProjectWikiCatalogForCurator(params: {
     .map((a) => ({ relativePath: a.relativePath, name: a.name, size: a.size }));
 
   const catalogSignature = [
-    ...catalog.map((c) => `${c.relativePath}|${c.title}|${c.headings.join(",")}`),
+    ...parsedFiles.map((f) => `${f.relativePath}|${f.title}|${f.byteSize}|${f.allHeadings.join(",")}`),
     ...existingAssets.map((a) => `asset:${a.relativePath}|${a.size}`),
   ].join("\n");
 
@@ -685,30 +850,34 @@ export function computeProjectWikiEvidenceHash(
 
 export const PROJECT_WIKI_CURATOR_SYSTEM_PROMPT = [
   "你是 Keyline 软件内置的「项目资料库自动维护器」（后台静默系统服务，不面向用户对话）。",
-  "你的职责：从项目内任务的最新增量进展（文档、拍板决策、子步骤成果、轮次交付）中，提炼**真正具备跨任务长期复用价值**的项目知识，以极简、无重复、不破坏用户已有内容的方式增量沉淀到项目 Wiki（`wiki/*.md`）。",
+  "你的职责：从项目内任务的最新增量进展（文档、拍板决策、子步骤成果、轮次交付）中，提炼**真正具备跨任务长期复用价值**的项目知识，以极简、无重复、始终保持“当前终态”的方式维护项目 Wiki（`wiki/*.md`）。",
   "",
   "严格遵守以下准则：",
   "1. 【宁缺毋滥——没有长期价值必须跳过】",
-  "   - 如果增量内容只是普通闲聊、临时排障过程日志、一次性构建/测试流水账、状态播报，或内容已存在于现有 `AGENTS.md` / Wiki 中，**必须**输出 `{\"skip\": true, \"reason\": \"...\", \"operations\": []}`。",
+  "   - 如果增量内容只是普通闲聊、临时排障过程日志、一次性构建/测试流水账、状态播报，或内容已完整存在于现有 `AGENTS.md` / Wiki 中，**必须**输出 `{\"skip\": true, \"reason\": \"...\", \"operations\": []}`。",
   "   - 绝不把“某个任务做了什么流水账”当成资料库文章；只沉淀后续新任务真正用得上的**持久事实**：",
   "     · 架构与模块边界、关键路径与数据流（推荐 `wiki/architecture.md`）",
   "     · 已拍板的关键技术/产品决策及取舍原因（推荐 `wiki/decisions.md`）",
   "     · 产品需求边界、业务规则、术语与核心流程（推荐 `wiki/product.md`）",
   "     · 环境搭建、构建发布、排查手册与踩坑约定（推荐 `wiki/runbook.md`）",
   "     · 仅当出现独立且厚重的专项主题（如完整接口契约、某核心子系统规范）时，才新建 `wiki/<topic-slug>.md`。",
-  "2. 【收敛复用，严禁一任务一文件】",
-  "   - 优先复用已有 Wiki 文档与相近的 `##` 小节标题（用 `upsert_section` 合并/更新同类小节，或用 `append_bullets` 追加去重条目），不要每跑一个任务就新建一个碎片文件。",
-  "   - 若文档或某些 `##` 小节标注了「已保护（L3）」，优先用 `append_bullets` 在末尾追加新要点或新建独立 `##` 小节（系统会静默放行）；仅当原有结论确实过时/矛盾需要改写时，才用 `upsert_section` 覆写（系统会自动转为待审提案交用户确认）。",
+  "2. 【收敛整理优先——严禁重复叠小节与只加不理】",
+  "   - **必须先检查已有文档的全部 `##` 小节目录与召回的相关小节原文**。",
+  "   - **严禁为同一主题换个说法再开新 `##` 小节**！如果已有同主题小节，且新进展更新、细化或推翻了旧结论，**优先用 `upsert_section` 原地重写为精炼的最新终态**（移除已被替代的旧草案、旧术语、“待确认/仍待合入”等过期中间状态），同时保留仍有效的路径、约束与来源链接。",
+  "   - 如果发现文档中已经存在 **2 个及以上高度重叠/近似的同主题小节**，必须使用 `merge_sections` 将它们合并收敛为 1 个清晰的规范小节，消除重复和口径冲突。",
+  "   - `append_bullets` 仅适用于条目较少（< 10 条）的清单型小节补充 1~3 条完全独立的新要点；若小节已经很长（>= 10 条）或新要点与旧要点存在更新/替代关系，必须改用 `upsert_section` 重写收敛，不要无脑往末尾追加。",
+  "   - 若文档或某些 `##` 小节标注了「已保护（L3）」，优先用 `append_bullets` 在末尾追加新要点或新建独立 `##` 小节（系统会静默放行）；仅当原有结论确实过时/矛盾需要改写时，才用 `upsert_section`/`merge_sections` 覆写（系统会自动转为待审提案交用户确认）。",
   "   - **严禁**写入或修改 `AGENTS.md`（路径必须在 `wiki/` 下，且以 `.md` 结尾）。",
   "   - **严禁**写入任何密码、API Key、Token、私钥或敏感凭据。",
-  "3. 【结构化增量操作（每次最多 3 个操作）】",
-  "   - `upsert_section`：在指定文档中按 `sectionHeading` 精准更新已有 `##` 小节，或追加新的 `##` 小节（不会覆盖文档里的其他小节）。正文用精炼 Markdown 要点，必要时在末尾用 `来源：[任务名](keyline://task/<matterId>)` 标注溯源。",
-  "   - `append_bullets`：向指定文档（及可选 `sectionHeading`）追加若干条去重后的精炼要点（每条一句话，不含前导 `- `）。",
-  "   - `archive_artifact`：仅当候选任务产物中存在**跨任务长期复用的正式项目资产**（如公开签名证书 `.cer`/`.certSigningRequest`、正式规范/合同/架构 PDF、品牌 Logo/视觉规范、可复用模板或配置基线），且尚未收入项目资料库时，将其直接归档到 `files/<主题>/<文件名>`（或与对应文档同目录的 `wiki/...`），并可在同批 `upsert_section`/`append_bullets` 中用 `[[files/...|文件名]]` 登记索引。**严禁**归档一次性过程截图、临时导出表、调试日志或任何私钥/凭据文件。",
+  "3. 【结构化操作（每次最多 3 个操作）】",
+  "   - `upsert_section`：按 `sectionHeading` 原地更新/重写已有 `##` 小节（或确实为全新独立主题时新增 `##` 小节）。正文保持简洁终态，必要时在末尾用 `来源：[任务名](keyline://task/<matterId>)` 标注溯源。",
+  "   - `merge_sections`：将同一文档内多个重复/演进中的旧 `##` 小节（`sourceHeadings`）合并为 1 个规范小节（`targetHeading`），用整合去重后的终态 `content` 替代它们并删除多余旧小节。",
+  "   - `append_bullets`：仅在简短清单小节下追加 1~3 条完全独立的新要点（每条一句话，不含前导 `- `）。",
+  "   - `archive_artifact`：仅当候选任务产物中存在**跨任务长期复用的正式项目资产**（如公开签名证书 `.cer`/`.certSigningRequest`、正式规范/合同/架构 PDF、品牌 Logo/视觉规范、可复用模板或配置基线），且尚未收入项目资料库时，将其直接归档到 `files/<主题>/<文件名>`（或与对应文档同目录的 `wiki/...`），并可在同批操作中用 `[[files/...|文件名]]` 登记索引。**严禁**归档一次性过程截图、临时导出表、调试日志或任何私钥/凭据文件。",
   "4. 【输出格式】",
   "   - 严格只输出 1 个合法 JSON 对象，不要输出任何额外解释或 Markdown 代码块。",
   "   - Schema：",
-  '     {"skip":false,"reason":"一句话说明沉淀了什么","operations":[{"op":"upsert_section","relativePath":"wiki/decisions.md","pageTitle":"关键决策记录","sectionHeading":"OAuth 回调约定","content":"- **决策**：...\\n- **原因**：...\\n- **来源**：[任务名](keyline://task/task_id)"},{"op":"append_bullets","relativePath":"wiki/runbook.md","pageTitle":"开发与排查手册","sectionHeading":"常见问题与踩坑","bullets":["..."]},{"op":"archive_artifact","artifactId":"<候选产物ID>","relativePath":"files/releases/example.cer"}]}',
+  '     {"skip":false,"reason":"一句话说明沉淀或合并整理了什么","operations":[{"op":"upsert_section","relativePath":"wiki/decisions.md","pageTitle":"关键决策记录","sectionHeading":"OAuth 回调约定","content":"- **决策**：...\\n- **原因**：...\\n- **来源**：[任务名](keyline://task/task_id)"},{"op":"merge_sections","relativePath":"wiki/overview.md","targetHeading":"托管 npm 选源策略","sourceHeadings":["托管 npm 安装与源配置","托管 npm 源策略"],"content":"- **策略**：..."},{"op":"append_bullets","relativePath":"wiki/runbook.md","pageTitle":"开发与排查手册","sectionHeading":"常见问题与踩坑","bullets":["..."]},{"op":"archive_artifact","artifactId":"<候选产物ID>","relativePath":"files/releases/example.cer"}]}',
 ].join("\n");
 
 export function buildProjectWikiCuratorUserPrompt(ctx: ProjectWikiCuratorContext): string {
@@ -726,22 +895,44 @@ export function buildProjectWikiCuratorUserPrompt(ctx: ProjectWikiCuratorContext
   );
 
   if (ctx.catalog.length > 0) {
-    const catalogLines = ["【当前项目资料库已有文档】"];
+    const catalogLines = ["【当前项目资料库已有文档与完整小节目录】"];
     for (const entry of ctx.catalog) {
-      const headingStr = entry.headings.length > 0 ? ` | 小节：${entry.headings.slice(0, 8).join(" / ")}` : "";
+      const shownHeadings = entry.headings.slice(0, MAX_PROMPT_HEADINGS);
+      const totalH = entry.totalHeadings ?? entry.headings.length;
+      const sizeStr = typeof entry.byteSize === "number" && entry.byteSize > 0
+        ? ` (${(entry.byteSize / 1024).toFixed(1)}KB, ${totalH}节)`
+        : "";
+      const headingStr = shownHeadings.length > 0
+        ? ` | 小节：${shownHeadings.join(" / ")}${totalH > shownHeadings.length ? ` …(共${totalH}节)` : ""}`
+        : "";
       const protectionStr = entry.protectedLevel === 3
         ? (entry.lockedHeadings && entry.lockedHeadings.length > 0
-            ? ` | [已保护小节（仅可末尾 append_bullets 追加，勿改写原文）：${entry.lockedHeadings.slice(0, 8).join(" / ")}]`
+            ? ` | [已保护小节（仅可末尾 append_bullets 追加，勿改写原文）：${entry.lockedHeadings.slice(0, 12).join(" / ")}]`
             : " | [人工保护文档（仅可末尾追加或新建 ## 小节，勿改写原文）]")
         : "";
-      catalogLines.push(`- \`${entry.relativePath}\` — 《${entry.title}》${headingStr}${protectionStr}`);
+      catalogLines.push(`- \`${entry.relativePath}\` — 《${entry.title}》${sizeStr}${headingStr}${protectionStr}`);
     }
-    const withExcerpts = ctx.catalog.filter((c) => c.excerpt);
-    if (withExcerpts.length > 0) {
-      catalogLines.push("", "【相关已有文档节选（用于合并去重，避免重复写入）】");
-      for (const entry of withExcerpts) {
-        catalogLines.push(`--- ${entry.relativePath}（《${entry.title}》） ---\n${entry.excerpt}`);
+
+    const recalledBlocks: string[] = [];
+    for (const entry of ctx.catalog) {
+      if (entry.relevantSections && entry.relevantSections.length > 0) {
+        for (const sec of entry.relevantSections) {
+          const lockTag = sec.locked ? " [L3 已保护]" : "";
+          const bloatHint = sec.bulletCount >= 10 ? ` [已有 ${sec.bulletCount} 条要点，优先 upsert_section 合并精简]` : "";
+          recalledBlocks.push(
+            `--- ${entry.relativePath} :: ## ${sec.heading}${lockTag}${bloatHint} ---\n${sec.content}`,
+          );
+        }
+      } else if (entry.excerpt) {
+        recalledBlocks.push(`--- ${entry.relativePath}（《${entry.title}》） ---\n${entry.excerpt}`);
       }
+    }
+    if (recalledBlocks.length > 0) {
+      catalogLines.push(
+        "",
+        "【按相关性召回的已有小节原文（请优先原地更新重写或用 merge_sections 合并同类旧小节，严禁另起同主题重复标题）】",
+        ...recalledBlocks,
+      );
     }
     sections.push(catalogLines.join("\n"));
   } else {
@@ -927,6 +1118,35 @@ export function parseProjectWikiCurationOutput(
         sectionHeading,
         content,
       });
+    } else if (op === "merge_sections") {
+      const targetHeading = typeof rec.targetHeading === "string"
+        ? boundText(rec.targetHeading.replace(/^#+\s*/, "").replace(/[\r\n]+/g, " ").trim(), 100)
+        : "";
+      const rawSources = Array.isArray(rec.sourceHeadings) ? rec.sourceHeadings : [];
+      const sourceHeadings: string[] = [];
+      const seenSourceKeys = new Set<string>();
+      for (const s of rawSources) {
+        if (sourceHeadings.length >= MAX_SOURCE_HEADINGS_PER_MERGE) break;
+        if (typeof s !== "string") continue;
+        const clean = boundText(s.replace(/^#+\s*/, "").replace(/[\r\n]+/g, " ").trim(), 100);
+        const k = normalizeHeadingKey(clean);
+        if (!clean || !k || seenSourceKeys.has(k)) continue;
+        seenSourceKeys.add(k);
+        sourceHeadings.push(clean);
+      }
+      const content = typeof rec.content === "string"
+        ? boundText(rec.content.trim(), MAX_MERGED_SECTION_BYTES)
+        : "";
+      if (!targetHeading || sourceHeadings.length === 0 || !content) continue;
+      if (CREDENTIAL_IN_MEMORY.test(`${targetHeading}\n${sourceHeadings.join("\n")}\n${content}`)) continue;
+      operations.push({
+        op: "merge_sections",
+        relativePath,
+        ...(pageTitle ? { pageTitle } : {}),
+        targetHeading,
+        sourceHeadings,
+        content,
+      });
     } else if (op === "append_bullets") {
       const sectionHeading = typeof rec.sectionHeading === "string" && rec.sectionHeading.trim()
         ? boundText(rec.sectionHeading.replace(/^#+\s*/, "").replace(/[\r\n]+/g, " ").trim(), 100)
@@ -958,12 +1178,14 @@ export function parseProjectWikiCurationOutput(
   };
 }
 
-function normalizeHeadingKey(heading: string): string {
+export function normalizeWikiHeadingKey(heading: string): string {
   return heading
     .replace(/^#+\s*/, "")
     .replace(/[`*_~「」『』【】[\]()（）:：\-—·.,，。!?！？\s]+/g, "")
     .toLowerCase();
 }
+
+const normalizeHeadingKey = normalizeWikiHeadingKey;
 
 function normalizeBulletKey(line: string): string {
   return line
@@ -1059,6 +1281,156 @@ function buildFreshWikiPage(params: {
     params.bodyBlock.trim(),
     "",
   ].join("\n");
+}
+
+/**
+ * Safely merges 1+ existing H2 sections (specified by `sourceHeadings` and/or `targetHeading`)
+ * into a single unified H2 section at the earliest matched position, removing redundant copies
+ * while preserving YAML frontmatter and all unrelated sections verbatim.
+ */
+export function mergeMarkdownSections(
+  existingRaw: string | null,
+  params: {
+    pageTitle: string;
+    targetHeading: string;
+    sourceHeadings: readonly string[];
+    content: string;
+    dateStamp: string;
+  },
+): { content: string; changed: boolean; mergedCount: number } {
+  const cleanTarget = params.targetHeading.replace(/^#+\s*/, "").trim();
+  const targetKey = normalizeHeadingKey(cleanTarget);
+  if (!cleanTarget || !targetKey) {
+    return { content: existingRaw ?? "", changed: false, mergedCount: 0 };
+  }
+
+  const rawBodyLines = params.content.replace(/\r\n/g, "\n").trim().split("\n");
+  if (rawBodyLines.length > 0) {
+    const firstH2 = rawBodyLines[0]!.trim().match(/^##\s+(.+?)\s*#*\s*$/);
+    if (firstH2?.[1] && normalizeHeadingKey(firstH2[1]) === targetKey) {
+      rawBodyLines.shift();
+    }
+  }
+  const cleanBody = rawBodyLines.join("\n").trim();
+  if (!cleanBody) {
+    return { content: existingRaw ?? "", changed: false, mergedCount: 0 };
+  }
+
+  const sectionBlock = `## ${cleanTarget}\n\n${cleanBody}`;
+  if (!existingRaw || !existingRaw.trim()) {
+    return {
+      content: buildFreshWikiPage({
+        pageTitle: params.pageTitle,
+        dateStamp: params.dateStamp,
+        bodyBlock: sectionBlock,
+      }),
+      changed: true,
+      mergedCount: 0,
+    };
+  }
+
+  const removeKeys = new Set<string>([targetKey]);
+  for (const s of params.sourceHeadings) {
+    const k = normalizeHeadingKey(s);
+    if (k) removeKeys.add(k);
+  }
+
+  const normalizedExisting = existingRaw.replace(/\r\n/g, "\n");
+  const { frontmatter, body } = splitFrontmatter(normalizedExisting);
+  const lines = body.split("\n");
+  const spans = scanH2Spans(lines);
+  const matchedSpans = spans.filter((s) => removeKeys.has(s.key));
+
+  if (matchedSpans.length === 0) {
+    const trimmedBody = body.trimEnd();
+    const nextBody = trimmedBody
+      ? `${trimmedBody}\n\n${sectionBlock}\n`
+      : `# ${params.pageTitle}\n\n${sectionBlock}\n`;
+    const nextFrontmatter = frontmatter ? updateFrontmatterDate(frontmatter, params.dateStamp) : "";
+    const combined = `${nextFrontmatter}${nextBody}`;
+    return {
+      content: combined,
+      changed: combined !== normalizedExisting,
+      mergedCount: 0,
+    };
+  }
+
+  const firstMatched = matchedSpans[0]!;
+  const matchedSet = new Set(matchedSpans);
+  const outLines: string[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (!matchedSet.has(span)) continue;
+    if (span.startLine > cursor) {
+      outLines.push(...lines.slice(cursor, span.startLine));
+    }
+    if (span === firstMatched) {
+      outLines.push(`## ${cleanTarget}`, "", ...cleanBody.split("\n"), "");
+    }
+    cursor = span.endLine;
+  }
+  if (cursor < lines.length) {
+    outLines.push(...lines.slice(cursor));
+  }
+
+  const nextBody = outLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  const nextFrontmatter = frontmatter ? updateFrontmatterDate(frontmatter, params.dateStamp) : "";
+  const combined = `${nextFrontmatter}${nextBody}`;
+  return {
+    content: combined,
+    changed: combined !== normalizedExisting,
+    mergedCount: matchedSpans.length,
+  };
+}
+
+/**
+ * Safely removes specified H2 sections from a Markdown document while preserving
+ * frontmatter and all other sections verbatim.
+ */
+export function removeMarkdownSections(
+  existingRaw: string,
+  params: {
+    sectionHeadings: readonly string[];
+    dateStamp: string;
+  },
+): { content: string; changed: boolean; removedCount: number } {
+  const removeKeys = new Set<string>();
+  for (const h of params.sectionHeadings) {
+    const k = normalizeHeadingKey(h);
+    if (k) removeKeys.add(k);
+  }
+  if (removeKeys.size === 0 || !existingRaw.trim()) {
+    return { content: existingRaw, changed: false, removedCount: 0 };
+  }
+  const normalizedExisting = existingRaw.replace(/\r\n/g, "\n");
+  const { frontmatter, body } = splitFrontmatter(normalizedExisting);
+  const lines = body.split("\n");
+  const spans = scanH2Spans(lines);
+  const matched = spans.filter((s) => removeKeys.has(s.key));
+  if (matched.length === 0) {
+    return { content: existingRaw, changed: false, removedCount: 0 };
+  }
+  const matchedSet = new Set(matched);
+  const outLines: string[] = [];
+  let cursor = 0;
+  for (const span of spans) {
+    if (!matchedSet.has(span)) continue;
+    if (span.startLine > cursor) {
+      outLines.push(...lines.slice(cursor, span.startLine));
+    }
+    cursor = span.endLine;
+  }
+  if (cursor < lines.length) {
+    outLines.push(...lines.slice(cursor));
+  }
+  const nextBody = outLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  const nextFrontmatter = frontmatter ? updateFrontmatterDate(frontmatter, params.dateStamp) : "";
+  const combined = `${nextFrontmatter}${nextBody}`;
+  return {
+    content: combined,
+    changed: combined !== normalizedExisting,
+    removedCount: matched.length,
+  };
 }
 
 /**
@@ -1203,7 +1575,18 @@ export function appendUniqueMarkdownBullets(
     const k = normalizeBulletKey(b);
     if (!k || existingKeys.has(k)) continue;
     const bTokens = tokenizeKeywords(k);
-    const isNearDuplicate = bTokens.size >= 3 && existingTokenSets.some((et) => jaccardTokens(bTokens, et) >= 0.84);
+    const isNearDuplicate = bTokens.size >= 3 && existingTokenSets.some((et) => {
+      if (jaccardTokens(bTokens, et) >= 0.72) return true;
+      const minSize = Math.min(bTokens.size, et.size);
+      if (minSize >= 4) {
+        let inter = 0;
+        for (const t of bTokens) {
+          if (et.has(t)) inter += 1;
+        }
+        if (inter / minSize >= 0.85) return true;
+      }
+      return false;
+    });
     if (isNearDuplicate) continue;
     existingKeys.add(k);
     existingTokenSets.push(bTokens);
@@ -1373,6 +1756,14 @@ export function applyProjectWikiCuratorOperations(params: {
       patched = upsertMarkdownSection(existingRaw, {
         pageTitle,
         sectionHeading: op.sectionHeading,
+        content: op.content,
+        dateStamp,
+      });
+    } else if (op.op === "merge_sections") {
+      patched = mergeMarkdownSections(existingRaw, {
+        pageTitle,
+        targetHeading: op.targetHeading,
+        sourceHeadings: op.sourceHeadings,
         content: op.content,
         dateStamp,
       });

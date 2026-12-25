@@ -308,14 +308,29 @@ test("all task entry points wire unified DeskHeaderActionBar, in-place Wiki, plu
   assert.doesNotMatch(xraySrc, /<ProjectWikiHeaderButton/);
   assert.match(xraySrc, /useConversationWikiExtension\(/);
   assert.match(xraySrc, /hasWikiButton:\s*false/);
-  // Redundant Docs (N) button removed from topbar; project breadcrumb sits on the left and lifecycle actions sit above the composer
+  // Redundant Docs (N) button and task management overflow menu removed from topbar;
+  // project breadcrumb sits on the left and lifecycle actions sit above the composer
   assert.doesNotMatch(xraySrc, /id:\s*"matter\.docs"/);
   assert.match(xraySrc, /className="pp-header-project-crumb"/);
   assert.match(xraySrc, /className="pp-composer-top-rail"/);
   assert.match(xraySrc, /className="pp-composer-lifecycle-actions"/);
-  assert.match(xraySrc, /id:\s*"matter\.project"[\s\S]*?visibility:\s*"menu_only"/);
-  assert.match(xraySrc, /id:\s*"matter\.shelve"[\s\S]*?visibility:\s*"menu_only"/);
-  assert.match(xraySrc, /id:\s*"matter\.complete"[\s\S]*?visibility:\s*"menu_only"/);
+  for (const removedId of [
+    "matter.rename",
+    "matter.project",
+    "matter.owner",
+    "matter.shelve",
+    "matter.resume",
+    "matter.edit_waiting",
+    "matter.reopen",
+    "matter.complete",
+    "matter.restart",
+    "matter.terminate",
+    "matter.delete",
+  ]) {
+    assert.doesNotMatch(xraySrc, new RegExp(`id:\\s*"${removedId.replace(".", "\\.")}"`));
+  }
+  assert.doesNotMatch(xraySrc, /id:\s*`matter\.retry_runtime\./);
+  assert.match(xraySrc, /id:\s*"matter\.share"/);
 
   // Switching matterId never collapses an open sidebar
   const matterSwitchMatch = xraySrc.match(
@@ -429,6 +444,42 @@ test("resolveMatterHeaderLayout degrades heavy task headers across wide, medium,
   assert.equal(simpleTask512.showStatusPill, true);
   assert.equal(simpleTask512.showMembers, true);
   assert.equal(simpleTask512.hasFoldedSummary, false);
+
+  // Typical desktop task with inline Share button keeps Share inline in wide and medium without spawning `⋮`,
+  // and only folds Share into narrow overflow when space is genuinely exhausted
+  const desktopShareTask = {
+    sideOpen: true,
+    hasLeadingControl: true,
+    hasProjectCrumb: true,
+    hasStatusPill: true,
+    memberCount: 1,
+    hasLedgerChip: false,
+    pluginBadgeCount: 0,
+    pluginActionCount: 0,
+    hasShareButton: true,
+    hasWikiButton: false,
+  };
+  const desktopWide = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 760 });
+  assert.equal(desktopWide.density, "wide");
+  assert.equal(desktopWide.showShareInline, true);
+  assert.equal(desktopWide.hasFoldedSummary, false);
+
+  const desktopMedium = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 560 });
+  assert.equal(desktopMedium.density, "medium");
+  assert.equal(desktopMedium.compactMembers, true);
+  assert.equal(desktopMedium.showShareInline, true);
+  assert.equal(desktopMedium.hasFoldedSummary, false);
+
+  const desktopNarrow = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 480 });
+  assert.equal(desktopNarrow.density, "narrow");
+  assert.equal(desktopNarrow.showShareInline, false);
+  assert.equal(desktopNarrow.showProjectCrumb, true);
+
+  const desktopNarrowCrumb = resolveMatterHeaderLayout({ ...desktopShareTask, mainHeadWidth: 440 });
+  assert.equal(desktopNarrowCrumb.density, "narrow");
+  assert.equal(desktopNarrowCrumb.showShareInline, false);
+  assert.equal(desktopNarrowCrumb.showProjectCrumb, false);
+  assert.equal(desktopNarrowCrumb.hasFoldedSummary, true);
 });
 
 test("header overlap guardrails clip horizontal overflow safely without clipping ext-switcher menu and cap plugin badges", () => {

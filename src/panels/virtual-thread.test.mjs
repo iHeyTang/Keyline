@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rowAtOffset, threadLayout, threadWindow, windowTop } from "./virtual-thread.ts";
+import { resolveVirtualAnchor, rowAtOffset, threadLayout, threadWindow, windowTop } from "./virtual-thread.ts";
 import { matterThreadRows } from "./matter-thread-rows.ts";
 
 const rows = Array.from({ length: 2000 }, (_, n) => ({ key: String(n), estimate: n % 2 ? 190 : 84 }));
@@ -84,4 +84,105 @@ test("navigation to a clamped edge and measurement converge on the same render w
     const actual = { key: data[i].key, top: layout.offsets[i] - y };
     assert.deepEqual(threadWindow(layout, y, 400), threadWindow(layout, windowTop(layout, 400, actual), 400));
   }
+});
+
+test("virtual rows keep per-round keys across expanded autonomous chains and collapse cleanly to tail", () => {
+  const entry = (id, taskId) => ({ kind: "entry", entry: { id, kind: "timeline", item: { id, taskId } } });
+  const items = [
+    { kind: "entry", entry: { kind: "root_report", id: "root-report" } },
+    entry("mail-cmd-1", "root"),
+    entry("followup:f2", "f2"),
+    entry("mail-cmd-2", "root"),
+    entry("followup:f3", "f3"),
+  ];
+  const presentations = new Map([
+    ["mail-cmd-1", { kind: "system_notice" }],
+    ["followup:f2", { kind: "followup" }],
+    ["mail-cmd-2", { kind: "system_notice" }],
+    ["followup:f3", { kind: "followup" }],
+  ]);
+  const group = {
+    id: "autowork:f3",
+    tailTaskId: "f3",
+    anchorEntryId: "followup:f3",
+    phase: "delivered",
+    tailStreamingFinal: false,
+    taskIds: ["root", "f2", "f3"],
+    rounds: [
+      { taskId: "root", entry: { id: "root-report" } },
+      { taskId: "f2", entry: { id: "followup:f2" } },
+      { taskId: "f3", entry: { id: "followup:f3" } },
+    ],
+  };
+  const autonomousWork = {
+    groups: [group],
+    groupByAnchorEntryId: new Map([["followup:f3", group]]),
+    roundByEntryId: new Map([
+      ["root-report", { group, round: { taskId: "root" }, index: 0, role: "head" }],
+      ["followup:f2", { group, round: { taskId: "f2" }, index: 1, role: "middle" }],
+      ["followup:f3", { group, round: { taskId: "f3" }, index: 2, role: "tail" }],
+    ]),
+    foldedTriggerEntryIds: new Set(["mail-cmd-1", "mail-cmd-2"]),
+    foldedEntryIds: new Set(["root-report", "mail-cmd-1", "followup:f2", "mail-cmd-2"]),
+    groupByTaskId: new Map([["root", group], ["f2", group], ["f3", group]]),
+  };
+
+  // Expanded (default): every round keeps its own permanent entry key so upward prepends preserve VirtualThread anchors
+  const expanded = matterThreadRows(items, presentations, "root", true, autonomousWork);
+  assert.deepEqual(expanded.map((row) => row.key), ["root", "root-report", "followup:f2", "followup:f3"]);
+  assert.equal(expanded[1].autonomousStep?.hasNext, true);
+  assert.equal(expanded[2].autonomousStep?.hasNext, true);
+  assert.equal(expanded[3].autonomousStep?.hasNext, false);
+  assert.equal(expanded[2].spaceBefore, undefined, "same-chain steps must not add extra assistant gap");
+  assert.equal(expanded[3].spaceBefore, undefined);
+
+  // Collapsed: only tail remains, keeping its permanent entry key and foldedTaskIds
+  const collapsed = matterThreadRows(items, presentations, "root", true, autonomousWork, new Set(["f3"]));
+  assert.deepEqual(collapsed.map((row) => row.key), ["root", "followup:f3"]);
+  assert.equal(collapsed[1].taskId, "f3");
+  assert.equal(collapsed[1].autonomousStep?.collapsed, true);
+  assert.deepEqual(collapsed[1].foldedTaskIds, ["root", "f2", "f3"]);
+  assert.deepEqual(collapsed[1].absorbsKeys, ["root-report", "followup:f2", "followup:f3"]);
+});
+
+test("multi-anchor resolution falls back to next surviving row or absorbing tail instead of jumping to bottom", () => {
+  const prependedRows = [
+    { key: "p0", estimate: 200 },
+    { key: "p1", estimate: 200 },
+    { key: "p2", estimate: 200 },
+    { key: "p3", estimate: 200 },
+    { key: "followup:f5", estimate: 200 },
+    { key: "followup:f6", estimate: 200 },
+    { key: "followup:f7", estimate: 200 },
+    { key: "followup:f8", estimate: 200 },
+  ];
+  const layout = threadLayout(prependedRows, new Map(), 22);
+
+  // Leading trigger "mail-cmd-4" vanished on prepend, but "followup:f5" survived in the anchor stack
+  const anchors = [
+    { key: "mail-cmd-4", top: 8 },
+    { key: "followup:f5", top: 44 },
+    { key: "followup:f6", top: 266 },
+  ];
+  const top = windowTop(layout, 400, anchors, undefined, prependedRows);
+  assert.equal(top, layout.offsets[4] - 44, "must anchor to surviving followup:f5 rather than bottom");
+
+  // Collapsing while anchored on head ("followup:f5") resolves smoothly to absorbing tail ("followup:f8")
+  const collapsedRows = [
+    { key: "p0", estimate: 200 },
+    { key: "p1", estimate: 200 },
+    { key: "followup:f8", estimate: 200, absorbsKeys: ["followup:f5", "followup:f6", "followup:f7", "followup:f8"] },
+  ];
+  const collapsedLayout = threadLayout(collapsedRows, new Map(), 22);
+  const collapsedTop = windowTop(collapsedLayout, 400, [{ key: "followup:f5", top: 20, docTop: 464 }], undefined, collapsedRows);
+  assert.equal(collapsedTop, Math.max(0, Math.min(collapsedLayout.offsets[2] - 20, collapsedLayout.total - 400)));
+  const resolvedCollapse = resolveVirtualAnchor(collapsedLayout, [{ key: "followup:f5", top: 20, docTop: 464 }], collapsedRows);
+  assert.equal(resolvedCollapse?.anchor.key, "followup:f8");
+  assert.equal(resolvedCollapse?.anchor.docTop, 464, "must preserve scroll-invariant docTop across collapse");
+
+  // Custom overscan buffer keeps a wider mounted window for large histories
+  const flow = threadLayout(rows, new Map(), 22);
+  const defaultWin = threadWindow(flow, 4000, 800);
+  const wideWin = threadWindow(flow, 4000, 800, 2000);
+  assert.ok(wideWin.start < defaultWin.start && wideWin.end > defaultWin.end);
 });

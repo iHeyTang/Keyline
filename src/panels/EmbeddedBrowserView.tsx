@@ -75,11 +75,16 @@ import {
 } from "../shared/browser-library";
 import { requestBrowserFavicons } from "../shared/browser-favicons";
 import {
+  BROWSER_OVERLAY_WATCH_SELECTOR,
+  hasOverlappingBrowserOverlay,
+} from "../shared/browser-overlay";
+import {
   claimBrowserViewport,
   ownsBrowserViewport,
   releaseBrowserViewport,
   syncBrowserViewport,
 } from "../shared/browser-viewport";
+import { observeBrowserViewportGeometry } from "../shared/browser-viewport-geometry";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr, useI18n } from "../shared/i18n";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
@@ -279,16 +284,27 @@ function OmniboxSuggestionLeadingIcon({ item }: { item: BrowserOmniboxSuggestion
   );
 }
 
-function hasVisibleModalOverlay(): boolean {
-  const nodes = document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"], [aria-modal="true"]');
-  for (let i = 0; i < nodes.length; i += 1) {
-    const el = nodes[i] as HTMLElement;
-    if (el.tagName === "DIALOG" || el.offsetParent !== null || getComputedStyle(el).position === "fixed") {
-      const rect = el.getBoundingClientRect();
-      if (rect.width > 10 && rect.height > 10) return true;
-    }
+export function resolveBrowserStageLayout({
+  stageWidth,
+  fullscreen,
+  standalone,
+}: {
+  stageWidth: number | null;
+  fullscreen: boolean;
+  standalone: boolean;
+}): {
+  isWideStage: boolean;
+  drawerUsesOverlay: boolean;
+} {
+  if (fullscreen) {
+    return { isWideStage: true, drawerUsesOverlay: false };
   }
-  return false;
+  const hasMeasuredWidth = typeof stageWidth === "number" && stageWidth > 0;
+  const isWideStage = hasMeasuredWidth ? stageWidth >= 600 : standalone;
+  return {
+    isWideStage,
+    drawerUsesOverlay: !isWideStage,
+  };
 }
 
 export function EmbeddedBrowserView({
@@ -341,7 +357,7 @@ export function EmbeddedBrowserView({
   const lastHandledPreferredRef = useRef<string | null>(null);
   const defaultScopeIsolated = !standalone && library.prefs.isolateTabsByConversation !== false;
   const [splitFilterActive, setSplitFilterActive] = useState<boolean>(defaultScopeIsolated);
-  const [stageWidth, setStageWidth] = useState(0);
+  const [stageWidth, setStageWidth] = useState<number | null>(null);
   const [urlDraft, setUrlDraft] = useState("");
   const [omniboxFocused, setOmniboxFocused] = useState(false);
   const [omniboxEdited, setOmniboxEdited] = useState(false);
@@ -359,6 +375,9 @@ export function EmbeddedBrowserView({
   const [error, setError] = useState("");
   const [passkeyNotice, setPasskeyNotice] = useState<BrowserPasskeyNotice | null>(null);
   const [domModalOpen, setDomModalOpen] = useState(false);
+  const [occludedPoster, setOccludedPoster] = useState<{ tabId: string; src: string } | null>(null);
+  const posterSeqRef = useRef(0);
+  const liveSurfaceActiveRef = useRef<{ tabId: string; url: string } | null>(null);
   const [designModeTabId, setDesignModeTabId] = useState<string | null>(null);
   const [capture, setCapture] = useState<BrowserCaptureSource | null>(null);
   const [capturing, setCapturing] = useState(false);
@@ -407,17 +426,20 @@ export function EmbeddedBrowserView({
     };
   }, [designModeTabId]);
 
-  // Track stage width to switch cleanly between narrow overlay drawer and side-by-side drawer
-  useEffect(() => {
+  // Track stage width before paint so wide/narrow layout and drawer mode never flash on mount
+  useLayoutEffect(() => {
     const el = stageRef.current;
     if (!el) return;
     let rafId = 0;
     let pendingWidth = Math.round(el.getBoundingClientRect().width);
-    setStageWidth((curr) => (curr === pendingWidth ? curr : pendingWidth));
+    if (pendingWidth > 0) {
+      setStageWidth((curr) => (curr === pendingWidth ? curr : pendingWidth));
+    }
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver((entries) => {
       const rect = entries[0]?.contentRect;
       const next = rect ? Math.round(rect.width) : Math.round(el.getBoundingClientRect().width);
-      if (next === pendingWidth) return;
+      if (next <= 0 || next === pendingWidth) return;
       pendingWidth = next;
       if (rafId !== 0) return;
       rafId = requestAnimationFrame(() => {
@@ -432,8 +454,11 @@ export function EmbeddedBrowserView({
     };
   }, []);
 
-  const isWideStage = fullscreen || stageWidth >= 600;
-  const drawerUsesOverlay = !isWideStage;
+  const { isWideStage, drawerUsesOverlay } = resolveBrowserStageLayout({
+    stageWidth,
+    fullscreen,
+    standalone,
+  });
 
   // Keep default tab isolation preference in sync with Settings -> 浏览器 and conversation switches
   const scopeIdentity = `${scope.kind}:${scope.taskId ?? ""}:${scope.channelId ?? ""}:${scope.agentId ?? ""}`;
@@ -558,13 +583,13 @@ export function EmbeddedBrowserView({
     };
   }, []);
 
-  // Watch DOM for any modal/dialog overlays so native WKWebView automatically steps behind them.
-  // Filter out high-frequency SVG/Mofli/text-streaming mutations and coalesce checks to 1x per rAF.
+  // Watch DOM for modal/dialog overlays that actually cover the native browser viewport.
+  // Localized non-modal popovers outside .eb-viewport stay non-occluding so the page never blanks.
   useEffect(() => {
     let rafId = 0;
     const runCheck = () => {
       rafId = 0;
-      const next = hasVisibleModalOverlay();
+      const next = hasOverlappingBrowserOverlay(viewportRef.current);
       setDomModalOpen((prev) => (prev === next ? prev : next));
     };
     const scheduleCheck = () => {
@@ -586,10 +611,10 @@ export function EmbeddedBrowserView({
     const isModalLikeNode = (node: Node): boolean => {
       if (!(node instanceof Element)) return false;
       if (node instanceof SVGElement) return false;
-      if (node.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')) {
+      if (node.matches(BROWSER_OVERLAY_WATCH_SELECTOR)) {
         return true;
       }
-      return Boolean(node.querySelector('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]'));
+      return Boolean(node.querySelector(BROWSER_OVERLAY_WATCH_SELECTOR));
     };
 
     runCheck();
@@ -603,7 +628,7 @@ export function EmbeddedBrowserView({
           if (
             rec.attributeName === "open"
             || rec.attributeName === "aria-hidden"
-            || el.matches('dialog, [role="dialog"], [role="alertdialog"], [aria-modal="true"]')
+            || el.matches(BROWSER_OVERLAY_WATCH_SELECTOR)
           ) {
             scheduleCheck();
             return;
@@ -631,9 +656,20 @@ export function EmbeddedBrowserView({
       attributes: true,
       attributeFilter: ["open", "aria-hidden", "style", "class"],
     });
+    const vpRo = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleCheck) : null;
+    if (vpRo && viewportRef.current) {
+      vpRo.observe(viewportRef.current);
+      const drawerEl = viewportRef.current.closest(".pp-ws-drawer");
+      if (drawerEl) {
+        vpRo.observe(drawerEl);
+      }
+    }
+    window.addEventListener("resize", scheduleCheck, { passive: true });
     return () => {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       observer.disconnect();
+      vpRo?.disconnect();
+      window.removeEventListener("resize", scheduleCheck);
     };
   }, []);
 
@@ -697,6 +733,8 @@ export function EmbeddedBrowserView({
       allowCollapsedFallback: !standalone,
     });
   }, [singleTab, boundTabId, allTabs, visibleTabs, stripLayout.groupByTabId, preferredTabId, selectedTabId, localSnapshot?.activeTabId, standalone]);
+
+  const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
 
   const activeGroupBarGroup = useMemo<ResolvedBrowserTabGroup | null>(() => {
     if (groupBar?.kind !== "group") return null;
@@ -850,13 +888,12 @@ export function EmbeddedBrowserView({
 
   // Native viewport geometry and visibility sync
   const drawerOccludesWebView = Boolean(drawerTab && drawerUsesOverlay);
+  const isBrowserOccluded = Boolean(occluded || domModalOpen || drawerOccludesWebView);
   const shouldShowNativeWebView = Boolean(
     activeTab
     && !isBlankBrowserUrl(activeTab.url)
-    && !occluded
     && !capture
-    && !domModalOpen
-    && !drawerOccludesWebView,
+    && !isBrowserOccluded,
   );
 
   const selectedAgentTab = activeTab?.owner.kind === "agent" && !isBlankBrowserUrl(activeTab.url)
@@ -867,23 +904,110 @@ export function EmbeddedBrowserView({
     const owner = ownerTokenRef.current;
     claimBrowserViewport(owner);
 
+    const hideNativeNow = (force = false) => {
+      onDisplayedTabChange?.(null);
+      syncBrowserViewport(owner, {
+        visible: false,
+        selectedAgentTab: document.hidden ? null : selectedAgentTab,
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+        activeTabId: null,
+      }, force);
+    };
+
+    if (!shouldShowNativeWebView || document.hidden || !activeTab) {
+      const prevLive = liveSurfaceActiveRef.current;
+      liveSurfaceActiveRef.current = null;
+      const canCapturePoster = Boolean(
+        isBrowserOccluded
+        && !document.hidden
+        && !capture
+        && activeTab
+        && !isBlankBrowserUrl(activeTab.url)
+        && prevLive?.tabId === activeTab.tabId,
+      );
+      if (!canCapturePoster || !activeTab) {
+        posterSeqRef.current += 1;
+        if (!isBrowserOccluded || !activeTab || isBlankBrowserUrl(activeTab.url) || capture) {
+          setOccludedPoster(null);
+        }
+        hideNativeNow(true);
+        return;
+      }
+      // Capture a fast frozen frame at exact viewport bounds before stepping the native view
+      // aside so modals/drawers never reveal a blank white box (capped at 120ms max).
+      const seq = ++posterSeqRef.current;
+      const targetTabId = activeTab.tabId;
+      let didHide = false;
+      let raf1 = 0;
+      let raf2 = 0;
+      const hideOnce = () => {
+        if (didHide || posterSeqRef.current !== seq) return;
+        didHide = true;
+        window.clearTimeout(fallbackTimer);
+        hideNativeNow(true);
+      };
+      const fallbackTimer = window.setTimeout(hideOnce, 120);
+      void invoke<{ base64?: string; mimeType?: string }>("browser_capture_poster", {
+        tabId: targetTabId,
+      }).then((res) => {
+        if (posterSeqRef.current !== seq || !res?.base64) {
+          hideOnce();
+          return;
+        }
+        const src = `data:${res.mimeType || "image/jpeg"};base64,${res.base64}`;
+        const paintAndHide = () => {
+          if (posterSeqRef.current !== seq) return;
+          setOccludedPoster({ tabId: targetTabId, src });
+          raf1 = requestAnimationFrame(() => {
+            raf1 = 0;
+            raf2 = requestAnimationFrame(() => {
+              raf2 = 0;
+              hideOnce();
+            });
+          });
+        };
+        if (typeof Image !== "undefined") {
+          const img = new Image();
+          img.src = src;
+          if (typeof img.decode === "function") {
+            img.decode().then(paintAndHide, paintAndHide);
+          } else {
+            img.onload = paintAndHide;
+            img.onerror = paintAndHide;
+          }
+        } else {
+          paintAndHide();
+        }
+      }).catch(() => {
+        hideOnce();
+      });
+      return () => {
+        posterSeqRef.current += 1;
+        window.clearTimeout(fallbackTimer);
+        if (raf1 !== 0) cancelAnimationFrame(raf1);
+        if (raf2 !== 0) cancelAnimationFrame(raf2);
+      };
+    }
+
+    posterSeqRef.current += 1;
+    let clearPosterRaf = requestAnimationFrame(() => {
+      clearPosterRaf = 0;
+      setOccludedPoster((prev) => (prev ? null : prev));
+    });
+
     const pushBounds = (force = false) => {
       const el = viewportRef.current;
-      if (document.hidden || !shouldShowNativeWebView || !el || !activeTab) {
-        onDisplayedTabChange?.(null);
-        syncBrowserViewport(owner, {
-          visible: false,
-          selectedAgentTab: document.hidden ? null : selectedAgentTab,
-          x: 0,
-          y: 0,
-          width: 0,
-          height: 0,
-          activeTabId: null,
-        }, force);
+      if (document.hidden || !el || !activeTab) {
+        liveSurfaceActiveRef.current = null;
+        hideNativeNow(force);
         return;
       }
       const rect = el.getBoundingClientRect();
       const visible = rect.width >= 8 && rect.height >= 8;
+      liveSurfaceActiveRef.current = visible ? { tabId: activeTab.tabId, url: activeTab.url } : null;
       syncBrowserViewport(owner, {
         visible,
         selectedAgentTab,
@@ -899,35 +1023,23 @@ export function EmbeddedBrowserView({
     };
 
     pushBounds(true);
-    let rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      pushBounds(false);
-    });
-    const scheduleBounds = () => {
-      if (rafId !== 0) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        pushBounds(false);
-      });
+    const geometryObserver = viewportRef.current
+      ? observeBrowserViewportGeometry(viewportRef.current, () => pushBounds(false))
+      : null;
+    const onVisibility = () => {
+      pushBounds(true);
+      if (!document.hidden) {
+        geometryObserver?.nudge();
+      }
     };
-
-    // The divider already batches changes per animation frame. Send the measured
-    // viewport immediately so a shrinking native page cannot cover the divider.
-    const ro = new ResizeObserver(() => pushBounds(false));
-    if (viewportRef.current) {
-      ro.observe(viewportRef.current);
-    }
-    const onVisibility = () => pushBounds(true);
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("resize", scheduleBounds, { passive: true });
 
     return () => {
-      if (rafId !== 0) cancelAnimationFrame(rafId);
-      ro.disconnect();
+      if (clearPosterRaf !== 0) cancelAnimationFrame(clearPosterRaf);
+      geometryObserver?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("resize", scheduleBounds);
     };
-  }, [shouldShowNativeWebView, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
+  }, [shouldShowNativeWebView, isBrowserOccluded, capture, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
     selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
     activeTabBookmarked, dispatchDisabled, drawerTab, drawerUsesOverlay, fullscreen, showBookmarksBar, omniboxPanelOpen, hasPasskeyNotice, hasGroupBar]);
 
@@ -1583,7 +1695,6 @@ export function EmbeddedBrowserView({
   // Handle the same shortcuts when the browser toolbar/header tabs have focus or the sidebar is fullscreen.
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
       if (occluded || domModalOpen) return;
       const activeEl = document.activeElement;
       const focusInsideBrowser = Boolean(
@@ -1595,6 +1706,39 @@ export function EmbeddedBrowserView({
         && (!activeEl || activeEl === document.body || activeEl === document.documentElement),
       );
       if (!fullscreen && !focusInsideBrowser && !focusNeutralInStandalone) return;
+      const isEditable = Boolean(
+        activeEl
+        && (activeEl.tagName === "INPUT"
+          || activeEl.tagName === "TEXTAREA"
+          || (activeEl as HTMLElement).isContentEditable),
+      );
+
+      // Windows/Linux standard browser accelerators: F5 reload, Alt+D address bar, Alt+←/→ history
+      if (!mac && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        if (!e.altKey && e.key === "F5" && activeTabHasLivePage) {
+          e.preventDefault();
+          void handleNavigate("reload");
+          return;
+        }
+        if (e.altKey && e.key.toLowerCase() === "d") {
+          e.preventDefault();
+          addressInputRef.current?.focus();
+          addressInputRef.current?.select();
+          return;
+        }
+        if (e.altKey && !isEditable && e.key === "ArrowLeft" && activeTab?.canGoBack) {
+          e.preventDefault();
+          void handleNavigate("back");
+          return;
+        }
+        if (e.altKey && !isEditable && e.key === "ArrowRight" && activeTab?.canGoForward) {
+          e.preventDefault();
+          void handleNavigate("forward");
+          return;
+        }
+      }
+
+      if (!(mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) || e.altKey || e.shiftKey) return;
       const key = e.key.toLowerCase();
       if (key === "l") {
         e.preventDefault();
@@ -1611,11 +1755,20 @@ export function EmbeddedBrowserView({
           e.preventDefault();
           void handleCloseTab(activeTab.tabId);
         }
+      } else if (key === "r" && activeTabHasLivePage) {
+        e.preventDefault();
+        void handleNavigate("reload");
+      } else if (mac && !isEditable && key === "[" && activeTab?.canGoBack) {
+        e.preventDefault();
+        void handleNavigate("back");
+      } else if (mac && !isEditable && key === "]" && activeTab?.canGoForward) {
+        e.preventDefault();
+        void handleNavigate("forward");
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [mac, standalone, headerSlot, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, handleNewTab, handleCloseTab]);
+  }, [mac, standalone, headerSlot, singleTab, onRequestCloseOuterTab, fullscreen, occluded, domModalOpen, activeTab, activeTabHasLivePage, handleNewTab, handleCloseTab, handleNavigate]);
 
   // Keep the active browser tab visible inside horizontally scrollable tab strips.
   useLayoutEffect(() => {
@@ -1902,7 +2055,6 @@ export function EmbeddedBrowserView({
     () => [...(activeTab?.actions ?? [])].reverse(),
     [activeTab?.actions],
   );
-  const activeTabHasLivePage = Boolean(activeTab && !isBlankBrowserUrl(activeTab.url));
   const showScopeToggle = allTabs.length > 0 && (allTabs.length !== scopedTabs.length || !splitFilterActive);
 
   const libraryDrawerButton = (
@@ -2624,6 +2776,15 @@ export function EmbeddedBrowserView({
       {/* Main Live Stage: Native WKWebView Viewport + Responsive Side/Overlay Drawer */}
       <div ref={stageRef} className="eb-stage">
         <div ref={viewportRef} className="eb-viewport">
+          {occludedPoster && activeTab && occludedPoster.tabId === activeTab.tabId && !capture && (
+            <img
+              className="eb-occluded-poster"
+              src={occludedPoster.src}
+              alt=""
+              aria-hidden="true"
+              draggable={false}
+            />
+          )}
           {capture && capture.tabId === displayedId && (
             <BrowserCapture source={capture} onCancel={() => { setCapture(null); setError(""); }}
               onAccept={(file, description) => quote(description, file)} />
@@ -2658,6 +2819,7 @@ export function EmbeddedBrowserView({
         </div>
 
         <div
+          key={drawerUsesOverlay ? "overlay" : "inline"}
           className="eb-drawer-wrap"
           data-open={drawerTab ? "true" : "false"}
           data-overlay={drawerUsesOverlay ? "true" : undefined}

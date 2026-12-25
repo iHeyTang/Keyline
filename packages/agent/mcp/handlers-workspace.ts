@@ -10,6 +10,7 @@ import { inspectWorkspaceCommand } from "../workspace-inspection.ts";
 import { cleanupWorkspaceTemporaryFile, createWorkspaceTemporaryFile } from "../workspace-temporary-files.ts";
 import { computeScheduleStartsAt, resolveValidTimeZone } from "../automation-draft.ts";
 import { isWakeupWatchKind } from "../async-wakeup-manager.ts";
+import { isSideChatChannelRef } from "../task-side-chat.ts";
 import {
   inferDecisionQuestionKind,
   isDecisionQuestionKind,
@@ -17,6 +18,7 @@ import {
   normalizeStructuredDecisionOptions,
 } from "../autonomy-protocol.ts";
 import { normalizeMatterLedgerPatch } from "../matter-ledger.ts";
+import { formatWorkingRoutinesPlainLanguage } from "../working-routines.ts";
 import {
   auditMemoryHealth,
   buildMatterTraceForDistill,
@@ -103,9 +105,13 @@ import type {
   PartnerConnectorUpsertInput,
 } from "../connectors/types.ts";
 import {
-  hasUnownedShellRemoval,
+  boundCommandPreservingEnds,
+  expandAuthorizedDirsForWorktrees,
+  hasUnsafeShellRemovalForAutoApprove,
   isExternalSendShellCommand,
   isHighRiskDestructiveCommand,
+  isPublicPublishOrBroadcastShellCommand,
+  macOsHeadlessChromiumKeychainGuardNote,
   splitNativeQaRemovalRetryNote,
 } from "../runtime-permissions.ts";
 import {
@@ -1140,6 +1146,101 @@ export async function handleWorkspaceMcpTool(
         return { saved: true, project: saved };
       }
 
+      case "working_routine_inspect": {
+        if (grant.externalTrustScope && grant.externalTrustScope !== "owner") {
+          throw new Error("仅主人会话可查看已记住的工作习惯。");
+        }
+        const orgId = ctx.store.workspace.findAgent(grant.agentId)?.orgId ?? ws.getActiveOrganizationId() ?? "org:default";
+        const requestedProjectId = typeof args.projectId === "string" && args.projectId.trim()
+          ? args.projectId.trim()
+          : (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined);
+        const includePaused = args.includePaused === true;
+        const all = ws.listWorkingRoutines({ orgId, includePaused });
+        const filtered = requestedProjectId
+          ? all.filter((r) => r.projectId === requestedProjectId || !r.projectId)
+          : all;
+        const projectNameById = new Map(ws.listProjects(true).map((p) => [p.id, p.name]));
+        return {
+          count: filtered.length,
+          summary: formatWorkingRoutinesPlainLanguage(filtered, projectNameById),
+          routines: filtered,
+        };
+      }
+
+      case "working_routine_update": {
+        if (grant.externalTrustScope && grant.externalTrustScope !== "owner") {
+          throw new Error("仅主人会话可调整工作习惯。");
+        }
+        if (grant.agent.executionSafetyMode === "readonly") {
+          throw new Error("只读模式下不能修改工作习惯。");
+        }
+        const action = typeof args.action === "string" ? args.action.trim() : "";
+        const orgId = ctx.store.workspace.findAgent(grant.agentId)?.orgId ?? ws.getActiveOrganizationId() ?? "org:default";
+        const id = typeof args.id === "string" && args.id.trim() ? args.id.trim() : undefined;
+
+        if (action === "delete") {
+          if (!id) throw new Error("请指定要删除的习惯 ID（可先调用 working_routine_inspect 查看）。");
+          const existing = ws.getWorkingRoutine(id);
+          if (!existing || existing.orgId !== orgId) throw new Error("未找到对应的工作习惯。");
+          const deleted = ws.deleteWorkingRoutine(id);
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { deleted, id };
+        }
+
+        if (action === "pause" || action === "activate") {
+          if (!id) throw new Error("请指定要调整的习惯 ID。");
+          const existing = ws.getWorkingRoutine(id);
+          if (!existing || existing.orgId !== orgId) throw new Error("未找到对应的工作习惯。");
+          const saved = ws.upsertWorkingRoutine(
+            { ...existing, status: action === "pause" ? "paused" : "active" },
+            { explicitUserAuthorized: true },
+          );
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { saved: Boolean(saved), routine: saved };
+        }
+
+        if (action === "upsert") {
+          const scope = args.scope === "org" ? "org" : "project";
+          const inferredProjectId = scope === "project"
+            ? (typeof args.projectId === "string" && args.projectId.trim()
+              ? args.projectId.trim()
+              : (grant.rootTaskId ? ctx.store.background.findTask(grant.rootTaskId)?.projectId : undefined))
+            : undefined;
+          const existing = id ? ws.getWorkingRoutine(id) : undefined;
+          const title = typeof args.title === "string" && args.title.trim()
+            ? args.title.trim()
+            : existing?.title;
+          const steps = Array.isArray(args.steps) && args.steps.length > 0
+            ? args.steps
+            : existing?.steps;
+          if (!title || !steps?.length) {
+            throw new Error("请提供习惯标题（title）及至少一个步骤（steps）。");
+          }
+          const saved = ws.upsertWorkingRoutine(
+            {
+              ...(id ? { id } : {}),
+              orgId,
+              ...(inferredProjectId ? { projectId: inferredProjectId } : {}),
+              title,
+              ...(typeof args.triggerSummary === "string" ? { triggerSummary: args.triggerSummary } : {}),
+              ...(Array.isArray(args.intentKinds) ? { intentKinds: args.intentKinds as never } : {}),
+              ...(args.projectFacts && typeof args.projectFacts === "object" && !Array.isArray(args.projectFacts)
+                ? { projectFacts: args.projectFacts as Record<string, string> }
+                : {}),
+              steps,
+              source: existing ? "hybrid" : "user_stated",
+              status: "active",
+            },
+            { explicitUserAuthorized: true },
+          );
+          if (!saved) throw new Error("工作习惯包含不允许保存的机密或无效内容。");
+          ctx.callbacks.onMatterChanged?.(grant.channelId);
+          return { saved: true, routine: saved };
+        }
+
+        throw new Error(`不支持的操作：${action}`);
+      }
+
       case "project_wiki_list": {
         const requestedId = typeof args.projectId === "string" ? args.projectId.trim() : "";
         const inferredId = !requestedId && grant.rootTaskId
@@ -1573,20 +1674,37 @@ export async function handleWorkspaceMcpTool(
         const wakeNote = typeof args.wakeNote === "string" && args.wakeNote.trim() ? args.wakeNote.trim() : undefined;
         const wakeOnComplete = typeof args.wakeOnComplete === "boolean" ? args.wakeOnComplete : true;
 
+        const sideChatParentTask = !grant.taskId && isSideChatChannelRef({ id: grant.channelId })
+          ? (() => {
+              const ch = ws.findChannel(grant.channelId);
+              return ch?.parentTaskId ? ctx.store.background.findTask(ch.parentTaskId) : undefined;
+            })()
+          : undefined;
         const liveTaskSafety = grant.taskId
           ? (ctx.store.background.findTask(grant.taskId)?.executionSafetyMode
             ?? (grant.rootTaskId && grant.rootTaskId !== grant.taskId
               ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
               : undefined))
-          : undefined;
+          : sideChatParentTask?.executionSafetyMode;
         const safetyMode = liveTaskSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve";
-        const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd });
+        const expandedDirs = expandAuthorizedDirsForWorktrees(resolvedCwd, [
+          grant.cwd,
+          ...(grant.outputsDir ? [grant.outputsDir] : []),
+          ...(grant.sharedDir ? [grant.sharedDir] : []),
+        ]);
+        const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd, authorizedDirs: expandedDirs });
         if (splitNote) throw new Error(splitNote);
-        const unownedRemoval = safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd: resolvedCwd });
-        const isExternalSend = isExternalSendShellCommand(command);
+        const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNote(command);
+        if (headlessChromiumGuardNote) throw new Error(headlessChromiumGuardNote);
+        const unsafeRemoval = safetyMode === "auto_approve" && hasUnsafeShellRemovalForAutoApprove(command, { cwd: resolvedCwd, authorizedDirs: expandedDirs });
+        const isExternalSend = safetyMode === "auto_approve"
+          ? isPublicPublishOrBroadcastShellCommand(command)
+          : isExternalSendShellCommand(command);
         const isDestructive = !isExternalSend && safetyMode !== "full_auto"
-          && (unownedRemoval || isHighRiskDestructiveCommand(command, { cwd: resolvedCwd }));
-        if (isDestructive || isExternalSend) {
+          && (unsafeRemoval || isHighRiskDestructiveCommand(command, { cwd: resolvedCwd, authorizedDirs: expandedDirs }));
+        const usesUnifiedGate = safetyMode !== "full_auto"
+          && Boolean(ctx.callbacks.hasUnifiedRuntimePermissionGate?.(grant.runId));
+        if (isDestructive || isExternalSend || usesUnifiedGate) {
           const actionKind = isExternalSend ? "external_send" : "destructive_command";
           const inspection = inspectRuntimePermissionRequest({
             actionKind,
@@ -1604,7 +1722,9 @@ export async function handleWorkspaceMcpTool(
             actionKind,
             title: isExternalSend
               ? `允许后台执行对外发送命令：${label ?? boundText(command, 80)}`
-              : `允许后台执行高风险命令：${label ?? boundText(command, 80)}`,
+              : isDestructive
+                ? `允许后台执行高风险命令：${label ?? boundText(command, 80)}`
+                : `允许后台执行命令：${label ?? boundText(command, 80)}`,
             summary: inspection.instantSummary,
             options: buildInspectedPermissionOptions(inspection, actionKind, {
               allowSession: Boolean(inspection.grantRule?.canSession),
@@ -1614,11 +1734,12 @@ export async function handleWorkspaceMcpTool(
               source: "runtime_permission",
               requestType: "command_execution",
               toolName: "async_command_start",
-              command: boundText(command, 1_600),
+              command: boundCommandPreservingEnds(command, 12_000),
               cwd: resolvedCwd,
               ...(label ? { label } : {}),
+              ...(!isDestructive && !isExternalSend ? { staticAutoApproveDecision: "allow" } : { staticAutoApproveDecision: "ask" }),
               ...buildInspectionDetailFields(inspection),
-              ...(unownedRemoval ? { interceptionReason: "删除目标缺少本轮独占创建的凭据。请核对将删除的文件。" } : {}),
+              ...(unsafeRemoval ? { interceptionReason: "删除目标超出已授权工作区或涉及核心目录递归删除，请核对将删除的文件。" } : {}),
             },
           });
           if (verdict !== "approved") {
@@ -1666,8 +1787,15 @@ export async function handleWorkspaceMcpTool(
           : 3_000;
         const jobId = typeof args.jobId === "string" && args.jobId.trim() ? args.jobId.trim() : "";
         const scopeRootId = grant.rootTaskId ?? grant.taskId;
+        const acknowledgeScope = scopeRootId
+          ? { rootTaskId: scopeRootId, agentId: grant.agentId }
+          : undefined;
         if (jobId) {
-          const job = manager.getStatus(jobId, { tailChars, acknowledgeByRunId: grant.runId });
+          const job = manager.getStatus(jobId, {
+            tailChars,
+            acknowledgeByRunId: grant.runId,
+            ...(acknowledgeScope ? { acknowledgeScope } : {}),
+          });
           if (!job) throw new Error(`找不到后台命令：${jobId}`);
           const sameScope = scopeRootId
             ? (job.rootTaskId === scopeRootId || job.taskId === scopeRootId || job.channelId === grant.channelId)
@@ -1685,6 +1813,8 @@ export async function handleWorkspaceMcpTool(
         const jobs = manager.listJobs({
           ...(scopeRootId ? { rootTaskId: scopeRootId } : { channelId: grant.channelId }),
           tailChars,
+          acknowledgeByRunId: grant.runId,
+          ...(acknowledgeScope ? { acknowledgeScope } : {}),
         });
         return { jobs, runningCount: jobs.filter((j) => j.status === "running").length };
       }

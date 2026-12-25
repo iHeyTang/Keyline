@@ -1,11 +1,21 @@
+use std::ptr;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     OnceLock,
 };
 
 use tauri::Manager;
-use windows_sys::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW,
+use windows_sys::Win32::{
+    System::LibraryLoader::GetModuleHandleW,
+    UI::{
+        Shell::{
+            Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIIF_LARGE_ICON, NIIF_USER,
+            NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW,
+        },
+        WindowsAndMessaging::{
+            LoadIconW, LoadImageW, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED,
+        },
+    },
 };
 
 use crate::platform::{
@@ -14,7 +24,29 @@ use crate::platform::{
 
 static NOTIFICATION_APP: OnceLock<tauri::AppHandle> = OnceLock::new();
 static ICON_REGISTERED: AtomicBool = AtomicBool::new(false);
+static TRAY_HICON: OnceLock<isize> = OnceLock::new();
 const KEYLINE_NOTIFY_ICON_ID: u32 = 0x4B4C_0001;
+
+fn resolve_app_hicon() -> HICON {
+    let raw = *TRAY_HICON.get_or_init(|| unsafe {
+        let hmodule = GetModuleHandleW(ptr::null());
+        // Tauri embeds the primary application icon at resource ID 32512.
+        let embedded = LoadImageW(
+            hmodule,
+            32512usize as *const u16,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        );
+        if !embedded.is_null() {
+            return embedded as isize;
+        }
+        let fallback = LoadIconW(ptr::null_mut(), IDI_APPLICATION);
+        fallback as isize
+    });
+    raw as HICON
+}
 
 pub(crate) fn setup_notifications(app: &tauri::AppHandle) {
     let _ = NOTIFICATION_APP.set(app.clone());
@@ -51,12 +83,23 @@ fn dispatch_shell_notification(
         None => body.trim().to_owned(),
     };
 
+    let hicon = resolve_app_hicon();
     let mut nid = NOTIFYICONDATAW::default();
     nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
     nid.hWnd = hwnd;
     nid.uID = KEYLINE_NOTIFY_ICON_ID;
-    nid.uFlags = NIF_INFO | NIF_TIP;
-    nid.dwInfoFlags = NIIF_INFO;
+    nid.uFlags = if !hicon.is_null() {
+        NIF_ICON | NIF_INFO | NIF_TIP
+    } else {
+        NIF_INFO | NIF_TIP
+    };
+    nid.hIcon = hicon;
+    if !hicon.is_null() {
+        nid.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON;
+        nid.hBalloonIcon = hicon;
+    } else {
+        nid.dwInfoFlags = NIIF_INFO;
+    }
     encode_utf16_fixed("Keyline", &mut nid.szTip);
     encode_utf16_fixed(
         if clean_title.is_empty() {

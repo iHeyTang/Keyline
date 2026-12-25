@@ -12,6 +12,7 @@ import type {
   McpServerRecord,
   McpServerTransport,
   Organization,
+  ReasoningEffortLevel,
   RuntimeProviderRecord,
   ToolRegistryRecord,
   WorkspacePolicy,
@@ -28,6 +29,7 @@ import {
   detectPartnerCapabilityTier,
 } from "../shared/partner-presets";
 import { SettingsInfoTip } from "../settings/controls";
+import { osCredentialStoreInline } from "../shared/platform-copy";
 import { DeskHeader } from "./DeskHeader";
 import { MofliAvatarEditor } from "./MofliAvatarEditor";
 import {
@@ -46,13 +48,15 @@ import {
   isExternalRuntimeProvider,
   isKeylineRuntime,
   providerSupportsMcp,
-  readAgentModelOverride,
+  readAgentPickerModelValue,
   readAgentPinProviderSlot,
+  readAgentReasoningEffortOverride,
   revealInFileManagerLabel,
   runtimeCapabilityBadges,
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
   withAgentPinProviderSlot,
+  withAgentReasoningEffort,
 } from "./runtime-provider-picker";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { type SkillPackageInfo } from "../shared/SkillPackageModal";
@@ -272,6 +276,7 @@ interface PartnerDraft {
   providerId: string;
   pinProviderSlot: boolean;
   cliModel: string;
+  reasoningEffort: ReasoningEffortLevel | "";
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
   executionSafetyMode: ExecutionSafetyMode;
@@ -300,15 +305,20 @@ function sameMofliConfig(
   return mofliConfigKey(a) === mofliConfigKey(b);
 }
 
-function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): PartnerDraft {
+function draftFromAgent(
+  agent: AgentProfile,
+  fallbackProviderId: string,
+): PartnerDraft {
+  const providerId = agent.runtimeProviderId || fallbackProviderId;
   return {
     name: agent.name,
     roleTitle: agent.roleTitle ?? "",
     description: agent.description ?? "",
     avatarMofli: agent.avatar?.mofli ?? undefined,
-    providerId: agent.runtimeProviderId || fallbackProviderId,
+    providerId,
     pinProviderSlot: readAgentPinProviderSlot(agent),
-    cliModel: readAgentModelOverride(agent),
+    cliModel: readAgentPickerModelValue(agent),
+    reasoningEffort: readAgentReasoningEffortOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
     executionSafetyMode: agent.executionSafetyMode === "readonly" ? "readonly" : "auto_approve",
@@ -329,7 +339,10 @@ function draftFromAgent(agent: AgentProfile, fallbackProviderId: string): Partne
   };
 }
 
-function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDraft {
+function emptyDraft(
+  fallbackProviderId: string,
+  isFirstAgent = false,
+): PartnerDraft {
   return {
     name: "",
     roleTitle: "",
@@ -338,6 +351,7 @@ function emptyDraft(fallbackProviderId: string, isFirstAgent = false): PartnerDr
     providerId: fallbackProviderId,
     pinProviderSlot: false,
     cliModel: "",
+    reasoningEffort: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
     executionSafetyMode: "auto_approve",
@@ -365,7 +379,9 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.description === b.description
     && sameMofliConfig(a.avatarMofli, b.avatarMofli)
     && a.providerId === b.providerId
+    && a.pinProviderSlot === b.pinProviderSlot
     && a.cliModel === b.cliModel
+    && a.reasoningEffort === b.reasoningEffort
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
     && a.executionSafetyMode === b.executionSafetyMode
@@ -701,7 +717,12 @@ export function PartnerSettingsView({
       : emptyDraft(defaultProviderId, agents.length === 0)
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
-  const [advancedNavOpen, setAdvancedNavOpen] = useState(false);
+  const [advancedNavOpen, setAdvancedNavOpen] = useState(() => ADVANCED_SECTION_IDS.has(initialSection));
+  useEffect(() => {
+    if (ADVANCED_SECTION_IDS.has(activeSection)) {
+      setAdvancedNavOpen(true);
+    }
+  }, [activeSection]);
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
@@ -808,6 +829,7 @@ export function PartnerSettingsView({
     setSandboxError(null);
     setSandboxResult(null);
     try {
+      const cleanSandboxModel = draft.cliModel.trim();
       const res = await workspaceRpc<{
         output: string;
         durationMs: number;
@@ -819,7 +841,8 @@ export function PartnerSettingsView({
         roleTitle: draft.roleTitle.trim(),
         systemPrompt: draft.systemPrompt,
         runtimeProviderId: draft.providerId,
-        runtimeModel: draft.cliModel.trim(),
+        runtimeModel: cleanSandboxModel,
+        ...(draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
         prompt: clean,
       });
       setSandboxResult(res);
@@ -988,7 +1011,7 @@ export function PartnerSettingsView({
 
   const baselineDraft = useMemo(
     () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId) : emptyDraft(defaultProviderId, agents.length === 0)),
-    [selectedAgent, defaultProviderId, agents.length],
+    [selectedAgent, defaultProviderId, agents.length, externalProviders],
   );
   const isDirty = creating ? draft.name.trim().length > 0 : !sameDraft(draft, baselineDraft);
 
@@ -1027,6 +1050,7 @@ export function PartnerSettingsView({
         || draft.providerId !== baselineDraft.providerId
         || draft.pinProviderSlot !== baselineDraft.pinProviderSlot
         || draft.cliModel !== baselineDraft.cliModel
+        || draft.reasoningEffort !== baselineDraft.reasoningEffort
       ),
       appearance: !sameMofliConfig(draft.avatarMofli, baselineDraft.avatarMofli),
       prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
@@ -1164,7 +1188,7 @@ export function PartnerSettingsView({
       setCwdMode(restored.defaultCwd.trim() ? "custom" : "isolated");
       lastCustomCwdRef.current = restored.defaultCwd.trim();
     }
-  }, [agents, creating, defaultProviderId, embedded, handleSelectAgent, onClose, selectedAgent]);
+  }, [agents, creating, defaultProviderId, embedded, externalProviders, handleSelectAgent, onClose, selectedAgent]);
 
   const handleSwitchCwdMode = useCallback((nextMode: "isolated" | "custom") => {
     setCwdError(null);
@@ -1251,9 +1275,12 @@ export function PartnerSettingsView({
 
     const wasCreating = creating;
     const existing = creating ? undefined : selectedAgent;
-    const nextRuntimeOverride = withAgentPinProviderSlot(
-      withAgentModelOverride(existing?.runtimeOverride, draft.cliModel),
-      draft.pinProviderSlot,
+    const nextRuntimeOverride = withAgentReasoningEffort(
+      withAgentPinProviderSlot(
+        withAgentModelOverride(existing?.runtimeOverride, draft.cliModel),
+        draft.pinProviderSlot,
+      ),
+      draft.reasoningEffort,
     );
     const extensionsList = draft.ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = draft.ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
@@ -1727,10 +1754,9 @@ export function PartnerSettingsView({
 
       <nav className="pp-chat-rail-scroll pp-partner-nav-scroll" aria-label={tr("设置分组导航", "Settings section navigation")}>
         {settingNavGroups.map((group) => {
-          const hasActiveChild = group.items.some((item) => item.id === activeSection);
           const hasDirtyChild = group.items.some((item) => sectionDirty[item.id]);
           const isCollapsible = Boolean(group.collapsible);
-          const expanded = !isCollapsible || advancedNavOpen || hasActiveChild || hasDirtyChild;
+          const expanded = !isCollapsible || advancedNavOpen;
           const badgeCount = isCollapsible
             ? group.items.filter((item) => Boolean(navBadges[item.id])).length
             : 0;
@@ -1745,6 +1771,9 @@ export function PartnerSettingsView({
                 >
                   <span>{group.group}</span>
                   <span className="pp-partner-nav-collapse-meta">
+                    {!expanded && hasDirtyChild && (
+                      <span className="pp-partner-nav-dirty" title={tr("有未保存更改", "Unsaved changes")} aria-hidden="true" />
+                    )}
                     {!expanded && badgeCount > 0 && (
                       <span className="pp-partner-nav-badge">{badgeCount}</span>
                     )}
@@ -1942,16 +1971,21 @@ export function PartnerSettingsView({
                         providers={externalProviders}
                         providerId={draft.providerId}
                         modelId={draft.cliModel}
+                        reasoningEffort={draft.reasoningEffort}
+                        showReasoningControl
                         onStaleModel={setStaleModel}
                         pinProviderSlot={draft.pinProviderSlot}
                         probingCli={probingCli}
                         onDiscoverCli={onDiscoverCli}
-                        onChange={(nextProviderId, nextModelId, nextPinProviderSlot) => {
+                        onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
                           setDraft((prev) => ({
                             ...prev,
                             providerId: nextProviderId,
                             pinProviderSlot: nextPinProviderSlot ?? false,
                             cliModel: nextModelId,
+                            reasoningEffort: extras?.reasoningEffort !== undefined
+                              ? extras.reasoningEffort
+                              : prev.reasoningEffort,
                           }));
                         }}
                       />
@@ -3104,7 +3138,7 @@ export function PartnerSettingsView({
             </>
           )}
           <p className="pp-set-hint" style={{ margin: "2px 0 0" }}>
-            {tr("环境变量与请求头密钥会自动存入系统钥匙串（Keychain），不在本地数据库明文落盘。", "Environment variables and header secrets are stored securely in the system Keychain rather than in plaintext in the local database.")}
+            {tr("环境变量与请求头密钥会自动存入{store}，不在本地数据库明文落盘。", "Environment variables and header secrets are stored securely in the {store} rather than in plaintext in the local database.", { store: osCredentialStoreInline() })}
           </p>
           {mcpTestResult && (
             <div

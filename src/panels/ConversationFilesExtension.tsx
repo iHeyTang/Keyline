@@ -1,5 +1,18 @@
-import { invoke } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent as ReactMouseEvent,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
+import { createPortal } from "react-dom";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
@@ -7,36 +20,60 @@ import type {
   MatterDocument,
   MatterDocumentKind,
   WorkspaceFileEntry,
+  WorkspaceFileSearchResult,
   WorkspaceFilesListing,
+  WorkspaceFileSortBy,
+  WorkspaceFsCreateResult,
+  WorkspaceFsRenameResult,
+  WorkspacePlacesResult,
+  WorkspaceQuickPlace,
+  WorkspaceRootInfo,
 } from "../../packages/agent/protocol.ts";
-import { AgentArtifactPreview, FileTypeIcon, WorkspaceFilePreview, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { AgentArtifactPreview, FileTypeIcon, type AgentArtifactFile } from "./AgentArtifactPreview";
+import { WorkspaceFileEditor, type WorkspaceFileDraft } from "./WorkspaceFileEditor";
 import type { WorkspaceFileTarget } from "./agent-image";
 import {
+  canOpenArtifactExternally,
   detectArtifactPreviewKind,
   formatArtifactDetails,
   formatArtifactSize,
   type ArtifactPreviewKind,
 } from "./artifact-preview-model";
 import {
-  SidebarArrowLeftGlyph,
   SidebarChevronRightGlyph,
   SidebarFinderGlyph,
   SidebarInlineBackButton,
   SidebarRefreshGlyph,
   type ConversationSidebarExtension,
 } from "./ConversationSidebar";
+import type { SidebarTabFilesState } from "./conversation-sidebar-tabs";
 import { DocumentSidebar, formatRelativeDay, getVisibleDocStatusMeta } from "./DocumentSidebar";
+import { buildFilesTabScrollScopeKey } from "./file-preview-scroll-store";
+import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
+import { fileManagerName } from "../shared/platform-copy";
 import {
+  buildPathBreadcrumbs,
+  clampExplorerTreeWidth,
+  FILES_EXPLORER_DEFAULT_WIDTH,
   filterSharedEntriesByOrigin,
+  isSameOrDescendantPath,
+  isSamePath,
+  joinLocalPath,
   resolveDocumentOrigin,
   resolveFilterForDocCreate,
   resolveFilterForRevealedOrigin,
+  shouldUseFilesSplitView,
+  updateRecentFolders,
   type FileFilterTab,
   type SharedFileOrigin,
 } from "./conversation-files-model";
 import { revealInFileManagerLabel } from "./runtime-provider-picker";
 import { useI18n, tr as globalTr } from "../shared/i18n";
 import type { WorkbenchSource } from "./workbench-context";
+import "./styles/files-explorer-editor.css";
+
+const RECENT_FOLDERS_STORAGE_KEY = "keyline:files-recent-folders";
+const EXPLORER_WIDTH_STORAGE_KEY = "keyline:files-explorer-width";
 
 interface FilesTabHandle {
   label: string | null;
@@ -82,6 +119,60 @@ type SharedFileEntry =
       item: SharedArtifactItem;
     };
 
+interface FlattenedTreeNode {
+  entry: WorkspaceFileEntry;
+  depth: number;
+}
+
+interface InlineCreateState {
+  parentRelPath: string;
+  kind: "file" | "dir";
+  value: string;
+}
+
+interface InlineRenameState {
+  relativePath: string;
+  kind: "file" | "dir";
+  value: string;
+}
+
+interface ContextMenuState {
+  x: number;
+  y: number;
+  entry: WorkspaceFileEntry | null;
+}
+
+function readStoredRecentFolders(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_FOLDERS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === "string" && item.trim().length > 0).slice(0, 8)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredRecentFolders(paths: readonly string[]) {
+  try {
+    localStorage.setItem(RECENT_FOLDERS_STORAGE_KEY, JSON.stringify(paths.slice(0, 8)));
+  } catch {
+    /* ignore storage error */
+  }
+}
+
+function readStoredExplorerWidth(): number {
+  try {
+    const val = Number(localStorage.getItem(EXPLORER_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(val) && val >= 184 && val <= 440) return Math.round(val);
+  } catch {
+    /* ignore */
+  }
+  return FILES_EXPLORER_DEFAULT_WIDTH;
+}
+
 function getDocKindLabel(kind: MatterDocumentKind): string {
   switch (kind) {
     case "plan":
@@ -95,14 +186,34 @@ function getDocKindLabel(kind: MatterDocumentKind): string {
   }
 }
 
-function shortenWorkspacePath(raw: string): string {
+function shortenWorkspacePath(raw: string, homeDir?: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  const homeShort = trimmed.replace(/^\/Users\/[^/]+/, "~");
+  let homeShort = trimmed;
+  if (homeDir) {
+    const cleanHome = homeDir.replace(/[\\/]+$/, "");
+    const isWin = /^[a-zA-Z]:/.test(trimmed) || /^[a-zA-Z]:/.test(cleanHome);
+    const lhs = isWin ? trimmed.toLowerCase() : trimmed;
+    const rhs = isWin ? cleanHome.toLowerCase() : cleanHome;
+    if (lhs === rhs) {
+      homeShort = "~";
+    } else if (lhs.startsWith(`${rhs}/`) || lhs.startsWith(`${rhs}\\`)) {
+      homeShort = `~${trimmed.slice(cleanHome.length)}`;
+    }
+  } else {
+    homeShort = trimmed.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
+  }
   if (homeShort.length <= 38) return homeShort;
-  const parts = homeShort.split("/").filter(Boolean);
+  const parts = homeShort.split(/[\\/]/).filter(Boolean);
   if (parts.length <= 3) return homeShort;
   return `${parts[0]}/…/${parts.slice(-2).join("/")}`;
+}
+
+function folderBaseName(dirPath: string): string {
+  const trimmed = dirPath.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return "/";
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? trimmed;
 }
 
 function errorText(err: unknown, fallback: string): string {
@@ -110,7 +221,20 @@ function errorText(err: unknown, fallback: string): string {
   return msg.trim() || fallback;
 }
 
-function FolderRowIcon() {
+function parentRelOf(relativePath: string): string {
+  const idx = relativePath.lastIndexOf("/");
+  return idx >= 0 ? relativePath.slice(0, idx) : "";
+}
+
+function FolderRowIcon({ open = false }: { open?: boolean }) {
+  if (open) {
+    return (
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.4 5.2A1.5 1.5 0 0 1 3.9 3.7h3.1l1.4 1.5h5.7a1.5 1.5 0 0 1 1.5 1.5v1H4.4a1.4 1.4 0 0 0-1.35 1.02L2.4 11V5.2Z" />
+        <path d="M2.5 13.7a1.1 1.1 0 0 0 1.07.8h10.7a1.3 1.3 0 0 0 1.26-.98l1-4.05a1.1 1.1 0 0 0-1.07-1.37H4.7a1.2 1.2 0 0 0-1.17.92l-1.03 4.68Z" />
+      </svg>
+    );
+  }
   return (
     <svg
       aria-hidden="true"
@@ -130,17 +254,7 @@ function FolderRowIcon() {
 
 function SaveMiniGlyph() {
   return (
-    <svg
-      aria-hidden="true"
-      width="13.5"
-      height="13.5"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
+    <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
       <path d="M8 2.4v7.2m-2.8-2.8L8 9.6l2.8-2.8M2.8 10.8v1.7a1 1 0 0 0 1 1h8.4a1 1 0 0 0 1-1v-1.7" />
     </svg>
   );
@@ -148,17 +262,7 @@ function SaveMiniGlyph() {
 
 function ChevronUpDownGlyph() {
   return (
-    <svg
-      aria-hidden="true"
-      width="11"
-      height="11"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.6"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
+    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
       <path d="m5 6.4 3-3 3 3M5 9.6l3 3 3-3" />
     </svg>
   );
@@ -166,16 +270,7 @@ function ChevronUpDownGlyph() {
 
 function PlusGlyph() {
   return (
-    <svg
-      aria-hidden="true"
-      width="13.5"
-      height="13.5"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.55"
-      strokeLinecap="round"
-    >
+    <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.55" strokeLinecap="round">
       <path d="M8 3.2v9.6M3.2 8h9.6" />
     </svg>
   );
@@ -183,18 +278,95 @@ function PlusGlyph() {
 
 function LocalFolderMiniGlyph() {
   return (
-    <svg
-      aria-hidden="true"
-      width="12"
-      height="12"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.45"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
       <path d="M2.2 4.8A1.3 1.3 0 0 1 3.5 3.5h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.1a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.8Z" />
+    </svg>
+  );
+}
+
+function NewFileGlyph() {
+  return (
+    <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 2.2h4.8l3.2 3.2v8.4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" />
+      <path d="M8.6 2.4v3.2h3.2M8 7.5v4M6 9.5h4" />
+    </svg>
+  );
+}
+
+function NewFolderGlyph() {
+  return (
+    <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.7l1.3 1.3h5a1.3 1.3 0 0 1 1.3 1.3v5.4a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
+      <path d="M8 6.8v3.6M6.2 8.6h3.6" />
+    </svg>
+  );
+}
+
+function SearchMiniGlyph() {
+  return (
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="7.2" cy="7.2" r="4.4" />
+      <path d="m10.6 10.6 2.8 2.8" />
+    </svg>
+  );
+}
+
+function CollapseAllGlyph() {
+  return (
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
+      <path d="M5.5 8h5" />
+    </svg>
+  );
+}
+
+function SortGlyph() {
+  return (
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M5.2 3.2v9.6m0 0-2-2m2 2 2-2M10.8 12.8V3.2m0 0-2 2m2-2 2 2" />
+    </svg>
+  );
+}
+
+function EditPathGlyph() {
+  return (
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M11.3 2.5a1.5 1.5 0 0 1 2.2 2.2L6 12.2l-3.1.9.9-3.1 7.5-7.5Z" />
+    </svg>
+  );
+}
+
+function ToggleExplorerGlyph() {
+  return (
+    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2.2" y="2.6" width="11.6" height="10.8" rx="2" />
+      <path d="M6.2 2.6v10.8" />
+    </svg>
+  );
+}
+
+function ArrowUpGlyph() {
+  return (
+    <svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M8 12.6V3.8M4.3 7.4 8 3.7l3.7 3.7" />
+    </svg>
+  );
+}
+
+function TreeChevronGlyph() {
+  return (
+    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M6 4l4.2 4L6 12" />
+    </svg>
+  );
+}
+
+function MoreDotsGlyph() {
+  return (
+    <svg aria-hidden="true" width="12" height="12" viewBox="0 0 16 16" fill="currentColor">
+      <circle cx="3.5" cy="8" r="1.2" />
+      <circle cx="8" cy="8" r="1.2" />
+      <circle cx="12.5" cy="8" r="1.2" />
     </svg>
   );
 }
@@ -202,38 +374,38 @@ function LocalFolderMiniGlyph() {
 function DocRowIcon({ kind }: { kind: MatterDocumentKind }) {
   if (kind === "plan") {
     return (
-      <svg
-        aria-hidden="true"
-        width="15"
-        height="15"
-        viewBox="0 0 16 16"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
+      <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
         <rect x="2.6" y="2.2" width="10.8" height="11.6" rx="1.7" />
         <path d="M5.2 5.7h5.6M5.2 8.2h5.6M5.2 10.7h3.4" />
       </svg>
     );
   }
   return (
-    <svg
-      aria-hidden="true"
-      width="15"
-      height="15"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
+    <svg aria-hidden="true" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
       <path d="M4 2.2h5.2L12.8 5.8v8a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3.2a1 1 0 0 1 1-1Z" />
       <path d="M9.2 2.2v3.6h3.6M5.3 8.5h5.4M5.3 11h3.6" />
     </svg>
   );
+}
+
+function PlaceKindIcon({ kind }: { kind: WorkspaceQuickPlace["kind"] }) {
+  if (kind === "home") {
+    return (
+      <svg aria-hidden="true" width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.4 7.6 8 2.8l5.6 4.8" />
+        <path d="M4 6.5v6.2a.8.8 0 0 0 .8.8h6.4a.8.8 0 0 0 .8-.8V6.5" />
+      </svg>
+    );
+  }
+  if (kind === "root" || kind === "drive") {
+    return (
+      <svg aria-hidden="true" width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+        <rect x="2.2" y="3.4" width="11.6" height="9.2" rx="2" />
+        <path d="M2.2 9.4h11.6M11 11h.5" />
+      </svg>
+    );
+  }
+  return <LocalFolderMiniGlyph />;
 }
 
 export interface UseConversationFilesExtensionOptions {
@@ -260,13 +432,19 @@ export interface UseConversationFilesExtensionOptions {
   onDocumentChanged: (doc: MatterDocument) => Promise<void> | void;
   onRefreshShared?: () => void;
   onOpenLink: (url: string) => void;
+  onBindTabFilesState?: (tabId: string, state: SidebarTabFilesState, title: string | null) => void;
 }
 
 function ConversationFilesTabPane({
-  tabKey,
+  tabId,
+  targetIdentity,
+  scopedTabKey,
+  initialFilesState,
+  initialTabTitle,
   consumedDocSeqRef,
   consumedArtifactSeqRef,
   onHandleChange,
+  onBindTabFilesState,
   scope,
   agentId,
   taskId,
@@ -291,47 +469,155 @@ function ConversationFilesTabPane({
   onRefreshShared,
   onOpenLink,
 }: UseConversationFilesExtensionOptions & {
-  tabKey: string;
+  tabId: string | null;
+  targetIdentity: string;
+  scopedTabKey: string;
+  initialFilesState: SidebarTabFilesState | null;
+  initialTabTitle: string | null;
   consumedDocSeqRef: MutableRefObject<number>;
   consumedArtifactSeqRef: MutableRefObject<number>;
-  onHandleChange: (tabKey: string, handle: FilesTabHandle | null) => void;
+  onHandleChange: (scopedTabKey: string, handle: FilesTabHandle | null) => void;
 }) {
   const { tr } = useI18n();
+  const isDesktopLocal = isTauri();
   const isMac = typeof navigator !== "undefined" && navigator.platform.startsWith("Mac");
+  const restored = initialFilesState;
+  const restoredMetaRef = useRef({
+    key: restored?.selectedSharedKey ?? null,
+    title: initialTabTitle ?? null,
+    iconKind: restored?.iconKind ?? null,
+  });
   const initialHasPendingDoc = Boolean(
     active && docOpenSeq && activeDocId && docOpenSeq > consumedDocSeqRef.current,
   );
   const initialHasPendingArtifact = Boolean(
     active && artifactOpenSeq && activeArtifact && artifactOpenSeq > consumedArtifactSeqRef.current,
   );
-  const [fileFilter, setFileFilter] = useState<FileFilterTab>("all");
-  const [rootKey, setRootKey] = useState<string | undefined>(undefined);
-  const [rootMenuOpen, setRootMenuOpen] = useState(false);
-  const [subpath, setSubpath] = useState("");
-  const [showHidden, setShowHidden] = useState(false);
+  const initialHasPendingReveal = initialHasPendingDoc || initialHasPendingArtifact;
+
+  const paneContainerRef = useRef<HTMLDivElement>(null);
+  const [containerWidth, setContainerWidth] = useState(0);
+  const [explorerWidth, setExplorerWidth] = useState<number>(readStoredExplorerWidth);
+  const [explorerCollapsed, setExplorerCollapsed] = useState<boolean>(() => Boolean(restored?.explorerCollapsed));
+  const [draggingSplit, setDraggingSplit] = useState(false);
+
+  const [fileFilter, setFileFilter] = useState<FileFilterTab>(() => {
+    if (initialHasPendingDoc && activeDocId) {
+      const matchedDoc = documents.find((d) => d.id === activeDocId);
+      const docOrigin: SharedFileOrigin = matchedDoc ? resolveDocumentOrigin(matchedDoc) : "agent";
+      return resolveFilterForRevealedOrigin(restored?.fileFilter ?? "all", docOrigin);
+    }
+    if (initialHasPendingArtifact && activeArtifact) {
+      const matchedItem = (sharedArtifacts ?? []).find((item) => item.artifact.id === activeArtifact.id);
+      const artOrigin: SharedFileOrigin = matchedItem?.origin ?? "agent";
+      return resolveFilterForRevealedOrigin(restored?.fileFilter ?? "all", artOrigin);
+    }
+    return restored?.fileFilter ?? "all";
+  });
+  const [userPickedFileFilter, setUserPickedFileFilter] = useState<boolean>(() => Boolean(
+    initialHasPendingReveal
+    || restored?.userPickedFilter
+    || restored?.inlineSharedOpen
+    || restored?.inlineFileOpen
+    || (restored?.fileFilter && restored.fileFilter !== "all"),
+  ));
+
+  // Scoped fallback state (used on remote Web Console) + Quick-jump workspace roots
+  const [rootKey, setRootKey] = useState<string | undefined>(() => restored?.rootKey);
+  const [subpath, setSubpath] = useState<string>(() => restored?.subpath ?? "");
+  const [localDirPath, setLocalDirPath] = useState<string>(() => restored?.localDirPath ?? "");
+  const [workspaceRoots, setWorkspaceRoots] = useState<WorkspaceRootInfo[]>([]);
+  const [quickPlaces, setQuickPlaces] = useState<WorkspaceQuickPlace[]>([]);
+  const [homeDir, setHomeDir] = useState<string>("");
+  const [recentFolders, setRecentFolders] = useState<string[]>(readStoredRecentFolders);
+
+  const [showHidden, setShowHidden] = useState<boolean>(() => Boolean(restored?.showHidden));
+  const [sortBy, setSortBy] = useState<WorkspaceFileSortBy>(() => restored?.sortBy ?? "name");
   const [listing, setListing] = useState<WorkspaceFilesListing | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [inlineFileOpen, setInlineFileOpen] = useState(false);
-  const [inlineSharedOpen, setInlineSharedOpen] = useState(() => initialHasPendingDoc || initialHasPendingArtifact);
+
+  // VS Code tree expansion & lazy child cache
+  const [expandedPaths, setExpandedPaths] = useState<string[]>(() => restored?.expandedPaths ?? []);
+  const [childrenByRelPath, setChildrenByRelPath] = useState<Record<string, WorkspaceFileEntry[]>>({});
+  const [loadingDirs, setLoadingDirs] = useState<Record<string, boolean>>({});
+  const [focusedRelPath, setFocusedRelPath] = useState<string | null>(null);
+
+  // Switcher, editable path bar, quick search, inline create/rename, trash confirm, context menu
+  const [rootMenuPos, setRootMenuPos] = useState<{ left: number; top: number; upward?: boolean } | null>(null);
+  const rootTriggerRef = useRef<HTMLButtonElement>(null);
+  const footerTriggerRef = useRef<HTMLButtonElement>(null);
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<WorkspaceFileEntry[] | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [inlineCreate, setInlineCreate] = useState<InlineCreateState | null>(null);
+  const [inlineRename, setInlineRename] = useState<InlineRenameState | null>(null);
+  const [pendingTrash, setPendingTrash] = useState<WorkspaceFileEntry | null>(null);
+  const [trashing, setTrashing] = useState(false);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+
+  // Open file & shared doc/artifact selection + unsaved editor drafts
+  const [inlineFileOpen, setInlineFileOpen] = useState<boolean>(() => (
+    initialHasPendingReveal ? false : Boolean(restored?.inlineFileOpen && restored?.selectedFileTarget)
+  ));
+  const [inlineSharedOpen, setInlineSharedOpen] = useState<boolean>(() => (
+    initialHasPendingReveal ? true : Boolean(restored?.inlineSharedOpen && restored?.selectedSharedKey)
+  ));
   const [inlineDocCreate, setInlineDocCreate] = useState(false);
-  const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(null);
+  const [selectedFileTarget, setSelectedFileTarget] = useState<WorkspaceFileTarget | null>(() => (
+    restored?.selectedFileTarget ?? null
+  ));
   const [selectedSharedKey, setSelectedSharedKey] = useState<string | null>(() => (
     initialHasPendingArtifact && activeArtifact
       ? `art:${activeArtifact.id}`
       : initialHasPendingDoc && activeDocId
         ? `doc:${activeDocId}`
-        : null
+        : (restored?.selectedSharedKey ?? null)
   ));
   const [fallbackArtifact, setFallbackArtifact] = useState<AgentArtifactFile | null>(() => (
-    initialHasPendingArtifact && activeArtifact ? activeArtifact : null
+    initialHasPendingArtifact && activeArtifact
+      ? activeArtifact
+      : initialHasPendingDoc
+        ? null
+        : (restored?.fallbackArtifact ?? null)
   ));
   const [savingArtifactId, setSavingArtifactId] = useState<string | null>(null);
-  const userPickedFileFilterRef = useRef(false);
-  const rootMenuRef = useRef<HTMLDivElement>(null);
-  const requestSeq = useRef(0);
+  const [draftsByKey, setDraftsByKey] = useState<Record<string, WorkspaceFileDraft>>({});
+  const [editorReloadNonce, setEditorReloadNonce] = useState(0);
 
-  const isSplitView = Boolean(fullscreen);
+  const rootMenuRef = useRef<HTMLDivElement>(null);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const inlineCreateInputRef = useRef<HTMLInputElement>(null);
+  const inlineRenameInputRef = useRef<HTMLInputElement>(null);
+  const requestSeq = useRef(0);
+  const placesLoadedRef = useRef(false);
+  const expandedPathsRef = useRef(expandedPaths);
+  expandedPathsRef.current = expandedPaths;
+  const activeLocalDirRef = useRef("");
+  const skipNextAutoLoadDirRef = useRef<string | null>(null);
+  const inlineSubmittingRef = useRef(false);
+
+  // Measure actual pane width so wide sidebars automatically switch to left-right split view!
+  useLayoutEffect(() => {
+    const el = paneContainerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setContainerWidth(w);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, active]);
+
+  const isSplitView = shouldUseFilesSplitView(fullscreen, containerWidth);
+  const clampedExplorerWidth = clampExplorerTreeWidth(explorerWidth, containerWidth);
 
   const resolvedSharedArtifacts = useMemo<SharedArtifactItem[]>(() => {
     if (sharedArtifacts) return sharedArtifacts;
@@ -376,21 +662,50 @@ function ConversationFilesTabPane({
   );
 
   useEffect(() => {
-    if (scope !== "matter" || userPickedFileFilterRef.current) return;
+    if (scope !== "matter" || userPickedFileFilter) return;
     if (fileFilter === "all" && sharedEntries.length === 0 && listing?.exists && listing.entries.length > 0) {
       setFileFilter("local");
     }
-  }, [scope, fileFilter, sharedEntries.length, listing]);
+  }, [scope, userPickedFileFilter, fileFilter, sharedEntries.length, listing]);
 
+  const rootMenuOpen = rootMenuPos !== null;
+  const closeRootMenu = useCallback(() => setRootMenuPos(null), []);
+  const toggleRootMenuFrom = useCallback((anchorEl: HTMLElement | null, preferUpward = false) => {
+    setRootMenuPos((prev) => {
+      if (prev) return null;
+      if (!anchorEl) return { left: 12, top: 80, upward: false };
+      const rect = anchorEl.getBoundingClientRect();
+      const menuW = 308;
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+      if (preferUpward) {
+        return { left, top: Math.max(12, rect.top - 6), upward: true };
+      }
+      return { left, top: Math.min(rect.bottom + 4, window.innerHeight - 160), upward: false };
+    });
+  }, []);
+
+  // Dismiss menus on outside pointerdown or Escape
   useEffect(() => {
-    if (!rootMenuOpen) return;
+    if (!rootMenuOpen && !contextMenu) return;
     const onPointerDown = (e: MouseEvent) => {
-      if (rootMenuRef.current && !rootMenuRef.current.contains(e.target as Node)) {
-        setRootMenuOpen(false);
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        rootMenuOpen
+        && !targetEl?.closest(".kfe-switcher-menu")
+        && !(rootMenuRef.current && rootMenuRef.current.contains(targetEl))
+        && !(footerTriggerRef.current && footerTriggerRef.current.contains(targetEl))
+      ) {
+        closeRootMenu();
+      }
+      if (contextMenu && !targetEl?.closest(".kfe-context-menu")) {
+        setContextMenu(null);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setRootMenuOpen(false);
+      if (e.key === "Escape") {
+        closeRootMenu();
+        setContextMenu(null);
+      }
     };
     window.addEventListener("mousedown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
@@ -398,36 +713,14 @@ function ConversationFilesTabPane({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [rootMenuOpen]);
-
-  const targetIdentity = `${scope}:${agentId ?? ""}:${taskId ?? ""}`;
-  const prevTargetRef = useRef(targetIdentity);
-  useEffect(() => {
-    if (prevTargetRef.current !== targetIdentity) {
-      prevTargetRef.current = targetIdentity;
-      userPickedFileFilterRef.current = false;
-      setFileFilter("all");
-      setRootKey(undefined);
-      setRootMenuOpen(false);
-      setSubpath("");
-      setShowHidden(false);
-      setError("");
-      setListing(null);
-      setSelectedFileTarget(null);
-      setSelectedSharedKey(null);
-      setFallbackArtifact(null);
-      setInlineFileOpen(false);
-      setInlineSharedOpen(false);
-      setInlineDocCreate(false);
-    }
-  }, [targetIdentity]);
+  }, [rootMenuOpen, contextMenu, closeRootMenu]);
 
   useEffect(() => {
     const seq = docOpenSeq ?? 0;
     if (!active || seq <= consumedDocSeqRef.current) return;
     consumedDocSeqRef.current = seq;
     if (activeDocId) {
-      userPickedFileFilterRef.current = true;
+      setUserPickedFileFilter(true);
       setInlineDocCreate(false);
       setInlineFileOpen(false);
       setFallbackArtifact(null);
@@ -444,7 +737,7 @@ function ConversationFilesTabPane({
     if (!active || seq <= consumedArtifactSeqRef.current) return;
     consumedArtifactSeqRef.current = seq;
     if (activeArtifact) {
-      userPickedFileFilterRef.current = true;
+      setUserPickedFileFilter(true);
       setInlineDocCreate(false);
       setInlineFileOpen(false);
       const matchedItem = resolvedSharedArtifacts.find((item) => item.artifact.id === activeArtifact.id);
@@ -456,21 +749,149 @@ function ConversationFilesTabPane({
     }
   }, [active, artifactOpenSeq, activeArtifact, resolvedSharedArtifacts, consumedArtifactSeqRef]);
 
+  // Load associated workspace shortcuts + OS quick places (local desktop)
+  const loadPlaces = useCallback(async () => {
+    if (!isDesktopLocal) return null;
+    try {
+      const res = await invoke<WorkspacePlacesResult>("agent_workspace_rpc", {
+        method: "workspace_fs_places",
+        args: {
+          scope,
+          ...(agentId ? { agentId } : {}),
+          ...(taskId ? { taskId } : {}),
+        },
+      });
+      setWorkspaceRoots(res.roots);
+      setQuickPlaces(res.places);
+      setHomeDir(res.homeDir);
+      placesLoadedRef.current = true;
+      return res;
+    } catch {
+      return null;
+    }
+  }, [isDesktopLocal, scope, agentId, taskId]);
+
+  const effectiveLocalDir = isDesktopLocal ? (localDirPath || listing?.rootPath || "") : "";
+  activeLocalDirRef.current = effectiveLocalDir;
+
+  const loadSubdirChildren = useCallback(async (
+    dirPath: string,
+    relPath: string,
+    opts?: { overrideShowHidden?: boolean; overrideSortBy?: WorkspaceFileSortBy },
+  ) => {
+    if (!isDesktopLocal || !dirPath || !relPath) return;
+    setLoadingDirs((prev) => ({ ...prev, [relPath]: true }));
+    try {
+      const res = await invoke<WorkspaceFilesListing>("agent_workspace_rpc", {
+        method: "workspace_files_list",
+        args: {
+          scope: "local",
+          rootPath: dirPath,
+          subpath: relPath,
+          showHidden: opts?.overrideShowHidden ?? showHidden,
+          sortBy: opts?.overrideSortBy ?? sortBy,
+          skipChildCount: true,
+        },
+      });
+      if (!isSamePath(activeLocalDirRef.current, dirPath)) return;
+      setChildrenByRelPath((prev) => ({ ...prev, [relPath]: res.entries }));
+    } catch {
+      if (!isSamePath(activeLocalDirRef.current, dirPath)) return;
+      setChildrenByRelPath((prev) => {
+        if (!(relPath in prev)) return prev;
+        const next = { ...prev };
+        delete next[relPath];
+        return next;
+      });
+      setExpandedPaths((prev) => prev.filter((p) => p !== relPath));
+    } finally {
+      if (isSamePath(activeLocalDirRef.current, dirPath)) {
+        setLoadingDirs((prev) => {
+          if (!prev[relPath]) return prev;
+          const next = { ...prev };
+          delete next[relPath];
+          return next;
+        });
+      }
+    }
+  }, [isDesktopLocal, showHidden, sortBy]);
+
   const loadFiles = useCallback(async (opts?: {
+    overrideLocalDir?: string;
     overrideRootKey?: string;
     overrideSubpath?: string;
     overrideShowHidden?: boolean;
+    overrideSortBy?: WorkspaceFileSortBy;
     silent?: boolean;
+    refreshExpanded?: boolean;
   }) => {
-    if (scope === "agent" && !agentId) return;
-    if (scope === "matter" && !taskId) return;
     const seq = ++requestSeq.current;
-    const effectiveRootKey = opts && "overrideRootKey" in opts ? opts.overrideRootKey : rootKey;
-    const effectiveSubpath = opts && "overrideSubpath" in opts ? (opts.overrideSubpath ?? "") : subpath;
     const effectiveShowHidden = opts && "overrideShowHidden" in opts ? Boolean(opts.overrideShowHidden) : showHidden;
+    const effectiveSortBy = opts && "overrideSortBy" in opts && opts.overrideSortBy ? opts.overrideSortBy : sortBy;
 
     setLoading(true);
     try {
+      if (isDesktopLocal) {
+        let targetDir = opts && "overrideLocalDir" in opts ? (opts.overrideLocalDir ?? "") : localDirPath;
+        if (!placesLoadedRef.current || !targetDir) {
+          const places = await loadPlaces();
+          if (seq !== requestSeq.current) return;
+          if (!targetDir && places) {
+            const matchedRoot = (restored?.rootKey
+              ? places.roots.find((r) => r.rootKey === restored.rootKey && r.exists)
+              : undefined)
+              ?? places.roots.find((r) => r.rootKey === places.defaultRootKey && r.exists)
+              ?? places.roots.find((r) => r.exists)
+              ?? places.roots[0];
+            if (matchedRoot?.path) {
+              targetDir = restored?.subpath && !restored?.localDirPath
+                ? joinLocalPath(matchedRoot.path, restored.subpath)
+                : matchedRoot.path;
+            } else if (places.homeDir) {
+              targetDir = places.homeDir;
+            }
+            if (targetDir) setLocalDirPath(targetDir);
+          }
+        }
+        if (!targetDir) {
+          if (seq === requestSeq.current) setLoading(false);
+          return;
+        }
+        const res = await invoke<WorkspaceFilesListing>("agent_workspace_rpc", {
+          method: "workspace_files_list",
+          args: {
+            scope: "local",
+            rootPath: targetDir,
+            showHidden: effectiveShowHidden,
+            sortBy: effectiveSortBy,
+            skipChildCount: true,
+          },
+        });
+        if (seq !== requestSeq.current) return;
+        setListing(res);
+        if (res.rootPath && !isSamePath(res.rootPath, localDirPath)) {
+          setLocalDirPath(res.rootPath);
+        }
+        if (res.homeDir) setHomeDir(res.homeDir);
+        setError("");
+
+        if (opts?.refreshExpanded !== false && expandedPathsRef.current.length > 0 && res.rootPath) {
+          const dirsToRefresh = expandedPathsRef.current.slice(0, 24);
+          void Promise.all(
+            dirsToRefresh.map((rel) => loadSubdirChildren(res.rootPath, rel, {
+              overrideShowHidden: effectiveShowHidden,
+              overrideSortBy: effectiveSortBy,
+            })),
+          );
+        }
+        return;
+      }
+
+      // Scoped fallback (remote web console)
+      if (scope === "agent" && !agentId) return;
+      if (scope === "matter" && !taskId) return;
+      const effectiveRootKey = opts && "overrideRootKey" in opts ? opts.overrideRootKey : rootKey;
+      const effectiveSubpath = opts && "overrideSubpath" in opts ? (opts.overrideSubpath ?? "") : subpath;
       const res = await invoke<WorkspaceFilesListing>("agent_workspace_rpc", {
         method: "workspace_files_list",
         args: {
@@ -480,18 +901,20 @@ function ConversationFilesTabPane({
           ...(effectiveRootKey ? { rootKey: effectiveRootKey } : {}),
           ...(effectiveSubpath ? { subpath: effectiveSubpath } : {}),
           showHidden: effectiveShowHidden,
+          sortBy: effectiveSortBy,
         },
       });
       if (seq !== requestSeq.current) return;
       setListing(res);
+      setWorkspaceRoots(res.roots);
       setError("");
     } catch (failure) {
       if (seq !== requestSeq.current) return;
-      if (effectiveSubpath) {
+      if (!isDesktopLocal && subpath) {
         setSubpath("");
         setError("");
         void loadFiles({
-          overrideRootKey: effectiveRootKey,
+          overrideRootKey: rootKey,
           overrideSubpath: "",
           overrideShowHidden: effectiveShowHidden,
           silent: opts?.silent,
@@ -499,12 +922,27 @@ function ConversationFilesTabPane({
         return;
       }
       if (!opts?.silent) {
-        setError(errorText(failure, globalTr("读取工作区文件失败。", "Failed to load workspace files.")));
+        setError(errorText(failure, globalTr("读取目录失败。", "Failed to load folder.")));
       }
     } finally {
       if (seq === requestSeq.current) setLoading(false);
     }
-  }, [scope, agentId, taskId, rootKey, subpath, showHidden]);
+  }, [
+    isDesktopLocal,
+    localDirPath,
+    loadPlaces,
+    loadSubdirChildren,
+    restored?.localDirPath,
+    restored?.rootKey,
+    restored?.subpath,
+    scope,
+    agentId,
+    taskId,
+    rootKey,
+    subpath,
+    showHidden,
+    sortBy,
+  ]);
 
   const fileFilterRef = useRef(fileFilter);
   fileFilterRef.current = fileFilter;
@@ -513,12 +951,17 @@ function ConversationFilesTabPane({
 
   useEffect(() => {
     if (!open) {
-      setRootMenuOpen(false);
+      closeRootMenu();
+      setContextMenu(null);
       return;
     }
     const tokenOnlyChange = lastLoadFilesRef.current === loadFiles && lastRefreshTokenRef.current !== refreshToken;
     lastLoadFilesRef.current = loadFiles;
     lastRefreshTokenRef.current = refreshToken;
+    if (!tokenOnlyChange && skipNextAutoLoadDirRef.current && isSamePath(skipNextAutoLoadDirRef.current, localDirPath)) {
+      skipNextAutoLoadDirRef.current = null;
+      return;
+    }
     const silent = fileFilterRef.current !== "local";
     if (!tokenOnlyChange) {
       void loadFiles({ silent });
@@ -526,32 +969,187 @@ function ConversationFilesTabPane({
     }
     const timer = window.setTimeout(() => {
       void loadFiles({ silent: fileFilterRef.current !== "local" });
+      if (isDesktopLocal) {
+        void loadPlaces();
+        setEditorReloadNonce((n) => n + 1);
+      }
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [open, loadFiles, refreshToken]);
+  }, [open, loadFiles, loadPlaces, refreshToken, isDesktopLocal]);
+
+  // Debounced recursive search inside the current directory
+  useEffect(() => {
+    if (!searchOpen) {
+      setSearchResults(null);
+      setSearching(false);
+      return;
+    }
+    const q = searchQuery.trim();
+    if (!q) {
+      setSearchResults(null);
+      setSearching(false);
+      return;
+    }
+    let cancelled = false;
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        try {
+          const res = await invoke<WorkspaceFileSearchResult>("agent_workspace_rpc", {
+            method: "workspace_files_search",
+            args: isDesktopLocal && effectiveLocalDir
+              ? { scope: "local", rootPath: effectiveLocalDir, query: q, limit: 40 }
+              : {
+                  scope,
+                  ...(agentId ? { agentId } : {}),
+                  ...(taskId ? { taskId } : {}),
+                  ...(listing?.rootKey ?? rootKey ? { rootKey: listing?.rootKey ?? rootKey } : {}),
+                  query: q,
+                  limit: 40,
+                },
+          });
+          if (!cancelled) {
+            setSearchResults(res.entries);
+            setSearching(false);
+          }
+        } catch {
+          if (!cancelled) {
+            setSearchResults([]);
+            setSearching(false);
+          }
+        }
+      })();
+    }, 140);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [searchOpen, searchQuery, isDesktopLocal, effectiveLocalDir, scope, agentId, taskId, listing?.rootKey, rootKey]);
+
+  const recordRecentFolder = useCallback((nextPath: string) => {
+    setRecentFolders((prev) => {
+      const updated = updateRecentFolders(prev, nextPath, 8);
+      writeStoredRecentFolders(updated);
+      return updated;
+    });
+  }, []);
+
+  const navigateLocalDir = useCallback(async (rawNextPath: string, opts?: { rememberRecent?: boolean }) => {
+    const trimmed = rawNextPath.trim();
+    if (!trimmed) return;
+    closeRootMenu();
+    setContextMenu(null);
+    setEditingPath(false);
+    setInlineCreate(null);
+    setInlineRename(null);
+    setPendingTrash(null);
+    setError("");
+    if (isDesktopLocal) {
+      const seq = ++requestSeq.current;
+      try {
+        const res = await invoke<WorkspaceFilesListing>("agent_workspace_rpc", {
+          method: "workspace_files_list",
+          args: {
+            scope: "local",
+            rootPath: trimmed,
+            showHidden,
+            sortBy,
+            skipChildCount: true,
+          },
+        });
+        if (seq !== requestSeq.current) return;
+        skipNextAutoLoadDirRef.current = res.rootPath;
+        activeLocalDirRef.current = res.rootPath;
+        setLocalDirPath(res.rootPath);
+        setListing(res);
+        setExpandedPaths([]);
+        setChildrenByRelPath({});
+        setLoadingDirs({});
+        setFocusedRelPath(null);
+        setSearchQuery("");
+        setSearchResults(null);
+        if (res.homeDir) setHomeDir(res.homeDir);
+        if (opts?.rememberRecent !== false && res.rootPath) {
+          recordRecentFolder(res.rootPath);
+        }
+      } catch (failure) {
+        if (seq !== requestSeq.current) return;
+        setError(errorText(failure, globalTr("无法打开该目录。", "Unable to open folder.")));
+      }
+    }
+  }, [isDesktopLocal, showHidden, sortBy, recordRecentFolder]);
+
+  const handlePickAnyFolder = useCallback(async () => {
+    closeRootMenu();
+    try {
+      const picked = await invoke<string | null>("agent_pick_directory", {
+        title: tr("选择要浏览的本地目录", "Choose a Local Folder to Open"),
+      });
+      if (picked && picked.trim()) {
+        await navigateLocalDir(picked, { rememberRecent: true });
+      }
+    } catch (failure) {
+      setError(errorText(failure, globalTr("无法打开目录选择对话框。", "Unable to open folder picker.")));
+    }
+  }, [tr, navigateLocalDir]);
 
   const effectiveRootKey = listing?.rootKey ?? rootKey;
+  const tabScrollScopeKey = buildFilesTabScrollScopeKey(targetIdentity, tabId);
+  const paneVisible = open && active;
 
-  const entryToTarget = useCallback((entry: WorkspaceFileEntry): WorkspaceFileTarget => ({
-    scope,
-    ...(agentId ? { agentId } : {}),
-    ...(taskId ? { taskId } : {}),
-    ...(effectiveRootKey ? { rootKey: effectiveRootKey } : {}),
-    relativePath: entry.relativePath,
-    name: entry.name,
-    mimeType: entry.mimeType,
-    size: entry.size,
-    updatedAt: entry.updatedAt,
-  }), [scope, agentId, taskId, effectiveRootKey]);
+  const localListScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileFilter === "local" && (isSplitView || !inlineFileOpen)
+      ? `${tabScrollScopeKey}::list:local:${isDesktopLocal ? effectiveLocalDir : `${effectiveRootKey ?? ""}:${subpath}`}`
+      : null,
+    ready: Boolean(listing?.exists && listing.entries.length > 0),
+    visible: paneVisible,
+  });
+  const sharedListScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileFilter !== "local" && (isSplitView || !inlineSharedOpen)
+      ? `${tabScrollScopeKey}::list:shared:${fileFilter}`
+      : null,
+    ready: filteredSharedEntries.length > 0,
+    visible: paneVisible,
+  });
 
+  const entryToTarget = useCallback((entry: WorkspaceFileEntry): WorkspaceFileTarget => {
+    if (isDesktopLocal && effectiveLocalDir) {
+      return {
+        scope: "local",
+        rootKey: "local",
+        rootPath: effectiveLocalDir,
+        relativePath: entry.relativePath,
+        name: entry.name,
+        mimeType: entry.mimeType,
+        size: entry.size,
+        updatedAt: entry.updatedAt,
+      };
+    }
+    return {
+      scope,
+      ...(agentId ? { agentId } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(effectiveRootKey ? { rootKey: effectiveRootKey } : {}),
+      relativePath: entry.relativePath,
+      name: entry.name,
+      mimeType: entry.mimeType,
+      size: entry.size,
+      updatedAt: entry.updatedAt,
+    };
+  }, [isDesktopLocal, effectiveLocalDir, scope, agentId, taskId, effectiveRootKey]);
+
+  const fileDraftKey = useCallback((target: WorkspaceFileTarget): string => (
+    target.scope === "local" && target.rootPath
+      ? joinLocalPath(target.rootPath, target.relativePath)
+      : `${target.scope}:${target.rootKey ?? ""}:${target.relativePath}`
+  ), []);
+
+  // Auto-select first file when entering split view with nothing selected
   useEffect(() => {
     if (!isSplitView || !active || fileFilter !== "local" || !listing) return;
+    if (selectedFileTarget) return;
     const files = listing.entries.filter((e) => e.kind === "file");
-    if (files.length === 0) return;
-    const stillVisible = selectedFileTarget
-      && selectedFileTarget.rootKey === listing.rootKey
-      && files.some((f) => f.relativePath === selectedFileTarget.relativePath);
-    if (!stillVisible) {
+    if (files.length > 0) {
       setSelectedFileTarget(entryToTarget(files[0]!));
     }
   }, [isSplitView, active, fileFilter, listing, selectedFileTarget, entryToTarget]);
@@ -594,24 +1192,57 @@ function ConversationFilesTabPane({
 
   const revealInFinder = useCallback(async (relativePath?: string) => {
     try {
+      if (isDesktopLocal && effectiveLocalDir) {
+        await invoke("agent_workspace_reveal", {
+          scope: "local",
+          agentId: null,
+          taskId: null,
+          orgId: null,
+          projectId: null,
+          rootKey: "local",
+          rootPath: effectiveLocalDir,
+          relativePath: relativePath ?? null,
+        });
+        return;
+      }
       await invoke("agent_workspace_reveal", {
         scope,
         agentId: agentId ?? null,
         taskId: taskId ?? null,
         orgId: null,
+        projectId: null,
         rootKey: effectiveRootKey ?? null,
+        rootPath: null,
         relativePath: relativePath ?? null,
       });
     } catch (failure) {
       setError(errorText(
         failure,
         globalTr(
-          "无法在访达中打开该路径。",
-          isMac ? "Unable to reveal this path in Finder." : "Unable to open this path in the file manager.",
+          "无法在{fm}中打开该路径。",
+          isMac ? "Unable to reveal this path in {fm}." : "Unable to open this path in {fm}.",
+          { fm: fileManagerName() },
         ),
       ));
     }
-  }, [scope, agentId, taskId, effectiveRootKey, isMac]);
+  }, [isDesktopLocal, effectiveLocalDir, scope, agentId, taskId, effectiveRootKey, isMac]);
+
+  const openInSystemApp = useCallback(async (relativePath: string) => {
+    try {
+      await invoke("agent_workspace_open_file", {
+        scope: isDesktopLocal && effectiveLocalDir ? "local" : scope,
+        agentId: isDesktopLocal ? null : (agentId ?? null),
+        taskId: isDesktopLocal ? null : (taskId ?? null),
+        orgId: null,
+        projectId: null,
+        rootKey: isDesktopLocal ? "local" : (effectiveRootKey ?? null),
+        rootPath: isDesktopLocal ? (effectiveLocalDir || null) : null,
+        relativePath,
+      });
+    } catch (failure) {
+      setError(errorText(failure, globalTr("无法使用系统应用打开该文件。", "Unable to open with system app.")));
+    }
+  }, [isDesktopLocal, effectiveLocalDir, scope, agentId, taskId, effectiveRootKey]);
 
   const saveArtifactQuick = useCallback(async (art: Artifact) => {
     setSavingArtifactId(art.id);
@@ -624,10 +1255,28 @@ function ConversationFilesTabPane({
     }
   }, []);
 
-  const openWorkspaceEntry = useCallback((entry: WorkspaceFileEntry) => {
-    if (entry.kind === "dir") {
-      setSubpath(entry.relativePath);
+  const toggleExpandDir = useCallback((relPath: string) => {
+    setFocusedRelPath(relPath);
+    if (!isDesktopLocal) {
+      setSubpath(relPath);
       setInlineFileOpen(false);
+      return;
+    }
+    const alreadyExpanded = expandedPathsRef.current.includes(relPath);
+    if (alreadyExpanded) {
+      setExpandedPaths((prev) => prev.filter((p) => p !== relPath));
+      return;
+    }
+    setExpandedPaths((prev) => (prev.includes(relPath) ? prev : [...prev, relPath]));
+    if (effectiveLocalDir) {
+      void loadSubdirChildren(effectiveLocalDir, relPath);
+    }
+  }, [isDesktopLocal, effectiveLocalDir, loadSubdirChildren]);
+
+  const openWorkspaceEntry = useCallback((entry: WorkspaceFileEntry) => {
+    setFocusedRelPath(entry.relativePath);
+    if (entry.kind === "dir") {
+      toggleExpandDir(entry.relativePath);
       return;
     }
     const target = entryToTarget(entry);
@@ -635,10 +1284,336 @@ function ConversationFilesTabPane({
     if (!isSplitView) {
       setInlineFileOpen(true);
     }
-  }, [entryToTarget, isSplitView]);
+  }, [toggleExpandDir, entryToTarget, isSplitView]);
+
+  const handleDirDoubleClick = useCallback((entry: WorkspaceFileEntry) => {
+    if (entry.kind !== "dir") return;
+    if (isDesktopLocal && effectiveLocalDir) {
+      void navigateLocalDir(joinLocalPath(effectiveLocalDir, entry.relativePath), { rememberRecent: false });
+    } else {
+      setSubpath(entry.relativePath);
+    }
+  }, [isDesktopLocal, effectiveLocalDir, navigateLocalDir]);
+
+  // Inline create (New File / New Folder)
+  const beginInlineCreate = useCallback((kind: "file" | "dir", explicitParent?: string) => {
+    if (!isDesktopLocal || !effectiveLocalDir) return;
+    setContextMenu(null);
+    let targetParent = explicitParent ?? "";
+    if (explicitParent === undefined && focusedRelPath) {
+      const rootHit = listing?.entries.find((e) => e.relativePath === focusedRelPath);
+      const cachedHit = !rootHit
+        ? Object.values(childrenByRelPath).flat().find((e) => e.relativePath === focusedRelPath)
+        : rootHit;
+      if (cachedHit) {
+        targetParent = cachedHit.kind === "dir" ? cachedHit.relativePath : parentRelOf(cachedHit.relativePath);
+      }
+    }
+    if (targetParent && !expandedPathsRef.current.includes(targetParent)) {
+      setExpandedPaths((prev) => [...prev, targetParent]);
+      void loadSubdirChildren(effectiveLocalDir, targetParent);
+    }
+    setInlineRename(null);
+    setInlineCreate({ parentRelPath: targetParent, kind, value: "" });
+    requestAnimationFrame(() => {
+      inlineCreateInputRef.current?.focus();
+    });
+  }, [isDesktopLocal, effectiveLocalDir, focusedRelPath, listing?.entries, childrenByRelPath, loadSubdirChildren]);
+
+  const submitInlineCreate = useCallback(async () => {
+    if (!inlineCreate || !effectiveLocalDir || inlineSubmittingRef.current) return;
+    const rawName = inlineCreate.value.trim();
+    if (!rawName) {
+      setInlineCreate(null);
+      return;
+    }
+    inlineSubmittingRef.current = true;
+    const createParent = inlineCreate.parentRelPath;
+    const createKind = inlineCreate.kind;
+    setInlineCreate(null);
+    try {
+      const res = await invoke<WorkspaceFsCreateResult>("agent_workspace_rpc", {
+        method: "workspace_fs_create",
+        args: {
+          scope: "local",
+          rootPath: effectiveLocalDir,
+          parentSubpath: createParent,
+          name: rawName,
+          kind: createKind,
+        },
+      });
+      setError("");
+      // Refresh both direct parent and any already-expanded intermediate folders for nested creations like src/utils/a.ts
+      const createdParent = parentRelOf(res.entry.relativePath);
+      const dirsToRefresh = new Set<string>();
+      if (createParent) dirsToRefresh.add(createParent);
+      if (createdParent && expandedPathsRef.current.includes(createdParent)) {
+        dirsToRefresh.add(createdParent);
+      }
+      if (!createParent) {
+        await loadFiles({ silent: false, refreshExpanded: false });
+      }
+      if (dirsToRefresh.size > 0) {
+        await Promise.all(Array.from(dirsToRefresh).map((rel) => loadSubdirChildren(effectiveLocalDir, rel)));
+      }
+      if (res.entry.kind === "file") {
+        const target = entryToTarget(res.entry);
+        setSelectedFileTarget(target);
+        setFocusedRelPath(res.entry.relativePath);
+        if (!isSplitView) setInlineFileOpen(true);
+      } else {
+        setFocusedRelPath(res.entry.relativePath);
+      }
+    } catch (failure) {
+      setError(errorText(failure, globalTr("创建失败。", "Failed to create item.")));
+    } finally {
+      inlineSubmittingRef.current = false;
+    }
+  }, [inlineCreate, effectiveLocalDir, loadSubdirChildren, loadFiles, entryToTarget, isSplitView]);
+
+  // Inline rename
+  const beginInlineRename = useCallback((entry: WorkspaceFileEntry) => {
+    if (!isDesktopLocal || !effectiveLocalDir) return;
+    setContextMenu(null);
+    setInlineCreate(null);
+    setInlineRename({ relativePath: entry.relativePath, kind: entry.kind, value: entry.name });
+    requestAnimationFrame(() => {
+      const input = inlineRenameInputRef.current;
+      if (!input) return;
+      input.focus();
+      if (entry.kind === "file") {
+        const dotIdx = entry.name.lastIndexOf(".");
+        if (dotIdx > 0) {
+          input.setSelectionRange(0, dotIdx);
+          return;
+        }
+      }
+      input.select();
+    });
+  }, [isDesktopLocal, effectiveLocalDir]);
+
+  const submitInlineRename = useCallback(async () => {
+    if (!inlineRename || !effectiveLocalDir || inlineSubmittingRef.current) return;
+    const nextName = inlineRename.value.trim();
+    if (!nextName) {
+      setInlineRename(null);
+      return;
+    }
+    inlineSubmittingRef.current = true;
+    const targetRel = inlineRename.relativePath;
+    setInlineRename(null);
+    try {
+      const res = await invoke<WorkspaceFsRenameResult>("agent_workspace_rpc", {
+        method: "workspace_fs_rename",
+        args: {
+          scope: "local",
+          rootPath: effectiveLocalDir,
+          relativePath: targetRel,
+          newName: nextName,
+        },
+      });
+      setError("");
+
+      // Unconditionally remap all exact and descendant keys in draftsByKey (selected or unselected!)
+      const oldRel = res.oldRelativePath;
+      const newRel = res.newRelativePath;
+      const oldAbs = joinLocalPath(effectiveLocalDir, oldRel);
+      const newAbs = joinLocalPath(effectiveLocalDir, newRel);
+      setDraftsByKey((prev) => {
+        let changed = false;
+        const next: Record<string, WorkspaceFileDraft> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (isSamePath(k, oldAbs)) {
+            next[newAbs] = v;
+            changed = true;
+          } else if (isSameOrDescendantPath(k, oldAbs)) {
+            const suffix = k.slice(oldAbs.length);
+            next[`${newAbs}${suffix}`] = v;
+            changed = true;
+          } else {
+            next[k] = v;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      // Update selected file target if it or an ancestor directory was renamed
+      if (selectedFileTarget?.scope === "local" && isSamePath(selectedFileTarget.rootPath, effectiveLocalDir)) {
+        if (selectedFileTarget.relativePath === oldRel) {
+          setSelectedFileTarget({
+            ...selectedFileTarget,
+            relativePath: newRel,
+            name: res.entry.name,
+            mimeType: res.entry.mimeType,
+            updatedAt: res.entry.updatedAt,
+          });
+        } else if (selectedFileTarget.relativePath.startsWith(`${oldRel}/`)) {
+          const suffix = selectedFileTarget.relativePath.slice(oldRel.length);
+          setSelectedFileTarget({
+            ...selectedFileTarget,
+            relativePath: `${newRel}${suffix}`,
+          });
+        }
+      }
+
+      // Remap expandedPaths AND childrenByRelPath cache keys + descendant entry.relativePath
+      const remapRel = (p: string) => (
+        p === oldRel ? newRel : p.startsWith(`${oldRel}/`) ? `${newRel}${p.slice(oldRel.length)}` : p
+      );
+      const remappedExpanded = expandedPathsRef.current.map(remapRel);
+      if (expandedPathsRef.current.some((p) => p === oldRel || p.startsWith(`${oldRel}/`))) {
+        setExpandedPaths(remappedExpanded);
+        setChildrenByRelPath((prev) => {
+          const next: Record<string, WorkspaceFileEntry[]> = {};
+          for (const [dirKey, entries] of Object.entries(prev)) {
+            const nextKey = remapRel(dirKey);
+            next[nextKey] = entries.map((e) => ({
+              ...e,
+              relativePath: remapRel(e.relativePath),
+            }));
+          }
+          return next;
+        });
+      }
+
+      const parent = parentRelOf(oldRel);
+      if (parent) {
+        await loadSubdirChildren(effectiveLocalDir, parent);
+      } else {
+        await loadFiles({ silent: false, refreshExpanded: false });
+      }
+      // Also reload the renamed folder itself if expanded
+      if (res.entry.kind === "dir" && remappedExpanded.includes(newRel)) {
+        await loadSubdirChildren(effectiveLocalDir, newRel);
+      }
+    } catch (failure) {
+      setError(errorText(failure, globalTr("重命名失败。", "Failed to rename item.")));
+    } finally {
+      inlineSubmittingRef.current = false;
+    }
+  }, [inlineRename, effectiveLocalDir, selectedFileTarget, loadSubdirChildren, loadFiles]);
+
+  // Move to Trash / Recycle Bin
+  const confirmTrashEntry = useCallback(async () => {
+    if (!pendingTrash || !effectiveLocalDir || trashing) return;
+    setTrashing(true);
+    setError("");
+    try {
+      await invoke("agent_workspace_trash", {
+        scope: "local",
+        agentId: null,
+        taskId: null,
+        orgId: null,
+        projectId: null,
+        rootKey: "local",
+        rootPath: effectiveLocalDir,
+        relativePath: pendingTrash.relativePath,
+      });
+      const deletedRel = pendingTrash.relativePath;
+      setPendingTrash(null);
+      if (
+        selectedFileTarget?.scope === "local"
+        && isSamePath(selectedFileTarget.rootPath, effectiveLocalDir)
+        && (selectedFileTarget.relativePath === deletedRel || selectedFileTarget.relativePath.startsWith(`${deletedRel}/`))
+      ) {
+        setSelectedFileTarget(null);
+        setInlineFileOpen(false);
+      }
+      const deletedAbs = joinLocalPath(effectiveLocalDir, deletedRel);
+      setDraftsByKey((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          if (isSameOrDescendantPath(key, deletedAbs)) delete next[key];
+        }
+        return next;
+      });
+      setExpandedPaths((prev) => prev.filter((p) => p !== deletedRel && !p.startsWith(`${deletedRel}/`)));
+      const parent = parentRelOf(deletedRel);
+      if (parent) {
+        await loadSubdirChildren(effectiveLocalDir, parent);
+      } else {
+        await loadFiles({ silent: false });
+      }
+    } catch (failure) {
+      setError(errorText(failure, globalTr("移到废纸篓失败。", "Failed to move item to Trash.")));
+    } finally {
+      setTrashing(false);
+    }
+  }, [pendingTrash, effectiveLocalDir, trashing, selectedFileTarget, loadSubdirChildren, loadFiles]);
+
+  const copyEntryFullPath = useCallback(async (relativePath?: string) => {
+    setContextMenu(null);
+    const full = effectiveLocalDir
+      ? (relativePath ? joinLocalPath(effectiveLocalDir, relativePath) : effectiveLocalDir)
+      : (listing?.rootPath ? (relativePath ? joinLocalPath(listing.rootPath, relativePath) : listing.rootPath) : "");
+    if (!full) return;
+    try {
+      await navigator.clipboard.writeText(full);
+    } catch {
+      /* ignore */
+    }
+  }, [effectiveLocalDir, listing?.rootPath]);
+
+  // Drag resize inner split divider between Explorer tree and Editor pane
+  const splitDragRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    currentWidth: number;
+  } | null>(null);
+
+  const handleSplitPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || splitDragRef.current) return;
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    splitDragRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startWidth: clampedExplorerWidth,
+      currentWidth: clampedExplorerWidth,
+    };
+    setDraggingSplit(true);
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+  }, [clampedExplorerWidth]);
+
+  const handleSplitPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = splitDragRef.current;
+    if (!drag || drag.pointerId !== e.pointerId) return;
+    const next = clampExplorerTreeWidth(drag.startWidth + (e.clientX - drag.startX), containerWidth);
+    if (next !== drag.currentWidth) {
+      drag.currentWidth = next;
+      setExplorerWidth(next);
+    }
+  }, [containerWidth]);
+
+  const finishSplitDrag = useCallback((e?: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = splitDragRef.current;
+    if (!drag || (e && drag.pointerId !== e.pointerId)) return;
+    splitDragRef.current = null;
+    document.body.style.cursor = "";
+    document.body.style.userSelect = "";
+    setDraggingSplit(false);
+    try {
+      localStorage.setItem(EXPLORER_WIDTH_STORAGE_KEY, String(drag.currentWidth));
+    } catch {
+      /* ignore */
+    }
+    if (e?.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (splitDragRef.current) {
+      splitDragRef.current = null;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+    }
+  }, []);
 
   const selectFileFilter = useCallback((next: FileFilterTab) => {
-    userPickedFileFilterRef.current = true;
+    setUserPickedFileFilter(true);
     setFileFilter(next);
     setInlineDocCreate(false);
     setError("");
@@ -651,7 +1626,7 @@ function ConversationFilesTabPane({
   }, [loadFiles]);
 
   const startInlineDocCreate = useCallback(() => {
-    userPickedFileFilterRef.current = true;
+    setUserPickedFileFilter(true);
     setFileFilter((curr) => resolveFilterForDocCreate(curr));
     setInlineDocCreate(true);
     if (!isSplitView) {
@@ -660,6 +1635,7 @@ function ConversationFilesTabPane({
   }, [isSplitView]);
 
   const handleSharedEntryClick = useCallback((entry: SharedFileEntry) => {
+    setUserPickedFileFilter(true);
     setInlineDocCreate(false);
     setFallbackArtifact(null);
     setSelectedSharedKey(entry.key);
@@ -674,20 +1650,56 @@ function ConversationFilesTabPane({
     }
   }, [isSplitView, onSelectDoc, onSelectArtifact]);
 
-  const breadcrumbSegments = useMemo(() => {
+  // Build flattened tree nodes from root entries + expanded child folders
+  const expandedSet = useMemo(() => new Set(expandedPaths), [expandedPaths]);
+
+  const flattenedTree = useMemo<FlattenedTreeNode[]>(() => {
+    if (!listing?.entries) return [];
+    const out: FlattenedTreeNode[] = [];
+    const walk = (entries: readonly WorkspaceFileEntry[], depth: number) => {
+      for (const entry of entries) {
+        out.push({ entry, depth });
+        if (isDesktopLocal && entry.kind === "dir" && expandedSet.has(entry.relativePath)) {
+          const kids = childrenByRelPath[entry.relativePath];
+          if (kids && kids.length > 0) {
+            walk(kids, depth + 1);
+          }
+        }
+      }
+    };
+    walk(listing.entries, 0);
+    return out;
+  }, [listing?.entries, isDesktopLocal, expandedSet, childrenByRelPath]);
+
+  const pathBreadcrumbs = useMemo(() => {
+    if (isDesktopLocal && effectiveLocalDir) {
+      return buildPathBreadcrumbs(effectiveLocalDir, homeDir);
+    }
     if (!subpath) return [];
     const parts = subpath.split("/").filter(Boolean);
     return parts.map((name, idx) => ({
       name,
       path: parts.slice(0, idx + 1).join("/"),
     }));
-  }, [subpath]);
+  }, [isDesktopLocal, effectiveLocalDir, homeDir, subpath]);
+
+  const matchedWorkspaceShortcut = useMemo(() => {
+    if (!effectiveLocalDir) return null;
+    return workspaceRoots.find((r) => isSamePath(r.path, effectiveLocalDir)) ?? null;
+  }, [workspaceRoots, effectiveLocalDir]);
+
+  const dedupedRecentFolders = useMemo(() => (
+    recentFolders.filter((p) => (
+      !workspaceRoots.some((r) => isSamePath(r.path, p))
+      && !quickPlaces.some((pl) => isSamePath(pl.path, p))
+    ))
+  ), [recentFolders, workspaceRoots, quickPlaces]);
 
   const activeRootEntryCount = useMemo(() => {
     if (!listing) return 0;
-    const matched = listing.roots.find((r) => r.rootKey === listing.rootKey);
+    const matched = workspaceRoots.find((r) => r.rootKey === listing.rootKey || isSamePath(r.path, listing.rootPath));
     return matched?.entryCount ?? listing.entries.length;
-  }, [listing]);
+  }, [listing, workspaceRoots]);
 
   const parentSubpath = useMemo(() => {
     if (!subpath) return "";
@@ -696,8 +1708,34 @@ function ConversationFilesTabPane({
     return parts.join("/");
   }, [subpath]);
 
-  const hasMultipleRoots = Boolean(listing && listing.roots.length > 1);
-  const hasLocalDirectory = Boolean(listing?.exists || listing?.rootPath || scope === "matter");
+  const canGoUp = isDesktopLocal
+    ? Boolean(listing?.parentPath)
+    : Boolean(subpath);
+
+  const hasLocalDirectory = Boolean(isDesktopLocal || listing?.exists || listing?.rootPath || scope === "matter");
+
+  const openContextMenu = useCallback((e: ReactMouseEvent, entry: WorkspaceFileEntry | null) => {
+    if (!isDesktopLocal || !effectiveLocalDir) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 200;
+    const menuH = entry?.kind === "dir" ? 260 : 210;
+    const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8));
+    const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8));
+    setContextMenu({ x, y, entry });
+  }, [isDesktopLocal, effectiveLocalDir]);
+
+  const cycleSortMode = useCallback(() => {
+    const order: WorkspaceFileSortBy[] = ["name", "updated", "size"];
+    const next = order[(order.indexOf(sortBy) + 1) % order.length]!;
+    setSortBy(next);
+  }, [sortBy]);
+
+  const sortLabel = sortBy === "name"
+    ? tr("按名称", "Name")
+    : sortBy === "size"
+      ? tr("按大小", "Size")
+      : tr("按时间", "Modified");
 
   const renderFileFilterBar = () => (
     <div className="pp-ws-file-bar">
@@ -754,275 +1792,778 @@ function ConversationFilesTabPane({
           </button>
         )} />
       )}
+      {isSplitView && (
+        <Tooltip content={explorerCollapsed ? tr("展开目录栏", "Show explorer") : tr("收起目录栏", "Hide explorer")} placement="down" renderAnchor={(props) => (
+          <button
+            {...props}
+            type="button"
+            className="kfe-tool-btn"
+            data-active={!explorerCollapsed || undefined}
+            aria-label={explorerCollapsed ? tr("展开目录栏", "Show explorer") : tr("收起目录栏", "Hide explorer")}
+            onClick={() => setExplorerCollapsed((v) => !v)}
+          >
+            <ToggleExplorerGlyph />
+          </button>
+        )} />
+      )}
     </div>
   );
 
-  const renderLocalFilesListContent = () => (
-    <>
-      {renderFileFilterBar()}
-      <div className="pp-ws-crumb-bar" aria-label={tr("当前路径", "Current path")}>
-        {subpath ? (
-          <Tooltip content={tr("返回上级目录", "Go to parent folder")} placement="down" renderAnchor={(props) => (
-            <button
-              {...props}
-              type="button"
-              className="pp-ws-crumb-up"
-              aria-label={tr("返回上级目录", "Go to parent folder")}
-              onClick={() => setSubpath(parentSubpath)}
-            >
-              <SidebarArrowLeftGlyph />
-            </button>
-          )} />
-        ) : (
-          <Tooltip content={tr("已在根目录", "Already at root folder")} placement="down" renderAnchor={(props) => (
-            <button
-              {...props}
-              type="button"
-              className="pp-ws-crumb-up"
-              aria-label={tr("已在根目录", "Already at root folder")}
-              disabled
-            >
-              <SidebarArrowLeftGlyph />
-            </button>
-          )} />
-        )}
-        <div className="pp-ws-breadcrumbs">
-          {subpath ? (
-            <button
-              type="button"
-              className="pp-ws-crumb"
-              onClick={() => setSubpath("")}
-            >
-              {tr("根目录", "Root")}
-            </button>
-          ) : (
-            <span className="pp-ws-crumb-current">{tr("根目录", "Root")}</span>
-          )}
-          {breadcrumbSegments.map((seg, idx) => (
-            <span key={seg.path} className="pp-ws-crumb-seg">
-              <span className="pp-ws-crumb-sep" aria-hidden="true">/</span>
-              {idx === breadcrumbSegments.length - 1 ? (
-                <span className="pp-ws-crumb-current" title={seg.path}>{seg.name}</span>
-              ) : (
-                <button
-                  type="button"
-                  className="pp-ws-crumb"
-                  onClick={() => setSubpath(seg.path)}
-                >
-                  {seg.name}
-                </button>
-              )}
-            </span>
-          ))}
-        </div>
-      </div>
+  const renderInlineCreateRow = (depth: number) => {
+    if (!inlineCreate) return null;
+    const padLeft = 8 + depth * 14;
+    return (
+      <li className="kfe-tree-inline-form" style={{ paddingLeft: `${padLeft}px` }}>
+        <span className="kfe-tree-icon" data-kind={inlineCreate.kind === "dir" ? "dir" : "code"} aria-hidden="true">
+          {inlineCreate.kind === "dir" ? <FolderRowIcon /> : <FileTypeIcon kind="code" />}
+        </span>
+        <input
+          ref={inlineCreateInputRef}
+          type="text"
+          className="kfe-tree-inline-input"
+          placeholder={inlineCreate.kind === "dir" ? tr("新文件夹名称…", "New folder name…") : tr("新文件名，支持 子目录/文件…", "New file name…")}
+          value={inlineCreate.value}
+          onChange={(e) => setInlineCreate((curr) => (curr ? { ...curr, value: e.target.value } : null))}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              void submitInlineCreate();
+            } else if (e.key === "Escape") {
+              e.preventDefault();
+              setInlineCreate(null);
+            }
+          }}
+          onBlur={() => {
+            if (!inlineCreate.value.trim()) setInlineCreate(null);
+            else void submitInlineCreate();
+          }}
+        />
+      </li>
+    );
+  };
 
-      <div className="pp-ws-list-scroll">
-        {!listing && loading ? (
-          <div className="pp-ws-empty">
-            <p className="pp-ws-empty-desc">{tr("正在读取目录…", "Loading folder…")}</p>
-          </div>
-        ) : !listing || !listing.exists ? (
-          <div className="pp-ws-empty">
-            <div className="pp-ws-empty-title">{tr("目录尚未创建", "Folder not created yet")}</div>
-            <p className="pp-ws-empty-desc">{tr("开始对话或推进任务后，产生的文件会同步到这里。", "Files generated once you start chatting or working on tasks will sync here.")}</p>
-          </div>
-        ) : listing.entries.length === 0 ? (
-          <div className="pp-ws-empty">
-            <div className="pp-ws-empty-icon" aria-hidden="true">
-              <FolderRowIcon />
+  const renderQuickSwitcherPopover = () => {
+    if (!rootMenuPos || typeof document === "undefined") return null;
+    const posStyle: CSSProperties = rootMenuPos.upward
+      ? { left: `${rootMenuPos.left}px`, bottom: `${Math.max(12, window.innerHeight - rootMenuPos.top)}px` }
+      : { left: `${rootMenuPos.left}px`, top: `${rootMenuPos.top}px` };
+    return createPortal(
+      <div
+        className="kfe-switcher-menu"
+        role="menu"
+        style={posStyle}
+        aria-label={tr("切换目录或工作区", "Switch folder or workspace")}
+      >
+        {isDesktopLocal && (
+          <button
+            type="button"
+            role="menuitem"
+            className="kfe-switcher-open-btn"
+            onClick={() => { void handlePickAnyFolder(); }}
+          >
+            <FolderRowIcon open />
+            <span>{tr("打开任意目录…", "Open Any Folder…")}</span>
+          </button>
+        )}
+
+        {workspaceRoots.length > 0 && (
+          <>
+            <div className="kfe-switcher-section-label">
+              {tr("关联工作区（快捷进入）", "Workspace Shortcuts")}
             </div>
-            <div className="pp-ws-empty-title">
-              {subpath ? tr("此文件夹为空", "This folder is empty") : tr("暂无文件", "No files yet")}
-            </div>
-            <p className="pp-ws-empty-desc">
-              {subpath
-                ? tr("该子目录下没有可见文件。", "There are no visible files in this subfolder.")
-                : tr("生成、编辑或渲染的代码、素材和成品会实时出现在这里。", "Generated, edited, or rendered code, assets, and outputs will appear here in real time.")}
-            </p>
-            <div className="pp-ws-empty-actions">
-              <Button variant="glass" size="small" onClick={() => { void revealInFinder(subpath || undefined); }}>
-                {revealInFileManagerLabel()}
-              </Button>
-              {!subpath && sharedEntries.length > 0 && (
-                <Button variant="text" size="small" onClick={() => selectFileFilter("all")}>
-                  {tr(
-                    "查看 {count} 个往来文件 →",
-                    sharedEntries.length === 1 ? "View {count} shared file →" : "View {count} shared files →",
-                    { count: sharedEntries.length },
-                  )}
-                </Button>
-              )}
-            </div>
-          </div>
-        ) : (
-          <ul className="pp-ws-file-list" role="list" aria-label={tr("文件列表", "File list")}>
-            {listing.entries.map((entry) => {
-              const isDir = entry.kind === "dir";
-              const previewKind = isDir
-                ? undefined
-                : detectArtifactPreviewKind({ name: entry.name, mimeType: entry.mimeType });
-              const isSelected = isSplitView && !isDir
-                && selectedFileTarget?.rootKey === listing.rootKey
-                && selectedFileTarget?.relativePath === entry.relativePath;
-              const childCount = entry.childCount ?? 0;
+            {workspaceRoots.map((root) => {
+              const activeRoot = isDesktopLocal
+                ? isSamePath(root.path, effectiveLocalDir)
+                : root.rootKey === listing?.rootKey;
+              const insideRoot = isDesktopLocal && !activeRoot && isSameOrDescendantPath(effectiveLocalDir, root.path);
               return (
-                <li key={entry.relativePath} className="pp-ws-file-row" data-selected={isSelected || undefined}>
-                  <button
-                    type="button"
-                    className="pp-ws-file-main"
-                    onClick={() => openWorkspaceEntry(entry)}
-                    title={entry.relativePath}
-                  >
-                    <span
-                      className="pp-ws-file-icon"
-                      data-kind={isDir ? "dir" : previewKind}
-                      aria-hidden="true"
-                    >
-                      {isDir ? <FolderRowIcon /> : <FileTypeIcon kind={previewKind!} />}
-                    </span>
-                    <span className="pp-ws-file-copy">
-                      <span className="pp-ws-file-name">{entry.name}</span>
-                      <span className="pp-ws-file-meta">
-                        {isDir
-                          ? tr("{count} 项", childCount === 1 ? "{count} item" : "{count} items", { count: childCount })
-                          : `${formatArtifactSize(entry.size)} · ${formatRelativeDay(entry.updatedAt)}`}
-                      </span>
-                    </span>
-                  </button>
-                  <div className="pp-ws-row-trail">
-                    <Tooltip content={revealInFileManagerLabel()} placement="down" renderAnchor={(props) => (
-                      <button
-                        {...props}
-                        type="button"
-                        className="pp-ws-row-action"
-                        aria-label={`${revealInFileManagerLabel()} ${entry.name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void revealInFinder(entry.relativePath);
-                        }}
-                      >
-                        <SidebarFinderGlyph />
-                      </button>
-                    )} />
-                    {isDir && (
-                      <button
-                        type="button"
-                        className="pp-ws-file-chevron-btn"
-                        tabIndex={-1}
-                        aria-hidden="true"
-                        onClick={() => openWorkspaceEntry(entry)}
-                      >
-                        <SidebarChevronRightGlyph />
-                      </button>
-                    )}
-                  </div>
-                </li>
+                <button
+                  key={root.rootKey}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={activeRoot}
+                  className="pp-ws-root-menu-item"
+                  data-active={activeRoot || undefined}
+                  onClick={() => {
+                    if (isDesktopLocal) {
+                      void navigateLocalDir(root.path, { rememberRecent: false });
+                    } else {
+                      setRootKey(root.rootKey);
+                      setSubpath("");
+                      setSelectedFileTarget(null);
+                      closeRootMenu();
+                    }
+                  }}
+                >
+                  <span className="pp-ws-root-menu-copy">
+                    <span className="pp-ws-root-menu-name">{root.label}</span>
+                    <span className="pp-ws-root-menu-path pp-mono">{shortenWorkspacePath(root.path, homeDir)}</span>
+                  </span>
+                  <span className="pp-ws-root-menu-trail">
+                    {root.entryCount > 0 && <span className="pp-ws-root-menu-num">{root.entryCount}</span>}
+                    {activeRoot && <span className="pp-ws-root-menu-check" aria-hidden="true">✓</span>}
+                    {insideRoot && <span className="pp-ws-root-menu-num" aria-hidden="true">•</span>}
+                  </span>
+                </button>
               );
             })}
-            {listing.truncated && (
-              <li className="pp-ws-truncated-note">
-                {tr(
-                  "已显示前 {count} 项，更多文件请在访达中查看。",
-                  isMac
-                    ? "Showing the first {count} items. View more files in Finder."
-                    : "Showing the first {count} items. View more files in the file manager.",
-                  { count: listing.entries.length },
-                )}
-              </li>
-            )}
-          </ul>
+          </>
         )}
-      </div>
 
-      {listing?.rootPath && (
-        <footer className="pp-ws-footer">
-          <div className="pp-ws-footer-root" ref={rootMenuRef}>
-            {hasMultipleRoots ? (
-              <>
+        {isDesktopLocal && quickPlaces.length > 0 && (
+          <>
+            <div className="kfe-switcher-divider" />
+            <div className="kfe-switcher-section-label">{tr("常用位置", "Quick Places")}</div>
+            <div className="kfe-switcher-places-grid">
+              {quickPlaces.map((place) => {
+                const activePlace = isSamePath(place.path, effectiveLocalDir);
+                return (
+                  <button
+                    key={place.id}
+                    type="button"
+                    role="menuitem"
+                    className="kfe-switcher-place-btn"
+                    data-active={activePlace || undefined}
+                    title={place.path}
+                    onClick={() => { void navigateLocalDir(place.path, { rememberRecent: false }); }}
+                  >
+                    <PlaceKindIcon kind={place.kind} />
+                    <span>{place.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </>
+        )}
+
+        {isDesktopLocal && dedupedRecentFolders.length > 0 && (
+          <>
+            <div className="kfe-switcher-divider" />
+            <div className="kfe-switcher-section-label">{tr("最近打开", "Recent Folders")}</div>
+            {dedupedRecentFolders.slice(0, 6).map((dirPath) => {
+              const activeRecent = isSamePath(dirPath, effectiveLocalDir);
+              return (
                 <button
+                  key={dirPath}
                   type="button"
-                  className="pp-ws-footer-path pp-ws-footer-picker pp-mono"
-                  aria-haspopup="menu"
-                  aria-expanded={rootMenuOpen}
-                  title={tr("{path}\n点击切换目录", "{path}\nClick to switch folder", { path: listing.rootPath })}
-                  onClick={() => setRootMenuOpen((v) => !v)}
+                  role="menuitem"
+                  className="pp-ws-root-menu-item"
+                  data-active={activeRecent || undefined}
+                  onClick={() => { void navigateLocalDir(dirPath, { rememberRecent: true }); }}
                 >
-                  <span className="pp-ws-footer-path-text">{shortenWorkspacePath(listing.rootPath)}</span>
-                  <ChevronUpDownGlyph />
+                  <span className="pp-ws-root-menu-copy">
+                    <span className="pp-ws-root-menu-name">{folderBaseName(dirPath)}</span>
+                    <span className="pp-ws-root-menu-path pp-mono">{shortenWorkspacePath(dirPath, homeDir)}</span>
+                  </span>
+                  {activeRecent && (
+                    <span className="pp-ws-root-menu-trail">
+                      <span className="pp-ws-root-menu-check" aria-hidden="true">✓</span>
+                    </span>
+                  )}
                 </button>
-                {rootMenuOpen && (
-                  <div className="pp-ws-root-menu pp-ws-root-menu-up" role="menu" aria-label={tr("切换目录", "Switch folder")}>
-                    {listing.roots.map((root) => {
-                      const activeRoot = root.rootKey === listing.rootKey;
-                      return (
+              );
+            })}
+          </>
+        )}
+      </div>,
+      document.body,
+    );
+  };
+
+  const renderLocalFilesListContent = () => {
+    const activeFolderLabel = isDesktopLocal
+      ? (effectiveLocalDir ? folderBaseName(effectiveLocalDir) : tr("本地目录", "Local Folder"))
+      : (listing?.rootLabel || tr("本地目录", "Local Folder"));
+    const showingSearch = Boolean(searchOpen && searchQuery.trim());
+    const compactExplorerCol = isSplitView && clampedExplorerWidth < 310;
+    const visibleBreadcrumbs = pathBreadcrumbs.length > (compactExplorerCol ? 3 : 4)
+      ? [
+          pathBreadcrumbs[0]!,
+          { name: "…", path: "__ellipsis__" },
+          ...pathBreadcrumbs.slice(compactExplorerCol ? -1 : -2),
+        ]
+      : pathBreadcrumbs;
+
+    return (
+      <>
+        {!isSplitView && renderFileFilterBar()}
+
+        {/* VS Code Explorer Header: Quick-Jump Workspace Switcher + Action Icons */}
+        <div className="kfe-explorer-head">
+          <div className="kfe-workspace-trigger-wrap" ref={rootMenuRef}>
+            <button
+              ref={rootTriggerRef}
+              type="button"
+              className="kfe-workspace-trigger"
+              aria-haspopup="menu"
+              aria-expanded={rootMenuOpen}
+              title={effectiveLocalDir || listing?.rootPath || tr("切换目录", "Switch folder")}
+              onClick={() => toggleRootMenuFrom(rootTriggerRef.current, false)}
+            >
+              <span className="kfe-workspace-trigger-label">{activeFolderLabel}</span>
+              {matchedWorkspaceShortcut && !compactExplorerCol && (
+                <span className="kfe-workspace-trigger-badge">{tr("工作区", "Workspace")}</span>
+              )}
+              <ChevronUpDownGlyph />
+            </button>
+          </div>
+
+          <div className="kfe-explorer-tools">
+            {isDesktopLocal && effectiveLocalDir && (
+              <>
+                <Tooltip content={tr("新建文件", "New File")} placement="down" renderAnchor={(props) => (
+                  <button {...props} type="button" className="kfe-tool-btn" aria-label={tr("新建文件", "New File")} onClick={() => beginInlineCreate("file")}>
+                    <NewFileGlyph />
+                  </button>
+                )} />
+                <Tooltip content={tr("新建文件夹", "New Folder")} placement="down" renderAnchor={(props) => (
+                  <button {...props} type="button" className="kfe-tool-btn" aria-label={tr("新建文件夹", "New Folder")} onClick={() => beginInlineCreate("dir")}>
+                    <NewFolderGlyph />
+                  </button>
+                )} />
+              </>
+            )}
+            <Tooltip content={tr("搜索当前目录文件", "Search files in folder")} placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="kfe-tool-btn"
+                data-active={searchOpen || undefined}
+                aria-label={tr("搜索文件", "Search files")}
+                onClick={() => {
+                  setSearchOpen((prev) => {
+                    const next = !prev;
+                    if (next) requestAnimationFrame(() => searchInputRef.current?.focus());
+                    else setSearchQuery("");
+                    return next;
+                  });
+                }}
+              >
+                <SearchMiniGlyph />
+              </button>
+            )} />
+            {isDesktopLocal && expandedPaths.length > 0 && (
+              <Tooltip content={tr("折叠全部目录", "Collapse all folders")} placement="down" renderAnchor={(props) => (
+                <button
+                  {...props}
+                  type="button"
+                  className="kfe-tool-btn"
+                  aria-label={tr("折叠全部目录", "Collapse all folders")}
+                  onClick={() => setExpandedPaths([])}
+                >
+                  <CollapseAllGlyph />
+                </button>
+              )} />
+            )}
+            <Tooltip content={tr("排序：{label}（点击切换）", "Sort: {label} (click to cycle)", { label: sortLabel })} placement="down" renderAnchor={(props) => (
+              <button
+                {...props}
+                type="button"
+                className="kfe-tool-btn"
+                aria-label={tr("切换排序方式", "Change sort order")}
+                onClick={cycleSortMode}
+              >
+                <SortGlyph />
+              </button>
+            )} />
+          </div>
+        </div>
+
+        {/* Free-Navigation Path Bar (Go Up + Clickable Ancestor Breadcrumbs + Editable Address Input) */}
+        <div className="kfe-path-bar" aria-label={tr("当前路径", "Current path")}>
+          <Tooltip content={canGoUp ? tr("进入上级目录", "Go to parent folder") : tr("已在最顶层目录", "Already at top directory")} placement="down" renderAnchor={(props) => (
+            <button
+              {...props}
+              type="button"
+              className="pp-ws-crumb-up"
+              aria-label={tr("进入上级目录", "Go to parent folder")}
+              disabled={!canGoUp}
+              onClick={() => {
+                if (isDesktopLocal && listing?.parentPath) {
+                  void navigateLocalDir(listing.parentPath, { rememberRecent: false });
+                } else if (!isDesktopLocal && subpath) {
+                  setSubpath(parentSubpath);
+                }
+              }}
+            >
+              <ArrowUpGlyph />
+            </button>
+          )} />
+
+          {editingPath && isDesktopLocal ? (
+            <form
+              className="kfe-path-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void navigateLocalDir(pathDraft, { rememberRecent: true });
+              }}
+            >
+              <input
+                ref={pathInputRef}
+                type="text"
+                className="kfe-path-input"
+                aria-label={tr("输入目标目录路径", "Enter folder path")}
+                placeholder={tr("输入任意目录路径，如 ~/Documents…", "Enter any path, e.g. ~/Documents…")}
+                value={pathDraft}
+                onChange={(e) => setPathDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setEditingPath(false);
+                  }
+                }}
+                onBlur={() => setEditingPath(false)}
+              />
+            </form>
+          ) : (
+            <>
+              <div
+                className="pp-ws-breadcrumbs"
+                onDoubleClick={() => {
+                  if (!isDesktopLocal) return;
+                  setPathDraft(effectiveLocalDir);
+                  setEditingPath(true);
+                  requestAnimationFrame(() => {
+                    pathInputRef.current?.focus();
+                    pathInputRef.current?.select();
+                  });
+                }}
+              >
+                {!isDesktopLocal && (
+                  subpath ? (
+                    <button type="button" className="pp-ws-crumb" onClick={() => setSubpath("")}>
+                      {tr("根目录", "Root")}
+                    </button>
+                  ) : (
+                    <span className="pp-ws-crumb-current">{tr("根目录", "Root")}</span>
+                  )
+                )}
+                {visibleBreadcrumbs.map((seg, idx) => {
+                  const isLast = idx === visibleBreadcrumbs.length - 1;
+                  const showSep = (!isDesktopLocal && true) || (isDesktopLocal && idx > 0);
+                  if (seg.path === "__ellipsis__") {
+                    return (
+                      <span key="ellipsis" className="pp-ws-crumb-seg">
+                        {showSep && <span className="pp-ws-crumb-sep" aria-hidden="true">/</span>}
+                        <span className="pp-ws-crumb-sep">…</span>
+                      </span>
+                    );
+                  }
+                  return (
+                    <span key={seg.path} className="pp-ws-crumb-seg">
+                      {showSep && <span className="pp-ws-crumb-sep" aria-hidden="true">/</span>}
+                      {isLast ? (
+                        <span className="pp-ws-crumb-current" title={seg.path}>{seg.name}</span>
+                      ) : (
                         <button
-                          key={root.rootKey}
                           type="button"
-                          role="menuitemradio"
-                          aria-checked={activeRoot}
-                          className="pp-ws-root-menu-item"
-                          data-active={activeRoot || undefined}
+                          className="pp-ws-crumb"
+                          title={seg.path}
                           onClick={() => {
-                            setRootKey(root.rootKey);
-                            setSubpath("");
-                            setSelectedFileTarget(null);
-                            setRootMenuOpen(false);
+                            if (isDesktopLocal) void navigateLocalDir(seg.path, { rememberRecent: false });
+                            else setSubpath(seg.path);
                           }}
                         >
-                          <span className="pp-ws-root-menu-copy">
-                            <span className="pp-ws-root-menu-name">{root.label}</span>
-                            <span className="pp-ws-root-menu-path pp-mono">{shortenWorkspacePath(root.path)}</span>
-                          </span>
-                          <span className="pp-ws-root-menu-trail">
-                            {root.entryCount > 0 && <span className="pp-ws-root-menu-num">{root.entryCount}</span>}
-                            {activeRoot && <span className="pp-ws-root-menu-check" aria-hidden="true">✓</span>}
-                          </span>
+                          {seg.name}
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </>
-            ) : (
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+              {isDesktopLocal && (
+                <Tooltip content={tr("输入路径跳转", "Jump to path")} placement="down" renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="kfe-path-edit-btn"
+                    aria-label={tr("输入路径跳转", "Jump to path")}
+                    onClick={() => {
+                      setPathDraft(effectiveLocalDir);
+                      setEditingPath(true);
+                      requestAnimationFrame(() => {
+                        pathInputRef.current?.focus();
+                        pathInputRef.current?.select();
+                      });
+                    }}
+                  >
+                    <EditPathGlyph />
+                  </button>
+                )} />
+              )}
+            </>
+          )}
+        </div>
+
+        {/* Optional Quick Search Box */}
+        {searchOpen && (
+          <div className="kfe-search-bar">
+            <input
+              ref={searchInputRef}
+              type="text"
+              className="kfe-search-input"
+              placeholder={tr("在当前目录递归查找文件…", "Search files recursively…")}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  e.preventDefault();
+                  setSearchOpen(false);
+                  setSearchQuery("");
+                }
+              }}
+            />
+            {searchQuery && (
               <button
                 type="button"
-                className="pp-ws-footer-path pp-mono"
-                title={tr(
-                  "{path}\n点击在访达中打开",
-                  isMac ? "{path}\nClick to reveal in Finder" : "{path}\nClick to open in file manager",
-                  { path: listing.rootPath },
-                )}
-                onClick={() => { void revealInFinder(subpath || undefined); }}
+                className="kfe-search-clear"
+                aria-label={tr("清空搜索", "Clear search")}
+                onClick={() => {
+                  setSearchQuery("");
+                  searchInputRef.current?.focus();
+                }}
               >
-                <span className="pp-ws-footer-path-text">{shortenWorkspacePath(listing.rootPath)}</span>
+                ×
               </button>
             )}
           </div>
+        )}
 
-          {listing.hiddenCount > 0 && (
-            <button
-              type="button"
-              className="pp-ws-hidden-toggle"
-              data-active={showHidden || undefined}
-              onClick={() => setShowHidden((v) => !v)}
-              title={showHidden
-                ? tr("隐藏系统与点文件", "Hide system and dot files")
-                : tr(
-                    "显示 {count} 个隐藏项",
-                    listing.hiddenCount === 1 ? "Show {count} hidden item" : "Show {count} hidden items",
-                    { count: listing.hiddenCount },
+        {/* Inline Safe Trash Confirmation */}
+        {pendingTrash && (
+          <div className="kfe-confirm-bar" role="alertdialog" aria-label={tr("确认移到废纸篓", "Confirm move to Trash")}>
+            <span className="kfe-confirm-text" title={pendingTrash.relativePath}>
+              {tr("将「{name}」移到{bin}？", 'Move "{name}" to {bin}?', {
+                name: pendingTrash.name,
+                bin: isMac ? tr("废纸篓", "Trash") : tr("回收站", "Recycle Bin"),
+              })}
+            </span>
+            <div className="kfe-confirm-actions">
+              <button type="button" className="kfe-danger-btn" disabled={trashing} onClick={() => { void confirmTrashEntry(); }}>
+                {trashing ? tr("处理中…", "Moving…") : tr("移入", "Move")}
+              </button>
+              <button type="button" className="kfe-text-btn" disabled={trashing} onClick={() => setPendingTrash(null)}>
+                {tr("取消", "Cancel")}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Directory Tree / Search Results */}
+        <div
+          ref={localListScrollRef}
+          className="kfe-tree-scroll"
+          onContextMenu={(e) => openContextMenu(e, null)}
+          onKeyDown={(e) => {
+            if (e.key === "F2" && isDesktopLocal && focusedRelPath) {
+              const target = flattenedTree.find((n) => n.entry.relativePath === focusedRelPath)?.entry;
+              if (target) {
+                e.preventDefault();
+                beginInlineRename(target);
+              }
+            }
+          }}
+        >
+          {showingSearch ? (
+            searching ? (
+              <div className="pp-ws-empty">
+                <p className="pp-ws-empty-desc">{tr("正在搜索文件…", "Searching files…")}</p>
+              </div>
+            ) : !searchResults || searchResults.length === 0 ? (
+              <div className="pp-ws-empty">
+                <div className="pp-ws-empty-title">{tr("未找到匹配文件", "No matching files")}</div>
+                <p className="pp-ws-empty-desc">{tr("换个关键词试试，或切换到其他目录查找。", "Try another keyword or switch to another folder.")}</p>
+              </div>
+            ) : (
+              <ul className="kfe-tree-list" role="list" aria-label={tr("搜索结果", "Search results")}>
+                {searchResults.map((entry) => {
+                  const isDir = entry.kind === "dir";
+                  const previewKind = isDir
+                    ? undefined
+                    : detectArtifactPreviewKind({ name: entry.name, mimeType: entry.mimeType });
+                  const isSelected = !isDir
+                    && selectedFileTarget?.relativePath === entry.relativePath
+                    && (isDesktopLocal ? isSamePath(selectedFileTarget?.rootPath, effectiveLocalDir) : selectedFileTarget?.rootKey === listing?.rootKey);
+                  const dirHint = parentRelOf(entry.relativePath);
+                  return (
+                    <li key={entry.relativePath} className="kfe-tree-row" data-selected={isSelected || undefined} onContextMenu={(e) => openContextMenu(e, entry)}>
+                      <button
+                        type="button"
+                        className="kfe-tree-main"
+                        style={{ paddingLeft: "8px" }}
+                        title={entry.relativePath}
+                        onClick={() => {
+                          if (isDir) {
+                            if (isDesktopLocal && effectiveLocalDir) {
+                              void navigateLocalDir(joinLocalPath(effectiveLocalDir, entry.relativePath), { rememberRecent: false });
+                            } else {
+                              setSubpath(entry.relativePath);
+                            }
+                            setSearchOpen(false);
+                            setSearchQuery("");
+                          } else {
+                            openWorkspaceEntry(entry);
+                          }
+                        }}
+                      >
+                        <span className="kfe-tree-icon" data-kind={isDir ? "dir" : previewKind} aria-hidden="true">
+                          {isDir ? <FolderRowIcon /> : <FileTypeIcon kind={previewKind!} />}
+                        </span>
+                        <span className="kfe-tree-name">{entry.name}</span>
+                        {dirHint && <span className="kfe-tree-subpath pp-mono">{dirHint}</span>}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )
+          ) : !listing && loading ? (
+            <div className="pp-ws-empty">
+              <p className="pp-ws-empty-desc">{tr("正在读取目录…", "Loading folder…")}</p>
+            </div>
+          ) : !listing || !listing.exists ? (
+            <div className="pp-ws-empty">
+              <div className="pp-ws-empty-title">{tr("目录尚未创建", "Folder not created yet")}</div>
+              <p className="pp-ws-empty-desc">{tr("你可以切换任意已有目录，或等伙伴生成文件后再查看。", "Open any existing folder on your computer, or wait for files to be created here.")}</p>
+              {isDesktopLocal && (
+                <div className="pp-ws-empty-actions">
+                  <Button variant="glass" size="small" onClick={() => { void handlePickAnyFolder(); }}>
+                    {tr("打开任意目录…", "Open Folder…")}
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : listing.entries.length === 0 && !inlineCreate ? (
+            <div className="pp-ws-empty">
+              <div className="pp-ws-empty-icon" aria-hidden="true">
+                <FolderRowIcon />
+              </div>
+              <div className="pp-ws-empty-title">{tr("此文件夹为空", "This folder is empty")}</div>
+              <p className="pp-ws-empty-desc">{tr("可以直接新建文件或文件夹，或切换其他本地目录。", "Create a new file or folder here, or switch to any directory.")}</p>
+              <div className="pp-ws-empty-actions">
+                {isDesktopLocal && (
+                  <Button variant="glass" size="small" onClick={() => beginInlineCreate("file", "")}>
+                    {tr("+ 新建文件", "+ New File")}
+                  </Button>
+                )}
+                <Button variant="text" size="small" onClick={() => { void revealInFinder(); }}>
+                  {revealInFileManagerLabel()}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <ul className="kfe-tree-list" role="tree" aria-label={tr("文件目录树", "File explorer tree")}>
+              {inlineCreate && inlineCreate.parentRelPath === "" && renderInlineCreateRow(0)}
+              {flattenedTree.map(({ entry, depth }) => {
+                const isDir = entry.kind === "dir";
+                const isExpanded = isDir && expandedSet.has(entry.relativePath);
+                const isLoadingChild = isDir && Boolean(loadingDirs[entry.relativePath]);
+                const previewKind = isDir
+                  ? undefined
+                  : detectArtifactPreviewKind({ name: entry.name, mimeType: entry.mimeType });
+                const isSelected = !isDir
+                  && selectedFileTarget?.relativePath === entry.relativePath
+                  && (isDesktopLocal ? isSamePath(selectedFileTarget?.rootPath, effectiveLocalDir) : selectedFileTarget?.rootKey === listing.rootKey);
+                const isFocused = focusedRelPath === entry.relativePath;
+                const entryAbsKey = isDesktopLocal && effectiveLocalDir
+                  ? joinLocalPath(effectiveLocalDir, entry.relativePath)
+                  : `${scope}:${effectiveRootKey ?? ""}:${entry.relativePath}`;
+                const isEntryDirty = !isDir && Boolean(draftsByKey[entryAbsKey]);
+                const isRenaming = inlineRename?.relativePath === entry.relativePath;
+                const padLeft = 6 + depth * 14;
+                const cachedChildren = isDir ? childrenByRelPath[entry.relativePath] : undefined;
+
+                return (
+                  <Fragment key={entry.relativePath}>
+                    <li
+                      role="treeitem"
+                      aria-expanded={isDir ? isExpanded : undefined}
+                      aria-selected={isSelected}
+                      className="kfe-tree-row"
+                      data-selected={isSelected || undefined}
+                      data-focused={isFocused || undefined}
+                      onContextMenu={(e) => openContextMenu(e, entry)}
+                    >
+                      {depth > 0 && (
+                        <span className="kfe-tree-indent-guides" aria-hidden="true">
+                          {Array.from({ length: depth }, (_, i) => (
+                            <span key={i} className="kfe-tree-guide" style={{ left: `${12 + i * 14}px` }} />
+                          ))}
+                        </span>
+                      )}
+
+                      {isRenaming ? (
+                        <div className="kfe-tree-inline-form" style={{ paddingLeft: `${padLeft}px`, flex: 1 }}>
+                          <span className="kfe-tree-icon" data-kind={isDir ? "dir" : previewKind} aria-hidden="true">
+                            {isDir ? <FolderRowIcon open={isExpanded} /> : <FileTypeIcon kind={previewKind!} />}
+                          </span>
+                          <input
+                            ref={inlineRenameInputRef}
+                            type="text"
+                            className="kfe-tree-inline-input"
+                            value={inlineRename.value}
+                            onChange={(e) => setInlineRename((curr) => (curr ? { ...curr, value: e.target.value } : null))}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                void submitInlineRename();
+                              } else if (e.key === "Escape") {
+                                e.preventDefault();
+                                setInlineRename(null);
+                              }
+                            }}
+                            onBlur={() => { void submitInlineRename(); }}
+                          />
+                        </div>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="kfe-tree-main"
+                            style={{ paddingLeft: `${padLeft}px` }}
+                            title={entry.relativePath}
+                            onClick={() => openWorkspaceEntry(entry)}
+                            onDoubleClick={() => handleDirDoubleClick(entry)}
+                          >
+                            {isDir ? (
+                              <span className="kfe-tree-chevron" data-expanded={isExpanded ? "true" : undefined} aria-hidden="true">
+                                <TreeChevronGlyph />
+                              </span>
+                            ) : (
+                              <span className="kfe-tree-chevron-spacer" aria-hidden="true" />
+                            )}
+                            <span className="kfe-tree-icon" data-kind={isDir ? "dir" : previewKind} aria-hidden="true">
+                              {isDir ? <FolderRowIcon open={isExpanded} /> : <FileTypeIcon kind={previewKind!} />}
+                            </span>
+                            <span className="kfe-tree-name">{entry.name}</span>
+                            {isEntryDirty && (
+                              <span className="kfe-tree-dirty-dot" title={tr("未保存", "Unsaved")} aria-label={tr("未保存", "Unsaved")} />
+                            )}
+                          </button>
+
+                          <div className="kfe-tree-actions">
+                            {isDesktopLocal && isDir && (
+                              <Tooltip content={tr("在此新建文件", "New file here")} placement="down" renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="kfe-tree-row-btn"
+                                  aria-label={tr("在 {name} 中新建文件", "New file in {name}", { name: entry.name })}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    beginInlineCreate("file", entry.relativePath);
+                                  }}
+                                >
+                                  <NewFileGlyph />
+                                </button>
+                              )} />
+                            )}
+                            {isDesktopLocal && (
+                              <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="kfe-tree-row-btn"
+                                  aria-label={tr("{name} 更多操作", "More actions for {name}", { name: entry.name })}
+                                  onClick={(e) => openContextMenu(e, entry)}
+                                >
+                                  <MoreDotsGlyph />
+                                </button>
+                              )} />
+                            )}
+                            {!isDesktopLocal && (
+                              <Tooltip content={revealInFileManagerLabel()} placement="down" renderAnchor={(props) => (
+                                <button
+                                  {...props}
+                                  type="button"
+                                  className="kfe-tree-row-btn"
+                                  aria-label={`${revealInFileManagerLabel()} ${entry.name}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void revealInFinder(entry.relativePath);
+                                  }}
+                                >
+                                  <SidebarFinderGlyph />
+                                </button>
+                              )} />
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </li>
+
+                    {inlineCreate && inlineCreate.parentRelPath === entry.relativePath && renderInlineCreateRow(depth + 1)}
+
+                    {isExpanded && isLoadingChild && !cachedChildren && (
+                      <li role="presentation" className="kfe-tree-empty-branch" style={{ paddingLeft: `${26 + depth * 14}px` }}>
+                        {tr("加载中…", "Loading…")}
+                      </li>
+                    )}
+                    {isExpanded && !isLoadingChild && cachedChildren && cachedChildren.length === 0 && (!inlineCreate || inlineCreate.parentRelPath !== entry.relativePath) && (
+                      <li role="presentation" className="kfe-tree-empty-branch" style={{ paddingLeft: `${26 + depth * 14}px` }}>
+                        {tr("空文件夹", "Empty folder")}
+                      </li>
+                    )}
+                  </Fragment>
+                );
+              })}
+              {listing.truncated && (
+                <li className="pp-ws-truncated-note">
+                  {tr(
+                    "已显示前 {count} 项，更多文件请在{fm}中查看。",
+                    "Showing the first {count} items. View more files in {fm}.",
+                    { count: listing.entries.length, fm: fileManagerName() },
                   )}
-            >
-              {showHidden
-                ? tr("隐藏系统项", "Hide hidden")
-                : tr("隐藏项 ({count})", "Hidden ({count})", { count: listing.hiddenCount })}
-            </button>
+                </li>
+              )}
+            </ul>
           )}
-        </footer>
-      )}
-    </>
-  );
+        </div>
+
+        {/* Bottom Status Footer: Path + Hidden Toggle */}
+        {(listing?.rootPath || effectiveLocalDir) && (
+          <footer className="pp-ws-footer">
+            <div className="pp-ws-footer-root">
+              <button
+                ref={footerTriggerRef}
+                type="button"
+                className="pp-ws-footer-path pp-ws-footer-picker pp-mono"
+                title={tr("{path}\n点击切换工作区或任意目录", "{path}\nClick to switch workspace or folder", { path: effectiveLocalDir || listing?.rootPath || "" })}
+                onClick={() => toggleRootMenuFrom(footerTriggerRef.current, true)}
+              >
+                <span className="pp-ws-footer-path-text">
+                  {shortenWorkspacePath(effectiveLocalDir || listing?.rootPath || "", homeDir)}
+                </span>
+                <ChevronUpDownGlyph />
+              </button>
+            </div>
+
+            <div className="kfe-footer-right">
+              {listing && listing.hiddenCount > 0 && (
+                <button
+                  type="button"
+                  className="pp-ws-hidden-toggle"
+                  data-active={showHidden || undefined}
+                  onClick={() => setShowHidden((v) => !v)}
+                  title={showHidden
+                    ? tr("隐藏系统与点文件", "Hide system and dot files")
+                    : tr(
+                        "显示 {count} 个隐藏项",
+                        listing.hiddenCount === 1 ? "Show {count} hidden item" : "Show {count} hidden items",
+                        { count: listing.hiddenCount },
+                      )}
+                >
+                  {showHidden
+                    ? tr("隐藏点文件", "Hide hidden")
+                    : tr("隐藏项 ({count})", "Hidden ({count})", { count: listing.hiddenCount })}
+                </button>
+              )}
+            </div>
+          </footer>
+        )}
+      </>
+    );
+  };
 
   const renderSharedFilesListContent = () => {
     const emptyTitle = fileFilter === "agent"
@@ -1038,8 +2579,8 @@ function ConversationFilesTabPane({
 
     return (
       <>
-        {renderFileFilterBar()}
-        <div className="pp-ws-list-scroll">
+        {!isSplitView && renderFileFilterBar()}
+        <div ref={sharedListScrollRef} className="pp-ws-list-scroll">
           {filteredSharedEntries.length === 0 ? (
             <div className="pp-ws-empty">
               <div className="pp-ws-empty-title">{emptyTitle}</div>
@@ -1050,9 +2591,11 @@ function ConversationFilesTabPane({
                     {tr("+ 新建文档", "+ New Document")}
                   </Button>
                 )}
-                {fileFilter === "all" && hasLocalDirectory && activeRootEntryCount > 0 && (
+                {fileFilter === "all" && hasLocalDirectory && (
                   <Button variant="text" size="small" onClick={() => selectFileFilter("local")}>
-                    {tr("查看本地目录 ({count}) →", "View Local Folder ({count}) →", { count: activeRootEntryCount })}
+                    {activeRootEntryCount > 0
+                      ? tr("查看本地目录 ({count}) →", "View Local Folder ({count}) →", { count: activeRootEntryCount })
+                      : tr("浏览本地目录 →", "Browse Local Folder →")}
                   </Button>
                 )}
               </div>
@@ -1075,11 +2618,7 @@ function ConversationFilesTabPane({
                         onClick={() => handleSharedEntryClick(entry)}
                         title={doc.title}
                       >
-                        <span
-                          className="pp-ws-file-icon"
-                          data-kind={doc.kind === "plan" ? "plan" : "doc"}
-                          aria-hidden="true"
-                        >
+                        <span className="pp-ws-file-icon" data-kind={doc.kind === "plan" ? "plan" : "doc"} aria-hidden="true">
                           <DocRowIcon kind={doc.kind} />
                         </span>
                         <span className="pp-ws-file-copy">
@@ -1162,10 +2701,24 @@ function ConversationFilesTabPane({
     );
   };
 
+  const expandExplorerButton = isSplitView && explorerCollapsed ? (
+    <Tooltip content={tr("展开目录栏", "Show explorer")} placement="down" renderAnchor={(props) => (
+      <button
+        {...props}
+        type="button"
+        className="kfe-icon-btn"
+        aria-label={tr("展开目录栏", "Show explorer")}
+        onClick={() => setExplorerCollapsed(false)}
+      >
+        <ToggleExplorerGlyph />
+      </button>
+    )} />
+  ) : undefined;
+
   const renderSharedPreviewPane = (opts: { compact: boolean; onBack?: () => void }) => {
-    const backBtn = opts.onBack
+    const leading = opts.onBack
       ? <SidebarInlineBackButton label={tr("返回文件列表", "Back to file list")} onClick={opts.onBack} />
-      : undefined;
+      : expandExplorerButton;
     if (inlineDocCreate) {
       return (
         <DocumentSidebar
@@ -1174,7 +2727,7 @@ function ConversationFilesTabPane({
           initialMode="create"
           hideDocSelect
           hideNewButton
-          leadingAction={backBtn}
+          leadingAction={leading}
           documents={documents}
           activeDocId={null}
           agentsById={agentsById}
@@ -1204,12 +2757,14 @@ function ConversationFilesTabPane({
           embedded
           hideDocSelect
           hideNewButton
-          leadingAction={backBtn}
+          leadingAction={leading}
           documents={documents}
           activeDocId={activeSharedEntry.doc.id}
           agentsById={agentsById}
           defaultChannelId={defaultChannelId}
           defaultRootTaskId={defaultRootTaskId}
+          scrollScopeKey={tabScrollScopeKey}
+          scrollVisible={paneVisible}
           onSelectDoc={(docId) => {
             onSelectDoc(docId);
             setSelectedSharedKey(`doc:${docId}`);
@@ -1224,34 +2779,116 @@ function ConversationFilesTabPane({
         <AgentArtifactPreview
           compact={opts.compact}
           artifact={activeSharedEntry.item.artifact}
-          leadingAction={backBtn}
+          leadingAction={leading}
+          scrollScopeKey={tabScrollScopeKey}
+          scrollVisible={paneVisible}
           onOpenLink={onOpenLink}
         />
       );
     }
     return (
       <div className="pp-ws-preview-placeholder">
+        {expandExplorerButton}
         <div className="pp-ws-empty-title">{tr("选择一个文件预览", "Select a file to preview")}</div>
         <p className="pp-ws-empty-desc">{tr("点击左侧任意文档、图片、视频或交付产物，即可在此直接预览与编辑。", "Click any document, image, video, or artifact on the left to preview and edit it here.")}</p>
       </div>
     );
   };
 
-  // The preview wins over the directory in split mode. A closed preview
-  // must not retain its file ID when the user returns to the list.
+  const renderLocalEditorOrPreview = (opts: { compact: boolean; onBack?: () => void }) => {
+    if (!selectedFileTarget) {
+      return (
+        <div className="pp-ws-preview-placeholder">
+          {expandExplorerButton}
+          <div className="pp-ws-empty-title">{tr("选择一个文件开始查看或编辑", "Select a file to view or edit")}</div>
+          <p className="pp-ws-empty-desc">
+            {tr(
+              "点击左侧目录树中的任意文件即可在此编辑代码、预览 Markdown、查看图片视频或文档。",
+              "Click any file in the explorer to edit code, preview Markdown, or view images, videos, and documents.",
+            )}
+          </p>
+          {isDesktopLocal && effectiveLocalDir && (
+            <div className="pp-ws-empty-actions">
+              <Button variant="glass" size="small" onClick={() => beginInlineCreate("file", "")}>
+                {tr("+ 新建文件", "+ New File")}
+              </Button>
+              <Button variant="text" size="small" onClick={() => { void handlePickAnyFolder(); }}>
+                {tr("打开其他目录…", "Open Another Folder…")}
+              </Button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const key = fileDraftKey(selectedFileTarget);
+    const leading = opts.onBack
+      ? <SidebarInlineBackButton label={tr("返回本地目录", "Back to local folder")} onClick={opts.onBack} />
+      : expandExplorerButton;
+
+    return (
+      <WorkspaceFileEditor
+        target={selectedFileTarget}
+        fileKey={key}
+        compact={opts.compact}
+        writable={isDesktopLocal}
+        draft={draftsByKey[key] ?? null}
+        onDraftChange={(nextDraft, explicitKey) => {
+          const k = explicitKey ?? key;
+          setDraftsByKey((prev) => {
+            if (!nextDraft) {
+              if (!(k in prev)) return prev;
+              const copy = { ...prev };
+              delete copy[k];
+              return copy;
+            }
+            return { ...prev, [k]: nextDraft };
+          });
+        }}
+        onSaved={(saved, explicitKey) => {
+          const k = explicitKey ?? key;
+          setSelectedFileTarget((curr) => (
+            curr && fileDraftKey(curr) === k
+              ? { ...curr, size: saved.size, updatedAt: saved.updatedAt }
+              : curr
+          ));
+        }}
+        leadingAction={leading}
+        scrollScopeKey={tabScrollScopeKey}
+        scrollVisible={paneVisible}
+        reloadNonce={editorReloadNonce}
+        onOpenLink={onOpenLink}
+      />
+    );
+  };
+
   const local = fileFilter === "local" && (isSplitView || inlineFileOpen) ? selectedFileTarget : null;
+  const localIsDirty = Boolean(local && draftsByKey[fileDraftKey(local)]);
   const shared = fileFilter !== "local" && (isSplitView || inlineSharedOpen) && !inlineDocCreate ? activeSharedEntry : null;
   const file = local ? {
-    label: local.name, locator: JSON.stringify({ root: local.rootKey, relativePath: local.relativePath }),
+    label: localIsDirty ? `● ${local.name}` : local.name,
+    locator: JSON.stringify(
+      local.scope === "local"
+        ? { rootPath: local.rootPath, relativePath: local.relativePath }
+        : { root: local.rootKey, relativePath: local.relativePath },
+    ),
   } : shared?.kind === "doc" ? {
     label: shared.doc.title, locator: "docId: " + shared.doc.id,
   } : shared?.kind === "artifact" ? {
     label: shared.item.artifact.name, locator: "artifactId: " + shared.item.artifact.id,
   } : null;
 
+  const waitingRestoredSharedHydration = Boolean(
+    fileFilter !== "local"
+    && inlineSharedOpen
+    && !inlineDocCreate
+    && !activeSharedEntry
+    && selectedSharedKey
+    && selectedSharedKey === restoredMetaRef.current.key,
+  );
   const tabLabel = inlineDocCreate
     ? tr("新建文档", "New Document")
-    : file?.label || null;
+    : file?.label || (waitingRestoredSharedHydration ? restoredMetaRef.current.title : null);
   const fileIconKind: ArtifactPreviewKind | null = inlineDocCreate
     ? "markdown"
     : local
@@ -1260,16 +2897,59 @@ function ConversationFilesTabPane({
         ? "markdown"
         : shared?.kind === "artifact"
           ? shared.previewKind
-          : null;
+          : (waitingRestoredSharedHydration ? restoredMetaRef.current.iconKind : null);
   const workbenchSource: WorkbenchSource | null = inlineDocCreate
     ? null
     : file
       ? { kind: "files", key: file.locator, ...file }
       : {
           kind: "files",
-          key: JSON.stringify([fileFilter, effectiveRootKey, listing?.subpath]),
+          key: JSON.stringify([fileFilter, isDesktopLocal ? effectiveLocalDir : effectiveRootKey, listing?.subpath]),
           label: tr("文件", "Files"),
         };
+
+  const onBindTabFilesStateRef = useRef(onBindTabFilesState);
+  onBindTabFilesStateRef.current = onBindTabFilesState;
+  const persistedFilesState = useMemo<SidebarTabFilesState>(() => ({
+    fileFilter,
+    userPickedFilter: userPickedFileFilter,
+    ...(rootKey !== undefined ? { rootKey } : {}),
+    ...(localDirPath ? { localDirPath } : {}),
+    subpath,
+    showHidden,
+    sortBy,
+    expandedPaths,
+    explorerCollapsed,
+    inlineFileOpen,
+    selectedFileTarget,
+    inlineSharedOpen,
+    selectedSharedKey,
+    fallbackArtifact,
+    iconKind: inlineDocCreate ? null : fileIconKind,
+  }), [
+    fileFilter,
+    userPickedFileFilter,
+    rootKey,
+    localDirPath,
+    subpath,
+    showHidden,
+    sortBy,
+    expandedPaths,
+    explorerCollapsed,
+    inlineFileOpen,
+    selectedFileTarget,
+    inlineSharedOpen,
+    selectedSharedKey,
+    fallbackArtifact,
+    inlineDocCreate,
+    fileIconKind,
+  ]);
+  const persistedTabTitle = inlineDocCreate ? null : tabLabel;
+
+  useEffect(() => {
+    if (!tabId) return;
+    onBindTabFilesStateRef.current?.(tabId, persistedFilesState, persistedTabTitle);
+  }, [tabId, persistedFilesState, persistedTabTitle]);
 
   const handleActionsRef = useRef<{
     refresh: () => void;
@@ -1284,11 +2964,15 @@ function ConversationFilesTabPane({
   });
   handleActionsRef.current = {
     refresh: () => {
-      void loadFiles();
+      void loadFiles({ silent: false });
+      if (isDesktopLocal) {
+        void loadPlaces();
+        setEditorReloadNonce((n) => n + 1);
+      }
       onRefreshShared?.();
     },
     reveal: () => {
-      void revealInFinder(subpath || undefined);
+      void revealInFinder(isDesktopLocal ? undefined : (subpath || undefined));
     },
     reselect: () => {
       setInlineFileOpen(false);
@@ -1298,8 +2982,33 @@ function ConversationFilesTabPane({
       onSelectArtifact?.(null);
     },
     escape: () => {
+      if (contextMenu) {
+        setContextMenu(null);
+        return true;
+      }
       if (rootMenuOpen) {
-        setRootMenuOpen(false);
+        closeRootMenu();
+        return true;
+      }
+      if (editingPath) {
+        setEditingPath(false);
+        return true;
+      }
+      if (inlineCreate) {
+        setInlineCreate(null);
+        return true;
+      }
+      if (inlineRename) {
+        setInlineRename(null);
+        return true;
+      }
+      if (pendingTrash) {
+        setPendingTrash(null);
+        return true;
+      }
+      if (searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery("");
         return true;
       }
       if (!isSplitView && fileFilter === "local" && inlineFileOpen) {
@@ -1318,19 +3027,19 @@ function ConversationFilesTabPane({
   };
 
   useEffect(() => {
-    onHandleChange(tabKey, {
+    onHandleChange(scopedTabKey, {
       label: tabLabel,
       fileIconKind,
       workbenchSource,
       loading,
-      canReveal: Boolean(listing?.exists),
+      canReveal: Boolean(listing?.exists || effectiveLocalDir),
       refresh: () => handleActionsRef.current.refresh(),
       reveal: () => handleActionsRef.current.reveal(),
       reselect: () => handleActionsRef.current.reselect(),
       escape: () => handleActionsRef.current.escape(),
     });
   }, [
-    tabKey,
+    scopedTabKey,
     onHandleChange,
     tabLabel,
     fileIconKind,
@@ -1339,14 +3048,20 @@ function ConversationFilesTabPane({
     workbenchSource?.locator,
     loading,
     listing?.exists,
+    effectiveLocalDir,
   ]);
 
   useEffect(() => () => {
-    onHandleChange(tabKey, null);
-  }, [tabKey, onHandleChange]);
+    onHandleChange(scopedTabKey, null);
+  }, [scopedTabKey, onHandleChange]);
+
+  const splitStyle = useMemo(
+    () => ({ "--kfe-explorer-width": `${clampedExplorerWidth}px` } as CSSProperties),
+    [clampedExplorerWidth],
+  );
 
   return (
-    <>
+    <div ref={paneContainerRef} className="pp-ws-files-root" data-split={isSplitView || undefined}>
       {error && (
         <div className="pp-ws-error-bar" role="alert">
           <span>{error}</span>
@@ -1355,36 +3070,48 @@ function ConversationFilesTabPane({
           )} />
         </div>
       )}
+
+      {isSplitView && renderFileFilterBar()}
+
       {fileFilter === "local" ? (
         isSplitView ? (
-          <div className="pp-ws-split">
+          <div
+            className="pp-ws-split"
+            style={splitStyle}
+            data-explorer-collapsed={explorerCollapsed || undefined}
+          >
             <div className="pp-ws-split-list">
               {renderLocalFilesListContent()}
             </div>
+            {!explorerCollapsed && (
+              <div
+                className="kfe-split-resizer"
+                role="separator"
+                aria-orientation="vertical"
+                aria-label={tr("拖拽调节目录栏宽度", "Drag to resize explorer width")}
+                title={tr("拖拽调节宽度，双击恢复默认", "Drag to resize, double-click to reset")}
+                data-dragging={draggingSplit || undefined}
+                onPointerDown={handleSplitPointerDown}
+                onPointerMove={handleSplitPointerMove}
+                onPointerUp={finishSplitDrag}
+                onPointerCancel={finishSplitDrag}
+                onLostPointerCapture={finishSplitDrag}
+                onDoubleClick={() => {
+                  setExplorerWidth(FILES_EXPLORER_DEFAULT_WIDTH);
+                  try { localStorage.setItem(EXPLORER_WIDTH_STORAGE_KEY, String(FILES_EXPLORER_DEFAULT_WIDTH)); } catch { /* ignore */ }
+                }}
+              />
+            )}
             <div className="pp-ws-split-preview">
-              {selectedFileTarget ? (
-                <WorkspaceFilePreview target={selectedFileTarget} onOpenLink={onOpenLink} />
-              ) : (
-                <div className="pp-ws-preview-placeholder">
-                  <div className="pp-ws-empty-title">{tr("选择一个文件预览", "Select a file to preview")}</div>
-                  <p className="pp-ws-empty-desc">{tr("点击左侧任意文件，即可在此直接预览视频、图片、代码、文档或压缩包。", "Click any file on the left to preview videos, images, code, documents, or archives here.")}</p>
-                </div>
-              )}
+              {renderLocalEditorOrPreview({ compact: false })}
             </div>
           </div>
         ) : inlineFileOpen && selectedFileTarget ? (
           <div className="pp-ws-inline-preview">
-            <WorkspaceFilePreview
-              compact
-              target={selectedFileTarget}
-              leadingAction={(
-                <SidebarInlineBackButton
-                  label={tr("返回本地目录", "Back to local folder")}
-                  onClick={() => setInlineFileOpen(false)}
-                />
-              )}
-              onOpenLink={onOpenLink}
-            />
+            {renderLocalEditorOrPreview({
+              compact: true,
+              onBack: () => setInlineFileOpen(false),
+            })}
           </div>
         ) : (
           <div className="pp-ws-body">
@@ -1392,12 +3119,35 @@ function ConversationFilesTabPane({
           </div>
         )
       ) : isSplitView ? (
-        <div className="pp-ws-split">
+        <div
+          className="pp-ws-split"
+          style={splitStyle}
+          data-explorer-collapsed={explorerCollapsed || undefined}
+        >
           <div className="pp-ws-split-list">
             {renderSharedFilesListContent()}
           </div>
+          {!explorerCollapsed && (
+            <div
+              className="kfe-split-resizer"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label={tr("拖拽调节列表栏宽度", "Drag to resize file list width")}
+              data-dragging={draggingSplit || undefined}
+              onPointerDown={handleSplitPointerDown}
+              onPointerMove={handleSplitPointerMove}
+              onPointerUp={finishSplitDrag}
+              onPointerCancel={finishSplitDrag}
+              onLostPointerCapture={finishSplitDrag}
+              onDoubleClick={() => {
+                setExplorerWidth(FILES_EXPLORER_DEFAULT_WIDTH);
+                try { localStorage.setItem(EXPLORER_WIDTH_STORAGE_KEY, String(FILES_EXPLORER_DEFAULT_WIDTH)); } catch { /* ignore */ }
+              }}
+            />
+          )}
           <div
             className={`pp-ws-split-preview ${inlineDocCreate || activeSharedEntry?.kind === "doc" ? "pp-ws-split-preview-flush" : ""}`}
+            data-padded={!inlineDocCreate && activeSharedEntry?.kind === "artifact" ? "true" : undefined}
           >
             {renderSharedPreviewPane({ compact: false })}
           </div>
@@ -1419,7 +3169,115 @@ function ConversationFilesTabPane({
           {renderSharedFilesListContent()}
         </div>
       )}
-    </>
+
+      {renderQuickSwitcherPopover()}
+
+      {contextMenu && typeof document !== "undefined" && createPortal(
+        <div
+          className="kfe-context-menu"
+          role="menu"
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+        >
+          {contextMenu.entry === null ? (
+            <>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => beginInlineCreate("file", "")}>
+                <span>{tr("新建文件", "New File")}</span>
+              </button>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => beginInlineCreate("dir", "")}>
+                <span>{tr("新建文件夹", "New Folder")}</span>
+              </button>
+              <div className="kfe-context-sep" />
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { setContextMenu(null); void handlePickAnyFolder(); }}>
+                <span>{tr("打开任意目录…", "Open Any Folder…")}</span>
+              </button>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { void copyEntryFullPath(); }}>
+                <span>{tr("复制目录路径", "Copy Folder Path")}</span>
+              </button>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { setContextMenu(null); void revealInFinder(); }}>
+                <span>{revealInFileManagerLabel()}</span>
+              </button>
+            </>
+          ) : contextMenu.entry.kind === "dir" ? (
+            <>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => beginInlineCreate("file", contextMenu.entry!.relativePath)}>
+                <span>{tr("在此新建文件", "New File Here")}</span>
+              </button>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => beginInlineCreate("dir", contextMenu.entry!.relativePath)}>
+                <span>{tr("在此新建文件夹", "New Folder Here")}</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="kfe-context-item"
+                onClick={() => {
+                  const targetDir = joinLocalPath(effectiveLocalDir, contextMenu.entry!.relativePath);
+                  setContextMenu(null);
+                  void navigateLocalDir(targetDir, { rememberRecent: false });
+                }}
+              >
+                <span>{tr("以此目录为根打开", "Open Folder as Root")}</span>
+              </button>
+              <div className="kfe-context-sep" />
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => beginInlineRename(contextMenu.entry!)}>
+                <span>{tr("重命名", "Rename")}</span>
+              </button>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { void copyEntryFullPath(contextMenu.entry!.relativePath); }}>
+                <span>{tr("复制路径", "Copy Path")}</span>
+              </button>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { const rel = contextMenu.entry!.relativePath; setContextMenu(null); void revealInFinder(rel); }}>
+                <span>{revealInFileManagerLabel()}</span>
+              </button>
+              <div className="kfe-context-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="kfe-context-item"
+                data-danger="true"
+                onClick={() => {
+                  const entry = contextMenu.entry!;
+                  setContextMenu(null);
+                  setPendingTrash(entry);
+                }}
+              >
+                <span>{isMac ? tr("移到废纸篓", "Move to Trash") : tr("移到回收站", "Move to Recycle Bin")}</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => beginInlineRename(contextMenu.entry!)}>
+                <span>{tr("重命名", "Rename")}</span>
+              </button>
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { void copyEntryFullPath(contextMenu.entry!.relativePath); }}>
+                <span>{tr("复制路径", "Copy Path")}</span>
+              </button>
+              {canOpenArtifactExternally(contextMenu.entry.name) && (
+                <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { const rel = contextMenu.entry!.relativePath; setContextMenu(null); void openInSystemApp(rel); }}>
+                  <span>{tr("用系统应用打开", "Open with System App")}</span>
+                </button>
+              )}
+              <button type="button" role="menuitem" className="kfe-context-item" onClick={() => { const rel = contextMenu.entry!.relativePath; setContextMenu(null); void revealInFinder(rel); }}>
+                <span>{revealInFileManagerLabel()}</span>
+              </button>
+              <div className="kfe-context-sep" />
+              <button
+                type="button"
+                role="menuitem"
+                className="kfe-context-item"
+                data-danger="true"
+                onClick={() => {
+                  const entry = contextMenu.entry!;
+                  setContextMenu(null);
+                  setPendingTrash(entry);
+                }}
+              >
+                <span>{isMac ? tr("移到废纸篓", "Move to Trash") : tr("移到回收站", "Move to Recycle Bin")}</span>
+              </button>
+            </>
+          )}
+        </div>,
+        document.body,
+      )}
+    </div>
   );
 }
 
@@ -1432,17 +3290,15 @@ export function useConversationFilesExtension(
   const handlesRef = useRef<Map<string, FilesTabHandle>>(new Map());
   const [tabMetaById, setTabMetaById] = useState<Record<string, FilesTabMeta>>({});
 
-  const targetIdentity = `${options.scope}:${options.agentId ?? ""}:${options.taskId ?? ""}`;
+  const targetIdentity = options.scope === "agent"
+    ? `${options.scope}:${options.agentId ?? ""}:${options.defaultChannelId ?? ""}`
+    : `${options.scope}:${options.taskId ?? ""}`;
   const prevTargetRef = useRef(targetIdentity);
-  useEffect(() => {
-    if (prevTargetRef.current !== targetIdentity) {
-      prevTargetRef.current = targetIdentity;
-      consumedDocSeqRef.current = 0;
-      consumedArtifactSeqRef.current = 0;
-      handlesRef.current.clear();
-      setTabMetaById({});
-    }
-  }, [targetIdentity]);
+  if (prevTargetRef.current !== targetIdentity) {
+    prevTargetRef.current = targetIdentity;
+    consumedDocSeqRef.current = 0;
+    consumedArtifactSeqRef.current = 0;
+  }
 
   useEffect(() => {
     if ((options.docOpenSeq ?? 0) === 0) consumedDocSeqRef.current = 0;
@@ -1452,20 +3308,20 @@ export function useConversationFilesExtension(
     if ((options.artifactOpenSeq ?? 0) === 0) consumedArtifactSeqRef.current = 0;
   }, [options.artifactOpenSeq]);
 
-  const handleTabStateChange = useCallback((tabKey: string, handle: FilesTabHandle | null) => {
+  const handleTabStateChange = useCallback((scopedKey: string, handle: FilesTabHandle | null) => {
     if (!handle) {
-      handlesRef.current.delete(tabKey);
+      handlesRef.current.delete(scopedKey);
       setTabMetaById((all) => {
-        if (!(tabKey in all)) return all;
+        if (!(scopedKey in all)) return all;
         const next = { ...all };
-        delete next[tabKey];
+        delete next[scopedKey];
         return next;
       });
       return;
     }
-    handlesRef.current.set(tabKey, handle);
+    handlesRef.current.set(scopedKey, handle);
     setTabMetaById((all) => {
-      const prev = all[tabKey];
+      const prev = all[scopedKey];
       if (
         prev
         && prev.label === handle.label
@@ -1479,7 +3335,7 @@ export function useConversationFilesExtension(
       }
       return {
         ...all,
-        [tabKey]: {
+        [scopedKey]: {
           label: handle.label,
           fileIconKind: handle.fileIconKind,
           workbenchSource: handle.workbenchSource,
@@ -1497,7 +3353,8 @@ export function useConversationFilesExtension(
     () => ({ kind: "files", key: JSON.stringify(["all", undefined, undefined]), label: tr("文件", "Files") }),
     [tr],
   );
-  const defaultMeta = tabMetaById["default"];
+  const defaultScopedKey = `${targetIdentity}:default`;
+  const defaultMeta = tabMetaById[defaultScopedKey];
 
   return {
     id: "files",
@@ -1506,9 +3363,16 @@ export function useConversationFilesExtension(
     label: tr("文件", "Files"),
     badge: sharedCount,
     workbenchSource: defaultMeta ? defaultMeta.workbenchSource : fallbackSource,
-    resolveTabLabel: (tab) => tabMetaById[tab.id]?.label || tr("文件", "Files"),
+    resolveTabLabel: (tab) => {
+      const scopedKey = `${targetIdentity}:${tab.id}`;
+      if (scopedKey in tabMetaById) return tabMetaById[scopedKey]?.label || tr("文件", "Files");
+      return tab.title || tr("文件", "Files");
+    },
     renderTabIcon: (tab) => {
-      const kind = tabMetaById[tab.id]?.fileIconKind;
+      const scopedKey = `${targetIdentity}:${tab.id}`;
+      const kind = scopedKey in tabMetaById
+        ? tabMetaById[scopedKey]?.fileIconKind
+        : (tab.filesState?.iconKind ?? null);
       if (!kind) return null;
       return (
         <span className="pp-ws-tab-file-icon" data-kind={kind}>
@@ -1516,20 +3380,21 @@ export function useConversationFilesExtension(
         </span>
       );
     },
-    resolveTabWorkbenchSource: (tab) => (
-      tab.id in tabMetaById ? tabMetaById[tab.id]!.workbenchSource : fallbackSource
-    ),
+    resolveTabWorkbenchSource: (tab) => {
+      const scopedKey = `${targetIdentity}:${tab.id}`;
+      return scopedKey in tabMetaById ? tabMetaById[scopedKey]!.workbenchSource : fallbackSource;
+    },
     onReselect: () => {
-      handlesRef.current.get("default")?.reselect();
+      handlesRef.current.get(defaultScopedKey)?.reselect();
     },
     onTabReselect: (tab) => {
-      handlesRef.current.get(tab.id)?.reselect();
+      handlesRef.current.get(`${targetIdentity}:${tab.id}`)?.reselect();
     },
-    onEscape: () => handlesRef.current.get("default")?.escape() ?? false,
-    onTabEscape: (tab) => handlesRef.current.get(tab.id)?.escape() ?? false,
+    onEscape: () => handlesRef.current.get(defaultScopedKey)?.escape() ?? false,
+    onTabEscape: (tab) => handlesRef.current.get(`${targetIdentity}:${tab.id}`)?.escape() ?? false,
     renderHeaderActions: ({ usesExternalHeader, tab }) => {
-      const tabKey = tab?.id ?? "default";
-      const meta = tabMetaById[tabKey];
+      const scopedKey = `${targetIdentity}:${tab?.id ?? "default"}`;
+      const meta = tabMetaById[scopedKey];
       return (
         <>
           <Tooltip content={tr("刷新", "Refresh")} placement="down" renderAnchor={(props) => (
@@ -1539,7 +3404,7 @@ export function useConversationFilesExtension(
               className={usesExternalHeader ? "pp-topbar-icon-btn" : "pp-ws-icon-btn"}
               aria-label={tr("刷新文件", "Refresh files")}
               onClick={() => {
-                handlesRef.current.get(tabKey)?.refresh();
+                handlesRef.current.get(scopedKey)?.refresh();
               }}
             >
               <SidebarRefreshGlyph spinning={meta?.loading} />
@@ -1553,7 +3418,7 @@ export function useConversationFilesExtension(
               aria-label={revealInFileManagerLabel()}
               disabled={!meta?.canReveal}
               onClick={() => {
-                handlesRef.current.get(tabKey)?.reveal();
+                handlesRef.current.get(scopedKey)?.reveal();
               }}
             >
               <SidebarFinderGlyph />
@@ -1564,14 +3429,19 @@ export function useConversationFilesExtension(
     },
     renderContent: ({ open, active, fullscreen, tab }) => {
       const tabKey = tab?.id ?? "default";
+      const scopedTabKey = `${targetIdentity}:${tabKey}`;
       return (
         <ConversationFilesTabPane
-          key={tabKey}
+          key={scopedTabKey}
           {...options}
           open={open}
           active={active}
           fullscreen={fullscreen}
-          tabKey={tabKey}
+          tabId={tab?.id ?? null}
+          targetIdentity={targetIdentity}
+          scopedTabKey={scopedTabKey}
+          initialFilesState={tab?.filesState ?? null}
+          initialTabTitle={tab?.title ?? null}
           consumedDocSeqRef={consumedDocSeqRef}
           consumedArtifactSeqRef={consumedArtifactSeqRef}
           onHandleChange={handleTabStateChange}

@@ -1,6 +1,7 @@
 import type {
   AgentProfile,
   MatterRunSummary,
+  ReasoningEffortLevel,
   Run,
   RunStatus,
   RuntimeKind,
@@ -8,6 +9,8 @@ import type {
   RunUsage,
   ToolExecution,
 } from "../../packages/agent/protocol.ts";
+import { formatReasoningEffortLabel } from "../../packages/agent/reasoning-effort.ts";
+import { KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
 import { formatCompactTokens } from "../../packages/agent/execution-trace.ts";
 import { getIntlLocale, tr } from "./i18n.ts";
 
@@ -32,6 +35,7 @@ export interface TurnDetailsViewModel {
   modelLabel: string;
   modelIsFallback: boolean;
   engineLabel?: string;
+  effortLabel?: string;
   durationLabel?: string;
   toolsSummary?: string;
   finishedAtLabel?: string;
@@ -43,6 +47,7 @@ export interface TurnDetailsInput {
   runtimeKind?: RuntimeKind | "builtin_api";
   runtimeProviderId?: string;
   runtimeModel?: string;
+  reasoningEffort?: ReasoningEffortLevel;
   usage?: RunUsage;
   startedAt?: number;
   finishedAt?: number;
@@ -273,10 +278,17 @@ function summarizeTools(tools: readonly ToolExecution[] | undefined): string | u
     : tr("{total} 次", "{total} {unit}", { total: tools.length, unit });
 }
 
+function formatEffortLabel(effort?: ReasoningEffortLevel): string | undefined {
+  if (!effort) return undefined;
+  const locale: "zh" | "en" = getIntlLocale().toLowerCase().startsWith("en") ? "en" : "zh";
+  return formatReasoningEffortLabel(effort, locale);
+}
+
 export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel {
   const statusMeta = getStatusMeta(input.status);
   const model = resolveModelLabel(input);
   const engineLabel = resolveEngineLabel(input.provider, input.runtimeKind, input.runtimeProviderId);
+  const effortLabel = formatEffortLabel(input.reasoningEffort);
 
   const computedDurationMs = input.durationMs !== undefined
     ? input.durationMs
@@ -297,6 +309,7 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
     modelLabel: model.label,
     modelIsFallback: model.isFallback,
     ...(engineLabel ? { engineLabel } : {}),
+    ...(effortLabel ? { effortLabel } : {}),
     ...(durationLabel ? { durationLabel } : {}),
     ...(toolsSummary ? { toolsSummary } : {}),
     ...(finishedAtLabel ? { finishedAtLabel } : {}),
@@ -317,6 +330,7 @@ export function buildTurnDetailsFromRun(
     runtimeKind: run.runtimeKind,
     runtimeProviderId: run.runtimeProviderId,
     runtimeModel: run.runtimeModel,
+    reasoningEffort: run.reasoningEffort,
     usage: run.usage,
     startedAt: run.createdAt,
     finishedAt,
@@ -339,6 +353,7 @@ export function buildTurnDetailsFromMatterRun(
     runtimeKind: summary.runtimeKind,
     runtimeProviderId: summary.runtimeProviderId,
     runtimeModel: summary.runtimeModel,
+    reasoningEffort: summary.reasoningEffort,
     usage: summary.usage,
     startedAt: summary.startedAt,
     finishedAt,

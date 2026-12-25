@@ -184,6 +184,9 @@ export interface McpRunGrant {
   piProjectEdit?: boolean;
   /** Host-defined tool ceiling for a specialized run. An empty list permits no tools. */
   nativeToolAllowlist?: readonly string[];
+  /** Host-only login identity captured when an interactive media run starts. */
+  mediaAccountId?: string;
+  mediaSource?: string;
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
   /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */
@@ -200,6 +203,10 @@ export interface McpRunGrant {
 
 export interface McpBridgeCallbacks {
   readWorkbenchContext?: (grant: McpRunGrant, id: string) => unknown;
+  mediaCloud?: Pick<import("../keyline-cloud.ts").KeylineCloudService, "getMediaAccountId" | "requestMedia">
+    & Partial<Pick<import("../keyline-cloud.ts").KeylineCloudService, "hasMediaCapability">>;
+  /** Host/test-only override for async media poll timeout (ms). Defaults to `(waitSec + 120) * 1000`. */
+  mediaPollTimeoutMs?: number;
   hostCall: (method: string, args: object) => Promise<unknown>;
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;
@@ -246,6 +253,8 @@ export interface McpBridgeCallbacks {
     options?: DecisionOption[];
     detail: Record<string, unknown>;
   }) => Promise<"approved" | "rejected">;
+  /** Returns true when `requestApproval` for `runId` is backed by Keyline's unified runtime permission gate (AI review + grants + policies). */
+  hasUnifiedRuntimePermissionGate?: (runId: string) => boolean;
   requestDecisionCard?: (
     input: {
       channelId: string;
@@ -658,6 +667,7 @@ const CORE_READ_ONLY_TOOLS = new Set([
   "independent_verify",
   "memory_search",
   "memory_audit_conflicts",
+  "working_routine_inspect",
   "matter_get_trace_for_distill",
   "partner_list_channel_threads",
   "partner_search_channel_history",
@@ -891,4 +901,18 @@ export interface McpToolContext {
   syncPartnerSkills: (partner: AgentProfile) => ReturnType<typeof syncAgentRuntimeSkills>;
   refreshRunGrantAgent: (runId: string, agent: AgentProfile) => void;
   unlockRunGrantToolsets?: (runId: string, toolsets: readonly McpToolsetId[]) => void;
+}
+
+/**
+ * Tool execution error that returns a machine-readable MCP `isError: true` content payload
+ * instead of collapsing into an opaque JSON-RPC error string.
+ */
+export class McpStructuredToolError extends Error {
+  readonly payload: Record<string, unknown>;
+
+  constructor(message: string, payload: Record<string, unknown>) {
+    super(message);
+    this.name = "McpStructuredToolError";
+    this.payload = { ok: false, error: message, ...payload };
+  }
 }

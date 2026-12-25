@@ -5,7 +5,8 @@
 }
 .pp-desk[data-windows-layout] .pp-shell-traffic-spacer,
 .pp-desk[data-windows-layout] .pp-sidebar-traffic-drag:not(:has(.pp-sidebar-dev-pill)),
-.pp-desk[data-windows-layout][data-onboarding-canvas] .pp-shell-header {
+.pp-desk[data-windows-layout][data-onboarding-canvas] .pp-shell-header,
+.pp-desk[data-windows-layout][data-workspace-loading]:not(:has(.pp-org-switcher)) .pp-shell-header {
   display: none;
 }
 .pp-desk[data-windows-layout] .pp-sidebar-traffic-drag {

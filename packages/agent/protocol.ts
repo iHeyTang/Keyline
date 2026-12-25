@@ -1,5 +1,8 @@
 import type { ConnectorPlatform, ConnectorSourceKind, ConnectorTrustScope } from "./connectors/types.ts";
+import type { ArtifactMediaProvenance } from "./media-provenance.ts";
 import type { PartnerArchitectDraft } from "./partner-architect.ts";
+
+export type { ArtifactMediaProvenance };
 
 export const MAX_UPLOAD_BYTES = 16 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 32 * 1024;
@@ -21,21 +24,36 @@ export type ExecutionSafetyMode =
   | "auto_approve"
   | "full_auto";
 export const DEFAULT_EXECUTION_SAFETY_MODE: ExecutionSafetyMode = "auto_approve";
-export type ReasoningEffortLevel = "off" | "low" | "medium" | "high" | "xhigh";
+export type ReasoningEffortLevel =
+  | "off"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max"
+  | "ultra"
+  | "persistent"
+  | (string & {});
 export const REASONING_EFFORT_LEVELS: readonly ReasoningEffortLevel[] = [
   "off",
+  "minimal",
   "low",
   "medium",
   "high",
   "xhigh",
+  "max",
+  "ultra",
+  "persistent",
 ] as const;
+const REASONING_EFFORT_TOKEN_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export function normalizeReasoningEffort(raw: unknown): ReasoningEffortLevel | undefined {
   if (typeof raw !== "string") return undefined;
   const v = raw.trim().toLowerCase();
-  if (v === "off" || v === "none" || v === "minimal") return "off";
-  if (v === "low" || v === "medium" || v === "high" || v === "xhigh") return v;
-  if (v === "max") return "xhigh";
-  return undefined;
+  if (!v || v === "auto" || v === "default") return undefined;
+  if (v === "none") return "off";
+  if (!REASONING_EFFORT_TOKEN_RE.test(v)) return undefined;
+  return v;
 }
 export type RuntimePreset =
   | "keyline"
@@ -215,6 +233,110 @@ export interface MatterScopeDriftSuggestion {
   detectedAt: number;
 }
 
+export type WorkingRoutineRiskTier =
+  | "reversible"
+  | "external_collab"
+  | "irreversible_prod";
+
+export type WorkingRoutineStepAutonomy =
+  | "auto"
+  | "human_checkpoint"
+  | "async_wait";
+
+export type WorkingRoutineIntentKind =
+  | "bugfix"
+  | "feature_dev"
+  | "delivery"
+  | "ops"
+  | "qa_only"
+  | "other";
+
+export type WorkingRoutineSource =
+  | "observed"
+  | "user_stated"
+  | "hybrid";
+
+export type WorkingRoutineStatus =
+  | "learning"
+  | "active"
+  | "paused";
+
+export type WorkingRoutineStepExecutionMode =
+  | "owner_continue"
+  | "fresh_verify"
+  | "peer_handoff";
+
+export interface WorkingRoutineStepExecutionHint {
+  mode?: WorkingRoutineStepExecutionMode;
+  requireIndependentVerify?: boolean;
+  verifyCommandHint?: string;
+  wakeupHint?: string;
+}
+
+export interface WorkingRoutineStep {
+  id: string;
+  label: string;
+  goal: string;
+  condition?: string;
+  autonomy: WorkingRoutineStepAutonomy;
+  riskTier: WorkingRoutineRiskTier;
+  executionHint?: WorkingRoutineStepExecutionHint;
+  autoConfirmedCount: number;
+  userPinned?: boolean;
+  lastInterruptedAt?: number;
+}
+
+export interface WorkingRoutine {
+  id: string;
+  orgId: string;
+  projectId?: string;
+  title: string;
+  intentKinds: WorkingRoutineIntentKind[];
+  triggerSummary: string;
+  projectFacts?: Record<string, string>;
+  steps: WorkingRoutineStep[];
+  source: WorkingRoutineSource;
+  evidenceMatterIds: string[];
+  confidence: number;
+  status: WorkingRoutineStatus;
+  createdAt: number;
+  updatedAt: number;
+  lastMatchedAt?: number;
+}
+
+export type MatterExecutionTrackStepStatus =
+  | "pending"
+  | "active"
+  | "waiting_external"
+  | "waiting_human"
+  | "done"
+  | "skipped";
+
+export interface MatterExecutionTrackStep {
+  stepId: string;
+  label: string;
+  status: MatterExecutionTrackStepStatus;
+  autonomy: WorkingRoutineStepAutonomy;
+  attempts: number;
+  evidence?: string;
+  updatedAt: number;
+}
+
+export interface MatterExecutionTrack {
+  version: number;
+  routineId?: string;
+  routineTitle?: string;
+  intentKind: WorkingRoutineIntentKind;
+  activeStepId?: string;
+  steps: MatterExecutionTrackStep[];
+  waveStartedAt: number;
+  autoContinueCount: number;
+  lastEvaluatedTaskId?: string;
+  lastReplyFingerprint?: string;
+  stagnantCount?: number;
+  updatedAt: number;
+}
+
 export interface MatterWorkingLedger {
   version: number;
   activeFocusItemId?: string;
@@ -227,6 +349,8 @@ export interface MatterWorkingLedger {
   scopeDrift?: MatterScopeDriftSuggestion;
   /** Dismissed scope drift IDs so routine re-curations do not repeatedly re-surface the same alert. */
   dismissedDriftIds?: string[];
+  /** Silent runtime execution track for routine continuity and anti-premature-stop orchestration. */
+  executionTrack?: MatterExecutionTrack;
   /** True when ephemerally hydrated from historical turns before being explicitly persisted. */
   derived?: boolean;
   /** Metadata about the last System Assistant curation pass that converged this overview. */
@@ -301,6 +425,17 @@ export type ApprovalActionKind =
   | "browser_takeover"
   | "secret_input"
   | "capability_grant";
+
+/**
+ * Approval kinds that intentionally remain pending after a turn exits so the user can
+ * finish logging in, entering secrets, granting capabilities, or deciding and resume in a new turn.
+ */
+export const CROSS_TURN_RESUMABLE_APPROVAL_KINDS: ReadonlySet<ApprovalActionKind> = new Set([
+  "owner_escalation",
+  "browser_takeover",
+  "secret_input",
+  "capability_grant",
+]);
 
 export function isRepositoryMaintenanceApproval(approval: Pick<ApprovalRequestInput, "actionKind" | "detail">) {
   return approval.actionKind === "schedule_write" && approval.detail?.approvalScope === "repository_maintenance";
@@ -385,8 +520,19 @@ export interface BrowserTabSnapshot {
   lastAgentActivityAt?: number;
 }
 
+export interface BrowserClosedTabSnapshot {
+  tabId: string;
+  url: string;
+  title: string;
+  profileId?: string;
+  owner: BrowserTabOwner;
+  updatedAt: number;
+  closedAt: number;
+}
+
 export interface BrowserWorkspaceSnapshot {
   tabs: BrowserTabSnapshot[];
+  closedTabs?: BrowserClosedTabSnapshot[];
   activeTabId: string | null;
   overallState: BrowserControlState;
   awaitingTakeoverCount: number;
@@ -886,6 +1032,17 @@ export interface WikiHealthAuditReport {
   brokenLinks: Array<{ sourcePath: string; targetRef: string }>;
   duplicateHeadings: Array<{ heading: string; paths: string[] }>;
   staleDocs: Array<{ relativePath: string; lastSeq: number; updatedAt: number; ageDays: number }>;
+  bloatedDocs?: Array<{
+    relativePath: string;
+    byteSize: number;
+    sectionCount: number;
+    bulletCount: number;
+  }>;
+  similarHeadingGroups?: Array<{
+    relativePath: string;
+    headings: string[];
+  }>;
+  needsGardening?: boolean;
   recommendations: string[];
 }
 
@@ -1149,11 +1306,13 @@ export interface RuntimePoolSlotRuntimeState {
   status: "ok" | "warning" | "rate_limited" | "unavailable";
   detail?: string;
   maxUsedPercent?: number;
+  managedInstall?: boolean;
 }
 
 export interface RuntimePoolStateResponse {
   settings: RuntimePoolSettings;
   slotStates: Record<string, RuntimePoolSlotRuntimeState>;
+  dismissedPresets?: string[];
 }
 
 export interface RuntimeSlotCreateInput {
@@ -1193,8 +1352,24 @@ export interface RuntimeAuthSpec {
   statusArgs?: readonly string[];
   loginArgs?: readonly string[];
   qrLoginArgs?: readonly string[];
+  /** Non-interactive CLI logout command arguments (e.g. ["logout"], ["auth", "logout"]). */
+  logoutArgs?: readonly string[];
+  /** Fallback CLI logout arguments when `logoutArgs` exits non-zero across CLI versions. */
+  fallbackLogoutArgs?: readonly string[];
+  /** Interactive command opened in terminal when non-interactive logout is unavailable. */
+  logoutTerminalCommand?: string;
   hint: string;
   terminalCommand: string;
+}
+
+export interface RuntimeLogoutResult {
+  providerId: string;
+  preset?: RuntimePreset;
+  loggedOut: boolean;
+  requiresTerminal?: boolean;
+  terminalCommand?: string;
+  clearedIsolatedDir?: boolean;
+  detail?: string;
 }
 
 export type RuntimeAuthStatus = "authenticated" | "unauthenticated" | "unknown";
@@ -1247,10 +1422,33 @@ export interface RuntimeRateLimitAlert {
 
 export type CodexQuotaAccess = "credits" | "included_only" | "blocked";
 
+export interface KeylinePrepaidSummary {
+  balanceTokens: number;
+  balanceCny: number;
+  paidTokens: number;
+  paidCny: number;
+  bonusTokens: number;
+  bonusCny: number;
+  expiringBonusTokens: number;
+  nextBonusExpiresAt: number | null;
+}
+
+export interface KeylineFreeAllowanceSummary {
+  enabled: boolean;
+  limitTokens: number;
+  usedTokens: number;
+  remainingTokens: number;
+  remainingPercent: number;
+  resetPeriodDays: number;
+  resetsAt: number | null;
+}
+
 export interface RuntimeQuotaSnapshot {
   /** Account usage only. Never included in quota or backup thresholds. */
   todayModelRequests?: number;
   modelCatalog?: RuntimeModelCatalog;
+  prepaid?: KeylinePrepaidSummary;
+  freeAllowance?: KeylineFreeAllowanceSummary;
   providerId: string;
   preset?: RuntimePreset;
   coverage: RuntimeQuotaCoverage;
@@ -1561,6 +1759,12 @@ export interface ActivityFeedItem {
 export interface RuntimeModelOption {
   supportsImages?: boolean;
   supportsReasoning?: boolean;
+  /** Native reasoning effort levels reported or supported by this model (`[]` means unsupported). */
+  supportedReasoningEfforts?: ReasoningEffortLevel[];
+  /** Native default reasoning effort reported by the model (e.g. Codex `defaultReasoningEffort`). */
+  defaultReasoningEffort?: ReasoningEffortLevel;
+  /** Optional upstream descriptions keyed by reasoning effort ID. */
+  reasoningEffortDescriptions?: Record<string, string>;
   id: string;
   displayName: string;
   description?: string;
@@ -1940,6 +2144,7 @@ export interface Artifact {
   mimeType: string;
   size: number;
   createdAt: number;
+  mediaProvenance?: ArtifactMediaProvenance;
 }
 
 export interface ExtensionHandoff {
@@ -2025,11 +2230,22 @@ export interface LiveRunSummary {
   id: string;
   channelId: string;
   agentId: string;
+  runtimeProviderId?: string;
+  runtimeModel?: string;
   phase: RunPhase;
   kind: "chat" | "task";
   backgroundTaskId?: string;
   rootTaskId?: string;
   startedAt: number;
+}
+
+export interface RunTraceSegmentWindow {
+  /** Exclusive lower timestamp bound (items must have timestamp > afterAt when set). */
+  afterAt?: number;
+  /** Inclusive upper timestamp bound (items must have timestamp <= untilAt when set). */
+  untilAt?: number;
+  /** True for the final/tail segment of a split run (captures running steps & steps without timestamps). */
+  isTail?: boolean;
 }
 
 export interface Run {
@@ -2050,6 +2266,7 @@ export interface Run {
   runtimeKind?: RuntimeKind | "builtin_api";
   runtimeProviderId?: string;
   runtimeModel?: string;
+  reasoningEffort?: ReasoningEffortLevel;
   externalSessionId?: string;
   workspacePath?: string;
   parentRunId?: string;
@@ -2058,6 +2275,10 @@ export interface Run {
   usage?: RunUsage;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
+  /** Compact media-only tool rows hydrated for paged first-paint inline media beats. */
+  mediaTools?: ToolExecution[];
+  /** Optional chronological slice bounds when this Run represents a split mid-turn segment. */
+  segmentWindow?: RunTraceSegmentWindow;
   artifacts: Artifact[];
   extensions?: ExtensionHandoff[];
 }
@@ -2463,7 +2684,9 @@ export interface MatterTokenBreakdown {
 /** All execution attempts in one task tree, independent of conversation pagination. */
 export interface MatterUsage {
   durationMs: number;
+  humanWaitMs: number;
   running: boolean;
+  waitingForHuman: boolean;
   totalTokens: number;
   unreportedRuns: number;
   byProvider: MatterTokenBreakdown[];
@@ -2478,6 +2701,7 @@ export interface MatterRunSummary {
   runtimeKind?: RuntimeKind;
   runtimeProviderId?: string;
   runtimeModel?: string;
+  reasoningEffort?: ReasoningEffortLevel;
   usage?: RunUsage;
   startedAt: number;
   updatedAt: number;
@@ -2486,8 +2710,12 @@ export interface MatterRunSummary {
   error?: string;
   thinking?: ThinkingStep[];
   tools: ToolExecution[];
+  /** Compact media-only tool rows hydrated for paged first-paint inline media beats. */
+  mediaTools?: ToolExecution[];
   cliLogCount: number;
   traceCount?: number;
+  /** Lightweight sorted timestamps of visible trace steps for paged mid-turn segmentation. */
+  traceStepTimes?: number[];
 }
 
 export interface RunTrace {
@@ -2574,7 +2802,7 @@ export interface SystemAssistantState {
   resolved: SystemAssistantResolvedRuntime;
 }
 
-export type WorkspaceFileScope = "agent" | "matter" | "org" | "project";
+export type WorkspaceFileScope = "agent" | "matter" | "org" | "project" | "local";
 
 export type WorkspaceRootKind =
   | "agent"
@@ -2586,7 +2814,11 @@ export type WorkspaceRootKind =
   | "org_shared"
   | "project_wiki"
   | "project_repo"
-  | "project_ref";
+  | "project_ref"
+  | "local_dir";
+
+export type WorkspaceFileSortBy = "name" | "updated" | "size";
+export type WorkspaceFileSortDir = "asc" | "desc";
 
 export interface WorkspaceRootInfo {
   rootKey: string;
@@ -2595,6 +2827,23 @@ export interface WorkspaceRootInfo {
   kind: WorkspaceRootKind;
   exists: boolean;
   entryCount: number;
+}
+
+export interface WorkspaceQuickPlace {
+  id: string;
+  label: string;
+  path: string;
+  kind: "home" | "desktop" | "documents" | "downloads" | "root" | "drive";
+  exists: boolean;
+}
+
+export interface WorkspacePlacesResult {
+  scope: WorkspaceFileScope;
+  roots: WorkspaceRootInfo[];
+  defaultRootKey: string;
+  places: WorkspaceQuickPlace[];
+  homeDir: string;
+  platform: string;
 }
 
 export interface WorkspaceFileEntry {
@@ -2618,6 +2867,9 @@ export interface WorkspaceFilesListing {
   truncated: boolean;
   roots: WorkspaceRootInfo[];
   entries: WorkspaceFileEntry[];
+  parentPath?: string | null;
+  homeDir?: string;
+  writable?: boolean;
 }
 
 export interface WorkspaceFileSearchResult {
@@ -2639,6 +2891,36 @@ export interface WorkspaceFileChunk {
   offset: number;
   nextOffset: number | null;
   base64: string;
+  mtimeMs?: number;
+}
+
+export type WorkspaceFileWriteResult =
+  | {
+      ok: true;
+      conflict?: false;
+      name: string;
+      relativePath: string;
+      size: number;
+      updatedAt: number;
+      mtimeMs: number;
+    }
+  | {
+      ok: false;
+      conflict: true;
+      currentMtimeMs: number;
+      size: number;
+    };
+
+export interface WorkspaceFsCreateResult {
+  entry: WorkspaceFileEntry;
+  path: string;
+}
+
+export interface WorkspaceFsRenameResult {
+  entry: WorkspaceFileEntry;
+  oldRelativePath: string;
+  newRelativePath: string;
+  path: string;
 }
 
 export interface WorkspaceResolvedTarget {
@@ -3273,6 +3555,8 @@ export interface Send {
   reasoningEffort?: ReasoningEffortLevel;
   runtimeProviderId?: string;
   externalOrigin?: MessageExternalOrigin;
+  /** Internal engine-triggered turns (e.g. async command completion or wakeup watch) use `"system"`. */
+  senderType?: "user" | "system";
 }
 
 export type AbnormalExitReason = "app_crash" | "worker_crash";
@@ -3452,6 +3736,7 @@ export interface BrokerAdapterAttachState {
   sessionIdPattern?: string;
   openToolCallIds?: string[];
   seenToolCallIds?: string[];
+  toolNamesById?: Record<string, string>;
   rejectedToolCallIds?: string[];
   sessionAllowedKeys?: string[];
   sessionAllowedTools?: string[];
