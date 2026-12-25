@@ -31,14 +31,13 @@ export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy,
   const live = ready && quota?.coverage === "live_quota";
   const tokens = live ? quota.windows.find(win => win.id === "weekly-tokens" || win.id === "daily-tokens") : undefined;
   const prepaid = live ? quota.prepaid : undefined;
-  const freeAllowance = live ? quota.freeAllowance : undefined;
   const weekly = tokens?.id === "weekly-tokens";
   const requests = live ? quota.todayModelRequests : undefined;
   const local = quota?.localUsage;
   const count = (n: number) => n.toLocaleString();
   const refreshLabel = tr("刷新额度", "Refresh quota");
   const exhausted = prepaid
-    ? prepaid.balanceTokens === 0 && (!freeAllowance?.enabled || freeAllowance.remainingTokens === 0)
+    ? prepaid.balanceTokens === 0
     : tokens?.remaining === 0;
   return (
     <div className="rt-installed-row rt-ai-panel">

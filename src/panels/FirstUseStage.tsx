@@ -181,8 +181,6 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
         const quota = result.summary.ai;
         const exhausted = quota?.prepaid
           ? quota.prepaid.balanceTokens <= 0
-            && (!quota.freeAllowance?.enabled || quota.freeAllowance.remainingTokens <= 0)
-            && (quota.packRemainingPercent ?? 0) <= 0
           : quota?.remainingPercent === 0 && (quota.packRemainingPercent ?? 0) <= 0;
         if (exhausted) {
           go("ai");

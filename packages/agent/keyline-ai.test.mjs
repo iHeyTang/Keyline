@@ -361,7 +361,7 @@ test("prepaid pay-as-you-go AI status exposes balance and optional free trial ev
   const ai = new KeylineAiAdapter(cloud);
   const first = await ai.quota();
   assert.equal(first.coverage, "live_quota");
-  assert.equal(first.billingMode, "mixed");
+  assert.equal(first.billingMode, "api_key");
   assert.equal(first.creditsBalance, "¥50.00");
   assert.equal(first.prepaid.paidCny, 45);
   assert.equal(first.prepaid.bonusCny, 5);
