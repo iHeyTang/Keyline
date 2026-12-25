@@ -677,7 +677,7 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
   const handleCloseExpanded = useCallback(() => {
     setExpanded(false);
     window.requestAnimationFrame(() => {
-      expandBtnRef.current?.focus();
+      expandBtnRef.current?.focus({ preventScroll: true });
     });
   }, []);
 
@@ -821,45 +821,6 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
         data-can-scroll-right={scrollEdges.right ? "true" : undefined}
         style={{ "--md-table-head-height": `${tableMetrics.headHeight}px` } as CSSProperties}
       >
-        <div
-          className="agent-md-table-toolbar"
-          role="toolbar"
-          aria-label={tr("表格操作", "Table controls")}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <div className="agent-md-table-toolbar-left">
-            {metaSummary && (
-              <span className="agent-md-table-meta">{metaSummary}</span>
-            )}
-            {hasCustomWidths && (
-              <button
-                type="button"
-                className="agent-md-table-reset-btn"
-                title={tr("恢复默认列宽", "Reset column widths")}
-                onClick={handleResetColumnWidths}
-              >
-                <ResetWidthIcon />
-                <span>{tr("重置列宽", "Reset")}</span>
-              </button>
-            )}
-          </div>
-
-          <div className="agent-md-table-toolbar-right">
-            <button
-              ref={expandBtnRef}
-              type="button"
-              className="agent-md-table-expand-btn"
-              data-table-expand="true"
-              aria-label={tr("放大查看表格", "Expand table")}
-              title={tr("放大查看表格", "Expand table")}
-              onClick={handleOpenExpanded}
-            >
-              <ExpandTableIcon />
-              <span>{tr("放大", "Expand")}</span>
-            </button>
-          </div>
-        </div>
-
         <div className="agent-md-table-scroller-wrap">
           <div
             ref={scrollerRef}
@@ -919,6 +880,43 @@ export const AgentMarkdownTable = memo(function AgentMarkdownTable({
               )}
             </div>
           </div>
+        </div>
+
+        <div
+          className="agent-md-table-floating-actions"
+          role="toolbar"
+          aria-label={tr("表格操作", "Table controls")}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {hasCustomWidths && (
+            <button
+              type="button"
+              className="agent-md-table-reset-btn"
+              title={tr("恢复默认列宽", "Reset column widths")}
+              onClick={(e) => {
+                handleResetColumnWidths();
+                if (e.detail === 0) {
+                  window.requestAnimationFrame(() => {
+                    expandBtnRef.current?.focus({ preventScroll: true });
+                  });
+                }
+              }}
+            >
+              <ResetWidthIcon />
+              <span>{tr("重置列宽", "Reset")}</span>
+            </button>
+          )}
+          <button
+            ref={expandBtnRef}
+            type="button"
+            className="agent-md-table-expand-btn"
+            data-table-expand="true"
+            aria-label={tr("放大查看表格", "Expand table")}
+            title={tr("放大查看表格", "Expand table")}
+            onClick={handleOpenExpanded}
+          >
+            <ExpandTableIcon />
+          </button>
         </div>
       </div>
 

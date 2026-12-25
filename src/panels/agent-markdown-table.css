@@ -24,39 +24,95 @@
   overflow: hidden;
 }
 
-/* Compact minimal utility bar */
-.agent-md-table-toolbar {
-  display: flex;
+/* Floating top-right frosted action pill (hidden at rest, reveals on hover/focus) */
+.agent-md-table-floating-actions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 4;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 28px;
-  padding: 3px 6px 3px 10px;
-  border-bottom: 1px solid var(--pp-hairline, var(--glass-separator, rgb(15 23 42 / 8%)));
-  background: var(--pp-paper-bg, var(--keyline-surface-canvas, transparent));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--pp-hairline-strong, var(--glass-separator, rgb(15 23 42 / 11%)));
+  background: color-mix(in srgb, var(--pp-paper-bg, var(--keyline-surface-canvas, #ffffff)) 86%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 8%), 0 0.5px 1px rgb(15 23 42 / 5%);
   user-select: none;
   -webkit-user-select: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-1px);
+  transition: opacity 130ms ease, transform 130ms ease;
 }
 
-.agent-md-table-toolbar-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 auto;
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .agent-md-table-floating-actions {
+    background: color-mix(in srgb, var(--pp-surface-control, #2a2a2e) 86%, transparent);
+    border-color: rgb(255 255 255 / 14%);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 34%);
+  }
 }
 
-.agent-md-table-toolbar-right {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
+:root[data-keyline-appearance="dark"] .agent-md-table-floating-actions,
+.kl-share-shell[data-preview-appearance="dark"] .agent-md-table-floating-actions {
+  background: color-mix(in srgb, var(--pp-surface-control, #2a2a2e) 86%, transparent);
+  border-color: rgb(255 255 255 / 14%);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 34%);
+}
+
+:root .kl-share-shell[data-preview-appearance="light"] .agent-md-table-floating-actions,
+:root[data-keyline-appearance] .kl-share-shell[data-preview-appearance="light"] .agent-md-table-floating-actions {
+  background: rgb(255 255 255 / 88%);
+  border-color: rgb(0 0 0 / 10%);
+  box-shadow: 0 1px 4px rgb(15 23 42 / 8%), 0 0.5px 1px rgb(15 23 42 / 5%);
+}
+
+.agent-md-table-frame:hover .agent-md-table-floating-actions,
+.agent-md-table-frame:has(:focus-visible) .agent-md-table-floating-actions {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+/* Touch / coarse-pointer devices have no hover: keep a subtle corner icon accessible */
+@media (hover: none), (pointer: coarse) {
+  .agent-md-table-floating-actions {
+    opacity: 0.76;
+    pointer-events: auto;
+    transform: none;
+  }
+
+  .agent-md-table-frame:focus-within .agent-md-table-floating-actions,
+  .agent-md-table-floating-actions:active {
+    opacity: 1;
+  }
+}
+
+/* Always step aside while actively dragging a column divider */
+.agent-markdown-table[data-resizing="true"] > .agent-md-table-frame > .agent-md-table-floating-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Never pop floating table controls during in-stream share multi-select */
+.kl-share-sel-body .agent-md-table-floating-actions {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .agent-md-table-floating-actions {
+    transition: none;
+    transform: none;
+  }
 }
 
 .agent-md-table-meta {
   font-size: 11px;
   line-height: 1;
-  color: var(--pp-ink-faint, var(--keyline-text-secondary, var(--glass-secondary, #71717a)));
+  color: var(--md-modal-muted, var(--pp-ink-faint, var(--keyline-text-secondary, var(--glass-secondary, #71717a))));
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   overflow: hidden;
@@ -72,9 +128,8 @@
   justify-content: center;
   gap: 4px;
   height: 22px;
-  padding: 0 7px;
   border: 0;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: var(--keyline-text-secondary, var(--glass-secondary, #686a70));
   font-family: inherit;
@@ -86,6 +141,15 @@
   transition: background-color 110ms ease, color 110ms ease;
 }
 
+.agent-md-table-reset-btn {
+  padding: 0 6px;
+}
+
+.agent-md-table-expand-btn {
+  width: 22px;
+  padding: 0;
+}
+
 .agent-md-table-reset-btn > svg,
 .agent-md-table-expand-btn > svg {
   flex: none;
@@ -94,7 +158,7 @@
 
 .agent-md-table-reset-btn:hover,
 .agent-md-table-expand-btn:hover {
-  background: var(--pp-row-hover, var(--keyline-state-hover, rgb(15 23 42 / 5%)));
+  background: var(--pp-row-hover, var(--keyline-state-hover, rgb(15 23 42 / 6%)));
   color: var(--keyline-text-primary, var(--glass-label, inherit));
 }
 
