@@ -12,6 +12,7 @@ import {
   createWikiDiffLoader,
   interleaveThreadEntriesAndReceipts,
   isMatchingPendingRollbackConflict,
+  isUnsupportedScopedRollbackError,
   mergeWikiUpdateReceipts,
   partitionMatterWikiReceipts,
   summarizeMatterWikiSidebarBadge,
@@ -890,6 +891,95 @@ test("createWikiDiffLoader completes delayed RPCs after loading state updates wi
   assert.equal(stateByKey.get(keyC)?.loading, true);
 });
 
+test("whole-matter rollback after repeated content cycle (A -> B -> A -> C) zeroes badge count, and old-desktop error matcher catches real engine errors", () => {
+  const { matter, timeline, runsByTask } = makeAutonomousChainFixture();
+  const threadModel = buildMatterThreadModel({
+    matter,
+    timeline,
+    rootRunSummary: runsByTask["root-1"],
+    runsByTask,
+    includeRoot: true,
+  });
+
+  // Same doc transitions A -> B (v2) -> A (v3) -> C (v4), then unscoped whole-matter rollback (v5: C -> A)
+  const makeCycleRev = (seq, prevBlobHash, nextBlobHash, extra = {}) => makeRev({
+    seq,
+    actorType: "agent",
+    taskId: "root-1",
+    runId: "r-1",
+    createdAt: 2_000 + seq * 500,
+    changes: [{
+      id: `wchg:${seq}`,
+      revisionId: `wrev:${seq}`,
+      projectId: "proj-keyline",
+      seq,
+      relativePath: "wiki/decisions.md",
+      op: "update",
+      fileKind: "markdown",
+      prevBlobHash,
+      nextBlobHash,
+      linesAdded: 2,
+      linesRemoved: 1,
+      byteSize: 512,
+      affectedHeadings: [],
+      createdAt: 2_000 + seq * 500,
+    }],
+    ...extra,
+  });
+
+  const v2 = makeCycleRev(2, "hash-A", "hash-B");
+  const v3 = makeCycleRev(3, "hash-B", "hash-A");
+  const v4 = makeCycleRev(4, "hash-A", "hash-C");
+  const v5WholeRollback = makeCycleRev(5, "hash-C", "hash-A", {
+    actorType: "rollback",
+    taskId: undefined,
+    runId: undefined,
+    rollbackOfSeq: 4,
+    reason: "撤销任务 root-1 对项目资料库的改动",
+  });
+
+  const wholeRevs = [v2, v3, v4, v5WholeRollback];
+  const afterWhole = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: wholeRevs,
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+  });
+  assert.equal(afterWhole.matterUpdateCount, 0);
+  assert.equal(summarizeMatterWikiSidebarBadge({ revisions: wholeRevs, presentation: afterWhole }).matterUpdateCount, 0);
+  assert.equal(summarizeMatterWikiSidebarBadge({ revisions: wholeRevs }).matterUpdateCount, 0);
+
+  // Scoped rollback of ONLY v4 leaves v2 and v3 active (count = 2)
+  const v5ScopedRollback = makeCycleRev(5, "hash-C", "hash-A", {
+    actorType: "rollback",
+    taskId: undefined,
+    runId: undefined,
+    rollbackOfSeq: 4,
+    reason: "撤销任务 root-1 的资料库修订（v4）",
+  });
+  const scopedRevs = [v2, v3, v4, v5ScopedRollback];
+  const afterScoped = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: scopedRevs,
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+  });
+  assert.equal(afterScoped.matterUpdateCount, 2);
+  assert.equal(summarizeMatterWikiSidebarBadge({ revisions: scopedRevs }).matterUpdateCount, 2);
+
+  // Real old-engine error messages must trigger the desktop upgrade hint
+  assert.equal(isUnsupportedScopedRollbackError(new Error("未知的 Agent 请求。")), true);
+  assert.equal(isUnsupportedScopedRollbackError(new Error("无法远程执行此操作。")), true);
+  assert.equal(isUnsupportedScopedRollbackError("Unknown method: project_wiki_rollback_revisions"), true);
+  assert.equal(isUnsupportedScopedRollbackError(new Error("文档读取失败：ENOENT")), false);
+});
+
 test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allowlists, and CSS wire all hardening contracts", () => {
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const autoSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutonomousWorkGroupRow.tsx"), "utf8");
@@ -926,6 +1016,7 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
   assert.match(receiptSrc, /useScopedWikiRollback/);
   assert.match(receiptSrc, /expectedCurrentSeqs/);
   assert.match(receiptSrc, /createWikiDiffLoader/);
+  assert.match(receiptSrc, /isUnsupportedScopedRollbackError/);
   assert.doesNotMatch(receiptSrc, /\[activeFile,\s*diffByPath/);
 
   assert.match(drawerSrc, /method:\s*"project_wiki_rollback_revisions"/);
@@ -935,6 +1026,8 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
   assert.match(drawerSrc, /historyReqSeqRef/);
   assert.match(drawerSrc, /rollbackReqSeqRef/);
   assert.match(drawerSrc, /activePendingMatterRevert/);
+  assert.match(drawerSrc, /historyData\.contextKey === drawerContextKey/);
+  assert.match(drawerSrc, /isUnsupportedScopedRollbackError/);
 
   assert.match(engineSrc, /case "project_wiki_rollback_revisions":/);
   assert.match(remoteWsSrc, /"project_wiki_rollback_revisions"/);

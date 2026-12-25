@@ -9,6 +9,7 @@ import type {
   WikiRevisionRecord,
 } from "../../packages/agent/protocol.ts";
 import { getIntlLocale, useI18n } from "../shared/i18n";
+import { isUnsupportedScopedRollbackError } from "../shared/matter-thread-receipts";
 
 export interface WikiHistoryRpcResponse {
   projectId: string;
@@ -106,8 +107,11 @@ export function ProjectWikiHistoryDrawer({
   );
   const [tab, setTab] = useState<"history" | "audit">("history");
   const [loading, setLoading] = useState(false);
-  const [revisions, setRevisions] = useState<WikiRevisionRecord[]>([]);
-  const [latestSeq, setLatestSeq] = useState(0);
+  const [historyData, setHistoryData] = useState<{
+    contextKey: string;
+    revisions: WikiRevisionRecord[];
+    latestSeq: number;
+  }>({ contextKey: "", revisions: [], latestSeq: 0 });
   const [selectedDiffKey, setSelectedDiffKey] = useState<string | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [diffData, setDiffData] = useState<WikiDiffRpcResponse | null>(null);
@@ -126,6 +130,9 @@ export function ProjectWikiHistoryDrawer({
   const drawerContextKey = `${project.id}\u0000${matterId ?? ""}\u0000${scope}\u0000${scope === "file" ? (activeRelativePath ?? "") : ""}`;
   const drawerContextRef = useRef(drawerContextKey);
   drawerContextRef.current = drawerContextKey;
+  const historyMatchesContext = historyData.contextKey === drawerContextKey;
+  const visibleRevisions = historyMatchesContext ? historyData.revisions : [];
+  const visibleLatestSeq = historyMatchesContext ? historyData.latestSeq : 0;
   const projectIdRef = useRef(project.id);
   projectIdRef.current = project.id;
   const mountedRef = useRef(true);
@@ -176,8 +183,11 @@ export function ProjectWikiHistoryDrawer({
       if (!mountedRef.current || historyReqSeqRef.current !== reqSeq || drawerContextRef.current !== capturedContext) {
         return;
       }
-      setRevisions(res.revisions ?? []);
-      setLatestSeq(res.latestSeq ?? 0);
+      setHistoryData({
+        contextKey: capturedContext,
+        revisions: res.revisions ?? [],
+        latestSeq: res.latestSeq ?? 0,
+      });
     } catch (err) {
       if (!mountedRef.current || historyReqSeqRef.current !== reqSeq || drawerContextRef.current !== capturedContext) {
         return;
@@ -225,6 +235,7 @@ export function ProjectWikiHistoryDrawer({
   }, [loadAudit, loadHistory, refreshKey, tab]);
 
   const handleToggleDiff = async (rev: WikiRevisionRecord, targetPath: string) => {
+    if (!historyMatchesContext) return;
     const key = `${rev.seq}:${targetPath}`;
     if (selectedDiffKey === key) {
       diffReqSeqRef.current += 1;
@@ -266,6 +277,7 @@ export function ProjectWikiHistoryDrawer({
   };
 
   const handleRollback = async (targetPath: string, seq: number) => {
+    if (!historyMatchesContext) return;
     const reqSeq = ++rollbackReqSeqRef.current;
     const capturedContext = drawerContextKey;
     const capturedProjectId = project.id;
@@ -307,7 +319,7 @@ export function ProjectWikiHistoryDrawer({
     : null;
 
   const handleRevertMatterRevision = async (seq: number, force = false) => {
-    if (!matterId || rollingBackSeq !== null) return;
+    if (!historyMatchesContext || !matterId || rollingBackSeq !== null) return;
     const bound = force ? activePendingMatterRevert : null;
     if (force && (!bound || bound.seq !== seq)) return;
     const reqSeq = ++rollbackReqSeqRef.current;
@@ -359,7 +371,7 @@ export function ProjectWikiHistoryDrawer({
       }
       const raw = err instanceof Error ? err.message : String(err);
       setErrorMsg(
-        /无法远程执行此操作|未知.*方法|unknown.*method|unsupported|not supported|not allowed/i.test(raw)
+        isUnsupportedScopedRollbackError(err)
           ? tr(
               "当前连接的桌面端版本暂不支持按单条修订精确撤销，请先升级桌面端后再试。",
               "The connected desktop version does not support scoped revision revert yet. Please update Keyline Desktop first.",
@@ -385,7 +397,7 @@ export function ProjectWikiHistoryDrawer({
             onClick={() => setTab("history")}
           >
             {tr("版本历史", "History")}
-            {latestSeq > 0 ? ` · v${latestSeq}` : ""}
+            {visibleLatestSeq > 0 ? ` · v${visibleLatestSeq}` : ""}
           </button>
           <button
             type="button"
@@ -448,12 +460,16 @@ export function ProjectWikiHistoryDrawer({
 
       {tab === "history" ? (
         <div className="pw-history-body">
-          {loading && revisions.length === 0 ? (
+          {(loading || (!historyMatchesContext && !errorMsg)) && visibleRevisions.length === 0 ? (
             <div className="pw-history-empty">{tr("正在加载版本记录…", "Loading revisions…")}</div>
-          ) : revisions.length === 0 ? (
-            <div className="pw-history-empty">{tr("暂无版本记录。修改或保存文档后将自动开始追踪演进历史。", "No revisions yet. Edits will be tracked automatically.")}</div>
+          ) : visibleRevisions.length === 0 ? (
+            <div className="pw-history-empty">
+              {errorMsg
+                ? tr("当前筛选范围的版本记录加载失败。", "Failed to load revisions for this filter.")
+                : tr("暂无版本记录。修改或保存文档后将自动开始追踪演进历史。", "No revisions yet. Edits will be tracked automatically.")}
+            </div>
           ) : (
-            revisions.map((rev) => {
+            visibleRevisions.map((rev) => {
               const primaryChange = (scope === "file" && activeRelativePath
                 ? rev.changes.find((c) => c.relativePath === activeRelativePath || c.oldPath === activeRelativePath)
                 : rev.changes[0]) ?? rev.changes[0];
@@ -532,7 +548,7 @@ export function ProjectWikiHistoryDrawer({
                           : tr("撤销此改动", "Revert Change")}
                       </button>
                     )}
-                    {targetPath && rev.seq < latestSeq && primaryChange?.fileKind !== "asset" && (
+                    {targetPath && rev.seq < visibleLatestSeq && primaryChange?.fileKind !== "asset" && (
                       <button
                         type="button"
                         className="pw-banner-btn"

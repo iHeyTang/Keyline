@@ -8,6 +8,7 @@ import {
   buildWikiReceiptIdentityKey,
   createWikiDiffLoader,
   isMatchingPendingRollbackConflict,
+  isUnsupportedScopedRollbackError,
   type MatterAsyncWikiStatus,
   type MatterThreadReceipt,
   type MatterWikiReceiptFile,
@@ -56,7 +57,7 @@ function formatScopedRollbackError(
   tr: ReturnType<typeof useI18n>["tr"],
 ): string {
   const raw = err instanceof Error ? err.message : String(err);
-  if (/无法远程执行此操作|未知.*方法|unknown.*method|unsupported|not supported|not allowed/i.test(raw)) {
+  if (isUnsupportedScopedRollbackError(err)) {
     return tr(
       "当前连接的桌面端版本暂不支持按单条回执精确撤销，请先升级桌面端后再试。",
       "The connected desktop version does not support scoped receipt revert yet. Please update Keyline Desktop first.",

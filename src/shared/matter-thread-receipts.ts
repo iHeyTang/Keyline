@@ -155,6 +155,11 @@ export function buildDiffRevisionRanges(
   return ranges;
 }
 
+export function isUnsupportedScopedRollbackError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err ?? "");
+  return /无法远程执行此操作|未知的\s*Agent\s*请求|未知.*(?:请求|方法)|unknown.*(?:request|method)|unsupported|not supported|not allowed|不允许/i.test(raw);
+}
+
 export interface PendingWikiRollbackConflict {
   projectId: string;
   matterId: string;
@@ -420,6 +425,9 @@ function computeRevertedFileChangeKeys(
     const isFileRestoreToTarget = Boolean(
       rev.rollbackOfSeq && /(?:恢复至|回滚至)\s*v\d+/.test(rev.reason ?? ""),
     );
+    const isWholeMatterRollback = explicitSeqSet.size === 0
+      && !isFileRestoreToTarget
+      && (/对项目资料库的改动/.test(rev.reason ?? "") || (Boolean(rev.matterId) && !rev.reason?.trim()));
 
     for (const rbChange of rev.changes) {
       const prior = activeChangesByPath.get(rbChange.relativePath);
@@ -430,6 +438,10 @@ function computeRevertedFileChangeKeys(
       if (explicitSeqSet.size > 0) {
         const idx = prior.findIndex((entry) => explicitSeqSet.has(entry.seq));
         if (idx >= 0) cutoffIdx = idx;
+      }
+
+      if (cutoffIdx < 0 && isWholeMatterRollback) {
+        cutoffIdx = 0;
       }
 
       if (cutoffIdx < 0 && rbChange.op === "delete") {
