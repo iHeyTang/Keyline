@@ -47,7 +47,10 @@ function mobileComponent(component: A2UIComponent): A2UIComponent {
     case "SplitPane":
       return { ...component, resizable: false };
     case "DiffView":
-      if (component.mode === undefined || component.mode === "side-by-side") {
+      if (component.mode === undefined || component.mode === "auto") {
+        return { ...component, defaultMode: component.defaultMode ?? "unified" };
+      }
+      if (component.mode === "side-by-side") {
         return { ...component, mode: "unified" };
       }
       return component;

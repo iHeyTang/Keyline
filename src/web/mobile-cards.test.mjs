@@ -920,6 +920,7 @@ test("mobile rich blocks render Grid, Drawer, Select, CheckboxGroup, RadioGroup,
       },
       { type: "JsonTree", data: { status: "ok", items: [1, 2] }, rootLabel: "payload" },
       { type: "DiffView", before: "line A\nline B", after: "line A\nline C", mode: "side-by-side" },
+      { type: "DiffView", before: "alpha\nbeta", after: "alpha\ngamma", beforeLabel: "旧", afterLabel: "新" },
       { type: "CodeBlock", language: "ts", title: "示例", code: "export const ok = true;" },
       {
         type: "Drawer",
@@ -943,6 +944,10 @@ test("mobile rich blocks render Grid, Drawer, Select, CheckboxGroup, RadioGroup,
   // Static side-by-side DiffView switches to unified layout on mobile for narrow readability
   assert.match(html, /class="a2ui-diff-uni-line"/);
   assert.doesNotMatch(html, /class="a2ui-diff-side-table"/);
+  // Bare auto DiffView on mobile defaults to unified while keeping the built-in mode switcher
+  assert.match(html, /class="a2ui-diff-head"/);
+  assert.match(html, /class="a2ui-diff-mode-switch"/);
+  assert.match(html, /data-mode="unified" aria-pressed="true"/);
   assert.match(html, /class="a2ui-codeblock"/);
   // Drawer forced to bottom presentation on mobile
   assert.match(html, /class="a2ui-drawer-backdrop"[^>]*data-side="bottom"/);

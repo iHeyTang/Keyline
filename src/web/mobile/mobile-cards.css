@@ -226,6 +226,18 @@
   max-height: 420px;
 }
 
+.m-md .a2ui-root .a2ui-diff-head {
+  padding: 6px 10px;
+  gap: 6px 8px;
+}
+
+.m-md .a2ui-root .a2ui-diff-mode-btn {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
 .m-md .a2ui-root .a2ui-diff-scroll {
   -webkit-overflow-scrolling: touch;
 }

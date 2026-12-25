@@ -38,7 +38,7 @@ Keyline 原生支持 **GFM Markdown（表格/代码块/`<details>`）**、**图�
 - **数据对照与图解**：
   - `Table`：`columns: [{ key, label, width?, align?, mono?, sortable? }]` / `rows` / `searchable?` / `sortable?` / `pageSize?` / `maxHeight?`；单元格支持纯文本、状态徽章 `{ "text": "...", "tone": "ok|warn|danger|accent|neutral" }`、链接 `{ "text": "...", "href": "https://..." }` 或行内按钮
   - `Chart`：`kind: "vega-lite" | "mermaid"` / `spec` / `title?` / `height?`
-  - `DiffView`：`before` / `after` / `mode?: "side-by-side" | "unified"` / `beforeLabel?` / `afterLabel?` / `changesOnly?`
+  - `DiffView`：`before` / `after` / `mode?: "auto" | "side-by-side" | "unified"` / `defaultMode?: "side-by-side" | "unified"` / `allowModeSwitch?: boolean` / `showHeaderBar?: boolean` / `beforeLabel?` / `afterLabel?` / `changesOnly?` / `ignoreWhitespace?`（对话内联默认 `mode: "auto"`，按容器宽度自动选左右分屏或单屏并自带切换栏；传固定 `mode: "unified"|"side-by-side"`、路径绑定或 `allowModeSwitch: false` 时固定渲染且不重复展示切换栏；需自定义初始模式仍保留切换时用 `defaultMode`）
   - `JsonTree`：`data` / `rootLabel?`（可折叠 JSON 树，支持一键复制路径）
   - `CodeBlock`：`code` / `language?`（23 种语言高亮、SQL/JSON 格式化切换与复制）/ `title?` / `meta?` / `copyable?` / `maxHeight?`
 - **进度、提示与少量状态**：
@@ -151,6 +151,8 @@ Keyline 原生支持 **GFM Markdown（表格/代码块/`<details>`）**、**图�
 
 ### 典型示例 4：配置差异（`DiffView`）与折叠代码/次要明细（`Collapsible`）
 
+省略 `mode`（或设 `"mode": "auto"`）时，对话内联 `DiffView` 默认自带「分屏 / 单屏」切换栏并在窄屏自动回退单屏；如需固定为某种视图，显式传 `"mode": "unified"` / `"side-by-side"` 或 `"allowModeSwitch": false`：
+
 ```a2ui
 {
   "type": "Column",
@@ -158,7 +160,6 @@ Keyline 原生支持 **GFM Markdown（表格/代码块/`<details>`）**、**图�
   "children": [
     {
       "type": "DiffView",
-      "mode": "side-by-side",
       "beforeLabel": "旧配置",
       "afterLabel": "新配置",
       "before": "timeoutMs: 30000\nretry: 1",
