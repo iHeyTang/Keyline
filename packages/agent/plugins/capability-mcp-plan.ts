@@ -46,8 +46,14 @@ export interface McpPlan {
   job?: McpJob;
 }
 
+/** Reserved JSON-RPC error code emitted by out-of-process workers strictly before primary submission. */
+export const CAPABILITY_PREFLIGHT_RPC_CODE = -32010;
+
 /** Thrown only while the primary write has not yet left the process. */
-export class McpPreflightError extends Error {}
+export class CapabilityPreflightError extends Error {}
+
+/** Backwards-compatible alias for MCP preflight failures. */
+export class McpPreflightError extends CapabilityPreflightError {}
 
 export function ensure(value: unknown, message = "MCP 调用计划无效。"): asserts value {
   if (!value) throw new Error(message);
@@ -141,6 +147,29 @@ export function budgetOf(job: McpJob, input: CapabilityInput) {
   const amount = input[job.budget.key];
   ensure(typeof amount === "number" && Number.isFinite(amount) && amount > 0, "缺少可核实的费用上限。");
   return { amount, unit: job.budget.unit };
+}
+export function validateConnectorPaidBudget(action: CapabilityAction, input: CapabilityInput) {
+  const policy = action.paidPolicy;
+  if (!policy) throw new CapabilityPreflightError("付费动作缺少费用上限策略。");
+  const amount = input[policy.budgetKey];
+  const field = action.inputSchema.properties[policy.budgetKey];
+  if (
+    typeof amount !== "number"
+    || !Number.isFinite(amount)
+    || amount <= 0
+    || (field?.type === "integer" && !Number.isSafeInteger(amount))
+    || (typeof field?.minimum === "number" && amount < field.minimum)
+    || (typeof field?.maximum === "number" && amount > field.maximum)
+  ) {
+    throw new CapabilityPreflightError("缺少可核实的费用上限。");
+  }
+  return { amount, unit: policy.budgetUnit };
+}
+export function connectorPaidRecovery(action: CapabilityAction, input: CapabilityInput, requestId: string) {
+  const policy = action.paidPolicy;
+  if (policy && action.resourceKey && Object.hasOwn(input, action.resourceKey)) {
+    return { [action.resourceKey]: input[action.resourceKey], [policy.recoveryRequestKey]: requestId };
+  }
 }
 export function mcpRecovery(plan: McpPlan | undefined, input: CapabilityInput, requestId: string) {
   const c = plan?.context;

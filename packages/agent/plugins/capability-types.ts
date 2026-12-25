@@ -71,6 +71,14 @@ export interface CapabilityField {
   items?: Record<string, unknown>;
   editor?: "fields";
 }
+export interface CapabilityPaidPolicy {
+  /** Required numeric/integer input field on this action declaring the approved cost ceiling. */
+  budgetKey: string;
+  /** Human-readable unit label shown in approval previews (e.g. "积分" or "USD"). */
+  budgetUnit: string;
+  /** Follow-up read action field receiving the host receipt ID (`requestId`) for crash/timeout recovery. */
+  recoveryRequestKey: string;
+}
 export interface CapabilityAction {
   id: string;
   title: string;
@@ -89,6 +97,7 @@ export interface CapabilityAction {
   };
   followUp?: string;
   previewAction?: string;
+  paidPolicy?: CapabilityPaidPolicy;
   remoteTool?: boolean;
   /** When true, an optional `pageToken` field is excluded from the grant revision hash. */
   paginated?: boolean;

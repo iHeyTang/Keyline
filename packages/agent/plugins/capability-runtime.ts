@@ -2,7 +2,7 @@ import { resultNavigation } from "./capability-web.ts";
 import { migrateOfficialConnectorSlug } from "./official-slug-migration.ts";
 import type { PluginPreferences } from "./capability-preferences.ts";
 import { resourceId as canonicalId } from "./resource-id.ts";
-import { McpPreflightError } from "./capability-mcp-plan.ts";
+import { CapabilityPreflightError } from "./capability-mcp-plan.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -612,7 +612,13 @@ export class CapabilityRuntime {
         result.status = "success"; // The status query itself completed. Remote state is retained in data.
         delete result.nextInput;
       } else if (result.status === "running") {
-        check(action.followUp && result.remoteId && result.nextInput, "远程任务缺少查单编号或查询参数");
+        const follow = action.followUp
+          ? binding.plugin.actions.find(a => a.id === action.followUp && a.risk === "read" && a.account === action.account)
+          : undefined;
+        check(follow && result.remoteId && isRecord(result.nextInput), "远程任务缺少查单编号或查询参数");
+        validateRequest(binding, follow, result.nextInput);
+        check(!action.resourceKey || result.nextInput[action.resourceKey] === r.input[action.resourceKey],
+          "远程任务查单目标与原请求不一致");
       }
       r.result = result;
       r.status = result.status ?? "success";
@@ -628,8 +634,8 @@ export class CapabilityRuntime {
       delete r.error;
     } catch (e) {
       if (!refresh) {
-        r.status = r.risk === "read" || e instanceof McpPreflightError ? "failed" : "unknown";
-        if (e instanceof McpPreflightError) delete r.result;
+        r.status = r.risk === "read" || e instanceof CapabilityPreflightError ? "failed" : "unknown";
+        if (e instanceof CapabilityPreflightError) delete r.result;
       }
       r.error = (e instanceof Error ? e.message : "执行异常").slice(0,500);
     } finally {

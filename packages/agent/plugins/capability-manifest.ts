@@ -148,14 +148,6 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
     if (action.referenceIdTemplate !== undefined) {
       requireCapability(typeof action.referenceIdTemplate === "string" && action.referenceIdTemplate.length > 0 && action.referenceIdTemplate.length <= 240, "referenceIdTemplate 声明无效");
     }
-    if (action.risk === "paid") {
-      requireCapability(action.followUp && action.previewAction && action.resourceKey, "付费动作必须声明预览、目标与原单查询");
-      const query = actions.find(f => f.id === action.followUp);
-      requireCapability(query && query.resourceKey === action.resourceKey && query.resource === action.resource,
-        "付费和查单目标必须一致");
-      requireCapability(a.mcpUrl, "付费动作需要可执行预算和原单查询的 MCP 接口");
-      validatePaidMcp(a.mcpPlan,action,query);
-    }
     const s = action.inputSchema;
     requireCapability(s?.type === "object" && isRecord(s.properties) && Object.keys(s.properties).length <= 64 &&
       (!s.required || (Array.isArray(s.required) && s.required.every(k => Object.hasOwn(s.properties,k)))) &&
@@ -163,6 +155,43 @@ export function parseCapabilities(raw: Record<string, unknown>, connectorIds: st
     for (const [key,field] of Object.entries(s.properties)) {
       requireCapability(validId(key) && field && ["string","integer","number","boolean","object","array"].includes(field.type) &&
         (!field.enum || Array.isArray(field.enum)), "不支持的动作字段：" + key);
+    }
+    if (action.risk !== "paid") {
+      requireCapability(action.paidPolicy === undefined, "只有付费动作才能声明 paidPolicy");
+    }
+    if (action.risk === "paid") {
+      requireCapability(action.followUp && action.previewAction && action.resourceKey, "付费动作必须声明预览、目标与原单查询");
+      const query = actions.find(f => f.id === action.followUp);
+      requireCapability(query && query.resourceKey === action.resourceKey && query.resource === action.resource,
+        "付费和查单目标必须一致");
+      if (a.mcpUrl) {
+        requireCapability(action.paidPolicy === undefined, "MCP 付费动作请通过账号 mcpPlan 声明预算与原单查询");
+        validatePaidMcp(a.mcpPlan,action,query);
+      } else {
+        const policy = action.paidPolicy;
+        requireCapability(isRecord(policy), "连接器付费动作必须声明 paidPolicy 费用上限与原单恢复字段");
+        const budgetKey = policy.budgetKey;
+        const budgetUnit = policy.budgetUnit;
+        const recoveryRequestKey = policy.recoveryRequestKey;
+        requireCapability(Boolean(s.required?.includes(action.resourceKey)),
+          "付费动作必须在必填参数中声明目标资源字段");
+        requireCapability(validId(budgetKey) && Object.hasOwn(s.properties, budgetKey) &&
+          s.required?.includes(budgetKey) && ["number", "integer"].includes(s.properties[budgetKey]!.type),
+          "付费动作必须在必填参数中声明数值类型的费用上限字段");
+        requireCapability(typeof budgetUnit === "string" && budgetUnit.trim().length > 0 && /^[\p{L}\d _-]{1,40}$/u.test(budgetUnit),
+          "付费动作费用单位无效");
+        const qs = query.inputSchema;
+        const recoveryField = qs?.type === "object" && isRecord(qs.properties) && validId(recoveryRequestKey)
+          ? qs.properties[recoveryRequestKey]
+          : undefined;
+        requireCapability(Boolean(recoveryField) &&
+          recoveryRequestKey !== action.resourceKey &&
+          recoveryField!.type === "string" &&
+          !recoveryField!.enum &&
+          (recoveryField!.maxLength === undefined || recoveryField!.maxLength >= 36) &&
+          (!qs.required || (Array.isArray(qs.required) && qs.required.every(k => k === action.resourceKey || k === recoveryRequestKey))),
+          "付费查单动作必须支持按目标与原请求编号恢复查询");
+      }
     }
   }
   if (raw.skills !== undefined) {
