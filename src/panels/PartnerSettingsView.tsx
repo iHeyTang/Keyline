@@ -836,6 +836,8 @@ export function PartnerSettingsView({
     setSandboxError(null);
     setSandboxResult(null);
     try {
+      const isAutoDraft = draft.cliModel === AUTO_MODEL_UI_VALUE;
+      const cleanSandboxModel = isAutoDraft ? "" : draft.cliModel.trim();
       const res = await workspaceRpc<{
         output: string;
         durationMs: number;
@@ -847,7 +849,9 @@ export function PartnerSettingsView({
         roleTitle: draft.roleTitle.trim(),
         systemPrompt: draft.systemPrompt,
         runtimeProviderId: draft.providerId,
-        runtimeModel: draft.cliModel === AUTO_MODEL_UI_VALUE ? "" : draft.cliModel.trim(),
+        runtimeModel: cleanSandboxModel,
+        modelMode: isAutoDraft ? "auto" : (cleanSandboxModel ? "fixed" : "default"),
+        ...(!isAutoDraft && draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
         prompt: clean,
       });
       setSandboxResult(res);
@@ -1016,7 +1020,7 @@ export function PartnerSettingsView({
 
   const baselineDraft = useMemo(
     () => (selectedAgent ? draftFromAgent(selectedAgent, defaultProviderId, externalProviders) : emptyDraft(defaultProviderId, agents.length === 0, externalProviders)),
-    [selectedAgent, defaultProviderId, agents.length],
+    [selectedAgent, defaultProviderId, agents.length, externalProviders],
   );
   const isDirty = creating ? draft.name.trim().length > 0 : !sameDraft(draft, baselineDraft);
 
@@ -1055,6 +1059,7 @@ export function PartnerSettingsView({
         || draft.providerId !== baselineDraft.providerId
         || draft.pinProviderSlot !== baselineDraft.pinProviderSlot
         || draft.cliModel !== baselineDraft.cliModel
+        || draft.reasoningEffort !== baselineDraft.reasoningEffort
       ),
       appearance: !sameMofliConfig(draft.avatarMofli, baselineDraft.avatarMofli),
       prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
@@ -1192,7 +1197,7 @@ export function PartnerSettingsView({
       setCwdMode(restored.defaultCwd.trim() ? "custom" : "isolated");
       lastCustomCwdRef.current = restored.defaultCwd.trim();
     }
-  }, [agents, creating, defaultProviderId, embedded, handleSelectAgent, onClose, selectedAgent]);
+  }, [agents, creating, defaultProviderId, embedded, externalProviders, handleSelectAgent, onClose, selectedAgent]);
 
   const handleSwitchCwdMode = useCallback((nextMode: "isolated" | "custom") => {
     setCwdError(null);

@@ -83,6 +83,7 @@ import {
   type BackupV2Counts,
   type FullBackupRestoreResult,
   type WorkspaceBackupV2IdMaps,
+  buildSyncedAgentRuntimeOverride,
 } from "./workspace-backup-v2.ts";
 
 const BACKUP_SYNC_SETTING_KEY = "backup_sync_config";
@@ -1252,6 +1253,7 @@ export function resolveWorkspaceSyncConflict(
       const existing = store.workspace.listAgents(true).find((a) => a.id === conflict.entityId)
         ?? store.workspace.listAgents(true).find((a) => a.name === String(p.name ?? ""));
       const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
+      const syncedOverride = buildSyncedAgentRuntimeOverride(p, existing?.runtimeOverride);
       store.workspace.upsertAgent({
         ...(existing ? { id: existing.id } : {}),
         ...(existing?.orgId ? { orgId: existing.orgId } : activeOrgId ? { orgId: activeOrgId } : {}),
@@ -1260,7 +1262,7 @@ export function resolveWorkspaceSyncConflict(
         ...(typeof p.description === "string" ? { description: p.description } : {}),
         systemPrompt: String(p.systemPrompt ?? existing?.systemPrompt ?? ""),
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(typeof p.runtimeModel === "string" && p.runtimeModel ? { runtimeOverride: { model: p.runtimeModel } } : {}),
+        ...(syncedOverride ? { runtimeOverride: syncedOverride } : {}),
         ...(cfg.preserveLocalPaths && existing?.defaultCwd ? { defaultCwd: existing.defaultCwd } : {}),
         ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),
         ...(p.executionSafetyMode ? { executionSafetyMode: p.executionSafetyMode as AgentProfile["executionSafetyMode"] } : {}),
@@ -1398,6 +1400,7 @@ export function resolveWorkspaceSyncConflict(
         idx += 1;
       }
       const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
+      const syncedOverride = buildSyncedAgentRuntimeOverride(p);
       store.workspace.upsertAgent({
         ...(activeOrgId ? { orgId: activeOrgId } : {}),
         name: copyName,
@@ -1405,7 +1408,7 @@ export function resolveWorkspaceSyncConflict(
         ...(typeof p.description === "string" ? { description: p.description } : {}),
         systemPrompt: String(p.systemPrompt ?? ""),
         ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(typeof p.runtimeModel === "string" && p.runtimeModel ? { runtimeOverride: { model: p.runtimeModel } } : {}),
+        ...(syncedOverride ? { runtimeOverride: syncedOverride } : {}),
         ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),
         ...(p.executionSafetyMode ? { executionSafetyMode: p.executionSafetyMode as AgentProfile["executionSafetyMode"] } : {}),
         ...(p.memoryMode ? { memoryMode: p.memoryMode as AgentProfile["memoryMode"] } : {}),
