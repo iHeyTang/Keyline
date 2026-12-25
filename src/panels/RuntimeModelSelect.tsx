@@ -285,7 +285,9 @@ function RuntimeModelChoices({
         {filteredModels.map((model) => {
           const isSelected = selectedId === model.id;
           const showIdTag = !builtin && model.displayName.toLowerCase() !== model.id.toLowerCase();
-          const isDefaultTag = Boolean(model.isDefault || (catalog?.configuredDefault && catalog.configuredDefault === model.id));
+          const isDefaultTag = catalog?.configuredDefault
+            ? catalog.configuredDefault === model.id
+            : Boolean(model.isDefault);
           return (
             <button
               key={model.id}
@@ -915,11 +917,11 @@ function RuntimeEngineModelModal({
                       <div className="pp-em-axis-copy">
                         <span className="pp-em-axis-label">{tr("思考深度", "Reasoning Effort")}</span>
                         <span className="pp-em-axis-hint">
-                          {tr("默认沿用当前模型原生设置，可按需锁定档位", "Uses the model's native default; lock a specific level when needed")}
+                          {tr("默认沿用模型原生设置", "Uses the model's native default")}
                         </span>
                       </div>
                       <CapsuleSelect
-                        className="pp-set-select"
+                        className="pp-set-select pp-em-axis-select"
                         variant="compact"
                         aria-label={tr("思考深度", "Reasoning Effort")}
                         selectedLabel={effortOptions.find((o) => o.value === effectivePendingEffort)?.label ?? effortOptions[0]!.label}
@@ -957,17 +959,18 @@ export function RuntimeEngineModelField({
   providerId,
   modelId,
   reasoningEffort = "",
+  showReasoningControl = false,
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
   onChange,
-  onReasoningEffortChange,
   onStaleModel,
 }: {
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
   reasoningEffort?: ReasoningEffortLevel | "";
+  showReasoningControl?: boolean;
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
@@ -977,7 +980,6 @@ export function RuntimeEngineModelField({
     nextPinProviderSlot?: boolean,
     extras?: RuntimeEngineModelExtras,
   ) => void;
-  onReasoningEffortChange?: (nextEffort: ReasoningEffortLevel | "") => void;
   onStaleModel?: (id: string | null) => void;
 }) {
   const { tr, locale } = useI18n();
@@ -1048,8 +1050,11 @@ export function RuntimeEngineModelField({
   const effectiveEffort: ReasoningEffortLevel | "" = reasoningEffort
     ? (clampReasoningEffortForModel(reasoningEffort, selectedEffortSpec.supported) ?? "")
     : "";
+  const effortSummarySuffix = showReasoningControl && effectiveEffort
+    ? tr(" · 思考：{level}", " · Reasoning: {level}", { level: formatReasoningEffortLabel(effectiveEffort, shortLocale) })
+    : "";
   const modelText = selectedProvider
-    ? choice.label
+    ? `${choice.label}${effortSummarySuffix}`
     : tr("选择执行引擎与模型", "Choose a runtime and model");
 
   const isMultiSlot = Boolean(selectedGroup?.hasMultiSlots);
@@ -1127,47 +1132,6 @@ export function RuntimeEngineModelField({
         </div>
       </div>
 
-      {selectedProvider
-        && onReasoningEffortChange
-        && selectedEffortSpec.supported.length > 0 && (() => {
-          const effortOptions = buildEffortSelectOptions({
-            spec: selectedEffortSpec,
-            engineEffort: readProviderReasoningEffort(selectedProvider),
-            locale: shortLocale,
-          });
-          const selectedOpt = effortOptions.find((opt) => opt.value === effectiveEffort) ?? effortOptions[0]!;
-          return (
-            <div className="pp-set-row">
-              <div className="pp-set-copy">
-                <span className="pp-set-label">{tr("思考深度", "Reasoning Effort")}</span>
-                <span className="pp-set-desc">
-                  {tr("默认沿用当前模型原生设置，可按需锁定档位。", "Uses the model's native default; lock a specific level when needed.")}
-                </span>
-              </div>
-              <div className="pp-set-control">
-                <CapsuleSelect
-                  className="pp-set-select"
-                  variant="compact"
-                  aria-label={tr("思考深度", "Reasoning Effort")}
-                  selectedLabel={selectedOpt.label}
-                  value={effectiveEffort}
-                  onChange={(e) => onReasoningEffortChange(e.target.value as ReasoningEffortLevel | "")}
-                >
-                  {effortOptions.map((opt) => (
-                    <option
-                      key={opt.value || "default"}
-                      value={opt.value}
-                      data-description={opt.description}
-                    >
-                      {opt.label}
-                    </option>
-                  ))}
-                </CapsuleSelect>
-              </div>
-            </div>
-          );
-        })()}
-
       {open && (
         <RuntimeEngineModelModal
           open
@@ -1175,7 +1139,7 @@ export function RuntimeEngineModelField({
           providerId={selectedProvider?.id ?? ""}
           modelId={selectedProvider ? modelId : ""}
           reasoningEffort={effectiveEffort}
-          showReasoningControl={Boolean(onReasoningEffortChange)}
+          showReasoningControl={showReasoningControl}
           pinProviderSlot={pinProviderSlot}
           probingCli={probingCli}
           onDiscoverCli={onDiscoverCli}
