@@ -188,6 +188,36 @@ test("Pi shell returns exit/output from project cwd, hands off slow jobs once, c
   assert.equal(finished.length, 1);
 });
 
+test("Pi shell under macOS Seatbelt allows self-owned PTY commands while keeping sensitive paths blocked", {
+  skip: !isMacOsSandboxAvailable(),
+}, async t => {
+  const { issue, store, dir } = setup(t);
+  const deniedDir = join(dir, "..", "pi-pty-denied");
+  mkdirSync(deniedDir, { recursive: true });
+  const secretFile = join(deniedDir, "secret.txt");
+  writeFileSync(secretFile, "PI_TOP_SECRET", "utf8");
+  store.workspace.setWorkspaceSettingJson("os_sandbox_settings", {
+    enabled: true,
+    applyToCliRuntimes: true,
+    protectSensitivePaths: true,
+    extraDeniedPaths: [deniedDir],
+  });
+  const { call } = await issue();
+  const ptyRes = await call("shell", {
+    command: "/usr/bin/script -q /dev/null /bin/sh -c 'echo PI_PTY_OK'",
+  });
+  assert.equal(ptyRes.job.sandboxed, true);
+  assert.equal(ptyRes.job.exitCode, 0, `expected Pi shell PTY to succeed: ${ptyRes.job.tailOutput}`);
+  assert.match(ptyRes.job.tailOutput, /PI_PTY_OK/);
+
+  const deniedRes = await call("shell", {
+    command: `cat "${secretFile}"`,
+  });
+  assert.equal(deniedRes.job.sandboxed, true);
+  assert.notEqual(deniedRes.job.exitCode, 0);
+  assert.doesNotMatch(deniedRes.job.tailOutput, /PI_TOP_SECRET/);
+});
+
 test("project file access is live, scoped and checks hashes, hidden paths, traversal and links", async t => {
   const { dir, issue, callbacks, approvals } = setup(t);
   const { call, names } = await issue({ piHostMode: "automation", piProjectEdit: true, taskId: "fix" });

@@ -346,6 +346,7 @@ export class PiHostTools {
       ? {
           enabled: true,
           safetyMode: effectiveMode,
+          allowPseudoTty: true,
           allowedWriteDirs,
           deniedPaths: sandboxSettings.extraDeniedPaths,
           protectSensitivePaths: sandboxSettings.protectSensitivePaths,

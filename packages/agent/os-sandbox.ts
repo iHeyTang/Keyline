@@ -110,6 +110,14 @@ export interface MacOsSeatbeltProfileOptions {
    * Defaults to false (strict: micro-tools, plugins, read-only inspection, and built-in shell commands).
    */
   allowHostKeychain?: boolean;
+  /**
+   * When true (external CLI/ACP master processes and interactive shell commands),
+   * allows allocating self-owned POSIX pseudo-terminals via `/dev/ptmx` and confines
+   * `/dev/ttys*` access strictly to kernel-issued `com.apple.sandbox.pty` extensions.
+   * Defaults to false (strict: micro-tools, plugins, read-only inspection, and regression
+   * sandboxes cannot allocate PTYs or access any host terminal device).
+   */
+  allowPseudoTty?: boolean;
   networkPolicy?: OsSandboxNetworkPolicy;
   homeDir?: string;
 }
@@ -120,6 +128,8 @@ export interface MacOsSeatbeltProfileOptions {
  * - Explicitly denies reads AND writes on high-value host credential directories (~/.ssh, ~/.aws, Keychains unless `allowHostKeychain`, browser cookies, etc.).
  * - In `readonly` mode, denies all filesystem writes except `/dev/null` and explicit scratch paths.
  * - In `workspace_write` / `approve_high_risk` / `auto_approve`, confines writes to allowed workspace & temp dirs.
+ * - Isolates host terminal devices (`/dev/ttys*`, legacy BSD `/dev/pty*`/`/dev/tty[p-w]*`): denies PTY allocation by default,
+ *   or scopes `/dev/ttys*` access strictly to self-allocated PTYs via `(extension "com.apple.sandbox.pty")` when `allowPseudoTty` is true.
  * - Supports `localhost_only` or `deny` outbound network isolation for micro-tools.
  */
 export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions = {}): string {
@@ -127,6 +137,7 @@ export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions =
   const mode = options.safetyMode ?? "workspace_write";
   const networkPolicy = options.networkPolicy ?? "allow";
   const allowHostKeychain = options.allowHostKeychain === true;
+  const allowPseudoTty = options.allowPseudoTty === true;
 
   const deniedSet = new Set<string>();
   if (options.protectSensitivePaths !== false) {
@@ -213,6 +224,21 @@ export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions =
     for (const dir of writeDirs) {
       lines.push(`(allow file-write* (subpath "${escapeSbplString(dir)}"))`);
     }
+  }
+
+  // Isolate host terminal devices: never allow reading, writing, or ioctl on arbitrary host /dev/ttys*
+  // or legacy BSD PTY nodes. When `allowPseudoTty` is enabled, allow allocating self-owned PTYs via
+  // `/dev/ptmx` and restrict `/dev/ttys*` strictly to kernel-issued `com.apple.sandbox.pty` extensions.
+  if (allowPseudoTty) {
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/ttys[0-9]+$"))');
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/(pty|tty)[p-w][0-9a-f]$"))');
+    lines.push("(allow pseudo-tty)");
+    lines.push('(allow file-read* file-write-data file-ioctl (literal "/dev/ptmx"))');
+    lines.push('(allow file-read* file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))');
+  } else {
+    lines.push('(deny file-read* file-write* file-ioctl (literal "/dev/ptmx"))');
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/ttys[0-9]+$"))');
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/(pty|tty)[p-w][0-9a-f]$"))');
   }
 
   // Always enforce sensitive credential path denial LAST so it overrides earlier broad allows

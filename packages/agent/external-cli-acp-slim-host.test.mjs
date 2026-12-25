@@ -748,6 +748,162 @@ rl.on("line", (line) => {
   assert.equal(agyNativeSandbox.readDenied, "TOP_SECRET_VALUE");
 });
 
+test("AcpLocalAdapter & CliProcessAdapter allow self-owned PTYs inside host Seatbelt (AGY run_command compatibility)", {
+  skip: !isMacOsSandboxAvailable(),
+}, async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "kl-acp-pty-sandbox-");
+  const workspace = join(dir, "workspace");
+  const deniedDir = join(dir, "denied-secrets");
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(deniedDir, { recursive: true });
+  const deniedFile = join(deniedDir, "secret.txt");
+  writeFileSync(deniedFile, "TOP_SECRET_VALUE", "utf8");
+
+  const mockAcp = join(dir, "mock-acp-pty.mjs");
+  writeFileSync(
+    mockAcp,
+    `import { createInterface } from "node:readline";
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const rl = createInterface({ input: process.stdin });
+const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
+rl.on("line", (line) => {
+  if (!line.trim()) return;
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentCapabilities: {} } });
+    return;
+  }
+  if (msg.method === "session/new") {
+    send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "acp-pty-" + process.pid } });
+    return;
+  }
+  if (msg.method === "session/prompt") {
+    const promptText = msg.params?.prompt?.[0]?.text ?? "";
+    const deniedPath = promptText.split("\\n").find((l) => l.startsWith("DENIED:"))?.slice("DENIED:".length) ?? "";
+    const scriptRes = spawnSync("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", "-c", "echo ACP_PTY_OK"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+    let readDenied = "BLOCKED";
+    try {
+      readDenied = readFileSync(deniedPath, "utf8");
+    } catch (err) {
+      readDenied = err.code || err.message;
+    }
+    const payload = {
+      ptyStatus: scriptRes.status,
+      ptyOk: scriptRes.stdout.includes("ACP_PTY_OK"),
+      readDenied,
+    };
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: JSON.stringify(payload) } } },
+    });
+    send({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+  }
+});
+`,
+    "utf8",
+  );
+
+  const acpAdapter = new AcpLocalAdapter();
+  onCleanup(() => acpAdapter.dispose());
+
+  let acpText = "";
+  await acpAdapter.run(
+    {
+      runId: "acp-agy-pty",
+      channelId: "ch-1",
+      agent: { id: "agent:agy", name: "AGY", mcpPolicy: {}, executionSafetyMode: "workspace_write" },
+      provider: {
+        id: "rt:agy",
+        name: "Antigravity CLI",
+        preset: "agy",
+        kind: "acp_local",
+        command: process.execPath,
+        config: { args: [mockAcp] },
+      },
+      cwd: workspace,
+      taskDir: join(dir, "task-acp"),
+      prompt: `DENIED:${deniedFile}`,
+      systemContext: "",
+      attachments: [],
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      executionSafetyMode: "workspace_write",
+      osSandbox: {
+        ...DEFAULT_OS_SANDBOX_SETTINGS,
+        enabled: true,
+        applyToCliRuntimes: true,
+        protectSensitivePaths: true,
+        extraDeniedPaths: [deniedDir],
+      },
+    },
+    (ev) => {
+      if (ev.type === "completed") acpText = ev.finalText;
+    },
+  );
+  const acpRes = JSON.parse(acpText);
+  assert.equal(acpRes.ptyStatus, 0);
+  assert.equal(acpRes.ptyOk, true);
+  assert.notEqual(acpRes.readDenied, "TOP_SECRET_VALUE");
+
+  const mockCli = join(dir, "mock-cli-pty.mjs");
+  writeFileSync(
+    mockCli,
+    `import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+const scriptRes = spawnSync("/usr/bin/script", ["-q", "/dev/null", "/bin/sh", "-c", "echo CLI_PTY_OK"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+let readDenied = "BLOCKED";
+try {
+  readDenied = readFileSync(process.argv[2], "utf8");
+} catch (err) {
+  readDenied = err.code || err.message;
+}
+process.stdout.write(JSON.stringify({ ptyStatus: scriptRes.status, ptyOk: scriptRes.stdout.includes("CLI_PTY_OK"), readDenied }) + "\\n");
+`,
+    "utf8",
+  );
+  const cliAdapter = new CliProcessAdapter();
+  let cliText = "";
+  await cliAdapter.run(
+    {
+      runId: "cli-amp-pty",
+      channelId: "ch-1",
+      agent: { id: "agent:amp", name: "Amp", mcpPolicy: {}, executionSafetyMode: "workspace_write" },
+      provider: {
+        id: "rt:amp",
+        name: "Amp CLI",
+        preset: "amp",
+        kind: "cli_process",
+        command: process.execPath,
+        config: { argsTemplate: [mockCli, deniedFile], promptMode: "stdin", outputMode: "plain_text" },
+      },
+      cwd: workspace,
+      taskDir: join(dir, "task-cli"),
+      prompt: "ping",
+      systemContext: "",
+      attachments: [],
+      timeoutMs: 10_000,
+      signal: new AbortController().signal,
+      executionSafetyMode: "workspace_write",
+      osSandbox: {
+        ...DEFAULT_OS_SANDBOX_SETTINGS,
+        enabled: true,
+        applyToCliRuntimes: true,
+        protectSensitivePaths: true,
+        extraDeniedPaths: [deniedDir],
+      },
+    },
+    (ev) => {
+      if (ev.type === "completed") cliText = ev.finalText;
+    },
+  );
+  const cliRes = JSON.parse(cliText);
+  assert.equal(cliRes.ptyStatus, 0);
+  assert.equal(cliRes.ptyOk, true);
+  assert.notEqual(cliRes.readDenied, "TOP_SECRET_VALUE");
+});
+
 test("CliProcessAdapter respects hostProfile.needsHostOsSandbox for native-sandbox presets and covers multi-slot OAuth dirs", {
   skip: !isMacOsSandboxAvailable(),
 }, async (t) => {

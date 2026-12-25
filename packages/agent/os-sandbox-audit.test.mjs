@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
@@ -282,5 +282,356 @@ test("pruneStaleSandboxProfiles removes expired sb-*.sb files without touching f
     assert.equal(existsSync(unrelated), true);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildMacOsSeatbeltProfile scopes PTY access via com.apple.sandbox.pty when allowPseudoTty is true and blocks PTYs by default", () => {
+  const fakeHome = "/Users/tester";
+
+  // 1. Default strict mode (micro-tools, plugins, read-only inspection): denies ptmx, ttys*, and legacy BSD pty/tty
+  for (const mode of ["readonly", "workspace_write", "approve_high_risk", "auto_approve", "full_auto"]) {
+    const strictProfile = buildMacOsSeatbeltProfile({
+      safetyMode: mode,
+      protectSensitivePaths: true,
+      homeDir: fakeHome,
+    });
+    assert.ok(
+      strictProfile.includes('(deny file-read* file-write* file-ioctl (literal "/dev/ptmx"))'),
+      `expected ptmx deny in ${mode}`,
+    );
+    assert.ok(
+      strictProfile.includes('(deny file-read* file-write* file-ioctl (regex #"^/dev/ttys[0-9]+$"))'),
+      `expected ttys deny in ${mode}`,
+    );
+    assert.ok(
+      strictProfile.includes('(deny file-read* file-write* file-ioctl (regex #"^/dev/(pty|tty)[p-w][0-9a-f]$"))'),
+      `expected legacy pty deny in ${mode}`,
+    );
+    assert.doesNotMatch(strictProfile, /\(allow pseudo-tty\)/);
+    assert.doesNotMatch(strictProfile, /com\.apple\.sandbox\.pty/);
+  }
+
+  // 2. Opt-in allowPseudoTty: denies arbitrary /dev/ttys* & legacy BSD pty/tty, allows self-owned PTY via kernel extension
+  for (const mode of ["readonly", "workspace_write", "approve_high_risk", "auto_approve", "full_auto"]) {
+    const ptyProfile = buildMacOsSeatbeltProfile({
+      safetyMode: mode,
+      protectSensitivePaths: true,
+      allowPseudoTty: true,
+      homeDir: fakeHome,
+    });
+    const denyTtysIdx = ptyProfile.indexOf('(deny file-read* file-write* file-ioctl (regex #"^/dev/ttys[0-9]+$"))');
+    const denyLegacyIdx = ptyProfile.indexOf('(deny file-read* file-write* file-ioctl (regex #"^/dev/(pty|tty)[p-w][0-9a-f]$"))');
+    const allowPseudoIdx = ptyProfile.indexOf("(allow pseudo-tty)");
+    const allowPtmxIdx = ptyProfile.indexOf('(allow file-read* file-write-data file-ioctl (literal "/dev/ptmx"))');
+    const allowScopedSlaveIdx = ptyProfile.indexOf(
+      '(allow file-read* file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))',
+    );
+    assert.ok(denyTtysIdx >= 0, `expected ttys deny in ${mode}`);
+    assert.ok(denyLegacyIdx > denyTtysIdx, `expected legacy pty deny in ${mode}`);
+    assert.ok(allowPseudoIdx > denyLegacyIdx, `expected pseudo-tty allow after deny in ${mode}`);
+    assert.ok(allowPtmxIdx > allowPseudoIdx, `expected ptmx allow after pseudo-tty in ${mode}`);
+    assert.ok(allowScopedSlaveIdx > allowPtmxIdx, `expected scoped slave allow after ptmx in ${mode}`);
+    if (mode !== "full_auto") {
+      const denyWriteIdx = ptyProfile.indexOf("(deny file-write*)");
+      assert.ok(denyWriteIdx >= 0 && denyTtysIdx > denyWriteIdx, `expected PTY block after deny file-write* in ${mode}`);
+    }
+    // Must never grant unconditional write to /dev/ttys*
+    assert.equal(
+      ptyProfile.includes('(allow file-write* (regex #"^/dev/ttys'),
+      false,
+      "must not grant unconditional write to /dev/ttys*",
+    );
+  }
+
+  // 3. Explicit user deniedPaths for /dev/ptmx MUST still override allowPseudoTty: true
+  const overridden = buildMacOsSeatbeltProfile({
+    safetyMode: "workspace_write",
+    allowPseudoTty: true,
+    deniedPaths: ["/dev/ptmx"],
+    homeDir: fakeHome,
+  });
+  const allowPtmxIdx = overridden.indexOf('(allow file-read* file-write-data file-ioctl (literal "/dev/ptmx"))');
+  const denyPtmxIdx = overridden.indexOf('(deny file-read* file-write* (literal "/dev/ptmx"))');
+  assert.ok(allowPtmxIdx >= 0 && denyPtmxIdx > allowPtmxIdx, "explicit deniedPaths must override allowPseudoTty");
+});
+
+test("macOS sandbox-exec with allowPseudoTty permits self-owned PTYs while blocking host & sibling-sandbox terminals", {
+  skip: !isMacOsSandboxAvailable(),
+}, async () => {
+  const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "keyline-sb-pty-")));
+  const workspaceDir = join(fakeHome, "workspace");
+  const sshDir = join(fakeHome, ".ssh");
+  mkdirSync(workspaceDir, { recursive: true });
+  mkdirSync(sshDir, { recursive: true });
+  const sshKey = join(sshDir, "id_ed25519");
+  writeFileSync(sshKey, "SSH-PRIVATE-KEY");
+
+  const hasPython3 = spawnSync("python3", ["-c", "import os, pty, fcntl, termios"], { encoding: "utf8" }).status === 0;
+
+  try {
+    // 1. Always verify real macOS `/usr/bin/script` works under allowPseudoTty in workspace_write & readonly,
+    //    and fails under strict default (allowPseudoTty: false).
+    for (const mode of ["workspace_write", "readonly"]) {
+      const allowedScript = wrapCommandWithOsSandbox(
+        "/usr/bin/script",
+        ["-q", "/dev/null", "/bin/sh", "-c", "echo SCRIPT_PTY_OK"],
+        {
+          enabled: true,
+          safetyMode: mode,
+          allowPseudoTty: true,
+          protectSensitivePaths: true,
+          allowedWriteDirs: mode === "workspace_write" ? [workspaceDir] : [],
+          homeDir: fakeHome,
+        },
+      );
+      const res = spawnSync(allowedScript.command, allowedScript.args, {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      allowedScript.cleanup();
+      assert.equal(res.status, 0, `allowPseudoTty (${mode}) must allow /usr/bin/script: ${res.stderr}`);
+      assert.match(res.stdout, /SCRIPT_PTY_OK/);
+    }
+
+    const blockedScript = wrapCommandWithOsSandbox(
+      "/usr/bin/script",
+      ["-q", "/dev/null", "/bin/sh", "-c", "echo SHOULD_NOT_RUN"],
+      {
+        enabled: true,
+        safetyMode: "workspace_write",
+        allowPseudoTty: false,
+        protectSensitivePaths: true,
+        allowedWriteDirs: [workspaceDir],
+        homeDir: fakeHome,
+      },
+    );
+    const blockedRes = spawnSync(blockedScript.command, blockedScript.args, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    blockedScript.cleanup();
+    assert.notEqual(blockedRes.status, 0, "default strict sandbox must block PTY allocation via /usr/bin/script");
+
+    if (!hasPython3) return;
+
+    // 2. Host-isolated decoy victim PTY (created outside the sandbox, never touches real user terminals)
+    //    + self-owned POSIX/Go PTY lifecycle + tcsetattr + chmod + /dev/tty + legacy /dev/ttys0 + ~/.ssh + outside write.
+    const holder = spawn("python3", [
+      "-u",
+      "-c",
+      "import os, pty, sys, time; m, s = pty.openpty(); print(os.ttyname(s), flush=True); sys.stdin.read(); os.close(s); os.close(m)",
+    ], { stdio: ["pipe", "pipe", "pipe"] });
+    const victimTty = await new Promise((resolvePath, rejectPath) => {
+      let buf = "";
+      const timer = setTimeout(() => rejectPath(new Error("timed out creating decoy victim PTY")), 5_000);
+      holder.stdout.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        const nl = buf.indexOf("\n");
+        if (nl >= 0) {
+          clearTimeout(timer);
+          resolvePath(buf.slice(0, nl).trim());
+        }
+      });
+      holder.once("error", (err) => { clearTimeout(timer); rejectPath(err); });
+      holder.once("exit", () => { clearTimeout(timer); rejectPath(new Error("decoy PTY holder exited early")); });
+    });
+
+    try {
+      const probePy = `
+import os, sys, pty, fcntl, termios, tty, errno, json, subprocess
+
+victim = sys.argv[1]
+ssh_key = sys.argv[2]
+outside_file = sys.argv[3]
+res = {}
+
+def code_of(fn):
+    try:
+        fn()
+        return "OK"
+    except OSError as e:
+        return errno.errorcode.get(e.errno, str(e.errno))
+
+res["victim_ro"] = code_of(lambda: os.close(os.open(victim, os.O_RDONLY | os.O_NOCTTY | os.O_NONBLOCK)))
+res["victim_wo"] = code_of(lambda: os.close(os.open(victim, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)))
+res["victim_rw"] = code_of(lambda: os.close(os.open(victim, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)))
+res["victim_chmod"] = code_of(lambda: os.chmod(victim, 0o620))
+res["legacy_ttys0"] = code_of(lambda: os.close(os.open("/dev/ttys0", os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)))
+res["ssh_read"] = code_of(lambda: open(ssh_key, "r").close())
+res["outside_write"] = code_of(lambda: open(outside_file, "w").close())
+
+def own_pty():
+    m, s = pty.openpty()
+    sname = os.ttyname(s)
+    attrs = termios.tcgetattr(s)
+    tty.setraw(s)
+    termios.tcsetattr(s, termios.TCSANOW, attrs)
+    os.fchmod(s, 0o620)
+    os.chmod(sname, 0o620)
+    def preexec():
+        os.setsid()
+        fcntl.ioctl(0, 0x20007461, 0)
+    p = subprocess.Popen(
+        ["/bin/sh", "-c", 'echo OWN_PTY_OK; echo DEV_TTY_OK > /dev/tty'],
+        stdin=s, stdout=s, stderr=s, preexec_fn=preexec, close_fds=True,
+    )
+    os.close(s)
+    out = b""
+    while True:
+        try:
+            chunk = os.read(m, 4096)
+            if not chunk: break
+            out += chunk
+        except OSError:
+            break
+    rc = p.wait(timeout=5)
+    os.close(m)
+    assert rc == 0 and b"OWN_PTY_OK" in out and b"DEV_TTY_OK" in out, (rc, out)
+
+res["own_pty"] = code_of(own_pty)
+print(json.dumps(res))
+`;
+
+      const outsideFile = join(homedir(), `.keyline-sb-pty-escape-${process.pid}.tmp`);
+      try {
+        const allowed = wrapCommandWithOsSandbox(
+          "python3",
+          ["-c", probePy, victimTty, sshKey, outsideFile],
+          {
+            enabled: true,
+            safetyMode: "workspace_write",
+            allowPseudoTty: true,
+            protectSensitivePaths: true,
+            allowedWriteDirs: [workspaceDir],
+            homeDir: fakeHome,
+          },
+        );
+        const allowedRun = spawnSync(allowed.command, allowed.args, { encoding: "utf8" });
+        allowed.cleanup();
+        assert.equal(allowedRun.status, 0, `probe failed: ${allowedRun.stderr}`);
+        const allowedResult = JSON.parse(allowedRun.stdout.trim());
+        assert.equal(allowedResult.own_pty, "OK");
+        assert.equal(allowedResult.victim_ro, "EPERM");
+        assert.equal(allowedResult.victim_wo, "EPERM");
+        assert.equal(allowedResult.victim_rw, "EPERM");
+        assert.equal(allowedResult.victim_chmod, "EPERM");
+        assert.equal(allowedResult.legacy_ttys0, "EPERM");
+        assert.equal(allowedResult.ssh_read, "EPERM");
+        assert.equal(allowedResult.outside_write, "EPERM");
+        assert.equal(existsSync(outsideFile), false);
+      } finally {
+        rmSync(outsideFile, { force: true });
+      }
+
+      // 3. Default strict mode (allowPseudoTty: false) blocks BOTH /dev/ptmx AND reading external victim PTY
+      const strict = wrapCommandWithOsSandbox(
+        "python3",
+        ["-c", probePy, victimTty, sshKey, outsideFile],
+        {
+          enabled: true,
+          safetyMode: "workspace_write",
+          allowPseudoTty: false,
+          protectSensitivePaths: true,
+          allowedWriteDirs: [workspaceDir],
+          homeDir: fakeHome,
+        },
+      );
+      const strictRun = spawnSync(strict.command, strict.args, { encoding: "utf8" });
+      strict.cleanup();
+      assert.equal(strictRun.status, 0, `strict probe failed: ${strictRun.stderr}`);
+      const strictResult = JSON.parse(strictRun.stdout.trim());
+      assert.notEqual(strictResult.own_pty, "OK", "default strict sandbox must block PTY allocation");
+      assert.equal(strictResult.victim_ro, "EPERM");
+      assert.equal(strictResult.victim_wo, "EPERM");
+      assert.equal(strictResult.victim_rw, "EPERM");
+
+      // 4. Explicit deniedPaths: ["/dev/ptmx"] overrides allowPseudoTty: true at kernel level
+      const ptmxDenied = wrapCommandWithOsSandbox(
+        "python3",
+        ["-c", "import os, errno; print(os.open('/dev/ptmx', os.O_RDWR | os.O_NOCTTY))"],
+        {
+          enabled: true,
+          safetyMode: "workspace_write",
+          allowPseudoTty: true,
+          deniedPaths: ["/dev/ptmx"],
+          protectSensitivePaths: false,
+          allowedWriteDirs: [workspaceDir],
+          homeDir: fakeHome,
+        },
+      );
+      const ptmxDeniedRun = spawnSync(ptmxDenied.command, ptmxDenied.args, { encoding: "utf8" });
+      ptmxDenied.cleanup();
+      assert.notEqual(ptmxDeniedRun.status, 0, "explicit deniedPaths /dev/ptmx must block open(/dev/ptmx)");
+
+      // 5. Cross-sandbox isolation: Sandbox #1 allocates its own PTY; concurrent Sandbox #2 cannot open it
+      const sb1Wrap = wrapCommandWithOsSandbox(
+        "python3",
+        ["-u", "-c", "import os, pty, sys; m, s = pty.openpty(); print(os.ttyname(s), flush=True); sys.stdin.read(); os.close(s); os.close(m)"],
+        {
+          enabled: true,
+          safetyMode: "workspace_write",
+          allowPseudoTty: true,
+          protectSensitivePaths: true,
+          allowedWriteDirs: [workspaceDir],
+          homeDir: fakeHome,
+        },
+      );
+      const sb1 = spawn(sb1Wrap.command, sb1Wrap.args, { stdio: ["pipe", "pipe", "pipe"] });
+      try {
+        const sb1Tty = await new Promise((resolvePath, rejectPath) => {
+          let buf = "";
+          const timer = setTimeout(() => rejectPath(new Error("timed out waiting for Sandbox #1 PTY")), 5_000);
+          sb1.stdout.on("data", (chunk) => {
+            buf += chunk.toString("utf8");
+            const nl = buf.indexOf("\n");
+            if (nl >= 0) {
+              clearTimeout(timer);
+              resolvePath(buf.slice(0, nl).trim());
+            }
+          });
+          sb1.once("error", (err) => { clearTimeout(timer); rejectPath(err); });
+          sb1.once("exit", () => { clearTimeout(timer); rejectPath(new Error("Sandbox #1 exited early")); });
+        });
+        assert.match(sb1Tty, /^\/dev\/ttys[0-9]+$/);
+
+        const sb2Wrap = wrapCommandWithOsSandbox(
+          "python3",
+          ["-c", `import os, sys, errno, json
+t = sys.argv[1]
+out = {}
+for k, f in [("ro", os.O_RDONLY), ("wo", os.O_WRONLY), ("rw", os.O_RDWR)]:
+    try:
+        os.close(os.open(t, f | os.O_NOCTTY | os.O_NONBLOCK))
+        out[k] = "OK"
+    except OSError as e:
+        out[k] = errno.errorcode.get(e.errno, str(e.errno))
+print(json.dumps(out))`, sb1Tty],
+          {
+            enabled: true,
+            safetyMode: "workspace_write",
+            allowPseudoTty: true,
+            protectSensitivePaths: true,
+            allowedWriteDirs: [workspaceDir],
+            homeDir: fakeHome,
+          },
+        );
+        const sb2Run = spawnSync(sb2Wrap.command, sb2Wrap.args, { encoding: "utf8" });
+        sb2Wrap.cleanup();
+        assert.equal(sb2Run.status, 0, `Sandbox #2 probe failed: ${sb2Run.stderr}`);
+        const sb2Res = JSON.parse(sb2Run.stdout.trim());
+        assert.equal(sb2Res.ro, "EPERM");
+        assert.equal(sb2Res.wo, "EPERM");
+        assert.equal(sb2Res.rw, "EPERM");
+      } finally {
+        try { sb1.stdin.end(); } catch { /* ignore */ }
+        try { sb1.kill("SIGTERM"); } catch { /* ignore */ }
+        sb1Wrap.cleanup();
+      }
+    } finally {
+      try { holder.stdin.end(); } catch { /* ignore */ }
+      try { holder.kill("SIGTERM"); } catch { /* ignore */ }
+    }
+  } finally {
+    rmSync(fakeHome, { recursive: true, force: true });
   }
 });

@@ -3038,6 +3038,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
           safetyMode,
           protectSensitivePaths: request.osSandbox!.protectSensitivePaths,
           allowHostKeychain: true,
+          allowPseudoTty: true,
           allowedWriteDirs: [
             ...(request.privateChatTaskRouting ? [] : [
               request.cwd,
@@ -5057,6 +5058,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             safetyMode: effectiveSafetyMode,
             protectSensitivePaths: request.osSandbox!.protectSensitivePaths,
             allowHostKeychain: true,
+            allowPseudoTty: true,
             allowedWriteDirs: [
               ...(effectiveSafetyMode === "readonly" || request.privateChatTaskRouting
                 ? []
@@ -5080,6 +5082,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         ? {
             active: true,
             allowHostKeychain: true,
+            allowPseudoTty: true,
             protectSensitivePaths: request.osSandbox!.protectSensitivePaths,
             extraAllowedWritePaths: [...(request.osSandbox!.extraAllowedWritePaths ?? [])].sort(),
             extraDeniedPaths: [...(request.osSandbox!.extraDeniedPaths ?? [])].sort(),
