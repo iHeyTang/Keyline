@@ -59,6 +59,8 @@ export interface AutonomousWorkStepRowProps {
   entryApprovalsById: ReadonlyMap<string, ApprovalRequest[]>;
   entryDocsById: ReadonlyMap<string, MatterDocument[]>;
   entryWikiReceiptsById?: ReadonlyMap<string, WikiUpdateReceipt[]>;
+  wikiLatestSeqByPath?: ReadonlyMap<string, number>;
+  wikiMatterSeqsByPath?: ReadonlyMap<string, readonly number[]>;
   wikiActionsDisabled?: boolean;
   matterDocs: readonly MatterDocument[];
   artifactsById: ReadonlyMap<string, Artifact>;
@@ -139,6 +141,8 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
   entryApprovalsById,
   entryDocsById,
   entryWikiReceiptsById,
+  wikiLatestSeqByPath,
+  wikiMatterSeqsByPath,
   wikiActionsDisabled,
   matterDocs,
   artifactsById,
@@ -253,9 +257,9 @@ export const AutonomousWorkStepRow = memo(function AutonomousWorkStepRow({
       const list = entryWikiReceiptsById.get(item.entry.id);
       if (list?.length) collected.push(...list);
     }
-    const merged = mergeWikiUpdateReceipts(collected);
+    const merged = mergeWikiUpdateReceipts(collected, wikiLatestSeqByPath, wikiMatterSeqsByPath);
     return merged ? [merged] : [];
-  }, [isTailRow, collapsed, entryWikiReceiptsById, group.rounds]);
+  }, [isTailRow, collapsed, entryWikiReceiptsById, group.rounds, wikiLatestSeqByPath, wikiMatterSeqsByPath]);
 
   const deliverableBody = useMemo(() => {
     if (!isTailRow) return "";

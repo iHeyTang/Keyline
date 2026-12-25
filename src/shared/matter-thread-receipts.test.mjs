@@ -7,7 +7,9 @@ import { classifyMatterTimelineItem } from "./matter-thread-presentation.ts";
 import { buildMatterAutonomousWorkModel } from "./matter-autonomous-work.ts";
 import {
   buildDiffRevisionRanges,
+  buildWikiDiffCacheKey,
   buildWikiReceiptIdentityKey,
+  createWikiDiffLoader,
   interleaveThreadEntriesAndReceipts,
   isMatchingPendingRollbackConflict,
   mergeWikiUpdateReceipts,
@@ -653,7 +655,242 @@ test("buildDiffRevisionRanges splits disjoint revisions to avoid leaking foreign
   );
 });
 
-test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, and CSS wire all hardening contracts", () => {
+test("partial rollback of a later revision on the same file keeps earlier active count, and collapsed chain merge evaluates merged revertability", () => {
+  const { matter, timeline, runsByTask } = makeAutonomousChainFixture();
+  const threadModel = buildMatterThreadModel({
+    matter,
+    timeline,
+    rootRunSummary: runsByTask["root-1"],
+    runsByTask,
+    includeRoot: true,
+  });
+
+  // 1) Round 1 (root-1) writes decisions.md at v3 (H0->H1), Round 2 (f-2) writes decisions.md at v5 (H1->H2).
+  // Before any rollback, Round 1 alone is not latest (v3 != v5), Round 2 is latest (v5 == v5).
+  // Collapsing the chain merges [v3, v5] — the merged receipt MUST remain revertable!
+  const revV3 = makeRev({
+    seq: 3,
+    actorType: "agent",
+    taskId: "root-1",
+    runId: "r-1",
+    createdAt: 4_500,
+    changes: [{
+      id: "wchg:3",
+      revisionId: "wrev:3",
+      projectId: "proj-keyline",
+      seq: 3,
+      relativePath: "wiki/decisions.md",
+      op: "update",
+      fileKind: "markdown",
+      prevBlobHash: "hash-0",
+      nextBlobHash: "hash-1",
+      linesAdded: 4,
+      linesRemoved: 0,
+      byteSize: 512,
+      affectedHeadings: [],
+      createdAt: 4_500,
+    }],
+  });
+  const revV5 = makeRev({
+    seq: 5,
+    actorType: "agent",
+    taskId: "f-2",
+    runId: "r-2",
+    createdAt: 16_500,
+    changes: [{
+      id: "wchg:5",
+      revisionId: "wrev:5",
+      projectId: "proj-keyline",
+      seq: 5,
+      relativePath: "wiki/decisions.md",
+      op: "update",
+      fileKind: "markdown",
+      prevBlobHash: "hash-1",
+      nextBlobHash: "hash-2",
+      linesAdded: 6,
+      linesRemoved: 0,
+      byteSize: 768,
+      affectedHeadings: [],
+      createdAt: 16_500,
+    }],
+  });
+
+  const beforeRollback = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [revV3, revV5],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+  });
+  const r1 = beforeRollback.inlineByEntryId.get("root-report")?.[0];
+  const r2 = beforeRollback.inlineByEntryId.get("followup:f-2")?.[0];
+  assert.ok(r1 && r2);
+  assert.equal(r1.isLatestWikiGroup, false);
+  assert.equal(r2.isLatestWikiGroup, true);
+
+  // Collapsed autonomous chain merge MUST preserve revertability for the combined [v3, v5] set
+  const mergedWithMap = mergeWikiUpdateReceipts(
+    [r1, r2],
+    beforeRollback.latestSeqByPath,
+    beforeRollback.matterSeqsByPath,
+  );
+  assert.equal(mergedWithMap?.isLatestWikiGroup, true);
+  const mergedFallback = mergeWikiUpdateReceipts([r1, r2]);
+  assert.equal(mergedFallback?.isLatestWikiGroup, true);
+
+  // If a curator wrote v4 to wiki/decisions.md in between v3 and v5, merged [v3, v5] is NOT cleanly revertable
+  const revCuratorV4 = makeRev({
+    seq: 4,
+    actorType: "curator",
+    createdAt: 10_200,
+    changes: [{
+      id: "wchg:4",
+      revisionId: "wrev:4",
+      projectId: "proj-keyline",
+      seq: 4,
+      relativePath: "wiki/decisions.md",
+      op: "update",
+      fileKind: "markdown",
+      prevBlobHash: "hash-1",
+      nextBlobHash: "hash-1b",
+      linesAdded: 2,
+      linesRemoved: 0,
+      byteSize: 600,
+      affectedHeadings: [],
+      createdAt: 10_200,
+    }],
+  });
+  const withIntervening = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [revV3, revCuratorV4, revV5],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+  });
+  const mergedIntervening = mergeWikiUpdateReceipts(
+    [
+      withIntervening.inlineByEntryId.get("root-report")[0],
+      withIntervening.inlineByEntryId.get("followup:f-2")[0],
+    ],
+    withIntervening.latestSeqByPath,
+    withIntervening.matterSeqsByPath,
+  );
+  assert.equal(mergedIntervening?.isLatestWikiGroup, false);
+
+  // 2) Reverting ONLY v5 (restoring H2 -> H1) keeps v3 active -> sidebar matterUpdateCount MUST remain 1 (not 0)
+  const revRollbackV5Only = makeRev({
+    seq: 6,
+    actorType: "rollback",
+    rollbackOfSeq: 5,
+    reason: "撤销任务 root-1 的资料库修订（v5）",
+    createdAt: 17_500,
+    changes: [{
+      id: "wchg:6",
+      revisionId: "wrev:6",
+      projectId: "proj-keyline",
+      seq: 6,
+      relativePath: "wiki/decisions.md",
+      op: "update",
+      fileKind: "markdown",
+      prevBlobHash: "hash-2",
+      nextBlobHash: "hash-1",
+      linesAdded: 0,
+      linesRemoved: 6,
+      byteSize: 512,
+      affectedHeadings: [],
+      createdAt: 17_500,
+    }],
+  });
+  const afterPartialRollback = partitionMatterWikiReceipts({
+    projectId: "proj-keyline",
+    revisions: [revV3, revV5, revRollbackV5Only],
+    executedActions: [],
+    entries: threadModel.entries,
+    rootTaskId: matter.task.id,
+    rootRunId: runsByTask["root-1"].runId,
+    runsByTask,
+  });
+  assert.equal(afterPartialRollback.matterUpdateCount, 1);
+  assert.equal(afterPartialRollback.latestMatterSeq, 3);
+  assert.equal(
+    summarizeMatterWikiSidebarBadge({ revisions: [revV3, revV5, revRollbackV5Only], presentation: afterPartialRollback }).matterUpdateCount,
+    1,
+  );
+  assert.equal(
+    summarizeMatterWikiSidebarBadge({ revisions: [revV3, revV5, revRollbackV5Only] }).matterUpdateCount,
+    1,
+  );
+});
+
+test("createWikiDiffLoader completes delayed RPCs after loading state updates without cancelling or getting stuck", async () => {
+  const pendingResolvers = [];
+  const fetchCalls = [];
+  const stateByKey = new Map();
+
+  const fileA = { path: "wiki/decisions.md", firstSeq: 187, lastSeq: 190, seqs: [187, 189, 190], added: 10, removed: 1 };
+  const fileB = { path: "wiki/runbook.md", firstSeq: 191, lastSeq: 191, seqs: [191], added: 4, removed: 0 };
+
+  let loader;
+  loader = createWikiDiffLoader({
+    fetchRange: (params) => {
+      fetchCalls.push(params);
+      return new Promise((resolve) => {
+        pendingResolvers.push({ params, resolve });
+      });
+    },
+    onStateChange: (key, next) => {
+      stateByKey.set(key, next);
+      // Simulate a React re-render triggered by `setState({ loading: true })`:
+      // calling ensureLoaded again while loading must NOT cancel or re-fire RPCs.
+      if (next.loading && key.includes("wiki/decisions.md")) {
+        loader.ensureLoaded({ projectId: "proj-1", file: fileA });
+      }
+    },
+  });
+
+  const keyA = loader.ensureLoaded({ projectId: "proj-1", file: fileA });
+  assert.equal(keyA, buildWikiDiffCacheKey("proj-1", "wiki/decisions.md", buildDiffRevisionRanges([187, 189, 190])));
+  assert.equal(stateByKey.get(keyA)?.loading, true);
+  // Disjoint [187, 189, 190] fires exactly 2 range fetches (not 4 from re-render)
+  assert.equal(fetchCalls.length, 2);
+
+  // Switch to fileB while fileA is still in flight, then switch back to fileA
+  const keyB = loader.ensureLoaded({ projectId: "proj-1", file: fileB });
+  assert.equal(fetchCalls.length, 3);
+  loader.ensureLoaded({ projectId: "proj-1", file: fileA });
+  assert.equal(fetchCalls.length, 3);
+
+  // Resolve delayed RPCs out of order (fileB first, then fileA's two disjoint segments)
+  pendingResolvers[2].resolve({ unified: "@@ -1 +1 @@\n+runbook" });
+  pendingResolvers[1].resolve({ unified: "@@ -1 +1 @@\n+seg2" });
+  pendingResolvers[0].resolve({ unified: "@@ -1 +1 @@\n+seg1" });
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(stateByKey.get(keyA)?.loading, false);
+  assert.deepEqual(stateByKey.get(keyA)?.segments, [
+    { label: "v187", unified: "@@ -1 +1 @@\n+seg1" },
+    { label: "v189 → v190", unified: "@@ -1 +1 @@\n+seg2" },
+  ]);
+  assert.equal(stateByKey.get(keyB)?.loading, false);
+  assert.deepEqual(stateByKey.get(keyB)?.segments, [
+    { label: "v191", unified: "@@ -1 +1 @@\n+runbook" },
+  ]);
+
+  // Dispose ignores late resolutions after unmount
+  const fileC = { path: "wiki/late.md", firstSeq: 192, lastSeq: 192, seqs: [192], added: 1, removed: 0 };
+  const keyC = loader.ensureLoaded({ projectId: "proj-1", file: fileC });
+  assert.equal(stateByKey.get(keyC)?.loading, true);
+  loader.dispose();
+  pendingResolvers[3].resolve({ unified: "@@ -1 +1 @@\n+late" });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(stateByKey.get(keyC)?.loading, true);
+});
+
+test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allowlists, and CSS wire all hardening contracts", () => {
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const autoSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AutonomousWorkGroupRow.tsx"), "utf8");
   const extSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ConversationWikiExtension.tsx"), "utf8");
@@ -661,6 +898,9 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, and CSS 
   const drawerSrc = fs.readFileSync(path.join(repoRoot, "src/panels/ProjectWikiHistoryDrawer.tsx"), "utf8");
   const winSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
   const cssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/styles/desk-workbench-and-rail.css"), "utf8");
+  const engineSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/engine.ts"), "utf8");
+  const remoteWsSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/remote-workspace.ts"), "utf8");
+  const agentRsSrc = fs.readFileSync(path.join(repoRoot, "src-tauri/src/agent.rs"), "utf8");
 
   assert.match(xraySrc, /matterProject\?\.wikiRevision/);
   assert.match(xraySrc, /matterProject\?\.wikiCurating/);
@@ -668,22 +908,37 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, and CSS 
   assert.match(xraySrc, /<MatterWikiStatusDock[\s\S]*?key=\{matter\.task\.id\}/);
   assert.match(xraySrc, /\{!shareSelectMode && \(\s*<MatterWikiStatusDock/);
   assert.match(xraySrc, /wikiActionsDisabled=\{shareSelectMode\}/);
+  assert.match(xraySrc, /wikiLatestSeqByPath=\{wikiPresentation\.latestSeqByPath\}/);
+  assert.match(xraySrc, /wikiMatterSeqsByPath=\{wikiPresentation\.matterSeqsByPath\}/);
   assert.match(xraySrc, /`\$\{matterProjectId\}:\$\{matterId\}`/);
   assert.match(xraySrc, /entryWikiReceiptsById=\{wikiPresentation\.inlineByEntryId\}/);
   assert.match(xraySrc, /matterWikiUpdateCount:\s*wikiSidebarSummary\.matterUpdateCount/);
   assert.match(xraySrc, /hasUnreadAsyncWikiUpdate:\s*wikiSidebarSummary\.hasUnreadAsyncUpdate/);
 
   assert.match(autoSrc, /<InlineTurnWikiReceipts/);
-  assert.match(autoSrc, /mergeWikiUpdateReceipts\(/);
+  assert.match(autoSrc, /mergeWikiUpdateReceipts\(collected, wikiLatestSeqByPath, wikiMatterSeqsByPath\)/);
   assert.match(extSrc, /hasUnreadAsyncWikiUpdate/);
   assert.match(extSrc, /matterWikiUpdateCount/);
 
+  // Dedicated RPC for scoped rollback (prevents old desktop from downgrading to whole-matter rollback)
+  assert.match(receiptSrc, /method:\s*"project_wiki_rollback_revisions"/);
+  assert.doesNotMatch(receiptSrc, /method:\s*"project_wiki_rollback_matter"/);
   assert.match(receiptSrc, /useScopedWikiRollback/);
   assert.match(receiptSrc, /expectedCurrentSeqs/);
-  assert.match(receiptSrc, /buildDiffRevisionRanges/);
+  assert.match(receiptSrc, /createWikiDiffLoader/);
+  assert.doesNotMatch(receiptSrc, /\[activeFile,\s*diffByPath/);
 
+  assert.match(drawerSrc, /method:\s*"project_wiki_rollback_revisions"/);
+  assert.doesNotMatch(drawerSrc, /method:\s*"project_wiki_rollback_matter"/);
   assert.match(drawerSrc, /scope === "matter" && matterId/);
   assert.match(drawerSrc, /handleRevertMatterRevision/);
+  assert.match(drawerSrc, /historyReqSeqRef/);
+  assert.match(drawerSrc, /rollbackReqSeqRef/);
+  assert.match(drawerSrc, /activePendingMatterRevert/);
+
+  assert.match(engineSrc, /case "project_wiki_rollback_revisions":/);
+  assert.match(remoteWsSrc, /"project_wiki_rollback_revisions"/);
+  assert.match(agentRsSrc, /"project_wiki_rollback_revisions"/);
 
   assert.match(winSrc, /sectionRef\.current === "tasks" \|\| !event\.payload\?\.channelId/);
 

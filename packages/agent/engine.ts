@@ -4302,10 +4302,30 @@ export class AgentEngine {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         const matterId = validation(args.matterId, "任务标识", 128);
         const force = args.force === true;
-        const rawSeqs = Array.isArray(args.seqs) ? args.seqs : undefined;
-        const seqs = rawSeqs
-          ? [...new Set(rawSeqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s) && s > 0))].slice(0, 100)
-          : undefined;
+        const res = this.store.wikiVersions.rollbackMatter({
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          matterId,
+          force,
+        });
+        if (res.ok && res.rolledBackPaths.length > 0) {
+          this.store.syncProjectWikiFts(project);
+          this.markProjectWikiMutated(project.id);
+          this.markWorkspaceSyncDirty();
+        }
+        return res;
+      }
+      case "project_wiki_rollback_revisions": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const matterId = validation(args.matterId, "任务标识", 128);
+        const force = args.force === true;
+        const rawSeqs = Array.isArray(args.seqs) ? args.seqs : [];
+        const seqs = [
+          ...new Set(rawSeqs.filter((s): s is number => typeof s === "number" && Number.isInteger(s) && s > 0)),
+        ].slice(0, 100);
+        if (seqs.length === 0) {
+          throw new Error("请提供需要撤销的修订版本号（seqs）。");
+        }
         let expectedCurrentSeqs: Record<string, number> | undefined;
         if (args.expectedCurrentSeqs && typeof args.expectedCurrentSeqs === "object" && !Array.isArray(args.expectedCurrentSeqs)) {
           const parsed: Record<string, number> = {};
@@ -4320,7 +4340,7 @@ export class AgentEngine {
           orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
           project,
           matterId,
-          ...(seqs && seqs.length > 0 ? { seqs } : {}),
+          seqs,
           ...(expectedCurrentSeqs ? { expectedCurrentSeqs } : {}),
           force,
         });

@@ -1888,7 +1888,7 @@ export class ProjectWikiVersionStore {
     const allRevisions = this.listRevisions({
       projectId: params.project.id,
       matterId: params.matterId,
-      limit: 100,
+      limit: 500,
     }).sort((a, b) => a.seq - b.seq);
 
     const requestedSeqs = params.seqs?.length
@@ -1904,12 +1904,19 @@ export class ProjectWikiVersionStore {
 
     const earliestByPath = new Map<string, WikiFileChangeRecord>();
     const latestSeqByPath = new Map<string, number>();
+    const selectedSeqsByPath = new Map<string, Set<number>>();
     for (const rev of revisions) {
       for (const ch of rev.changes) {
         if (!earliestByPath.has(ch.relativePath)) {
           earliestByPath.set(ch.relativePath, ch);
         }
         latestSeqByPath.set(ch.relativePath, Math.max(latestSeqByPath.get(ch.relativePath) ?? 0, rev.seq));
+        let set = selectedSeqsByPath.get(ch.relativePath);
+        if (!set) {
+          set = new Set<number>();
+          selectedSeqsByPath.set(ch.relativePath, set);
+        }
+        set.add(rev.seq);
       }
     }
 
@@ -1919,15 +1926,41 @@ export class ProjectWikiVersionStore {
     const conflicts: WikiMatterRollbackConflict[] = [];
     for (const relPath of touchedPaths) {
       const head = this.getFileHead(params.project.id, relPath);
+      const earliest = earliestByPath.get(relPath)!;
       const matterLast = latestSeqByPath.get(relPath) ?? 0;
+      const selectedForPath = selectedSeqsByPath.get(relPath) ?? new Set<number>();
+
+      // Detect ANY unselected revision of this file after `earliest.seq` — covering both
+      // later edits (`seq > matterLast`) and interleaved edits (`earliest.seq < seq < matterLast`,
+      // e.g. another matter editing the same doc between two selected revisions).
+      const pathChangeRows = this.db
+        .prepare(
+          `SELECT seq FROM wiki_file_changes
+           WHERE project_id = ? AND (relative_path = ? OR old_path = ?) AND seq > ?
+           ORDER BY seq ASC`,
+        )
+        .all(params.project.id, relPath, relPath, earliest.seq) as Array<{ seq: number }>;
+
+      let latestUnselectedSeq = 0;
+      for (const row of pathChangeRows) {
+        const seq = Number(row.seq);
+        if (!selectedForPath.has(seq)) {
+          latestUnselectedSeq = Math.max(latestUnselectedSeq, seq);
+        }
+      }
       if (head && head.latestSeq > matterLast) {
-        const laterRev = this.getRevision(params.project.id, head.latestSeq);
+        latestUnselectedSeq = Math.max(latestUnselectedSeq, head.latestSeq);
+      }
+
+      if (latestUnselectedSeq > 0) {
+        const conflictRev = this.getRevision(params.project.id, latestUnselectedSeq);
+        const currentSeq = head?.latestSeq ?? Math.max(matterLast, latestUnselectedSeq);
         conflicts.push({
           relativePath: relPath,
           matterLastSeq: matterLast,
-          currentSeq: head.latestSeq,
-          laterActorType: laterRev?.actorType,
-          laterMatterId: laterRev?.matterId,
+          currentSeq,
+          laterActorType: conflictRev?.actorType,
+          laterMatterId: conflictRev?.matterId,
         });
       }
     }

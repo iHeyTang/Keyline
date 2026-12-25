@@ -2402,6 +2402,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "project_wiki_diff",
     "project_wiki_rollback",
     "project_wiki_rollback_matter",
+    "project_wiki_rollback_revisions",
     "project_wiki_audit",
     "project_wiki_resolve_proposal",
     "project_wiki_set_protection",

@@ -2209,6 +2209,8 @@ export const MatterXrayView = memo(function MatterXrayView({
         streamReceipts: [],
         matterUpdateCount: 0,
         latestMatterSeq: 0,
+        latestSeqByPath: new Map<string, number>(),
+        matterSeqsByPath: new Map<string, number[]>(),
       };
     }
     const first = historyCursor && timeline.find((ev) => ev.kind === "followup" && ev.taskId === historyCursor);
@@ -3885,6 +3887,8 @@ export const MatterXrayView = memo(function MatterXrayView({
                   entryApprovalsById={entryApprovalsById}
                   entryDocsById={entryDocsById}
                   entryWikiReceiptsById={wikiPresentation.inlineByEntryId}
+                  wikiLatestSeqByPath={wikiPresentation.latestSeqByPath}
+                  wikiMatterSeqsByPath={wikiPresentation.matterSeqsByPath}
                   wikiActionsDisabled={shareSelectMode}
                   matterDocs={matterDocs}
                   artifactsById={artifactsById}

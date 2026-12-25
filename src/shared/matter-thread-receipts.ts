@@ -27,6 +27,99 @@ export interface WikiDiffRevisionRange {
   lastSeq: number;
 }
 
+export interface WikiReceiptDiffSegment {
+  label: string;
+  unified: string;
+}
+
+export interface WikiReceiptDiffState {
+  loading: boolean;
+  segments?: WikiReceiptDiffSegment[];
+  error?: string;
+}
+
+export function buildWikiDiffCacheKey(
+  projectId: string,
+  relativePath: string,
+  ranges: readonly WikiDiffRevisionRange[],
+): string {
+  const rangeSig = ranges.map((r) => `${r.fromRevision}-${r.toRevision}`).join(",");
+  return `${projectId}\u0000${relativePath}\u0000${rangeSig}`;
+}
+
+/**
+ * Manages per-(project, file, revision-ranges) diff fetches outside React effect
+ * state dependencies so writing `loading: true` never triggers effect cleanup or
+ * drops delayed RPC responses.
+ */
+export function createWikiDiffLoader(options: {
+  fetchRange: (params: {
+    projectId: string;
+    relativePath: string;
+    fromRevision: number;
+    toRevision: number;
+  }) => Promise<{ unified: string }>;
+  onStateChange: (key: string, next: WikiReceiptDiffState) => void;
+}) {
+  const states = new Map<string, WikiReceiptDiffState>();
+  let disposed = false;
+
+  return {
+    ensureLoaded(params: {
+      projectId: string;
+      file: MatterWikiReceiptFile;
+    }): string {
+      const ranges = buildDiffRevisionRanges(
+        params.file.seqs ?? [],
+        params.file.firstSeq,
+        params.file.lastSeq,
+      );
+      const key = buildWikiDiffCacheKey(params.projectId, params.file.path, ranges);
+      const existing = states.get(key);
+      if (existing && (existing.loading || existing.segments !== undefined)) {
+        return key;
+      }
+      const loadingState: WikiReceiptDiffState = { loading: true };
+      states.set(key, loadingState);
+      if (!disposed) options.onStateChange(key, loadingState);
+
+      void Promise.all(
+        ranges.map(async (range) => {
+          const res = await options.fetchRange({
+            projectId: params.projectId,
+            relativePath: params.file.path,
+            fromRevision: range.fromRevision,
+            toRevision: range.toRevision,
+          });
+          const label = range.firstSeq < range.lastSeq
+            ? `v${range.firstSeq} → v${range.lastSeq}`
+            : `v${range.lastSeq}`;
+          return { label, unified: res.unified };
+        }),
+      ).then((segments) => {
+        const loadedState: WikiReceiptDiffState = { loading: false, segments };
+        states.set(key, loadedState);
+        if (!disposed) options.onStateChange(key, loadedState);
+      }).catch((err) => {
+        const errorState: WikiReceiptDiffState = {
+          loading: false,
+          error: err instanceof Error ? err.message : String(err),
+        };
+        states.set(key, errorState);
+        if (!disposed) options.onStateChange(key, errorState);
+      });
+
+      return key;
+    },
+    getState(key: string): WikiReceiptDiffState | undefined {
+      return states.get(key);
+    },
+    dispose() {
+      disposed = true;
+    },
+  };
+}
+
 /**
  * Splits a file's revision seqs into contiguous `[fromRevision, toRevision]` segments
  * so merged receipts with unrelated intervening revisions (e.g. v187 + v189 with foreign
@@ -145,6 +238,10 @@ export interface MatterWikiPresentationModel {
   matterUpdateCount: number;
   /** Highest active non-rollback seq in this matter (0 if none or fully rolled back). */
   latestMatterSeq: number;
+  /** Highest revision seq (including rollbacks) observed per file path in this matter. */
+  latestSeqByPath: ReadonlyMap<string, number>;
+  /** Ascending list of all revision seqs observed per file path in this matter. */
+  matterSeqsByPath: ReadonlyMap<string, readonly number[]>;
 }
 
 export interface MatterWikiSidebarSummary {
@@ -192,6 +289,7 @@ function buildWikiUpdateReceiptFromGroup(
   projectId: string | undefined,
   latestSeqByPath: ReadonlyMap<string, number> | number,
   idPrefix = "receipt:wiki",
+  matterSeqsByPath?: ReadonlyMap<string, readonly number[]>,
 ): WikiUpdateReceipt | null {
   if (group.length === 0) return null;
   const sorted = [...group].sort((a, b) => a.seq - b.seq || a.createdAt - b.createdAt);
@@ -201,13 +299,21 @@ function buildWikiUpdateReceiptFromGroup(
   const files = aggregateWikiReceiptFiles(sorted);
   if (files.length === 0 || !effectiveProjectId) return null;
   // A receipt's scoped "撤销" button is enabled only when every file listed in this
-  // receipt is still at the latest revision in the matter (neither superseded by a
-  // later edit nor already reverted by a later rollback of that file).
+  // receipt is still at the latest revision in the matter and has no unselected
+  // intervening revisions within this matter between its earliest and latest seq.
   const isRevertable = typeof latestSeqByPath === "number"
     ? (latestSeqByPath > 0 && lastRev.seq === latestSeqByPath)
     : files.every((f) => {
         const latest = latestSeqByPath.get(f.path) ?? 0;
-        return latest > 0 && f.lastSeq === latest;
+        if (latest <= 0 || f.lastSeq !== latest) return false;
+        const pathSeqs = matterSeqsByPath?.get(f.path);
+        if (pathSeqs && pathSeqs.length > 0) {
+          const selected = new Set(f.seqs ?? [f.firstSeq, f.lastSeq]);
+          for (const seq of pathSeqs) {
+            if (seq >= f.firstSeq && !selected.has(seq)) return false;
+          }
+        }
+        return true;
       });
   return {
     kind: "wiki_update",
@@ -226,15 +332,18 @@ function buildWikiUpdateReceiptFromGroup(
 /**
  * Merges multiple turn-inline wiki update receipts (for example, across rounds of a
  * collapsed autonomous work chain) into a single deduplicated summary receipt.
+ * Evaluates revertability against the merged revision set rather than requiring
+ * every pre-merge individual round receipt to be independently at head.
  */
 export function mergeWikiUpdateReceipts(
   receipts: readonly WikiUpdateReceipt[],
+  latestSeqByPath?: ReadonlyMap<string, number>,
+  matterSeqsByPath?: ReadonlyMap<string, readonly number[]>,
 ): WikiUpdateReceipt | null {
   if (receipts.length === 0) return null;
   if (receipts.length === 1) return receipts[0]!;
   const revByKey = new Map<string, WikiRevisionRecord>();
   let projectId = "";
-  const allRevertable = receipts.every((r) => r.isLatestWikiGroup);
   for (const r of receipts) {
     if (!projectId && r.projectId) projectId = r.projectId;
     for (const rev of r.revisions) {
@@ -243,27 +352,132 @@ export function mergeWikiUpdateReceipts(
   }
   const mergedRevs = [...revByKey.values()].sort((a, b) => a.seq - b.seq || a.createdAt - b.createdAt);
   if (mergedRevs.length === 0) return null;
-  const latestSeqByPath = new Map<string, number>();
-  for (const rev of mergedRevs) {
-    for (const ch of rev.changes) {
-      latestSeqByPath.set(ch.relativePath, Math.max(latestSeqByPath.get(ch.relativePath) ?? 0, rev.seq));
+
+  let resolvedLatestByPath: ReadonlyMap<string, number>;
+  if (latestSeqByPath) {
+    resolvedLatestByPath = latestSeqByPath;
+  } else {
+    // Fallback when caller does not supply matter-wide latestSeqByPath:
+    // a file in the merged receipt is at head if its merged `lastSeq` came from a
+    // source receipt whose `isLatestWikiGroup` was true.
+    const inferredLatest = new Map<string, number>();
+    for (const r of receipts) {
+      if (!r.isLatestWikiGroup) continue;
+      for (const f of r.files) {
+        inferredLatest.set(f.path, Math.max(inferredLatest.get(f.path) ?? 0, f.lastSeq));
+      }
     }
+    resolvedLatestByPath = inferredLatest;
   }
-  const built = buildWikiUpdateReceiptFromGroup(
+
+  return buildWikiUpdateReceiptFromGroup(
     mergedRevs,
     projectId || undefined,
-    allRevertable ? latestSeqByPath : 0,
+    resolvedLatestByPath,
     "receipt:wiki-merged",
+    matterSeqsByPath,
   );
-  return built;
 }
 
-function isRevisionActiveAfterPathRollbacks(
+/**
+ * Determines the exact `(relativePath, seq)` file changes in this matter that have
+ * been undone by subsequent rollback revisions, without over-marking earlier edits
+ * that remain intact when only a later revision of the same document was reverted.
+ */
+function computeRevertedFileChangeKeys(
+  sortedRevs: readonly WikiRevisionRecord[],
+): Set<string> {
+  const reverted = new Set<string>();
+  const activeChangesByPath = new Map<string, Array<{
+    seq: number;
+    prevBlobHash?: string;
+    nextBlobHash?: string;
+  }>>();
+
+  for (const rev of sortedRevs) {
+    if (rev.actorType !== "rollback") {
+      for (const ch of rev.changes) {
+        const list = activeChangesByPath.get(ch.relativePath) ?? [];
+        list.push({
+          seq: rev.seq,
+          prevBlobHash: ch.prevBlobHash,
+          nextBlobHash: ch.nextBlobHash,
+        });
+        activeChangesByPath.set(ch.relativePath, list);
+      }
+      continue;
+    }
+
+    const explicitSeqMatch = rev.reason?.match(/修订[（(]([^）)]+)[）)]/);
+    const explicitSeqSet = new Set(
+      explicitSeqMatch
+        ? explicitSeqMatch[1]!
+            .split(/[、,\s]+/)
+            .map((token) => Number(token.replace(/^v/i, "")))
+            .filter((n) => Number.isInteger(n) && n > 0)
+        : [],
+    );
+    const isFileRestoreToTarget = Boolean(
+      rev.rollbackOfSeq && /(?:恢复至|回滚至)\s*v\d+/.test(rev.reason ?? ""),
+    );
+
+    for (const rbChange of rev.changes) {
+      const prior = activeChangesByPath.get(rbChange.relativePath);
+      if (!prior || prior.length === 0) continue;
+
+      let cutoffIdx = -1;
+
+      if (explicitSeqSet.size > 0) {
+        const idx = prior.findIndex((entry) => explicitSeqSet.has(entry.seq));
+        if (idx >= 0) cutoffIdx = idx;
+      }
+
+      if (cutoffIdx < 0 && rbChange.op === "delete") {
+        cutoffIdx = 0;
+      }
+
+      if (cutoffIdx < 0 && isFileRestoreToTarget && rev.rollbackOfSeq) {
+        const idx = prior.findIndex((entry) => entry.seq > rev.rollbackOfSeq!);
+        cutoffIdx = idx >= 0 ? idx : prior.length;
+      }
+
+      if (cutoffIdx < 0 && rbChange.nextBlobHash) {
+        for (let i = prior.length - 1; i >= 0; i -= 1) {
+          const entry = prior[i]!;
+          if (entry.prevBlobHash && entry.prevBlobHash === rbChange.nextBlobHash) {
+            cutoffIdx = i;
+            break;
+          }
+          if (i < prior.length - 1 && entry.nextBlobHash && entry.nextBlobHash === rbChange.nextBlobHash) {
+            cutoffIdx = i + 1;
+            break;
+          }
+        }
+      }
+
+      if (cutoffIdx < 0) {
+        // Unscoped whole-matter rollback reverts all prior changes of this file in the matter.
+        cutoffIdx = 0;
+      }
+
+      if (cutoffIdx < prior.length) {
+        for (let i = cutoffIdx; i < prior.length; i += 1) {
+          reverted.add(`${rbChange.relativePath}\u0000${prior[i]!.seq}`);
+        }
+        prior.splice(cutoffIdx);
+      }
+    }
+  }
+
+  return reverted;
+}
+
+function isRevisionActiveAfterRollbacks(
   rev: WikiRevisionRecord,
-  latestRollbackSeqByPath: ReadonlyMap<string, number>,
+  revertedFileChangeKeys: ReadonlySet<string>,
 ): boolean {
   if (rev.actorType === "rollback" || rev.changes.length === 0) return false;
-  return rev.changes.some((ch) => rev.seq > (latestRollbackSeqByPath.get(ch.relativePath) ?? 0));
+  return rev.changes.some((ch) => !revertedFileChangeKeys.has(`${ch.relativePath}\u0000${rev.seq}`));
 }
 
 /**
@@ -294,26 +508,17 @@ export function summarizeMatterWikiSidebarBadge(input: {
   if (revisions.length === 0) {
     return { matterUpdateCount: 0, latestAsyncSeq: 0, hasUnreadAsyncUpdate: false };
   }
-  const latestRollbackSeqByPath = new Map<string, number>();
-  for (const rev of revisions) {
-    if (rev.actorType === "rollback") {
-      for (const ch of rev.changes) {
-        latestRollbackSeqByPath.set(
-          ch.relativePath,
-          Math.max(latestRollbackSeqByPath.get(ch.relativePath) ?? 0, rev.seq),
-        );
-      }
-    }
-  }
+  const sortedRevs = [...revisions].sort((a, b) => a.seq - b.seq || a.createdAt - b.createdAt);
+  const revertedFileChangeKeys = computeRevertedFileChangeKeys(sortedRevs);
   let matterUpdateCount = 0;
   let latestAsyncUpdateSeq = 0;
   let latestAsyncAnySeq = 0;
-  for (const rev of revisions) {
+  for (const rev of sortedRevs) {
     const isAsyncCandidate = rev.actorType !== "agent" || (!rev.runId && !rev.taskId);
     if (isAsyncCandidate) {
       latestAsyncAnySeq = Math.max(latestAsyncAnySeq, rev.seq);
     }
-    if (!isRevisionActiveAfterPathRollbacks(rev, latestRollbackSeqByPath)) continue;
+    if (!isRevisionActiveAfterRollbacks(rev, revertedFileChangeKeys)) continue;
     matterUpdateCount += 1;
     if (isAsyncCandidate) {
       latestAsyncUpdateSeq = Math.max(latestAsyncUpdateSeq, rev.seq);
@@ -448,25 +653,23 @@ export function partitionMatterWikiReceipts(input: {
   }
   if (!Number.isFinite(earliestLoadedEntryAt)) earliestLoadedEntryAt = 0;
 
-  const sortedRevs = [...revisions].sort((a, b) => a.createdAt - b.createdAt || a.seq - b.seq);
+  const sortedRevs = [...revisions].sort((a, b) => a.seq - b.seq || a.createdAt - b.createdAt);
   const latestSeqByPath = new Map<string, number>();
-  const latestRollbackSeqByPath = new Map<string, number>();
+  const matterSeqsByPath = new Map<string, number[]>();
   let latestActiveMatterSeq = 0;
   for (const rev of sortedRevs) {
     for (const ch of rev.changes) {
       latestSeqByPath.set(ch.relativePath, Math.max(latestSeqByPath.get(ch.relativePath) ?? 0, rev.seq));
-      if (rev.actorType === "rollback") {
-        latestRollbackSeqByPath.set(
-          ch.relativePath,
-          Math.max(latestRollbackSeqByPath.get(ch.relativePath) ?? 0, rev.seq),
-        );
-      }
+      const seqs = matterSeqsByPath.get(ch.relativePath) ?? [];
+      if (!seqs.includes(rev.seq)) seqs.push(rev.seq);
+      matterSeqsByPath.set(ch.relativePath, seqs);
     }
   }
 
+  const revertedFileChangeKeys = computeRevertedFileChangeKeys(sortedRevs);
   let matterUpdateCount = 0;
   for (const rev of sortedRevs) {
-    if (isRevisionActiveAfterPathRollbacks(rev, latestRollbackSeqByPath)) {
+    if (isRevisionActiveAfterRollbacks(rev, revertedFileChangeKeys)) {
       matterUpdateCount += 1;
       latestActiveMatterSeq = Math.max(latestActiveMatterSeq, rev.seq);
     }
@@ -503,7 +706,13 @@ export function partitionMatterWikiReceipts(input: {
 
   const inlineByEntryId = new Map<string, WikiUpdateReceipt[]>();
   for (const [entryId, entryRevs] of explicitRevsByEntryId) {
-    const receipt = buildWikiUpdateReceiptFromGroup(entryRevs, projectId, latestSeqByPath, "receipt:wiki-inline");
+    const receipt = buildWikiUpdateReceiptFromGroup(
+      entryRevs,
+      projectId,
+      latestSeqByPath,
+      "receipt:wiki-inline",
+      matterSeqsByPath,
+    );
     if (receipt) {
       inlineByEntryId.set(entryId, [receipt]);
     }
@@ -513,7 +722,13 @@ export function partitionMatterWikiReceipts(input: {
   const asyncReceipts: Array<WikiUpdateReceipt | WikiRollbackReceipt> = [];
   let currentAsyncGroup: WikiRevisionRecord[] = [];
   const flushAsyncGroup = () => {
-    const built = buildWikiUpdateReceiptFromGroup(currentAsyncGroup, projectId, latestSeqByPath, "receipt:wiki-async");
+    const built = buildWikiUpdateReceiptFromGroup(
+      currentAsyncGroup,
+      projectId,
+      latestSeqByPath,
+      "receipt:wiki-async",
+      matterSeqsByPath,
+    );
     if (built) asyncReceipts.push(built);
     currentAsyncGroup = [];
   };
@@ -553,7 +768,7 @@ export function partitionMatterWikiReceipts(input: {
     ? asyncReceipts[asyncReceipts.length - 1]
     : undefined;
   const asyncGroupCount = asyncReceipts.reduce(
-    (count, r) => count + (r.kind === "wiki_update" && r.revisions.some((rev) => isRevisionActiveAfterPathRollbacks(rev, latestRollbackSeqByPath)) ? 1 : 0),
+    (count, r) => count + (r.kind === "wiki_update" && r.revisions.some((rev) => isRevisionActiveAfterRollbacks(rev, revertedFileChangeKeys)) ? 1 : 0),
     0,
   );
   const latestAsyncSeq = latestAsyncReceipt
@@ -596,6 +811,8 @@ export function partitionMatterWikiReceipts(input: {
     streamReceipts,
     matterUpdateCount,
     latestMatterSeq: latestActiveMatterSeq,
+    latestSeqByPath,
+    matterSeqsByPath,
   };
 }
 

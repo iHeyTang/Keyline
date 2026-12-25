@@ -4,12 +4,15 @@ import { createPortal } from "react-dom";
 import { Button, Modal } from "../../packages/ui/index.js";
 import {
   buildDiffRevisionRanges,
+  buildWikiDiffCacheKey,
   buildWikiReceiptIdentityKey,
+  createWikiDiffLoader,
   isMatchingPendingRollbackConflict,
   type MatterAsyncWikiStatus,
   type MatterThreadReceipt,
   type MatterWikiReceiptFile,
   type PendingWikiRollbackConflict,
+  type WikiReceiptDiffState,
   type WikiUpdateReceipt,
 } from "../shared/matter-thread-receipts";
 import { getIntlLocale, useI18n } from "../shared/i18n";
@@ -48,6 +51,20 @@ function buildWikiUrl(projectId: string, relativePath: string): string {
   return `keyline://wiki/${encodeURIComponent(projectId)}/${encodedPath}`;
 }
 
+function formatScopedRollbackError(
+  err: unknown,
+  tr: ReturnType<typeof useI18n>["tr"],
+): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (/无法远程执行此操作|未知.*方法|unknown.*method|unsupported|not supported|not allowed/i.test(raw)) {
+    return tr(
+      "当前连接的桌面端版本暂不支持按单条回执精确撤销，请先升级桌面端后再试。",
+      "The connected desktop version does not support scoped receipt revert yet. Please update Keyline Desktop first.",
+    );
+  }
+  return raw;
+}
+
 function useScopedWikiRollback(params: {
   projectId: string;
   matterId: string;
@@ -55,6 +72,7 @@ function useScopedWikiRollback(params: {
   seqs: readonly number[];
   onChanged?: () => void;
 }) {
+  const { tr } = useI18n();
   const { projectId, matterId, receiptId, seqs, onChanged } = params;
   const sortedSeqs = [...new Set(seqs.filter((s) => Number.isInteger(s) && s > 0))].sort((a, b) => a - b);
   const identityKey = buildWikiReceiptIdentityKey({ projectId, matterId, receiptId, seqs: sortedSeqs });
@@ -91,7 +109,7 @@ function useScopedWikiRollback(params: {
     : null;
 
   const runPreflightUndo = async () => {
-    if (undoBusy || !projectId || !matterId) return;
+    if (undoBusy || !projectId || !matterId || sortedSeqs.length === 0) return;
     const reqSeq = ++requestSeqRef.current;
     const capturedIdentity = identityKey;
     const capturedProjectId = projectId;
@@ -102,11 +120,11 @@ function useScopedWikiRollback(params: {
     setStatusError(null);
     try {
       const res = await invoke<MatterRollbackRpcResult>("agent_workspace_rpc", {
-        method: "project_wiki_rollback_matter",
+        method: "project_wiki_rollback_revisions",
         args: {
           projectId: capturedProjectId,
           matterId: capturedMatterId,
-          ...(capturedSeqs.length > 0 ? { seqs: capturedSeqs } : {}),
+          seqs: capturedSeqs,
           force: false,
         },
       });
@@ -129,7 +147,7 @@ function useScopedWikiRollback(params: {
       if (!mountedRef.current || requestSeqRef.current !== reqSeq || identityRef.current !== capturedIdentity) {
         return;
       }
-      setStatusError(err instanceof Error ? err.message : String(err));
+      setStatusError(formatScopedRollbackError(err, tr));
     } finally {
       if (mountedRef.current && requestSeqRef.current === reqSeq && identityRef.current === capturedIdentity) {
         setUndoBusy(false);
@@ -138,7 +156,7 @@ function useScopedWikiRollback(params: {
   };
 
   const runForceRestore = async () => {
-    if (undoBusy || !activeConflict) return;
+    if (undoBusy || !activeConflict || activeConflict.seqs.length === 0) return;
     const reqSeq = ++requestSeqRef.current;
     const capturedIdentity = identityKey;
     const bound = activeConflict;
@@ -150,11 +168,11 @@ function useScopedWikiRollback(params: {
     setStatusError(null);
     try {
       const res = await invoke<MatterRollbackRpcResult>("agent_workspace_rpc", {
-        method: "project_wiki_rollback_matter",
+        method: "project_wiki_rollback_revisions",
         args: {
           projectId: bound.projectId,
           matterId: bound.matterId,
-          ...(bound.seqs.length > 0 ? { seqs: bound.seqs } : {}),
+          seqs: bound.seqs,
           expectedCurrentSeqs,
           force: true,
         },
@@ -178,7 +196,7 @@ function useScopedWikiRollback(params: {
       if (!mountedRef.current || requestSeqRef.current !== reqSeq || identityRef.current !== capturedIdentity) {
         return;
       }
-      setStatusError(err instanceof Error ? err.message : String(err));
+      setStatusError(formatScopedRollbackError(err, tr));
     } finally {
       if (mountedRef.current && requestSeqRef.current === reqSeq && identityRef.current === capturedIdentity) {
         setUndoBusy(false);
@@ -208,55 +226,57 @@ function WikiReceiptDiffModal({
   const { tr } = useI18n();
   const backdropDownRef = useRef(false);
   const [selectedPath, setSelectedPath] = useState<string>(receipt.files[0]?.path ?? "");
-  const [diffByPath, setDiffByPath] = useState<Record<string, {
-    loading: boolean;
-    segments?: Array<{ label: string; unified: string }>;
-    error?: string;
-  }>>({});
+  const [diffByKey, setDiffByKey] = useState<Record<string, WikiReceiptDiffState>>({});
 
   const activeFile: MatterWikiReceiptFile | undefined =
     receipt.files.find((f) => f.path === selectedPath) ?? receipt.files[0];
 
-  useEffect(() => {
-    if (!activeFile) return;
-    const existing = diffByPath[activeFile.path];
-    if (existing && (existing.loading || existing.segments !== undefined || existing.error)) return;
-    let cancelled = false;
-    setDiffByPath((prev) => ({ ...prev, [activeFile.path]: { loading: true } }));
-    const ranges = buildDiffRevisionRanges(activeFile.seqs ?? [], activeFile.firstSeq, activeFile.lastSeq);
-    void Promise.all(
-      ranges.map(async (range) => {
-        const args: Record<string, unknown> = {
-          projectId: receipt.projectId,
-          relativePath: activeFile.path,
-          fromRevision: range.fromRevision,
-          toRevision: range.toRevision,
-        };
-        const res = await invoke<WikiDiffRpcResponse>("agent_workspace_rpc", {
-          method: "project_wiki_diff",
-          args,
-        });
-        const label = range.firstSeq < range.lastSeq
-          ? `v${range.firstSeq} → v${range.lastSeq}`
-          : `v${range.lastSeq}`;
-        return { label, unified: res.unified };
-      }),
-    ).then((segments) => {
-      if (cancelled) return;
-      setDiffByPath((prev) => ({ ...prev, [activeFile.path]: { loading: false, segments } }));
-    }).catch((err) => {
-      if (cancelled) return;
-      setDiffByPath((prev) => ({
-        ...prev,
-        [activeFile.path]: { loading: false, error: err instanceof Error ? err.message : String(err) },
-      }));
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeFile, diffByPath, receipt.projectId]);
+  const activeRanges = activeFile
+    ? buildDiffRevisionRanges(activeFile.seqs ?? [], activeFile.firstSeq, activeFile.lastSeq)
+    : [];
+  const activeDiffKey = activeFile
+    ? buildWikiDiffCacheKey(receipt.projectId, activeFile.path, activeRanges)
+    : "";
 
-  const activeDiff = activeFile ? diffByPath[activeFile.path] : undefined;
+  const activeFileRef = useRef(activeFile);
+  activeFileRef.current = activeFile;
+  const projectIdRef = useRef(receipt.projectId);
+  projectIdRef.current = receipt.projectId;
+  const loaderRef = useRef<ReturnType<typeof createWikiDiffLoader> | null>(null);
+
+  useEffect(() => {
+    const loader = createWikiDiffLoader({
+      fetchRange: (params) =>
+        invoke<WikiDiffRpcResponse>("agent_workspace_rpc", {
+          method: "project_wiki_diff",
+          args: params,
+        }),
+      onStateChange: (key, next) => {
+        setDiffByKey((prev) => ({ ...prev, [key]: next }));
+      },
+    });
+    loaderRef.current = loader;
+    if (activeFileRef.current) {
+      loader.ensureLoaded({
+        projectId: projectIdRef.current,
+        file: activeFileRef.current,
+      });
+    }
+    return () => {
+      loader.dispose();
+      if (loaderRef.current === loader) loaderRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!activeFile || !activeDiffKey) return;
+    loaderRef.current?.ensureLoaded({
+      projectId: receipt.projectId,
+      file: activeFile,
+    });
+  }, [activeDiffKey]);
+
+  const activeDiff = activeDiffKey ? diffByKey[activeDiffKey] : undefined;
   const reasons = [...new Set(receipt.revisions.map((r) => r.reason?.trim()).filter((r): r is string => Boolean(r)))];
   const isAllCurator = receipt.revisions.length > 0 && receipt.revisions.every((r) => r.actorType === "curator");
   const isAllAgent = receipt.revisions.length > 0 && receipt.revisions.every((r) => r.actorType === "agent");
