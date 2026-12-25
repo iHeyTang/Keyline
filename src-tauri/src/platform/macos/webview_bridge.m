@@ -1403,10 +1403,15 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
         if (isActiveVisible) {
             [delegate cancelIdleTimer];
             delegate.detached = NO;
+            BOOL reparented = NO;
             if (wv.superview != superview) {
                 [wv removeFromSuperview];
+                if (!NSEqualRects(wv.frame, targetFrame)) {
+                    wv.frame = targetFrame;
+                }
                 [superview addSubview:wv positioned:NSWindowAbove relativeTo:hostWv];
                 [delegate recoverDocumentIfNeeded];
+                reparented = YES;
             } else {
                 NSArray<NSView *> *subs = superview.subviews;
                 NSUInteger hostIdx = [subs indexOfObject:hostWv];
@@ -1414,14 +1419,19 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
                 if (hostIdx != NSNotFound && wvIdx != NSNotFound && wvIdx < hostIdx) {
                     [wv removeFromSuperview];
                     [superview addSubview:wv positioned:NSWindowAbove relativeTo:hostWv];
+                    reparented = YES;
                 }
-            }
-            if (!NSEqualRects(wv.frame, targetFrame)) {
-                wv.frame = targetFrame;
+                if (!NSEqualRects(wv.frame, targetFrame)) {
+                    wv.frame = targetFrame;
+                }
             }
             keyline_enable_clips_to_bounds(wv);
             wv.hidden = NO;
             wv.alphaValue = 1.0;
+            if (reparented) {
+                [wv setNeedsLayout:YES];
+                [wv setNeedsDisplay:YES];
+            }
         } else {
             if (delegate.detached) continue;
             if (wv.superview != _backstageView) {
