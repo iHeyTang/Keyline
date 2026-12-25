@@ -1,9 +1,15 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
-import { inspectCodeBuddy, logoutCodeBuddy, signInCodeBuddy } from "./codebuddy-control.ts";
+import {
+  inspectCodeBuddy,
+  logoutCodeBuddy,
+  readLocalCodeBuddyAuthStatus,
+  resolveCodeBuddyAuthFilePath,
+  signInCodeBuddy,
+} from "./codebuddy-control.ts";
 import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import { trackChildProcesses } from "./test-child-processes.mjs";
 import { writeMockRuntime } from "./test-runtime-fixture.mjs";
@@ -194,4 +200,71 @@ test("WorkBuddy logout clears signed-in session and reauth forces logout before 
     { type: "control_request", subtype: "logout" },
     { type: "control_request", subtype: "authenticate", methodId: "external", environment: "external" },
   ]);
+});
+
+test("WorkBuddy resolves cross-platform auth paths and reads local credentials read-only without spawning the CLI", async t => {
+  assert.equal(
+    resolveCodeBuddyAuthFilePath({ HOME: "/Users/alice" }, "darwin"),
+    join("/Users/alice", "Library", "Application Support", "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info"),
+  );
+  assert.equal(
+    resolveCodeBuddyAuthFilePath({ HOME: "/c/Users/alice", USERPROFILE: "C:\\Users\\alice" }, "win32"),
+    join("C:\\Users\\alice", "AppData", "Local", "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info"),
+  );
+  assert.equal(
+    resolveCodeBuddyAuthFilePath({ HOME: "/home/alice" }, "linux"),
+    join("/home/alice", ".local", "share", "CodeBuddyExtension", "Data", "Public", "auth", "Tencent-Cloud.coding-copilot.info"),
+  );
+
+  const fix = fixture(t, "ready");
+  const now = 1_800_000_000_000;
+  const authPath = resolveCodeBuddyAuthFilePath(fix.env);
+  assert.equal(readLocalCodeBuddyAuthStatus(fix.env, { nowMs: now }), undefined);
+  assert.equal(readLocalCodeBuddyAuthStatus({ ...fix.env, CODEBUDDY_API_KEY: "sk-test" }, { nowMs: now }), "authenticated");
+  assert.equal(readLocalCodeBuddyAuthStatus({ ...fix.env, CODEBUDDY_AUTH_TOKEN: "tok-test" }, { nowMs: now }), "authenticated");
+
+  // Plaintext active session -> authenticated without spawning codebuddy
+  mkdirSync(dirname(authPath), { recursive: true });
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "u-1" },
+    auth: { accessToken: "jwt-access", refreshToken: "jwt-refresh", expiresAt: now + 60_000, refreshExpiresAt: now + 300_000 },
+  }));
+  assert.equal(readLocalCodeBuddyAuthStatus(fix.env, { nowMs: now }), "authenticated");
+  assert.equal(readLocalCodeBuddyAuthStatus({ ...fix.env, CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" }, { nowMs: now }), undefined);
+
+  const authCheck = await fix.service.checkAuthStatus(fix.provider, true);
+  assert.equal(authCheck.status, "authenticated");
+  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "checkAuthStatus must not spawn codebuddy when local credentials exist");
+
+  // Encrypted field wrappers ($wbEncrypted) are recognized as usable credentials
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "u-1" },
+    auth: {
+      accessToken: { $wbEncrypted: 1, envelope: "enc-payload" },
+      refreshToken: { $wbEncrypted: 1, scheme: "asym-v1", envelope: "enc-refresh" },
+      expiresAt: now - 1000,
+      refreshExpiresAt: now + 60_000,
+    },
+  }));
+  assert.equal(readLocalCodeBuddyAuthStatus(fix.env, { nowMs: now }), "authenticated");
+
+  // Both access and refresh tokens expired -> unauthenticated without spawning
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "u-1" },
+    auth: { accessToken: "jwt-access", refreshToken: "jwt-refresh", expiresAt: now - 2000, refreshExpiresAt: now - 1000 },
+  }));
+  assert.equal(readLocalCodeBuddyAuthStatus(fix.env, { nowMs: now }), "unauthenticated");
+
+  // Logout marker overrides an existing session file -> unauthenticated without spawning
+  writeFileSync(authPath, JSON.stringify({
+    account: { uid: "u-1" },
+    auth: { accessToken: "jwt-access", expiresAt: now + 60_000 },
+  }));
+  writeFileSync(`${authPath}.logged-out`, "logged-out");
+  assert.equal(readLocalCodeBuddyAuthStatus(fix.env, { nowMs: now }), "unauthenticated");
+  const loggedOutCheck = await fix.service.checkAuthStatus(fix.provider, true);
+  assert.equal(loggedOutCheck.status, "unauthenticated");
+  assert.equal(existsSync(fix.provider.config.env.MOCK_BUDDY_TRACE), false, "checkAuthStatus must not spawn codebuddy when logout marker exists");
+
+  rmSync(`${authPath}.logged-out`, { force: true });
 });

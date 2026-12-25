@@ -57,7 +57,7 @@ import {
 } from "./approval-command-inspector.ts";
 import { runCodexViaAppServer } from "./codex-app-server-adapter.ts";
 import { runClaudeStreamControl, trackClaudeContextUsage } from "./claude-stream-adapter.ts";
-import { inspectCodeBuddy } from "./codebuddy-control.ts";
+import { inspectCodeBuddy, readLocalCodeBuddyAuthStatus } from "./codebuddy-control.ts";
 import { isKimiCodeVersion, isLegacyKimiVersion } from "./kimi-control.ts";
 import { isMacOsSandboxAvailable, wrapCommandWithOsSandbox, type MacOsSeatbeltProfileOptions, type OsSandboxSettings } from "./os-sandbox.ts";
 import { resolveRuntimeHostProfile } from "./runtime-host-profile.ts";
@@ -442,9 +442,12 @@ export function resolveExecutable(command: string, extraPaths: readonly string[]
 
 export function probeRuntimeCommand(executable: string, args = ["--version"]): Promise<{ launched: boolean; version?: string }> {
   return new Promise((resolve) => {
-    // Kimi's self-contained binary can take several seconds on first launch.
-    const timeout = /^kimi(?:\.exe|\.cmd)?$/i.test(basename(executable)) ? 8_000 : 3_000;
-    execRuntimeFile(executable, args, { timeout, env: extendedEnv() }, (error, stdout, stderr) => {
+    const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
+    const isCodeBuddy = exeName === "codebuddy" || exeName === "cbc" || exeName === "codebuddy-code";
+    // Kimi's self-contained binary and CodeBuddy's large Node bundle can take several seconds on first launch.
+    const timeout = exeName === "kimi" || (isCodeBuddy && process.platform === "win32") ? 8_000 : 3_000;
+    const probeEnv = extendedEnv(isCodeBuddy ? { CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" } : {});
+    execRuntimeFile(executable, args, { timeout, env: probeEnv }, (error, stdout, stderr) => {
       if (error) {
         // Some CLIs do not support --version. Distinguish a nonzero CLI exit
         // from an OS launch failure, e.g. an invalid Windows executable.
@@ -1347,14 +1350,22 @@ export async function discoverRuntimeModels(
     const env = extendedEnv(providerExtraEnv);
     // Initialization includes the user's model preferences, account restrictions
     // and resolved custom IDs. The list printed by --help can differ from it.
-    const snapshot = executable ? await inspectCodeBuddy(executable, env).catch(() => undefined) : undefined;
+    // When a local session file or logout marker exists, run initialization with
+    // in-memory credentials so model discovery never triggers an immediate
+    // single-use refresh-token rotation that gets aborted when the probe exits.
+    const localAuth = readLocalCodeBuddyAuthStatus(env);
+    const inspectEnv = localAuth !== undefined
+      ? { ...env, CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" }
+      : env;
+    const snapshot = executable ? await inspectCodeBuddy(executable, inspectEnv).catch(() => undefined) : undefined;
+    const authenticated = localAuth !== undefined ? localAuth === "authenticated" : Boolean(snapshot?.authenticated);
     if (snapshot?.models.length) {
       return {
         providerId: provider.id,
         source: "live_cli",
         models: snapshot.models,
         ...(snapshot.currentModelId ? { configuredDefault: snapshot.currentModelId } : {}),
-        ...(!snapshot.authenticated ? { note: "当前为本机模型列表，登录 WorkBuddy 后请刷新以确认账号可用的模型。" } : {}),
+        ...(!authenticated ? { note: "当前为本机模型列表，登录 WorkBuddy 后请刷新以确认账号可用的模型。" } : {}),
       };
     }
     const configDir = env.CODEBUDDY_CONFIG_DIR?.trim() || join(env.HOME || homedir(), ".codebuddy");
@@ -2363,7 +2374,7 @@ export function detectCliInteractiveProtocol(
   executable: string,
   preset?: RuntimePreset,
 ): CliInteractiveProtocol {
-  const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat)$/i, "");
+  const exeName = basename(executable).toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js)$/i, "");
   const effectivePreset = preset && preset !== "custom"
     ? preset
     : (exeName === "agy"
@@ -2392,12 +2403,20 @@ export function detectCliInteractiveProtocol(
   }
 
   const plan = runtimeCommand(executable, ["--help"]);
+  const helpTimeoutMs = effectivePreset === "codebuddy"
+    ? (process.platform === "win32" ? 8_000 : 5_000)
+    : 2_500;
+  // CodeBuddy runs AuthenticationManager.doInitInternal() even on `--help`,
+  // which fires an immediate single-use refresh-token rotation and exits before
+  // persistence finishes. Force in-memory credentials so `--help` never touches
+  // disk sessions or rotates tokens.
+  const helpEnv = extendedEnv(effectivePreset === "codebuddy" ? { CODEBUDDY_CREDENTIALS_IN_MEMORY: "1" } : {});
   const helpRes = spawnSync(plan.executable, plan.args, {
     windowsHide: true,
     windowsVerbatimArguments: plan.windowsVerbatimArguments,
-    timeout: 2_500,
+    timeout: helpTimeoutMs,
     encoding: "utf8",
-    env: extendedEnv(),
+    env: helpEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const helpText = `${helpRes.stdout ?? ""}\n${helpRes.stderr ?? ""}`;
@@ -2421,7 +2440,11 @@ export function detectCliInteractiveProtocol(
     }
   }
 
-  cliInteractiveProtocolCache.set(cacheKey, detected);
+  const timedOut = (helpRes.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT"
+    || (detected === null && helpRes.signal === "SIGTERM");
+  if (!timedOut) {
+    cliInteractiveProtocolCache.set(cacheKey, detected);
+  }
   return detected;
 }
 
@@ -2592,8 +2615,14 @@ export function resolveRuntimeSandboxStateDirs(
     join(home, ".openclaw"),
     join(home, ".workbuddy"),
     join(home, ".trae"),
+    join(home, ".doubao"),
+    join(home, ".iflow"),
+    join(home, ".augment"),
   ]);
   if (process.platform === "darwin") {
+    dirs.add(join(home, "Library", "Application Support", "CodeBuddyExtension"));
+    dirs.add(join(home, "Library", "Application Support", "CodeBuddy"));
+    dirs.add(join(home, "Library", "Application Support", "WorkBuddy"));
     dirs.add(join(home, "Library", "Application Support", "doubao_cli"));
     dirs.add(join(home, "Library", "Application Support", "amazon-q"));
     dirs.add(join(home, "Library", "Application Support", "kiro-cli"));
@@ -2615,6 +2644,11 @@ export function resolveRuntimeSandboxStateDirs(
     extraEnv?.GOOSE_CONFIG_DIR?.trim(),
     extraEnv?.CLINE_DIR?.trim(),
     extraEnv?.KIMI_CODE_HOME?.trim(),
+    extraEnv?.KIMI_INSTALL_DIR?.trim(),
+    extraEnv?.GROK_HOME?.trim(),
+    extraEnv?.AMP_HOME?.trim(),
+    extraEnv?.COPILOT_HOME?.trim(),
+    extraEnv?.PI_CODING_AGENT_DIR?.trim(),
   ];
   for (const dir of envOverrides) {
     if (dir && isAbsolute(dir)) dirs.add(dir);

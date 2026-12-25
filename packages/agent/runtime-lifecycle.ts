@@ -1,5 +1,11 @@
 import { spawnRuntime, windowsNodeCommand, execRuntimeFile } from "./runtime-command.ts";
-import { inspectCodeBuddy, logoutCodeBuddy, signInCodeBuddy, type CodeBuddySite } from "./codebuddy-control.ts";
+import {
+  inspectCodeBuddy,
+  logoutCodeBuddy,
+  readLocalCodeBuddyAuthStatus,
+  signInCodeBuddy,
+  type CodeBuddySite,
+} from "./codebuddy-control.ts";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { checkKimiAuth, isKimiCodeVersion } from "./kimi-control.ts";
 import { checkCopilotAuth } from "./copilot-control.ts";
@@ -273,6 +279,9 @@ export class RuntimeLifecycleService {
   private readonly onProviderUpdated?: () => void;
   private readonly updateCache = new Map<string, { info: RuntimeUpdateInfo; sourceKey?: string }>();
   private readonly authCache = new Map<string, RuntimeAuthStateInfo>();
+  private readonly authInFlight = new Map<string, { providerId: string; promise: Promise<RuntimeAuthStateInfo> }>();
+  private authCacheEpoch = 0;
+  private readonly authProviderEpoch = new Map<string, number>();
   private readonly installJobs = new Map<string, CliInstallProcessHandle<RuntimeInstallJob>>();
   private readonly preparingInstalls = new Set<RuntimePreset>();
   private readonly loginJobs = new Map<string, InternalLoginJob>();
@@ -427,7 +436,29 @@ export class RuntimeLifecycleService {
     }));
   }
 
+  private getAuthEpoch(providerId: string): number {
+    return this.authCacheEpoch + (this.authProviderEpoch.get(providerId) ?? 0);
+  }
+
+  private bumpAuthEpoch(providerId?: string): void {
+    if (providerId) {
+      this.authProviderEpoch.set(providerId, (this.authProviderEpoch.get(providerId) ?? 0) + 1);
+      for (const [key, entry] of this.authInFlight) {
+        if (entry.providerId === providerId) this.authInFlight.delete(key);
+      }
+    } else {
+      this.authCacheEpoch += 1;
+      this.authInFlight.clear();
+    }
+  }
+
+  private setAuthCache(providerId: string, info: RuntimeAuthStateInfo): void {
+    this.bumpAuthEpoch(providerId);
+    this.authCache.set(providerId, info);
+  }
+
   invalidateAuthCache(providerId?: string): void {
+    this.bumpAuthEpoch(providerId);
     if (providerId) {
       this.authCache.delete(providerId);
     } else {
@@ -457,6 +488,57 @@ export class RuntimeLifecycleService {
       return apiKeyState;
     }
 
+    if (provider.available && provider.command && entry?.preset === "codebuddy") {
+      const localStatus = readLocalCodeBuddyAuthStatus(extendedEnv(providerExtraEnv));
+      if (localStatus) {
+        const info: RuntimeAuthStateInfo = {
+          providerId: provider.id,
+          preset: entry.preset,
+          status: localStatus,
+          checkedAt: now,
+        };
+        this.authCache.set(provider.id, info);
+        return info;
+      }
+    }
+
+    const inFlightKey = JSON.stringify([
+      provider.id,
+      Boolean(provider.available),
+      provider.command ?? "",
+      provider.preset ?? "",
+      slotMeta.authMode ?? "",
+      slotMeta.isolatedDir ?? "",
+      Object.entries(providerExtraEnv).sort(([a], [b]) => a.localeCompare(b)),
+    ]);
+    const existingInFlight = this.authInFlight.get(inFlightKey);
+    if (existingInFlight) return existingInFlight.promise;
+
+    const startEpoch = this.getAuthEpoch(provider.id);
+    const promise = this.probeAuthStatus(provider, entry, slotMeta, now)
+      .then(({ info, cacheable }) => {
+        if (cacheable && this.getAuthEpoch(provider.id) === startEpoch) {
+          this.authCache.set(provider.id, info);
+        }
+        return info;
+      })
+      .finally(() => {
+        if (this.authInFlight.get(inFlightKey)?.promise === promise) {
+          this.authInFlight.delete(inFlightKey);
+        }
+      });
+    this.authInFlight.set(inFlightKey, { providerId: provider.id, promise });
+    return promise;
+  }
+
+  private async probeAuthStatus(
+    provider: RuntimeProviderRecord,
+    entry: RuntimeCatalogEntry | undefined,
+    slotMeta: ReturnType<typeof getProviderSlotMeta>,
+    now: number,
+  ): Promise<{ info: RuntimeAuthStateInfo; cacheable: boolean }> {
+    const providerExtraEnv = slotMeta.env;
+
     if (provider.available && provider.command && entry?.preset === "opencode") {
       // OpenCode also provides models without an account. An empty list is not a login requirement.
       const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, entry.preset));
@@ -468,9 +550,10 @@ export class RuntimeLifecycleService {
           if (res.code === 0 && Array.isArray(providers) && providers.length) status = "authenticated";
         } catch { /* Older releases don't support structured output. */ }
       }
-      const info = { providerId: provider.id, preset: entry.preset, status, checkedAt: now };
-      this.authCache.set(provider.id, info);
-      return info;
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status, checkedAt: now },
+        cacheable: true,
+      };
     }
 
     if (provider.available && provider.command && (entry?.preset === "kimi" || entry?.preset === "copilot")) {
@@ -479,59 +562,68 @@ export class RuntimeLifecycleService {
       const status = executable
         ? await check(executable, extendedEnv(providerExtraEnv)).catch(() => "unknown" as const)
         : "unknown";
-      const info = { providerId: provider.id, preset: entry.preset, status, checkedAt: now };
-      this.authCache.set(provider.id, info);
-      return info;
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status, checkedAt: now },
+        cacheable: true,
+      };
     }
 
     if (provider.available && provider.command && entry?.preset === "codebuddy") {
       const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, entry.preset));
       const env = extendedEnv(providerExtraEnv);
       const state = executable ? await inspectCodeBuddy(executable, env).catch(() => undefined) : undefined;
-      const info: RuntimeAuthStateInfo = {
-        providerId: provider.id, preset: entry.preset, checkedAt: now,
-        status: !state ? "unknown" : state.authenticated ? "authenticated" : "unauthenticated",
+      return {
+        info: {
+          providerId: provider.id, preset: entry.preset, checkedAt: now,
+          status: !state ? "unknown" : state.authenticated ? "authenticated" : "unauthenticated",
+        },
+        cacheable: true,
       };
-      this.authCache.set(provider.id, info);
-      return info;
     }
 
     if (!provider.available || !provider.command || !entry?.authSpec?.statusArgs?.length) {
       if (provider.available && slotMeta.authMode === "oauth_isolated" && slotMeta.isolatedDir) {
         const inferred = checkIsolatedOAuthDirCreds(provider.preset ?? entry?.preset, slotMeta.isolatedDir);
-        const info: RuntimeAuthStateInfo = {
+        return {
+          info: {
+            providerId: provider.id,
+            preset: provider.preset,
+            status: inferred,
+            ...(inferred === "unauthenticated" ? { detail: "独立账号尚未登录" } : {}),
+            checkedAt: now,
+          },
+          cacheable: true,
+        };
+      }
+      return {
+        info: {
           providerId: provider.id,
           preset: provider.preset,
-          status: inferred,
-          ...(inferred === "unauthenticated" ? { detail: "独立账号尚未登录" } : {}),
+          status: "unknown",
           checkedAt: now,
-        };
-        this.authCache.set(provider.id, info);
-        return info;
-      }
-      const unknown: RuntimeAuthStateInfo = {
-        providerId: provider.id,
-        preset: provider.preset,
-        status: "unknown",
-        checkedAt: now,
+        },
+        cacheable: true,
       };
-      this.authCache.set(provider.id, unknown);
-      return unknown;
     }
 
     const executable = resolveExecutable(provider.command, extraPathsForCommand(provider.command, provider.preset));
     if (!executable) {
-      const unknown: RuntimeAuthStateInfo = {
-        providerId: provider.id,
-        preset: provider.preset,
-        status: "unknown",
-        checkedAt: now,
+      return {
+        info: {
+          providerId: provider.id,
+          preset: provider.preset,
+          status: "unknown",
+          checkedAt: now,
+        },
+        cacheable: false,
       };
-      return unknown;
     }
 
     if (entry.preset === "amp" && (providerExtraEnv.AMP_API_KEY ?? process.env.AMP_API_KEY)?.trim()) {
-      return { providerId: provider.id, preset: entry.preset, status: "authenticated", checkedAt: now };
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status: "authenticated", checkedAt: now },
+        cacheable: false,
+      };
     }
     const timeout = entry.preset === "doubao" || entry.preset === "qoder" ? 20_000 : AUTH_PROBE_TIMEOUT_MS;
     const res = await runExecFile(executable, entry.authSpec.statusArgs, timeout, providerExtraEnv);
@@ -548,9 +640,10 @@ export class RuntimeLifecycleService {
         }
         if (res.code === 0 && typeof flag === "boolean") status = flag ? "authenticated" : "unauthenticated";
       } catch { /* Incomplete output is not evidence of a login. */ }
-      const info = { providerId: provider.id, preset: entry.preset, status, checkedAt: now };
-      this.authCache.set(provider.id, info);
-      return info;
+      return {
+        info: { providerId: provider.id, preset: entry.preset, status, checkedAt: now },
+        cacheable: true,
+      };
     }
     const parsed = parseAuthStatusOutput(res.code, res.stdout, res.stderr);
     if (entry.preset === "agy" && res.code === 0 && parsed.status === "unknown") parsed.status = "authenticated";
@@ -558,15 +651,16 @@ export class RuntimeLifecycleService {
       parsed.status = "unknown";
       parsed.detail = "无法连接豆包工作，请检查网络和本机访问权限后重试。";
     }
-    const info: RuntimeAuthStateInfo = {
-      providerId: provider.id,
-      preset: provider.preset,
-      status: parsed.status,
-      ...(parsed.detail ? { detail: parsed.detail } : {}),
-      checkedAt: now,
+    return {
+      info: {
+        providerId: provider.id,
+        preset: provider.preset,
+        status: parsed.status,
+        ...(parsed.detail ? { detail: parsed.detail } : {}),
+        checkedAt: now,
+      },
+      cacheable: true,
     };
-    this.authCache.set(provider.id, info);
-    return info;
   }
 
   async checkAuthStatuses(providers: readonly RuntimeProviderRecord[], force = false): Promise<RuntimeAuthStateInfo[]> {
@@ -815,7 +909,7 @@ export class RuntimeLifecycleService {
           lastCheckedAt: Date.now(),
         });
         this.updateCache.delete(saved.id);
-        this.authCache.delete(saved.id);
+        this.invalidateAuthCache(saved.id);
         this.onProviderUpdated?.();
 
         return {
@@ -1001,7 +1095,7 @@ export class RuntimeLifecycleService {
 
     if (preset === "codebuddy") {
       await logoutCodeBuddy(executable, extendedEnv(extraEnv));
-      this.authCache.set(targetProviderId, {
+      this.setAuthCache(targetProviderId, {
         providerId: targetProviderId,
         preset,
         status: "unauthenticated",
@@ -1019,7 +1113,7 @@ export class RuntimeLifecycleService {
       }
       const clearedIsolatedDir = isIsolatedOAuth ? this.clearManagedIsolatedSlotAuth(entry, provider) : false;
       if (res.code === 0 || clearedIsolatedDir) {
-        this.authCache.set(targetProviderId, {
+        this.setAuthCache(targetProviderId, {
           providerId: targetProviderId,
           preset,
           status: "unauthenticated",
@@ -1060,7 +1154,7 @@ export class RuntimeLifecycleService {
 
     if (isIsolatedOAuth) {
       const clearedIsolatedDir = this.clearManagedIsolatedSlotAuth(entry, provider);
-      this.authCache.set(targetProviderId, {
+      this.setAuthCache(targetProviderId, {
         providerId: targetProviderId,
         preset,
         status: "unauthenticated",
@@ -1158,7 +1252,7 @@ export class RuntimeLifecycleService {
         record.status = "succeeded";
         record.finishedAt = Date.now();
         delete record.authUrl;
-        this.authCache.set(record.providerId, {
+        this.setAuthCache(record.providerId, {
           providerId: record.providerId, preset, status: "authenticated", checkedAt: Date.now(),
         });
         this.onProviderUpdated?.();
@@ -1238,7 +1332,7 @@ export class RuntimeLifecycleService {
         if (code === 0) {
           record.status = "succeeded";
           record.finishedAt = Date.now();
-          this.authCache.set(record.providerId, {
+          this.setAuthCache(record.providerId, {
             providerId: record.providerId,
             preset: entry.preset,
             status: "authenticated",
@@ -1369,5 +1463,6 @@ export class RuntimeLifecycleService {
     }
     this.installJobs.clear();
     this.loginJobs.clear();
+    this.authInFlight.clear();
   }
 }
