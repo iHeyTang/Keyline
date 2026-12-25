@@ -15,10 +15,12 @@ import {
   classifyKeylineNativeMcpPermission,
   classifyRuntimePermissionAction,
   classifyPluginTool,
+  expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
-  hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   isFileEditWithinAuthorizedWorkspace,
+  isSensitiveMetadataHost,
   isKeylineOwnedTempTool,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
@@ -483,9 +485,10 @@ export async function runClaudeStreamControl(
       networkHost,
     });
 
-    const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
+    const expandedWritableDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+    const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd, authorizedDirs: expandedWritableDirs }) : undefined;
     const isHighRiskCmd = commandRisk?.level === "high_risk";
-    const manualRemoval = safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
+    const manualRemoval = safetyMode === "auto_approve" && Boolean(command && hasUnsafeShellRemovalForAutoApprove(command, { cwd: request.cwd, authorizedDirs: expandedWritableDirs }));
     const hasRmCommand = manualRemoval || (commandRisk !== undefined && commandRisk.level !== "none");
     const isShellTool = /^(?:bash|shell|terminal)$/i.test(toolName);
     const isFileEditTool = /^(?:edit|write|multiedit|notebookedit)$/i.test(toolName);
@@ -504,7 +507,7 @@ export async function runClaudeStreamControl(
       && Boolean(request.onPermissionRequest)
       && shouldDeferAutoApproveToAiReviewer(`${toolName} ${described.title}`, permissionKind, toolInput, {
         cwd: request.cwd,
-        extraWritableDirs,
+        extraWritableDirs: expandedWritableDirs,
         ...(paths ? { paths } : {}),
         foreignMcp: isForeignMcp,
       });
@@ -514,7 +517,7 @@ export async function runClaudeStreamControl(
       && !isForeignMcp
       && (safetyMode === "auto_approve" || safetyMode === "workspace_write")
       && classified.decision !== "reject"
-      && isFileEditWithinAuthorizedWorkspace(paths ?? [], undefined, request.cwd, extraWritableDirs);
+      && isFileEditWithinAuthorizedWorkspace(paths ?? [], undefined, request.cwd, expandedWritableDirs);
 
     const readOnlyFastAllow = !isKeylineNativeOrPlugin
       && !effectiveUpstreamAutoReviewed
@@ -530,13 +533,15 @@ export async function runClaudeStreamControl(
     const staticAllowable = safetyMode === "auto_approve"
       && !effectiveUpstreamAutoReviewed
       && !isForeignMcp
-      && !isWebFetchTool
       && !manualRemoval
       && !isHighRiskCmd
+      && !isSensitiveMetadataHost(networkHost)
       && classified.decision === "allow"
-      && (inWorkspaceEdit || readOnlyFastAllow || isShellTool);
+      && (inWorkspaceEdit || readOnlyFastAllow || isShellTool || isWebFetchTool);
 
-    const splitNote = isShellTool ? splitNativeQaRemovalRetryNote(command, safetyMode) : undefined;
+    const splitNote = isShellTool
+      ? splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: request.cwd, authorizedDirs: expandedWritableDirs })
+      : undefined;
     if (splitNote) {
       denyMessage = splitNote;
       emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${splitNote}` });

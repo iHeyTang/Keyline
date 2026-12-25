@@ -57,13 +57,13 @@ export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSa
   auto_approve: {
     id: "auto_approve",
     get shortLabel() { return tr("帮我批准", "Auto Review"); },
-    get optionLabel() { return tr("帮我批准（AI 安全审查 + 项目级学习）", "Auto Review (AI safety review + project learning)"); },
-    get description() { return tr("低风险与符合目标的可逆操作自动放行，可沉淀项目级同类放行规则，高危红线始终弹窗确认", "Automatically allows low-risk & goal-aligned reversible ops with project-scoped grants; hard redlines always ask"); },
+    get optionLabel() { return tr("帮我批准（顺畅收菜 · 仅拦截 L0 红线）", "Auto Review (Fast-allow safe ops · L0 redlines only)"); },
+    get description() { return tr("非灾难性开发、测试、Git、同项目/worktree 读写与常规联网自动放行，仅对极窄 L0 不可逆红线及你收敛的边界弹窗", "Automatically runs non-catastrophic dev, test, Git, project/worktree, and routine web ops; only narrow L0 redlines and your tightened boundaries ask"); },
     tone: "auto",
     engineHints: {
-      get codex() { return tr("Codex workspace-write · Keyline 统一安全审查与项目学习", "Codex workspace-write · Unified Keyline safety review & project learning"); },
-      get claude() { return tr("Claude default · Keyline 统一安全审查与项目学习", "Claude default · Unified Keyline safety review & project learning"); },
-      get other() { return tr("Keyline 统一安全审查 · 支持项目级同类放行与动态学习", "Unified Keyline safety review · Supports project grants & adaptive learning"); },
+      get codex() { return tr("Codex workspace-write · Keyline 统一安全审查（极窄 L0 红线）", "Codex workspace-write · Unified Keyline safety review (narrow L0 redlines)"); },
+      get claude() { return tr("Claude default · Keyline 统一安全审查（极窄 L0 红线）", "Claude default · Unified Keyline safety review (narrow L0 redlines)"); },
+      get other() { return tr("Keyline 统一安全审查 · 非 L0 常规操作顺畅放行", "Unified Keyline safety review · Non-L0 routine ops auto-allowed"); },
     },
   },
   full_auto: {

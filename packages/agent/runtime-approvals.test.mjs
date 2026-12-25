@@ -145,13 +145,30 @@ test("auto_approve routes Codex and Claude through Keyline unified approval brai
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf /tmp/demo" }, "auto_approve").decision,
     "allow",
   );
-  // High-risk destructive command, unowned source deletion, extension write, and external send still ask under auto_approve
+  // Non-recursive workspace file deletion passes static auto_approve, while core-dir recursive wipe,
+  // home deletion, force-push, L0 publish/broadcast, and system escalation still ask under auto_approve.
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -f src/App.tsx" }, "auto_approve").decision,
+    "allow",
+  );
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf ~/Documents" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(
-    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -f src/App.tsx" }, "auto_approve").decision,
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf src" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "git push --force origin main" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "npm publish" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "lark-cli im +messages-send --chat-id oc_1 --text hi" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(
@@ -660,7 +677,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0",
       id: "cmd-deny",
       method: "item/commandExecution/requestApproval",
-      params: { kind: "command", threadId: "thr-matter-1", turnId: "t1", itemId: "c1", startedAtMs: Date.now(), environmentId: "local", command: "rm -rf /tmp/foo" },
+      params: { kind: "command", threadId: "thr-matter-1", turnId: "t1", itemId: "c1", startedAtMs: Date.now(), environmentId: "local", command: "rm -rf ~/Documents" },
     });
   } else if (msg.id === "cmd-deny") {
     send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { threadId: "thr-matter-1", turnId: "t1", itemId: "m1", delta: "已跳过被拒绝的命令，继续完成了只读分析。" } });
@@ -700,6 +717,7 @@ rl.on("line", (line) => {
     requestId: "matter-live-approval-1",
     channelId: channel.id,
     assigneeAgentId: agent.id,
+    executionSafetyMode: "workspace_write",
     title: "排查线上状态",
     text: "请先做只读排查",
   });
@@ -2308,7 +2326,7 @@ rl.on("line", (line) => {
         method: "session/request_permission",
         params: {
           toolCall: { toolCallId: "tc-mixed", title: "Run local snapshot check", kind: "execute",
-            rawInput: { CommandLine: "xcodebuild -scheme Demo test; rm -f DemoTests/TempSnapshot.swift" } },
+            rawInput: { CommandLine: "xcodebuild -scheme Demo test; rm -rf src" } },
           options: [
             { optionId: "allow_1", kind: "allow_once" },
             { optionId: "reject_all", kind: "reject_always" },
@@ -2321,7 +2339,7 @@ rl.on("line", (line) => {
       process.stderr.write("mixed QA retry received\\n");
       if (scenario === "mixed_stalls") {
         send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
-      } else if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -f")) {
+      } else if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -rf")) {
         send({
           jsonrpc: "2.0", id: "perm-retry-qa", method: "session/request_permission",
           params: {
@@ -2374,7 +2392,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0", id: "perm-retry-cleanup", method: "session/request_permission",
       params: {
         toolCall: { toolCallId: "tc-retry-cleanup", title: "Clean snapshot test source", kind: "execute",
-          rawInput: { CommandLine: "rm -f DemoTests/TempSnapshot.swift" } },
+          rawInput: { CommandLine: "rm -rf src" } },
         options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
       },
     });
@@ -2462,7 +2480,7 @@ rl.on("line", (line) => {
   }, event => mixedEvents.push(event));
   assert.deepEqual(mixedCallbacks, [
     { command: "xcodebuild -scheme Demo test", staticAllow: true },
-    { command: "rm -f DemoTests/TempSnapshot.swift", staticAllow: false },
+    { command: "rm -rf src", staticAllow: false },
   ]);
   assert.deepEqual(JSON.parse(mixedEvents.find(event => event.type === "completed").finalText), {
     qa: { outcome: "selected", optionId: "allow_1" },

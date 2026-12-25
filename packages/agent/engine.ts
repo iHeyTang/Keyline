@@ -413,13 +413,14 @@ import {
 } from "./os-sandbox.ts";
 import {
   checkShellCommandHardRedline,
+  classifyAutoApproveGate,
+  expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
-  hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   isAlwaysApprovalChoice,
   isHighRiskDestructiveCommand,
   isProjectApprovalChoice,
   isSessionApprovalChoice,
-  isStrictlySafeReadOnlyShellCommand,
   buildRuntimePermissionOptions,
   matchesRuntimeCommandGrantTargets,
   MAX_APPROVAL_SUMMARY_BYTES,
@@ -466,6 +467,7 @@ import {
   checkAdaptivePolicyHardRedline,
   curateAdaptiveApprovalPolicyWithCompleter,
   defaultAdaptiveApprovalPolicyState,
+  extractApprovalActionHints,
   normalizeAdaptiveApprovalPolicyState,
   recordAdaptivePolicyHits,
   selectRelevantAdaptivePolicies,
@@ -1667,7 +1669,7 @@ export class AgentEngine {
                     grantRuleKey: hostGrantKey,
                     grantRuleLabel: `${rawHost} 页面常规交互`,
                     grantRequiredTargets: [hostGrantKey],
-                    grantCanProject: false,
+                    grantCanProject: true,
                     grantCanAlways: false,
                   };
                   if (!permOptions?.length) {
@@ -11735,19 +11737,6 @@ export class AgentEngine {
       ? detail.staticAutoApproveDecision
       : undefined;
 
-    if (input.safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd })) {
-      const onceOptions = input.perm.options?.filter(option => option.id === "accept" || option.id === "decline");
-      return {
-        decision: "ask",
-        detailOverrides: {
-          interceptionReason: "删除目标缺少本轮独占创建的凭据。请核对将删除的文件。",
-          grantCanAlways: false,
-          grantCanProject: false,
-        },
-        ...(onceOptions?.length === 2 ? { optionsOverride: onceOptions } : {}),
-      };
-    }
-
     const now = Date.now();
     const resolvedProj = input.projectMeta
       ?? this.resolveProjectMetaForApproval(undefined, cwd, {
@@ -11757,6 +11746,25 @@ export class AgentEngine {
       });
     const effectiveProjectId = resolvedProj.projectId;
     const effectiveProjectName = resolvedProj.projectName;
+    const authorizedDirs = this.resolveExpandedAuthorizedDirs(cwd, input.authorizedDirs, resolvedProj);
+
+    if (
+      input.safetyMode === "auto_approve"
+      && command
+      && hasUnsafeShellRemovalForAutoApprove(command, { cwd, authorizedDirs })
+    ) {
+      const hardRm = checkShellCommandHardRedline(command, { cwd, authorizedDirs });
+      const onceOptions = input.perm.options?.filter(option => option.id === "accept" || option.id === "decline");
+      return {
+        decision: "ask",
+        detailOverrides: {
+          interceptionReason: hardRm.reason ?? "删除目标超出已授权工作区或涉及核心目录递归删除，请核对将删除的文件。",
+          grantCanAlways: false,
+          grantCanProject: false,
+        },
+        ...(onceOptions?.length === 2 ? { optionsOverride: onceOptions } : {}),
+      };
+    }
 
     const adaptivePolicyState = input.precomputedPolicyMatch?.state ?? this.readAdaptiveApprovalPolicyState();
     const policyMatch = input.precomputedPolicyMatch?.match ?? selectRelevantAdaptivePolicies(
@@ -11774,12 +11782,13 @@ export class AgentEngine {
     );
     const matchedPolicyIds = policyMatch.matchedRules.map((r) => r.id);
 
-    const isHardRedlineCommand = Boolean(command && checkShellCommandHardRedline(command, { cwd }).blocked);
+    const isHardRedlineCommand = Boolean(command && checkShellCommandHardRedline(command, { cwd, authorizedDirs }).blocked);
+    const isHardRedlineGate = isHardRedlineCommand || detail.l0HardRedline === true;
     // When upstream (Codex auto_review / Claude auto) escalated a non-L0 action in auto_approve mode,
     // allow Keyline's personalized second-pass review (project policies + authorizedDirs + originalGoal).
     const allowSecondPassOverride = upstreamAutoReviewed
       && input.safetyMode === "auto_approve"
-      && !isHardRedlineCommand
+      && !isHardRedlineGate
       && !policyMatch.hasTightenMatch;
 
     const eligibility = checkAutoReviewEligibility({
@@ -11861,7 +11870,7 @@ export class AgentEngine {
       }
     };
 
-    if (cached && cached.expiresAt > now && !policyMatch.hasTightenMatch && !isHardRedlineCommand) {
+    if (cached && cached.expiresAt > now && !policyMatch.hasTightenMatch && !isHardRedlineGate) {
       recordPolicyHits();
       this.store.event(input.runId, "cli_log", {
         stream: "stderr",
@@ -11902,12 +11911,12 @@ export class AgentEngine {
       { allowKeylineFallback: true },
     );
     if (quickCandidates.length === 0) {
-      return staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch && !upstreamAutoReviewed && !isHardRedlineCommand
+      return staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch && !upstreamAutoReviewed && !isHardRedlineGate
         ? { decision: "approved" }
         : { decision: "ask" };
     }
     if (healthyQuickRuntimes.length === 0) {
-      if (staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch && !upstreamAutoReviewed && !isHardRedlineCommand) {
+      if (staticAutoApproveDecision === "allow" && !policyMatch.hasTightenMatch && !upstreamAutoReviewed && !isHardRedlineGate) {
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
           line: "[auto-approve] AI 安全审查冷却中，按本地安全基线即时放行",
@@ -11937,17 +11946,6 @@ export class AgentEngine {
     let pickedProviderName = healthyQuickRuntimes[0]!.provider.name;
     let pickedModel = healthyQuickRuntimes[0]!.model;
 
-    const home = homedir();
-    const runtimeArtifactDirs = [
-      join(home, ".gemini", "antigravity-cli", "brain"),
-      join(home, ".gemini", "antigravity", "brain"),
-    ].filter((d) => existsSync(d));
-    const authorizedDirs = [...new Set([
-      ...(input.authorizedDirs ?? []),
-      ...(resolvedProj.defaultCwd ? [resolvedProj.defaultCwd] : []),
-      ...(resolvedProj.referencePaths ?? []),
-      ...runtimeArtifactDirs,
-    ].map((d) => d.trim()).filter(Boolean))];
     const authorizedEphemeralSecrets = this.listAuthorizedEphemeralSecrets(input.sessionScopeKey, now);
     const localScriptEvidence = command
       ? collectLocalScriptEvidenceForCommand(command, { cwd, authorizedDirs, now })
@@ -12013,15 +12011,17 @@ export class AgentEngine {
 
       // Hard code-level enforcement: a `require_ask` adaptive tighten rule or L0 hard redline
       // can NEVER be bypassed even if the AI reviewer mistakenly outputs `decision: "allow"`.
-      const effectiveReview = review.decision === "allow" && (policyMatch.hasTightenMatch || isHardRedlineCommand)
+      const effectiveReview = review.decision === "allow" && (policyMatch.hasTightenMatch || isHardRedlineGate)
         ? {
             ...review,
             decision: "ask" as const,
             outcome: "ai_escalated" as const,
-            riskLevel: isHardRedlineCommand ? ("high" as const) : ("medium" as const),
+            riskLevel: isHardRedlineGate ? ("high" as const) : ("medium" as const),
             reversible: false,
-            reason: isHardRedlineCommand
-              ? (checkShellCommandHardRedline(command, { cwd }).reason ?? "命中高危安全红线，必须人工确认。")
+            reason: isHardRedlineGate
+              ? ((command ? checkShellCommandHardRedline(command, { cwd, authorizedDirs }).reason : undefined)
+                ?? (typeof detail.l0HardRedlineReason === "string" ? detail.l0HardRedlineReason : undefined)
+                ?? "命中高危安全红线，必须人工确认。")
               : "遵循用户动态收敛偏好，该类操作必须人工确认。",
           }
         : review;
@@ -12128,9 +12128,16 @@ export class AgentEngine {
           };
         }
         let optionsOverride: DecisionOption[] | undefined;
-        if (effectiveReview.outcome === "nuclear_veto" || effectiveReview.riskLevel === "high" || isHardRedlineCommand) {
+        if (effectiveReview.outcome === "nuclear_veto" || effectiveReview.riskLevel === "high" || isHardRedlineGate) {
           detailOverrides.grantCanAlways = false;
-          detailOverrides.grantCanProject = false;
+          if (
+            input.perm.actionKind !== "external_send"
+            || isBrowserInputTool
+            || effectiveReview.outcome === "nuclear_veto"
+            || isHardRedlineGate
+          ) {
+            detailOverrides.grantCanProject = false;
+          }
           if (input.perm.options?.length && (input.perm.actionKind !== "external_send" || isBrowserInputTool)) {
             const clamped = input.perm.options.filter((opt) => opt.id === "accept" || opt.id === "decline");
             if (clamped.length >= 2) optionsOverride = clamped;
@@ -12152,7 +12159,7 @@ export class AgentEngine {
         && staticAutoApproveDecision === "allow"
         && !policyMatch.hasTightenMatch
         && !upstreamAutoReviewed
-        && !isHardRedlineCommand
+        && !isHardRedlineGate
       ) {
         this.store.event(input.runId, "cli_log", {
           stream: "stderr",
@@ -14722,6 +14729,7 @@ export class AgentEngine {
     ctx?: {
       projectId?: string;
       cwd?: string;
+      authorizedDirs?: readonly string[];
       runId?: string;
       agent?: AgentProfile;
       taskId?: string;
@@ -14732,12 +14740,13 @@ export class AgentEngine {
     if (detail.requestType === "mcp_elicitation") return undefined;
     const command = typeof detail.command === "string" ? detail.command : "";
     const cwd = (typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined) ?? ctx?.cwd;
+    const riskOpts = { cwd, authorizedDirs: ctx?.authorizedDirs };
     if (
       command
       && (
-        checkShellCommandHardRedline(command, { cwd }).blocked
-        || isHighRiskDestructiveCommand(command, { cwd })
-        || (safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd }))
+        checkShellCommandHardRedline(command, riskOpts).blocked
+        || isHighRiskDestructiveCommand(command, riskOpts)
+        || (safetyMode === "auto_approve" && hasUnsafeShellRemovalForAutoApprove(command, riskOpts))
       )
     ) {
       return undefined;
@@ -14823,22 +14832,25 @@ export class AgentEngine {
       detailOverrides?: Record<string, unknown>;
       projectMeta: { projectId?: string; projectName?: string };
       cwd?: string;
+      authorizedDirs?: readonly string[];
     },
   ): DecisionOption[] | undefined {
     if (!options || options.length === 0) return options;
     if (!ctx.projectMeta.projectId || !ctx.projectMeta.projectName) return options;
     const mergedDetail = { ...ctx.perm.detail, ...(ctx.detailOverrides ?? {}) };
     if (mergedDetail.requestType === "mcp_elicitation" || mergedDetail.requestType === "user_input") return options;
+    if (mergedDetail.l0HardRedline === true) return options;
     const grantKey = typeof mergedDetail.grantRuleKey === "string" ? mergedDetail.grantRuleKey.trim() : "";
     if (!grantKey || mergedDetail.grantCanProject === false) return options;
     const command = typeof mergedDetail.command === "string" ? mergedDetail.command : "";
-    if (command && (checkShellCommandHardRedline(command, { cwd: ctx.cwd }).blocked || isHighRiskDestructiveCommand(command, { cwd: ctx.cwd }))) {
+    const riskOpts = { cwd: ctx.cwd, authorizedDirs: ctx.authorizedDirs };
+    if (command && (checkShellCommandHardRedline(command, riskOpts).blocked || isHighRiskDestructiveCommand(command, riskOpts))) {
       return options;
     }
     const aiReview = mergedDetail.aiAutoReview && typeof mergedDetail.aiAutoReview === "object"
       ? (mergedDetail.aiAutoReview as Record<string, unknown>)
       : undefined;
-    if (aiReview?.outcome === "nuclear_veto" || aiReview?.riskLevel === "high") {
+    if (aiReview?.outcome === "nuclear_veto" || (aiReview?.riskLevel === "high" && ctx.perm.actionKind !== "external_send")) {
       return options;
     }
     // If options were already explicitly clamped to 2 choices [accept, decline] without accept_session,
@@ -14871,6 +14883,31 @@ export class AgentEngine {
     return next;
   }
 
+  private resolveExpandedAuthorizedDirs(
+    cwd?: string,
+    baseDirs?: readonly string[],
+    projMeta?: { defaultCwd?: string; referencePaths?: readonly string[] },
+  ): string[] {
+    const home = homedir();
+    const runtimeArtifactDirs = [
+      join(home, ".gemini", "antigravity-cli", "brain"),
+      join(home, ".gemini", "antigravity", "brain"),
+    ].filter((d) => existsSync(d));
+    const worktreeRepoRoot = cwd
+      ? (() => {
+          const common = linkedWorktreeMetadata(cwd);
+          return common ? dirname(common) : undefined;
+        })()
+      : undefined;
+    return expandAuthorizedDirsForWorktrees(cwd, [
+      ...(baseDirs ?? []),
+      ...(projMeta?.defaultCwd ? [projMeta.defaultCwd] : []),
+      ...(projMeta?.referencePaths ?? []),
+      ...(worktreeRepoRoot ? [worktreeRepoRoot] : []),
+      ...runtimeArtifactDirs,
+    ]);
+  }
+
   private async executeRuntimePermissionGate(input: {
     perm: RuntimePermissionRequest;
     safetyMode?: ExecutionSafetyMode;
@@ -14895,26 +14932,40 @@ export class AgentEngine {
     const cwd = typeof input.perm.detail.cwd === "string" && input.perm.detail.cwd.trim()
       ? input.perm.detail.cwd.trim()
       : input.fallbackCwd;
-    const splitNote = splitNativeQaRemovalRetryNoteForToolInput(
-      input.perm.detail,
-      input.safetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE,
-      { cwd },
-    );
-    if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
-
-    const sessionScopeKey = input.rootTaskId ? `matter:${input.rootTaskId}` : `channel:${input.channelId}`;
     const projMeta = this.resolveProjectMetaForApproval(undefined, cwd, {
       taskId: input.taskId,
       rootTaskId: input.rootTaskId,
       runId: input.runId,
       channelId: input.channelId,
     });
+    const expandedAuthorizedDirs = this.resolveExpandedAuthorizedDirs(cwd, input.authorizedDirs, projMeta);
+    const splitNote = splitNativeQaRemovalRetryNoteForToolInput(
+      input.perm.detail,
+      input.safetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE,
+      { cwd, authorizedDirs: expandedAuthorizedDirs },
+    );
+    if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
+
+    const sessionScopeKey = input.rootTaskId ? `matter:${input.rootTaskId}` : `channel:${input.channelId}`;
 
     // Precedence step 1: Check adaptive `require_ask` tightening BEFORE persisted/project/session grants!
     const adaptiveState = this.readAdaptiveApprovalPolicyState();
     const command = typeof input.perm.detail.command === "string" ? input.perm.detail.command.trim() : undefined;
     const toolName = typeof input.perm.detail.toolName === "string" ? input.perm.detail.toolName.trim() : undefined;
     const networkHost = typeof input.perm.detail.networkHost === "string" ? input.perm.detail.networkHost.trim() : undefined;
+    const requestType = typeof input.perm.detail.requestType === "string" ? input.perm.detail.requestType : undefined;
+    const mcpApprovalKind = typeof input.perm.detail.mcpApprovalKind === "string" ? input.perm.detail.mcpApprovalKind : undefined;
+    const paths = Array.isArray(input.perm.detail.paths)
+      ? input.perm.detail.paths.filter((p): p is string => typeof p === "string" && Boolean(p.trim())).map((p) => p.trim())
+      : undefined;
+    const grantRoot = typeof input.perm.detail.grantRoot === "string" && input.perm.detail.grantRoot.trim()
+      ? input.perm.detail.grantRoot.trim()
+      : undefined;
+    const isForeignMcp = Boolean(
+      toolName === "external_mcp_call"
+      || (typeof input.perm.detail.mcpServerName === "string" && input.perm.detail.mcpServerName.trim().toLowerCase() !== "keyline")
+      || (toolName && /^mcp__([a-z0-9_-]+)__/i.test(toolName) && !/^mcp__keyline__/i.test(toolName)),
+    );
     const policyMatch = selectRelevantAdaptivePolicies(adaptiveState, {
       actionKind: input.perm.actionKind,
       projectId: projMeta.projectId,
@@ -14925,11 +14976,13 @@ export class AgentEngine {
       networkHost: networkHost || undefined,
     });
 
+    let gatePerm = input.perm;
     if (!policyMatch.hasTightenMatch) {
       const autoApproved = this.matchAutoApprovedMcpElicitation(input.perm, sessionScopeKey)
         ?? this.matchAutoApprovedRuntimeCommandGrant(input.perm, sessionScopeKey, input.safetyMode, {
           projectId: projMeta.projectId,
           cwd,
+          authorizedDirs: expandedAuthorizedDirs,
           runId: input.runId,
           agent: input.agent,
           taskId: input.taskId,
@@ -14940,21 +14993,89 @@ export class AgentEngine {
         return { status: "approved", chosenOptionId: "accept" };
       }
       if (
-        (input.safetyMode === "auto_approve" || input.safetyMode === "workspace_write")
+        input.safetyMode === "workspace_write"
         && !networkHost
         && input.perm.detail?.inWorkspaceEdit === true
       ) {
         return { status: "approved", chosenOptionId: "accept" };
       }
-      if (
-        input.safetyMode === "auto_approve"
-        && !networkHost
-        && command
-        && input.perm.actionKind !== "external_send"
-        && isStrictlySafeReadOnlyShellCommand(command)
-        && !hasUnownedShellRemoval(command, { cwd })
-      ) {
-        return { status: "approved", chosenOptionId: "accept" };
+      if (input.safetyMode === "auto_approve") {
+        const ephemeralSecretPaths = this.listAuthorizedEphemeralSecrets(sessionScopeKey).map((s) => s.path);
+        const gateVerdict = classifyAutoApproveGate({
+          actionKind: input.perm.actionKind,
+          requestType,
+          mcpApprovalKind,
+          command,
+          cwd,
+          authorizedDirs: expandedAuthorizedDirs,
+          authorizedEphemeralSecrets: ephemeralSecretPaths,
+          paths,
+          grantRoot,
+          networkHost,
+          toolName,
+          title: input.perm.title,
+          elementLabel: typeof input.perm.detail.elementLabel === "string" ? input.perm.detail.elementLabel : undefined,
+          submit: input.perm.detail.submit === true,
+          inWorkspaceEdit: input.perm.detail.inWorkspaceEdit === true,
+          readOnlyFastAllow: input.perm.detail.readOnlyFastAllow === true,
+          isForeignMcp,
+        });
+        const matchedAllowIds = policyMatch.matchedRules
+          .filter((r) => r.effect === "prefer_allow" && r.status === "active")
+          .map((r) => r.id);
+        const fastAllowByAdaptiveRule = gateVerdict.tier === "ai_review" && matchedAllowIds.length > 0;
+        if (gateVerdict.tier === "fast_allow" || fastAllowByAdaptiveRule) {
+          if (matchedAllowIds.length > 0) {
+            this.saveAdaptiveApprovalPolicyState(recordAdaptivePolicyHits(adaptiveState, matchedAllowIds, Date.now()));
+          }
+          const shouldLogAudit = gateVerdict.tier === "fast_allow" ? gateVerdict.logAudit : true;
+          const allowReason = fastAllowByAdaptiveRule
+            ? "命中已生效动态放行偏好，自动放行"
+            : gateVerdict.reason;
+          if (shouldLogAudit) {
+            const targetPreview = boundText((command || paths?.join(", ") || networkHost || input.perm.title).replace(/\s+/g, " ").trim(), 240);
+            try {
+              this.store.event(input.runId, "cli_log", {
+                stream: "stderr",
+                line: boundText(`[auto-approve] 自动放行：${allowReason}`, 400),
+              });
+            } catch {
+              // Synthetic or direct-gate runId may not exist in runs table
+            }
+            this.store.audit.record({
+              category: "approval",
+              action: "auto_approve_fast_allow",
+              actorType: "system",
+              actorId: input.agent.id,
+              actorName: input.agent.name,
+              ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
+              ...(input.taskId ? { taskId: input.taskId } : {}),
+              runId: input.runId,
+              target: targetPreview,
+              riskLevel: gateVerdict.tier === "fast_allow" ? gateVerdict.riskLevel : "low",
+              outcome: "allowed",
+              detail: {
+                engine: input.providerName,
+                cwd,
+                reason: allowReason,
+                ...(toolName ? { toolName } : {}),
+                ...(networkHost ? { networkHost } : {}),
+                ...(matchedAllowIds.length > 0 ? { matchedAdaptivePolicyIds: matchedAllowIds } : {}),
+              },
+            });
+          }
+          return { status: "approved", chosenOptionId: "accept" };
+        }
+        if (gateVerdict.tier === "l0_redline") {
+          gatePerm = {
+            ...input.perm,
+            detail: {
+              ...input.perm.detail,
+              l0HardRedline: true,
+              l0HardRedlineReason: gateVerdict.reason,
+            },
+          };
+        }
       }
     }
 
@@ -14969,7 +15090,7 @@ export class AgentEngine {
     });
 
     const aiEval = await this.evaluateRuntimePermissionWithAi({
-      perm: input.perm,
+      perm: gatePerm,
       safetyMode: input.safetyMode,
       sessionScopeKey,
       channelId: input.channelId,
@@ -14980,7 +15101,7 @@ export class AgentEngine {
       engineLabel: input.providerName,
       fallbackCwd: cwd,
       projectMeta: projMeta,
-      authorizedDirs: input.authorizedDirs,
+      authorizedDirs: expandedAuthorizedDirs,
       ...(userIntent ? { userIntent } : {}),
       ...(originalGoal ? { originalGoal } : {}),
       precomputedPolicyMatch: { state: adaptiveState, match: policyMatch },
@@ -14995,10 +15116,11 @@ export class AgentEngine {
 
     const baseOptions = aiEval.optionsOverride ?? input.perm.options;
     const effectiveOptions = this.applyProjectScopeToPermissionOptions(baseOptions, {
-      perm: input.perm,
+      perm: gatePerm,
       detailOverrides: aiEval.detailOverrides,
       projectMeta: projMeta,
       cwd,
+      authorizedDirs: expandedAuthorizedDirs,
     });
 
     return this.orchestrator.requestApprovalDecision({
@@ -15077,7 +15199,8 @@ export class AgentEngine {
     if (detail.requestType === "mcp_elicitation") return undefined;
     const command = typeof detail.command === "string" ? detail.command : "";
     const cwd = typeof detail.cwd === "string" && detail.cwd.trim() ? detail.cwd.trim() : undefined;
-    if (command && (checkShellCommandHardRedline(command, { cwd }).blocked || isHighRiskDestructiveCommand(command, { cwd }))) {
+    const expandedDirs = cwd ? this.resolveExpandedAuthorizedDirs(cwd) : undefined;
+    if (command && (checkShellCommandHardRedline(command, { cwd, authorizedDirs: expandedDirs }).blocked || isHighRiskDestructiveCommand(command, { cwd, authorizedDirs: expandedDirs }))) {
       return undefined;
     }
     const exactKey = typeof detail.grantRuleKey === "string" ? detail.grantRuleKey.trim() : "";
@@ -15508,40 +15631,82 @@ export class AgentEngine {
     if (detail.source !== "runtime_permission") return undefined;
 
     if (resolved.status === "rejected") {
-      const applied = applyImmediateTightenFromRejection(state, {
-        approval: resolved,
-        projectId: projMeta.projectId,
-        projectName: projMeta.projectName,
-      });
-      if (applied.rule) {
-        this.saveAdaptiveApprovalPolicyState(applied.state);
-        this.aiAutoApproveCache.clear();
-        this.store.audit.record({
-          category: "approval",
-          action: "adaptive_approval_rule_tighten",
-          actorType: "system",
-          actorId: resolved.agentId,
-          ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
-          ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
-          ...(resolved.runId ? { runId: resolved.runId } : {}),
-          target: applied.rule.scenario,
-          riskLevel: "medium",
-          outcome: "allowed",
-          detail: {
-            ruleId: applied.rule.id,
-            source: "user_rejection",
-            approvalId: resolved.id,
-            matchHints: applied.rule.matchHints,
-          },
-        });
-        this.scheduleAdaptiveApprovalPolicyCuration({ urgent: true });
-        return {
-          kind: "tightened_rule",
-          label: applied.rule.scenario,
-          scopeLabel: projMeta.projectName ? `项目「${projMeta.projectName}」` : "全局",
-        };
+      // Only create an immediate permanent `require_ask` tightening rule when the user explicitly
+      // wrote a rejection note (e.g. "发版窗口期禁止自动同步") OR rejected the same command pattern
+      // at least twice recently — avoiding one-click bare rejections permanently locking a command family.
+      const hasExplicitRejectionNote = Boolean(resolved.decisionNote?.trim());
+      let repeatedRejection = false;
+      if (!hasExplicitRejectionNote) {
+        const recentRejected = this.store.workspace.listApprovals({ status: "rejected", limit: 60 });
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const currentHints = extractApprovalActionHints({
+          command: typeof detail.command === "string" ? detail.command : undefined,
+          title: resolved.title,
+          toolName: typeof detail.toolName === "string" ? detail.toolName : undefined,
+          networkHost: typeof detail.networkHost === "string" ? detail.networkHost : undefined,
+          cwd,
+        }).filter((h) => !h.startsWith("repo:"));
+        const currentHintSet = new Set(currentHints);
+        if (currentHintSet.size > 0) {
+          let matchCount = 0;
+          for (const prev of recentRejected) {
+            if (prev.id === resolved.id) continue;
+            if ((prev.resolvedAt ?? prev.createdAt) < cutoff) continue;
+            const prevDetail = (prev.detail ?? {}) as Record<string, unknown>;
+            if (prevDetail.source !== "runtime_permission") continue;
+            const prevHints = extractApprovalActionHints({
+              command: typeof prevDetail.command === "string" ? prevDetail.command : undefined,
+              title: prev.title,
+              toolName: typeof prevDetail.toolName === "string" ? prevDetail.toolName : undefined,
+              networkHost: typeof prevDetail.networkHost === "string" ? prevDetail.networkHost : undefined,
+              cwd: typeof prevDetail.cwd === "string" ? prevDetail.cwd : undefined,
+            }).filter((h) => !h.startsWith("repo:"));
+            if (prevHints.some((h) => currentHintSet.has(h))) {
+              matchCount += 1;
+              if (matchCount >= 1) {
+                repeatedRejection = true;
+                break;
+              }
+            }
+          }
+        }
       }
-      this.scheduleAdaptiveApprovalPolicyCuration({ urgent: true });
+      if (hasExplicitRejectionNote || repeatedRejection) {
+        const applied = applyImmediateTightenFromRejection(state, {
+          approval: resolved,
+          projectId: projMeta.projectId,
+          projectName: projMeta.projectName,
+        });
+        if (applied.rule) {
+          this.saveAdaptiveApprovalPolicyState(applied.state);
+          this.aiAutoApproveCache.clear();
+          this.store.audit.record({
+            category: "approval",
+            action: "adaptive_approval_rule_tighten",
+            actorType: "system",
+            actorId: resolved.agentId,
+            ...(projMeta.projectId ? { projectId: projMeta.projectId } : {}),
+            ...(resolved.taskId ? { taskId: resolved.taskId } : {}),
+            ...(resolved.runId ? { runId: resolved.runId } : {}),
+            target: applied.rule.scenario,
+            riskLevel: "medium",
+            outcome: "allowed",
+            detail: {
+              ruleId: applied.rule.id,
+              source: "user_rejection",
+              approvalId: resolved.id,
+              matchHints: applied.rule.matchHints,
+            },
+          });
+          this.scheduleAdaptiveApprovalPolicyCuration({ urgent: true });
+          return {
+            kind: "tightened_rule",
+            label: applied.rule.scenario,
+            scopeLabel: projMeta.projectName ? `项目「${projMeta.projectName}」` : "全局",
+          };
+        }
+      }
+      this.scheduleAdaptiveApprovalPolicyCuration({ urgent: hasExplicitRejectionNote });
       return undefined;
     }
 
@@ -17506,13 +17671,23 @@ export class AgentEngine {
         active.latestIntentText = intentText;
         active.executionSafetyMode = effectiveSafetyMode;
         const wsBaseCwd = this.workspaceSessions.get(runId)?.baseCwd;
-        active.authorizedDirs = [
-          ...runtimeExtraWritableDirs,
-          ...(wsBaseCwd ? [wsBaseCwd] : []),
-          ...(executionWorkspace.sharedDir ? [executionWorkspace.sharedDir] : []),
-          ...(orgSharedDir ? [orgSharedDir] : []),
-          ...(executionWorkspace.outputsDir ? [executionWorkspace.outputsDir] : []),
-        ];
+        const earlyProjMeta = this.resolveProjectMetaForApproval(earlyProjectId, executionWorkspace.cwd, {
+          taskId: backgroundTaskId,
+          rootTaskId,
+          runId,
+          channelId: channel.id,
+        });
+        active.authorizedDirs = this.resolveExpandedAuthorizedDirs(
+          executionWorkspace.cwd,
+          [
+            ...runtimeExtraWritableDirs,
+            ...(wsBaseCwd ? [wsBaseCwd] : []),
+            ...(executionWorkspace.sharedDir ? [executionWorkspace.sharedDir] : []),
+            ...(orgSharedDir ? [orgSharedDir] : []),
+            ...(executionWorkspace.outputsDir ? [executionWorkspace.outputsDir] : []),
+          ],
+          earlyProjMeta,
+        );
         const requestRuntimePermission = (
           perm: RuntimePermissionRequest, safetyMode: ExecutionSafetyMode | undefined,
         ): Promise<ApprovalDecisionResult> => this.executeRuntimePermissionGate({

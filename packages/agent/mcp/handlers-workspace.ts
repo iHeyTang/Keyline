@@ -106,9 +106,11 @@ import type {
 } from "../connectors/types.ts";
 import {
   boundCommandPreservingEnds,
-  hasUnownedShellRemoval,
+  expandAuthorizedDirsForWorktrees,
+  hasUnsafeShellRemovalForAutoApprove,
   isExternalSendShellCommand,
   isHighRiskDestructiveCommand,
+  isPublicPublishOrBroadcastShellCommand,
   splitNativeQaRemovalRetryNote,
 } from "../runtime-permissions.ts";
 import {
@@ -1684,12 +1686,19 @@ export async function handleWorkspaceMcpTool(
               : undefined))
           : sideChatParentTask?.executionSafetyMode;
         const safetyMode = liveTaskSafety ?? (grant.taskId ? "auto_approve" : grant.agent.executionSafetyMode) ?? "auto_approve";
-        const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd });
+        const expandedDirs = expandAuthorizedDirsForWorktrees(resolvedCwd, [
+          grant.cwd,
+          ...(grant.outputsDir ? [grant.outputsDir] : []),
+          ...(grant.sharedDir ? [grant.sharedDir] : []),
+        ]);
+        const splitNote = splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: resolvedCwd, authorizedDirs: expandedDirs });
         if (splitNote) throw new Error(splitNote);
-        const unownedRemoval = safetyMode === "auto_approve" && hasUnownedShellRemoval(command, { cwd: resolvedCwd });
-        const isExternalSend = isExternalSendShellCommand(command);
+        const unsafeRemoval = safetyMode === "auto_approve" && hasUnsafeShellRemovalForAutoApprove(command, { cwd: resolvedCwd, authorizedDirs: expandedDirs });
+        const isExternalSend = safetyMode === "auto_approve"
+          ? isPublicPublishOrBroadcastShellCommand(command)
+          : isExternalSendShellCommand(command);
         const isDestructive = !isExternalSend && safetyMode !== "full_auto"
-          && (unownedRemoval || isHighRiskDestructiveCommand(command, { cwd: resolvedCwd }));
+          && (unsafeRemoval || isHighRiskDestructiveCommand(command, { cwd: resolvedCwd, authorizedDirs: expandedDirs }));
         const usesUnifiedGate = safetyMode !== "full_auto"
           && Boolean(ctx.callbacks.hasUnifiedRuntimePermissionGate?.(grant.runId));
         if (isDestructive || isExternalSend || usesUnifiedGate) {
@@ -1727,7 +1736,7 @@ export async function handleWorkspaceMcpTool(
               ...(label ? { label } : {}),
               ...(!isDestructive && !isExternalSend ? { staticAutoApproveDecision: "allow" } : { staticAutoApproveDecision: "ask" }),
               ...buildInspectionDetailFields(inspection),
-              ...(unownedRemoval ? { interceptionReason: "删除目标缺少本轮独占创建的凭据。请核对将删除的文件。" } : {}),
+              ...(unsafeRemoval ? { interceptionReason: "删除目标超出已授权工作区或涉及核心目录递归删除，请核对将删除的文件。" } : {}),
             },
           });
           if (verdict !== "approved") {

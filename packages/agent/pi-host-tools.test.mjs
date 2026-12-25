@@ -150,7 +150,7 @@ test("Pi interactive inspection of Issue #10 uses the workspace sandbox, includi
   assert.equal(approvals.length, 0);
 });
 
-test("Pi still requests consent before high-risk commands or external writes in auto review", async t => {
+test("Pi still requests consent before high-risk commands or L0 broadcasts/publishes in auto review", async t => {
   const { issue, callbacks, approvals } = setup(t);
   callbacks.requestApproval = async input => { approvals.push(input.actionKind); return "rejected"; };
   const reviewed = [];
@@ -161,10 +161,21 @@ test("Pi still requests consent before high-risk commands or external writes in 
     } },
   });
   const query = "gh issue view 10 --repo example/Keyline --json number,title 2>&1 | head -c 20000";
-  for (const command of [query, query + "; git push origin example", "gh issue comment 10 --body test", "rm -rf src"]) {
+  const routinePush = `${query}; git push origin example`;
+  const routineComment = "gh issue comment 10 --body test";
+  for (const command of [
+    query,
+    routinePush,
+    routineComment,
+    "npm publish",
+    "lark-cli im +messages-send --chat-id oc_1 --text hi",
+    "rm -rf src",
+  ]) {
     await assert.rejects(call("shell", { command }), /拒绝/);
   }
-  assert.deepEqual(reviewed, [query]);
+  // Routine dev/git/gh commands flow through the unified auto_approve gate (`policy.request`),
+  // while L0 publish/broadcast and destructive commands still require explicit consent.
+  assert.deepEqual(reviewed, [query, routinePush, routineComment]);
   assert.deepEqual(approvals, ["external_send", "external_send", "destructive_command"]);
 });
 

@@ -25,12 +25,14 @@ import {
   buildMcpElicitationServerKey,
   buildRuntimePermissionOptions,
   classifyDestructiveCommandRisk,
+  expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
-  hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   isAlwaysApprovalChoice,
   isExternalSendShellCommand,
   isFileEditWithinAuthorizedWorkspace,
+  isPublicPublishOrBroadcastShellCommand,
   isSessionApprovalChoice,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
@@ -1115,9 +1117,10 @@ export async function runCodexViaAppServer(
     if (method === "item/commandExecution/requestApproval") {
       const command = typeof params.command === "string" ? params.command : "";
       const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
-      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+      const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
       const hasRmCommand = (commandRisk !== undefined && commandRisk.level !== "none")
-        || (safetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd })));
+        || (safetyMode === "auto_approve" && Boolean(command && hasUnsafeShellRemovalForAutoApprove(command, { cwd, authorizedDirs: expandedDirs })));
       let codexDecision: unknown = "decline";
       if (decision.status === "approved") {
         // Keep Keyline host authoritative for project/global grants (`accept_project` / `accept_always`)
@@ -1160,12 +1163,13 @@ export async function runCodexViaAppServer(
     }
     if (method === "execCommandApproval" || method === "applyPatchApproval") {
       const command = method === "execCommandApproval" && Array.isArray(params.command) ? params.command.map(String).join(" ") : "";
-      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd }) : undefined;
+      const expandedDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
+      const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd: request.cwd, authorizedDirs: expandedDirs }) : undefined;
       const isHighRisk = commandRisk?.level === "high_risk";
       const allowSession = decision.chosenOptionId === "accept_session"
         && actionKind !== "external_send"
         && !isHighRisk
-        && !(safetyMode === "auto_approve" && command && hasUnownedShellRemoval(command, { cwd: request.cwd }));
+        && !(safetyMode === "auto_approve" && command && hasUnsafeShellRemovalForAutoApprove(command, { cwd: request.cwd, authorizedDirs: expandedDirs }));
       const reviewDecision = decision.status === "approved"
         ? (allowSession ? "approved_for_session" : "approved")
         : { denied: { rejection: decision.note || "用户在 Keyline 审批弹窗中拒绝了该操作。" } };
@@ -1273,7 +1277,11 @@ export async function runCodexViaAppServer(
       const submittedCommand = method === "item/commandExecution/requestApproval" && !asRecord(params.networkApprovalContext)
         && typeof params.command === "string" ? params.command
         : method === "execCommandApproval" && Array.isArray(params.command) ? params.command : undefined;
-      const splitNote = splitNativeQaRemovalRetryNote(submittedCommand, safetyMode);
+      const submittedCwd = typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : request.cwd;
+      const splitNote = splitNativeQaRemovalRetryNote(submittedCommand, safetyMode, {
+        cwd: submittedCwd,
+        authorizedDirs: expandAuthorizedDirsForWorktrees(submittedCwd, extraWritableDirs),
+      });
       if (splitNote) {
         emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${splitNote}` });
         sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note: splitNote });
@@ -1285,7 +1293,8 @@ export async function runCodexViaAppServer(
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
         const netCtx = asRecord(params.networkApprovalContext);
         const networkHost = netCtx && typeof netCtx.host === "string" ? netCtx.host : undefined;
-        const actionKind: ApprovalActionKind = !networkHost && command && isExternalSendShellCommand(command)
+        const actionKind: ApprovalActionKind = !networkHost && command
+          && (safetyMode === "auto_approve" ? isPublicPublishOrBroadcastShellCommand(command) : isExternalSendShellCommand(command))
           ? "external_send"
           : "destructive_command";
         const inspection = inspectRuntimePermissionRequest({
@@ -1307,7 +1316,8 @@ export async function runCodexViaAppServer(
           ?? (networkHost
             ? `Codex 请求访问外部主机 ${networkHost}（协议：${String(netCtx?.protocol ?? "tcp")}）。`
             : inspection.instantSummary);
-        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
         const staticAllowable = safetyMode === "auto_approve"
           && activeApprovalsReviewer !== "auto_review"
           && actionKind !== "external_send"
@@ -1365,9 +1375,10 @@ export async function runCodexViaAppServer(
         }
         const cachedPaths = itemId ? (itemFileChangePaths.get(itemId) ?? []) : [];
         const itemPaths = [...new Set([...cachedPaths, ...directParamPaths])];
+        const expandedEditDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
         const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
           && activeApprovalsReviewer !== "auto_review"
-          && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, extraWritableDirs);
+          && isCodexFileChangeWithinAuthorizedWorkspace(itemPaths, grantRoot, request.cwd, expandedEditDirs);
         const title = grantRoot
           ? `允许 Codex 修改目录 ${boundText(grantRoot, 72)}`
           : (inWorkspaceEdit
@@ -1433,7 +1444,8 @@ export async function runCodexViaAppServer(
         const command = cmdArr.join(" ");
         const cwd = typeof params.cwd === "string" ? params.cwd : request.cwd;
         const reason = typeof params.reason === "string" && params.reason.trim() ? params.reason.trim() : undefined;
-        const actionKind: ApprovalActionKind = command && isExternalSendShellCommand(command)
+        const actionKind: ApprovalActionKind = command
+          && (safetyMode === "auto_approve" ? isPublicPublishOrBroadcastShellCommand(command) : isExternalSendShellCommand(command))
           ? "external_send"
           : "destructive_command";
         const inspection = inspectRuntimePermissionRequest({
@@ -1444,7 +1456,8 @@ export async function runCodexViaAppServer(
           cwd,
           rawInput: reason ? { reason } : undefined,
         });
-        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const expandedDirs = expandAuthorizedDirsForWorktrees(cwd, extraWritableDirs);
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: expandedDirs }) : undefined;
         const staticAllowable = safetyMode === "auto_approve"
           && activeApprovalsReviewer !== "auto_review"
           && actionKind !== "external_send"
@@ -1481,9 +1494,10 @@ export async function runCodexViaAppServer(
         const grantRoot = typeof params.grantRoot === "string" && params.grantRoot.trim() ? params.grantRoot.trim() : undefined;
         const fileChanges = asRecord(params.fileChanges) ?? {};
         const paths = Object.keys(fileChanges);
+        const expandedPatchDirs = expandAuthorizedDirsForWorktrees(request.cwd, extraWritableDirs);
         const inWorkspaceEdit = (safetyMode === "auto_approve" || safetyMode === "workspace_write")
           && activeApprovalsReviewer !== "auto_review"
-          && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, extraWritableDirs);
+          && isCodexFileChangeWithinAuthorizedWorkspace(paths, grantRoot, request.cwd, expandedPatchDirs);
         const decision = await askUser({
           actionKind: "outside_cwd_write",
           title: grantRoot

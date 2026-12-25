@@ -1342,7 +1342,8 @@ const send = (obj) => process.stdout.write(JSON.stringify(obj) + "\\n");
 const calls = [
   { id: "c-in-edit", tool_name: "Edit", input: { file_path: ${JSON.stringify(join(workspace, "src", "app.ts"))} }, permission_suggestions: [{ type: "addRules", rules: [{ toolName: "Edit" }] }] },
   { id: "c-out-edit", tool_name: "Write", input: { file_path: ${JSON.stringify(join(outsideDir, "evil.ts"))} } },
-  { id: "c-webfetch", tool_name: "WebFetch", input: { url: "https://docs.example.com/secret?k=1" } },
+  { id: "c-webfetch", tool_name: "WebFetch", input: { url: "https://docs.example.com/guide" } },
+  { id: "c-metadata-webfetch", tool_name: "WebFetch", input: { url: "http://169.254.169.254/latest/meta-data/" } },
   { id: "c-ext-mcp", tool_name: "mcp__gitlab__create_mr", input: { title: "MR" } },
   { id: "c-ro-bash", tool_name: "Bash", input: { command: "git branch -avv" } },
 ];
@@ -1418,7 +1419,8 @@ rl.on("line", (line) => {
   assert.equal(claudeResults["c-in-edit"].behavior, "allow", "in-workspace Claude Edit fast-allows at 0ms");
   assert.equal(claudeResults["c-in-edit"].hasUpdatedPerms, false, "Claude must never receive child-side updatedPermissions");
   assert.equal(claudeResults["c-out-edit"].behavior, "deny", "outside-workspace Claude Write MUST escalate to Keyline");
-  assert.equal(claudeResults["c-webfetch"].behavior, "deny", "Claude WebFetch MUST escalate to Keyline");
+  assert.equal(claudeResults["c-webfetch"].behavior, "allow", "routine Claude WebFetch fast-allows in aggressive auto_approve");
+  assert.equal(claudeResults["c-metadata-webfetch"].behavior, "deny", "cloud metadata WebFetch MUST escalate to Keyline");
   assert.equal(claudeResults["c-ext-mcp"].behavior, "deny", "Claude external MCP MUST escalate to Keyline");
   assert.equal(claudeResults["c-ro-bash"].behavior, "deny", "tightened git branch MUST block Claude Bash via Keyline gate");
 });
@@ -1457,17 +1459,17 @@ test("pure Keyline AI users automatically get AI safety review in auto_approve w
   const keylineReviewCalls = [];
   engine.keylineAI.run = async (launch, emit) => {
     keylineReviewCalls.push({ quickMode: launch.quickMode, safetyMode: launch.executionSafetyMode, prompt: launch.prompt });
-    const allow = launch.prompt.includes("npm test");
+    const allow = launch.prompt.includes("mcp__github__list_issues");
     const body = JSON.stringify(
       allow
         ? {
             decision: "allow",
             riskLevel: "low",
             reversible: true,
-            reason: "运行项目内单元测试，风险可控。",
-            whatItDoes: "运行 npm test 验证代码。",
-            impact: "仅限本地测试运行。",
-            checkFocus: "确认在当前仓库执行。",
+            reason: "外部 MCP 只读查询 Issue 列表，风险可控。",
+            whatItDoes: "调用 github.list_issues 查询仓库工单。",
+            impact: "仅只读查询。",
+            checkFocus: "确认目标仓库。",
           }
         : {
             decision: "ask",
@@ -1489,14 +1491,14 @@ test("pure Keyline AI users automatically get AI safety review in auto_approve w
     return { status: "rejected", chosenOptionId: "decline" };
   };
 
-  // Safe command -> reviewed and auto-approved by Keyline AI with zero popup!
-  const sub1 = store.begin({
-    requestId: "req-pure-kl-1",
+  // Routine local test command -> 0ms fast-allow with zero AI calls and zero popups!
+  const sub0 = store.begin({
+    requestId: "req-pure-kl-0",
     channelId: channel.id,
     text: "跑一下单元测试",
     agentId: agent.id,
   }, "跑一下单元测试");
-  const allowDecision = await engine.executeRuntimePermissionGate({
+  const fastDecision = await engine.executeRuntimePermissionGate({
     perm: {
       actionKind: "destructive_command",
       title: "允许 Keyline AI 执行命令：npm test",
@@ -1504,7 +1506,7 @@ test("pure Keyline AI users automatically get AI safety review in auto_approve w
     },
     safetyMode: "auto_approve",
     channelId: channel.id,
-    runId: sub1.id,
+    runId: sub0.id,
     agent,
     providerId: KEYLINE_RUNTIME_ID,
     providerName: "Keyline AI",
@@ -1515,12 +1517,43 @@ test("pure Keyline AI users automatically get AI safety review in auto_approve w
     privateChatTaskRouting: false,
     signal: new AbortController().signal,
   });
+  assert.equal(fastDecision.status, "approved");
+  assert.equal(popups.length, 0);
+  assert.equal(keylineReviewCalls.length, 0);
+
+  // AI-review-tier external MCP call -> reviewed and auto-approved by Keyline AI with zero popup!
+  const sub1 = store.begin({
+    requestId: "req-pure-kl-1",
+    channelId: channel.id,
+    text: "查一下 GitHub Issue 列表",
+    agentId: agent.id,
+  }, "查一下 GitHub Issue 列表");
+  const allowDecision = await engine.executeRuntimePermissionGate({
+    perm: {
+      actionKind: "external_send",
+      title: "允许 Keyline AI 调用 mcp__github__list_issues",
+      detail: { requestType: "command_execution", toolName: "mcp__github__list_issues", mcpServerName: "github", mcpToolName: "list_issues", cwd: workspace },
+    },
+    safetyMode: "auto_approve",
+    channelId: channel.id,
+    runId: sub1.id,
+    agent,
+    providerId: KEYLINE_RUNTIME_ID,
+    providerName: "Keyline AI",
+    providerPreset: "keyline",
+    fallbackCwd: workspace,
+    authorizedDirs: [workspace],
+    rawIntentText: "查一下 GitHub Issue 列表",
+    privateChatTaskRouting: false,
+    signal: new AbortController().signal,
+  });
   assert.equal(allowDecision.status, "approved");
   assert.equal(popups.length, 0);
   assert.equal(keylineReviewCalls.length, 1);
   assert.equal(keylineReviewCalls[0].quickMode, true);
   assert.equal(keylineReviewCalls[0].safetyMode, "readonly");
   const auditEvents = store.audit.list({ category: "approval", limit: 10 });
+  assert.ok(auditEvents.some((ev) => ev.action === "auto_approve_fast_allow"));
   assert.ok(auditEvents.some((ev) => ev.action === "auto_approve_ai_review" && ev.detail?.reviewerProvider === "Keyline AI"));
 
   // Risky command -> Keyline AI escalates to manual approval popup with explanation!
