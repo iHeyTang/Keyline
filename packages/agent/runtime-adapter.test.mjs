@@ -1290,6 +1290,163 @@ for await (const line of createInterface({ input: process.stdin })) {
   assert.equal(readFileSync(join(dir, "sent"), "utf8"), "1111");
 });
 
+test("AGY ACP evicts unhydrated empty-model-catalog workers, cold-start retries once, and never leaks or replays after tools", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-agy-executor-recovery-");
+  trackChildProcesses(t, dir, onCleanup);
+  const statePath = join(dir, "state.json");
+  const mockAgy = join(dir, "mock-agy-acp.mjs");
+  writeFileSync(mockAgy, `#!/usr/bin/env node
+import { readFileSync, writeFileSync } from "node:fs";
+import { createInterface } from "node:readline";
+const statePath = ${JSON.stringify(statePath)};
+const state = JSON.parse(readFileSync(statePath, "utf8"));
+state.spawns = (state.spawns || 0) + 1;
+state.pids = [...(state.pids || []), process.pid];
+const spawnIndex = state.spawns;
+writeFileSync(statePath, JSON.stringify(state), "utf8");
+const warning = "\\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M535: model not found\\n";
+const send = (obj) => console.log(JSON.stringify(obj));
+const shouldFailThisSpawn = () => {
+  if (state.mode === "transient") return spawnIndex === 1;
+  if (state.mode === "persistent" || state.mode === "after_tool") return true;
+  return false;
+};
+for await (const line of createInterface({ input: process.stdin })) {
+  if (!line.trim()) continue;
+  const { id, method, params } = JSON.parse(line);
+  const reply = (payload) => send({ jsonrpc: "2.0", id, ...payload });
+  if (method === "initialize") {
+    reply({ result: { protocolVersion: 1, agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, load: {} } } } });
+  } else if (method === "session/resume" || method === "session/load" || method === "session/new") {
+    const sid = params?.sessionId || ("agy-sess-" + spawnIndex);
+    reply({ result: { sessionId: sid, ...(shouldFailThisSpawn() ? { models: { availableModels: [] } } : {}) } });
+  } else if (method === "session/set_model") {
+    if (shouldFailThisSpawn()) {
+      reply({ error: { code: -32602, message: "Unknown model ID: " + params.modelId } });
+    } else {
+      reply({ result: { currentModelId: params.modelId } });
+    }
+  } else if (method === "session/prompt") {
+    const sid = params.sessionId;
+    const latest = JSON.parse(readFileSync(statePath, "utf8"));
+    latest.prompts = [...(latest.prompts || []), { spawnIndex, pid: process.pid, text: params.prompt?.[0]?.text || "" }];
+    writeFileSync(statePath, JSON.stringify(latest), "utf8");
+    if (state.mode === "quoted") {
+      for (const text of [warning, "这是上游模型表未就绪时的报错说明。"]) {
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+      }
+      reply({ result: { stopReason: "end_turn" } });
+    } else if (state.mode === "after_tool") {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "tc-1", title: "Read file", kind: "read", status: "in_progress" } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", rawOutput: "ok" } } });
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: warning } } } });
+      reply({ result: { stopReason: "end_turn" } });
+    } else if (shouldFailThisSpawn()) {
+      for (const text of [warning.slice(0, 12), warning.slice(12)]) {
+        send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } } });
+      }
+      reply({ result: { stopReason: "end_turn" } });
+    } else {
+      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "RECOVERED_ON_SPAWN_" + spawnIndex } } } });
+      reply({ result: { stopReason: "end_turn" } });
+    }
+  }
+}
+`, { mode: 0o755 });
+
+  const makeAdapter = () => {
+    const adapter = new AcpLocalAdapter();
+    onCleanup(() => adapter.dispose());
+    return adapter;
+  };
+  const runTurn = async (adapter, opts = {}) => {
+    const events = [];
+    await adapter.run({
+      runId: opts.runId ?? "r-agy",
+      channelId: "ch-agy",
+      cwd: dir,
+      taskDir: dir,
+      prompt: opts.prompt ?? "排查模型报错",
+      systemContext: "SYS_CONTEXT_MARKER",
+      attachments: [],
+      timeoutMs: 8_000,
+      signal: new AbortController().signal,
+      resumeSessionId: opts.resumeSessionId,
+      provider: {
+        id: "rt:agy",
+        name: "Antigravity",
+        kind: "acp_local",
+        preset: "agy",
+        command: mockAgy,
+        config: { args: [] },
+        available: true,
+        createdAt: 1,
+        updatedAt: 1,
+      },
+      agent: { id: "a", runtimeOverride: { model: "gemini-4-neon-xhigh" } },
+      onPermissionRequest: async () => "rejected",
+    }, (e) => events.push(e));
+    return events;
+  };
+
+  // 1. Transient empty model catalog on 1st process -> evicted, cold-start retried once, healthy 2nd process pooled
+  writeFileSync(statePath, JSON.stringify({ mode: "transient", spawns: 0, pids: [], prompts: [] }), "utf8");
+  const transientAdapter = makeAdapter();
+  const ev1 = await runTurn(transientAdapter, { runId: "r-transient-1", resumeSessionId: "d81ee520-test" });
+  const st1 = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(st1.spawns, 2, "should spawn a fresh process for the 1x cold-start retry");
+  assert.notEqual(st1.pids[0], st1.pids[1], "retry must run in a distinct fresh process");
+  assert.ok(st1.prompts[1].text.includes("SYS_CONTEXT_MARKER"), "failed attempt 1 must not mark system context as delivered");
+  assert.equal(ev1.at(-1).type, "completed");
+  assert.equal(ev1.at(-1).finalText, "RECOVERED_ON_SPAWN_2");
+  assert.equal(ev1.filter((e) => e.type === "session_bound").at(-1)?.model, "gemini-4-neon-xhigh");
+  assert.ok(
+    ev1.filter((e) => e.type === "text_delta").every((e) => !e.text.includes("failed to construct executor") && !e.text.includes("MODEL_PLACEHOLDER_M535")),
+    "fatal warning must never leak into text_delta",
+  );
+  assert.ok(ev1.some((e) => e.type === "cli_log" && e.line.includes("自动重试（1/1）")));
+  assert.equal(transientAdapter.warmProcessCount(), 1, "broken worker must be evicted while healthy retry worker stays pooled");
+
+  // Consecutive turn reuses healthy warm worker without spawning a 3rd process
+  const ev1Next = await runTurn(transientAdapter, { runId: "r-transient-2", resumeSessionId: "d81ee520-test", prompt: "继续" });
+  const st1Next = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(st1Next.spawns, 2, "subsequent turn should reuse the healthy pooled worker");
+  assert.equal(ev1Next.at(-1).type, "completed");
+
+  // 2. Persistent empty model catalog -> retried at most once, BOTH broken workers evicted, emitted as recoverable failure
+  writeFileSync(statePath, JSON.stringify({ mode: "persistent", spawns: 0, pids: [], prompts: [] }), "utf8");
+  const persistentAdapter = makeAdapter();
+  const ev2 = await runTurn(persistentAdapter, { runId: "r-persistent", resumeSessionId: "d81ee520-persist" });
+  const st2 = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(st2.spawns, 2, "should stop after 1 cold-start retry");
+  assert.equal(ev2.some((e) => e.type === "completed"), false, "must never report pseudo-success completed");
+  const failed2 = ev2.find((e) => e.type === "failed");
+  assert.ok(failed2, "must emit failed event");
+  assert.equal(failed2.recoverable, true);
+  assert.match(failed2.error, /模型表未就绪.*MODEL_PLACEHOLDER_M535/);
+  assert.equal(ev2.filter((e) => e.type === "text_delta").length, 0, "must not leak warning delta");
+  assert.equal(persistentAdapter.warmProcessCount(), 0, "both broken workers must be evicted from warm pool");
+
+  // 3. Quoted warning in a normal reply must NOT be falsely intercepted or retried
+  writeFileSync(statePath, JSON.stringify({ mode: "quoted", spawns: 0, pids: [], prompts: [] }), "utf8");
+  const quotedAdapter = makeAdapter();
+  const ev3 = await runTurn(quotedAdapter, { runId: "r-quoted" });
+  const st3 = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(st3.spawns, 1, "quoted error explanation must not trigger cold-start retry");
+  assert.equal(ev3.at(-1).type, "completed");
+  assert.match(ev3.at(-1).finalText, /这是上游模型表未就绪时的报错说明。/);
+
+  // 4. Executor warning AFTER a tool call must NOT replay the prompt, but must still fail and evict the worker
+  writeFileSync(statePath, JSON.stringify({ mode: "after_tool", spawns: 0, pids: [], prompts: [] }), "utf8");
+  const afterToolAdapter = makeAdapter();
+  const ev4 = await runTurn(afterToolAdapter, { runId: "r-after-tool" });
+  const st4 = JSON.parse(readFileSync(statePath, "utf8"));
+  assert.equal(st4.spawns, 1, "must never replay a prompt after tool calls already executed");
+  assert.equal(ev4.at(-1).type, "failed");
+  assert.equal(ev4.at(-1).recoverable, true);
+  assert.equal(afterToolAdapter.warmProcessCount(), 0, "broken worker must still be evicted");
+});
+
 test("AcpLocalAdapter pools warm processes across consecutive turns, extracts usage, and disposes cleanly", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-acp-pool-");
   trackChildProcesses(t, dir, onCleanup);
@@ -1464,11 +1621,18 @@ test("System context separation: Claude uses --append-system-prompt + --add-dir,
   assert.ok(sys1.includes("≤30 秒"), "shared discipline caps remote polling interval instead of unbounded backoff");
   assert.equal(sys1.includes("per-turn explicit skill"), false);
 
-  // Non-Codex runtimes (e.g. Claude Code / ACP) receive the exact same shared guidance; quickMode skips it
+  // Non-Codex runtimes (e.g. Claude Code / ACP) receive the exact same shared guidance; quickMode and readonly skip it
   const claudeSys = composeSystemInstructions({ ...baseReq, provider: { id: "rt:claude", preset: "claude" } });
   assert.ok(claudeSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE));
   const quickSys = composeSystemInstructions({ ...baseReq, quickMode: true });
   assert.equal(quickSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), false, "quickMode must omit shared efficiency block");
+  const readonlyReqSys = composeSystemInstructions({ ...baseReq, executionSafetyMode: "readonly" });
+  assert.equal(readonlyReqSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), false, "readonly request must omit async_command_start efficiency block");
+  const readonlyAgentSys = composeSystemInstructions({
+    ...baseReq,
+    agent: { ...baseReq.agent, executionSafetyMode: "readonly" },
+  });
+  assert.equal(readonlyAgentSys.includes(SHARED_EXECUTION_EFFICIENCY_GUIDANCE), false, "readonly partner must omit async_command_start efficiency block");
 
   const turnOnly = composeTurnPrompt(baseReq, { includeSystemContext: false });
   assert.equal(turnOnly.includes("<available_skills>"), false);

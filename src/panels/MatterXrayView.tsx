@@ -118,6 +118,7 @@ import {
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
 import { resolveActiveSidebarSharedSelection } from "./conversation-files-model";
+import { pruneFilePreviewStateByTabId } from "./file-preview-scroll-store";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useTaskSideChatExtension } from "./TaskSideChatExtension";
 import { useConversationFilesExtension, type SharedArtifactItem } from "./ConversationFilesExtension";
@@ -1454,6 +1455,9 @@ export const MatterXrayView = memo(function MatterXrayView({
   const handleTaskSidebarCloseTab = useCallback((tabId: string) => {
     const result = closeSidebarTab(resolvedTabGroupRef.current, tabId);
     commitSidebarTabGroup(() => result.next);
+    if (result.closedTab?.extensionId === "files") {
+      pruneFilePreviewStateByTabId(tabId);
+    }
     maybeCloseRecycledBrowserTab(result.closedTab, result.next.tabs, browserSnapshot, onBrowserSnapshotChange);
     if (result.shouldCollapseSidebar) {
       taskSidebar.setOpen(false);

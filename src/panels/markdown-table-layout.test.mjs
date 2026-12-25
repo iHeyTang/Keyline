@@ -207,7 +207,10 @@ test("AgentMarkdown renders minimal horizontal-scroll table with expand action a
   assert.match(tableCss, /\.agent-markdown-table\s+:is\(th,\s*td\)\s*\{[^}]*overflow-wrap:\s*break-word;/s);
   assert.match(tableCss, /\.agent-md-table-floating-actions\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s);
   assert.match(tableCss, /\.agent-md-table-frame:hover\s+\.agent-md-table-floating-actions,\s*\.agent-md-table-frame:has\(:focus-visible\)\s+\.agent-md-table-floating-actions/);
-  assert.match(tableCss, /\.agent-md-table-meta\s*\{[^}]*color:\s*var\(--md-modal-muted,/s);
+  assert.match(tableCss, /\.agent-md-table-modal-stage\s*\{[^}]*pointer-events:\s*none;/s);
+  assert.match(tableCss, /\.agent-md-table-modal-hud\s*\{[^}]*pointer-events:\s*auto;/s);
+  assert.match(tableCss, /\.agent-md-table-modal\s*\{[^}]*pointer-events:\s*auto;/s);
+  assert.match(tableCss, /\.agent-md-table-modal-hud\s+\.agent-md-table-reset-btn:focus-visible\s*\{\s*color:\s*var\(--md-modal-ink\);/s);
   assert.match(tableCss, /\.agent-markdown-table\[data-resizing="true"\]\s*>\s*\.agent-md-table-frame\s*>\s*\.agent-md-table-floating-actions\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s);
   assert.match(tableCss, /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)/);
   assert.match(tableCss, /\.kl-share-sel-body\s+\.agent-md-table-floating-actions\s*\{\s*display:\s*none;\s*\}/);
@@ -216,12 +219,17 @@ test("AgentMarkdown renders minimal horizontal-scroll table with expand action a
   assert.match(tableCss, /\.kl-share-sel-body\s+\.agent-md-table-resizer\s*\{\s*pointer-events:\s*none;\s*\}/);
   assert.match(tableCss, /\.agent-md-table-modal-dialog\s+\.agent-md-table-modal-body\s+:not\(pre\)\s*>\s*code\s*\{/s);
   assert.doesNotMatch(tableCss, /\.agent-md-table-toolbar\b/);
+  assert.doesNotMatch(tableCss, /\.agent-md-table-modal-head\b/);
+  assert.doesNotMatch(tableCss, /\.agent-md-table-modal-title\b/);
+  assert.doesNotMatch(tableCss, /\.agent-md-table-meta\b/);
   assert.doesNotMatch(tableCss, /data-layout-mode/);
   assert.doesNotMatch(tableCss, /--md-table-bleed-/);
   assert.doesNotMatch(tableCss, /--md-modal-control/);
   assert.doesNotMatch(agentCss, /data-layout-mode="bleed"/);
-  // Expanded lightbox uses native Top-Layer <dialog showModal()> and isolates Escape from parent dialogs
+  // Expanded lightbox uses native Top-Layer <dialog showModal()>, frameless floating HUD, and isolates Escape from parent dialogs
   assert.match(tableTsx, /<dialog[\s\S]*?className="agent-md-table-modal-dialog"/);
+  assert.match(tableTsx, /className="agent-md-table-modal-hud"/);
+  assert.doesNotMatch(tableTsx, /agent-md-table-modal-head/);
   assert.match(tableTsx, /dialog\.showModal\(\)/);
   assert.match(tableTsx, /e\.key === "Escape" && !e\.repeat && !e\.nativeEvent\.isComposing && e\.keyCode !== 229/);
   assert.doesNotMatch(tableTsx, /role="radiogroup"/);

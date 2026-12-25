@@ -37,6 +37,10 @@ function toolFailureReason(name: string, text: unknown, executed: boolean): stri
   if (typeof text === "string") {
     if (!executed && text === `Tool ${name} not found`) return "本轮未提供此工具，请先查询可用工具。";
     if (!executed && /^(?:Validation failed|Invalid arguments) for tool /.test(text)) return "工具参数校验未通过，未执行。";
+    if (text.startsWith("当前安全策略已拒绝")) return "当前安全策略已拒绝该工具调用。";
+    if (text.startsWith("用户已拒绝")) return "用户已拒绝该工具调用。";
+    if (text.startsWith("同批次前序工具未获授权")) return "前序工具未获授权，已跳过同批次后续调用。";
+    if (text.startsWith("该工具操作未获授权")) return "该工具操作未获授权。";
     if (text.startsWith("文件已变化，请重新读取")) return "文件已变化，请重新读取并核对后再写入。";
     if (text.startsWith("只能操作当前修复工作区内的普通文本文件")) return "文件路径或内容不符合工作区限制。";
     if (text.startsWith("当前运行未授权") || text === "本机工具连接或授权已失效。") return "当前运行缺少有效的工具授权或连接。";
@@ -750,7 +754,10 @@ export async function runPiHarness(
         tools.stopped = imageError;
         return { content: [{ type: "text", text: imageError }], isError: true, terminate: true };
       },
-      prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: tools.current() } }),
+      prepareNextTurnWithContext: ({ context }) => {
+        tools.resetBatchDenial();
+        return { context: { ...context, tools: tools.current() } };
+      },
       finishTurn: ({ message, toolResults }) => {
         if (tools.stopped || signal.aborted) return { action: "end" };
         // A native matter receipt confirms assignment, never file delivery.

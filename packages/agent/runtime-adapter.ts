@@ -2245,7 +2245,12 @@ export function composeSystemInstructions(request: RuntimeLaunchRequest): string
   const parts: string[] = [];
   const trimmedSystem = request.systemContext.trim();
   if (trimmedSystem) parts.push(trimmedSystem);
-  if (!request.privateChatTaskRouting && !trimmedSystem.includes("【执行与上下文效率规范】")) {
+  const effectiveSafetyMode = request.executionSafetyMode ?? request.agent?.executionSafetyMode;
+  if (
+    !request.privateChatTaskRouting
+    && effectiveSafetyMode !== "readonly"
+    && !trimmedSystem.includes("【执行与上下文效率规范】")
+  ) {
     parts.push(SHARED_EXECUTION_EFFICIENCY_GUIDANCE);
   }
   parts.push(`Agent workspace (current working directory): ${request.cwd}`);
@@ -2442,17 +2447,86 @@ function isUsingDefaultPresetTemplate(provider: RuntimeProviderRecord, cfg: CliP
   return JSON.stringify(actualTemplate) === JSON.stringify(defaultTemplate);
 }
 
-// agy can end a successful ACP turn (or exit with code 0) with only this
-// warning. Keep a possible prefix out of the answer and the failover prompt.
-function withAgyCreditCheck(emit: (event: RuntimeEvent) => void) {
-  const warning = "your ai credits balance is too low to continue.";
-  const normalize = (text: string) => stripAnsi(text).trim().replace(/^⚠\uFE0F?\s*/, "").replace(/\s+/g, " ").toLowerCase();
+type AgyPseudoSuccessFailure = {
+  kind: "credits" | "executor_init";
+  error: string;
+  evictProcess: boolean;
+  retryColdStart: boolean;
+};
+
+const AGY_CREDIT_WARNING = "your ai credits balance is too low to continue.";
+const AGY_EXECUTOR_PREFIX = "failed to construct executor:";
+const AGY_EXECUTOR_MODEL_NOT_FOUND_RE = /^failed to construct executor:\s*(?:unknown model(?: key| id)?\b[^\r\n]{0,120}:?\s*model not found|model not found)\.?$/i;
+const AGY_EXECUTOR_ASCII_ERROR_RE = /^failed to construct executor:\s*[\x20-\x7e]{1,220}$/i;
+
+function isAgyExecutorOrModelCatalogError(errorText: string): boolean {
+  return /\b(?:failed to construct executor|unknown model(?:\s+(?:key|id))?|model not found)\b/i.test(errorText);
+}
+
+function classifyAgyPseudoSuccessReply(rawText: string): AgyPseudoSuccessFailure | null {
+  const clean = stripAnsi(rawText).trim();
+  if (!clean || clean.length > 320) return null;
+  const hasWarnPrefix = /^⚠\uFE0F?\s*/.test(clean);
+  const withoutWarn = clean.replace(/^⚠\uFE0F?\s*/, "");
+  if (!withoutWarn || /[\r\n]/.test(withoutWarn)) return null;
+  const normalized = withoutWarn.replace(/\s+/g, " ");
+  const lower = normalized.toLowerCase();
+  if (lower === AGY_CREDIT_WARNING || `${lower}.` === AGY_CREDIT_WARNING) {
+    return {
+      kind: "credits",
+      error: "Antigravity 的 AI 积分不足，请切换执行引擎或等待额度恢复。",
+      evictProcess: false,
+      retryColdStart: false,
+    };
+  }
+  if (
+    AGY_EXECUTOR_MODEL_NOT_FOUND_RE.test(normalized)
+    || (hasWarnPrefix && AGY_EXECUTOR_ASCII_ERROR_RE.test(normalized))
+  ) {
+    const detail = normalized.slice(AGY_EXECUTOR_PREFIX.length).trim();
+    const isModelMissing = /\b(?:unknown model|model not found)\b/i.test(detail);
+    return {
+      kind: "executor_init",
+      error: isModelMissing
+        ? `Antigravity 执行器初始化失败，模型表未就绪（${detail}）。`
+        : `Antigravity 执行器初始化失败（${detail}）。`,
+      evictProcess: true,
+      retryColdStart: true,
+    };
+  }
+  return null;
+}
+
+function isAgyPseudoSuccessPrefix(rawText: string): boolean {
+  const clean = stripAnsi(rawText);
+  if (!clean.trim()) return true;
+  if (clean.length > 320) return false;
+  const trimmed = clean.trim();
+  const hasWarnPrefix = /^⚠\uFE0F?/.test(trimmed);
+  const withoutWarn = trimmed.replace(/^⚠\uFE0F?\s*/, "");
+  if (/[\r\n]/.test(withoutWarn)) return false;
+  if (!withoutWarn) return hasWarnPrefix;
+  const lower = withoutWarn.replace(/\s+/g, " ").toLowerCase();
+  if (AGY_CREDIT_WARNING.startsWith(lower)) return true;
+  if (AGY_EXECUTOR_PREFIX.startsWith(lower)) return true;
+  if (lower.startsWith(AGY_EXECUTOR_PREFIX)) {
+    const rest = withoutWarn.slice(AGY_EXECUTOR_PREFIX.length);
+    return /^[\x20-\x7e]*$/.test(rest);
+  }
+  return false;
+}
+
+// agy can end a successful ACP turn (or exit with code 0) with only a fatal
+// warning (e.g. exhausted AI credits or executor construction failure when its
+// startup model catalog failed to hydrate). Buffer matching prefixes so they
+// never leak into partial answers or failover handoff prompts.
+function withAgyPseudoSuccessCheck(emit: (event: RuntimeEvent) => void) {
   let pending = "";
   let atStart = true;
   return (event: RuntimeEvent) => {
     if (event.type === "text_delta" && atStart) {
       pending += event.text;
-      if (pending.length <= 128 && warning.startsWith(normalize(pending))) return;
+      if (isAgyPseudoSuccessPrefix(pending)) return;
       atStart = false;
       emit({ type: "text_delta", text: pending });
       pending = "";
@@ -2462,11 +2536,18 @@ function withAgyCreditCheck(emit: (event: RuntimeEvent) => void) {
       pending = "";
       atStart = true;
     }
-    if (event.type === "completed" && event.finalText.length <= 128) {
-      const reply = normalize(event.finalText);
-      if (reply === warning || reply + "." === warning) {
-        emit({ type: "failed", error: "Antigravity 的 AI 积分不足，请切换执行引擎或等待额度恢复。", recoverable: true });
+    if (event.type === "completed") {
+      const failure = classifyAgyPseudoSuccessReply(event.finalText);
+      if (failure) {
+        pending = "";
+        atStart = false;
+        emit({ type: "failed", error: failure.error, recoverable: true });
         return;
+      }
+      if (pending) {
+        emit({ type: "text_delta", text: pending });
+        pending = "";
+        atStart = false;
       }
     }
     emit(event);
@@ -2942,7 +3023,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
 
-    if (isAgy) emit = withAgyCreditCheck(emit);
+    if (isAgy) emit = withAgyPseudoSuccessCheck(emit);
     const hostProfile = resolveRuntimeHostProfile(request.provider);
     const cliHasNativeSandbox = hasNativeSandboxLaunchFlag(args);
     const useHostOsSandbox = Boolean(
@@ -3461,7 +3542,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       return;
     }
     // Generic streaming CLI process reattach
-    if (request.provider.preset === "agy") emit = withAgyCreditCheck(emit);
+    if (request.provider.preset === "agy") emit = withAgyPseudoSuccessCheck(emit);
     if (!request.brokerClient?.isConnected()) {
       emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 CLI 进程。", recoverable: true });
       return;
@@ -3927,6 +4008,14 @@ export function classifyAcpPermissionRequest(
   });
 }
 
+interface AcpRejectionFeedback {
+  kind: "user" | "policy";
+  title: string;
+  reason: string;
+  note?: string;
+  toolCallId?: string;
+}
+
 interface AcpActiveTurn {
   emit: (event: RuntimeEvent) => void;
   request: RuntimeLaunchRequest;
@@ -3945,6 +4034,8 @@ interface AcpActiveTurn {
   pendingPermissions: Map<string, BrokerPendingPermissionBinding>;
   lastUserRejectedTitle?: string;
   lastPolicyRejectedTitle?: string;
+  lastRejection?: AcpRejectionFeedback;
+  pendingRejectionFeedback?: AcpRejectionFeedback;
   mixedQaRetry?: { note: string; toolCallId?: string };
   permissionDetached?: boolean;
   permissionCallbackError?: string;
@@ -3954,6 +4045,33 @@ interface AcpActiveTurn {
   resumeTimeout: () => void;
   touchTimeout: () => void;
   sessionId: () => string;
+}
+
+const MAX_ACP_REJECTION_CONTINUATIONS = 2;
+
+function buildAcpRejectionContinuationPrompt(
+  feedback: AcpRejectionFeedback,
+  opts?: { quickMode?: boolean },
+): string {
+  const safeTitle = boundText(feedback.title, 160);
+  if (opts?.quickMode) {
+    return [
+      `[Keyline 工具执行反馈] 调用「${safeTitle}」已被安全策略拒绝，未执行（原因：${feedback.reason}）。`,
+      "请不要调用任何工具，直接根据已有上下文输出最终文本结果。",
+    ].join("\n");
+  }
+  if (feedback.kind === "user") {
+    return [
+      `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被用户拒绝，未执行。`,
+      ...(feedback.note ? [`用户附言：${boundText(feedback.note, 500)}`] : []),
+      "请不要原样重复发起该被拒绝的操作。请结合用户意愿自行决定下一步：按用户要求调整方案、改用其他无需该操作的方式继续完成，或向用户清楚说明无法继续的原因与可选方案。",
+    ].join("\n");
+  }
+  return [
+    `[Keyline 工具执行反馈] 上一步调用「${safeTitle}」已被安全策略拒绝，未执行。`,
+    `拒绝原因：${feedback.reason}`,
+    "请不要原样重复该被拒绝的调用。请基于当前上下文自行决定下一步：改用当前允许的替代方式（例如只读方式或直接读取文件）、跳过该步骤继续其余工作，或直接向用户说明限制与原因。",
+  ].join("\n");
 }
 
 interface AcpPooledProcess {
@@ -4235,7 +4353,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           switch (action.type) {
             case "text_delta":
               turn.flushThought();
-              turn.rejectedWithoutFollowup = false;
+              if (action.text.trim()) {
+                turn.rejectedWithoutFollowup = false;
+                turn.pendingRejectionFeedback = undefined;
+              }
               turn.collectedText = boundText(turn.collectedText + action.text, MAX_OUTPUT_BYTES);
               turn.emit({ type: "text_delta", text: action.text });
               break;
@@ -4453,6 +4574,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           let rejectedByPolicy = false;
           let detachedDecision = false;
           let callbackError: string | undefined;
+          let rejectionNote: string | undefined;
+          let policyRejectionReason: string | undefined;
 
           try {
             if (splitNote) {
@@ -4462,6 +4585,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             } else if (classified.decision === "reject") {
               approved = false;
               rejectedByPolicy = true;
+              policyRejectionReason = effectiveSafetyMode === "readonly"
+                ? (turn.request.privateChatTaskRouting
+                  ? "当前处于伙伴私聊只读边界（readonly），禁止直接执行命令或写操作；如需推进需要修改或运行命令的任务，请调用 matter_create 转入后台任务，或改用只读方式直接回答。"
+                  : "当前任务或伙伴处于只读安全模式（readonly），禁止执行写操作、修改工作区或启动后台命令。")
+                : "当前安全策略不允许执行该操作。";
             } else if (isKeylineNativeOrPlugin && classified.decision === "allow") {
               // Keyline's own LocalMcpBridge enforces host-side permissions & approval cards directly.
               approved = true;
@@ -4527,6 +4655,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 if (detachedDecision) turn.permissionDetached = true;
                 if (!approved && !detachedDecision && !turn.request.signal.aborted) {
                   rejectedByUser = true;
+                  rejectionNote = decision.note?.trim() || undefined;
                 }
               } finally {
                 if (!detachedForRestartDecision && !turn.detachedForRestart && !entry.detachedForRestart) {
@@ -4535,9 +4664,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               }
             } else if (manualRemoval) {
               rejectedByPolicy = true;
+              policyRejectionReason = "当前非交互安全策略禁止自动删除缺少本轮独占临时文件凭据的目标。";
             } else {
               approved = classified.decision === "allow" && !deferToAiReviewer;
-              if (!approved) rejectedByPolicy = true;
+              if (!approved) {
+                rejectedByPolicy = true;
+                policyRejectionReason = effectiveSafetyMode === "readonly"
+                  ? "当前任务或伙伴处于只读安全模式（readonly），禁止执行写操作或外部命令。"
+                  : "当前非交互运行环境不支持弹窗审批，安全策略拒绝了该受限操作。";
+              }
             }
           } catch (err) {
             turn.pendingPermissions.delete(String(rpcId));
@@ -4555,6 +4690,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
 
           if (approved) {
             turn.rejectedWithoutFollowup = false;
+            turn.pendingRejectionFeedback = undefined;
           } else {
             // Clear stale pre-tool narration so a rejected action is never presented as completed
             // if the ACP agent ends/cancels the turn without producing a post-rejection reply.
@@ -4565,10 +4701,28 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             }
             if (rejectedByUser) {
               turn.lastUserRejectedTitle = approvalTitle;
+              const feedback: AcpRejectionFeedback = {
+                kind: "user",
+                title: approvalTitle,
+                reason: rejectionNote || "用户拒绝了本次操作。",
+                ...(rejectionNote ? { note: rejectionNote } : {}),
+                ...(toolCallId ? { toolCallId } : {}),
+              };
+              turn.lastRejection = feedback;
+              turn.pendingRejectionFeedback = feedback;
             } else if (splitNote && rejectedByPolicy) {
               turn.mixedQaRetry = { note: splitNote, toolCallId };
             } else if (rejectedByPolicy) {
               turn.lastPolicyRejectedTitle = approvalTitle;
+              const reason = policyRejectionReason || "当前安全策略不允许执行该操作。";
+              const feedback: AcpRejectionFeedback = {
+                kind: "policy",
+                title: approvalTitle,
+                reason,
+                ...(toolCallId ? { toolCallId } : {}),
+              };
+              turn.lastRejection = feedback;
+              turn.pendingRejectionFeedback = feedback;
             } else if (callbackError) {
               turn.permissionCallbackError = callbackError;
             }
@@ -4665,28 +4819,31 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     quickMode?: boolean,
     osSandboxOptions?: MacOsSeatbeltProfileOptions & { enabled?: boolean },
     preferredSessionId?: string,
+    forceFresh?: boolean,
   ): Promise<AcpPooledProcess> {
-    const bucket = this.pool.get(key) ?? [];
-    const usable = bucket.filter((candidate) => (
-      candidate.alive
-      && !candidate.busy
-      && !candidate.detachedForRestart
-      && (candidate.brokerHandle ? candidate.brokerHandle.isAlive() : Boolean(candidate.child && !candidate.child.killed))
-    ));
-    const existing = usable.length > 0
-      ? (
-        (preferredSessionId ? usable.find((c) => c.knownSessions.has(preferredSessionId)) : undefined)
-        ?? usable.sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))[0]
-      )
-      : undefined;
-    if (existing) {
-      if (existing.idleTimer) {
-        clearTimeout(existing.idleTimer);
-        existing.idleTimer = undefined;
+    if (!forceFresh) {
+      const bucket = this.pool.get(key) ?? [];
+      const usable = bucket.filter((candidate) => (
+        candidate.alive
+        && !candidate.busy
+        && !candidate.detachedForRestart
+        && (candidate.brokerHandle ? candidate.brokerHandle.isAlive() : Boolean(candidate.child && !candidate.child.killed))
+      ));
+      const existing = usable.length > 0
+        ? (
+          (preferredSessionId ? usable.find((c) => c.knownSessions.has(preferredSessionId)) : undefined)
+          ?? usable.sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))[0]
+        )
+        : undefined;
+      if (existing) {
+        if (existing.idleTimer) {
+          clearTimeout(existing.idleTimer);
+          existing.idleTimer = undefined;
+        }
+        existing.busy = true;
+        existing.lastUsedAt = Date.now();
+        return existing;
       }
-      existing.busy = true;
-      existing.lastUsedAt = Date.now();
-      return existing;
     }
 
     const sandboxWrapped = osSandboxOptions?.enabled
@@ -4827,7 +4984,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     }
 
     try {
-      await this.runUnlocked(request, emit, reattachState);
+      const outcome = await this.runUnlocked(request, emit, reattachState, {
+        allowColdStartRetry: !reattachState,
+      });
+      if (outcome === "retry_cold_start" && !request.signal.aborted) {
+        await this.runUnlocked(request, emit, undefined, {
+          allowColdStartRetry: false,
+          forceFreshProcess: true,
+        });
+      }
     } finally {
       releaseSessionLock?.();
     }
@@ -4837,7 +5002,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     request: RuntimeLaunchRequest,
     forward: (event: RuntimeEvent) => void,
     reattachState?: BrokerAdapterAttachState,
-  ): Promise<void> {
+    options?: { allowColdStartRetry?: boolean; forceFreshProcess?: boolean },
+  ): Promise<"done" | "retry_cold_start"> {
     let completedUsage: RuntimeContextUsage | undefined;
     const deliver = (event: RuntimeEvent) => {
       if (event.type === "completed" && completedUsage) {
@@ -4845,11 +5011,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       forward(event);
     };
-    // An apparent completion may still be an AGY credit failure.
-    const emit = request.provider.preset === "agy" ? withAgyCreditCheck(deliver) : deliver;
+    // An apparent completion may still be an AGY credit or executor-init failure.
+    const emit = request.provider.preset === "agy" ? withAgyPseudoSuccessCheck(deliver) : deliver;
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
-      return;
+      return "done";
     }
     const cfg: AcpLocalConfig = {
       ...(request.provider.config as AcpLocalConfig),
@@ -4863,7 +5029,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     if (reattachState) {
       if (!request.brokerClient?.isConnected()) {
         emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 ACP 进程。", recoverable: true });
-        return;
+        return "done";
       }
       const attached = await request.brokerClient.attachProcess(
         reattachState.brokerProcId,
@@ -4999,6 +5165,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         request.quickMode,
         acpSandboxOptions,
         request.resumeSessionId?.trim(),
+        options?.forceFreshProcess,
       );
     }
 
@@ -5007,6 +5174,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     let timeoutReason: RuntimeTimeoutReason | null = null;
     let shouldEvict = Boolean(reattachState);
     let activePromptRpcId = reattachState?.promptRpcId ?? 0;
+    let setModelRejectedUnknownId = false;
+    let sessionReportedEmptyModels = false;
 
     const onAbort = () => {
       if (entry.detachedForRestart) return;
@@ -5166,6 +5335,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 const sessionAllow = isSessionApprovalChoice(decision);
                 if (approved) {
                   turn.rejectedWithoutFollowup = false;
+                  turn.pendingRejectionFeedback = undefined;
                   if (sessionAllow && binding.permGroupKey && binding.canSession !== false) {
                     const sk = activeSessionId || "__default__";
                     let set = entry.sessionAllowedKeys.get(sk);
@@ -5180,7 +5350,17 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                   turn.rejectedWithoutFollowup = true;
                   if (binding.toolCallId) turn.rejectedToolCallIds.add(binding.toolCallId);
                   if (!decision.detached && !request.signal.aborted) {
+                    const note = decision.note?.trim() || undefined;
                     turn.lastUserRejectedTitle = binding.approvalTitle;
+                    const feedback: AcpRejectionFeedback = {
+                      kind: "user",
+                      title: binding.approvalTitle,
+                      reason: note || "用户拒绝了本次操作。",
+                      ...(note ? { note } : {}),
+                      ...(binding.toolCallId ? { toolCallId: binding.toolCallId } : {}),
+                    };
+                    turn.lastRejection = feedback;
+                    turn.pendingRejectionFeedback = feedback;
                   }
                 }
                 this.sendAcpPermissionOutcome(entry, binding.rpcId, {
@@ -5280,6 +5460,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         // A warm worker can retain the session after an unsuccessful MCP reload.
         // Keep that fallback's full instructions even when its ID is unchanged.
         let confirmedSessionId: string | undefined;
+        const inspectSessionModels = (res: unknown) => {
+          const modelsObj = (res as { models?: { availableModels?: unknown } } | undefined)?.models;
+          if (Array.isArray(modelsObj?.availableModels) && modelsObj.availableModels.length === 0) {
+            sessionReportedEmptyModels = true;
+          }
+        };
         if (alreadyKnown && mcpTokenUnchanged) {
           activeSessionId = request.resumeSessionId!;
           confirmedSessionId = activeSessionId;
@@ -5292,6 +5478,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 cwd: request.cwd,
                 mcpServers,
               }) as { sessionId?: string } | undefined;
+              inspectSessionModels(resumed);
               activeSessionId = String(resumed?.sessionId || request.resumeSessionId);
               confirmedSessionId = resumed?.sessionId ?? request.resumeSessionId;
               resumedSession = true;
@@ -5304,6 +5491,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               const loaded = await this.rpc(entry, "session/load", {
                 sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers,
               }) as { sessionId?: string } | undefined;
+              inspectSessionModels(loaded);
               confirmedSessionId = loaded?.sessionId ?? request.resumeSessionId;
               activeSessionId = request.resumeSessionId;
               resumedSession = true;
@@ -5313,12 +5501,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 resumedSession = true;
               } else {
                 const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+                inspectSessionModels(created);
                 activeSessionId = String(created?.sessionId ?? "");
               }
             }
           }
         } else {
           const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+          inspectSessionModels(created);
           activeSessionId = String(created?.sessionId ?? "");
         }
         if (!activeSessionId) throw new Error("ACP Agent 未返回有效的 sessionId。");
@@ -5345,7 +5535,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             if (selected && typeof selected === "object" && selected.success !== false) {
               appliedModel = selected.currentModelId?.trim() || selected.modelId?.trim() || acpModelOverride;
             }
-          } catch {
+          } catch (error) {
+            if (/\bunknown model(?:\s+(?:id|key))?\b|\bmodel not found\b/i.test(errorMessage(error))) {
+              setModelRejectedUnknownId = true;
+              if (request.provider.preset === "agy" && sessionReportedEmptyModels) {
+                shouldEvict = true;
+              }
+            }
             // Some ACP servers configure the model through their local settings.
           }
         }
@@ -5389,6 +5585,20 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         result = await promptActiveSession(promptBlocks);
       }
 
+      const closeOrphanedRejectedTools = () => {
+        for (const rejectedId of turn.rejectedToolCallIds) {
+          if (turn.openToolCallIds.has(rejectedId)) {
+            turn.openToolCallIds.delete(rejectedId);
+            emit({
+              type: "tool_end",
+              id: rejectedId,
+              status: "failed",
+              error: "操作已被拒绝",
+            });
+          }
+        }
+      };
+
       // ACP's permission outcome only returns the selected option. Older
       // agents may end the prompt without seeing why this command was refused.
       // Give the same authorized turn one chance to split its remaining work.
@@ -5403,6 +5613,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           "沿用当前会话里已完成的工作，只继续原任务中尚未完成的操作。保持步骤的原有顺序和依赖。",
           "如果必须先删除，先提交单独的删除请求，等待批准后再继续。已经完成的操作无需重做。",
         ].join("\n");
+        closeOrphanedRejectedTools();
         turn.collectedText = "";
         turn.fallbackLastText = "";
         try {
@@ -5417,22 +5628,63 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         }
       }
 
-      if (entry.detachedForRestart || turn.detachedForRestart || result?.__detachedForRestart === true) {
-        return;
-      }
-      turn.flushThought();
-
-      for (const rejectedId of turn.rejectedToolCallIds) {
-        if (turn.openToolCallIds.has(rejectedId)) {
-          turn.openToolCallIds.delete(rejectedId);
-          emit({
-            type: "tool_end",
-            id: rejectedId,
-            status: "failed",
-            error: "操作已被拒绝",
-          });
+      // ACP's permission protocol has no denial-reason / user-note field, and engines such as
+      // AGY immediately terminate `session/prompt` with `stopReason: "cancelled"` after a rejection.
+      // Instead of hard-stopping at the harness layer, hand the structured rejection feedback back
+      // to the same ACP session so the agent itself can adapt, work around, or explain to the user.
+      let rejectionContinuations = 0;
+      while (rejectionContinuations < MAX_ACP_REJECTION_CONTINUATIONS) {
+        const feedback = turn.pendingRejectionFeedback;
+        const currentDirectReply = (typeof result?.text === "string" && result.text.trim())
+          || turn.collectedText.trim()
+          || "";
+        if (
+          !feedback
+          || currentDirectReply
+          || turn.mixedQaRetry
+          || !["cancelled", "canceled", "end_turn"].includes(acpPromptStopReason(result))
+          || !entry.alive
+          || entry.activeTurn !== turn
+          || !activeSessionId
+          || request.signal.aborted
+          || timedOut
+          || entry.detachedForRestart
+          || turn.detachedForRestart
+          || turn.permissionDetached
+          || turn.pendingPermissions.size > 0
+          || ![...turn.openToolCallIds].every(id => turn.rejectedToolCallIds.has(id))
+        ) {
+          break;
+        }
+        rejectionContinuations += 1;
+        closeOrphanedRejectedTools();
+        turn.flushThought();
+        turn.pendingRejectionFeedback = undefined;
+        turn.rejectedWithoutFollowup = false;
+        turn.collectedText = "";
+        turn.fallbackLastText = "";
+        const previousUsage = extractAcpUsage(result);
+        const continuationText = buildAcpRejectionContinuationPrompt(feedback, { quickMode: request.quickMode });
+        try {
+          const resumed = await promptActiveSession([{ type: "text", text: continuationText }]);
+          if (previousUsage && !entry.detachedForRestart && !turn.detachedForRestart) {
+            emit({ type: "usage", usage: previousUsage });
+          }
+          result = resumed;
+        } catch (error) {
+          if (request.signal.aborted || timedOut || entry.detachedForRestart || turn.detachedForRestart) {
+            throw error;
+          }
+          turn.rejectedWithoutFollowup = true;
+          break;
         }
       }
+
+      if (entry.detachedForRestart || turn.detachedForRestart || result?.__detachedForRestart === true) {
+        return "done";
+      }
+      turn.flushThought();
+      closeOrphanedRejectedTools();
 
       const resultUsage = extractAcpUsage(result);
       if (resultUsage) emit({ type: "usage", usage: resultUsage });
@@ -5440,7 +5692,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       if (request.signal.aborted) {
         shouldEvict = true;
         emit({ type: "failed", error: "运行已停止。" });
-        return;
+        return "done";
       }
       if (timedOut) {
         shouldEvict = true;
@@ -5452,42 +5704,87 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           }),
           recoverable: true,
         });
-        return;
-      }
-
-      if (turn.mixedQaRetry && !turn.lastUserRejectedTitle) {
-        recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
-        emit({ type: "completed", finalText: turn.mixedQaRetry.note });
-        return;
+        return "done";
       }
 
       const stopReason = acpPromptStopReason(result);
       const directReplyText = (typeof result?.text === "string" && result.text.trim())
         || turn.collectedText.trim()
         || "";
+      const agyPseudoFailure = request.provider.preset === "agy"
+        ? classifyAgyPseudoSuccessReply(directReplyText)
+        : null;
+      if (agyPseudoFailure) {
+        if (agyPseudoFailure.evictProcess || setModelRejectedUnknownId) {
+          shouldEvict = true;
+        }
+        const canColdStartRetry = Boolean(
+          options?.allowColdStartRetry
+          && !reattachState
+          && agyPseudoFailure.retryColdStart
+          && turn.seenToolCallIds.size === 0
+          && !turn.fallbackLastText.trim()
+          && !request.signal.aborted
+          && !timedOut,
+        );
+        if (canColdStartRetry) {
+          deliver({
+            type: "cli_log",
+            stream: "stderr",
+            line: `[acp] ${agyPseudoFailure.error} 正在销毁异常进程并重启新进程自动重试（1/1）…`,
+          });
+          return "retry_cold_start";
+        }
+        deliver({ type: "failed", error: agyPseudoFailure.error, recoverable: true });
+        return "done";
+      }
+
+      if (turn.mixedQaRetry && !turn.lastUserRejectedTitle) {
+        recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+        emit({ type: "completed", finalText: turn.mixedQaRetry.note });
+        return "done";
+      }
+
       const engineLabel = request.provider.name || "执行引擎";
+      const formatRejectionFallback = (kind: "user" | "policy", title: string, reason?: string): string => {
+        const safeTitle = boundText(title, 90);
+        if (kind === "user") {
+          return `已拒绝「${safeTitle}」，执行引擎未继续输出后续答复。如需调整方案，请直接告诉我。`;
+        }
+        return reason
+          ? `当前安全策略已拒绝「${safeTitle}」（${reason}），且执行引擎未继续输出后续答复。`
+          : `当前安全策略已拒绝「${safeTitle}」，且执行引擎未继续输出后续答复。`;
+      };
 
       if (stopReason === "cancelled" || stopReason === "canceled") {
         if (directReplyText) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
           emit({ type: "completed", finalText: directReplyText });
-          return;
+          return "done";
+        }
+        if (turn.lastRejection) {
+          recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+          emit({
+            type: "completed",
+            finalText: formatRejectionFallback(turn.lastRejection.kind, turn.lastRejection.title, turn.lastRejection.reason),
+          });
+          return "done";
         }
         if (turn.lastUserRejectedTitle) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
           emit({
             type: "completed",
-            finalText: `已拒绝「${boundText(turn.lastUserRejectedTitle, 90)}」，当前执行已停止。如需调整方案，请直接告诉我。`,
+            finalText: formatRejectionFallback("user", turn.lastUserRejectedTitle),
           });
-          return;
+          return "done";
         }
         if (turn.lastPolicyRejectedTitle) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
           emit({
             type: "completed",
-            finalText: `当前安全策略已拒绝「${boundText(turn.lastPolicyRejectedTitle, 90)}」，本次执行已停止。`,
+            finalText: formatRejectionFallback("policy", turn.lastPolicyRejectedTitle),
           });
-          return;
+          return "done";
         }
         if (turn.permissionCallbackError) {
           emit({
@@ -5495,10 +5792,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             error: `审批处理失败，本次运行已中止：${turn.permissionCallbackError}`,
             recoverable: true,
           });
-          return;
+          return "done";
         }
         emit({ type: "failed", error: "运行已中断。", recoverable: true });
-        return;
+        return "done";
       }
 
       recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
@@ -5509,21 +5806,28 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       if (directReplyText) {
         emit({ type: "completed", finalText: directReplyText });
-        return;
+        return "done";
+      }
+      if ((turn.rejectedWithoutFollowup || rejectionContinuations > 0) && turn.lastRejection) {
+        emit({
+          type: "completed",
+          finalText: formatRejectionFallback(turn.lastRejection.kind, turn.lastRejection.title, turn.lastRejection.reason),
+        });
+        return "done";
       }
       if (turn.rejectedWithoutFollowup && turn.lastUserRejectedTitle) {
         emit({
           type: "completed",
-          finalText: `已拒绝「${boundText(turn.lastUserRejectedTitle, 90)}」，当前执行已停止。如需调整方案，请直接告诉我。`,
+          finalText: formatRejectionFallback("user", turn.lastUserRejectedTitle),
         });
-        return;
+        return "done";
       }
       if (turn.rejectedWithoutFollowup && turn.lastPolicyRejectedTitle) {
         emit({
           type: "completed",
-          finalText: `当前安全策略已拒绝「${boundText(turn.lastPolicyRejectedTitle, 90)}」，本次执行已停止。`,
+          finalText: formatRejectionFallback("policy", turn.lastPolicyRejectedTitle),
         });
-        return;
+        return "done";
       }
       if (turn.rejectedWithoutFollowup && turn.permissionCallbackError) {
         emit({
@@ -5531,26 +5835,30 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           error: `审批处理失败，本次运行已中止：${turn.permissionCallbackError}`,
           recoverable: true,
         });
-        return;
+        return "done";
       }
       if (stopReason === "refusal") {
         emit({ type: "completed", finalText: "模型拒绝继续处理当前请求。" });
-        return;
+        return "done";
       }
       if (stopReason === "max_tokens" || stopReason === "max_turn_requests") {
         emit({
           type: "completed",
           finalText: turn.fallbackLastText.trim() || "达到单轮输出或步骤上限，当前执行已停止。",
         });
-        return;
+        return "done";
       }
       const finalText = turn.fallbackLastText.trim() || `${engineLabel} 已完成执行。`;
       emit({ type: "completed", finalText });
+      return "done";
     } catch (error) {
-      if (entry.detachedForRestart || turn.detachedForRestart) return;
+      if (entry.detachedForRestart || turn.detachedForRestart) return "done";
       shouldEvict = true;
-      if (request.signal.aborted) emit({ type: "failed", error: "运行已停止。" });
-      else if (timedOut) {
+      if (request.signal.aborted) {
+        emit({ type: "failed", error: "运行已停止。" });
+        return "done";
+      }
+      if (timedOut) {
         emit({
           type: "failed",
           error: formatRuntimeTimeoutError("ACP", timeoutReason, {
@@ -5559,7 +5867,27 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           }),
           recoverable: true,
         });
-      } else emit({ type: "failed", error: errorMessage(error), recoverable: true });
+        return "done";
+      }
+      const errText = errorMessage(error);
+      const canColdStartRetry = Boolean(
+        request.provider.preset === "agy"
+        && options?.allowColdStartRetry
+        && !reattachState
+        && turn.seenToolCallIds.size === 0
+        && !turn.fallbackLastText.trim()
+        && (isAgyExecutorOrModelCatalogError(errText) || (setModelRejectedUnknownId && /model|executor/i.test(errText))),
+      );
+      if (canColdStartRetry) {
+        deliver({
+          type: "cli_log",
+          stream: "stderr",
+          line: `[acp] Antigravity 执行器初始化失败（${boundText(errText, 160)}），正在销毁异常进程并重启新进程自动重试（1/1）…`,
+        });
+        return "retry_cold_start";
+      }
+      emit({ type: "failed", error: errText, recoverable: true });
+      return "done";
     } finally {
       request.onBrokerDetachReady?.(null);
       request.onTimeoutControlReady?.(null);

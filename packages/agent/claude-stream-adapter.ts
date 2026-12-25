@@ -545,7 +545,7 @@ export async function runClaudeStreamControl(
       emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${splitNote}` });
     } else if (classified.decision === "reject") {
       allow = false;
-      denyMessage = "当前伙伴处于只读安全模式，禁止执行写操作或外部命令。";
+      denyMessage = "当前安全策略已拒绝该操作：当前伙伴或任务处于只读安全模式（readonly），禁止执行写操作或外部命令。请勿重复该调用，可改用只读方式继续或向用户说明限制。";
     } else if (isKeylineNativeOrPlugin && classified.decision === "allow") {
       // Keyline's own LocalMcpBridge enforces host-side permissions & approval cards directly.
       allow = true;
@@ -621,6 +621,11 @@ export async function runClaudeStreamControl(
       }
     } else {
       allow = classified.decision === "allow" && !deferToAiReviewer && !manualRemoval && !effectiveUpstreamAutoReviewed;
+      if (!allow) {
+        denyMessage = manualRemoval
+          ? "当前非交互安全策略已拒绝该删除操作（缺少本轮独占临时文件凭据）。请改用其他方式或向用户说明。"
+          : "当前非交互安全策略已拒绝该受限操作（运行环境不支持弹窗审批）。请改用只读或免审批方式继续，或向用户说明限制。";
+      }
     }
     if (detachedForRestart) return;
 

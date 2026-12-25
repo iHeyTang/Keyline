@@ -249,9 +249,10 @@ export function computeCodexTurnUsageDelta(
 export function composeCodexDeveloperInstructions(
   systemInstructions?: string,
   quickMode?: boolean,
+  safetyMode?: ExecutionSafetyMode,
 ): string {
   const trimmed = systemInstructions?.trim() || "";
-  if (!trimmed || quickMode) return trimmed;
+  if (!trimmed || quickMode || safetyMode === "readonly") return trimmed;
   if (trimmed.includes("【Codex 工具参数补充】")) return trimmed;
   return `${trimmed}\n\n${CODEX_EXECUTION_EFFICIENCY_GUIDANCE}`;
 }
@@ -556,8 +557,10 @@ export function buildCodexMcpElicitationResponse(
   _meta: { persist: "session" | "always" } | null;
 } {
   if (decision.status !== "approved") {
+    // Always respond with "decline" rather than "cancel" so Codex treats the rejection as a
+    // tool-level denial and lets the agent decide how to continue instead of aborting the turn.
     return {
-      action: decision.chosenOptionId === "cancel" ? "cancel" : "decline",
+      action: "decline",
       content: null,
       _meta: null,
     };
@@ -1196,6 +1199,21 @@ export async function runCodexViaAppServer(
   const alwaysAllowedMcpKeys = new Set<string>();
   let activeApprovalsReviewer: "user" | "auto_review" | undefined = reattachState?.approvalsReviewer;
 
+  const steerActiveTurnWithRejectionNote = (params: Record<string, unknown>, note: string | undefined) => {
+    const cleanNote = note?.trim();
+    if (!cleanNote || !activeThreadId || !activeTurnId || turnFinished || !alive || detachedForRestart) return;
+    const paramThreadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+    if (paramThreadId && paramThreadId !== activeThreadId) return;
+    void rpc("turn/steer", {
+      threadId: activeThreadId,
+      expectedTurnId: activeTurnId,
+      input: [{
+        type: "text",
+        text: `[Keyline 审批拒绝反馈] 上一步操作已被拒绝，原因/附言：${boundText(cleanNote, 600)}。请勿原样重复被拒绝的操作，结合该反馈自行决定调整方案或向用户说明。`,
+      }],
+    }).catch(() => {});
+  };
+
   const sendCodexApprovalDecision = (
     rpcId: string | number,
     method: string,
@@ -1220,6 +1238,7 @@ export async function runCodexViaAppServer(
         codexDecision = childSessionAllow ? "acceptForSession" : "accept";
       }
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      if (decision.status !== "approved") steerActiveTurnWithRejectionNote(params, decision.note);
       return;
     }
     if (method === "item/fileChange/requestApproval") {
@@ -1227,6 +1246,7 @@ export async function runCodexViaAppServer(
         ? (isSessionApprovalChoice(decision) ? "acceptForSession" : "accept")
         : "decline";
       sendFrame({ jsonrpc: "2.0", id: rpcId, result: { decision: codexDecision } });
+      if (decision.status !== "approved") steerActiveTurnWithRejectionNote(params, decision.note);
       return;
     }
     if (method === "item/permissions/requestApproval") {
@@ -2156,7 +2176,7 @@ export async function runCodexViaAppServer(
       };
 
       activeApprovalsReviewer = policy.approvalsReviewer;
-      const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode);
+      const trimmedSystemInstructions = composeCodexDeveloperInstructions(systemInstructions, request.quickMode, safetyMode);
       let useDeveloperInstructions = Boolean(trimmedSystemInstructions);
       let useTurnEffort = Boolean(codexEffort);
       const isReviewerRejection = (err: unknown): boolean => {

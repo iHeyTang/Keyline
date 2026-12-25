@@ -91,6 +91,8 @@ import {
 } from "./RichFileViewers";
 import { HTML_PREVIEW_MAX_BYTES } from "./html-preview-frame";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
+import { getFileViewerSubState, patchFileViewerSubState } from "./file-preview-scroll-store";
+import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
 import {
   findArtifactToolHandoff,
   openArtifactInTool,
@@ -2165,6 +2167,8 @@ interface PreviewProps {
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
 }
 
 export function AgentArtifactPreview({
@@ -2173,11 +2177,16 @@ export function AgentArtifactPreview({
   leadingAction,
   onClose,
   onOpenLink,
+  scrollScopeKey,
+  scrollVisible = true,
 }: PreviewProps) {
   return (
     <FilePreviewCore
       key={`artifact:${artifact.id}`}
       cacheKey={`artifact:${artifact.id}`}
+      scrollIdentity={`artifact:${artifact.id}`}
+      scrollScopeKey={scrollScopeKey}
+      scrollVisible={scrollVisible}
       file={artifact}
       compact={compact}
       leadingAction={leadingAction}
@@ -2210,14 +2219,19 @@ export function WorkspaceFilePreview({
   leadingAction,
   onClose,
   onOpenLink,
+  scrollScopeKey,
+  scrollVisible = true,
 }: {
   target: WorkspaceFileTarget;
   compact?: boolean;
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
 }) {
-  const key = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
+  const scrollIdentity = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}`;
+  const key = `${scrollIdentity}:${target.updatedAt ?? 0}`;
   const file = useMemo<AgentArtifactFile>(() => ({
     id: key,
     name: target.name,
@@ -2230,6 +2244,9 @@ export function WorkspaceFilePreview({
     <FilePreviewCore
       key={key}
       cacheKey={key}
+      scrollIdentity={scrollIdentity}
+      scrollScopeKey={scrollScopeKey}
+      scrollVisible={scrollVisible}
       file={file}
       compact={compact}
       leadingAction={leadingAction}
@@ -2723,6 +2740,9 @@ export function DraftAttachmentPreviewModal({
 
 function FilePreviewCore({
   cacheKey,
+  scrollIdentity,
+  scrollScopeKey,
+  scrollVisible = true,
   file,
   compact = false,
   leadingAction,
@@ -2739,6 +2759,9 @@ function FilePreviewCore({
   onOpenLink,
 }: {
   cacheKey: string;
+  scrollIdentity?: string;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
   file: AgentArtifactFile;
   compact?: boolean;
   leadingAction?: ReactNode;
@@ -2755,13 +2778,24 @@ function FilePreviewCore({
   onOpenLink(href: string): void;
 }) {
   const { tr } = useI18n();
+  const fileViewScopeKey = scrollScopeKey ? `${scrollScopeKey}::${scrollIdentity ?? cacheKey}` : null;
   const [preview, setPreview] = useState<PreviewState>();
   const [retry, setRetry] = useState(0);
-  const [htmlViewMode, setHtmlViewMode] = useState<"render" | "source">("render");
-  const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">("table");
-  const [jsonViewMode, setJsonViewMode] = useState<"formatted" | "raw">("formatted");
-  const [rtfViewMode, setRtfViewMode] = useState<"render" | "raw">("render");
-  const [showDocRevisions, setShowDocRevisions] = useState(false);
+  const [htmlViewMode, setHtmlViewMode] = useState<"render" | "source">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.htmlViewMode : undefined) ?? "render"
+  ));
+  const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.csvViewMode : undefined) ?? "table"
+  ));
+  const [jsonViewMode, setJsonViewMode] = useState<"formatted" | "raw">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.jsonViewMode : undefined) ?? "formatted"
+  ));
+  const [rtfViewMode, setRtfViewMode] = useState<"render" | "raw">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.rtfViewMode : undefined) ?? "render"
+  ));
+  const [showDocRevisions, setShowDocRevisions] = useState<boolean>(() => (
+    Boolean(fileViewScopeKey && getFileViewerSubState(fileViewScopeKey)?.showDocRevisions)
+  ));
   const [copyStatus, setCopyStatus] = useState<CopyTextStatus>("idle");
   const [copiedPartial, setCopiedPartial] = useState(false);
   const { name, mimeType, size } = file;
@@ -2793,11 +2827,49 @@ function FilePreviewCore({
 
   useEffect(() => {
     setMediaDimensions(mediaDimensionsCache.get(cacheKey) ?? null);
-    setShowDocRevisions(false);
-    setRtfViewMode("render");
-    setJsonViewMode("formatted");
+    const saved = fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey) : null;
+    setHtmlViewMode(saved?.htmlViewMode ?? "render");
+    setCsvViewMode(saved?.csvViewMode ?? "table");
+    setShowDocRevisions(Boolean(saved?.showDocRevisions));
+    setRtfViewMode(saved?.rtfViewMode ?? "render");
+    setJsonViewMode(saved?.jsonViewMode ?? "formatted");
     resetCopyFeedback();
-  }, [cacheKey, resetCopyFeedback]);
+  }, [cacheKey, fileViewScopeKey, resetCopyFeedback]);
+
+  const selectHtmlViewMode = useCallback((next: "render" | "source") => {
+    setHtmlViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { htmlViewMode: next !== "render" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectCsvViewMode = useCallback((next: "table" | "raw") => {
+    setCsvViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { csvViewMode: next !== "table" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectJsonViewMode = useCallback((next: "formatted" | "raw") => {
+    setJsonViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { jsonViewMode: next !== "formatted" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectRtfViewMode = useCallback((next: "render" | "raw") => {
+    setRtfViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { rtfViewMode: next !== "render" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectShowDocRevisions = useCallback((next: boolean) => {
+    setShowDocRevisions(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { showDocRevisions: next ? true : undefined });
+    }
+  }, [fileViewScopeKey]);
 
   useEffect(() => () => {
     copyAbortRef.current?.abort();
@@ -3222,6 +3294,40 @@ function FilePreviewCore({
     || effectivePreview?.kind === "legacy-html"
     || (effectiveTextKind === "html" && effectivePreview?.kind === "text" && htmlViewMode === "render");
 
+  const contentViewVariant = effectiveTextKind === "html"
+    ? `html:${htmlViewMode}`
+    : effectiveTextKind === "csv"
+      ? `csv:${csvViewMode}`
+      : formattedJson
+        ? `json:${jsonViewMode}`
+        : effectivePreview?.kind === "rich-doc"
+          ? `doc:${rtfViewMode}:${showDocRevisions ? "rev" : "final"}`
+          : "default";
+  const contentPreviewReady = Boolean(
+    effectivePreview
+    && effectivePreview.kind !== "error"
+    && effectivePreview.kind !== "unsupported",
+  );
+  const contentScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileViewScopeKey && !isFullBleed && !isMediaStage
+      ? `${fileViewScopeKey}::content:${contentViewVariant}`
+      : null,
+    ready: contentPreviewReady,
+    visible: scrollVisible,
+  });
+  const csvTableVisible = Boolean(
+    effectivePreview?.kind === "text"
+    && effectiveTextKind === "csv"
+    && csvViewMode === "table"
+    && parsedCsv
+    && parsedCsv.headers.length > 0,
+  );
+  const csvWrapScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileViewScopeKey && csvTableVisible ? `${fileViewScopeKey}::csv-wrap` : null,
+    ready: csvTableVisible,
+    visible: scrollVisible,
+  });
+
   const unsupportedMessage = effectivePreview?.kind === "unsupported"
     ? effectivePreview.message
       || (effectivePreview.reason === "legacy-doc"
@@ -3258,7 +3364,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={!showDocRevisions}
                 className="agent-file-mode-tab"
-                onClick={() => setShowDocRevisions(false)}
+                onClick={() => selectShowDocRevisions(false)}
               >
                 {tr("最终稿", "Final")}
               </button>
@@ -3267,7 +3373,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={showDocRevisions}
                 className="agent-file-mode-tab"
-                onClick={() => setShowDocRevisions(true)}
+                onClick={() => selectShowDocRevisions(true)}
               >
                 {tr("修订", "Revisions")}
               </button>
@@ -3280,7 +3386,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={rtfViewMode === "render"}
                 className="agent-file-mode-tab"
-                onClick={() => setRtfViewMode("render")}
+                onClick={() => selectRtfViewMode("render")}
               >
                 {tr("排版", "Formatted")}
               </button>
@@ -3289,7 +3395,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={rtfViewMode === "raw"}
                 className="agent-file-mode-tab"
-                onClick={() => setRtfViewMode("raw")}
+                onClick={() => selectRtfViewMode("raw")}
               >
                 {tr("源码", "Source")}
               </button>
@@ -3302,7 +3408,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={htmlViewMode === "render"}
                 className="agent-file-mode-tab"
-                onClick={() => setHtmlViewMode("render")}
+                onClick={() => selectHtmlViewMode("render")}
               >
                 {compact ? tr("预览", "Preview") : tr("页面预览", "Page Preview")}
               </button>
@@ -3311,7 +3417,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={htmlViewMode === "source"}
                 className="agent-file-mode-tab"
-                onClick={() => setHtmlViewMode("source")}
+                onClick={() => selectHtmlViewMode("source")}
               >
                 {tr("源码", "Source")}
               </button>
@@ -3324,7 +3430,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={csvViewMode === "table"}
                 className="agent-file-mode-tab"
-                onClick={() => setCsvViewMode("table")}
+                onClick={() => selectCsvViewMode("table")}
               >
                 {tr("表格", "Table")}
               </button>
@@ -3333,7 +3439,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={csvViewMode === "raw"}
                 className="agent-file-mode-tab"
-                onClick={() => setCsvViewMode("raw")}
+                onClick={() => selectCsvViewMode("raw")}
               >
                 {tr("原文", "Raw")}
               </button>
@@ -3346,7 +3452,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={jsonViewMode === "formatted"}
                 className="agent-file-mode-tab"
-                onClick={() => setJsonViewMode("formatted")}
+                onClick={() => selectJsonViewMode("formatted")}
               >
                 {tr("格式化", "Formatted")}
               </button>
@@ -3355,7 +3461,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={jsonViewMode === "raw"}
                 className="agent-file-mode-tab"
-                onClick={() => setJsonViewMode("raw")}
+                onClick={() => selectJsonViewMode("raw")}
               >
                 {tr("原文", "Raw")}
               </button>
@@ -3400,6 +3506,7 @@ function FilePreviewCore({
         </div>
       </header>
       <div
+        ref={contentScrollRef}
         className="agent-file-content"
         data-image={isMediaStage || undefined}
         data-full-bleed={isFullBleed || undefined}
@@ -3470,19 +3577,50 @@ function FilePreviewCore({
         ) : effectivePreview.kind === "legacy-html" ? (
           <SandboxedHtmlFrame className="agent-file-html-frame" mode="static" html={effectivePreview.html} title={name} />
         ) : effectivePreview.kind === "spreadsheet" ? (
-          <SpreadsheetView data={effectivePreview.data} />
+          <SpreadsheetView
+            data={effectivePreview.data}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "presentation" ? (
-          <PresentationView data={effectivePreview.data} onOpenLink={onOpenLink} />
+          <PresentationView
+            data={effectivePreview.data}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+          />
         ) : effectivePreview.kind === "epub" ? (
-          <EpubView data={effectivePreview.data} onOpenLink={onOpenLink} />
+          <EpubView
+            data={effectivePreview.data}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "email" ? (
-          <EmailView data={effectivePreview.data} />
+          <EmailView
+            data={effectivePreview.data}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "font" ? (
           <FontSpecimenView bytes={effectivePreview.bytes} name={name} />
         ) : effectivePreview.kind === "zip" ? (
-          <ArchiveExplorerView compact={compact} entries={zipEntries} extractEntry={extractZipEntry} onOpenLink={onOpenLink} />
+          <ArchiveExplorerView
+            compact={compact}
+            entries={zipEntries}
+            extractEntry={extractZipEntry}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "tar" ? (
-          <ArchiveExplorerView compact={compact} entries={effectivePreview.entries} extractEntry={extractTarEntry} onOpenLink={onOpenLink} />
+          <ArchiveExplorerView
+            compact={compact}
+            entries={effectivePreview.entries}
+            extractEntry={extractTarEntry}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : !effectivePreview.text ? (
           <p>{tr("文件为空。", "File is empty.")}</p>
         ) : effectiveTextKind === "html" && htmlViewMode === "render" ? (
@@ -3500,7 +3638,7 @@ function FilePreviewCore({
             />
           )
         ) : effectiveTextKind === "csv" && csvViewMode === "table" && parsedCsv && parsedCsv.headers.length > 0 ? (
-          <div className="agent-csv-wrap">
+          <div ref={csvWrapScrollRef} className="agent-csv-wrap">
             <table className="agent-csv-table">
               <thead>
                 <tr>
