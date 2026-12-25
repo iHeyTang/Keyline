@@ -287,6 +287,7 @@ import { RuntimeLifecycleService } from "./runtime-lifecycle.ts";
 import {
   StickyTierTracker,
   isEngineAutoPolicyEmpty,
+  normalizeAutoRoutingBias,
   normalizeAutoRoutingTier,
   normalizeEngineAutoPolicy,
   normalizeRuntimeModelMode,
@@ -20907,6 +20908,9 @@ export class AgentEngine {
     const explicitSandboxEffort = args.reasoningEffort !== undefined
       ? parseOptionalReasoningEffort(args.reasoningEffort)
       : readAgentReasoningEffort(existingAgent);
+    const explicitSandboxBias = args.autoBias !== undefined
+      ? normalizeAutoRoutingBias(args.autoBias)
+      : normalizeAutoRoutingBias(priorOverride?.autoBias);
     const sandboxOverride: Record<string, unknown> = { ...(priorOverride ?? {}) };
     if (explicitSandboxModel) {
       sandboxOverride.model = explicitSandboxModel;
@@ -20920,6 +20924,11 @@ export class AgentEngine {
       sandboxOverride.reasoningEffort = explicitSandboxEffort;
     } else {
       delete sandboxOverride.reasoningEffort;
+    }
+    if (explicitSandboxBias && explicitSandboxMode === "auto") {
+      sandboxOverride.autoBias = explicitSandboxBias;
+    } else {
+      delete sandboxOverride.autoBias;
     }
 
     const baseSandboxAgent: AgentProfile = {

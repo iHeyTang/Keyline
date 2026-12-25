@@ -7,13 +7,16 @@ import {
   StickyTierTracker,
   buildDefaultEngineTierPlan,
   canDeepRetryRun,
+  clampReasoningEffortForModel,
   classifyTaskComplexity,
+  formatAutoTierPlanSummary,
   isEngineAutoPolicyEmpty,
   normalizeEngineAutoPolicy,
   providerSupportsAutoRouting,
   readAgentModelMode,
   readAgentReasoningEffort,
   resolveAutoRouteForTurn,
+  resolveModelSupportedReasoningEfforts,
   stickyTierScopeKey,
 } from "./auto-router.ts";
 import { AgentEngine } from "./engine.ts";
@@ -797,4 +800,74 @@ test("matter_retry_with_runtime deepRetry omits reasoningEffort on non-effort en
   const lastSandbox = seen[seen.length - 1];
   assert.equal(lastSandbox.model, "opus");
   assert.equal(lastSandbox.reasoningEffort, "high");
+});
+
+test("resolveModelSupportedReasoningEfforts, clamping, white-box tier summary, and partner autoBias work per model", () => {
+  const keylineCatalog = {
+    providerId: KEYLINE_RUNTIME_ID,
+    source: "builtin_catalog",
+    configuredDefault: "deepseek-flash",
+    autoTiers: { fast: "deepseek-flash", standard: "deepseek-flash", deep: "deepseek-v4-pro" },
+    models: [
+      { id: "deepseek-flash", displayName: "DeepSeek Flash", supportsReasoning: true, supportedReasoningEfforts: ["off", "low", "medium", "high"] },
+      { id: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro", supportsReasoning: true, supportedReasoningEfforts: ["off", "low", "medium", "high"] },
+      { id: "plain-chat", displayName: "Plain Chat", supportsReasoning: false, supportedReasoningEfforts: [] },
+    ],
+  };
+
+  // Non-reasoning model on Keyline AI yields [] and omits reasoningEffort on resolveAutoRouteForTurn
+  assert.deepEqual(
+    resolveModelSupportedReasoningEfforts({ provider: keylineProvider, modelId: "plain-chat", catalog: keylineCatalog }),
+    [],
+  );
+  const plainDecision = resolveAutoRouteForTurn({
+    agent: { runtimeProviderId: KEYLINE_RUNTIME_ID, runtimeOverride: { model: "plain-chat", reasoningEffort: "high" } },
+    provider: keylineProvider,
+    engineKey: "preset:keyline",
+    catalog: keylineCatalog,
+    prompt: "请重构跨模块并发调度架构",
+  });
+  assert.equal(plainDecision.model, "plain-chat");
+  assert.equal(plainDecision.reasoningEffort, undefined);
+
+  // Claude Haiku clamps xhigh -> high; Opus supports xhigh
+  assert.deepEqual(
+    resolveModelSupportedReasoningEfforts({ provider: claudeProvider, modelId: "haiku" }),
+    ["low", "medium", "high"],
+  );
+  assert.equal(clampReasoningEffortForModel("xhigh", ["low", "medium", "high"]), "high");
+  assert.deepEqual(
+    resolveModelSupportedReasoningEfforts({ provider: claudeProvider, modelId: "opus" }),
+    ["low", "medium", "high", "xhigh"],
+  );
+
+  // White-box summary exposes concrete tiers without "深度" / "思考深度" collision
+  const claudeSummary = formatAutoTierPlanSummary({ provider: claudeProvider, locale: "zh" });
+  assert.equal(claudeSummary, "轻 sonnet·简洁 · 常 sonnet·标准 · 复杂 opus·深入");
+  const codexSummary = formatAutoTierPlanSummary({ provider: codexProvider, locale: "zh" });
+  assert.equal(codexSummary, "引擎默认模型 · 轻 简洁 · 常 标准 · 复杂 深入");
+  const keylineSummary = formatAutoTierPlanSummary({ provider: keylineProvider, catalog: keylineCatalog, locale: "zh" });
+  assert.match(keylineSummary, /DeepSeek Flash/);
+  assert.match(keylineSummary, /复杂 DeepSeek V4 Pro·深入/);
+
+  // Partner-level autoBias overrides engine-level bias (score = 2: >=450 chars (+1) + coding keyword (+1) -> quality=deep, economy=standard)
+  const borderPrompt = "请帮我排查这个接口的日志和异常状态，确认边界条件后整理清晰的修复步骤。".repeat(16);
+  const economyPartner = resolveAutoRouteForTurn({
+    agent: { runtimeProviderId: KEYLINE_RUNTIME_ID, runtimeOverride: { modelMode: "auto", autoBias: "economy" } },
+    provider: keylineProvider,
+    engineKey: "preset:keyline",
+    poolSettings: { version: 1, byPreset: {}, autoByEngine: { "preset:keyline": { bias: "quality" } } },
+    catalog: keylineCatalog,
+    prompt: borderPrompt,
+  });
+  const qualityPartner = resolveAutoRouteForTurn({
+    agent: { runtimeProviderId: KEYLINE_RUNTIME_ID, runtimeOverride: { modelMode: "auto", autoBias: "quality" } },
+    provider: keylineProvider,
+    engineKey: "preset:keyline",
+    poolSettings: { version: 1, byPreset: {}, autoByEngine: { "preset:keyline": { bias: "economy" } } },
+    catalog: keylineCatalog,
+    prompt: borderPrompt,
+  });
+  assert.equal(economyPartner.tier, "standard");
+  assert.equal(qualityPartner.tier, "deep");
 });

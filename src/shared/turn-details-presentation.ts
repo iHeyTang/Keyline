@@ -285,7 +285,7 @@ function summarizeTools(tools: readonly ToolExecution[] | undefined): string | u
 function formatTierLabel(tier?: AutoRoutingTier): string | undefined {
   if (tier === "fast") return tr("轻量", "Fast");
   if (tier === "standard") return tr("常规", "Standard");
-  if (tier === "deep") return tr("深度", "Deep");
+  if (tier === "deep") return tr("复杂", "Complex");
   return undefined;
 }
 

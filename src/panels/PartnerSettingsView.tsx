@@ -8,11 +8,14 @@ import type {
   AgentMemoryMode,
   AgentMofliConfig,
   AgentProfile,
+  AutoRoutingBias,
   ExecutionSafetyMode,
   McpServerRecord,
   McpServerTransport,
   Organization,
   ReasoningEffortLevel,
+  RuntimeEngineAutoPolicy,
+  RuntimePoolStateResponse,
   RuntimeProviderRecord,
   ToolRegistryRecord,
   WorkspacePolicy,
@@ -50,12 +53,14 @@ import {
   isExternalRuntimeProvider,
   isKeylineRuntime,
   providerSupportsMcp,
+  readAgentAutoBiasOverride,
   readAgentPickerModelValue,
   readAgentPinProviderSlot,
   readAgentReasoningEffortOverride,
   revealInFileManagerLabel,
   runtimeCapabilityBadges,
   sortRuntimeProvidersByReadiness,
+  withAgentAutoBias,
   withAgentModelOverride,
   withAgentPinProviderSlot,
   withAgentReasoningEffort,
@@ -279,6 +284,7 @@ interface PartnerDraft {
   pinProviderSlot: boolean;
   cliModel: string;
   reasoningEffort: ReasoningEffortLevel | "";
+  autoBias: AutoRoutingBias | "";
   systemPrompt: string;
   workspacePolicy: WorkspacePolicy;
   executionSafetyMode: ExecutionSafetyMode;
@@ -323,6 +329,7 @@ function draftFromAgent(
     pinProviderSlot: readAgentPinProviderSlot(agent),
     cliModel: readAgentPickerModelValue(agent, boundProvider),
     reasoningEffort: readAgentReasoningEffortOverride(agent),
+    autoBias: readAgentAutoBiasOverride(agent),
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
     executionSafetyMode: agent.executionSafetyMode === "readonly" ? "readonly" : "auto_approve",
@@ -359,6 +366,7 @@ function emptyDraft(
     pinProviderSlot: false,
     cliModel: defaultAuto ? AUTO_MODEL_UI_VALUE : "",
     reasoningEffort: "",
+    autoBias: "",
     systemPrompt: "",
     workspacePolicy: "isolated_dir",
     executionSafetyMode: "auto_approve",
@@ -389,6 +397,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
     && a.pinProviderSlot === b.pinProviderSlot
     && a.cliModel === b.cliModel
     && a.reasoningEffort === b.reasoningEffort
+    && a.autoBias === b.autoBias
     && a.systemPrompt === b.systemPrompt
     && a.workspacePolicy === b.workspacePolicy
     && a.executionSafetyMode === b.executionSafetyMode
@@ -782,6 +791,7 @@ export function PartnerSettingsView({
   const [catalogSkills, setCatalogSkills] = useState<CatalogSkillSummary[]>([]);
   const [catalogTools, setCatalogTools] = useState<ToolRegistryRecord[]>([]);
   const [catalogMcpServers, setCatalogMcpServers] = useState<McpServerRecord[]>([]);
+  const [poolAutoByEngine, setPoolAutoByEngine] = useState<Record<string, RuntimeEngineAutoPolicy> | undefined>(undefined);
   const [workspaceInfo, setWorkspaceInfo] = useState<AgentWorkspaceInfo | null>(null);
   const [monthlyUsageByAgent, setMonthlyUsageByAgent] = useState<MonthlyUsageByAgent>({});
   const [cwdMode, setCwdMode] = useState<"isolated" | "custom">(() => (
@@ -852,6 +862,7 @@ export function PartnerSettingsView({
         runtimeModel: cleanSandboxModel,
         modelMode: isAutoDraft ? "auto" : (cleanSandboxModel ? "fixed" : "default"),
         ...(!isAutoDraft && draft.reasoningEffort ? { reasoningEffort: draft.reasoningEffort } : {}),
+        ...(isAutoDraft && draft.autoBias ? { autoBias: draft.autoBias } : {}),
         prompt: clean,
       });
       setSandboxResult(res);
@@ -870,14 +881,16 @@ export function PartnerSettingsView({
 
   const refreshCatalogs = useCallback(async () => {
     try {
-      const [skills, tools, mcpServers] = await Promise.all([
+      const [skills, tools, mcpServers, poolState] = await Promise.all([
         workspaceRpc<CatalogSkillSummary[]>("skills_list").catch(() => []),
         workspaceRpc<ToolRegistryRecord[]>("tools_list", { enabledOnly: true }).catch(() => []),
         workspaceRpc<McpServerRecord[]>("mcp_servers_list").catch(() => []),
+        workspaceRpc<RuntimePoolStateResponse>("runtime_pool_state").catch(() => null),
       ]);
       setCatalogSkills(Array.isArray(skills) ? skills : []);
       setCatalogTools(Array.isArray(tools) ? tools : []);
       setCatalogMcpServers(Array.isArray(mcpServers) ? mcpServers : []);
+      setPoolAutoByEngine(poolState?.settings?.autoByEngine);
     } catch {
       /* non-fatal catalog load */
     }
@@ -1060,6 +1073,7 @@ export function PartnerSettingsView({
         || draft.pinProviderSlot !== baselineDraft.pinProviderSlot
         || draft.cliModel !== baselineDraft.cliModel
         || draft.reasoningEffort !== baselineDraft.reasoningEffort
+        || draft.autoBias !== baselineDraft.autoBias
       ),
       appearance: !sameMofliConfig(draft.avatarMofli, baselineDraft.avatarMofli),
       prompt: draft.systemPrompt !== baselineDraft.systemPrompt,
@@ -1285,12 +1299,15 @@ export function PartnerSettingsView({
     const wasCreating = creating;
     const existing = creating ? undefined : selectedAgent;
     const boundProvider = externalProviders.find((p) => p.id === draft.providerId);
-    const nextRuntimeOverride = withAgentReasoningEffort(
-      withAgentPinProviderSlot(
-        withAgentModelOverride(existing?.runtimeOverride, draft.cliModel, boundProvider),
-        draft.pinProviderSlot,
+    const nextRuntimeOverride = withAgentAutoBias(
+      withAgentReasoningEffort(
+        withAgentPinProviderSlot(
+          withAgentModelOverride(existing?.runtimeOverride, draft.cliModel, boundProvider),
+          draft.pinProviderSlot,
+        ),
+        draft.cliModel === AUTO_MODEL_UI_VALUE ? "" : draft.reasoningEffort,
       ),
-      draft.cliModel === AUTO_MODEL_UI_VALUE ? "" : draft.reasoningEffort,
+      draft.cliModel === AUTO_MODEL_UI_VALUE ? draft.autoBias : "",
     );
     const extensionsList = draft.ruleExtensions.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
     const keywordsList = draft.ruleKeywords.split(/[,，]+/).map((s) => s.trim()).filter(Boolean);
@@ -1982,21 +1999,31 @@ export function PartnerSettingsView({
                         providerId={draft.providerId}
                         modelId={draft.cliModel}
                         reasoningEffort={draft.reasoningEffort}
+                        autoBias={draft.autoBias}
+                        autoByEngine={poolAutoByEngine}
                         onStaleModel={setStaleModel}
                         pinProviderSlot={draft.pinProviderSlot}
                         probingCli={probingCli}
                         onDiscoverCli={onDiscoverCli}
-                        onChange={(nextProviderId, nextModelId, nextPinProviderSlot) => {
+                        onChange={(nextProviderId, nextModelId, nextPinProviderSlot, extras) => {
                           setDraft((prev) => ({
                             ...prev,
                             providerId: nextProviderId,
                             pinProviderSlot: nextPinProviderSlot ?? false,
                             cliModel: nextModelId,
-                            ...(nextModelId === AUTO_MODEL_UI_VALUE ? { reasoningEffort: "" } : {}),
+                            reasoningEffort: extras?.reasoningEffort !== undefined
+                              ? extras.reasoningEffort
+                              : (nextModelId === AUTO_MODEL_UI_VALUE ? "" : prev.reasoningEffort),
+                            autoBias: extras?.autoBias !== undefined
+                              ? extras.autoBias
+                              : (nextModelId !== AUTO_MODEL_UI_VALUE ? "" : prev.autoBias),
                           }));
                         }}
                         onReasoningEffortChange={(nextEffort) => {
                           setDraft((prev) => ({ ...prev, reasoningEffort: nextEffort }));
+                        }}
+                        onAutoBiasChange={(nextBias) => {
+                          setDraft((prev) => ({ ...prev, autoBias: nextBias }));
                         }}
                       />
                       {(() => {

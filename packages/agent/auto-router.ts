@@ -92,6 +92,173 @@ export function providerSupportsReasoningEffort(
   return REASONING_EFFORT_PRESETS.has(resolveProviderPresetKey(provider));
 }
 
+const EFFORT_ORDER: readonly ReasoningEffortLevel[] = ["off", "low", "medium", "high", "xhigh"] as const;
+
+/**
+ * Resolves the exact reasoning effort levels supported by a specific model on a provider.
+ * Honors per-model metadata (`supportedReasoningEfforts` / `supportsReasoning`) from live
+ * CLI or Cloud catalogs first, falling back to preset defaults only when unknown.
+ */
+export function resolveModelSupportedReasoningEfforts(params: {
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null;
+  modelId?: string;
+  catalog?: RuntimeModelCatalog | null;
+}): ReasoningEffortLevel[] {
+  if (!params.provider || !providerSupportsReasoningEffort(params.provider)) return [];
+  const preset = resolveProviderPresetKey(params.provider);
+  const models = params.catalog?.models ?? [];
+  const cleanModel = params.modelId?.trim();
+  const matched = cleanModel
+    ? models.find((m) => m.id.toLowerCase() === cleanModel.toLowerCase())
+    : (params.catalog?.configuredDefault
+      ? models.find((m) => m.id.toLowerCase() === params.catalog!.configuredDefault!.toLowerCase())
+      : models.find((m) => m.isDefault));
+
+  if (matched) {
+    if (Array.isArray(matched.supportedReasoningEfforts)) {
+      const normalized = new Set<ReasoningEffortLevel>();
+      for (const raw of matched.supportedReasoningEfforts) {
+        const level = normalizeReasoningEffort(raw);
+        if (level) normalized.add(level);
+      }
+      return EFFORT_ORDER.filter((level) => normalized.has(level));
+    }
+    if (matched.supportsReasoning === false) {
+      return [];
+    }
+  }
+
+  if (preset === "keyline") return ["off", "low", "medium", "high"];
+  if (preset === "claude") {
+    if (cleanModel && /\bhaiku\b|claude-haiku/i.test(cleanModel)) {
+      return ["low", "medium", "high"];
+    }
+    return ["low", "medium", "high", "xhigh"];
+  }
+  if (preset === "codex" || preset === "agy") {
+    return ["low", "medium", "high", "xhigh"];
+  }
+  return [];
+}
+
+export function clampReasoningEffortForModel(
+  effort: ReasoningEffortLevel | undefined,
+  supportedEfforts: readonly ReasoningEffortLevel[],
+): ReasoningEffortLevel | undefined {
+  if (!effort || supportedEfforts.length === 0) return undefined;
+  if (supportedEfforts.includes(effort)) return effort;
+  const idx = EFFORT_ORDER.indexOf(effort);
+  if (idx < 0) return undefined;
+  // Walk downward first (e.g. xhigh -> high), then upward (e.g. off -> low)
+  for (let i = idx - 1; i >= 0; i--) {
+    if (supportedEfforts.includes(EFFORT_ORDER[i]!)) return EFFORT_ORDER[i]!;
+  }
+  for (let i = idx + 1; i < EFFORT_ORDER.length; i++) {
+    if (supportedEfforts.includes(EFFORT_ORDER[i]!)) return EFFORT_ORDER[i]!;
+  }
+  return undefined;
+}
+
+export function formatReasoningEffortShortLabel(
+  effort: ReasoningEffortLevel,
+  locale: "zh" | "en" = "zh",
+): string {
+  if (locale === "en") {
+    return effort === "off" ? "Off"
+      : effort === "low" ? "Low"
+      : effort === "medium" ? "Medium"
+      : effort === "high" ? "High"
+      : "Max";
+  }
+  return effort === "off" ? "关闭"
+    : effort === "low" ? "简洁"
+    : effort === "medium" ? "标准"
+    : effort === "high" ? "深入"
+    : "极深";
+}
+
+export function resolveEffectiveEngineTierPlan(params: {
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind">;
+  catalog?: RuntimeModelCatalog | null;
+  cloudAutoTiers?: KeylineAiAutoTiers | null;
+  policy?: RuntimeEngineAutoPolicy | null;
+}): Record<AutoRoutingTier, RuntimeAutoTierTarget> {
+  const preset = resolveProviderPresetKey(params.provider);
+  const base = buildDefaultEngineTierPlan({
+    provider: params.provider,
+    catalog: params.catalog,
+    cloudAutoTiers: params.cloudAutoTiers,
+  });
+  const result = {} as Record<AutoRoutingTier, RuntimeAutoTierTarget>;
+  for (const tier of AUTO_ROUTING_TIERS) {
+    const custom = preset !== "keyline" ? params.policy?.tiers?.[tier] : undefined;
+    const model = custom?.model ?? base.tiers[tier]?.model;
+    const supported = resolveModelSupportedReasoningEfforts({
+      provider: params.provider,
+      modelId: model,
+      catalog: params.catalog,
+    });
+    const rawEffort = custom?.reasoningEffort ?? base.tiers[tier]?.reasoningEffort;
+    const effort = clampReasoningEffortForModel(rawEffort, supported);
+    result[tier] = {
+      ...(model ? { model } : {}),
+      ...(effort ? { reasoningEffort: effort } : {}),
+    };
+  }
+  return result;
+}
+
+/**
+ * Formats a concise, white-box summary of an engine's effective 3-tier Auto mapping
+ * (`轻量 / 常规 / 复杂`) so users always know what Auto runs under the hood.
+ */
+export function formatAutoTierPlanSummary(params: {
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind">;
+  catalog?: RuntimeModelCatalog | null;
+  cloudAutoTiers?: KeylineAiAutoTiers | null;
+  policy?: RuntimeEngineAutoPolicy | null;
+  locale?: "zh" | "en";
+}): string {
+  const locale = params.locale ?? "zh";
+  const tiers = resolveEffectiveEngineTierPlan(params);
+  const models = params.catalog?.models ?? [];
+  const labelForModel = (id?: string) => {
+    if (!id) return "";
+    const found = models.find((m) => m.id.toLowerCase() === id.toLowerCase());
+    // Prefer short display name on Keyline AI; concise model ID/alias on CLIs
+    if (resolveProviderPresetKey(params.provider) === "keyline") {
+      return found?.displayName || id;
+    }
+    return id;
+  };
+
+  const tierLabels: Record<AutoRoutingTier, string> = locale === "en"
+    ? { fast: "Fast", standard: "Std", deep: "Complex" }
+    : { fast: "轻", standard: "常", deep: "复杂" };
+
+  const uniqueModels = new Set(AUTO_ROUTING_TIERS.map((t) => tiers[t].model ?? ""));
+  const sameModelAcrossTiers = uniqueModels.size === 1;
+  const sharedModel = [...uniqueModels][0] ?? "";
+
+  if (sameModelAcrossTiers) {
+    const effParts = AUTO_ROUTING_TIERS.map((t) => {
+      const e = tiers[t].reasoningEffort;
+      return `${tierLabels[t]} ${e ? formatReasoningEffortShortLabel(e, locale) : (locale === "en" ? "Default" : "默认")}`;
+    });
+    const prefix = sharedModel
+      ? labelForModel(sharedModel)
+      : (locale === "en" ? "Engine default" : "引擎默认模型");
+    return `${prefix} · ${effParts.join(" · ")}`;
+  }
+
+  return AUTO_ROUTING_TIERS.map((t) => {
+    const m = labelForModel(tiers[t].model) || (locale === "en" ? "Default" : "默认");
+    const e = tiers[t].reasoningEffort;
+    const detail = e ? `${m}·${formatReasoningEffortShortLabel(e, locale)}` : m;
+    return `${tierLabels[t]} ${detail}`;
+  }).join(" · ");
+}
+
 export function providerSupportsAutoRouting(
   provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null,
 ): boolean {
@@ -544,14 +711,20 @@ export function resolveAutoRouteForTurn(params: {
   const wantsEffortAuto = supportsEffort && !manualEffort && !providerEffort && !params.quickMode;
 
   if (!wantsModelAuto && !wantsEffortAuto) {
-    const effort = params.quickMode ? "low" : (manualEffort ?? providerEffort);
     const fixedModel = modelMode === "fixed" ? normalizeModelId(params.agent.runtimeOverride?.model) : undefined;
+    const supported = resolveModelSupportedReasoningEfforts({
+      provider: params.provider,
+      modelId: fixedModel,
+      catalog: params.catalog,
+    });
+    const rawEffort = params.quickMode ? (preset === "keyline" ? "off" : "low") : (manualEffort ?? providerEffort);
+    const effort = clampReasoningEffortForModel(rawEffort, supported);
     return {
       ...(fixedModel ? { model: fixedModel } : {}),
-      ...(effort && supportsEffort ? { reasoningEffort: effort } : {}),
+      ...(effort ? { reasoningEffort: effort } : {}),
       routing: {
         mode: modelMode,
-        ...(effort && supportsEffort
+        ...(effort
           ? { reasoningEffort: effort, effortSource: params.quickMode ? "quick_mode" : "manual" }
           : {}),
       },
@@ -603,15 +776,23 @@ export function resolveAutoRouteForTurn(params: {
     ? (customTierTarget?.model ?? baseTarget?.model)
     : (modelMode === "fixed" ? normalizeModelId(params.agent.runtimeOverride?.model) : undefined);
 
-  // Deep retry escalates effort to xhigh on engines that support xhigh/max (codex, claude, agy)
-  const deepRetryEffort: ReasoningEffortLevel | undefined = isManualDeep && supportsEffort
+  const supportedEfforts = resolveModelSupportedReasoningEfforts({
+    provider: params.provider,
+    modelId: resolvedModel,
+    catalog: params.catalog,
+  });
+  const modelSupportsEffort = supportedEfforts.length > 0;
+
+  // Deep retry escalates effort to highest supported effort (e.g. xhigh/max on Codex/Claude/agy, high on Keyline/Haiku)
+  const deepRetryEffort: ReasoningEffortLevel | undefined = isManualDeep && modelSupportsEffort
     ? (preset === "keyline" ? "high" : "xhigh")
     : undefined;
 
   const autoEffort = deepRetryEffort ?? customTierTarget?.reasoningEffort ?? baseTarget?.reasoningEffort;
-  const resolvedEffort = supportsEffort
+  const rawResolvedEffort = modelSupportsEffort
     ? (params.quickMode ? (preset === "keyline" ? "off" : "low") : (manualEffort ?? autoEffort))
     : undefined;
+  const resolvedEffort = clampReasoningEffortForModel(rawResolvedEffort, supportedEfforts);
 
   const reasonCode: RunRoutingReasonCode = isManualDeep
     ? "manual_deep_retry"

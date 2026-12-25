@@ -7,6 +7,7 @@ import {
   groupRuntimeProvidersByEngine,
   isBindOnlyOAuthSlot,
   isOAuthLikeSlot,
+  readAgentAutoBiasOverride,
   readAgentModelOverride,
   readAgentPickerModelValue,
   readAgentPinProviderSlot,
@@ -18,6 +19,7 @@ import {
   runtimeModelFromSearch,
   selectVisibleRuntimeProviders,
   sortRuntimeProvidersByReadiness,
+  withAgentAutoBias,
   withAgentModelOverride,
   withAgentPinProviderSlot,
   withAgentReasoningEffort,
@@ -293,11 +295,16 @@ test("Auto model selection never writes sentinel into runtimeOverride.model and 
   const keylineDefault = withAgentModelOverride({ modelMode: "auto" }, "", keyline);
   assert.deepEqual(keylineDefault, { modelMode: "default" });
 
-  // Reasoning effort helper round-trips cleanly
+  // Reasoning effort & autoBias helpers round-trip cleanly
   const withHigh = withAgentReasoningEffort(fixedOverride, "high");
   assert.deepEqual(withHigh, { model: "gpt-5.4", reasoningEffort: "high" });
   assert.equal(readAgentReasoningEffortOverride({ runtimeOverride: withHigh }), "high");
   assert.deepEqual(withAgentReasoningEffort(withHigh, ""), { model: "gpt-5.4" });
+
+  const withQualityBias = withAgentAutoBias(autoOverride, "quality");
+  assert.deepEqual(withQualityBias, { modelMode: "auto", autoBias: "quality" });
+  assert.equal(readAgentAutoBiasOverride({ runtimeOverride: withQualityBias }), "quality");
+  assert.deepEqual(withAgentAutoBias(withQualityBias, ""), { modelMode: "auto" });
 
   // runtimeModelChoice marks AUTO_MODEL_UI_VALUE valid and non-stale
   const choice = runtimeModelChoice(keyline, null, AUTO_MODEL_UI_VALUE);
