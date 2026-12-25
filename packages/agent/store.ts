@@ -6719,6 +6719,9 @@ export class AgentStore {
     ) as RunRow | undefined;
     if (!run) throw new Error("找不到此任务或对话的运行记录。");
     const { tools, thinking, cliLogCount } = this.readRuns([run]).runs[0]!;
+    // Paged RunTrace omits ephemeral live draftText, so omit empty-detail model_request entries
+    // to match readTraceSummaries and avoid exposing empty expandable rows.
+    const visibleThinking = thinking?.filter((step) => Boolean(step.detail?.trim()));
     return {
       tools: taskId ? tools.map((tool) => {
         const isMedia = isMediaToolName(tool.name, tool.input);
@@ -6735,7 +6738,7 @@ export class AgentStore {
           ...(mediaDeferred ? { outputDeferred: true as const } : {}),
         };
       }) : tools,
-      ...(thinking?.length ? { thinking } : {}),
+      ...(visibleThinking?.length ? { thinking: visibleThinking } : {}),
       ...(cliLogCount ? { cliLogCount } : {}),
     };
   }
@@ -6858,11 +6861,9 @@ export class AgentStore {
     }
     for (const [id, events] of byRun) {
       const isRunRunning = runStatusByRun.get(id) === "running";
-      // Match readRuns/filterThinkingForSegmentWindow: keep in-flight model_request thinking steps
-      // in total count (assigned to the tail segment) while omitting their timestamps from stepTimes.
-      const visibleThinking = timeline(events).thinking.filter(
-        (th) => Boolean(th.detail) || (isRunRunning && th.finishedAt === undefined),
-      );
+      // Count only thinking steps with visible detail (matching paged runTrace and UI visibility),
+      // so bare in-flight model_request events do not advertise empty expandable traces.
+      const visibleThinking = timeline(events).thinking.filter(({ detail }) => Boolean(detail));
       if (!visibleThinking.length) continue;
       const item = ensure(id);
       item.count += visibleThinking.length;

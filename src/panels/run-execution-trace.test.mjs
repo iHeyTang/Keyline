@@ -623,3 +623,151 @@ test("RunExecutionTrace suppresses inaccessible raw-log button on non-tail prior
     "Full run with onLoadLogs must still render raw-log button",
   );
 });
+
+test("running paged traces with zero visible steps do not offer empty drawers, and MobileExecutionTrace refreshes when running count grows", async () => {
+  const { code: desktopCode } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const emptyRunningRun = {
+    id: "run-bare-mr",
+    channelId: "chat",
+    status: "running",
+    createdAt: 1_000,
+    updatedAt: 2_000,
+    traceCount: 0,
+    tools: [],
+    artifacts: [],
+  };
+  let dCursor;
+  const dSlots = [];
+  const dRendered = [];
+  const dElement = (type, props) => { dRendered.push({ type, props }); };
+  const dStubs = {
+    react: {
+      memo: fn => fn, useContext: () => null, useCallback: fn => fn, useMemo: fn => fn(),
+      useRef(value) { return dSlots[dCursor++] ??= { current: value }; },
+      useState(value) {
+        const i = dCursor++;
+        if (!(i in dSlots)) dSlots[i] = typeof value === "function" ? value() : value;
+        return [dSlots[i], next => { dSlots[i] = typeof next === "function" ? next(dSlots[i]) : next; }];
+      },
+      useEffect(fn, deps) {
+        const previous = dSlots[dCursor];
+        dSlots[dCursor++] = deps;
+        if (!previous || deps.some((d, i) => d !== previous[i])) fn();
+      },
+    },
+    "react/jsx-runtime": { jsx: dElement, jsxs: dElement },
+    "@tauri-apps/api/core": { async invoke() { return { tools: [] }; } },
+    "../../packages/agent/execution-trace.ts": execution,
+    "../shared/i18n": { useI18n: () => ({ tr: text => text }) },
+  };
+  const dMod = {};
+  runInNewContext(desktopCode, {
+    module: dMod,
+    require: name => dStubs[name] ?? {},
+    window: { setInterval: () => 1, clearInterval: () => {} },
+    document: { hidden: false },
+  });
+  dCursor = 0;
+  dMod.exports.RunExecutionTrace({ run: emptyRunningRun, matterTaskId: "task-bare" });
+  const triggerEl = dRendered.find(item => item.props?.className === "pp-trace-trigger");
+  assert.equal(
+    Boolean(triggerEl && triggerEl.props?.onClick),
+    false,
+    "Desktop running run with traceCount=0 must not render an expandable empty trigger button",
+  );
+  assert.equal(
+    dRendered.some(item => item.props?.className === "pp-trace-rail"),
+    false,
+    "Desktop running run with traceCount=0 must not render an empty trace rail",
+  );
+
+  // MobileExecutionTrace: count=0 returns null; already-open running run refreshes when count increases
+  const mobileSource = readFileSync(new URL("../web/mobile/MobileExecutionTrace.tsx", import.meta.url), "utf8");
+  const { code: mobileCode } = transformSync(mobileSource, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  let rpcCalls = 0;
+  const rpcPayloads = [
+    { tools: [{ id: "t1", name: "read_file", label: "读取 a.ts", status: "completed", startedAt: 1_000, finishedAt: 1_500 }] },
+    {
+      tools: [
+        { id: "t1", name: "read_file", label: "读取 a.ts", status: "completed", startedAt: 1_000, finishedAt: 1_500 },
+        { id: "t2", name: "shell", label: "运行测试", status: "running", startedAt: 2_000 },
+      ],
+    },
+  ];
+  let mCursor;
+  const mSlots = [];
+  const mRendered = [];
+  const mElement = (type, props) => { mRendered.push({ type, props }); return { type, props }; };
+  const mStubs = {
+    react: {
+      useId: () => "m-trace-1",
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+      useRef(value) { return mSlots[mCursor++] ??= { current: value }; },
+      useState(value) {
+        const i = mCursor++;
+        if (!(i in mSlots)) mSlots[i] = typeof value === "function" ? value() : value;
+        return [mSlots[i], next => { mSlots[i] = typeof next === "function" ? next(mSlots[i]) : next; }];
+      },
+      useEffect(fn, deps) {
+        const previous = mSlots[mCursor];
+        mSlots[mCursor++] = deps;
+        if (!previous || deps.some((d, i) => d !== previous[i])) fn();
+      },
+    },
+    "react/jsx-runtime": { jsx: mElement, jsxs: mElement, Fragment: "Fragment" },
+    "../../../packages/agent/execution-trace.ts": execution,
+    "../../shared/code-highlight.tsx": { renderHighlightedCode: text => text },
+    "../../shared/i18n.ts": { useI18n: () => ({ tr: (zh, _en, vars) => vars ? zh.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")) : zh }) },
+    "../cloud-bridge.ts": {
+      cloudBridge: {
+        async invokeCloudWorkspaceRpc() {
+          const payload = rpcPayloads[Math.min(rpcCalls, rpcPayloads.length - 1)];
+          rpcCalls += 1;
+          return payload;
+        },
+      },
+    },
+  };
+  const mMod = {};
+  runInNewContext(mobileCode, { module: mMod, require: name => mStubs[name] ?? {} });
+  const renderMobile = (count) => {
+    mCursor = 0;
+    mRendered.length = 0;
+    const ret = mMod.exports.MobileExecutionTrace({
+      runId: "run-mobile-live",
+      scope: { taskId: "task-mobile-live" },
+      status: "running",
+      count,
+      createdAt: 1_000,
+    });
+    return { ret, rendered: [...mRendered] };
+  };
+
+  // 1) count=0 (bare model_request) renders null, no bogus "查看执行过程 (1)"
+  assert.equal(renderMobile(0).ret, null);
+
+  // 2) count=1 -> expand -> fetches 1 step
+  const withOne = renderMobile(1);
+  const toggleBtn = withOne.rendered.find(item => item.props?.className === "m-trace-toggle");
+  assert.ok(toggleBtn);
+  toggleBtn.props.onClick();
+  renderMobile(1);
+  await new Promise(resolve => setImmediate(resolve));
+  const openOne = renderMobile(1);
+  assert.equal(rpcCalls, 1);
+  assert.deepEqual(
+    openOne.rendered.filter(item => item.props?.step?.id).map(item => item.props.step.id),
+    ["tool-t1"],
+  );
+
+  // 3) Same running run grows count 1 -> 2 while open -> auto-refreshes run_trace and renders tool-t2
+  renderMobile(2);
+  await new Promise(resolve => setImmediate(resolve));
+  const openTwo = renderMobile(2);
+  assert.equal(rpcCalls, 2, "MobileExecutionTrace must refresh open running trace when count increases");
+  assert.deepEqual(
+    openTwo.rendered.filter(item => item.props?.step?.id).map(item => item.props.step.id),
+    ["tool-t1", "tool-t2"],
+  );
+});

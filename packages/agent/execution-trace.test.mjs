@@ -1701,7 +1701,28 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
       matter.text,
       matter.id,
     );
-    // 1 completed thinking + 1 completed tool before steer + 1 in-flight model_request thinking + 1 still-running tool started before steer
+    // Bare in-flight model_request without detail or tools must NOT inflate traceCount or expose empty thinking rows
+    const bareMatter = steerStore.createBackgroundTask({
+      requestId: "req-paged-bare-mr",
+      title: "首请求尚无详情测试",
+      text: "刚发起模型请求",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const bareRun = steerStore.begin(
+      { requestId: "run-paged-bare-mr", channelId: "channel:general" },
+      bareMatter.text,
+      bareMatter.id,
+    );
+    steerStore.event(bareRun.id, "model_request", { ordinal: 1 });
+    const bareXray = steerStore.getMatterXray(bareMatter.id, {});
+    assert.equal(bareXray.runsByTask?.[bareMatter.id]?.traceCount, 0, "Bare in-flight model_request must not advertise expandable step count");
+    assert.deepEqual(bareXray.runsByTask?.[bareMatter.id]?.traceStepTimes ?? [], []);
+    const bareDetail = steerStore.runTrace(bareRun.id, { taskId: bareMatter.id });
+    assert.equal(bareDetail.tools.length, 0);
+    assert.equal(bareDetail.thinking?.length ?? 0, 0);
+
+    // 1 completed thinking + 1 completed tool before steer + 1 bare in-flight model_request + 1 still-running tool started before steer
     steerStore.event(r.id, "model_request", { ordinal: 1 });
     steerStore.thinkingEnd(r.id, 1, "先读取文件分析");
     steerStore.toolStart(r.id, "t-done-before", "read_file", "读取文件", JSON.stringify({ path: "a.ts" }));
@@ -1713,8 +1734,8 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
     const summary = pagedXray.runsByTask?.[matter.id];
     assert.ok(summary);
     assert.equal(summary.status, "running");
-    assert.equal(summary.traceCount, 4, "Total traceCount includes completed + in-flight thinking and completed + running tools");
-    assert.equal(summary.traceStepTimes?.length, 2, "traceStepTimes must omit both still-running tool and in-flight thinking timestamps");
+    assert.equal(summary.traceCount, 3, "Total traceCount counts visible thinking + completed/running tools, excluding empty model_request");
+    assert.equal(summary.traceStepTimes?.length, 2, "traceStepTimes omits still-running tool timestamp");
 
     const steerAt = Math.max(...(summary.traceStepTimes ?? [summary.startedAt])) + 50;
     const adjustedSummary = {
@@ -1744,9 +1765,9 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
     const priorSeg = model.entries.find((e) => e.kind === "run_segment");
     const tailEntry = model.entries.find((e) => e.kind === "root_interim");
     assert.ok(priorSeg, "Prior segment should exist for completed pre-steer steps");
-    assert.ok(tailEntry?.runSegment, "Tail segment should exist for in-flight thinking and running tool");
+    assert.ok(tailEntry?.runSegment, "Tail segment should exist for running tool");
     assert.equal(priorSeg.segment.traceCount, 2, "Prior segment paged traceCount must be 2 (1 completed thinking + 1 completed tool)");
-    assert.equal(tailEntry.runSegment.traceCount, 2, "Tail segment paged traceCount must be 2 (1 in-flight thinking + 1 running tool)");
+    assert.equal(tailEntry.runSegment.traceCount, 1, "Tail segment paged traceCount must be 1 (1 running tool; empty model_request omitted)");
 
     // Verify exact parity with full-run window filtering
     const fullRun = steerStore.runTrace(r.id, { taskId: matter.id });
@@ -1756,7 +1777,7 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
     const tailSteps = filterToolsForSegmentWindow(fullRun.tools, tailEntry.runSegment.window).length
       + filterThinkingForSegmentWindow(fullRun.thinking ?? [], tailEntry.runSegment.window, "running").length;
     assert.equal(priorSteps, 2);
-    assert.equal(tailSteps, 2);
+    assert.equal(tailSteps, 1);
   } finally {
     steerStore.close();
     rmSync(steerDir, { recursive: true, force: true });

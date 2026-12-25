@@ -2160,6 +2160,7 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
   // Logout occurring DURING poll response body read must still return structured auth_required (not raw JSON-RPC error)
   store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
   let logoutSavedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+  let statusBodyLogoutPulled = false;
   const logoutCloud = new KeylineCloudService({
     store,
     secrets: {
@@ -2171,18 +2172,25 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
       const req = new Request(input, init);
       const url = new URL(req.url);
       if (url.pathname === "/v1/media/videos/vid-logout-body") {
-        let pulled = false;
+        let responseReturned = false;
+        let response;
         const stream = new ReadableStream({
           async pull(controller) {
-            if (pulled) return;
-            pulled = true;
+            if (statusBodyLogoutPulled) return;
+            statusBodyLogoutPulled = true;
+            assert.equal(responseReturned, true, "pull must only run after Response is returned to handler");
+            assert.equal(response.bodyUsed, true, "Logout must trigger only after handler starts consuming response body");
             assert.ok(logoutCloud.getMediaAccountId(), "Session must still be signed in until handler begins reading response body");
             await logoutCloud.logout();
             controller.enqueue(new TextEncoder().encode(JSON.stringify({ id: "vid-logout-body", status: "queued" })));
             controller.close();
           },
-        });
-        return new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+        }, { highWaterMark: 0 });
+        response = new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+        assert.equal(statusBodyLogoutPulled, false, "highWaterMark: 0 must prevent eager pull before body read");
+        assert.equal(response.bodyUsed, false);
+        responseReturned = true;
+        return response;
       }
       return Response.json({ error: "media_not_found" }, { status: 404 });
     },
@@ -2207,6 +2215,7 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
   const logoutBodyPacket = await rawMcpCall(logoutEndpoint, "keyline_get_media_job", {
     jobId: "vid-logout-body", mediaKind: "video", waitForCompletion: false,
   });
+  assert.equal(statusBodyLogoutPulled, true, "Handler must have consumed the status response body");
   assert.equal(logoutBodyPacket.error, undefined, "Logout during poll body read must emit structured MCP auth_required, not raw JSON-RPC error");
   assert.equal(logoutBodyPacket.result.isError, true);
   const logoutBodyJson = JSON.parse(logoutBodyPacket.result.content[0].text);
@@ -2717,6 +2726,7 @@ test("post-discovery logout on keyline_get_media_job returns structured auth_req
   for (const [jobId, mediaKind] of [["vid-err-logout", "video"], ["mus-err-logout", "music"]]) {
     store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
     savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+    let errBodyLogoutPulled = false;
     const freshCloud = new KeylineCloudService({
       store,
       secrets: {
@@ -2736,18 +2746,25 @@ test("post-discovery logout on keyline_get_media_job returns structured auth_req
           });
         }
         if (url.pathname === `/v1/media/${mediaKind === "video" ? "videos" : "music"}/${jobId}/content`) {
-          let pulled = false;
+          let responseReturned = false;
+          let response;
           const stream = new ReadableStream({
             async pull(controller) {
-              if (pulled) return;
-              pulled = true;
+              if (errBodyLogoutPulled) return;
+              errBodyLogoutPulled = true;
+              assert.equal(responseReturned, true, `${mediaKind} 410 pull must only run after Response is returned`);
+              assert.equal(response.bodyUsed, true, `${mediaKind} 410 logout must occur only while consuming error body`);
               assert.ok(freshCloud.getMediaAccountId(), `Session must remain active until ${mediaKind} 410 error body is consumed`);
               await freshCloud.logout();
               controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: "media_result_expired" })));
               controller.close();
             },
-          });
-          return new Response(stream, { status: 410, headers: { "content-type": "application/json" } });
+          }, { highWaterMark: 0 });
+          response = new Response(stream, { status: 410, headers: { "content-type": "application/json" } });
+          assert.equal(errBodyLogoutPulled, false, `${mediaKind} 410 highWaterMark: 0 must prevent eager pull`);
+          assert.equal(response.bodyUsed, false);
+          responseReturned = true;
+          return response;
         }
         if (url.pathname === "/v1/auth/logout") return Response.json({ ok: true });
         return Response.json({ error: "media_not_found" }, { status: 404 });
@@ -2773,6 +2790,7 @@ test("post-discovery logout on keyline_get_media_job returns structured auth_req
       name: "keyline_get_media_job",
       arguments: { jobId, mediaKind, waitForCompletion: false },
     });
+    assert.equal(errBodyLogoutPulled, true, `${mediaKind} handler must have consumed 410 error body`);
     assert.equal(pkt.error, undefined);
     assert.equal(pkt.result.isError, true);
     const parsed = JSON.parse(pkt.result.content[0].text);

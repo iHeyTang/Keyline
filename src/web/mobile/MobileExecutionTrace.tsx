@@ -691,6 +691,15 @@ export function MobileExecutionTrace({
     }
   }, [cacheKey, isRunning, count, load]);
 
+  const prevRunningCountRef = useRef(count);
+  useEffect(() => {
+    if (prevRunningCountRef.current === count) return;
+    prevRunningCountRef.current = count;
+    if (openRef.current && isRunning && count !== undefined && count > 0) {
+      void load(true);
+    }
+  }, [count, isRunning, load]);
+
   const effectiveTools = useMemo(() => {
     if (trace?.tools) {
       return segmentWindow ? filterToolsForSegmentWindow(trace.tools, segmentWindow) : trace.tools;
