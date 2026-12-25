@@ -1,13 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  AUTO_MODEL_UI_VALUE,
   cliModelPresetsForProvider,
   filterRuntimeProviders,
   groupRuntimeProvidersByEngine,
   isBindOnlyOAuthSlot,
   isOAuthLikeSlot,
   readAgentModelOverride,
+  readAgentPickerModelValue,
   readAgentPinProviderSlot,
+  readAgentReasoningEffortOverride,
   readProviderAuthMode,
   readProviderSlotLabel,
   readProviderSlotRole,
@@ -17,6 +20,7 @@ import {
   sortRuntimeProvidersByReadiness,
   withAgentModelOverride,
   withAgentPinProviderSlot,
+  withAgentReasoningEffort,
 } from "./runtime-provider-picker.ts";
 
 function makeProvider(id, overrides = {}) {
@@ -265,4 +269,39 @@ test("strict compliance grouping distinguishes bind-only oauth_isolated slots fr
   assert.equal(mixedGroup.hasAutoPool, true, "default + api_key fallback forms a compliant auto-pool");
   assert.deepEqual(mixedGroup.poolEligibleSlots.map((s) => s.id), ["rt:codex", "rt:codex:api"]);
   assert.equal(isOAuthLikeSlot(withApiBackup[2]), false);
+});
+
+test("Auto model selection never writes sentinel into runtimeOverride.model and preserves reasoningEffort", () => {
+  const keyline = makeProvider("rt:keyline", { kind: "acp_local", preset: "keyline", name: "Keyline AI" });
+  const codex = makeProvider("rt:codex", { preset: "codex", name: "Codex CLI" });
+
+  // Unpinned Keyline AI defaults to AUTO_MODEL_UI_VALUE; unpinned external CLI stays ""
+  assert.equal(readAgentPickerModelValue({ runtimeProviderId: "rt:keyline" }, keyline), AUTO_MODEL_UI_VALUE);
+  assert.equal(readAgentPickerModelValue({ runtimeProviderId: "rt:codex" }, codex), "");
+
+  // Selecting Auto persists modelMode: "auto" and strips model field for old-client compatibility
+  const autoOverride = withAgentModelOverride({ model: "gpt-5.4" }, AUTO_MODEL_UI_VALUE, codex);
+  assert.deepEqual(autoOverride, { modelMode: "auto" });
+  assert.equal(readAgentModelOverride({ runtimeOverride: autoOverride }), "");
+  assert.equal(readAgentPickerModelValue({ runtimeProviderId: "rt:codex", runtimeOverride: autoOverride }, codex), AUTO_MODEL_UI_VALUE);
+
+  // Selecting a fixed model removes modelMode and sets model
+  const fixedOverride = withAgentModelOverride(autoOverride, "gpt-5.4", codex);
+  assert.deepEqual(fixedOverride, { model: "gpt-5.4" });
+
+  // Keyline AI explicit default persists modelMode: "default"
+  const keylineDefault = withAgentModelOverride({ modelMode: "auto" }, "", keyline);
+  assert.deepEqual(keylineDefault, { modelMode: "default" });
+
+  // Reasoning effort helper round-trips cleanly
+  const withHigh = withAgentReasoningEffort(fixedOverride, "high");
+  assert.deepEqual(withHigh, { model: "gpt-5.4", reasoningEffort: "high" });
+  assert.equal(readAgentReasoningEffortOverride({ runtimeOverride: withHigh }), "high");
+  assert.deepEqual(withAgentReasoningEffort(withHigh, ""), { model: "gpt-5.4" });
+
+  // runtimeModelChoice marks AUTO_MODEL_UI_VALUE valid and non-stale
+  const choice = runtimeModelChoice(keyline, null, AUTO_MODEL_UI_VALUE);
+  assert.equal(choice.isAuto, true);
+  assert.equal(choice.invalid, false);
+  assert.equal(choice.stale, false);
 });

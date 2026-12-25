@@ -49,7 +49,8 @@ import {
 } from "./DocumentSidebar";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { SelectableMessageFrame } from "./ConversationShareSelectBar";
-import { TurnDetailsButton } from "./TurnDetailsButton";
+import { DeepRetryButton, TurnDetailsButton } from "./TurnDetailsButton";
+import { formatRunInlineRoutingBadge } from "../shared/turn-details-presentation";
 import { dedupeTurnArtifacts } from "../shared/matter-artifacts";
 import { parseChatSystemNotice, type ChatSystemNotice } from "../shared/chat-system-notice";
 import { useI18n } from "../shared/i18n";
@@ -90,6 +91,8 @@ export interface ChatTurnRowProps {
   isLatestRun?: boolean;
   canRecoverRun?: boolean;
   onRecoverRun?: (run: Run, originalUserText: string) => Promise<void> | void;
+  canDeepRetry?: boolean;
+  onDeepRetryRun?: (run: Run) => Promise<void> | void;
   canEditResend?: boolean;
   subsequentTurnCount?: number;
   onEditResend?: (run: Run, nextText: string) => Promise<void> | void;
@@ -141,6 +144,8 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   isLatestRun = true,
   canRecoverRun = false,
   onRecoverRun,
+  canDeepRetry = false,
+  onDeepRetryRun,
   canEditResend = false,
   subsequentTurnCount = 0,
   onEditResend,
@@ -201,6 +206,16 @@ export const ChatTurnRow = memo(function ChatTurnRow({
   );
 
   const runDurationLabel = formatRunElapsedDuration(run, tr);
+  const inlineRoutingBadge = useMemo(
+    () => formatRunInlineRoutingBadge({
+      routing: run.routing,
+      runtimeProviderId: run.runtimeProviderId,
+      runtimeModel: run.runtimeModel,
+      usage: run.usage,
+      provider: runProvider,
+    }),
+    [run.routing, run.runtimeProviderId, run.runtimeModel, run.usage, runProvider],
+  );
   const hasAssistantTurn = run.status === "running"
     || visibleReplies.length > 0
     || (run.thinking?.length ?? 0) > 0
@@ -555,11 +570,20 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                         isLatestReply: replyIdx === visibleReplies.length - 1,
                       })}
                       {run.status !== "running" && replyIdx === visibleReplies.length - 1 && (
-                        <TurnDetailsButton
-                          run={run}
-                          provider={runProvider}
-                          agent={runAgent}
-                        />
+                        <>
+                          {onDeepRetryRun && canDeepRetry && (
+                            <DeepRetryButton
+                              run={run}
+                              provider={runProvider}
+                              onDeepRetry={() => onDeepRetryRun(run)}
+                            />
+                          )}
+                          <TurnDetailsButton
+                            run={run}
+                            provider={runProvider}
+                            agent={runAgent}
+                          />
+                        </>
                       )}
                       {run.status !== "running" && canManualSendToExternal && currentExternalLink && currentExternalHeaderBadge && msg.text.trim().length > 0 && (
                         <Tooltip
@@ -607,6 +631,9 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                     <time className="pp-msg-rel-time">{formatRelativeDay(msg.createdAt)}</time>
                     {run.status !== "running" && replyIdx === visibleReplies.length - 1 && runDurationLabel && (
                       <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: runDurationLabel })}</span>
+                    )}
+                    {run.status !== "running" && replyIdx === visibleReplies.length - 1 && inlineRoutingBadge && (
+                      <span className="pp-msg-duration" title={run.routing?.reasonLabel}>{`· ${inlineRoutingBadge}`}</span>
                     )}
                   </div>
                 </div>

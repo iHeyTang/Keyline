@@ -1,4 +1,15 @@
-import type { RuntimeModelCatalog, RuntimeModelOption, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import {
+  providerSupportsAutoRouting,
+  readAgentModelMode,
+  readAgentReasoningEffort,
+} from "../../packages/agent/auto-router.ts";
+import {
+  normalizeReasoningEffort,
+  type ReasoningEffortLevel,
+  type RuntimeModelCatalog,
+  type RuntimeModelOption,
+  type RuntimeProviderRecord,
+} from "../../packages/agent/protocol.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { tr } from "../shared/i18n.ts";
 import { openInFileManagerLabel } from "../shared/platform-copy.ts";
@@ -203,9 +214,12 @@ export function filterRuntimeProviders<
   });
 }
 
+/** UI-only sentinel for the model picker when Auto mode is active. Never persisted into `runtimeOverride.model`. */
+export const AUTO_MODEL_UI_VALUE = "__auto__";
+
 /** A blank choice inherits the runtime default. Only local runtimes accept custom IDs. */
 export function runtimeModelChoice(
-  provider: Pick<RuntimeProviderRecord, "id"> | undefined,
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | undefined,
   catalog: RuntimeModelCatalog | null,
   value: string,
 ) {
@@ -213,7 +227,8 @@ export function runtimeModelChoice(
   const builtin = isKeylineRuntime(provider);
   const models = current?.models ?? [];
   const id = value.trim();
-  const match = models.find((model) => model.id === id);
+  const isAuto = id === AUTO_MODEL_UI_VALUE;
+  const match = isAuto ? undefined : models.find((model) => model.id === id);
   const configured = current?.configuredDefault;
   const fallback = configured
     ? models.find((model) => model.id === configured)
@@ -222,6 +237,17 @@ export function runtimeModelChoice(
   const defaultHint = builtin ? fallback?.displayName || fallback?.id
     : provider?.id === "rt:codebuddy" ? fallback?.displayName || configured
       : configured || fallback?.displayName || fallback?.id;
+  if (isAuto) {
+    return {
+      id: AUTO_MODEL_UI_VALUE,
+      label: tr("自动（推荐）", "Auto (Recommended)"),
+      defaultHint,
+      defaultUnavailable: false,
+      invalid: false,
+      stale: false,
+      isAuto: true,
+    };
+  }
   const invalid = builtin && (id ? !match : defaultUnavailable);
   const stale = invalid && models.length > 0;
   const label = stale
@@ -231,7 +257,7 @@ export function runtimeModelChoice(
       : defaultHint
         ? tr("沿用默认 · {hint}", "Default · {hint}", { hint: defaultHint })
         : tr("沿用默认模型", "Use default model");
-  return { id, label, defaultHint, defaultUnavailable, invalid, stale };
+  return { id, label, defaultHint, defaultUnavailable, invalid, stale, isAuto: false };
 }
 
 export function runtimeModelFromSearch(
@@ -277,16 +303,63 @@ export function readAgentModelOverride(
   return typeof raw === "string" ? raw.trim() : "";
 }
 
+export function readAgentPickerModelValue(
+  agent?: { runtimeOverride?: Record<string, unknown>; runtimeProviderId?: string } | null,
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null,
+): string {
+  const pinned = readAgentModelOverride(agent);
+  if (pinned) return pinned;
+  const mode = readAgentModelMode(
+    agent ? { runtimeOverride: agent.runtimeOverride, runtimeProviderId: agent.runtimeProviderId ?? "" } : null,
+    provider,
+  );
+  return mode === "auto" ? AUTO_MODEL_UI_VALUE : "";
+}
+
 export function withAgentModelOverride(
   existingOverride: Record<string, unknown> | undefined,
   model: string,
+  provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null,
 ): Record<string, unknown> | undefined {
   const clean = model.trim();
   const next: Record<string, unknown> = { ...(existingOverride ?? {}) };
-  if (clean) {
+  if (clean === AUTO_MODEL_UI_VALUE) {
+    delete next.model;
+    if (!provider || providerSupportsAutoRouting(provider)) {
+      next.modelMode = "auto";
+    } else {
+      delete next.modelMode;
+    }
+  } else if (clean) {
     next.model = clean;
+    delete next.modelMode;
   } else {
     delete next.model;
+    if (provider && isKeylineRuntime(provider)) {
+      next.modelMode = "default";
+    } else {
+      delete next.modelMode;
+    }
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function readAgentReasoningEffortOverride(
+  agent?: { runtimeOverride?: Record<string, unknown>; reasoningEffort?: ReasoningEffortLevel } | null,
+): ReasoningEffortLevel | "" {
+  return readAgentReasoningEffort(agent) ?? "";
+}
+
+export function withAgentReasoningEffort(
+  existingOverride: Record<string, unknown> | undefined,
+  effort: ReasoningEffortLevel | "" | undefined,
+): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = { ...(existingOverride ?? {}) };
+  const normalized = normalizeReasoningEffort(effort);
+  if (normalized) {
+    next.reasoningEffort = normalized;
+  } else {
+    delete next.reasoningEffort;
   }
   return Object.keys(next).length > 0 ? next : undefined;
 }

@@ -2,13 +2,20 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
+  ReasoningEffortLevel,
   RuntimeModelCatalog,
   RuntimeModelOption,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
+import {
+  providerSupportsAutoRouting,
+  providerSupportsReasoningEffort,
+  resolveProviderPresetKey,
+} from "../../packages/agent/auto-router.ts";
 import { KeylineAiAccess, keylineAiDisclosure } from "./KeylineAiAccess";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import {
+  AUTO_MODEL_UI_VALUE,
   groupRuntimeProvidersByEngine,
   isBindOnlyOAuthSlot,
   isExternalRuntimeProvider,
@@ -85,6 +92,7 @@ function RuntimeModelChoices({
   catalog,
   loading,
   loadFailed,
+  allowAuto = false,
   allowDefault = true,
   excludedModelIds,
   onRefresh,
@@ -96,6 +104,7 @@ function RuntimeModelChoices({
   catalog: RuntimeModelCatalog | null;
   loading: boolean;
   loadFailed: boolean;
+  allowAuto?: boolean;
   allowDefault?: boolean;
   excludedModelIds?: readonly string[];
   onRefresh: () => void;
@@ -137,7 +146,8 @@ function RuntimeModelChoices({
   const exactMatch = Boolean(
     trimmedQuery && models.some((m) => m.id.toLowerCase() === normalizedQuery),
   );
-  const { id: selectedId, defaultHint, defaultUnavailable, stale, label } = runtimeModelChoice(provider, catalog, value);
+  const { id: selectedId, defaultHint, defaultUnavailable, stale, label, isAuto } = runtimeModelChoice(provider, catalog, value);
+  const supportsAuto = Boolean(allowAuto && providerSupportsAutoRouting(provider));
   const subtitle = builtin ? (stale ? label : "") : catalogSourceSubtitle(provider, catalog, loadFailed);
 
   return (
@@ -224,6 +234,31 @@ function RuntimeModelChoices({
       {subtitle && <div className="pp-em-model-caption" title={subtitle}>{subtitle}</div>}
 
       <div className="pp-model-list pp-em-model-list" role="listbox" aria-label={tr("支持的模型列表", "Supported models")}>
+        {supportsAuto && !trimmedQuery && (
+          <button
+            type="button"
+            role="option"
+            aria-selected={isAuto}
+            className="pp-model-option"
+            data-selected={isAuto || undefined}
+            onClick={() => onSelect(AUTO_MODEL_UI_VALUE)}
+            onDoubleClick={() => onCommit(AUTO_MODEL_UI_VALUE)}
+          >
+            <span className="pp-model-option-main">
+              <span className="pp-model-option-top">
+                <span className="pp-model-option-name">{tr("自动", "Auto")}</span>
+                <span className="pp-model-option-tag">{tr("推荐", "Recommended")}</span>
+              </span>
+              <span className="pp-model-option-desc">
+                {builtin
+                  ? tr("简单问答更快更省，复杂任务自动调用强模型并开启深度思考", "Faster for simple tasks; automatically escalates model & reasoning for complex work")
+                  : tr("按任务难易自动选型并调节思考深度（可在执行引擎设置中微调）", "Automatically adapts model & reasoning depth by task complexity")}
+              </span>
+            </span>
+            {isAuto && <span className="pp-model-option-check" aria-hidden="true">✓</span>}
+          </button>
+        )}
+
         {allowDefault && !trimmedQuery && !defaultUnavailable && (
           <button
             type="button"
@@ -251,7 +286,7 @@ function RuntimeModelChoices({
           </button>
         )}
 
-        {!builtin && selectedId && !models.some((m) => m.id === selectedId) && !trimmedQuery && (
+        {!builtin && !isAuto && selectedId && !models.some((m) => m.id === selectedId) && !trimmedQuery && (
           <button
             type="button"
             role="option"
@@ -598,7 +633,10 @@ function RuntimeEngineModelModal({
     [engineGroups, pendingProvider?.id],
   );
 
-  const pendingModel = pendingProvider ? (modelByProvider[pendingProvider.id] ?? "") : "";
+  const pendingModel = pendingProvider
+    ? (modelByProvider[pendingProvider.id]
+      ?? (isKeylineRuntime(pendingProvider) ? AUTO_MODEL_UI_VALUE : ""))
+    : "";
   const { catalog, loading, loadFailed, fetchCatalog } = useRuntimeModelCatalog(pendingProvider);
 
   const builtin = isKeylineRuntime(pendingProvider);
@@ -820,6 +858,7 @@ function RuntimeEngineModelModal({
               catalog={catalog}
               loading={loading}
               loadFailed={loadFailed}
+              allowAuto
               onRefresh={() => fetchCatalog(true)}
               onSelect={setPendingModel}
               onCommit={commitSelection}
@@ -835,19 +874,23 @@ export function RuntimeEngineModelField({
   providers,
   providerId,
   modelId,
+  reasoningEffort = "",
   pinProviderSlot = false,
   probingCli,
   onDiscoverCli,
   onChange,
+  onReasoningEffortChange,
   onStaleModel,
 }: {
   providers: RuntimeProviderRecord[];
   providerId: string;
   modelId: string;
+  reasoningEffort?: ReasoningEffortLevel | "";
   pinProviderSlot?: boolean;
   probingCli?: boolean;
   onDiscoverCli?: () => Promise<void> | void;
   onChange: (nextProviderId: string, nextModelId: string, nextPinProviderSlot?: boolean) => void;
+  onReasoningEffortChange?: (nextEffort: ReasoningEffortLevel | "") => void;
   onStaleModel?: (id: string | null) => void;
 }) {
   const { tr } = useI18n();
@@ -985,6 +1028,57 @@ export function RuntimeEngineModelField({
           </button>
         </div>
       </div>
+
+      {selectedProvider
+        && !choice.isAuto
+        && onReasoningEffortChange
+        && providerSupportsReasoningEffort(selectedProvider) && (() => {
+          const preset = resolveProviderPresetKey(selectedProvider);
+          const effortOptions: Array<{ value: ReasoningEffortLevel | ""; label: string }> = preset === "keyline"
+            ? [
+                { value: "", label: tr("自动", "Auto") },
+                { value: "off", label: tr("关闭", "Off") },
+                { value: "low", label: tr("简洁", "Low") },
+                { value: "medium", label: tr("标准", "Medium") },
+                { value: "high", label: tr("深入", "High") },
+              ]
+            : [
+                { value: "", label: tr("自动", "Auto") },
+                { value: "low", label: tr("简洁", "Low") },
+                { value: "medium", label: tr("标准", "Medium") },
+                { value: "high", label: tr("深入", "High") },
+                { value: "xhigh", label: tr("极深", "Max") },
+              ];
+          return (
+            <div className="pp-set-row" style={{ borderTop: "1px solid var(--border-subtle)", paddingTop: 10, paddingBottom: 10 }}>
+              <div className="pp-set-copy">
+                <span className="pp-set-label">{tr("思考深度", "Reasoning Depth")}</span>
+                <span className="pp-set-desc">
+                  {tr("固定模型时可按需锁定思考深度；选「自动」则按任务难易动态调节。", "Lock reasoning depth for fixed models, or leave Auto to adapt by task complexity.")}
+                </span>
+              </div>
+              <div className="pp-set-control" role="radiogroup" aria-label={tr("思考深度", "Reasoning Depth")} style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                {effortOptions.map((opt) => {
+                  const active = (reasoningEffort || "") === opt.value;
+                  return (
+                    <button
+                      key={opt.value || "auto"}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className="pp-set-action-btn"
+                      data-active={active || undefined}
+                      style={active ? { background: "var(--accent)", color: "#fff", borderColor: "var(--accent)" } : undefined}
+                      onClick={() => onReasoningEffortChange(opt.value)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
       {open && (
         <RuntimeEngineModelModal

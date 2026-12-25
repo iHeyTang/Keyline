@@ -6,7 +6,7 @@ import { decodeUpload } from "./store.ts";
 // native command must never implicitly expose it to another device.
 const WORKSPACE_METHODS = new Set([
   "channel_workspace_bundle", "snapshot", "history_anchor", "run_trace", "run_logs", "tool_output",
-  "send", "stop", "restart", "request_lookup", "topic_create", "channel_rewind_to_run",
+  "send", "agent_retry_deep", "stop", "restart", "request_lookup", "topic_create", "channel_rewind_to_run",
   "organizations_list", "organization_set_active", "organization_upsert", "organization_delete",
   "agents_list", "agent_get", "agent_workspace_info", "agent_upsert", "agent_archive", "agents_reorder",
   "partner_creation_start", "partner_creation_action", "agent_set_secretary", "agent_set_extensions",
@@ -50,7 +50,8 @@ const fields = new Map<string, string[]>([
   ["matter_usage", ["taskId"]],
   ["run_trace", ["runId", "taskId", "channelId"]],
   ["send", ["requestId", "orgId", "channelId", "taskId", "agentId", "text", "replyTo", "topicAnchorId",
-    "mentions", "runtimeProviderId", "executionSafetyMode", "reasoningEffort", "attachments"]],
+    "mentions", "runtimeProviderId", "executionSafetyMode", "reasoningEffort", "autoTierOverride", "escalatedFromRunId", "attachments"]],
+  ["agent_retry_deep", ["runId", "instruction"]],
   ["matter_create", ["requestId", "orgId", "channelId", "ownerAgentId", "projectId", "title", "autoTitle", "text",
     "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",

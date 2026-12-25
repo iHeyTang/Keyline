@@ -1798,6 +1798,8 @@ export class TeamOrchestrator {
     runtimeProviderId?: string;
     agentId?: string;
     instruction?: string;
+    deepRetry?: boolean;
+    reasoningEffort?: "off" | "low" | "medium" | "high" | "xhigh";
     deferTick?: boolean;
   }) {
     const target = this.store.background.task(params.rootTaskId);
@@ -1810,12 +1812,15 @@ export class TeamOrchestrator {
     const targetProvider = params.runtimeProviderId?.trim()
       ? this.store.workspace.getProvider(params.runtimeProviderId.trim())
       : undefined;
+    const isDeepRetry = Boolean(params.deepRetry && !targetProvider && !params.agentId?.trim());
     const providerLabel = targetProvider?.name ?? "指定引擎";
     const userNote = params.instruction?.trim();
 
     const docs = this.store.workspace.listDocuments({ rootTaskId: rootId });
     const promptSections = [
-      `用户要求换用「${providerLabel}」重新推进任务「${matter.title}」（rootTaskId: ${rootId}）。`,
+      isDeepRetry
+        ? `用户要求启用深度模式重新审视并高质量重做任务「${matter.title}」（rootTaskId: ${rootId}）。`
+        : `用户要求换用「${providerLabel}」重新推进任务「${matter.title}」（rootTaskId: ${rootId}）。`,
       ...(userNote ? [`用户补充要求：\n${userNote}`] : []),
       `---`,
       `原始任务要求：\n${boundText(matter.text, 3_600)}`,
@@ -1828,8 +1833,8 @@ export class TeamOrchestrator {
     const followup = this.store.createBackgroundTask({
       ...(matter.orgId ? { orgId: matter.orgId } : {}),
       ...(matter.projectId ? { projectId: matter.projectId } : {}),
-      requestId: `retry-runtime:${rootId}:${randomUUID().slice(0, 8)}`,
-      title: `换引擎重做（${providerLabel}）：${matter.title}`,
+      requestId: `${isDeepRetry ? "retry-deep" : "retry-runtime"}:${rootId}:${randomUUID().slice(0, 8)}`,
+      title: isDeepRetry ? `深度重做：${matter.title}` : `换引擎重做（${providerLabel}）：${matter.title}`,
       text: promptSections.join("\n\n"),
       channelId,
       assigneeAgentId,
@@ -1839,12 +1844,15 @@ export class TeamOrchestrator {
       workspaceMode: matter.workspaceMode ?? "isolated_dir",
       ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
       ...(targetProvider ? { runtimeProviderId: targetProvider.id } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       priority: (matter.priority ?? 0) + 5,
     });
 
-    const summaryLine = userNote
-      ? `换用「${providerLabel}」重做：${boundText(userNote, 120)}`
-      : `换用「${providerLabel}」基于同一上下文重新推进`;
+    const summaryLine = isDeepRetry
+      ? (userNote ? `深度重做：${boundText(userNote, 120)}` : "使用深度模式重新推进")
+      : (userNote
+        ? `换用「${providerLabel}」重做：${boundText(userNote, 120)}`
+        : `换用「${providerLabel}」基于同一上下文重新推进`);
 
     this.store.workspace.sendMail({
       channelId,
@@ -1852,13 +1860,13 @@ export class TeamOrchestrator {
       rootTaskId: rootId,
       toAgentId: assigneeAgentId,
       kind: "boss_instruction",
-      subject: `换引擎重做（${providerLabel}）`,
+      subject: isDeepRetry ? "深度重做" : `换引擎重做（${providerLabel}）`,
       body: summaryLine,
       metadata: {
-        triggerKind: "retry_with_runtime",
+        triggerKind: isDeepRetry ? "deep_retry" : "retry_with_runtime",
         followupTaskId: followup.id,
-        retryRuntimeProviderId: targetProvider?.id,
-        retryRuntimeName: providerLabel,
+        ...(targetProvider ? { retryRuntimeProviderId: targetProvider.id, retryRuntimeName: providerLabel } : {}),
+        ...(isDeepRetry ? { deepRetry: true } : {}),
         ...(userNote ? { customInstruction: userNote } : {}),
       },
     }, followup.createdAt);

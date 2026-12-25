@@ -38,7 +38,8 @@ import {
   type ReasoningEffortLevel,
   type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
   type Memory, type MessageExternalOrigin, type MessageReference, type PlannedRestartCheckpoint, type PlannedRestartReason, type Run,
-  type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
+  type RunRoutingInfo,
+  type RunStatus, type RunTrace, type RuntimeKind, type RunUsage, type Send, type SendAttachmentInput, type SendReceipt, type Snapshot, type TaskKind, type TaskProject, type TaskReview, type TaskScheduleCadence,
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
@@ -310,11 +311,49 @@ function runActivityKinds(deferTrace: boolean) {
     : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
 }
 
+function parseRunRoutingInfo(raw: unknown): RunRoutingInfo | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const mode = rec.mode === "auto" || rec.mode === "fixed" || rec.mode === "default" || rec.mode === "manual_deep"
+    ? rec.mode
+    : undefined;
+  if (!mode) return undefined;
+  const tier = rec.tier === "fast" || rec.tier === "standard" || rec.tier === "deep" ? rec.tier : undefined;
+  const reasoningEffort = rec.reasoningEffort === "off" || rec.reasoningEffort === "low"
+    || rec.reasoningEffort === "medium" || rec.reasoningEffort === "high" || rec.reasoningEffort === "xhigh"
+    ? rec.reasoningEffort
+    : undefined;
+  const effortSource = rec.effortSource === "auto" || rec.effortSource === "manual" || rec.effortSource === "quick_mode"
+    ? rec.effortSource
+    : undefined;
+  const reasonCode = typeof rec.reasonCode === "string" && rec.reasonCode.trim()
+    ? rec.reasonCode.trim() as RunRoutingInfo["reasonCode"]
+    : undefined;
+  const reasonLabel = typeof rec.reasonLabel === "string" && rec.reasonLabel.trim()
+    ? rec.reasonLabel.trim()
+    : undefined;
+  const stickyApplied = rec.stickyApplied === true ? true : undefined;
+  const escalatedFromRunId = typeof rec.escalatedFromRunId === "string" && rec.escalatedFromRunId.trim()
+    ? rec.escalatedFromRunId.trim()
+    : undefined;
+  return {
+    mode,
+    ...(tier ? { tier } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(effortSource ? { effortSource } : {}),
+    ...(reasonCode ? { reasonCode } : {}),
+    ...(reasonLabel ? { reasonLabel } : {}),
+    ...(stickyApplied ? { stickyApplied } : {}),
+    ...(escalatedFromRunId ? { escalatedFromRunId } : {}),
+  };
+}
+
 function timeline(events: ActivityEvent[]) {
   const thinking = new Map<number, ThinkingStep>();
   const toolTiming = new Map<string, Pick<ToolExecution, "order" | "startedAt" | "finishedAt">>();
   let runtimeProviderId: string | undefined;
   let runtimeModel: string | undefined;
+  let routing: RunRoutingInfo | undefined;
   let usage: RunUsage | undefined;
   const resetProviderModel = (nextProvider: string | undefined) => {
     if (nextProvider && runtimeProviderId && nextProvider !== runtimeProviderId) {
@@ -343,6 +382,10 @@ function timeline(events: ActivityEvent[]) {
       resetProviderModel(nextProvider);
       if (typeof data.model === "string" && data.model.trim()) {
         runtimeModel = data.model.trim();
+      }
+      const nextRouting = parseRunRoutingInfo(data.routing);
+      if (nextRouting) {
+        routing = nextRouting;
       }
       continue;
     }
@@ -386,7 +429,7 @@ function timeline(events: ActivityEvent[]) {
       toolTiming.set(data.id, timing);
     }
   }
-  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, usage };
+  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, routing, usage };
 }
 
 export class AgentStore {
@@ -424,6 +467,7 @@ export class AgentStore {
     thinking: ThinkingStep[];
     runtimeProviderId?: string;
     runtimeModel?: string;
+    routing?: RunRoutingInfo;
     usage?: RunUsage;
   }>();
   private readonly matterUsageCache = new Map<string, { sig: string; usage: ReturnType<typeof readMatterUsage> }>();
@@ -3334,6 +3378,7 @@ export class AgentStore {
         thinking: ThinkingStep[];
         runtimeProviderId?: string;
         runtimeModel?: string;
+        routing?: RunRoutingInfo;
         usage?: RunUsage;
       }>();
       const cacheVariant = page ? "page" : "full";
@@ -3458,6 +3503,7 @@ export class AgentStore {
         const runUsage = runActivity?.usage;
         const runtimeProviderId = runActivity?.runtimeProviderId;
         const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
+        const routing = runActivity?.routing;
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
         const pagedMedia = pagedMediaToolsByRun?.get(r.id);
@@ -3473,6 +3519,7 @@ export class AgentStore {
           thinking,
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
+          ...(routing ? { routing } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
         };
         cachedMetaByRun.set(r.id, entry);
@@ -3494,6 +3541,7 @@ export class AgentStore {
         const runUsage = cached ? cached.usage : runActivity?.usage;
         const runtimeProviderId = cached ? cached.runtimeProviderId : runActivity?.runtimeProviderId;
         const runtimeModel = cached ? cached.runtimeModel : (runActivity?.runtimeModel ?? runUsage?.model);
+        const routing = cached ? cached.routing : runActivity?.routing;
         const thinking = cached ? cached.thinking : (runActivity?.thinking ?? []);
         const tools = cached ? cached.tools : (toolsByRun.get(r.id) ?? []);
         const mediaTools = cached ? cached.mediaTools : pagedMediaToolsByRun?.get(r.id);
@@ -3514,6 +3562,7 @@ export class AgentStore {
           ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
+          ...(routing ? { routing } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
           startedAt: r.createdAt,
           updatedAt: effectiveUpdatedAt,
@@ -4698,6 +4747,52 @@ export class AgentStore {
   readArtifactBytes(id: string, maxBytes = MAX_IN_MEMORY_ARTIFACT_READ_BYTES): Buffer {
     const artifact = this.artifact(id);
     return this.readArtifact(id, 0, artifact.size, maxBytes).buffer;
+  }
+
+  getRunRetrySeed(runId: string): {
+    runId: string;
+    channelId: string;
+    agentId: string;
+    taskId?: string;
+    replyTo?: string;
+    text: string;
+    attachments: SendAttachmentInput[];
+  } {
+    const row = this.db.prepare(
+      `SELECT id, channel_id AS channelId, agent_id AS agentId, background_task_id AS backgroundTaskId,
+              topic_id AS topicId, status
+       FROM runs WHERE id = ?`,
+    ).get(runId) as {
+      id: string;
+      channelId: string | null;
+      agentId: string | null;
+      backgroundTaskId: string | null;
+      topicId: string | null;
+      status: string;
+    } | undefined;
+    if (!row) throw new Error("找不到要重做的回复记录。");
+    if (row.status === "running") throw new Error("该轮回复尚未结束，请等待完成后再深度重做。");
+    if (row.backgroundTaskId) throw new Error("事项任务请使用事项重做入口。");
+    const msgRow = this.db.prepare(
+      `SELECT text, attachments, reply_to AS replyTo
+       FROM messages WHERE run_id = ? AND role = 'user' ORDER BY created_at ASC LIMIT 1`,
+    ).get(runId) as { text: string; attachments: string; replyTo: string | null } | undefined;
+    if (!msgRow) throw new Error("找不到该轮回复对应的原始消息。");
+    const rawAttachments = parseJson<Array<{ id?: string; name?: string; mimeType?: string; size?: number }>>(msgRow.attachments, []);
+    const attachments: SendAttachmentInput[] = [];
+    for (const att of rawAttachments) {
+      if (!att?.id) continue;
+      attachments.push({ artifactId: att.id });
+    }
+    return {
+      runId: row.id,
+      channelId: row.channelId ?? DEFAULT_CHANNEL_ID,
+      agentId: row.agentId ?? DEFAULT_AGENT_ID,
+      ...(row.topicId ? { taskId: row.topicId } : {}),
+      ...(msgRow.replyTo ? { replyTo: msgRow.replyTo } : {}),
+      text: msgRow.text,
+      attachments,
+    };
   }
 
   resolveArtifactBlobPath(id: string): { artifact: Artifact; path: string; rootPath: string } {
@@ -7047,6 +7142,7 @@ export class AgentStore {
             toolTiming,
             runtimeProviderId,
             runtimeModel,
+            routing,
             usage,
           } = timeline(activitiesByRun.get(run.id) ?? []);
           const cliLogCount = cliLogCountsByRun.get(run.id) ?? 0;
@@ -7071,6 +7167,7 @@ export class AgentStore {
             ...(filteredReplyId ? { filteredReplyId } : {}),
             ...(runtimeProviderId ? { runtimeProviderId } : {}),
             ...(runtimeModel ? { runtimeModel } : {}),
+            ...(routing ? { routing } : {}),
             ...(usage ? { usage } : {}),
             ...(cliLogCount > 0 ? { cliLogCount } : {}),
             ...(traceSummaries ? { traceCount: traceSummaries.get(run.id)?.count ?? 0 } : {}),

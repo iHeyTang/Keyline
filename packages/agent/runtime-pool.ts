@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
+import { isEngineAutoPolicyEmpty, normalizeEngineAutoPolicy } from "./auto-router.ts";
 import type {
   AgentProfile,
   RuntimeEngineFailoverPolicy,
@@ -519,7 +520,16 @@ export function normalizeRuntimePoolSettings(
       .map(([key, policy]) => [key, normalizeEngineFailoverPolicy(policy, key)] as const)
       .filter(([, policy]) => (policy.rules?.length ?? 0) > 0 || policy.backupEngineKeys.length > 0),
   );
-  return { byPreset, ...(Object.keys(failoverByEngine).length ? { failoverByEngine } : {}) };
+  const autoByEngine = Object.fromEntries(
+    Object.entries(asRecord(rec?.autoByEngine) ?? {})
+      .map(([key, policy]) => [key, normalizeEngineAutoPolicy(policy)] as const)
+      .filter(([, policy]) => !isEngineAutoPolicyEmpty(policy)),
+  );
+  return {
+    byPreset,
+    ...(Object.keys(failoverByEngine).length ? { failoverByEngine } : {}),
+    ...(Object.keys(autoByEngine).length ? { autoByEngine } : {}),
+  };
 }
 
 export function getPresetPoolPolicy(

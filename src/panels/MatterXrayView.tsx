@@ -177,7 +177,8 @@ import { AgentLoading } from "./AgentLoading";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { CopyActionIcon, RunExecutionTrace } from "./RunExecutionTrace";
 import { ConversationShareSelectBar, SelectableMessageFrame } from "./ConversationShareSelectBar";
-import { TurnDetailsButton } from "./TurnDetailsButton";
+import { DeepRetryButton, TurnDetailsButton } from "./TurnDetailsButton";
+import { formatRunInlineRoutingBadge } from "../shared/turn-details-presentation";
 import { resolveTurnProvider } from "../shared/turn-details-presentation";
 import { PauseCircleGlyph } from "../shared/MatterStatusGlyph";
 import {
@@ -613,6 +614,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onOpenNewTask,
   runtimeProviders = [],
   onRetryWithRuntime,
+  onDeepRetryTask,
   queueContext,
   availableSkills = [],
   playbooks = [],
@@ -716,6 +718,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onOpenNewTask?: (prefill: MatterNewTaskPrefill) => void;
   runtimeProviders?: readonly RuntimeProviderRecord[];
   onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
+  onDeepRetryTask?: (rootTaskId: string) => Promise<void> | void;
   queueContext?: {
     currentIndex: number;
     total: number;
@@ -4120,11 +4123,20 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
                       {rootRunSummary && rootRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={rootRunSummary}
-                          provider={rootTurnProvider}
-                          agent={rootTurnAgent}
-                        />
+                        <>
+                          {!isActiveMatter && onDeepRetryTask && (
+                            <DeepRetryButton
+                              matterRun={rootRunSummary}
+                              provider={rootTurnProvider}
+                              onDeepRetry={() => onDeepRetryTask(matter.task.id)}
+                            />
+                          )}
+                          <TurnDetailsButton
+                            matterRun={rootRunSummary}
+                            provider={rootTurnProvider}
+                            agent={rootTurnAgent}
+                          />
+                        </>
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
                         <button
@@ -4141,6 +4153,20 @@ export const MatterXrayView = memo(function MatterXrayView({
                       {rootDurationLabel && (
                         <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: rootDurationLabel })}</span>
                       )}
+                      {(() => {
+                        const badge = rootRunSummary
+                          ? formatRunInlineRoutingBadge({
+                              routing: rootRunSummary.routing,
+                              runtimeProviderId: rootRunSummary.runtimeProviderId,
+                              runtimeModel: rootRunSummary.runtimeModel,
+                              usage: rootRunSummary.usage,
+                              provider: rootTurnProvider,
+                            })
+                          : undefined;
+                        return badge ? (
+                          <span className="pp-msg-duration" title={rootRunSummary?.routing?.reasonLabel}>{`· ${badge}`}</span>
+                        ) : null;
+                      })()}
                     </div>
                   </div>
                 </article>
@@ -4255,11 +4281,20 @@ export const MatterXrayView = memo(function MatterXrayView({
                         </button>
                       )} />
                       {rootRunSummary && rootRunSummary.status !== "running" && (
-                        <TurnDetailsButton
-                          matterRun={rootRunSummary}
-                          provider={rootTurnProvider}
-                          agent={rootTurnAgent}
-                        />
+                        <>
+                          {!isActiveMatter && onDeepRetryTask && (
+                            <DeepRetryButton
+                              matterRun={rootRunSummary}
+                              provider={rootTurnProvider}
+                              onDeepRetry={() => onDeepRetryTask(matter.task.id)}
+                            />
+                          )}
+                          <TurnDetailsButton
+                            matterRun={rootRunSummary}
+                            provider={rootTurnProvider}
+                            agent={rootTurnAgent}
+                          />
+                        </>
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
                         <button
@@ -4276,6 +4311,20 @@ export const MatterXrayView = memo(function MatterXrayView({
                       {rootDurationLabel && (
                         <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: rootDurationLabel })}</span>
                       )}
+                      {(() => {
+                        const badge = rootRunSummary
+                          ? formatRunInlineRoutingBadge({
+                              routing: rootRunSummary.routing,
+                              runtimeProviderId: rootRunSummary.runtimeProviderId,
+                              runtimeModel: rootRunSummary.runtimeModel,
+                              usage: rootRunSummary.usage,
+                              provider: rootTurnProvider,
+                            })
+                          : undefined;
+                        return badge ? (
+                          <span className="pp-msg-duration" title={rootRunSummary?.routing?.reasonLabel}>{`· ${badge}`}</span>
+                        ) : null;
+                      })()}
                     </div>
                   </div>
                 </article>
@@ -4564,13 +4613,25 @@ export const MatterXrayView = memo(function MatterXrayView({
                             </button>
                           )} />
                         )}
-                        {!isFollowupActive && followupRunSummary && followupRunSummary.status !== "running" && (
-                          <TurnDetailsButton
-                            matterRun={followupRunSummary}
-                            provider={resolveTurnProvider(followupRunSummary.runtimeProviderId, providersById, followupAgent ?? owner, ownerProvider)}
-                            agent={followupAgent ?? owner}
-                          />
-                        )}
+                        {!isFollowupActive && followupRunSummary && followupRunSummary.status !== "running" && (() => {
+                          const fProvider = resolveTurnProvider(followupRunSummary.runtimeProviderId, providersById, followupAgent ?? owner, ownerProvider);
+                          return (
+                            <>
+                              {!isActiveMatter && onDeepRetryTask && (
+                                <DeepRetryButton
+                                  matterRun={followupRunSummary}
+                                  provider={fProvider}
+                                  onDeepRetry={() => onDeepRetryTask(matter.task.id)}
+                                />
+                              )}
+                              <TurnDetailsButton
+                                matterRun={followupRunSummary}
+                                provider={fProvider}
+                                agent={followupAgent ?? owner}
+                              />
+                            </>
+                          );
+                        })()}
                         {isFollowupActive && hasParallelActiveTurns && ev.taskId && (
                           <button
                             type="button"
@@ -4597,6 +4658,23 @@ export const MatterXrayView = memo(function MatterXrayView({
                           {followupDurationLabel && (
                             <span className="pp-msg-duration">{tr("· 耗时 {duration}", "· Took {duration}", { duration: followupDurationLabel })}</span>
                           )}
+                          {(() => {
+                            const fProvider = followupRunSummary
+                              ? resolveTurnProvider(followupRunSummary.runtimeProviderId, providersById, followupAgent ?? owner, ownerProvider)
+                              : undefined;
+                            const badge = followupRunSummary
+                              ? formatRunInlineRoutingBadge({
+                                  routing: followupRunSummary.routing,
+                                  runtimeProviderId: followupRunSummary.runtimeProviderId,
+                                  runtimeModel: followupRunSummary.runtimeModel,
+                                  usage: followupRunSummary.usage,
+                                  provider: fProvider,
+                                })
+                              : undefined;
+                            return badge ? (
+                              <span className="pp-msg-duration" title={followupRunSummary?.routing?.reasonLabel}>{`· ${badge}`}</span>
+                            ) : null;
+                          })()}
                         </div>
                       )}
                     </div>
