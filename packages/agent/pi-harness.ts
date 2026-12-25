@@ -359,24 +359,106 @@ function safePathPreview(raw: unknown): string {
   return parts.length <= 2 ? clean : `…/${parts.slice(-2).join("/")}`;
 }
 
+const SENSITIVE_PI_TRACE_KEY_RE = /^(?:authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key|secret|password|passwd|credential|bearer|token)$/i;
+
+const MEDIA_TRACE_ARG_ALLOWLIST: Record<string, ReadonlySet<string>> = {
+  keyline_generate_image: new Set(["prompt", "model", "size", "aspectRatio", "resolution", "quality", "background", "outputFormat"]),
+  keyline_generate_video: new Set(["prompt", "model", "aspectRatio", "resolution", "durationSec", "waitForCompletion", "waitSec"]),
+  keyline_generate_music: new Set(["prompt", "model", "lyrics", "instrumental", "durationSec", "outputFormat", "waitForCompletion", "waitSec"]),
+  keyline_generate_speech: new Set(["text", "model", "voice", "speed", "instructions", "outputFormat"]),
+  keyline_get_media_job: new Set(["jobId", "mediaKind", "waitForCompletion", "waitSec"]),
+};
+
 function scrubPiTraceText(text: string, endpointToken?: string): string {
   const cleaned = endpointToken ? text.replaceAll(endpointToken, "[已隐藏]") : text;
   return redactCommandOutput(cleaned);
 }
 
 function redactPiTraceValue(value: unknown, endpointToken?: string, depth = 0): unknown {
-  if (depth > 8 || value === null || value === undefined) return value;
+  if (value === null || value === undefined) return value;
   if (typeof value === "string") return scrubPiTraceText(value, endpointToken);
   if (typeof value === "number" || typeof value === "boolean") return value;
+  if (depth >= 6) return "[已省略]";
   if (Array.isArray(value)) return value.map((item) => redactPiTraceValue(item, endpointToken, depth + 1));
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = redactPiTraceValue(v, endpointToken, depth + 1);
+      if (SENSITIVE_PI_TRACE_KEY_RE.test(k)) {
+        out[k] = "[已隐藏]";
+      } else {
+        out[k] = redactPiTraceValue(v, endpointToken, depth + 1);
+      }
     }
     return out;
   }
-  return value;
+  return "[已省略]";
+}
+
+function resolvePiMediaToolCall(
+  toolName: string,
+  rawArgs: unknown,
+): { canonicalName: string; args?: Record<string, unknown> } | undefined {
+  const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+    ? rawArgs as Record<string, unknown>
+    : undefined;
+  if (
+    (toolName === "keyline_toolset_exec" || toolName === "keyline_toolset_read")
+    && typeof args?.tool === "string"
+    && isMediaToolName(args.tool)
+  ) {
+    return {
+      canonicalName: args.tool.trim(),
+      args: args.input && typeof args.input === "object" && !Array.isArray(args.input)
+        ? args.input as Record<string, unknown>
+        : undefined,
+    };
+  }
+  if (isMediaToolName(toolName)) {
+    return { canonicalName: toolName, args };
+  }
+  return undefined;
+}
+
+function buildValidatedMediaTraceMeta(
+  toolName: string,
+  rawArgs: unknown,
+  isKnownNative: boolean,
+  endpointToken?: string,
+): { label?: string; input?: string; canonicalName?: string; isMedia?: boolean } {
+  if (!isKnownNative) return {};
+  const resolved = resolvePiMediaToolCall(toolName, rawArgs);
+  if (!resolved) return {};
+  const allowlist = MEDIA_TRACE_ARG_ALLOWLIST[resolved.canonicalName];
+  const safeArgs: Record<string, unknown> = {};
+  if (resolved.args && allowlist) {
+    for (const [k, v] of Object.entries(resolved.args)) {
+      if (!allowlist.has(k)) continue;
+      if (typeof v === "string") safeArgs[k] = scrubPiTraceText(v, endpointToken);
+      else if (typeof v === "number" && Number.isFinite(v)) safeArgs[k] = v;
+      else if (typeof v === "boolean") safeArgs[k] = v;
+    }
+  }
+  const hasArgs = Object.keys(safeArgs).length > 0;
+  const label = summarizeToolCallLabel(resolved.canonicalName, hasArgs ? safeArgs : undefined);
+  let safeInput: string | undefined;
+  if (hasArgs) {
+    try {
+      safeInput = boundMediaAwareToolPayload(
+        resolved.canonicalName,
+        JSON.stringify(safeArgs),
+        1_600,
+        MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+      );
+    } catch {
+      safeInput = undefined;
+    }
+  }
+  return {
+    label,
+    ...(safeInput ? { input: safeInput } : {}),
+    canonicalName: resolved.canonicalName,
+    isMedia: true,
+  };
 }
 
 function safeToolTraceMeta(
@@ -391,41 +473,13 @@ function safeToolTraceMeta(
     : undefined;
   const scrub = (s: string) => scrubPiTraceText(s, endpointToken);
 
-  let effectiveToolName = toolName;
-  let effectiveArgs = args;
-  if (
-    (toolName === "keyline_toolset_exec" || toolName === "keyline_toolset_read")
-    && typeof args?.tool === "string"
-    && isMediaToolName(args.tool)
-  ) {
-    effectiveToolName = args.tool.trim();
-    effectiveArgs = args.input && typeof args.input === "object" && !Array.isArray(args.input)
-      ? args.input as Record<string, unknown>
-      : undefined;
-  }
-
-  if (isMediaToolName(effectiveToolName)) {
-    const redactedArgs = effectiveArgs
-      ? redactPiTraceValue(effectiveArgs, endpointToken) as Record<string, unknown>
-      : undefined;
-    const label = summarizeToolCallLabel(effectiveToolName, redactedArgs);
-    let safeInput: string | undefined;
-    if (redactedArgs && Object.keys(redactedArgs).length > 0) {
-      try {
-        safeInput = boundMediaAwareToolPayload(
-          effectiveToolName,
-          JSON.stringify(redactedArgs),
-          1_600,
-          MEDIA_TOOL_MAX_PAYLOAD_BYTES,
-        );
-      } catch {
-        safeInput = undefined;
-      }
-    }
+  const mediaResolved = resolvePiMediaToolCall(toolName, rawArgs);
+  if (mediaResolved) {
+    // At tool_execution_start (before SDK schema validation and beforeToolCall), emit only
+    // the fixed label without persisting any unvalidated arguments.
     return {
-      label,
-      ...(safeInput ? { input: safeInput } : {}),
-      canonicalName: effectiveToolName,
+      label: KNOWN_TRACE_LABELS[mediaResolved.canonicalName] ?? summarizeToolCallLabel(mediaResolved.canonicalName),
+      canonicalName: mediaResolved.canonicalName,
       isMedia: true,
     };
   }
@@ -557,7 +611,22 @@ export async function runPiHarness(
   const timer = new PauseableTimeout(request.timeoutMs, () => controller.abort(), {
     idleTimeoutMs: request.idleTimeoutMs, minTimeoutMs: request.timeoutMinFloorMs,
   });
-  const tools = new PiTools(request, signal, timer);
+  const traceMetaByCallId = new Map<string, { label?: string; input?: string; canonicalName?: string; isMedia?: boolean }>();
+  const validatedMediaMetaByCallId = new Map<string, { label?: string; input?: string; canonicalName?: string; isMedia?: boolean }>();
+  const tools = new PiTools(request, signal, timer, (toolCallId, toolName, validatedArgs) => {
+    const meta = buildValidatedMediaTraceMeta(toolName, validatedArgs, tools.hasNative(toolName), request.mcpEndpoint?.token);
+    if (!meta.isMedia) return;
+    validatedMediaMetaByCallId.set(toolCallId, meta);
+    traceMetaByCallId.set(toolCallId, meta);
+    emit({
+      type: "tool_start",
+      id: toolCallId,
+      name: meta.canonicalName ?? toolName,
+      ...(meta.label ? { label: meta.label } : {}),
+      ...(meta.input ? { input: meta.input } : {}),
+      isUpdate: true,
+    });
+  });
   let agent: Agent | undefined;
   let failure: string | undefined;
   let calls = 0;
@@ -664,7 +733,6 @@ export async function runPiHarness(
         });
       },
     });
-    const traceMetaByCallId = new Map<string, { label?: string; input?: string; canonicalName?: string; isMedia?: boolean }>();
     agent.subscribe(event => {
       if (signal.aborted) return;
       timer.touch();
@@ -706,12 +774,14 @@ export async function runPiHarness(
         }
         case "tool_execution_end": {
           const meta = traceMetaByCallId.get(event.toolCallId);
+          const validatedMediaMeta = validatedMediaMetaByCallId.get(event.toolCallId);
           traceMetaByCallId.delete(event.toolCallId);
-          const resolvedName = meta?.canonicalName ?? event.toolName;
+          validatedMediaMetaByCallId.delete(event.toolCallId);
+          const resolvedName = validatedMediaMeta?.canonicalName ?? meta?.canonicalName ?? event.toolName;
           const executed = event.durationMs !== undefined;
           let mediaOutput: string | undefined;
           let mediaErrorText: string | undefined;
-          if (meta?.isMedia) {
+          if (validatedMediaMeta?.isMedia) {
             const rawResultText = Array.isArray(event.result?.content)
               ? (event.result.content as unknown[])
                   .filter((b: unknown): b is { type: string; text: string } =>
@@ -749,12 +819,14 @@ export async function runPiHarness(
               }
             }
           }
+          const finalLabel = validatedMediaMeta?.label ?? meta?.label;
+          const finalInput = meta?.isMedia ? validatedMediaMeta?.input : meta?.input;
           emit({
             type: "tool_end",
             id: event.toolCallId,
             name: resolvedName,
-            ...(meta?.label ? { label: meta.label } : {}),
-            ...(meta?.input ? { input: meta.input } : {}),
+            ...(finalLabel ? { label: finalLabel } : {}),
+            ...(finalInput ? { input: finalInput } : {}),
             ...(mediaOutput ? { output: mediaOutput } : {}),
             status: event.isError ? "failed" : "completed",
             ...(event.isError ? {

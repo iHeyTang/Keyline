@@ -21787,20 +21787,24 @@ export class AgentEngine {
               case "cli_log":
                 this.store.event(runId, "cli_log", { stream: event.stream, line: event.line });
                 break;
-              case "tool_start":
-                closeOpenThinking();
-                if (partial.trim()) {
-                  partial = "";
-                  partialDirty = false;
-                  partialFtsPending = false;
-                  streamAssistantAnnounced = false;
-                  this.store.saveAssistant(runId, record.assistantId, "", { skipFts: true });
+              case "tool_start": {
+                const isMetadataUpdate = Boolean(event.isUpdate || toolNamesById.has(event.id));
+                if (!isMetadataUpdate) {
+                  closeOpenThinking();
+                  if (partial.trim()) {
+                    partial = "";
+                    partialDirty = false;
+                    partialFtsPending = false;
+                    streamAssistantAnnounced = false;
+                    this.store.saveAssistant(runId, record.assistantId, "", { skipFts: true });
+                  }
+                  active.phase = "tool";
                 }
                 toolNamesById.set(event.id, event.name);
-                active.phase = "tool";
                 this.store.toolStart(runId, event.id, event.name, event.label, event.input);
                 publishStep();
                 break;
+              }
               case "tool_end": {
                 closeOpenThinking();
                 const toolName = event.name || toolNamesById.get(event.id) || "tool";

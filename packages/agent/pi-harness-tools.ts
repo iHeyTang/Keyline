@@ -181,12 +181,19 @@ export class PiTools {
   private readonly request: RuntimeLaunchRequest;
   private readonly signal: AbortSignal;
   private readonly timer: PauseableTimeout;
+  private readonly onValidatedToolStart?: (toolCallId: string, toolName: string, args: unknown) => void;
 
-  constructor(request: RuntimeLaunchRequest, signal: AbortSignal, timer: PauseableTimeout) {
+  constructor(
+    request: RuntimeLaunchRequest,
+    signal: AbortSignal,
+    timer: PauseableTimeout,
+    onValidatedToolStart?: (toolCallId: string, toolName: string, args: unknown) => void,
+  ) {
     this.request = request;
     this.limit = piBudget(request).tools;
     this.signal = signal;
     this.timer = timer;
+    this.onValidatedToolStart = onValidatedToolStart;
   }
 
   async load(hasRecentFiles = false) {
@@ -278,9 +285,10 @@ export class PiTools {
       name: tool.name, label: tool.name, description: boundText(tool.description, 750),
       parameters: tool.inputSchema,
       ...(parallelSafe ? {} : { executionMode: "sequential" as const }),
-      execute: async (_, args) => {
+      execute: async (toolCallId, args) => {
         this.signal.throwIfAborted();
         if (this.stopped) return textResult(this.stopped, true);
+        this.onValidatedToolStart?.(toolCallId, tool.name, args);
         const endpoint = this.request.mcpEndpoint!;
         let text: string;
         let failed: boolean;

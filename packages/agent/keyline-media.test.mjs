@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
 import { PNG } from "pngjs";
@@ -1898,7 +1899,8 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
     "生成 1 段视频",
   );
 
-  // 4) P2-3: Pi per-field redaction keeps JSON valid, preserves specs, and never leaks secrets into label or input
+  // 4) P2-3: Pi per-field redaction keeps JSON valid, preserves specs, never leaks secrets,
+  //    never persists unvalidated arguments on SDK schema failure, and redacts sensitive keys / deep subtrees
   const secretToken = "sk-secret-media-prompt-1234567890";
   const piRedacted = await runPiTurn("pi-redact", "生成带占位令牌的测试视频。", [{
     name: "keyline_generate_video",
@@ -1912,6 +1914,125 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
   assert.equal(parsedRedactedInput.model, "seedance-2.6");
   assert.equal(parsedRedactedInput.durationSec, 5);
   assert.deepEqual(redactedStep.mediaMeta?.specs, ["16:9", "720p", "5s"]);
+  // Initial tool_start emitted before validation carries only the fixed label and no input
+  const firstStartEv = piRedacted.events.find((e) => e.type === "tool_start");
+  assert.equal(firstStartEv?.label, "生成视频");
+  assert.equal(firstStartEv?.input, undefined);
+
+  // SDK validation failure on media tool (additionalProperties: false + wrong type) must NEVER persist rejected args
+  const rejectedSecret = "unvalidated-secret-value-xyz987654321";
+  const piInvalid = await runPiTurn("pi-invalid-media", "生成一段视频。", [{
+    name: "keyline_generate_video",
+    arguments: { prompt: rejectedSecret, apiKey: "sk-leaked-api-key-9999999999", durationSec: "five" },
+  }]);
+  const serializedInvalidEvents = JSON.stringify(piInvalid.events);
+  const serializedInvalidRun = JSON.stringify(piInvalid.run.tools);
+  assert.equal(serializedInvalidEvents.includes(rejectedSecret), false, "Rejected prompt must never appear in Pi events");
+  assert.equal(serializedInvalidEvents.includes("sk-leaked-api-key"), false, "Rejected extra key value must never appear in Pi events");
+  assert.equal(serializedInvalidRun.includes(rejectedSecret), false, "Rejected prompt must never be persisted to SQLite");
+  assert.equal(serializedInvalidRun.includes("apiKey"), false, "Rejected extra field name must never be persisted to SQLite");
+  assert.equal(piInvalid.run.tools[0]?.input, undefined);
+  assert.equal(piInvalid.run.tools[0]?.label, "生成视频");
+
+  // Output redaction redacts sensitive keys by key name and omits subtrees beyond depth 6
+  const deepMcpServer = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    res.setHeader("content-type", "application/json");
+    if (body.method === "tools/list") {
+      res.end(JSON.stringify({
+        jsonrpc: "2.0",
+        id: body.id,
+        result: {
+          tools: [{
+            name: "keyline_get_media_job",
+            annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+            description: "Poll media job",
+            inputSchema: {
+              type: "object",
+              properties: { jobId: { type: "string" } },
+              required: ["jobId"],
+              additionalProperties: false,
+            },
+          }],
+        },
+      }));
+      return;
+    }
+    res.end(JSON.stringify({
+      jsonrpc: "2.0",
+      id: body.id,
+      result: {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            jobId: "vid-deep-1",
+            mediaKind: "video",
+            model: "seedance-2.6",
+            status: "queued",
+            apiKey: "plain-non-sk-secret-value",
+            authorization: "opaque-auth-header",
+            nested: { l1: { l2: { l3: { l4: { l5: { l6: { leak: "deep-hidden-leaf" } } } } } } },
+          }),
+        }],
+      },
+    }));
+  });
+  await new Promise((resolve) => deepMcpServer.listen(0, "127.0.0.1", resolve));
+  onCleanup(() => deepMcpServer.close());
+  const deepPort = deepMcpServer.address().port;
+  const deepEvents = [];
+  let deepTurn = 0;
+  await runPiHarness({
+    runId: "run-pi-deep-redact", agent, channelId: DEFAULT_CHANNEL_ID, cwd: dir, taskDir: dir,
+    systemContext: "测试深度脱敏。", prompt: "查一下 vid-deep-1 的视频进度。",
+    attachments: [], mcpEndpoint: { url: `http://127.0.0.1:${deepPort}/mcp`, token: "deep-tok-123" },
+    timeoutMs: 10_000, signal: t.signal,
+  }, (ev) => { deepEvents.push(ev); }, {
+    accountId: "pi-deep-redact-test",
+    fetch: async () => {
+      if (deepTurn++ === 0) {
+        return chatResponse({ tool_calls: [{
+          index: 0, type: "function", id: "pi-deep-call-1",
+          function: { name: "keyline_get_media_job", arguments: JSON.stringify({ jobId: "vid-deep-1" }) },
+        }] }, "tool_calls");
+      }
+      return chatResponse({ content: "已查询。" }, "stop");
+    },
+  });
+  const deepToolEnd = deepEvents.find((e) => e.type === "tool_end");
+  assert.ok(deepToolEnd?.output);
+  assert.equal(deepToolEnd.output.includes("plain-non-sk-secret-value"), false, "Sensitive key value must be redacted by key name");
+  assert.equal(deepToolEnd.output.includes("opaque-auth-header"), false, "Authorization key value must be redacted by key name");
+  assert.equal(deepToolEnd.output.includes("deep-hidden-leaf"), false, "Deep subtree beyond depth limit must be omitted");
+  const deepOutParsed = JSON.parse(deepToolEnd.output);
+  assert.equal(deepOutParsed.apiKey, "[已隐藏]");
+  assert.equal(deepOutParsed.authorization, "[已隐藏]");
+  assert.equal(deepOutParsed.nested.l1.l2.l3.l4.l5, "[已省略]");
+
+  // 4.5) P2-4: HTTP 404 (media_not_found) returns status="not_found" and does NOT summarize as generation failure
+  const nf404Ctx = await newEndpoint("mcp-not-found-404");
+  pollHandlers.set("vid-missing-404", () => Response.json({ error: "media_not_found" }, { status: 404 }));
+  const nf404Packet = await rawMcpCall(nf404Ctx.endpoint, "keyline_get_media_job", {
+    jobId: "vid-missing-404", mediaKind: "video", waitForCompletion: false,
+  });
+  assert.equal(nf404Packet.result.isError, true);
+  const nf404Text = nf404Packet.result.content[0].text;
+  const nf404Json = JSON.parse(nf404Text);
+  assert.equal(nf404Json.status, "not_found");
+  assert.equal(nf404Json.retryable, undefined);
+  assert.equal(nf404Json.errorCode, "media_not_found");
+  store.toolEnd(nf404Ctx.run.id, "poll-404", "mcp__keyline__keyline_get_media_job", nf404Json.error, nf404Text, {
+    status: "failed",
+    input: JSON.stringify({ jobId: "vid-missing-404", mediaKind: "video" }),
+  });
+  store.finish(nf404Ctx.run.id, "completed");
+  const nf404Run = store.snapshot(undefined, DEFAULT_CHANNEL_ID).runs.find((r) => r.id === nf404Ctx.run.id);
+  assert.equal(
+    summarizeExecutionTrace(nf404Run, buildRunExecutionTrace(nf404Run), Date.now(), { includeDuration: false }),
+    "未找到视频任务",
+  );
 
   // 5) P2-4: HTTP 401 -> auth_required (not retryable poll_unavailable) and HTTP 410 on /content -> download_expired (not failed)
   const auth401Ctx = await newEndpoint("mcp-auth-401");
@@ -1972,7 +2093,7 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
   assert.equal(refreshFailJson.status, "auth_required");
   assert.equal(refreshFailJson.retryable, undefined);
 
-  // HTTP 403 DEVICE_REVOKED invalidates local session and maps to auth_required (run last since it signs out cloud)
+  // HTTP 403 DEVICE_REVOKED invalidates local session and maps to auth_required
   const revokedCtx = await newEndpoint("mcp-revoked-403");
   pollHandlers.set("vid-revoked-403", () => Response.json({ code: "DEVICE_REVOKED" }, { status: 403 }));
   const revokedPacket = await rawMcpCall(revokedCtx.endpoint, "keyline_get_media_job", {
@@ -1983,6 +2104,58 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
   assert.equal(revokedJson.status, "auth_required");
   assert.equal(revokedJson.retryable, undefined);
   assert.match(revokedJson.error, /设备已被移除|重新登录/);
+
+  // Logout occurring DURING poll response body read must still return structured auth_required (not raw JSON-RPC error)
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
+  let logoutSavedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+  const logoutCloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async () => logoutSavedLogin,
+      set: async (_, v) => { logoutSavedLogin = v; },
+      delete: async () => { logoutSavedLogin = null; },
+    },
+    fetchImpl: async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/media/videos/vid-logout-body") {
+        const stream = new ReadableStream({
+          async start(controller) {
+            await logoutCloud.logout();
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ id: "vid-logout-body", status: "queued" })));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "application/json" } });
+      }
+      return Response.json({ error: "media_not_found" }, { status: 404 });
+    },
+  });
+  onCleanup(() => logoutCloud.close());
+  await logoutCloud.getValidAccessToken();
+  logoutCloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY] });
+  assert.ok(logoutCloud.getMediaAccountId(), "logoutCloud must start signed in with media capability");
+  const logoutBridge = new LocalMcpBridge(store, { mediaCloud: logoutCloud, requestApproval: async () => "approved" });
+  onCleanup(() => logoutBridge.close());
+  const logoutRun = store.begin({
+    requestId: "p1-logout-body", text: "logout-body", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "logout-body");
+  const logoutDir = join(dir, "logout-body");
+  mkdirSync(join(logoutDir, "outputs"), { recursive: true });
+  const logoutEndpoint = await logoutBridge.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: logoutRun.id, taskId: logoutRun.id, rootTaskId: logoutRun.id,
+    role: "member", externalTrustScope: "owner", cwd: logoutDir, taskDir: logoutDir, outputsDir: join(logoutDir, "outputs"),
+    mediaAccountId: logoutCloud.getMediaAccountId(), mediaSource: "codex",
+  });
+  const logoutBodyPacket = await rawMcpCall(logoutEndpoint, "keyline_get_media_job", {
+    jobId: "vid-logout-body", mediaKind: "video", waitForCompletion: false,
+  });
+  assert.equal(logoutBodyPacket.error, undefined, "Logout during poll body read must emit structured MCP auth_required, not raw JSON-RPC error");
+  assert.equal(logoutBodyPacket.result.isError, true);
+  const logoutBodyJson = JSON.parse(logoutBodyPacket.result.content[0].text);
+  assert.equal(logoutBodyJson.status, "auth_required");
+  assert.equal(logoutBodyJson.retryable, undefined);
 });
 
 test("mismatched mediaKind on keyline_get_media_job preserves persisted job and prevents duplicate paid creation in both video and music directions", async t => {
@@ -2044,6 +2217,8 @@ test("mismatched mediaKind on keyline_get_media_job preserves persisted job and 
   let videoReady = false;
   let musicReady = false;
   let transient404Once = false;
+  let videoPollOverride = null;
+  let musicPollOverride = null;
 
   store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
   let savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
@@ -2071,6 +2246,11 @@ test("mismatched mediaKind on keyline_get_media_job preserves persisted job and 
         return Response.json({ error: "media_not_found" }, { status: 404 });
       }
       if (url.pathname === "/v1/media/videos/vid-bi-1") {
+        if (videoPollOverride) {
+          const fn = videoPollOverride;
+          videoPollOverride = null;
+          return fn();
+        }
         if (transient404Once) {
           transient404Once = false;
           return Response.json({ error: "media_not_found" }, { status: 404 });
@@ -2088,6 +2268,11 @@ test("mismatched mediaKind on keyline_get_media_job preserves persisted job and 
         return new Response(mp4, { headers: { "content-type": "video/mp4" } });
       }
       if (url.pathname === "/v1/media/music/mus-bi-1") {
+        if (musicPollOverride) {
+          const fn = musicPollOverride;
+          musicPollOverride = null;
+          return fn();
+        }
         if (!musicReady) {
           return Response.json({ id: "mus-bi-1", model: "mureka-song", status: "in_progress", pollAfterMs: 10 }, { status: 202 });
         }
@@ -2152,6 +2337,29 @@ test("mismatched mediaKind on keyline_get_media_job preserves persisted job and 
   transient404Once = true;
   const poll404 = await rawCall("keyline_get_media_job", { jobId: "vid-bi-1", waitForCompletion: false });
   assert.equal(poll404.result.isError, true);
+  assert.equal(JSON.parse(poll404.result.content[0].text).status, "not_found");
+
+  // Truncated/broken 200 JSON body stream AND unknown 200 status must NOT mark persisted video job failed
+  videoPollOverride = () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{\"id\":\"vid-bi-1\",\"stat"));
+      controller.error(new Error("socket hang up mid-body"));
+    },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  const vidBrokenBody = await rawCall("keyline_get_media_job", { jobId: "vid-bi-1", waitForCompletion: false });
+  assert.equal(vidBrokenBody.result.isError, true);
+  const vidBrokenJson = JSON.parse(vidBrokenBody.result.content[0].text);
+  assert.equal(vidBrokenJson.status, "poll_unavailable");
+  assert.equal(vidBrokenJson.retryable, true);
+  assert.equal(vidBrokenJson.errorCode, "media_poll_invalid_response");
+
+  videoPollOverride = () => Response.json({ id: "vid-bi-1", model: "seedance-2.6", status: "unknown_future_state" });
+  const vidUnknownStatus = await rawCall("keyline_get_media_job", { jobId: "vid-bi-1", waitForCompletion: false });
+  assert.equal(vidUnknownStatus.result.isError, true);
+  const vidUnknownJson = JSON.parse(vidUnknownStatus.result.content[0].text);
+  assert.equal(vidUnknownJson.status, "poll_unavailable");
+  assert.equal(vidUnknownJson.retryable, true);
+  assert.equal(vidUnknownJson.errorCode, "media_poll_unknown_status");
 
   // Subsequent poll omitting mediaKind still hits /v1/media/videos/vid-bi-1 and sees in_progress
   const vidStillRunning = JSON.parse((await rawCall("keyline_get_media_job", {
@@ -2181,6 +2389,28 @@ test("mismatched mediaKind on keyline_get_media_job preserves persisted job and 
   assert.equal(wrongMusPoll.result.isError, true);
   assert.equal(JSON.parse(wrongMusPoll.result.content[0].text).errorCode, "media_kind_mismatch");
   assert.equal(wrongEndpointPolls, 0);
+
+  // Truncated/broken 200 JSON body stream AND unknown 200 status must NOT mark persisted music job failed
+  musicPollOverride = () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{\"id\":\"mus-bi-1\""));
+      controller.error(new Error("connection reset mid-body"));
+    },
+  }), { status: 200, headers: { "content-type": "application/json" } });
+  const musBrokenBody = await rawCall("keyline_get_media_job", { jobId: "mus-bi-1", waitForCompletion: false });
+  assert.equal(musBrokenBody.result.isError, true);
+  const musBrokenJson = JSON.parse(musBrokenBody.result.content[0].text);
+  assert.equal(musBrokenJson.status, "poll_unavailable");
+  assert.equal(musBrokenJson.retryable, true);
+  assert.equal(musBrokenJson.errorCode, "media_poll_invalid_response");
+
+  musicPollOverride = () => Response.json({ id: "mus-bi-1", model: "mureka-song", status: "unknown_future_state" });
+  const musUnknownStatus = await rawCall("keyline_get_media_job", { jobId: "mus-bi-1", waitForCompletion: false });
+  assert.equal(musUnknownStatus.result.isError, true);
+  const musUnknownJson = JSON.parse(musUnknownStatus.result.content[0].text);
+  assert.equal(musUnknownJson.status, "poll_unavailable");
+  assert.equal(musUnknownJson.retryable, true);
+  assert.equal(musUnknownJson.errorCode, "media_poll_unknown_status");
 
   const musStillRunning = JSON.parse((await rawCall("keyline_get_media_job", {
     jobId: "mus-bi-1", waitForCompletion: false,

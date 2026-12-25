@@ -577,7 +577,7 @@ function MediaStepItem({
     : (step.status === "failed" ? "failed" : step.status === "running" ? "running" : "delivered");
   const displayStatus = outcome === "failed"
     ? "failed"
-    : (outcome === "poll_unavailable" || outcome === "auth_required" || outcome === "download_expired")
+    : (outcome === "poll_unavailable" || outcome === "auth_required" || outcome === "download_expired" || outcome === "not_found")
       ? "completed"
       : step.status;
   const duration = stepDurationShort(step, nowMs, fallbackStartMs);
@@ -629,6 +629,9 @@ function MediaStepItem({
         )}
         {outcome === "download_expired" && (
           <span className="pp-trace-state" data-tone="warn">{tr("取件已过期", "Expired")}</span>
+        )}
+        {outcome === "not_found" && (
+          <span className="pp-trace-state" data-tone="warn">{tr("未找到任务", "Not found")}</span>
         )}
         {outcome === "failed" && (
           <span className="pp-trace-state" data-tone="failed">{tr("失败", "Failed")}</span>

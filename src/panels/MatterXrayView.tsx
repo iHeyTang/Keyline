@@ -259,6 +259,11 @@ function matterRunSummaryToRun(
       runtimeProviderId: summary.runtimeProviderId,
       runtimeModel: summary.runtimeModel,
       cliLogCount: 0,
+      ...(segment.traceCount !== undefined
+        ? { traceCount: segment.traceCount }
+        : summary.traceCount !== undefined
+          ? { traceCount: summary.traceCount }
+          : {}),
       ...(segment.thinking.length ? { thinking: segment.thinking } : {}),
       tools: segment.tools,
       ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),
@@ -283,7 +288,7 @@ function matterRunSummaryToRun(
     runtimeModel: summary.runtimeModel,
     usage: summary.usage,
     cliLogCount: summary.cliLogCount,
-    traceCount: summary.traceCount,
+    traceCount: segment.traceCount !== undefined ? segment.traceCount : summary.traceCount,
     ...(thinking?.length ? { thinking } : {}),
     tools: segment.tools,
     ...(segment.mediaTools?.length ? { mediaTools: segment.mediaTools } : {}),

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -1639,4 +1639,45 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
     false,
     "item.updated for an already-started tool must not demote streamed assistant text into thinking",
   );
+
+  // 15) Paged MatterXray exposes traceStepTimes for ordinary tools + thinking + media tools,
+  //     and both normal & Broker reattach tool_start handlers in engine.ts guard metadata updates
+  const pagedDir = mkdtempSync(join(tmpdir(), "keyline-paged-step-times-"));
+  const pagedStore = new AgentStore(pagedDir);
+  try {
+    const matter = pagedStore.createBackgroundTask({
+      requestId: "req-paged-times-1",
+      title: "分页轨迹时间点测试",
+      text: "查文件并画图",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const r = pagedStore.begin(
+      { requestId: "run-paged-times-1", channelId: "channel:general" },
+      matter.text,
+      matter.id,
+    );
+    pagedStore.event(r.id, "model_request", { ordinal: 1 });
+    pagedStore.thinkingEnd(r.id, 1, "先读取目标文件");
+    pagedStore.toolStart(r.id, "t-read", "read_file", "读取文件", JSON.stringify({ path: "a.ts" }));
+    pagedStore.toolEnd(r.id, "t-read", "read_file", undefined, "ok", { status: "completed" });
+    pagedStore.toolStart(r.id, "t-img", "mcp__keyline__keyline_generate_image", "生成图片", JSON.stringify({ prompt: "cat" }));
+    pagedStore.toolEnd(r.id, "t-img", "mcp__keyline__keyline_generate_image", undefined, JSON.stringify({ model: "seedream-5.5" }), { status: "completed" });
+    pagedStore.finish(r.id, "completed");
+
+    const pagedXray = pagedStore.getMatterXray(matter.id, {});
+    const summary = pagedXray.runsByTask?.[matter.id];
+    assert.ok(summary);
+    assert.equal(summary.tools.length, 0, "Paged xray omits full tools array");
+    assert.equal(summary.traceCount, 3, "traceCount includes 1 thinking + 1 ordinary tool + 1 media tool");
+    assert.equal(summary.traceStepTimes?.length, 3, "traceStepTimes exposes one timestamp per visible step");
+    assert.equal(summary.mediaTools?.length, 1);
+  } finally {
+    pagedStore.close();
+    rmSync(pagedDir, { recursive: true, force: true });
+  }
+
+  const engineSrc = readFileSync(new URL("./engine.ts", import.meta.url), "utf8");
+  const updateGuardMatches = engineSrc.match(/const isMetadataUpdate = Boolean\(event\.isUpdate \|\| toolNamesById\.has\(event\.id\)\);/g) ?? [];
+  assert.ok(updateGuardMatches.length >= 2, "Both live run and Broker reattach tool_start handlers must preserve partial text on metadata updates");
 });

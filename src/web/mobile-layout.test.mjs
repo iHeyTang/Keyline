@@ -556,10 +556,75 @@ test("paged matter mid-turn steer buckets mediaTools chronologically without lea
     ["img-after-steer"],
   );
 
-  // Also verify MobileMatterDetail, MobileExecutionTrace, and mobile.css wire segment windows, sequence guards & warn contrast
+  // Two mid-turn steers on a paged summary (tools=[], thinking=[], traceStepTimes populated):
+  // ordinary tools between steers must produce their own intermediate run_segment with exact traceCount so nothing vanishes!
+  const pagedTwoSteerRun = {
+    runId: "run-paged-two-steers",
+    taskId: matter.task.id,
+    agentId: "ag-1",
+    status: "completed",
+    startedAt: 1_000,
+    updatedAt: 10_000,
+    finishedAt: 10_000,
+    traceCount: 3,
+    traceStepTimes: [1_500, 3_500, 7_000],
+    tools: [],
+    thinking: [],
+    mediaTools: [rootRunSummary.mediaTools[0]],
+    cliLogCount: 0,
+  };
+  const twoSteerTimeline = [
+    {
+      id: "ev-steer-a",
+      kind: "mail",
+      subKind: "boss_instruction",
+      at: 2_500,
+      taskId: matter.task.id,
+      title: "插话 1",
+      body: "先查一下资料",
+      metadata: { deliveryMode: "steer" },
+    },
+    {
+      id: "ev-steer-b",
+      kind: "mail",
+      subKind: "boss_instruction",
+      at: 5_000,
+      taskId: matter.task.id,
+      title: "插话 2",
+      body: "现在开始画夜景",
+      metadata: { deliveryMode: "steer" },
+    },
+  ];
+  const twoSteerModel = buildMatterThreadModel({ matter, timeline: twoSteerTimeline, rootRunSummary: pagedTwoSteerRun });
+  const twoSteerPriors = twoSteerModel.entries.filter((e) => e.kind === "run_segment");
+  const twoSteerRoot = twoSteerModel.entries.find((e) => e.kind === "root_report");
+  assert.equal(twoSteerPriors.length, 2, "Both pre-steer-1 and between-steer ordinary tool windows must emit run_segment entries");
+  assert.deepEqual(twoSteerPriors[0].segment.window, { untilAt: 2_500, isTail: false });
+  assert.equal(twoSteerPriors[0].segment.traceCount, 1);
+  assert.deepEqual(twoSteerPriors[1].segment.window, { afterAt: 2_500, untilAt: 5_000, isTail: false });
+  assert.equal(twoSteerPriors[1].segment.traceCount, 1);
+  assert.deepEqual(twoSteerRoot.runSegment?.window, { afterAt: 5_000, isTail: true });
+  assert.equal(twoSteerRoot.runSegment?.traceCount, 1);
+  assert.equal(twoSteerRoot.runSegment?.mediaTools?.[0]?.id, "img-after-steer");
+
+  // Full RPC tools split across all 3 windows without losing the middle ordinary tool
+  const threeWindowTools = [
+    { id: "tool-win-0", name: "read_file", status: "completed", startedAt: 1_500, finishedAt: 1_800 },
+    { id: "tool-win-1", name: "grep", status: "completed", startedAt: 3_500, finishedAt: 3_800 },
+    rootRunSummary.mediaTools[0],
+  ];
+  assert.deepEqual(filterToolsForSegmentWindow(threeWindowTools, twoSteerPriors[0].segment.window).map((t) => t.id), ["tool-win-0"]);
+  assert.deepEqual(filterToolsForSegmentWindow(threeWindowTools, twoSteerPriors[1].segment.window).map((t) => t.id), ["tool-win-1"]);
+  assert.deepEqual(filterToolsForSegmentWindow(threeWindowTools, twoSteerRoot.runSegment?.window).map((t) => t.id), ["img-after-steer"]);
+
+  // Also verify Desktop MatterXrayView, MobileMatterDetail, MobileExecutionTrace, and mobile.css wire segment traceCount/windows, sequence guards & warn contrast
+  const xrayViewSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const matterDetailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
   const execTraceSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExecutionTrace.tsx"), "utf8");
   const mobileCssSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+  assert.match(xrayViewSrc, /segment\.traceCount !== undefined/);
+  assert.match(matterDetailSrc, /count:\s*segment\?\.traceCount !== undefined \? segment\.traceCount : run\?\.traceCount/);
+  assert.match(matterDetailSrc, /<MobileExecutionTrace key=\{entry\.id\}/);
   assert.match(matterDetailSrc, /mediaTools:\s*segment\s*\?\s*segment\.mediaTools\s*:\s*run\?\.mediaTools/);
   assert.match(matterDetailSrc, /segmentWindow:\s*segment\?\.window/);
   assert.match(execTraceSrc, /filterToolsForSegmentWindow/);
@@ -568,5 +633,6 @@ test("paged matter mid-turn steer buckets mediaTools chronologically without lea
   assert.match(execTraceSrc, /poll_unavailable/);
   assert.match(execTraceSrc, /download_expired/);
   assert.match(execTraceSrc, /auth_required/);
+  assert.match(execTraceSrc, /not_found/);
   assert.match(mobileCssSrc, /\.m-trace-step \.m-pill\.is-warn\s*\{[^}]*#92400e/);
 });

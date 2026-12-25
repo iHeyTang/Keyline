@@ -488,6 +488,54 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
       poll503Payload,
       { status: "failed", input: JSON.stringify({ jobId: "vid-q-9" }) },
     );
+    const pollAuthPayload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-10",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "auth_required",
+      error: "Keyline 登录会话已失效，请重新登录后再查询。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-401",
+      "mcp__keyline__keyline_get_media_job",
+      pollAuthPayload,
+      pollAuthPayload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-10" }) },
+    );
+    const pollExpiredPayload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-11",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "download_expired",
+      error: "云端取件时间已过，已保存的任务成品仍可打开。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-410",
+      "mcp__keyline__keyline_get_media_job",
+      pollExpiredPayload,
+      pollExpiredPayload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-11" }) },
+    );
+    const pollNotFoundPayload = JSON.stringify({
+      ok: false,
+      jobId: "vid-q-12",
+      mediaKind: "video",
+      model: "seedance-2.6",
+      status: "not_found",
+      error: "未找到对应的媒体生成任务。",
+    });
+    store.toolEnd(
+      mediaRun.id,
+      "video-poll-404",
+      "mcp__keyline__keyline_get_media_job",
+      pollNotFoundPayload,
+      pollNotFoundPayload,
+      { status: "failed", input: JSON.stringify({ jobId: "vid-q-12" }) },
+    );
     store.saveAssistant(mediaRun.id, mediaRun.assistantId, "已提交语音与视频生成任务。");
     store.finish(mediaRun.id, "completed");
 
@@ -504,14 +552,20 @@ test("engine share_view_* preflight captures tool surfaces, conversation inline 
     assert.equal(serializedShare.includes("星河计划"), false, "Confidential script keywords must not appear in shared payload");
     assert.equal(serializedShare.includes("内部未公开产品演示镜头"), false, "Video prompt must not leak into share step summaries");
     const sharedSteps = mediaSharePreflight.payload.conversation.messages[0].steps ?? [];
-    assert.equal(sharedSteps.length, 3);
+    assert.equal(sharedSteps.length, 6);
     assert.equal(sharedSteps[0].label, "合成语音 [Keyline · Seed-Audio 1.5 旁白]");
     assert.equal(sharedSteps[0].status, "completed");
     assert.equal(sharedSteps[1].label, "生成视频（排队中） [Keyline · Seedance 2.6]");
     assert.equal(sharedSteps[1].status, "running");
     assert.equal(sharedSteps[2].label, "查询视频进度（进度暂不可查） [Keyline · Seedance 2.6]");
-    assert.equal(sharedSteps[2].status, "running");
+    assert.equal(sharedSteps[2].status, undefined, "Warning media statuses must omit contradictory generic status badges");
     assert.equal(sharedSteps[2].detail, "Keyline 媒体生成服务正忙，可在本轮以相同参数重试。");
+    assert.equal(sharedSteps[3].label, "查询视频进度（需重新登录） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[3].status, undefined);
+    assert.equal(sharedSteps[4].label, "查询视频进度（取件已过期） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[4].status, undefined);
+    assert.equal(sharedSteps[5].label, "查询视频进度（未找到任务） [Keyline · Seedance 2.6]");
+    assert.equal(sharedSteps[5].status, undefined);
 
     // 9. run_tool_image_read must reject arbitrary MCP/subagent output paths AND native output paths outside authorized roots
     const outsideDir = mkdtempSync(join(tmpdir(), "keyline-outside-secret-"));

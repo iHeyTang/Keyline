@@ -377,12 +377,17 @@ function MobileTraceStepRow({
     : (step.status === "running" ? "…" : step.status === "failed" ? "×" : "✓");
   const isMediaFailed = mediaOutcome === "failed";
   const isMediaQueued = mediaOutcome === "queued";
-  const isMediaWarnState = mediaOutcome === "poll_unavailable" || mediaOutcome === "auth_required" || mediaOutcome === "download_expired";
+  const isMediaWarnState = mediaOutcome === "poll_unavailable"
+    || mediaOutcome === "auth_required"
+    || mediaOutcome === "download_expired"
+    || mediaOutcome === "not_found";
   const mediaWarnLabel = mediaOutcome === "auth_required"
     ? tr("需重新登录", "Sign in required")
     : mediaOutcome === "download_expired"
       ? tr("取件已过期", "Expired")
-      : tr("暂不可查", "Unavailable");
+      : mediaOutcome === "not_found"
+        ? tr("未找到任务", "Not found")
+        : tr("暂不可查", "Unavailable");
 
   const rowInner = (
     <>

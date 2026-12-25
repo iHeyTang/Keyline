@@ -2680,6 +2680,8 @@ export interface MatterRunSummary {
   mediaTools?: ToolExecution[];
   cliLogCount: number;
   traceCount?: number;
+  /** Lightweight sorted timestamps of visible trace steps for paged mid-turn segmentation. */
+  traceStepTimes?: number[];
 }
 
 export interface RunTrace {

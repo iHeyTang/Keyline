@@ -2642,12 +2642,24 @@ export function summarizeExecutionTrace(
             logicalMedia.set(key, { kind: mergedKind, outcome: "download_expired" });
           } else if (stepOutcome === "auth_required") {
             logicalMedia.set(key, { kind: mergedKind, outcome: "auth_required" });
+          } else if (stepOutcome === "not_found") {
+            const keptOutcome: MediaStepOutcome =
+              prev.outcome === "queued" || prev.outcome === "running"
+                ? prev.outcome
+                : prev.terminalFailed
+                  ? "failed"
+                  : "not_found";
+            logicalMedia.set(key, {
+              kind: mergedKind,
+              outcome: keptOutcome,
+              ...(prev.terminalFailed ? { terminalFailed: true } : {}),
+            });
           } else if (stepOutcome === "poll_unavailable") {
             // A transient HTTP/network poll error does not kill an already queued/running cloud media job.
             const keptOutcome: MediaStepOutcome =
               prev.outcome === "queued" || prev.outcome === "running"
                 ? prev.outcome
-                : prev.outcome === "download_expired" || prev.outcome === "auth_required"
+                : prev.outcome === "download_expired" || prev.outcome === "auth_required" || prev.outcome === "not_found"
                   ? prev.outcome
                   : prev.terminalFailed
                     ? "failed"
@@ -2689,12 +2701,14 @@ export function summarizeExecutionTrace(
     const unavailableCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const authRequiredCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const downloadExpiredCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
+    const notFoundCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     const failedCounts = { image: 0, video: 0, music: 0, speech: 0, job: 0 };
     let deliveredTotal = 0;
     let queuedTotal = 0;
     let unavailableTotal = 0;
     let authRequiredTotal = 0;
     let downloadExpiredTotal = 0;
+    let notFoundTotal = 0;
     let failedTotal = 0;
     for (const item of logicalMedia.values()) {
       if (item.outcome === "delivered") {
@@ -2709,6 +2723,9 @@ export function summarizeExecutionTrace(
       } else if (item.outcome === "auth_required") {
         authRequiredCounts[item.kind] += 1;
         authRequiredTotal += 1;
+      } else if (item.outcome === "not_found") {
+        notFoundCounts[item.kind] += 1;
+        notFoundTotal += 1;
       } else if (item.outcome === "poll_unavailable") {
         unavailableCounts[item.kind] += 1;
         unavailableTotal += 1;
@@ -2745,7 +2762,7 @@ export function summarizeExecutionTrace(
     }
 
     if (downloadExpiredTotal > 0) {
-      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0 && unavailableTotal === 0 && authRequiredTotal === 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0 && unavailableTotal === 0 && authRequiredTotal === 0 && notFoundTotal === 0) {
         const expKinds = (Object.values(downloadExpiredCounts).filter((n) => n > 0)).length;
         if (expKinds === 1 && downloadExpiredCounts.video > 0) parts.push(tr("视频取件已过期", "Video download expired"));
         else if (expKinds === 1 && downloadExpiredCounts.music > 0) parts.push(tr("音乐取件已过期", "Music download expired"));
@@ -2759,8 +2776,19 @@ export function summarizeExecutionTrace(
       parts.push(tr("需重新登录后查询媒体进度", "Sign in required to check media status"));
     }
 
+    if (notFoundTotal > 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0 && unavailableTotal === 0 && downloadExpiredTotal === 0 && authRequiredTotal === 0) {
+        const nfKinds = (Object.values(notFoundCounts).filter((n) => n > 0)).length;
+        if (nfKinds === 1 && notFoundCounts.video > 0) parts.push(tr("未找到视频任务", "Video job not found"));
+        else if (nfKinds === 1 && notFoundCounts.music > 0) parts.push(tr("未找到音乐任务", "Music job not found"));
+        else parts.push(tr("未找到媒体任务", "Media job not found"));
+      } else {
+        parts.push(tr(`${notFoundTotal} 项媒体任务未找到`, `${notFoundTotal} media job not found`));
+      }
+    }
+
     if (unavailableTotal > 0) {
-      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0 && downloadExpiredTotal === 0 && authRequiredTotal === 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && failedTotal === 0 && downloadExpiredTotal === 0 && authRequiredTotal === 0 && notFoundTotal === 0) {
         const unavailableKinds = (Object.values(unavailableCounts).filter((n) => n > 0)).length;
         if (unavailableKinds === 1 && unavailableCounts.video > 0) parts.push(tr("视频进度暂不可查", "Video status temporarily unavailable"));
         else if (unavailableKinds === 1 && unavailableCounts.music > 0) parts.push(tr("音乐进度暂不可查", "Music status temporarily unavailable"));
@@ -2771,7 +2799,7 @@ export function summarizeExecutionTrace(
     }
 
     if (failedTotal > 0) {
-      if (deliveredTotal === 0 && queuedTotal === 0 && unavailableTotal === 0 && downloadExpiredTotal === 0 && authRequiredTotal === 0) {
+      if (deliveredTotal === 0 && queuedTotal === 0 && unavailableTotal === 0 && downloadExpiredTotal === 0 && authRequiredTotal === 0 && notFoundTotal === 0) {
         const failedKinds = (Object.values(failedCounts).filter((n) => n > 0)).length;
         if (failedKinds === 1 && failedCounts.video > 0) parts.push(tr("视频生成失败", "Video generation failed"));
         else if (failedKinds === 1 && failedCounts.image > 0) parts.push(tr("图片生成失败", "Image generation failed"));

@@ -53,6 +53,7 @@ export interface MatterRunTraceSegment {
   tools: ToolExecution[];
   mediaTools?: ToolExecution[];
   thinking: ThinkingStep[];
+  traceCount?: number;
   startedAt: number;
   endedAt: number;
   hasRunningStep: boolean;
@@ -305,7 +306,14 @@ export function buildMatterThreadModel(params: {
     const runTools = runSummary.tools ?? [];
     const runMediaTools = runTools.length === 0 ? (runSummary.mediaTools ?? []) : [];
     const runThinking = runSummary.thinking ?? [];
-    if (runTools.length === 0 && runMediaTools.length === 0 && runThinking.length === 0) continue;
+    const isPagedSummary = runSummary.traceCount !== undefined && runTools.length === 0 && runThinking.length === 0;
+    const runTraceStepTimes = isPagedSummary ? (runSummary.traceStepTimes ?? []) : [];
+    if (
+      runTools.length === 0
+      && runMediaTools.length === 0
+      && runThinking.length === 0
+      && runTraceStepTimes.length === 0
+    ) continue;
 
     const windowStart = runSummary.startedAt;
     const windowEnd = runSummary.status === "running"
@@ -327,6 +335,7 @@ export function buildMatterThreadModel(params: {
     const bucketTools: ToolExecution[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
     const bucketMediaTools: ToolExecution[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
     const bucketThinking: ThinkingStep[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
+    const bucketStepTimes: number[][] = Array.from({ length: tailBucketIdx + 1 }, () => []);
 
     const findBucket = (stepAt: number | undefined, isRunningStep: boolean): number => {
       if (isRunningStep || stepAt === undefined) return tailBucketIdx;
@@ -349,23 +358,36 @@ export function buildMatterThreadModel(params: {
       const b = findBucket(thought.startedAt, isRunningThought);
       bucketThinking[b]!.push(thought);
     }
+    for (const ts of runTraceStepTimes) {
+      const b = findBucket(ts, false);
+      bucketStepTimes[b]!.push(ts);
+    }
 
+    const hasExactPagedStepTimes = isPagedSummary && runSummary.traceStepTimes !== undefined;
     let emittedAnyPriorSegment = false;
+    let priorAllocatedTraceCount = 0;
     for (let b = 0; b < boundaries.length; b += 1) {
       const segTools = bucketTools[b]!;
       const segMediaTools = bucketMediaTools[b]!;
       const segThinking = bucketThinking[b]!.filter((s) => Boolean(s.detail?.trim()));
-      if (!hasVisibleSegmentSteps(segTools, segThinking, segMediaTools)) continue;
+      const segStepTimes = bucketStepTimes[b]!;
+      const segTraceCount = isPagedSummary
+        ? Math.max(segStepTimes.length, segMediaTools.length)
+        : undefined;
+      if (!hasVisibleSegmentSteps(segTools, segThinking, segMediaTools) && !(segTraceCount && segTraceCount > 0)) continue;
       emittedAnyPriorSegment = true;
+      if (segTraceCount !== undefined) priorAllocatedTraceCount += segTraceCount;
       const segStarts = [
         ...segTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
         ...segMediaTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
         ...segThinking.map((s) => s.startedAt),
+        ...segStepTimes,
       ];
       const segEnds = [
         ...segTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
         ...segMediaTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
         ...segThinking.map((s) => s.finishedAt ?? s.startedAt),
+        ...segStepTimes,
       ];
       const targetIndex = splitIndices[b]!;
       const targetEntry = baseEntries[targetIndex]!;
@@ -385,6 +407,7 @@ export function buildMatterThreadModel(params: {
           tools: segTools,
           ...(segMediaTools.length ? { mediaTools: segMediaTools } : {}),
           thinking: segThinking,
+          ...(segTraceCount !== undefined ? { traceCount: segTraceCount } : {}),
           startedAt: segStarts.length ? Math.min(...segStarts) : windowStart,
           endedAt: segEnds.length ? Math.max(...segEnds) : boundaries[b]!,
           hasRunningStep: false,
@@ -402,27 +425,44 @@ export function buildMatterThreadModel(params: {
       const tailTools = bucketTools[tailBucketIdx]!;
       const tailMediaTools = bucketMediaTools[tailBucketIdx]!;
       const tailThinking = bucketThinking[tailBucketIdx]!;
+      const tailStepTimes = bucketStepTimes[tailBucketIdx]!;
+      const tailTraceCount = isPagedSummary
+        ? (hasExactPagedStepTimes
+            ? Math.max(
+                tailStepTimes.length,
+                tailMediaTools.length,
+                Math.max(0, (runSummary.traceCount ?? 0) - priorAllocatedTraceCount),
+              )
+            : runSummary.traceCount)
+        : undefined;
       const tailStarts = [
         ...tailTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
         ...tailMediaTools.map((t) => t.startedAt ?? t.finishedAt).filter((v): v is number => v !== undefined),
         ...tailThinking.map((s) => s.startedAt),
+        ...tailStepTimes,
       ];
       const tailEnds = [
         ...tailTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
         ...tailMediaTools.map((t) => t.finishedAt ?? t.startedAt).filter((v): v is number => v !== undefined),
         ...tailThinking.map((s) => s.finishedAt ?? s.startedAt),
+        ...tailStepTimes,
       ];
       entry.runSegment = {
         tools: tailTools,
         ...(tailMediaTools.length ? { mediaTools: tailMediaTools } : {}),
         thinking: tailThinking,
+        ...(tailTraceCount !== undefined ? { traceCount: tailTraceCount } : {}),
         startedAt: tailStarts.length ? Math.min(...tailStarts) : boundaries[boundaries.length - 1]!,
         endedAt: tailEnds.length ? Math.max(...tailEnds) : runSummary.updatedAt,
         hasRunningStep: tailTools.some((t) => t.status === "running") || tailMediaTools.some((t) => t.status === "running"),
-        window: {
-          afterAt: boundaries[boundaries.length - 1]!,
-          isTail: true,
-        },
+        ...((!isPagedSummary || hasExactPagedStepTimes)
+          ? {
+              window: {
+                afterAt: boundaries[boundaries.length - 1]!,
+                isTail: true,
+              },
+            }
+          : {}),
       };
       entry.hasPriorSegments = true;
     }

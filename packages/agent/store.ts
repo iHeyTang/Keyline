@@ -420,6 +420,7 @@ export class AgentStore {
     mediaTools?: ToolExecution[];
     cliLogCount: number;
     traceCount?: number;
+    traceStepTimes?: number[];
     thinking: ThinkingStep[];
     runtimeProviderId?: string;
     runtimeModel?: string;
@@ -3329,6 +3330,7 @@ export class AgentStore {
         mediaTools?: ToolExecution[];
         cliLogCount: number;
         traceCount?: number;
+        traceStepTimes?: number[];
         thinking: ThinkingStep[];
         runtimeProviderId?: string;
         runtimeModel?: string;
@@ -3355,7 +3357,7 @@ export class AgentStore {
           uncachedRunIds.push(r.id);
         }
       }
-      const traceCounts = page && uncachedRunIds.length > 0 ? this.readTraceCounts(uncachedRunIds) : undefined;
+      const traceSummaries = page && uncachedRunIds.length > 0 ? this.readTraceSummaries(uncachedRunIds) : undefined;
       const pagedMediaToolsByRun = page && uncachedRunIds.length > 0 ? this.readPagedMediaTools(uncachedRunIds) : undefined;
 
       const activityByRun = new Map<string, ReturnType<typeof timeline>>();
@@ -3459,13 +3461,15 @@ export class AgentStore {
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
         const pagedMedia = pagedMediaToolsByRun?.get(r.id);
+        const traceSummary = traceSummaries?.get(r.id);
         const cacheKey = `${r.id}|${cacheVariant}`;
         const entry = {
           sig: `${r.status}|${r.updatedAt}|${r.error ?? ""}`,
           tools: toolsByRun.get(r.id) ?? [],
           ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
           cliLogCount: cliCountByRun.get(r.id) ?? 0,
-          ...(traceCounts ? { traceCount: traceCounts.get(r.id) ?? 0 } : {}),
+          ...(traceSummaries ? { traceCount: traceSummary?.count ?? 0 } : {}),
+          ...(traceSummaries && traceSummary?.stepTimes.length ? { traceStepTimes: traceSummary.stepTimes } : {}),
           thinking,
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
@@ -3499,6 +3503,9 @@ export class AgentStore {
         const effectiveUpdatedAt = r.status === "running"
           ? Math.max(r.updatedAt, lastEventAtByRun.get(r.id) ?? r.createdAt)
           : r.updatedAt;
+        const traceStepTimes = page
+          ? (cached ? cached.traceStepTimes : traceSummaries?.get(r.id)?.stepTimes)
+          : undefined;
         runsByTask[t.id] = {
           runId: r.id,
           taskId: t.id,
@@ -3514,7 +3521,8 @@ export class AgentStore {
           durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
           ...(r.error ? { error: r.error } : {}),
           ...(thinking.length ? { thinking } : {}),
-          ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceCounts?.get(r.id) ?? 0) } : {}),
+          ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceSummaries?.get(r.id)?.count ?? 0) } : {}),
+          ...(traceStepTimes?.length ? { traceStepTimes } : {}),
           tools,
           ...(mediaTools?.length ? { mediaTools } : {}),
           cliLogCount,
@@ -6781,14 +6789,49 @@ export class AgentStore {
     return byRun;
   }
 
-  private readTraceCounts(runIds: readonly string[]) {
-    const counts = new Map<string, number>();
-    if (!runIds.length) return counts;
+  private readTraceSummaries(runIds: readonly string[]) {
+    const summaries = new Map<string, { count: number; stepTimes: number[] }>();
+    if (!runIds.length) return summaries;
+    const ensure = (runId: string) => {
+      let item = summaries.get(runId);
+      if (!item) {
+        item = { count: 0, stepTimes: [] };
+        summaries.set(runId, item);
+      }
+      return item;
+    };
     const scope = JSON.stringify(runIds);
-    const rows = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count FROM tool_executions
-      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview' GROUP BY run_id`)
-      .all(scope) as { runId: string; count: number }[];
-    for (const row of rows) counts.set(row.runId, row.count);
+    const toolRows = this.db.prepare(`SELECT run_id AS runId, id FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview'
+      ORDER BY rowid ASC`)
+      .all(scope) as { runId: string; id: string }[];
+    if (toolRows.length > 0) {
+      const runsWithTools = [...new Set(toolRows.map((r) => r.runId))];
+      const timingRows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+        FROM events
+        WHERE run_id IN (SELECT value FROM json_each(?))
+          AND kind IN ('tool_started', 'tool_finished')
+        ORDER BY seq ASC`).all(JSON.stringify(runsWithTools)) as unknown as (ActivityEvent & { runId: string })[];
+      const timingEventsByRun = new Map<string, ActivityEvent[]>();
+      for (const ev of timingRows) {
+        const list = timingEventsByRun.get(ev.runId);
+        if (list) list.push(ev);
+        else timingEventsByRun.set(ev.runId, [ev]);
+      }
+      const toolTimingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+      for (const [rid, evs] of timingEventsByRun) {
+        toolTimingByRun.set(rid, timeline(evs).toolTiming);
+      }
+      for (const row of toolRows) {
+        const item = ensure(row.runId);
+        item.count += 1;
+        const timing = toolTimingByRun.get(row.runId)?.get(row.id);
+        const ts = timing?.startedAt ?? timing?.finishedAt;
+        if (typeof ts === "number" && Number.isFinite(ts)) {
+          item.stepTimes.push(ts);
+        }
+      }
+    }
     // Preserve activity order and model request/finish behavior while avoiding loading trace text.
     const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, e.seq, e.created_at AS createdAt,
       CASE WHEN e.kind = 'answer_finished' THEN 'model_finished' ELSE e.kind END AS kind,
@@ -6809,10 +6852,20 @@ export class AgentStore {
       else byRun.set(row.runId, [row]);
     }
     for (const [id, events] of byRun) {
-      const visibleThinking = timeline(events).thinking.filter(({ detail }) => detail).length;
-      counts.set(id, (counts.get(id) ?? 0) + visibleThinking);
+      const visibleThinking = timeline(events).thinking.filter(({ detail }) => detail);
+      if (!visibleThinking.length) continue;
+      const item = ensure(id);
+      item.count += visibleThinking.length;
+      for (const th of visibleThinking) {
+        if (typeof th.startedAt === "number" && Number.isFinite(th.startedAt)) {
+          item.stepTimes.push(th.startedAt);
+        }
+      }
     }
-    return counts;
+    for (const item of summaries.values()) {
+      item.stepTimes.sort((a, b) => a - b);
+    }
+    return summaries;
   }
 
   private readRuns(rows: RunRow[], hideMovedReplies = false, conversationPage = false) {
@@ -6861,7 +6914,7 @@ export class AgentStore {
         .filter((r) => !(hideMovedReplies && Boolean(r.backgroundTaskId)))
         .map((r) => r.id);
 
-      const traceCounts = conversationPage ? this.readTraceCounts(detailIds) : undefined;
+      const traceSummaries = conversationPage ? this.readTraceSummaries(detailIds) : undefined;
       const pagedMediaToolsByRun = conversationPage ? this.readPagedMediaTools(detailIds) : undefined;
       const activitiesByRun = new Map<string, ActivityEvent[]>();
       const cliLogCountsByRun = new Map<string, number>();
@@ -7008,7 +7061,7 @@ export class AgentStore {
             ...(runtimeModel ? { runtimeModel } : {}),
             ...(usage ? { usage } : {}),
             ...(cliLogCount > 0 ? { cliLogCount } : {}),
-            ...(traceCounts ? { traceCount: traceCounts.get(run.id) ?? 0 } : {}),
+            ...(traceSummaries ? { traceCount: traceSummaries.get(run.id)?.count ?? 0 } : {}),
             ...(thinking.length ? { thinking } : {}),
             tools,
             ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
