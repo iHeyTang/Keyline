@@ -220,6 +220,7 @@ import {
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
 import { resolveActiveSidebarSharedSelection } from "./conversation-files-model";
+import { clearFilePreviewState, pruneFilePreviewStateByTabId } from "./file-preview-scroll-store";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
 import { BrowserWorkspaceView } from "./BrowserWorkspaceView";
@@ -2259,6 +2260,7 @@ export function AgentWorkspaceWindow({
     setBrowserSidebarPartnerId(null);
     setBrowserSidebarPartnerVisible(false);
     setPartnerSidebarTabsByChannel({});
+    clearFilePreviewState();
   }, [activeOrgId]);
   useEffect(() => {
     setToolChannelError("");
@@ -6694,6 +6696,9 @@ export function AgentWorkspaceWindow({
   const handlePartnerSidebarCloseTab = useCallback((tabId: string) => {
     const res = closeSidebarTab(partnerSidebarTabGroupRef.current, tabId);
     commitPartnerSidebarTabGroup(() => res.next);
+    if (res.closedTab?.extensionId === "files") {
+      pruneFilePreviewStateByTabId(tabId);
+    }
     maybeCloseRecycledBrowserTab(res.closedTab, res.next.tabs, browserSnapshot, setBrowserSnapshot);
     if (res.shouldCollapseSidebar) {
       setDocSidebarVisible(false);
