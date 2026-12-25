@@ -101,11 +101,8 @@ function ledgerKindLabel(kind: ComputeLedgerItem["kind"]) {
   return tr("余额调整", "Balance adjustment");
 }
 
-function usageSourceLabel(item: ComputeUsageItem) {
-  if (item.walletTokens > 0 && item.freeTokens > 0) return tr("周期额度 + 算力余额", "Periodic + compute balance");
-  if (item.walletTokens > 0) return tr("算力余额", "Compute balance");
-  if (item.packTokens > 0) return tr("历史加量包", "Legacy boost");
-  return tr("历史周期额度", "Periodic allowance");
+function usageSourceLabel(_item: ComputeUsageItem) {
+  return tr("算力余额", "Compute balance");
 }
 
 function usageTitleLabel(item: ComputeUsageItem) {
@@ -258,14 +255,7 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
   const { ai, cloud } = result.summary;
   const remaining = formatQuotaPercent(ai.remainingPercent);
   const prepaid = ai.prepaid;
-  const freeAllowance = ai.freeAllowance;
   const freeRemote = cloud.freeRemoteAccess === true;
-  const now = Date.now();
-  const hasLegacyAiGrant = personalGrants(result.summary).some(
-    g => g.status === "active" && g.startsAt <= now && now < g.expiresAt
-      && (g.plan.kind === "ai" || g.plan.kind === "bundle")
-      && g.plan.limits.packTokens == null,
-  );
   return (
     <>
       {prepaid ? (
@@ -318,24 +308,6 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
               <OfficialServicesLink serverUrl={result.serverUrl} hash="#compute" label={tr("官网充值", "Top up")} />
             </div>
           </SettingsRow>
-          {ai.enabled && hasLegacyAiGrant && freeAllowance?.enabled && (
-            <SettingsRow
-              label={tr("历史套餐周期额度", "Legacy plan allowance")}
-              description={tr("{reset} · 超出后自动扣除预付费余额", "{reset} · Overflow deducts from prepaid balance", {
-                reset: weeklyResetLabel(freeAllowance.resetsAt),
-              })}
-            >
-              <div className="service-meter">
-                <meter
-                  aria-label={tr("历史套餐剩余额度", "Remaining legacy plan allowance")}
-                  min={0}
-                  max={100}
-                  value={freeAllowance.remainingPercent}
-                />
-                <strong>{formatQuotaPercent(freeAllowance.remainingPercent)}</strong>
-              </div>
-            </SettingsRow>
-          )}
           <ComputeHistory ledger={ai.recentLedger} usage={ai.recentUsage} />
         </SettingsGroup>
       ) : (
@@ -411,7 +383,10 @@ function PersonalUsage({ result }: { result: Extract<ServiceResult, { state: "re
 function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
   const now = Date.now();
   const weekly = summary.ai.resetPeriodDays === 7;
-  const active = personalGrants(summary).filter(g => g.status === "active" && g.startsAt <= now && now < g.expiresAt)
+  const prepaidMode = Boolean(summary.ai.prepaid);
+  const active = personalGrants(summary)
+    .filter(g => g.status === "active" && g.startsAt <= now && now < g.expiresAt
+      && (!prepaidMode || g.plan.kind !== "ai"))
     .sort((a, b) => a.expiresAt - b.expiresAt);
   return (
     <SettingsGroup title={tr("生效中的权益", "Active benefits")}>
@@ -420,11 +395,15 @@ function ActiveBenefits({ summary }: { summary: ServiceSummary }) {
           ? summary.ai.prepaid && summary.ai.prepaid.balanceTokens > 0
             ? tr("当前使用按量算力余额与免费基础远程，暂未开通个人云服务。", "Using compute balance and free base remote access. Personal cloud is inactive.")
             : tr("当前使用免费基础远程协作，暂未开通个人云服务。", "Using free base remote access. Personal cloud is inactive.")
-          : tr("当前使用按量算力余额，暂未开通个人云服务。", "Using pay-as-you-go compute. Personal cloud is inactive.")
+          : summary.ai.prepaid
+            ? tr("当前使用按量算力余额，暂未开通个人云服务。", "Using pay-as-you-go compute. Personal cloud is inactive.")
+            : tr("当前使用默认 AI 额度，暂未开通个人云服务。", "Using default AI allowance. Personal cloud is inactive.")
         : tr("暂无额外权益，当前使用默认额度。", "No add-ons active. Default limits apply.")}</p>}
       {active.map(({ id, plan, expiresAt, gift }) => (
-        <SettingsRow key={id} label={plan.name}
-          description={plan.kind === "bundle" ? included(plan, weekly)
+        <SettingsRow key={id} label={prepaidMode && plan.kind === "bundle" ? serviceName("cloud") : plan.name}
+          description={prepaidMode && plan.kind === "bundle"
+            ? [serviceName("cloud"), cloudBenefit(plan.limits)].join(" · ")
+            : plan.kind === "bundle" ? included(plan, weekly)
             : [serviceName(plan.kind), included(plan, weekly)].join(" · ")}>
           <div className="service-expiry">
             {gift && <strong>{tr("赠送", "Gift")}</strong>}
