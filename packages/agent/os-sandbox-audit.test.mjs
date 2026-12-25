@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
 import { AgentStore } from "./store.ts";
+import {
+  MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  macOsHeadlessChromiumKeychainGuardNote,
+  macOsHeadlessChromiumKeychainGuardNoteForToolInput,
+} from "./runtime-permissions.ts";
 import {
   buildMacOsSeatbeltProfile,
   defaultSensitivePaths,
@@ -633,5 +639,182 @@ print(json.dumps(out))`, sb1Tty],
     }
   } finally {
     rmSync(fakeHome, { recursive: true, force: true });
+  }
+});
+
+test("macOsHeadlessChromiumKeychainGuardNote blocks macOS headless Chrome/Chromium missing --use-mock-keychain without false positives", () => {
+  // Direct shell invocations (quoted, backslash-escaped, and alternate Chromium-family browsers)
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --no-sandbox --screenshot=/tmp/a.png http://127.0.0.1:8080`,
+      { platform: "darwin" },
+    ),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      `/Applications/Google\\ Chrome.app/Contents/MacOS/Google\\ Chrome --headless --dump-dom https://example.com`,
+      { platform: "darwin" },
+    ),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      `"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --headless=new --print-to-pdf=/tmp/out.pdf http://127.0.0.1:3000`,
+      { platform: "darwin" },
+    ),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+
+  // Multi-line Python/Node capture script with HOME override (exact regression pattern)
+  const pythonScript = `
+CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+python3 - "$CHROME" <<'EOF'
+import subprocess, os, sys
+cmd = [
+    sys.argv[1],
+    "--headless=new",
+    "--no-sandbox",
+    "--user-data-dir=/tmp/p1",
+    "--screenshot=/tmp/out.png",
+    "http://127.0.0.1:8080/index.html",
+]
+subprocess.run(cmd, env={**os.environ, "HOME": "/tmp/scratch"})
+EOF`;
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(pythonScript, { platform: "darwin" }),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      pythonScript.replace(`"--no-sandbox",`, `"--no-sandbox",\n    "--use-mock-keychain",\n    "--password-store=basic",`),
+      { platform: "darwin" },
+    ),
+    undefined,
+  );
+
+  // Argv arrays & tool-input envelopes
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless=new", "--screenshot=/tmp/a.png", "http://127.0.0.1:8080"],
+      { platform: "darwin" },
+    ),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      ["/bin/zsh", "-c", `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --remote-debugging-port=9222`],
+      { platform: "darwin" },
+    ),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNoteForToolInput(
+      { CommandLine: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/a.png http://127.0.0.1:8080` },
+      { platform: "darwin" },
+    ),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+
+  // Allowed when --use-mock-keychain is provided
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --no-sandbox --use-mock-keychain --password-store=basic --user-data-dir=/tmp/p --screenshot=/tmp/a.png http://127.0.0.1:8080`,
+      { platform: "darwin" },
+    ),
+    undefined,
+  );
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNoteForToolInput(
+      { command: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "--headless=new", "--use-mock-keychain", "--screenshot=/tmp/a.png"] },
+      { platform: "darwin" },
+    ),
+    undefined,
+  );
+
+  // Non-macOS platforms are unaffected
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      `google-chrome --headless=new --screenshot=/tmp/a.png http://127.0.0.1:8080`,
+      { platform: "linux" },
+    ),
+    undefined,
+  );
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/a.png`,
+      { platform: "win32" },
+    ),
+    undefined,
+  );
+
+  // Chained single-line command cannot evade via leading echo
+  assert.equal(
+    macOsHeadlessChromiumKeychainGuardNote(
+      `echo starting && "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/a.png http://127.0.0.1:8080`,
+      { platform: "darwin" },
+    ),
+    MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE,
+  );
+
+  // Zero false positives on read-only inspection, cleanup, GUI launch, or Playwright JS launch
+  for (const benign of [
+    `rg -n "Google Chrome.*--headless" packages/agent`,
+    `git commit -m "guard Google Chrome --headless keychain popup"`,
+    `pkill -f "Google Chrome.*--headless"`,
+    `ls -la "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"`,
+    `open -a "Google Chrome" https://example.com`,
+    `node -e 'chromium.launch({ channel: "chrome", headless: true })'`,
+  ]) {
+    assert.equal(
+      macOsHeadlessChromiumKeychainGuardNote(benign, { platform: "darwin" }),
+      undefined,
+      `benign command must not be blocked: ${benign}`,
+    );
+  }
+});
+
+test("Keyline host boundary prompts, keyline-browser skill, and permission gate enforce macOS headless Chrome mock keychain guidance", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-headless-guard-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  try {
+    const agent = store.workspace.getSecretaryAgent();
+    const fullSections = await engine.buildBoundCapabilitiesPrompt(agent, [], [], undefined, "owner", { guides: [] }, true, false);
+    const compactSections = await engine.buildBoundCapabilitiesPrompt(agent, [], [], undefined, "owner", { guides: [] }, true, true);
+    assert.match(fullSections.join("\n"), /--use-mock-keychain/);
+    assert.match(compactSections.join("\n"), /--use-mock-keychain/);
+
+    const skillPath = join(dirname(fileURLToPath(import.meta.url)), "skills", "keyline-browser", "SKILL.md");
+    const browserSkill = readFileSync(skillPath, "utf8");
+    assert.match(browserSkill, /--use-mock-keychain/);
+    assert.match(browserSkill, /HOME/);
+
+    if (process.platform === "darwin") {
+      const blocked = await engine.executeRuntimePermissionGate({
+        perm: {
+          actionKind: "destructive_command",
+          title: "Run headless Chrome",
+          detail: {
+            command: `"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new --screenshot=/tmp/a.png http://127.0.0.1:8080`,
+            cwd: dir,
+          },
+        },
+        safetyMode: "auto_approve",
+        channelId: "ch-test",
+        runId: "run-test",
+        agent,
+        providerId: "rt:agy",
+        providerName: "AGY",
+        fallbackCwd: dir,
+        signal: new AbortController().signal,
+      });
+      assert.equal(blocked.status, "rejected");
+      assert.equal(blocked.note, MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE);
+    }
+  } finally {
+    await engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

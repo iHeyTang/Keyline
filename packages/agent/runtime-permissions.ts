@@ -533,6 +533,66 @@ export function splitNativeQaRemovalRetryNoteForToolInput(
   );
 }
 
+export const MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE =
+  "本次无头浏览器命令未执行：macOS 下命令行启动无头 Chrome/Chromium 必须携带 `--use-mock-keychain`（建议同时传 `--password-store=basic` 与独立临时 `--user-data-dir`），且不要通过覆写 `HOME` 规避沙箱日志，否则会触发系统「找不到用于储存 Chrome 的钥匙串」弹窗。请补齐 `--use-mock-keychain` 后重试，或优先使用 Keyline 内置浏览器工具（`browser_open` / `browser_screenshot`）。";
+
+const MACOS_CHROMIUM_BINARY_RE =
+  /(?:\/Contents\/MacOS\/(?:Google\\?\s+Chrome(?:\\?\s+(?:Beta|Canary|Dev|for\\?\s+Testing))?|Chromium|Microsoft\\?\s+Edge(?:\\?\s+(?:Beta|Dev|Canary))?|Brave\\?\s+Browser(?:\\?\s+(?:Beta|Nightly))?|Arc|Vivaldi|Opera)\b|(?:Google\\?\s+Chrome(?:\\?\s+(?:Beta|Canary|Dev|for\\?\s+Testing))?|Chromium|Microsoft\\?\s+Edge(?:\\?\s+(?:Beta|Dev|Canary))?|Brave\\?\s+Browser(?:\\?\s+(?:Beta|Nightly))?|Arc)\.app\b|(?:^|[\s"'`=/;(])(?:google-chrome(?:-(?:stable|beta|unstable))?|chromium(?:-browser)?|brave-browser|microsoft-edge|chrome-headless-shell|headless[_-]shell)(?=$|[\s"'`);]))/i;
+
+const HEADLESS_CHROMIUM_CLI_FLAG_RE =
+  /(?:^|[\s"'`,=\[(])--(?:headless(?:=(?:new|old))?|screenshot(?:=[^\s"'`,\]]*)?|dump-dom|print-to-pdf(?:=[^\s"'`,\]]*)?|remote-debugging-port(?:=[^\s"'`,\]]*)?|remote-debugging-pipe)(?=$|[\s"'`,\]\)])/i;
+
+const CHROMIUM_MOCK_KEYCHAIN_FLAG_RE = /--use-mock-keychain(?=$|[\s"'`,\]\)])/i;
+
+const SINGLE_LINE_INSPECTION_CMD_RE =
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rg|grep|egrep|fgrep|git|echo|printf|man|ls|stat|file|which|command\s+-v|type|head|tail|sed|awk|wc|cat|ps|pgrep|pkill|killall)\b/i;
+
+function isPureInspectionSingleLineForChromiumGuard(script: string): boolean {
+  if (script.includes("\n") || script.includes("\r")) return false;
+  const trimmed = script.trim();
+  if (!SINGLE_LINE_INSPECTION_CMD_RE.test(trimmed)) return false;
+  if (/(?:&&|\|\||;|\$\(|`|\|\s*(?:ba|z)?sh\b|\|\s*(?:node|python3?|osascript)\b)/i.test(trimmed)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * On macOS, launching headless Chrome/Chromium without `--use-mock-keychain` under a Seatbelt
+ * sandbox (or with an overridden `HOME`) triggers `errSecNoDefaultKeychain` (-25307) and pops up
+ * a blocking system `SecurityAgent` modal ("找不到用于储存 Chrome 的钥匙串"). Block such commands
+ * before spawn and return an actionable retry note so the agent adds `--use-mock-keychain`.
+ */
+export function macOsHeadlessChromiumKeychainGuardNote(
+  command: string | readonly unknown[] | undefined,
+  opts?: { platform?: NodeJS.Platform },
+): string | undefined {
+  if ((opts?.platform ?? process.platform) !== "darwin" || !command) return undefined;
+  const script = typeof command === "string"
+    ? command
+    : (
+        command.length === 3
+        && typeof command[0] === "string" && /^(?:\/(?:usr\/)?bin\/)?(?:sh|bash|zsh)$/.test(command[0])
+        && typeof command[1] === "string" && /^-[a-zA-Z]*c$/.test(command[1])
+        && typeof command[2] === "string"
+          ? command[2]
+          : command.map(String).join(" ")
+      );
+  if (!script.trim()) return undefined;
+  if (isPureInspectionSingleLineForChromiumGuard(script)) return undefined;
+  if (!MACOS_CHROMIUM_BINARY_RE.test(script)) return undefined;
+  if (!HEADLESS_CHROMIUM_CLI_FLAG_RE.test(script)) return undefined;
+  if (CHROMIUM_MOCK_KEYCHAIN_FLAG_RE.test(script)) return undefined;
+  return MACOS_HEADLESS_CHROMIUM_KEYCHAIN_GUIDANCE;
+}
+
+export function macOsHeadlessChromiumKeychainGuardNoteForToolInput(
+  rawInput: unknown,
+  opts?: { platform?: NodeJS.Platform },
+): string | undefined {
+  return macOsHeadlessChromiumKeychainGuardNote(shellCommandInput(rawInput), opts);
+}
+
 const EXTERNAL_SEND_ACTION_RE =
   /\b(send_message|send_email|post_tweet|webhook|feishu|dingtalk|wechat|wecom|slack|mail|email|publish)\b/;
 

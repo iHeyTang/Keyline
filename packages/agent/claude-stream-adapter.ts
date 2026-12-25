@@ -24,6 +24,7 @@ import {
   isSensitiveMetadataHost,
   isKeylineOwnedTempTool,
   isSessionApprovalChoice,
+  macOsHeadlessChromiumKeychainGuardNote,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -545,9 +546,15 @@ export async function runClaudeStreamControl(
     const splitNote = isShellTool
       ? splitNativeQaRemovalRetryNote(command, safetyMode, { cwd: request.cwd, authorizedDirs: expandedWritableDirs })
       : undefined;
+    const headlessChromiumGuardNote = isShellTool
+      ? macOsHeadlessChromiumKeychainGuardNote(command)
+      : undefined;
     if (splitNote) {
       denyMessage = splitNote;
       emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${splitNote}` });
+    } else if (headlessChromiumGuardNote) {
+      denyMessage = headlessChromiumGuardNote;
+      emit({ type: "cli_log", stream: "stderr", line: `[claude-permission] ${headlessChromiumGuardNote}` });
     } else if (classified.decision === "reject") {
       allow = false;
       denyMessage = "当前安全策略已拒绝该操作：当前伙伴或任务处于只读安全模式（readonly），禁止执行写操作或外部命令。请勿重复该调用，可改用只读方式继续或向用户说明限制。";

@@ -40,6 +40,7 @@ import {
   isFileEditWithinAuthorizedWorkspace,
   isPublicPublishOrBroadcastShellCommand,
   isSessionApprovalChoice,
+  macOsHeadlessChromiumKeychainGuardNote,
   MAX_APPROVAL_SUMMARY_BYTES,
   normalizePermissionDecision,
   PauseableTimeout,
@@ -1392,9 +1393,11 @@ export async function runCodexViaAppServer(
         cwd: submittedCwd,
         authorizedDirs: expandAuthorizedDirsForWorktrees(submittedCwd, extraWritableDirs),
       });
-      if (splitNote) {
-        emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${splitNote}` });
-        sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note: splitNote });
+      const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNote(submittedCommand);
+      if (splitNote || headlessChromiumGuardNote) {
+        const note = splitNote ?? headlessChromiumGuardNote!;
+        emit({ type: "cli_log", stream: "stderr", line: `[codex-permission] ${note}` });
+        sendCodexApprovalDecision(rpcId, method, params, { status: "rejected", note });
         return;
       }
       if (method === "item/commandExecution/requestApproval") {

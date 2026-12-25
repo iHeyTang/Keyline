@@ -22,6 +22,7 @@ import type { McpRunGrant, McpToolContext, McpToolDescriptor } from "./mcp/types
 import {
   classifyRuntimePermissionAction, isExternalSendShellCommand, isHighRiskDestructiveCommand,
   isPublicPublishOrBroadcastShellCommand, isStrictlySafeReadOnlyShellCommand, isWorkspaceInspectionCommand,
+  macOsHeadlessChromiumKeychainGuardNote,
 } from "./runtime-permissions.ts";
 import { buildInspectedPermissionOptions, buildInspectionDetailFields, inspectRuntimePermissionRequest } from "./approval-command-inspector.ts";
 import { MAX_REVIEW_COMMAND_CHARS } from "./approval-explainer.ts";
@@ -318,6 +319,8 @@ export class PiHostTools {
     if (!manager || !command || command.length > 16_000 || command.includes("\0")) throw new Error("请提供有效的 Shell 命令。");
     if (/\b(?:gh|glab)\s+auth\s+token\b|\bprintenv\b/i.test(command) || redactCommandOutput(command) !== command)
       throw new Error("请使用已授权的工具，不要读取或明文传递密钥。");
+    const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNote(command);
+    if (headlessChromiumGuardNote) throw new Error(headlessChromiumGuardNote);
     const cwd = projectCwd(grant.cwd, text(args.cwd));
     const policy = grant.piProjectEdit || grant.nativeToolAllowlist ? undefined : grant.piCommandPolicy;
     const mode = policy?.mode();

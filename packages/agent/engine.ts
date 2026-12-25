@@ -422,6 +422,7 @@ import {
   isHighRiskDestructiveCommand,
   isProjectApprovalChoice,
   isSessionApprovalChoice,
+  macOsHeadlessChromiumKeychainGuardNoteForToolInput,
   buildRuntimePermissionOptions,
   matchesRuntimeCommandGrantTargets,
   MAX_APPROVAL_SUMMARY_BYTES,
@@ -2759,7 +2760,7 @@ export class AgentEngine {
       }
       sections.push(compactToolLines.join("\n"));
       sections.push(
-        `【Keyline 宿主边界】严禁桌面模拟、osascript 操作 Keyline 界面；除小工具源码目录 \`${toolSourcesRoot}/\` 外，不得直接读写 agent.sqlite、micro-tools/ 运行槽或内部运行目录。`,
+        `【Keyline 宿主边界】严禁桌面模拟、osascript 操作 Keyline 界面；除小工具源码目录 \`${toolSourcesRoot}/\` 外，不得直接读写 agent.sqlite、micro-tools/ 运行槽或内部运行目录。macOS 下若命令行直启无头 Chrome/Chromium 必须带 \`--use-mock-keychain --password-store=basic\` 与临时 \`--user-data-dir\`，禁止改写 \`HOME\` 绕过沙箱。`,
       );
       return sections;
     }
@@ -2813,6 +2814,7 @@ export class AgentEngine {
         ] : []),
         "- 操作 Keyline 自身资源与配置只能用原生 MCP。小工具、伙伴装配、渠道接入、浏览器或交互卡片先读对应 SKILL.md。无接口时说明限制并给操作指引。",
         `- 严禁桌面模拟、Computer Use、cua_repl、Finder 或 osascript 操作 Keyline 界面。除小工具源码目录 \`${toolSourcesRoot}/\` 外，不得直接读写 agent.sqlite、micro-tools/ 运行槽或绕过接口修改内部运行目录。`,
+        "- 网页截图与视觉核验优先使用 Keyline 内置浏览器；macOS 下若命令行直启无头 Chrome/Chromium，必须携带 `--use-mock-keychain --password-store=basic` 与独立临时 `--user-data-dir`，禁止通过覆写 `HOME` 规避沙箱日志（会触发系统钥匙串报错弹窗）。",
       ].join("\n"),
     );
     return sections;
@@ -15108,6 +15110,10 @@ export class AgentEngine {
       { cwd, authorizedDirs: expandedAuthorizedDirs },
     );
     if (splitNote) return { status: "rejected", chosenOptionId: "decline", note: splitNote };
+    const headlessChromiumGuardNote = macOsHeadlessChromiumKeychainGuardNoteForToolInput(input.perm.detail);
+    if (headlessChromiumGuardNote) {
+      return { status: "rejected", chosenOptionId: "decline", note: headlessChromiumGuardNote };
+    }
 
     const sessionScopeKey = input.rootTaskId ? `matter:${input.rootTaskId}` : `channel:${input.channelId}`;
 
