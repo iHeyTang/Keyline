@@ -34,6 +34,8 @@ function WikiSidebarSession({ open, children }: { open: boolean; children: React
 export interface UseConversationWikiExtensionOptions {
   project: TaskProject | null;
   revealRequest?: ProjectWikiRevealRequest | null;
+  matterWikiUpdateCount?: number;
+  hasUnreadAsyncWikiUpdate?: boolean;
   onConsumeRevealRequest?: () => void;
   onOpenLink: (url: string) => void;
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
@@ -44,6 +46,8 @@ export interface UseConversationWikiExtensionOptions {
 export function useConversationWikiExtension({
   project,
   revealRequest,
+  matterWikiUpdateCount,
+  hasUnreadAsyncWikiUpdate,
   onConsumeRevealRequest,
   onOpenLink,
   onBootstrapProject,
@@ -100,7 +104,13 @@ export function useConversationWikiExtension({
             tone: "warn",
             label: tr("{count} 条待审资料库提案", "{count} pending library proposals", { count: pendingProposals }),
           }
-        : undefined;
+        : hasUnreadAsyncWikiUpdate
+          ? {
+              tone: "ready",
+              label: tr("本任务有新的后台资料沉淀", "New background library update in this task"),
+            }
+          : undefined;
+    const badge = matterWikiUpdateCount && matterWikiUpdateCount > 0 ? matterWikiUpdateCount : undefined;
 
     const wikiFallbackLabel = tr("{name} · 资料库", "{name} · Wiki", { name: project.name });
     const workbenchSource = buildWikiSidebarWorkbenchSource(
@@ -115,6 +125,7 @@ export function useConversationWikiExtension({
       label: tr("资料库", "Wiki"),
       icon: "wiki",
       keepAlive: true,
+      badge,
       statusDot,
       workbenchSource,
       resolveTabLabel: (tab) => {
@@ -217,6 +228,8 @@ export function useConversationWikiExtension({
     project,
     activeView,
     activeViewsByTab,
+    matterWikiUpdateCount,
+    hasUnreadAsyncWikiUpdate,
     captureContextForTab,
     tr,
     revealRequest,
