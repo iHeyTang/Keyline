@@ -1,4 +1,5 @@
 import { EXECUTION_SAFETY_MODES, validation } from "./engine-helpers.ts";
+import { normalizeAutoRoutingTier } from "./auto-router.ts";
 import { MAX_UPLOAD_BYTES, normalizeReasoningEffort, type ExecutionSafetyMode } from "./protocol.ts";
 import { decodeUpload } from "./store.ts";
 
@@ -56,6 +57,7 @@ const fields = new Map<string, string[]>([
     "replyFormat", "reviewerAgentId", "collaboratorIds", "bossSummary", "sourceRunId", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
     "workRelations", "executionSafetyMode", "reasoningEffort", "attachments"]],
+  ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "agentId", "instruction", "deepRetry", "reasoningEffort"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],
 ]);
@@ -83,6 +85,11 @@ export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string
     const normalized = normalizeReasoningEffort(payload.reasoningEffort);
     if (normalized) payload.reasoningEffort = normalized;
     else delete payload.reasoningEffort;
+  }
+  if (payload.autoTierOverride != null) {
+    const normalizedTier = normalizeAutoRoutingTier(payload.autoTierOverride);
+    if (normalizedTier) payload.autoTierOverride = normalizedTier;
+    else delete payload.autoTierOverride;
   }
   return payload;
 }

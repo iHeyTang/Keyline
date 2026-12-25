@@ -289,6 +289,8 @@ import {
   isEngineAutoPolicyEmpty,
   normalizeAutoRoutingTier,
   normalizeEngineAutoPolicy,
+  normalizeRuntimeModelMode,
+  providerSupportsReasoningEffort,
   readAgentReasoningEffort,
   resolveAutoRouteForTurn,
   resolveProviderPresetKey,
@@ -6494,8 +6496,10 @@ export class AgentEngine {
           const ownerAgent = ownerId ? this.store.workspace.findAgent(ownerId) : undefined;
           const targetProv = (runtimeProviderId ? this.store.workspace.findProvider(runtimeProviderId) : undefined)
             ?? (ownerAgent ? this.store.workspace.findProvider(ownerAgent.runtimeProviderId) : undefined);
-          const preset = resolveProviderPresetKey(targetProv);
-          resolvedRetryEffort = preset === "keyline" ? "high" : "xhigh";
+          if (providerSupportsReasoningEffort(targetProv)) {
+            const preset = resolveProviderPresetKey(targetProv);
+            resolvedRetryEffort = preset === "keyline" ? "high" : "xhigh";
+          }
         }
         const created = this.orchestrator.retryMatterWithRuntime({
           rootTaskId: id,
@@ -20062,12 +20066,28 @@ export class AgentEngine {
           text: output,
         });
       };
-      const quickAttempt = resolveRuntimeAttempt(
+      const quickAuto = this.prepareAutoRoutedRun({
         agent,
+        overrideProviderId: provider.id,
+        channelId: DEFAULT_CHANNEL_ID,
+        prompt: promptParts.join("\n\n"),
+        attachmentCount: inlineImages.length,
+        hasCodeWorkspace: false,
+        readOnly: true,
+        quickMode: true,
+        freshContext: true,
+      });
+      const quickAttempt = resolveRuntimeAttempt(
+        quickAuto.effectiveAgent,
         resolvedTarget,
         this.store.workspace.findProvider(agent.runtimeProviderId),
         this.readRuntimePoolSettings(),
       );
+      const quickSameEngine = !quickAuto.primaryEngineKey
+        || runtimeEngineKey(provider) === quickAuto.primaryEngineKey;
+      const quickReasoningEffort = providerSupportsReasoningEffort(provider) && quickSameEngine
+        ? quickAuto.routedReasoningEffort
+        : undefined;
       try {
         await adapter.run({
           runId: `quick:${streamId}`,
@@ -20079,6 +20099,7 @@ export class AgentEngine {
           systemContext: systemPrompt,
           attachments: [],
           ...(inlineImages.length > 0 ? { inlineImages } : {}),
+          ...(quickReasoningEffort ? { reasoningEffort: quickReasoningEffort } : {}),
           quickMode: true,
           taskDir: quickTempDir,
           timeoutMs,
@@ -20870,18 +20891,45 @@ export class AgentEngine {
     const org = targetOrgId ? this.store.workspace.findOrganization(targetOrgId) : undefined;
     const systemPrompt = resolveOrgPromptVariables(rawSystemPrompt, org);
     const priorOverride = existingAgent?.runtimeProviderId === provider.id ? existingAgent.runtimeOverride : undefined;
-    const selected = typeof args.runtimeModel === "string" ? args.runtimeModel : priorOverride?.model;
-    const runtimeModel = (typeof selected === "string" ? selected.trim() : "")
-      || (typeof provider.config?.model === "string" ? provider.config.model.trim() : "");
+    const rawArgModel = typeof args.runtimeModel === "string" ? args.runtimeModel.trim() : undefined;
+    const rawArgMode = normalizeRuntimeModelMode(args.modelMode);
+    const argWasAutoSentinel = rawArgModel === "__auto__";
+    const explicitSandboxModel = argWasAutoSentinel
+      ? ""
+      : (rawArgModel !== undefined
+        ? rawArgModel
+        : (typeof priorOverride?.model === "string" ? priorOverride.model.trim() : ""));
+    const explicitSandboxMode = argWasAutoSentinel
+      ? "auto"
+      : (explicitSandboxModel
+        ? "fixed"
+        : (rawArgMode ?? normalizeRuntimeModelMode(priorOverride?.modelMode)));
+    const explicitSandboxEffort = args.reasoningEffort !== undefined
+      ? parseOptionalReasoningEffort(args.reasoningEffort)
+      : readAgentReasoningEffort(existingAgent);
+    const sandboxOverride: Record<string, unknown> = { ...(priorOverride ?? {}) };
+    if (explicitSandboxModel) {
+      sandboxOverride.model = explicitSandboxModel;
+      delete sandboxOverride.modelMode;
+    } else {
+      delete sandboxOverride.model;
+      if (explicitSandboxMode) sandboxOverride.modelMode = explicitSandboxMode;
+      else delete sandboxOverride.modelMode;
+    }
+    if (explicitSandboxEffort && explicitSandboxMode !== "auto") {
+      sandboxOverride.reasoningEffort = explicitSandboxEffort;
+    } else {
+      delete sandboxOverride.reasoningEffort;
+    }
 
-    const sandboxAgent: AgentProfile = {
+    const baseSandboxAgent: AgentProfile = {
       ...(existingAgent ?? this.store.workspace.getAgent(DEFAULT_AGENT_ID)),
       id: existingAgent?.id ?? "sandbox:preview",
       name,
       roleTitle,
       systemPrompt,
       runtimeProviderId: provider.id,
-      runtimeOverride: { ...priorOverride, model: runtimeModel || undefined },
+      ...(Object.keys(sandboxOverride).length > 0 ? { runtimeOverride: sandboxOverride } : { runtimeOverride: undefined }),
       executionSafetyMode: "readonly",
       mcpPolicy: {
         team: false,
@@ -20892,6 +20940,23 @@ export class AgentEngine {
         partnerAdmin: false,
       },
     };
+    const sandboxAuto = this.prepareAutoRoutedRun({
+      agent: baseSandboxAgent,
+      overrideProviderId: provider.id,
+      channelId: DEFAULT_CHANNEL_ID,
+      prompt,
+      attachmentCount: 0,
+      hasCodeWorkspace: false,
+      readOnly: true,
+      ...(explicitSandboxEffort && explicitSandboxMode !== "auto" ? { explicitReasoningEffort: explicitSandboxEffort } : {}),
+      freshContext: true,
+    });
+    const sandboxAgent = sandboxAuto.effectiveAgent;
+    const sandboxModel = (typeof sandboxAgent.runtimeOverride?.model === "string" && sandboxAgent.runtimeOverride.model.trim())
+      || (typeof provider.config?.model === "string" ? provider.config.model.trim() : "");
+    const sandboxEffort = providerSupportsReasoningEffort(provider)
+      ? (sandboxAuto.routedReasoningEffort ?? explicitSandboxEffort)
+      : undefined;
 
     const sandboxDir = mkdtempSync(join(tmpdir(), "keyline-partner-sandbox-"));
     const startedAt = Date.now();
@@ -20920,7 +20985,8 @@ export class AgentEngine {
         prompt,
         systemContext: sysParts.join("\n\n"),
         attachments: [],
-        quickMode: true,
+        ...(sandboxEffort ? { reasoningEffort: sandboxEffort } : {}),
+        quickMode: sandboxEffort === undefined,
         taskDir: sandboxDir,
         timeoutMs: 60_000,
         signal: controller.signal,
@@ -20941,7 +21007,7 @@ export class AgentEngine {
         output,
         durationMs: Math.max(1, Date.now() - startedAt),
         providerLabel: provider.name,
-        model: runtimeModel,
+        model: usage?.model || sandboxModel,
         ...(usage ? { usage } : {}),
       };
     } finally {

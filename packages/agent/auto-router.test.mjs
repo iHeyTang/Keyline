@@ -21,6 +21,9 @@ import { piBudget } from "./pi-policy.ts";
 import { KEYLINE_RUNTIME, KEYLINE_RUNTIME_ID, runtimeEngineKey } from "./runtime-catalog.ts";
 import { draftPartnerLocally } from "./partner-architect.ts";
 import { PartnerCreationService } from "./partner-creation.ts";
+import { remoteWorkspaceArgs } from "./remote-workspace.ts";
+import { buildSyncedAgentRuntimeOverride } from "./workspace-backup-v2.ts";
+import { canonicalAgentProjection } from "./sync-conflicts.ts";
 import { AgentStore } from "./store.ts";
 
 const keylineProvider = {
@@ -652,4 +655,146 @@ test("PartnerCreationManager sanitizes __auto__ sentinel and persists modelMode 
   assert.equal(savedAgents.length, 1);
   assert.equal(savedAgents[0].runtimeOverride?.model, undefined);
   assert.equal(savedAgents[0].runtimeOverride?.modelMode, "auto");
+});
+
+test("Backup/sync override helpers preserve modelMode, reasoningEffort, autoBias, and device-local pinProviderSlot", () => {
+  const autoSynced = buildSyncedAgentRuntimeOverride(
+    { runtimeModelMode: "auto", runtimeAutoBias: "quality" },
+    { pinProviderSlot: true, model: "stale-model" },
+  );
+  assert.deepEqual(autoSynced, { pinProviderSlot: true, modelMode: "auto", autoBias: "quality" });
+
+  const fixedSynced = buildSyncedAgentRuntimeOverride(
+    { runtimeModel: "claude-sonnet-4-6", runtimeReasoningEffort: "high" },
+    { modelMode: "auto" },
+  );
+  assert.deepEqual(fixedSynced, { model: "claude-sonnet-4-6", reasoningEffort: "high" });
+
+  // Canonical projection omits Auto fields when unset so existing synced agents keep identical hashes
+  const legacyProj = canonicalAgentProjection({ name: "A", runtimeOverride: { model: "gpt-5.4" } });
+  assert.equal("runtimeModelMode" in legacyProj, false);
+  assert.equal("runtimeReasoningEffort" in legacyProj, false);
+  const autoProj = canonicalAgentProjection({ name: "A", runtimeOverride: { modelMode: "auto", reasoningEffort: "high" } });
+  assert.equal(autoProj.runtimeModelMode, "auto");
+  assert.equal(autoProj.runtimeReasoningEffort, "high");
+});
+
+test("remoteWorkspaceArgs normalizes autoTierOverride and allows matter_retry_with_runtime deepRetry", () => {
+  const validSend = remoteWorkspaceArgs("send", {
+    requestId: "r1",
+    text: "hi",
+    autoTierOverride: "deep",
+    reasoningEffort: "high",
+  });
+  assert.equal(validSend.autoTierOverride, "deep");
+  assert.equal(validSend.reasoningEffort, "high");
+
+  const invalidSend = remoteWorkspaceArgs("send", {
+    requestId: "r2",
+    text: "hi",
+    autoTierOverride: "bogus",
+    reasoningEffort: "bogus",
+  });
+  assert.equal(invalidSend.autoTierOverride, undefined);
+  assert.equal(invalidSend.reasoningEffort, undefined);
+
+  const retryArgs = remoteWorkspaceArgs("matter_retry_with_runtime", {
+    taskId: "t1",
+    deepRetry: true,
+    reasoningEffort: "xhigh",
+    maliciousField: "drop-me",
+  });
+  assert.equal(retryArgs.deepRetry, true);
+  assert.equal(retryArgs.reasoningEffort, "xhigh");
+  assert.equal("maliciousField" in retryArgs, false);
+});
+
+test("matter_retry_with_runtime deepRetry omits reasoningEffort on non-effort engines (Gemini) and sandbox test honors Auto & reasoningEffort", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-r3-engine-"));
+  const store = new AgentStore(dir);
+  const seen = [];
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  engine.adapterFor = () => ({
+    kind: "cli_process",
+    probe: async () => ({ available: true }),
+    run: async (request, emit) => {
+      seen.push({
+        providerId: request.provider.id,
+        model: request.agent.runtimeOverride?.model,
+        reasoningEffort: request.reasoningEffort,
+        quickMode: request.quickMode,
+      });
+      emit({ type: "text_delta", text: "ok" });
+      emit({ type: "completed", finalText: "ok" });
+    },
+  });
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  store.workspace.upsertProvider({
+    id: "rt:gemini",
+    name: "Gemini CLI",
+    kind: "cli_process",
+    preset: "gemini",
+    command: "gemini",
+    config: {},
+    available: true,
+  });
+  store.workspace.upsertProvider({
+    id: "rt:claude",
+    name: "Claude Code",
+    kind: "cli_process",
+    preset: "claude",
+    command: "claude",
+    config: {},
+    available: true,
+  });
+  const geminiAgent = store.workspace.upsertAgent({
+    name: "Gemini 伙伴",
+    runtimeProviderId: "rt:gemini",
+    runtimeOverride: { modelMode: "auto" },
+  });
+  const claudeAgent = store.workspace.upsertAgent({
+    name: "Claude 伙伴",
+    runtimeProviderId: "rt:claude",
+    runtimeOverride: { model: "sonnet" },
+  });
+  const channel = store.workspace.createChannel({
+    kind: "direct",
+    title: "R3 测试",
+    primaryAgentId: geminiAgent.id,
+  });
+
+  // 1) Gemini Matter deepRetry must NOT persist reasoningEffort: "xhigh"
+  const matter = store.createBackgroundTask({
+    requestId: "r3-gemini-matter",
+    title: "Gemini 任务",
+    text: "总结一下",
+    channelId: channel.id,
+    assigneeAgentId: geminiAgent.id,
+    ownerAgentId: geminiAgent.id,
+    taskKind: "matter",
+  });
+  store.updateMatterMeta(matter.id, { status: "completed", finishedAt: Date.now() });
+  await engine.handle("matter_retry_with_runtime", { taskId: matter.id, deepRetry: true });
+  const followups = store.background.listFollowupsForMatter(matter.id);
+  assert.equal(followups.length, 1);
+  assert.equal(followups[0].reasoningEffort, undefined);
+
+  // 2) Sandbox test switching from pinned Sonnet to Auto on a complex prompt routes to Opus + high (not stale Sonnet!)
+  const sandboxRes = await engine.handle("partner_sandbox_test", {
+    agentId: claudeAgent.id,
+    runtimeProviderId: "rt:claude",
+    runtimeModel: "",
+    modelMode: "auto",
+    prompt: "请重构跨模块并发调度架构，排查潜在死锁并给出迁移方案",
+  });
+  assert.equal(sandboxRes.output, "ok");
+  assert.equal(sandboxRes.model, "opus");
+  const lastSandbox = seen[seen.length - 1];
+  assert.equal(lastSandbox.model, "opus");
+  assert.equal(lastSandbox.reasoningEffort, "high");
 });
