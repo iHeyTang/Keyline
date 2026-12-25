@@ -85,6 +85,7 @@
 
 /* Quietly recede non-shareable ambient rows (wiki receipts, system notices) during selection */
 .pp-task-thread-inner[data-share-select="true"] .pp-thread-receipt,
+.pp-task-thread-inner[data-share-select="true"] .pp-stream-wiki-strip,
 .pp-task-thread-inner[data-share-select="true"] .pp-thread-system-event {
   width: auto;
   opacity: 0.34;

@@ -147,7 +147,6 @@ import { MatterTriggerSource } from "./MatterTriggerSource";
 import {
   InlineTurnWikiReceipts,
   MatterThreadReceiptRow,
-  MatterWikiStatusDock,
 } from "./MatterThreadReceiptRow";
 import {
   interleaveThreadEntriesAndReceipts,
@@ -2266,6 +2265,19 @@ export const MatterXrayView = memo(function MatterXrayView({
       : { matterUpdateCount: 0, latestAsyncSeq: 0, hasUnreadAsyncUpdate: false }),
     [receiptsLoaded, threadReceiptsData.revisions, wikiPresentation, dismissedAsyncWikiSeq],
   );
+  useEffect(() => {
+    if (embedded || !taskSidebar.open || taskSidebar.activeExtensionId !== "wiki") return;
+    if (wikiSidebarSummary.latestAsyncSeq > dismissedAsyncWikiSeq) {
+      handleDismissAsyncWikiDock(wikiSidebarSummary.latestAsyncSeq);
+    }
+  }, [
+    embedded,
+    taskSidebar.open,
+    taskSidebar.activeExtensionId,
+    wikiSidebarSummary.latestAsyncSeq,
+    dismissedAsyncWikiSeq,
+    handleDismissAsyncWikiDock,
+  ]);
   const taskWikiExtension = useConversationWikiExtension({
     project: embedded ? null : matterProject,
     matterId,
@@ -3860,11 +3872,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                   key={threadItem.receipt.id}
                   receipt={threadItem.receipt}
                   matterId={matter.task.id}
+                  compact={isCompactThread || embedded}
+                  disabledActions={shareSelectMode}
                   onOpenLink={onOpenLink}
-                  onChanged={() => {
-                    setWorkspaceRefreshSeq((n) => n + 1);
-                    onRefresh(matter.task.id);
-                  }}
+                  onChanged={handleWikiReceiptsChanged}
                 />
               );
             }
@@ -3903,6 +3914,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                   entryWikiReceiptsById={wikiPresentation.inlineByEntryId}
                   wikiLatestSeqByPath={wikiPresentation.latestSeqByPath}
                   wikiMatterSeqsByPath={wikiPresentation.matterSeqsByPath}
+                  wikiCompact={isCompactThread || embedded}
                   wikiActionsDisabled={shareSelectMode}
                   matterDocs={matterDocs}
                   artifactsById={artifactsById}
@@ -5001,20 +5013,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                 onRefresh(matter.task.id);
               }
             }}
-          />
-        )}
-        {!shareSelectMode && (
-          <MatterWikiStatusDock
-            key={matter.task.id}
-            className="pp-matter-async-dock"
-            status={wikiPresentation.asyncStatus}
-            matterId={matter.task.id}
-            dismissedSeq={dismissedAsyncWikiSeq}
-            compact={embedded || isCompactThread}
-            onDismiss={handleDismissAsyncWikiDock}
-            onOpenLink={onOpenLink}
-            onOpenWikiSidebar={!embedded && matterProject ? () => taskSidebar.openExtension("wiki") : undefined}
-            onChanged={handleWikiReceiptsChanged}
           />
         )}
         {queueDock.queuedItems.length > 0 && (
