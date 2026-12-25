@@ -280,7 +280,7 @@ export class PiHostTools {
     const risk = commandApproval(command, false, cwd);
     if (!risk && mode !== "approve_high_risk") return;
     const title = "允许执行命令 " + boundText(command, 100);
-    // In auto_approve (aggressive harvest), only narrow L0 public publish/broadcast and high-risk
+    // In auto_approve, only narrow L0 public publish/broadcast and high-risk
     // destructive commands short-circuit to explicit approval; routine git push, gh/glab, curl,
     // and multi-line dev scripts flow through the unified policy gate (0ms fast-allow unless L0/tightened).
     if (mode === "auto_approve") {

@@ -57,13 +57,13 @@ export const EXECUTION_SAFETY_MODE_META: Record<ExecutionSafetyMode, ExecutionSa
   auto_approve: {
     id: "auto_approve",
     get shortLabel() { return tr("帮我批准", "Auto Review"); },
-    get optionLabel() { return tr("帮我批准（顺畅收菜 · 仅拦截 L0 红线）", "Auto Review (Fast-allow safe ops · L0 redlines only)"); },
-    get description() { return tr("非灾难性开发、测试、Git、同项目/worktree 读写与常规联网自动放行，仅对极窄 L0 不可逆红线及你收敛的边界弹窗", "Automatically runs non-catastrophic dev, test, Git, project/worktree, and routine web ops; only narrow L0 redlines and your tightened boundaries ask"); },
+    get optionLabel() { return tr("帮我批准（常规自动放行，仅拦截高危红线）", "Auto Review (Auto-allow routine ops, ask on hard redlines)"); },
+    get description() { return tr("常规开发、测试、Git、工作区读写与联网自动放行，仅在不可逆高危操作或你设定的边界前弹窗确认", "Automatically allows routine dev, test, Git, workspace, and web ops; only asks before irreversible high-risk actions or your tightened boundaries"); },
     tone: "auto",
     engineHints: {
-      get codex() { return tr("Codex workspace-write · Keyline 统一安全审查（极窄 L0 红线）", "Codex workspace-write · Unified Keyline safety review (narrow L0 redlines)"); },
-      get claude() { return tr("Claude default · Keyline 统一安全审查（极窄 L0 红线）", "Claude default · Unified Keyline safety review (narrow L0 redlines)"); },
-      get other() { return tr("Keyline 统一安全审查 · 非 L0 常规操作顺畅放行", "Unified Keyline safety review · Non-L0 routine ops auto-allowed"); },
+      get codex() { return tr("Codex workspace-write · Keyline 统一安全审查（常规自动放行）", "Codex workspace-write · Unified Keyline safety review (auto-allow routine ops)"); },
+      get claude() { return tr("Claude default · Keyline 统一安全审查（常规自动放行）", "Claude default · Unified Keyline safety review (auto-allow routine ops)"); },
+      get other() { return tr("Keyline 统一安全审查 · 常规操作自动放行，高危红线弹窗确认", "Unified Keyline safety review · Routine ops auto-allowed, hard redlines ask"); },
     },
   },
   full_auto: {
