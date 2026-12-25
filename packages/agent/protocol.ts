@@ -1017,6 +1017,17 @@ export interface WikiHealthAuditReport {
   brokenLinks: Array<{ sourcePath: string; targetRef: string }>;
   duplicateHeadings: Array<{ heading: string; paths: string[] }>;
   staleDocs: Array<{ relativePath: string; lastSeq: number; updatedAt: number; ageDays: number }>;
+  bloatedDocs?: Array<{
+    relativePath: string;
+    byteSize: number;
+    sectionCount: number;
+    bulletCount: number;
+  }>;
+  similarHeadingGroups?: Array<{
+    relativePath: string;
+    headings: string[];
+  }>;
+  needsGardening?: boolean;
   recommendations: string[];
 }
 

@@ -130,7 +130,7 @@ export interface WikiMatterRollbackResult {
 
 export function defaultTrustLevelForActor(actorType: WikiActorType): WikiTrustLevel {
   if (actorType === "user" || actorType === "external") return 3;
-  if (actorType === "curator" || actorType === "signal_flow") return 1;
+  if (actorType === "curator" || actorType === "signal_flow" || actorType === "gardening") return 1;
   return 2;
 }
 
@@ -154,6 +154,101 @@ interface ParsedH2Section {
   key: string;
   body: string;
 }
+
+const SIMILAR_HEADING_GENERIC_RE =
+  /(?:方案|约定|规范|排查|验收|记录|问题|流程|配置|边界|策略|模式|处理|分析|要点|指南|踩坑|兼容|状态|查询|核验|核查|说明|汇总|原则|标准|设计|机制|规则|管理|维护|更新|发布|上线|测试|验证|交互|展示|系统|能力|支持|接入|集成|改造|升级|优化|修复|与|和|及|的|中|在)/g;
+
+function extractCoreHeadingTokens(heading: string): Set<string> {
+  const stripped = heading
+    .replace(/^#+\s*/, "")
+    .replace(SIMILAR_HEADING_GENERIC_RE, " ")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+  const tokens = new Set<string>();
+  for (const part of stripped.split(/\s+/)) {
+    if (!part) continue;
+    if (/^\p{Script=Han}+$/u.test(part)) {
+      if (part.length >= 2) {
+        for (let i = 0; i < part.length - 1; i += 1) {
+          tokens.add(part.slice(i, i + 2));
+        }
+      }
+    } else if (part.length >= 2) {
+      tokens.add(part);
+    }
+  }
+  return tokens;
+}
+
+function areHeadingsNearDuplicate(
+  a: { norm: string; tokens: Set<string> },
+  b: { norm: string; tokens: Set<string> },
+): boolean {
+  if (!a.norm || !b.norm) return false;
+  if (a.norm === b.norm) return true;
+  const minNormLen = Math.min(a.norm.length, b.norm.length);
+  if (minNormLen >= 4 && (a.norm.includes(b.norm) || b.norm.includes(a.norm))) {
+    return true;
+  }
+  if (a.tokens.size < 2 || b.tokens.size < 2) return false;
+  let inter = 0;
+  for (const t of a.tokens) {
+    if (b.tokens.has(t)) inter += 1;
+  }
+  if (inter < 2) return false;
+  const union = a.tokens.size + b.tokens.size - inter;
+  const jaccard = union > 0 ? inter / union : 0;
+  const containment = inter / Math.min(a.tokens.size, b.tokens.size);
+  return (
+    jaccard >= 0.38
+    || (inter >= 2 && containment >= 0.85)
+    || (inter >= 3 && containment >= 0.60)
+  );
+}
+
+/**
+ * Pure deterministic 0-token intra-file detector for near-duplicate / overlapping H2 headings.
+ * Uses seed-guarded clustering so chains of loosely related headings never collapse into mega-clusters.
+ */
+export function findSimilarHeadingGroups(headings: readonly string[]): string[][] {
+  const prepared = headings.map((raw) => ({
+    raw: raw.trim(),
+    norm: normalizeHeadingKey(raw),
+    tokens: extractCoreHeadingTokens(raw),
+  }));
+  const assigned = new Array<boolean>(prepared.length).fill(false);
+  const groups: string[][] = [];
+
+  for (let i = 0; i < prepared.length; i += 1) {
+    if (assigned[i]) continue;
+    const seed = prepared[i]!;
+    if (!seed.norm || seed.norm.length < 2) continue;
+    const clusterIndices = [i];
+    for (let j = i + 1; j < prepared.length; j += 1) {
+      if (assigned[j]) continue;
+      const cand = prepared[j]!;
+      if (!areHeadingsNearDuplicate(seed, cand)) continue;
+      // Verify candidate matches at least half of existing members to avoid transitive drift
+      let matches = 0;
+      for (const idx of clusterIndices) {
+        if (areHeadingsNearDuplicate(prepared[idx]!, cand)) matches += 1;
+      }
+      if (matches * 2 >= clusterIndices.length) {
+        clusterIndices.push(j);
+      }
+    }
+    if (clusterIndices.length >= 2) {
+      for (const idx of clusterIndices) assigned[idx] = true;
+      groups.push(clusterIndices.map((idx) => prepared[idx]!.raw));
+    }
+  }
+  return groups;
+}
+
+export const WIKI_AUDIT_BLOAT_MIN_BYTES = 16_000;
+export const WIKI_AUDIT_BLOAT_MIN_SECTIONS = 12;
+export const WIKI_AUDIT_BLOAT_MIN_SECTION_BULLETS = 20;
 
 export function extractMarkdownH2Sections(raw: string): ParsedH2Section[] {
   const body = stripYamlFrontmatter(raw).replace(/\r\n/g, "\n");
@@ -2249,6 +2344,8 @@ export class ProjectWikiVersionStore {
     const brokenLinks: Array<{ sourcePath: string; targetRef: string }> = [];
     const headingMap = new Map<string, { display: string; paths: Set<string> }>();
     const staleDocs: Array<{ relativePath: string; lastSeq: number; updatedAt: number; ageDays: number }> = [];
+    const bloatedDocs: Array<{ relativePath: string; byteSize: number; sectionCount: number; bulletCount: number }> = [];
+    const similarHeadingGroups: Array<{ relativePath: string; headings: string[] }> = [];
 
     for (const file of diskFiles) {
       let raw = "";
@@ -2288,13 +2385,54 @@ export class ProjectWikiVersionStore {
         }
       }
 
-      // 2. Collect H2 headings (excluding AGENTS.md structural headings)
+      // 2. Collect H2 headings (excluding AGENTS.md structural headings), intra-file similarity, and bloat metrics
       if (file.relativePath !== PROJECT_AGENTS_FILENAME && classifyProjectWikiFileKind(file.relativePath) === "markdown") {
-        for (const sec of extractMarkdownH2Sections(raw)) {
+        const sections = extractMarkdownH2Sections(raw);
+        let totalBullets = 0;
+        let maxSectionBullets = 0;
+        for (const sec of sections) {
+          let secBullets = 0;
+          let secInFence = false;
+          for (const secLine of sec.body.split("\n")) {
+            const t = secLine.trim();
+            if (/^(`{3,}|~{3,})/.test(t)) {
+              secInFence = !secInFence;
+              continue;
+            }
+            if (!secInFence && /^\s*[-*+•]\s+\S/.test(secLine)) {
+              secBullets += 1;
+            }
+          }
+          totalBullets += secBullets;
+          if (secBullets > maxSectionBullets) maxSectionBullets = secBullets;
+
           if (!sec.key || sec.key.length < 2) continue;
           const bucket = headingMap.get(sec.key) ?? { display: sec.heading, paths: new Set<string>() };
           bucket.paths.add(file.relativePath);
           headingMap.set(sec.key, bucket);
+        }
+
+        const byteSize = Buffer.byteLength(raw, "utf8");
+        if (
+          byteSize >= WIKI_AUDIT_BLOAT_MIN_BYTES
+          || sections.length >= WIKI_AUDIT_BLOAT_MIN_SECTIONS
+          || maxSectionBullets >= WIKI_AUDIT_BLOAT_MIN_SECTION_BULLETS
+        ) {
+          bloatedDocs.push({
+            relativePath: file.relativePath,
+            byteSize,
+            sectionCount: sections.length,
+            bulletCount: totalBullets,
+          });
+        }
+
+        const intraGroups = findSimilarHeadingGroups(sections.map((s) => s.heading));
+        for (const grp of intraGroups) {
+          if (similarHeadingGroups.length >= 30) break;
+          similarHeadingGroups.push({
+            relativePath: file.relativePath,
+            headings: grp,
+          });
         }
       }
 
@@ -2310,12 +2448,23 @@ export class ProjectWikiVersionStore {
       }
     }
 
+    bloatedDocs.sort((a, b) => b.byteSize - a.byteSize || b.sectionCount - a.sectionCount);
+
     const duplicateHeadings = [...headingMap.values()]
       .filter((b) => b.paths.size >= 2)
       .map((b) => ({ heading: b.display, paths: [...b.paths].sort() }))
       .slice(0, 20);
 
     const recommendations: string[] = [];
+    if (similarHeadingGroups.length > 0) {
+      recommendations.push(`发现 ${similarHeadingGroups.length} 组单文档内高度相似的重复小节，建议立即执行资料整理合并去重。`);
+    }
+    if (bloatedDocs.length > 0) {
+      const topDoc = bloatedDocs[0]!;
+      recommendations.push(
+        `发现 ${bloatedDocs.length} 篇文档体积偏大或小节过多（如 ${topDoc.relativePath}，${(topDoc.byteSize / 1024).toFixed(1)} KB / ${topDoc.sectionCount} 节），建议整理精简。`,
+      );
+    }
     if (brokenLinks.length > 0) {
       recommendations.push(`发现 ${brokenLinks.length} 处失效资料库双链（[[...]]），建议补齐或清理。`);
     }
@@ -2325,9 +2474,15 @@ export class ProjectWikiVersionStore {
     if (staleDocs.length > 0) {
       recommendations.push(`发现 ${staleDocs.length} 篇长期未更新的文档，建议核对是否已被新决策替代。`);
     }
-    if (revisionsSinceLastGardening >= 20) {
+    if (revisionsSinceLastGardening >= 15) {
       recommendations.push(`资料库自上次整理以来已累计 ${revisionsSinceLastGardening} 个修订版本，建议发起一次周期整理（Wiki Gardening）。`);
     }
+
+    const needsGardening =
+      revisionsSinceLastGardening >= 15
+      || similarHeadingGroups.length > 0
+      || bloatedDocs.length > 0
+      || duplicateHeadings.length > 0;
 
     return {
       projectId: project.id,
@@ -2339,6 +2494,9 @@ export class ProjectWikiVersionStore {
       brokenLinks,
       duplicateHeadings,
       staleDocs,
+      bloatedDocs,
+      similarHeadingGroups,
+      needsGardening,
       recommendations,
     };
   }

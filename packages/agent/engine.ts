@@ -233,6 +233,15 @@ import {
   type ProjectWikiSignalPriority,
 } from "./project-wiki-curator.ts";
 import {
+  DEFAULT_WIKI_GARDEN_COOLDOWN_MS,
+  DEFAULT_WIKI_GARDEN_DEBOUNCE_MS,
+  DEFAULT_WIKI_GARDEN_MIN_REVISIONS,
+  DEFAULT_WIKI_GARDEN_URGENT_COOLDOWN_MS,
+  gardenProjectWikiWithCompleter,
+  shouldAutoGardenProjectWiki,
+  type ProjectWikiGardeningRunResult,
+} from "./project-wiki-gardener.ts";
+import {
   SYSTEM_ASSISTANT_SETTING_KEY,
   buildSystemAssistantSyntheticAgent,
   mergeSystemAssistantSettingsPatch,
@@ -877,6 +886,9 @@ export class AgentEngine {
   private readonly curatingWikiProjectIds = new Set<string>();
   private readonly wikiCurationControllers = new Map<string, AbortController>();
   private readonly wikiCurationTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly gardeningWikiProjectIds = new Set<string>();
+  private readonly wikiGardeningControllers = new Map<string, AbortController>();
+  private readonly wikiGardeningTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingWikiBatchByProject = new Map<string, {
     matterIds: Set<string>;
     priority: ProjectWikiSignalPriority;
@@ -893,6 +905,12 @@ export class AgentEngine {
     debounceLowMs: DEFAULT_WIKI_DEBOUNCE_LOW_MS,
     cooldownMs: DEFAULT_WIKI_COOLDOWN_MS,
     maxBatchWaitMs: 30_000,
+  };
+  private wikiGardeningTiming = {
+    debounceMs: DEFAULT_WIKI_GARDEN_DEBOUNCE_MS,
+    cooldownMs: DEFAULT_WIKI_GARDEN_COOLDOWN_MS,
+    urgentCooldownMs: DEFAULT_WIKI_GARDEN_URGENT_COOLDOWN_MS,
+    minRevisions: DEFAULT_WIKI_GARDEN_MIN_REVISIONS,
   };
   private memoryJob?: NodeJS.Immediate;
   private closed = false;
@@ -4357,6 +4375,21 @@ export class AgentEngine {
       case "project_wiki_audit": {
         const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
         return this.store.wikiVersions.auditWikiHealth(this.store.orgWorkspaceRoot(project.orgId), project);
+      }
+      case "project_wiki_garden": {
+        const project = this.store.workspace.getProject(validation(args.projectId, "项目标识", 64));
+        const relativePath = typeof args.relativePath === "string" && args.relativePath.trim()
+          ? validation(args.relativePath, "文档路径", 2_048)
+          : undefined;
+        const force = args.force === true;
+        return this.runProjectWikiGardening(project.id, {
+          manual: true,
+          ...(relativePath ? { relativePath } : {}),
+          force,
+        }).then((result) => {
+          const audit = this.store.wikiVersions.auditWikiHealth(this.store.orgWorkspaceRoot(project.orgId), project);
+          return { ...result, audit };
+        });
       }
       case "project_wiki_resolve_proposal": {
         const actionId = validation(args.actionId, "提案标识", 128);
@@ -10849,8 +10882,11 @@ export class AgentEngine {
 
       const picked = healthy[attempt]!;
       const { agent, provider } = picked;
+      const firstAttemptCap = timeoutMs >= 60_000
+        ? Math.floor(timeoutMs * 0.6)
+        : Math.min(12_000, Math.floor(timeoutMs * 0.55));
       const attemptTimeoutMs = maxAttempts > 1 && attempt === 0
-        ? Math.min(remainingMs, Math.max(4_500, Math.min(12_000, Math.floor(timeoutMs * 0.55))))
+        ? Math.min(remainingMs, Math.max(4_500, firstAttemptCap))
         : remainingMs;
       const attemptController = new AbortController();
       const onParentAbort = () => attemptController.abort();
@@ -12274,7 +12310,7 @@ export class AgentEngine {
 
   private decorateProjectWithRuntimeMeta(project: TaskProject): TaskProject {
     const summary = extractProjectSummaryFromAgentsFile(this.store.orgWorkspaceRoot(project.orgId), project);
-    const wikiCurating = this.curatingWikiProjectIds.has(project.id);
+    const wikiCurating = this.curatingWikiProjectIds.has(project.id) || this.gardeningWikiProjectIds.has(project.id);
     const wikiRevision = this.projectWikiRevisionById.get(project.id);
     if (!summary && !wikiCurating && wikiRevision === undefined) return project;
     return {
@@ -12423,6 +12459,17 @@ export class AgentEngine {
     }
     this.curatingWikiProjectIds.delete(projectId);
     this.pendingWikiBatchByProject.delete(projectId);
+    const gTimer = this.wikiGardeningTimers.get(projectId);
+    if (gTimer) {
+      clearTimeout(gTimer);
+      this.wikiGardeningTimers.delete(projectId);
+    }
+    const gCtrl = this.wikiGardeningControllers.get(projectId);
+    if (gCtrl) {
+      gCtrl.abort();
+      this.wikiGardeningControllers.delete(projectId);
+    }
+    this.gardeningWikiProjectIds.delete(projectId);
   }
 
   private readProjectWikiCuratorState(projectId: string): ProjectWikiCuratorState {
@@ -12472,7 +12519,13 @@ export class AgentEngine {
       firstQueuedAt: prev?.firstQueuedAt ?? now,
     });
 
-    if (this.curatingWikiProjectIds.has(project.id)) {
+    const pendingGardenTimer = this.wikiGardeningTimers.get(project.id);
+    if (pendingGardenTimer) {
+      clearTimeout(pendingGardenTimer);
+      this.wikiGardeningTimers.delete(project.id);
+    }
+
+    if (this.curatingWikiProjectIds.has(project.id) || this.gardeningWikiProjectIds.has(project.id)) {
       return;
     }
 
@@ -12481,7 +12534,7 @@ export class AgentEngine {
 
   private armProjectWikiCurationTimer(projectId: string, now = Date.now()) {
     const batch = this.pendingWikiBatchByProject.get(projectId);
-    if (!batch || this.closed || this.curatingWikiProjectIds.has(projectId)) return;
+    if (!batch || this.closed || this.curatingWikiProjectIds.has(projectId) || this.gardeningWikiProjectIds.has(projectId)) return;
 
     const existingTimer = this.wikiCurationTimers.get(projectId);
     if (existingTimer) {
@@ -12860,6 +12913,211 @@ export class AgentEngine {
       if (this.wikiCurationControllers.get(project.id) === controller) {
         this.wikiCurationControllers.delete(project.id);
         this.curatingWikiProjectIds.delete(project.id);
+      }
+      if (!this.closed) {
+        this.publish(this.snapshot());
+        if (this.pendingWikiBatchByProject.has(project.id)) {
+          this.armProjectWikiCurationTimer(project.id, Date.now());
+        } else {
+          this.maybeScheduleProjectWikiGardening(project.id);
+        }
+      }
+    }
+  }
+
+  private maybeScheduleProjectWikiGardening(projectId: string, now = Date.now()) {
+    if (
+      this.closed
+      || this.curatingWikiProjectIds.has(projectId)
+      || this.gardeningWikiProjectIds.has(projectId)
+      || this.pendingWikiBatchByProject.has(projectId)
+      || this.wikiGardeningTimers.has(projectId)
+    ) {
+      return;
+    }
+    const settings = this.readSystemAssistantSettings();
+    if (!settings.autoCurateProjectWiki) return;
+    const project = this.store.workspace.findProject(projectId);
+    if (!project || project.archived) return;
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) return;
+
+    const orgWorkspaceDir = this.store.orgWorkspaceRoot(project.orgId);
+    const audit = this.store.wikiVersions.auditWikiHealth(orgWorkspaceDir, project, { now });
+    const state = this.readProjectWikiCuratorState(project.id);
+    const decision = shouldAutoGardenProjectWiki({
+      audit,
+      state,
+      now,
+      cooldownMs: this.wikiGardeningTiming.cooldownMs,
+      urgentCooldownMs: this.wikiGardeningTiming.urgentCooldownMs,
+      minRevisions: this.wikiGardeningTiming.minRevisions,
+    });
+    if (!decision.shouldGarden) return;
+
+    const timer = setTimeout(() => {
+      this.wikiGardeningTimers.delete(projectId);
+      if (this.closed || this.curatingWikiProjectIds.has(projectId) || this.pendingWikiBatchByProject.has(projectId)) {
+        return;
+      }
+      void this.runProjectWikiGardening(projectId, { manual: false }).catch(() => {
+        // Non-fatal background project wiki gardening
+      });
+    }, this.wikiGardeningTiming.debounceMs);
+    timer.unref?.();
+    this.wikiGardeningTimers.set(projectId, timer);
+  }
+
+  private async runProjectWikiGardening(
+    projectId: string,
+    opts: { manual: boolean; relativePath?: string; force?: boolean },
+  ): Promise<ProjectWikiGardeningRunResult> {
+    if (this.closed) {
+      return {
+        ok: false, changed: false, skipped: true, reason: "engine_closed",
+        writtenPaths: [], stagedPaths: [], mergedSections: 0, condensedSections: 0, removedSections: 0,
+        bytesBefore: 0, bytesAfter: 0,
+      };
+    }
+    const project = this.store.workspace.findProject(projectId);
+    if (!project || project.archived) {
+      return {
+        ok: false, changed: false, skipped: true, reason: "project_unavailable",
+        writtenPaths: [], stagedPaths: [], mergedSections: 0, condensedSections: 0, removedSections: 0,
+        bytesBefore: 0, bytesAfter: 0,
+      };
+    }
+    if (this.gardeningWikiProjectIds.has(project.id) || this.curatingWikiProjectIds.has(project.id)) {
+      if (opts.manual) {
+        throw new Error("资料库正在自动更新或整理中，请稍候再试。");
+      }
+      return {
+        ok: true, changed: false, skipped: true, reason: "already_busy",
+        writtenPaths: [], stagedPaths: [], mergedSections: 0, condensedSections: 0, removedSections: 0,
+        bytesBefore: 0, bytesAfter: 0,
+      };
+    }
+    if (!opts.manual) {
+      const settings = this.readSystemAssistantSettings();
+      if (!settings.autoCurateProjectWiki) {
+        return {
+          ok: true, changed: false, skipped: true, reason: "auto_curate_disabled",
+          writtenPaths: [], stagedPaths: [], mergedSections: 0, condensedSections: 0, removedSections: 0,
+          bytesBefore: 0, bytesAfter: 0,
+        };
+      }
+    }
+    const resolved = this.resolveSystemAssistantRuntimeForEngine();
+    if (!resolved.provider || !resolved.agent) {
+      if (opts.manual) {
+        throw new Error("尚未配置可用的系统助手模型，无法执行资料整理。");
+      }
+      return {
+        ok: false, changed: false, skipped: true, reason: "no_system_assistant_runtime",
+        writtenPaths: [], stagedPaths: [], mergedSections: 0, condensedSections: 0, removedSections: 0,
+        bytesBefore: 0, bytesAfter: 0,
+      };
+    }
+
+    const pendingTimer = this.wikiGardeningTimers.get(project.id);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.wikiGardeningTimers.delete(project.id);
+    }
+
+    const timeoutMs = opts.manual ? 120_000 : 90_000;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
+    timeout.unref?.();
+    this.gardeningWikiProjectIds.add(project.id);
+    this.wikiGardeningControllers.set(project.id, controller);
+    this.publish(this.snapshot());
+
+    try {
+      const now = Date.now();
+      const prevState = this.readProjectWikiCuratorState(project.id);
+      this.saveProjectWikiCuratorState(project.id, { ...prevState, lastGardenAttemptAt: now });
+
+      const result = await gardenProjectWikiWithCompleter(
+        (sys, usr, sig) => this.completeQuickExternalText(sys, usr, sig, undefined, { timeoutMs }),
+        {
+          orgWorkspaceDir: this.store.orgWorkspaceRoot(project.orgId),
+          project,
+          ...(opts.relativePath ? { relativePath: opts.relativePath } : {}),
+          force: opts.force ?? opts.manual,
+          maxDocs: opts.manual ? 4 : 2,
+          maxRoundsPerDoc: opts.manual ? 2 : 1,
+          signal: controller.signal,
+          versionStore: this.store.wikiVersions,
+          stageProposal: (proposal) => {
+            this.store.stagedActions.create({
+              ...(project.orgId ? { orgId: project.orgId } : {}),
+              actionType: "project_wiki_write",
+              title: `资料整理提案：${proposal.relativePath}`,
+              summary: boundText(proposal.reason, 180),
+              params: {
+                projectId: proposal.projectId,
+                relativePath: proposal.relativePath,
+                content: proposal.content,
+                reason: proposal.reason,
+                baseSeq: proposal.baseSeq,
+                unifiedDiff: proposal.unifiedDiff,
+                conflictedHeadings: proposal.conflictedHeadings,
+                source: "wiki_trust_guard",
+              },
+            });
+          },
+        },
+      );
+
+      if (result.ok) {
+        const latestState = this.readProjectWikiCuratorState(project.id);
+        this.saveProjectWikiCuratorState(project.id, {
+          ...latestState,
+          lastGardenedAt: now,
+          lastGardenAttemptAt: now,
+        });
+      }
+
+      if (result.stagedPaths.length > 0) {
+        this.markProjectWikiMutated(project.id, { publish: false });
+      }
+      if (result.writtenPaths.length > 0) {
+        try {
+          this.store.syncProjectWikiFts(project);
+        } catch {
+          // Best-effort FTS refresh
+        }
+        this.markProjectWikiMutated(project.id, { publish: false });
+        this.markWorkspaceSyncDirty();
+        this.store.audit.record({
+          category: "memory_governance",
+          action: "project_wiki_garden",
+          actorType: opts.manual ? "user" : "system",
+          actorId: opts.manual ? "user:manual_wiki_garden" : "system:project_wiki_gardener",
+          target: project.id,
+          riskLevel: "low",
+          outcome: "allowed",
+          detail: {
+            projectName: project.name,
+            manual: opts.manual,
+            writtenPaths: result.writtenPaths,
+            stagedPaths: result.stagedPaths,
+            mergedSections: result.mergedSections,
+            condensedSections: result.condensedSections,
+            removedSections: result.removedSections,
+            bytesBefore: result.bytesBefore,
+            bytesAfter: result.bytesAfter,
+            reason: result.reason,
+          },
+        });
+      }
+      return result;
+    } finally {
+      clearTimeout(timeout);
+      if (this.wikiGardeningControllers.get(project.id) === controller) {
+        this.wikiGardeningControllers.delete(project.id);
+        this.gardeningWikiProjectIds.delete(project.id);
       }
       if (!this.closed) {
         this.publish(this.snapshot());
@@ -22662,6 +22920,15 @@ export class AgentEngine {
     }
     this.wikiCurationControllers.clear();
     this.curatingWikiProjectIds.clear();
+    for (const timer of this.wikiGardeningTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.wikiGardeningTimers.clear();
+    for (const controller of this.wikiGardeningControllers.values()) {
+      controller.abort();
+    }
+    this.wikiGardeningControllers.clear();
+    this.gardeningWikiProjectIds.clear();
     this.pendingWikiBatchByProject.clear();
     this.lastWikiCurateAttemptByProject.clear();
     this.wikiWrittenTaskIds.clear();

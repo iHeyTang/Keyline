@@ -30,6 +30,21 @@ export interface WikiDiffRpcResponse {
   toRevision?: WikiRevisionRecord;
 }
 
+interface WikiGardenRpcResponse {
+  ok: boolean;
+  changed: boolean;
+  skipped: boolean;
+  reason: string;
+  writtenPaths: string[];
+  stagedPaths: string[];
+  mergedSections: number;
+  condensedSections: number;
+  removedSections: number;
+  bytesBefore: number;
+  bytesAfter: number;
+  audit?: WikiHealthAuditReport;
+}
+
 export function formatWikiActorLabel(
   actorType: WikiActorType,
   tr: ReturnType<typeof useI18n>["tr"],
@@ -125,6 +140,8 @@ export function ProjectWikiHistoryDrawer({
   } | null>(null);
   const [auditReport, setAuditReport] = useState<WikiHealthAuditReport | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
+  const [gardening, setGardening] = useState(false);
+  const [gardenNotice, setGardenNotice] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const drawerContextKey = `${project.id}\u0000${matterId ?? ""}\u0000${scope}\u0000${scope === "file" ? (activeRelativePath ?? "") : ""}`;
@@ -161,6 +178,7 @@ export function ProjectWikiHistoryDrawer({
     setDiffData(null);
     setDiffLoading(false);
     setRollingBackSeq(null);
+    setGardenNotice(null);
     setErrorMsg(null);
   }, [drawerContextKey]);
 
@@ -225,6 +243,82 @@ export function ProjectWikiHistoryDrawer({
       }
     }
   }, [project.id]);
+
+  const handleGardenLibrary = useCallback(async () => {
+    const capturedProjectId = project.id;
+    setGardening(true);
+    setGardenNotice(null);
+    setErrorMsg(null);
+    try {
+      const res = await invoke<WikiGardenRpcResponse>("agent_workspace_rpc", {
+        method: "project_wiki_garden",
+        args: { projectId: capturedProjectId, force: true },
+      });
+      if (!mountedRef.current || projectIdRef.current !== capturedProjectId) return;
+      if (res.audit) {
+        setAuditReport(res.audit);
+      } else {
+        void loadAudit();
+      }
+      if (res.changed) {
+        const savedKb = Math.max(0, (res.bytesBefore - res.bytesAfter) / 1024);
+        if (res.writtenPaths.length > 0) {
+          setGardenNotice(
+            savedKb >= 0.5
+              ? tr(
+                  "已整理 {docs} 篇文档（合并 {merged} 节、精简 {condensed} 节、清理 {removed} 节，净减 {kb} KB），可在「修订历史」随时回滚。",
+                  "Gardened {docs} doc(s) ({merged} merged, {condensed} condensed, {removed} removed, -{kb} KB). Revert anytime in History.",
+                  {
+                    docs: res.writtenPaths.length,
+                    merged: res.mergedSections,
+                    condensed: res.condensedSections,
+                    removed: res.removedSections,
+                    kb: savedKb.toFixed(1),
+                  },
+                )
+              : tr(
+                  "已整理 {docs} 篇文档（合并 {merged} 节、精简 {condensed} 节、清理 {removed} 节），可在「修订历史」随时回滚。",
+                  "Gardened {docs} doc(s) ({merged} merged, {condensed} condensed, {removed} removed). Revert anytime in History.",
+                  {
+                    docs: res.writtenPaths.length,
+                    merged: res.mergedSections,
+                    condensed: res.condensedSections,
+                    removed: res.removedSections,
+                  },
+                ),
+          );
+        } else if (res.stagedPaths.length > 0) {
+          setGardenNotice(
+            tr(
+              "已为 {docs} 篇受保护文档生成整理提案，请前往待审提案确认。",
+              "Staged gardening proposals for {docs} protected doc(s) for review.",
+              { docs: res.stagedPaths.length },
+            ),
+          );
+        }
+        onRestored();
+      } else {
+        setGardenNotice(
+          tr(
+            "当前资料库结构已较清晰，本次无需改动。",
+            "Library is already clean; no changes needed.",
+          ),
+        );
+      }
+    } catch (err) {
+      if (!mountedRef.current || projectIdRef.current !== capturedProjectId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMsg(
+        /Unknown method:\s*project_wiki_garden/i.test(msg)
+          ? tr("当前桌面端版本暂不支持资料整理，请先更新桌面端。", "This desktop version does not support Wiki Gardening yet.")
+          : msg,
+      );
+    } finally {
+      if (mountedRef.current && projectIdRef.current === capturedProjectId) {
+        setGardening(false);
+      }
+    }
+  }, [loadAudit, onRestored, project.id, tr]);
 
   useEffect(() => {
     if (tab === "history") {
@@ -621,14 +715,18 @@ export function ProjectWikiHistoryDrawer({
                   <span>{tr("总版本", "Revisions")}</span>
                 </div>
                 <div className="pw-audit-metric">
-                  <strong>{auditReport.lockedL3Docs}</strong>
-                  <span>{tr("受保护文档", "Protected Docs")}</span>
+                  <strong>{auditReport.revisionsSinceLastGardening}</strong>
+                  <span>{tr("待整理修订", "Since Garden")}</span>
                 </div>
               </div>
 
+              {gardenNotice && (
+                <div className="pw-audit-ok">{gardenNotice}</div>
+              )}
+
               {auditReport.recommendations.length === 0 ? (
                 <div className="pw-audit-ok">
-                  {tr("资料库结构健康，未发现失效双链、重复主题或明显陈旧文档。", "Library looks healthy: no broken links, duplicate sections, or stale docs found.")}
+                  {tr("资料库结构健康，未发现失效双链、重复主题或明显膨胀文档。", "Library looks healthy: no broken links, duplicate sections, or bloated docs found.")}
                 </div>
               ) : (
                 <ul className="pw-audit-list">
@@ -636,6 +734,48 @@ export function ProjectWikiHistoryDrawer({
                     <li key={i}>{rec}</li>
                   ))}
                 </ul>
+              )}
+
+              {(auditReport.similarHeadingGroups?.length ?? 0) > 0 && (
+                <div className="pw-audit-group">
+                  <div className="pw-audit-group-title">{tr("文档内相似重复小节", "Similar Sections In Doc")}</div>
+                  {auditReport.similarHeadingGroups!.slice(0, 10).map((g, i) => (
+                    <div key={i} className="pw-audit-item">
+                      <button
+                        type="button"
+                        className="pw-rev-file-link"
+                        onClick={() => onSelectFile?.(g.relativePath)}
+                      >
+                        {g.relativePath}
+                      </button>
+                      <span>{g.headings.join(" / ")}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {(auditReport.bloatedDocs?.length ?? 0) > 0 && (
+                <div className="pw-audit-group">
+                  <div className="pw-audit-group-title">{tr("体积或结构偏大文档", "Bloated Docs")}</div>
+                  {auditReport.bloatedDocs!.slice(0, 8).map((d, i) => (
+                    <div key={i} className="pw-audit-item">
+                      <button
+                        type="button"
+                        className="pw-rev-file-link"
+                        onClick={() => onSelectFile?.(d.relativePath)}
+                      >
+                        {d.relativePath}
+                      </button>
+                      <span>
+                        {tr(
+                          "{kb} KB · {sections} 节 · {bullets} 条要点",
+                          "{kb} KB · {sections} sections · {bullets} bullets",
+                          { kb: (d.byteSize / 1024).toFixed(1), sections: d.sectionCount, bullets: d.bulletCount },
+                        )}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               )}
 
               {auditReport.brokenLinks.length > 0 && (
@@ -663,8 +803,23 @@ export function ProjectWikiHistoryDrawer({
               )}
 
               <div className="pw-audit-foot">
-                <Button variant="glass" size="small" onClick={() => { void loadAudit(); }}>
+                <Button
+                  variant="glass"
+                  size="small"
+                  disabled={gardening || auditLoading}
+                  onClick={() => { void loadAudit(); }}
+                >
                   {tr("重新巡检", "Re-audit")}
+                </Button>
+                <Button
+                  variant={auditReport.needsGardening ? "filled" : "glass"}
+                  size="small"
+                  disabled={gardening || auditLoading}
+                  onClick={() => { void handleGardenLibrary(); }}
+                >
+                  {gardening
+                    ? tr("整理中…", "Gardening…")
+                    : tr("立即整理", "Garden Now")}
                 </Button>
               </div>
             </div>
