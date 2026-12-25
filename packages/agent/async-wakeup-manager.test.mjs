@@ -573,3 +573,93 @@ test("AgentEngine + MCP integration: wakeup_watch tools, Matter status retention
   const promptLines = buildAutonomyProtocolLines({ mode: "matter_owner" });
   assert.ok(promptLines.some((l) => l.includes("wakeup_watch_create")));
 });
+
+test("defers Matter wakeup_watch triggers while same-partner run is active and discards on manual stop", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-wakeup-defer-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  engine.tickBackground = () => {};
+  const secretary = store.workspace.getSecretaryAgent();
+  const orgId = store.workspace.getActiveOrganizationId();
+  const matter = store.createBackgroundTask({
+    requestId: "wakeup-defer-matter-1",
+    orgId,
+    title: "运行中监听延迟入队验证",
+    text: "测试监听触发与活跃 run 并发时的去重延迟",
+    channelId: "channel:general",
+    ownerAgentId: secretary.id,
+    assigneeAgentId: secretary.id,
+    taskKind: "matter",
+  });
+
+  const runId1 = "run-wakeup-active-1";
+  engine.backgroundRuns.set(runId1, {
+    id: runId1,
+    assistantId: "asst-w1",
+    channelId: "channel:general",
+    agentId: secretary.id,
+    phase: "tool",
+    startedAt: Date.now(),
+    stopRequested: false,
+    backgroundTaskId: matter.id,
+    rootTaskId: matter.id,
+  });
+
+  const w1 = engine.asyncWakeups.create({
+    kind: "timer",
+    label: "运行中命中测试",
+    wakePrompt: "复查结果",
+    config: { delaySec: 3600 },
+    channelId: "channel:general",
+    agentId: secretary.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+  });
+
+  // Trigger while run is active -> must defer instead of enqueueing mid-run
+  engine.handle("wakeup_watch_trigger_now", { watchId: w1.watchId, note: "运行中提前命中" });
+  assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
+
+  // If the run is manually stopped, deferred watch wakeups are discarded cleanly
+  engine.backgroundRuns.delete(runId1);
+  assert.equal(engine.flushDeferredMatterAsyncWakeups(runId1, { discard: true }), false);
+  assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
+
+  // When a run finishes normally, a deferred watch trigger flushes cleanly into a single followup
+  const runId2 = "run-wakeup-active-2";
+  engine.backgroundRuns.set(runId2, {
+    id: runId2,
+    assistantId: "asst-w2",
+    channelId: "channel:general",
+    agentId: secretary.id,
+    phase: "tool",
+    startedAt: Date.now(),
+    stopRequested: false,
+    backgroundTaskId: matter.id,
+    rootTaskId: matter.id,
+  });
+  const w2 = engine.asyncWakeups.create({
+    kind: "timer",
+    label: "正常结束续跑测试",
+    wakePrompt: "继续推进下一阶段",
+    config: { delaySec: 3600 },
+    channelId: "channel:general",
+    agentId: secretary.id,
+    taskId: matter.id,
+    rootTaskId: matter.id,
+  });
+  engine.handle("wakeup_watch_trigger_now", { watchId: w2.watchId, note: "正常命中" });
+  assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
+
+  engine.backgroundRuns.delete(runId2);
+  assert.equal(engine.flushDeferredMatterAsyncWakeups(runId2, { deferTick: true }), true);
+  const followups = store.listFollowupsForMatter(matter.id, false);
+  assert.equal(followups.length, 1);
+  assert.ok(followups[0].text.includes("继续推进下一阶段"));
+});

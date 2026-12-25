@@ -966,8 +966,36 @@ export function formatApprovalTabLabel(
   return { kindLabel, shortKind, snippet, tabLabel, tooltip };
 }
 
+export function isSideChatChannelId(channelId?: string | null): boolean {
+  return Boolean(channelId && channelId.startsWith("sidechat:"));
+}
+
+export function resolveApprovalSideChatParentTaskId(
+  approval?: Pick<ApprovalRequest, "channelId" | "rootTaskId" | "detail"> | null,
+  channelsById?: ReadonlyMap<string, Pick<Channel, "id" | "parentTaskId">>,
+): string | undefined {
+  if (!approval || approval.rootTaskId) return undefined;
+  const fromDetail = typeof approval.detail?.sideChatParentTaskId === "string" && approval.detail.sideChatParentTaskId.trim()
+    ? approval.detail.sideChatParentTaskId.trim()
+    : undefined;
+  if (fromDetail) return fromDetail;
+  if (approval.channelId && channelsById) {
+    const ch = channelsById.get(approval.channelId);
+    if (ch?.parentTaskId?.trim()) return ch.parentTaskId.trim();
+  }
+  return undefined;
+}
+
+export function isSideChatApproval(
+  approval?: Pick<ApprovalRequest, "channelId" | "rootTaskId" | "detail"> | null,
+  channelsById?: ReadonlyMap<string, Pick<Channel, "id" | "parentTaskId">>,
+): boolean {
+  if (!approval || approval.rootTaskId) return false;
+  return isSideChatChannelId(approval.channelId) || Boolean(resolveApprovalSideChatParentTaskId(approval, channelsById));
+}
+
 /**
- * Pending approvals belonging strictly to a direct/external/topic chat conversation.
+ * Pending approvals belonging strictly to a direct/external/topic/sidechat conversation.
  * Excludes task-bound approvals (`rootTaskId`), whose native home is that task's thread.
  */
 export function selectChannelPendingApprovals(
@@ -996,6 +1024,8 @@ export function selectMatterPendingApprovals(
 /**
  * Count chat-level pending approvals grouped by channelId so partner/channel rows
  * in the sidebar can surface an unobtrusive waiting indicator.
+ * Task-attached Side Chat channels (`sidechat:*`) are excluded because they belong
+ * to their parent Task, never to global Partner chats.
  */
 export function countPendingChatApprovalsByChannel(
   approvals: readonly ApprovalRequest[],
@@ -1003,17 +1033,19 @@ export function countPendingChatApprovalsByChannel(
   const counts = new Map<string, number>();
   for (const ap of approvals) {
     if (ap.status !== "pending" || ap.rootTaskId || !ap.channelId) continue;
+    if (isSideChatApproval(ap)) continue;
     counts.set(ap.channelId, (counts.get(ap.channelId) ?? 0) + 1);
   }
   return counts;
 }
 
-export type InboxSourceKind = "task" | "external_chat" | "topic_chat" | "partner_chat";
+export type InboxSourceKind = "task" | "side_chat" | "external_chat" | "topic_chat" | "partner_chat";
 
 export type InboxSourceTarget =
   | {
       type: "task";
       rootTaskId: string;
+      sideChatChannelId?: string;
       approvalId?: string;
       documentId?: string;
     }
@@ -1071,6 +1103,42 @@ export function resolveInboxItemSource(
   const channel = channelId ? ctx.channelsById.get(channelId) : undefined;
   const actorAgentId = item.agentId ?? item.approval?.agentId ?? item.document?.authorAgentId ?? channel?.primaryAgentId;
   const agent = actorAgentId ? ctx.agentsById.get(actorAgentId) : undefined;
+
+  const sideChatParentTaskId = channel?.parentTaskId?.trim()
+    || resolveApprovalSideChatParentTaskId(item.approval, ctx.channelsById);
+  const isSideChat = Boolean(sideChatParentTaskId || isSideChatChannelId(channelId) || (channel && isSideChatChannelId(channel.id)));
+  if (isSideChat) {
+    const parentMatter = sideChatParentTaskId ? ctx.mattersById.get(sideChatParentTaskId) : undefined;
+    const matterName = parentMatter?.task.title?.trim();
+    const sideChatTitle = channel?.title?.trim()
+      || (typeof item.approval?.detail?.sideChatChannelTitle === "string"
+        ? item.approval.detail.sideChatChannelTitle.trim()
+        : "");
+    const displayContext = matterName || sideChatTitle || agent?.name || tr("侧边对话", "Side Chat");
+    const fullLabel = matterName
+      ? tr("侧边对话 · {name}", "Side Chat · {name}", { name: matterName })
+      : sideChatTitle
+        ? tr("侧边对话 · {name}", "Side Chat · {name}", { name: sideChatTitle })
+        : agent?.name
+          ? tr("侧边对话 · {name}", "Side Chat · {name}", { name: agent.name })
+          : tr("侧边对话", "Side Chat");
+    return {
+      kind: "side_chat",
+      typeLabel: tr("侧边对话", "Side Chat"),
+      name: displayContext,
+      fullLabel,
+      actionLabel: tr("前往侧边对话", "Open Side Chat"),
+      target: sideChatParentTaskId
+        ? {
+            type: "task",
+            rootTaskId: sideChatParentTaskId,
+            ...(channelId ? { sideChatChannelId: channelId } : {}),
+            ...(approvalId ? { approvalId } : {}),
+            ...(documentId ? { documentId } : {}),
+          }
+        : null,
+    };
+  }
 
   if (channel && isExternalChannel(channel)) {
     const ext = formatExternalChannelBadge(channel, ctx.externalChannelLinksById.get(channel.id));
@@ -1169,6 +1237,9 @@ const INBOX_KIND_PRIORITY: Record<InboxItemKind, number> = {
 
 function resolveGroupKey(item: InboxItem, source: InboxSourceMeta): string {
   if (source.target?.type === "task") {
+    if (source.target.sideChatChannelId) {
+      return `sidechat:${source.target.sideChatChannelId}`;
+    }
     return `task:${source.target.rootTaskId}`;
   }
   if (source.target?.type === "channel") {

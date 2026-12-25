@@ -1,7 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { Artifact } from "../../packages/agent/protocol.ts";
+import { formatArtifactProvenanceTooltip } from "../../packages/agent/media-provenance.ts";
 import { Button, Card, Modal, Tooltip } from "../../packages/ui/index.js";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { AgentFileGlyph } from "./AgentGlyph";
@@ -36,6 +37,7 @@ import {
   canOpenArtifactExternally,
   canSniffAsPlainText,
   computeInlineMediaLayout,
+  computeMediaGalleryRows,
   detectArtifactPreviewKind,
   extractZipEntryBytes,
   fileExtension,
@@ -48,13 +50,18 @@ import {
   parseDelimitedTable,
   parseTarArchive,
   parseZipDirectory,
+  partitionArtifactGallerySegments,
   pickSmartVideoPreviewTime,
   resolvePreviewTextForCopy,
+  supportsNativeVideoPoster as supportsNativeVideoPosterForPlatform,
   type ArtifactPreviewKind,
+  type MediaGalleryItemInput,
+  type MediaGalleryTileFit,
   type TarEntryInfo,
   type ZipEntryInfo,
 } from "./artifact-preview-model";
 import { copyTextToClipboard } from "../shared/clipboard-text";
+import { fileManagerName, shortRevealInFileManagerLabel, showInFileManagerLabel } from "../shared/platform-copy";
 import {
   parseDocxBytes,
   parseEmlBytes,
@@ -84,6 +91,8 @@ import {
 } from "./RichFileViewers";
 import { HTML_PREVIEW_MAX_BYTES } from "./html-preview-frame";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
+import { getFileViewerSubState, patchFileViewerSubState } from "./file-preview-scroll-store";
+import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
 import {
   findArtifactToolHandoff,
   openArtifactInTool,
@@ -100,13 +109,17 @@ import "../../packages/ui/tooltip.css";
 import "../../packages/ui/card.css";
 import "./agent-artifact.css";
 
-export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "size">;
+export type AgentArtifactFile = Pick<Artifact, "id" | "name" | "mimeType" | "size" | "mediaProvenance">;
 
 const TEXT_PREVIEW_BYTES = 256 * 1024;
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2, 0.5] as const;
 
 function supportsNativeVideoPoster(name: string): boolean {
-  return isTauri() && /\.(?:mp4|m4v|mov|3gp)$/i.test(name);
+  return supportsNativeVideoPosterForPlatform(
+    name,
+    typeof navigator !== "undefined" ? navigator.platform : "",
+    isTauri(),
+  );
 }
 
 interface MediaDimensions {
@@ -115,6 +128,47 @@ interface MediaDimensions {
 }
 
 const mediaDimensionsCache = new Map<string, MediaDimensions>();
+
+function sampleMediaFooterTone(
+  media: HTMLImageElement | HTMLVideoElement,
+  { width, height }: MediaDimensions,
+  fit?: MediaGalleryTileFit,
+) {
+  const { clientWidth, clientHeight } = media;
+  if (!width || !height || !clientWidth || !clientHeight) return "dark";
+
+  // Sample the visible bottom strip behind the overlay controls, matching contain or cover fit.
+  const isCover = fit === "exact" || fit === "cover-center" || fit === "cover-top";
+  const scale = isCover
+    ? Math.max(clientWidth / width, clientHeight / height)
+    : Math.min(clientWidth / width, clientHeight / height);
+  const drawnWidth = width * scale;
+  const drawnHeight = height * scale;
+  const stripHeight = Math.min(40, clientHeight);
+  const drawX = (clientWidth - drawnWidth) / 2;
+  const drawY = fit === "cover-top"
+    ? stripHeight - clientHeight
+    : stripHeight - (clientHeight + drawnHeight) / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = 24;
+  canvas.height = 8;
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  if (!context) return "dark";
+
+  try {
+    context.scale(canvas.width / clientWidth, canvas.height / stripHeight);
+    context.drawImage(media, drawX, drawY, drawnWidth, drawnHeight);
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let brightness = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      brightness += (0.2126 * data[i]! + 0.7152 * data[i + 1]! + 0.0722 * data[i + 2]!) * data[i + 3]! / 255;
+    }
+    return brightness / (canvas.width * canvas.height) >= 150 ? "light" : "dark";
+  } catch {
+    // Canvas readback is optional on webviews that restrict custom-scheme media.
+    return "dark";
+  }
+}
 
 function rememberMediaDimensions(id: string, width: number, height: number): MediaDimensions | null {
   if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return null;
@@ -632,7 +686,7 @@ function CloseGlyph() {
   );
 }
 
-function workspaceCommandPayload(target: WorkspaceFileTarget) {
+export function workspaceCommandPayload(target: WorkspaceFileTarget) {
   return {
     scope: target.scope,
     agentId: target.agentId ?? null,
@@ -640,11 +694,12 @@ function workspaceCommandPayload(target: WorkspaceFileTarget) {
     orgId: target.orgId ?? null,
     projectId: target.projectId ?? null,
     rootKey: target.rootKey ?? null,
+    rootPath: target.rootPath ?? null,
     relativePath: target.relativePath,
   };
 }
 
-function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFileTarget; compact?: boolean }) {
+export function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFileTarget; compact?: boolean }) {
   const { tr } = useI18n();
   const [busy, setBusy] = useState<"reveal" | "open" | "save" | null>(null);
   const [error, setError] = useState("");
@@ -656,7 +711,7 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
     try {
       await invoke("agent_workspace_reveal", workspaceCommandPayload(target));
     } catch (failure) {
-      setError(errorText(failure, tr("无法在访达中显示该文件。", "Unable to reveal this file in Finder.")));
+      setError(errorText(failure, tr("无法在{fm}中显示该文件。", "Unable to reveal this file in {fm}.", { fm: fileManagerName() })));
     } finally {
       setBusy(null);
     }
@@ -688,8 +743,8 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
 
   if (compact) {
     return <>
-      <Tooltip content={tr("在访达中显示", "Reveal in Finder")} placement="down" renderAnchor={(props) => (
-        <Button {...props} iconOnly variant="text" aria-label={tr("在访达中显示", "Reveal in Finder")} onClick={() => void revealInFinder()} disabled={busy !== null}>
+      <Tooltip content={showInFileManagerLabel()} placement="down" renderAnchor={(props) => (
+        <Button {...props} iconOnly variant="text" aria-label={showInFileManagerLabel()} onClick={() => void revealInFinder()} disabled={busy !== null}>
           <FolderGlyph />
         </Button>
       )} />
@@ -710,8 +765,8 @@ function WorkspaceFileActions({ target, compact = false }: { target: WorkspaceFi
   }
 
   return <>
-    <Button variant="glass" size="small" aria-label={tr("在访达中显示", "Reveal in Finder")} onClick={() => void revealInFinder()} disabled={busy !== null}>
-      <FolderGlyph />{busy === "reveal" ? tr("打开中…", "Opening…") : tr("访达显示", "Show in Finder")}
+    <Button variant="glass" size="small" aria-label={showInFileManagerLabel()} onClick={() => void revealInFinder()} disabled={busy !== null}>
+      <FolderGlyph />{busy === "reveal" ? tr("打开中…", "Opening…") : shortRevealInFileManagerLabel()}
     </Button>
     {canOpen && (
       <Button variant="glass" size="small" aria-label={tr("用系统应用打开", "Open with system app")} onClick={() => void openExternal()} disabled={busy !== null}>
@@ -926,6 +981,8 @@ function ArtifactVideoPlayer({
   poster,
   autoPlay = false,
   variant,
+  crossOrigin,
+  onPreviewFrame,
   onDimensions,
   onError,
 }: {
@@ -933,6 +990,8 @@ function ArtifactVideoPlayer({
   poster?: string;
   autoPlay?: boolean;
   variant: "inline" | "modal";
+  crossOrigin?: "anonymous";
+  onPreviewFrame?(video: HTMLVideoElement): void;
   onDimensions?(dims: MediaDimensions): void;
   onError(): void;
 }) {
@@ -984,7 +1043,7 @@ function ArtifactVideoPlayer({
     setBufferedEnd(0);
     setRateIndex(0);
     clearHideTimer();
-  }, [url, clearHideTimer]);
+  }, [url, crossOrigin, clearHideTimer]);
 
   useEffect(() => {
     if (!autoPlay || autoPlayedRef.current) return;
@@ -993,7 +1052,7 @@ function ArtifactVideoPlayer({
     autoPlayedRef.current = true;
     userInteractedRef.current = true;
     void el.play().catch(() => {});
-  }, [autoPlay, url]);
+  }, [autoPlay, url, crossOrigin]);
 
   useEffect(() => () => clearHideTimer(), [clearHideTimer]);
 
@@ -1024,7 +1083,7 @@ function ArtifactVideoPlayer({
       video?.removeEventListener("webkitbeginfullscreen", syncFullscreen);
       video?.removeEventListener("webkitendfullscreen", syncFullscreen);
     };
-  }, [url, revealControlsBriefly]);
+  }, [url, crossOrigin, revealControlsBriefly]);
 
   const syncDimensions = useCallback((el: HTMLVideoElement) => {
     if (el.videoWidth > 0 && el.videoHeight > 0) {
@@ -1211,9 +1270,10 @@ function ArtifactVideoPlayer({
       }}
     >
       <video
-        key={url}
+        key={`${url}:${crossOrigin ?? ""}`}
         ref={videoRef}
         className="agent-video-element"
+        crossOrigin={crossOrigin}
         src={url}
         poster={poster}
         autoPlay={autoPlay}
@@ -1245,7 +1305,13 @@ function ArtifactVideoPlayer({
             }
           }
         }}
-        onLoadedData={(e) => syncDimensions(e.currentTarget)}
+        onLoadedData={(e) => {
+          syncDimensions(e.currentTarget);
+          onPreviewFrame?.(e.currentTarget);
+        }}
+        onSeeked={(e) => {
+          if (e.currentTarget.paused) onPreviewFrame?.(e.currentTarget);
+        }}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d)) setDuration(d);
@@ -1260,7 +1326,8 @@ function ArtifactVideoPlayer({
           showingPreviewFrameRef.current = false;
           setPlaying(true);
         }}
-        onPause={() => {
+        onPause={(e) => {
+          if (e.currentTarget.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) onPreviewFrame?.(e.currentTarget);
           setPlaying(false);
           clearHideTimer();
           setPointerActive(false);
@@ -1488,15 +1555,26 @@ function ArtifactAudioPlayer({
   );
 }
 
+interface InlineMediaGalleryTileProps {
+  widthCss: string;
+  height: number;
+  fit: MediaGalleryTileFit;
+  marginInlineEnd?: string;
+}
+
 function InlineMediaArtifactCard({
   artifact,
   kind,
   active = false,
+  galleryTile,
+  onDimensionsChange,
   onOpenPreview,
 }: {
   artifact: AgentArtifactFile;
   kind: "video" | "audio" | "image";
   active?: boolean;
+  galleryTile?: InlineMediaGalleryTileProps;
+  onDimensionsChange?(artifactId: string, dims: MediaDimensions): void;
   onOpenPreview(artifact: AgentArtifactFile): void;
 }) {
   const { tr } = useI18n();
@@ -1507,6 +1585,9 @@ function InlineMediaArtifactCard({
   const [playingInline, setPlayingInline] = useState(false);
   const [posterFailed, setPosterFailed] = useState(false);
   const [posterLoaded, setPosterLoaded] = useState(false);
+  const [unsampleableSource, setUnsampleableSource] = useState<string>();
+  const [footer, setFooter] = useState<{ source: string; tone: "light" | "dark" }>();
+  const [saveError, setSaveError] = useState("");
   const showPosterCover = kind === "video" && Boolean(posterUrl) && !playingInline && !posterFailed;
 
   const { url, stage, error, handleMediaError } = useArtifactMediaSource(artifact, !showPosterCover);
@@ -1519,98 +1600,154 @@ function InlineMediaArtifactCard({
     setPlayingInline(false);
     setPosterFailed(false);
     setPosterLoaded(false);
+    setUnsampleableSource(undefined);
+    setFooter(undefined);
+    setSaveError("");
   }, [artifact.id]);
 
   const handleDimensions = useCallback((dims: MediaDimensions) => {
     const saved = rememberMediaDimensions(artifact.id, dims.width, dims.height);
-    if (saved) setDimensions(saved);
-  }, [artifact.id]);
+    if (saved) {
+      setDimensions(saved);
+      onDimensionsChange?.(artifact.id, saved);
+    }
+  }, [artifact.id, onDimensionsChange]);
 
   const mediaLayout = useMemo(
-    () => (dimensions && (kind === "video" || kind === "image")
+    () => (!galleryTile && dimensions && (kind === "video" || kind === "image")
       ? computeInlineMediaLayout(dimensions.width, dimensions.height, kind)
       : null),
-    [dimensions, kind],
+    [galleryTile, dimensions, kind],
   );
 
+  const visibleSource = showPosterCover ? posterUrl : url;
+  const overlayTone = stage !== "failed" && footer && (footer.source === visibleSource
+    || (url && posterLoaded && !posterFailed && footer.source === posterUrl)) ? footer.tone : undefined;
+  const visualActionsClass = `agent-media-bar-actions${overlayTone ? " keyline-action-capsule" : ""}`;
+
+  function mediaCrossOrigin(source: string): "anonymous" | undefined {
+    return source === unsampleableSource ? undefined : "anonymous";
+  }
+
+  function handleVisualLoad(element: HTMLImageElement | HTMLVideoElement, source: string) {
+    const dims = element instanceof HTMLImageElement
+      ? { width: element.naturalWidth, height: element.naturalHeight }
+      : { width: element.videoWidth, height: element.videoHeight };
+    if (!dims.width || !dims.height) return;
+    handleDimensions(dims);
+    const resolvedFit = galleryTile?.fit
+      ?? (kind === "video" || kind === "image"
+        ? computeInlineMediaLayout(dims.width, dims.height, kind)?.fit
+        : undefined);
+    setFooter({ source, tone: sampleMediaFooterTone(element, dims, resolvedFit) });
+  }
+
+  function handleVisualError(source: string, onError: () => void) {
+    // Preserve the normal media request when a webview rejects anonymous CORS mode.
+    if (source !== unsampleableSource) setUnsampleableSource(source);
+    else onError();
+  }
+
   if (kind === "video") {
-    const cardStyle: CSSProperties | undefined = mediaLayout
-      ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
-      : undefined;
-    const stageStyle: CSSProperties | undefined = mediaLayout
-      ? mediaLayout.exactFit
-        ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
-        : { height: `${mediaLayout.stageHeight}px` }
-      : undefined;
+    const cardStyle: CSSProperties | undefined = galleryTile
+      ? {
+          width: galleryTile.widthCss,
+          ...(galleryTile.marginInlineEnd ? { marginInlineEnd: galleryTile.marginInlineEnd } : undefined),
+        }
+      : mediaLayout
+        ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
+        : undefined;
+    const stageStyle: CSSProperties | undefined = galleryTile
+      ? { height: `${galleryTile.height}px` }
+      : mediaLayout
+        ? mediaLayout.exactFit
+          ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
+          : { height: `${mediaLayout.stageHeight}px` }
+        : undefined;
+    const isSized = Boolean(galleryTile || mediaLayout);
+    const showPosterBackdrop = galleryTile
+      ? galleryTile.fit === "contain"
+      : Boolean(mediaLayout && !mediaLayout.exactFit);
 
     return (
-      <Card className="agent-media-card" data-media="video" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={cardStyle}>
-        <div className="agent-media-stage" data-sized={Boolean(mediaLayout) || undefined} style={stageStyle}>
-          {showPosterCover && posterUrl ? (
-            <button
-              type="button"
-              className="agent-media-poster-stage"
-              aria-label={tr("播放视频 {name}", "Play video {name}", { name: artifact.name })}
-              onClick={() => setPlayingInline(true)}
-            >
-              {posterLoaded && mediaLayout && !mediaLayout.exactFit && (
+      <Card
+        className="agent-media-card"
+        data-media="video"
+        data-active={active ? "true" : undefined}
+        data-sized={isSized || undefined}
+        data-gallery-tile={galleryTile ? "true" : undefined}
+        data-gallery-fit={galleryTile?.fit}
+        style={cardStyle}
+      >
+        <div className="agent-media-visual" data-footer-tone={overlayTone}>
+          <div className="agent-media-stage" data-sized={isSized || undefined} style={stageStyle}>
+            {showPosterCover && posterUrl ? (
+              <button
+                type="button"
+                className="agent-media-poster-stage"
+                aria-label={tr("播放视频 {name}", "Play video {name}", { name: artifact.name })}
+                onClick={() => setPlayingInline(true)}
+              >
+                {posterLoaded && showPosterBackdrop && (
+                  <img
+                    className="agent-media-poster-backdrop"
+                    src={posterUrl}
+                    alt=""
+                    aria-hidden="true"
+                  />
+                )}
                 <img
-                  className="agent-media-poster-backdrop"
+                  key={`${posterUrl}:${mediaCrossOrigin(posterUrl) ?? ""}`}
+                  className="agent-media-poster-img"
+                  data-loaded={posterLoaded || undefined}
+                  crossOrigin={mediaCrossOrigin(posterUrl)}
                   src={posterUrl}
-                  alt=""
-                  aria-hidden="true"
+                  alt={artifact.name}
+                  onLoad={(e) => {
+                    setPosterLoaded(true);
+                    handleVisualLoad(e.currentTarget, posterUrl);
+                  }}
+                  onError={() => handleVisualError(posterUrl, () => setPosterFailed(true))}
                 />
-              )}
-              <img
-                key={posterUrl}
-                className="agent-media-poster-img"
-                data-loaded={posterLoaded || undefined}
-                src={posterUrl}
-                alt={artifact.name}
-                onLoad={(e) => {
-                  const el = e.currentTarget;
-                  setPosterLoaded(true);
-                  if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                    handleDimensions({ width: el.naturalWidth, height: el.naturalHeight });
-                  }
-                }}
-                onError={() => setPosterFailed(true)}
+                <span className="agent-video-center-play" aria-hidden="true">
+                  <PlayGlyph size={15} />
+                </span>
+              </button>
+            ) : url && stage !== "failed" ? (
+              <ArtifactVideoPlayer
+                url={url}
+                poster={!posterFailed ? posterUrl : undefined}
+                autoPlay={playingInline}
+                variant="inline"
+                crossOrigin={mediaCrossOrigin(url)}
+                onPreviewFrame={(video) => handleVisualLoad(video, url)}
+                onDimensions={handleDimensions}
+                onError={() => handleVisualError(url, handleMediaError)}
               />
-              <span className="agent-video-center-play" aria-hidden="true">
-                <PlayGlyph size={15} />
+            ) : stage === "failed" ? (
+              <button type="button" className="agent-media-fallback" onClick={() => onOpenPreview(artifact)}>
+                <FileMark file={artifact} />
+                <span>{error || tr("内嵌播放器暂不支持该编码，点击打开预览或用系统应用播放", "This codec is not supported by the built-in player. Click to preview or play in a system app")}</span>
+              </button>
+            ) : (
+              <div className="agent-media-loading" role="status">{tr("正在加载视频预览…", "Loading video preview…")}</div>
+            )}
+          </div>
+          <div className="agent-media-bar">
+            <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
+              <FileMark file={artifact} />
+              <span className="agent-file-meta">
+                <strong title={artifact.name}>{artifact.name}</strong>
+                <small title={formatArtifactProvenanceTooltip(artifact.mediaProvenance, tr)}>{formatArtifactDetails(artifact)}</small>
               </span>
             </button>
-          ) : url && stage !== "failed" ? (
-            <ArtifactVideoPlayer
-              url={url}
-              poster={!posterFailed ? posterUrl : undefined}
-              autoPlay={playingInline}
-              variant="inline"
-              onDimensions={handleDimensions}
-              onError={handleMediaError}
-            />
-          ) : stage === "failed" ? (
-            <button type="button" className="agent-media-fallback" onClick={() => onOpenPreview(artifact)}>
-              <FileMark file={artifact} />
-              <span>{error || tr("内嵌播放器暂不支持该编码，点击打开预览或用系统应用播放", "This codec is not supported by the built-in player. Click to preview or play in a system app")}</span>
-            </button>
-          ) : (
-            <div className="agent-media-loading" role="status">{tr("正在加载视频预览…", "Loading video preview…")}</div>
-          )}
-        </div>
-        <div className="agent-media-bar">
-          <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
-            <FileMark file={artifact} />
-            <span className="agent-file-meta">
-              <strong title={artifact.name}>{artifact.name}</strong>
-              <small>{formatArtifactDetails(artifact)}</small>
-            </span>
-          </button>
-          <div className="agent-media-bar-actions">
-            <CopyArtifactFile file={artifact} compact />
-            <SaveArtifact file={artifact} compact />
+            <div className={visualActionsClass}>
+              <CopyArtifactFile file={artifact} compact />
+              <SaveArtifact file={artifact} compact onError={setSaveError} />
+            </div>
           </div>
         </div>
+        {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
       </Card>
     );
   }
@@ -1623,7 +1760,7 @@ function InlineMediaArtifactCard({
             <FileMark file={artifact} />
             <span className="agent-file-meta">
               <strong title={artifact.name}>{artifact.name}</strong>
-              <small>{formatArtifactDetails(artifact)}</small>
+              <small title={formatArtifactProvenanceTooltip(artifact.mediaProvenance, tr)}>{formatArtifactDetails(artifact)}</small>
             </span>
           </button>
           <div className="agent-media-bar-actions">
@@ -1651,58 +1788,75 @@ function InlineMediaArtifactCard({
   }
 
   // Image inline thumbnail card
-  const imageCardStyle: CSSProperties | undefined = mediaLayout
-    ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
-    : undefined;
-  const imageStageStyle: CSSProperties | undefined = mediaLayout
-    ? mediaLayout.exactFit
-      ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
-      : { height: `${mediaLayout.stageHeight}px` }
-    : undefined;
+  const imageCardStyle: CSSProperties | undefined = galleryTile
+    ? {
+        width: galleryTile.widthCss,
+        ...(galleryTile.marginInlineEnd ? { marginInlineEnd: galleryTile.marginInlineEnd } : undefined),
+      }
+    : mediaLayout
+      ? { width: `min(100%, ${mediaLayout.cardWidth}px)` }
+      : undefined;
+  const imageStageStyle: CSSProperties | undefined = galleryTile
+    ? { height: `${galleryTile.height}px` }
+    : mediaLayout
+      ? mediaLayout.exactFit
+        ? { aspectRatio: mediaLayout.aspectRatio, maxHeight: `${mediaLayout.stageHeight}px` }
+        : { height: `${mediaLayout.stageHeight}px` }
+      : undefined;
+  const imageIsSized = Boolean(galleryTile || mediaLayout);
+  const imageFit = galleryTile?.fit ?? mediaLayout?.fit;
 
   return (
-    <Card className="agent-media-card" data-media="image" data-active={active ? "true" : undefined} data-sized={Boolean(mediaLayout) || undefined} style={imageCardStyle}>
-      <button
-        type="button"
-        className="agent-image-inline-stage"
-        data-sized={Boolean(mediaLayout) || undefined}
-        style={imageStageStyle}
-        aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
-        onClick={() => onOpenPreview(artifact)}
-      >
-        {url && stage !== "failed" ? (
-          <img
-            key={url}
-            className="agent-media-image"
-            src={url}
-            alt={artifact.name}
-            onLoad={(e) => {
-              const el = e.currentTarget;
-              if (el.naturalWidth > 0 && el.naturalHeight > 0) {
-                handleDimensions({ width: el.naturalWidth, height: el.naturalHeight });
-              }
-            }}
-            onError={handleMediaError}
-          />
-        ) : stage === "failed" ? (
-          <span className="agent-media-fallback-inline">{error || tr("点击查看图片", "Click to view image")}</span>
-        ) : (
-          <span className="agent-media-loading-compact" role="status">{tr("正在加载图片…", "Loading image…")}</span>
-        )}
-      </button>
-      <div className="agent-media-bar">
-        <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
-          <span className="agent-file-meta">
-            <strong title={artifact.name}>{artifact.name}</strong>
-            <small>{formatArtifactDetails(artifact)}</small>
-          </span>
+    <Card
+      className="agent-media-card"
+      data-media="image"
+      data-active={active ? "true" : undefined}
+      data-sized={imageIsSized || undefined}
+      data-gallery-tile={galleryTile ? "true" : undefined}
+      data-gallery-fit={galleryTile?.fit}
+      data-media-fit={imageFit}
+      style={imageCardStyle}
+    >
+      <div className="agent-media-visual" data-footer-tone={overlayTone}>
+        <button
+          type="button"
+          className="agent-image-inline-stage"
+          data-sized={imageIsSized || undefined}
+          style={imageStageStyle}
+          aria-label={tr("预览图片 {name}", "Preview image {name}", { name: artifact.name })}
+          onClick={() => onOpenPreview(artifact)}
+        >
+          {url && stage !== "failed" ? (
+            <img
+              key={`${url}:${mediaCrossOrigin(url) ?? ""}`}
+              className="agent-media-image"
+              crossOrigin={mediaCrossOrigin(url)}
+              src={url}
+              alt={artifact.name}
+              onLoad={(e) => handleVisualLoad(e.currentTarget, url)}
+              onError={() => handleVisualError(url, handleMediaError)}
+            />
+          ) : stage === "failed" ? (
+            <span className="agent-media-fallback-inline">{error || tr("点击查看图片", "Click to view image")}</span>
+          ) : (
+            <span className="agent-media-loading-compact" role="status">{tr("正在加载图片…", "Loading image…")}</span>
+          )}
         </button>
-        <div className="agent-media-bar-actions">
-          <ArtifactExtensionButton artifact={artifact} />
-          <CopyArtifactFile file={artifact} compact />
-          <SaveArtifact file={artifact} compact />
+        <div className="agent-media-bar">
+          <button type="button" className="agent-media-bar-open" onClick={() => onOpenPreview(artifact)}>
+            <span className="agent-file-meta">
+              <strong title={artifact.name}>{artifact.name}</strong>
+              <small title={formatArtifactProvenanceTooltip(artifact.mediaProvenance, tr)}>{formatArtifactDetails(artifact)}</small>
+            </span>
+          </button>
+          <div className={visualActionsClass}>
+            <ArtifactExtensionButton artifact={artifact} />
+            <CopyArtifactFile file={artifact} compact />
+            <SaveArtifact file={artifact} compact onError={setSaveError} />
+          </div>
         </div>
       </div>
+      {saveError && <p className="agent-file-save-error keyline-error-text" role="alert">{saveError}</p>}
     </Card>
   );
 }
@@ -1761,6 +1915,188 @@ function ArtifactExtensionButton({ artifact }: { artifact: AgentArtifactFile }) 
         </StreamCardAction>
       )}
     />
+  );
+}
+
+const MEDIA_GALLERY_GAP = 8;
+const MEDIA_GALLERY_FALLBACK_WIDTH = 704;
+
+function AgentMediaGallery({
+  items,
+  isActive,
+  onOpenPreview,
+}: {
+  items: { artifact: AgentArtifactFile; kind: "image" | "video" }[];
+  isActive?: (artifactId: string) => boolean;
+  onOpenPreview(artifact: AgentArtifactFile): void;
+}) {
+  const galleryRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(MEDIA_GALLERY_FALLBACK_WIDTH);
+  const [dimsById, setDimsById] = useState<Record<string, MediaDimensions>>(() => {
+    const initial: Record<string, MediaDimensions> = {};
+    for (const item of items) {
+      const cached = mediaDimensionsCache.get(item.artifact.id);
+      if (cached) initial[item.artifact.id] = cached;
+    }
+    return initial;
+  });
+
+  useEffect(() => {
+    setDimsById((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const item of items) {
+        if (!next[item.artifact.id]) {
+          const cached = mediaDimensionsCache.get(item.artifact.id);
+          if (cached) {
+            next[item.artifact.id] = cached;
+            changed = true;
+          }
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [items]);
+
+  useLayoutEffect(() => {
+    const el = galleryRef.current;
+    if (!el) return;
+    const measure = (rawWidth: number) => {
+      const floored = Math.floor(rawWidth);
+      if (floored > 0) {
+        setContainerWidth((prev) => (Math.abs(prev - floored) >= 1 ? floored : prev));
+      }
+    };
+    measure(el.getBoundingClientRect().width);
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      measure(entry.contentRect.width);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  const handleTileDimensions = useCallback((artifactId: string, dims: MediaDimensions) => {
+    setDimsById((prev) => {
+      const existing = prev[artifactId];
+      if (existing && existing.width === dims.width && existing.height === dims.height) {
+        return prev;
+      }
+      return { ...prev, [artifactId]: dims };
+    });
+  }, []);
+
+  const tilePropsById = useMemo(() => {
+    const inputs: MediaGalleryItemInput[] = items.map((item) => {
+      const dims = dimsById[item.artifact.id] ?? mediaDimensionsCache.get(item.artifact.id);
+      return {
+        id: item.artifact.id,
+        kind: item.kind,
+        width: dims?.width ?? null,
+        height: dims?.height ?? null,
+      };
+    });
+    const rows = computeMediaGalleryRows(inputs, containerWidth, { gap: MEDIA_GALLERY_GAP });
+    const map = new Map<string, InlineMediaGalleryTileProps>();
+
+    rows.forEach((row, rowIndex) => {
+      const count = row.items.length;
+      const ratioSum = row.items.reduce((sum, tile) => sum + tile.effectiveRatio, 0);
+      const gapTotal = MEDIA_GALLERY_GAP * Math.max(0, count - 1);
+      const rowUsedWidth = row.items.reduce((sum, tile) => sum + tile.width, 0) + gapTotal;
+      const isLastRow = rowIndex === rows.length - 1;
+
+      row.items.forEach((tile, tileIndex) => {
+        let widthCss: string;
+        if (row.justified) {
+          if (count === 1) {
+            widthCss = "calc(100% - 1px)";
+          } else {
+            const share = Math.floor((tile.effectiveRatio / ratioSum) * 1_000_000) / 1_000_000;
+            widthCss = `calc((100% - ${gapTotal + 1}px) * ${share})`;
+          }
+        } else {
+          widthCss = `min(100%, ${tile.width}px)`;
+        }
+
+        const marginInlineEnd = (!row.justified && !isLastRow && tileIndex === count - 1)
+          ? `${Math.max(0, Math.floor(containerWidth) - rowUsedWidth)}px`
+          : undefined;
+
+        map.set(tile.id, {
+          widthCss,
+          height: row.height,
+          fit: tile.fit,
+          marginInlineEnd,
+        });
+      });
+    });
+
+    return map;
+  }, [items, dimsById, containerWidth]);
+
+  return (
+    <div ref={galleryRef} className="agent-media-gallery">
+      {items.map((entry) => (
+        <InlineMediaArtifactCard
+          key={entry.artifact.id}
+          artifact={entry.artifact}
+          kind={entry.kind}
+          active={isActive ? isActive(entry.artifact.id) : false}
+          galleryTile={tilePropsById.get(entry.artifact.id)}
+          onDimensionsChange={handleTileDimensions}
+          onOpenPreview={onOpenPreview}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function AgentArtifactList<T extends AgentArtifactFile = AgentArtifactFile>({
+  artifacts,
+  onOpenPreview,
+  inlineMedia = true,
+  isActive,
+}: {
+  artifacts: readonly T[];
+  onOpenPreview(artifact: NoInfer<T>): void;
+  inlineMedia?: boolean;
+  isActive?: (artifactId: string) => boolean;
+}) {
+  const segments = useMemo(
+    () => partitionArtifactGallerySegments(artifacts, inlineMedia),
+    [artifacts, inlineMedia],
+  );
+  const handleOpenPreview = useCallback(
+    (artifact: AgentArtifactFile) => onOpenPreview(artifact as T),
+    [onOpenPreview],
+  );
+
+  if (artifacts.length === 0) return null;
+
+  return (
+    <div className="agent-artifacts">
+      {segments.map((segment) => (
+        segment.type === "gallery" ? (
+          <AgentMediaGallery
+            key={`gallery:${segment.items[0]!.artifact.id}`}
+            items={segment.items}
+            isActive={isActive}
+            onOpenPreview={handleOpenPreview}
+          />
+        ) : (
+          <AgentArtifactCard
+            key={segment.artifact.id}
+            artifact={segment.artifact}
+            inlineMedia={inlineMedia}
+            active={isActive ? isActive(segment.artifact.id) : false}
+            onOpenPreview={handleOpenPreview}
+          />
+        )
+      ))}
+    </div>
   );
 }
 
@@ -1832,6 +2168,8 @@ interface PreviewProps {
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
 }
 
 export function AgentArtifactPreview({
@@ -1840,11 +2178,16 @@ export function AgentArtifactPreview({
   leadingAction,
   onClose,
   onOpenLink,
+  scrollScopeKey,
+  scrollVisible = true,
 }: PreviewProps) {
   return (
     <FilePreviewCore
       key={`artifact:${artifact.id}`}
       cacheKey={`artifact:${artifact.id}`}
+      scrollIdentity={`artifact:${artifact.id}`}
+      scrollScopeKey={scrollScopeKey}
+      scrollVisible={scrollVisible}
       file={artifact}
       compact={compact}
       leadingAction={leadingAction}
@@ -1877,14 +2220,19 @@ export function WorkspaceFilePreview({
   leadingAction,
   onClose,
   onOpenLink,
+  scrollScopeKey,
+  scrollVisible = true,
 }: {
   target: WorkspaceFileTarget;
   compact?: boolean;
   leadingAction?: ReactNode;
   onClose?: () => void;
   onOpenLink(href: string): void;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
 }) {
-  const key = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.relativePath}:${target.updatedAt ?? 0}`;
+  const scrollIdentity = `ws:${target.scope}:${target.agentId ?? ""}:${target.taskId ?? ""}:${target.orgId ?? ""}:${target.projectId ?? ""}:${target.rootKey ?? ""}:${target.rootPath ?? ""}:${target.relativePath}`;
+  const key = `${scrollIdentity}:${target.updatedAt ?? 0}`;
   const file = useMemo<AgentArtifactFile>(() => ({
     id: key,
     name: target.name,
@@ -1897,6 +2245,9 @@ export function WorkspaceFilePreview({
     <FilePreviewCore
       key={key}
       cacheKey={key}
+      scrollIdentity={scrollIdentity}
+      scrollScopeKey={scrollScopeKey}
+      scrollVisible={scrollVisible}
       file={file}
       compact={compact}
       leadingAction={leadingAction}
@@ -2390,6 +2741,9 @@ export function DraftAttachmentPreviewModal({
 
 function FilePreviewCore({
   cacheKey,
+  scrollIdentity,
+  scrollScopeKey,
+  scrollVisible = true,
   file,
   compact = false,
   leadingAction,
@@ -2406,6 +2760,9 @@ function FilePreviewCore({
   onOpenLink,
 }: {
   cacheKey: string;
+  scrollIdentity?: string;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
   file: AgentArtifactFile;
   compact?: boolean;
   leadingAction?: ReactNode;
@@ -2422,13 +2779,24 @@ function FilePreviewCore({
   onOpenLink(href: string): void;
 }) {
   const { tr } = useI18n();
+  const fileViewScopeKey = scrollScopeKey ? `${scrollScopeKey}::${scrollIdentity ?? cacheKey}` : null;
   const [preview, setPreview] = useState<PreviewState>();
   const [retry, setRetry] = useState(0);
-  const [htmlViewMode, setHtmlViewMode] = useState<"render" | "source">("render");
-  const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">("table");
-  const [jsonViewMode, setJsonViewMode] = useState<"formatted" | "raw">("formatted");
-  const [rtfViewMode, setRtfViewMode] = useState<"render" | "raw">("render");
-  const [showDocRevisions, setShowDocRevisions] = useState(false);
+  const [htmlViewMode, setHtmlViewMode] = useState<"render" | "source">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.htmlViewMode : undefined) ?? "render"
+  ));
+  const [csvViewMode, setCsvViewMode] = useState<"table" | "raw">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.csvViewMode : undefined) ?? "table"
+  ));
+  const [jsonViewMode, setJsonViewMode] = useState<"formatted" | "raw">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.jsonViewMode : undefined) ?? "formatted"
+  ));
+  const [rtfViewMode, setRtfViewMode] = useState<"render" | "raw">(() => (
+    (fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey)?.rtfViewMode : undefined) ?? "render"
+  ));
+  const [showDocRevisions, setShowDocRevisions] = useState<boolean>(() => (
+    Boolean(fileViewScopeKey && getFileViewerSubState(fileViewScopeKey)?.showDocRevisions)
+  ));
   const [copyStatus, setCopyStatus] = useState<CopyTextStatus>("idle");
   const [copiedPartial, setCopiedPartial] = useState(false);
   const { name, mimeType, size } = file;
@@ -2460,11 +2828,49 @@ function FilePreviewCore({
 
   useEffect(() => {
     setMediaDimensions(mediaDimensionsCache.get(cacheKey) ?? null);
-    setShowDocRevisions(false);
-    setRtfViewMode("render");
-    setJsonViewMode("formatted");
+    const saved = fileViewScopeKey ? getFileViewerSubState(fileViewScopeKey) : null;
+    setHtmlViewMode(saved?.htmlViewMode ?? "render");
+    setCsvViewMode(saved?.csvViewMode ?? "table");
+    setShowDocRevisions(Boolean(saved?.showDocRevisions));
+    setRtfViewMode(saved?.rtfViewMode ?? "render");
+    setJsonViewMode(saved?.jsonViewMode ?? "formatted");
     resetCopyFeedback();
-  }, [cacheKey, resetCopyFeedback]);
+  }, [cacheKey, fileViewScopeKey, resetCopyFeedback]);
+
+  const selectHtmlViewMode = useCallback((next: "render" | "source") => {
+    setHtmlViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { htmlViewMode: next !== "render" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectCsvViewMode = useCallback((next: "table" | "raw") => {
+    setCsvViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { csvViewMode: next !== "table" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectJsonViewMode = useCallback((next: "formatted" | "raw") => {
+    setJsonViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { jsonViewMode: next !== "formatted" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectRtfViewMode = useCallback((next: "render" | "raw") => {
+    setRtfViewMode(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { rtfViewMode: next !== "render" ? next : undefined });
+    }
+  }, [fileViewScopeKey]);
+
+  const selectShowDocRevisions = useCallback((next: boolean) => {
+    setShowDocRevisions(next);
+    if (fileViewScopeKey) {
+      patchFileViewerSubState(fileViewScopeKey, { showDocRevisions: next ? true : undefined });
+    }
+  }, [fileViewScopeKey]);
 
   useEffect(() => () => {
     copyAbortRef.current?.abort();
@@ -2889,6 +3295,40 @@ function FilePreviewCore({
     || effectivePreview?.kind === "legacy-html"
     || (effectiveTextKind === "html" && effectivePreview?.kind === "text" && htmlViewMode === "render");
 
+  const contentViewVariant = effectiveTextKind === "html"
+    ? `html:${htmlViewMode}`
+    : effectiveTextKind === "csv"
+      ? `csv:${csvViewMode}`
+      : formattedJson
+        ? `json:${jsonViewMode}`
+        : effectivePreview?.kind === "rich-doc"
+          ? `doc:${rtfViewMode}:${showDocRevisions ? "rev" : "final"}`
+          : "default";
+  const contentPreviewReady = Boolean(
+    effectivePreview
+    && effectivePreview.kind !== "error"
+    && effectivePreview.kind !== "unsupported",
+  );
+  const contentScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileViewScopeKey && !isFullBleed && !isMediaStage
+      ? `${fileViewScopeKey}::content:${contentViewVariant}`
+      : null,
+    ready: contentPreviewReady,
+    visible: scrollVisible,
+  });
+  const csvTableVisible = Boolean(
+    effectivePreview?.kind === "text"
+    && effectiveTextKind === "csv"
+    && csvViewMode === "table"
+    && parsedCsv
+    && parsedCsv.headers.length > 0,
+  );
+  const csvWrapScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: fileViewScopeKey && csvTableVisible ? `${fileViewScopeKey}::csv-wrap` : null,
+    ready: csvTableVisible,
+    visible: scrollVisible,
+  });
+
   const unsupportedMessage = effectivePreview?.kind === "unsupported"
     ? effectivePreview.message
       || (effectivePreview.reason === "legacy-doc"
@@ -2925,7 +3365,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={!showDocRevisions}
                 className="agent-file-mode-tab"
-                onClick={() => setShowDocRevisions(false)}
+                onClick={() => selectShowDocRevisions(false)}
               >
                 {tr("最终稿", "Final")}
               </button>
@@ -2934,7 +3374,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={showDocRevisions}
                 className="agent-file-mode-tab"
-                onClick={() => setShowDocRevisions(true)}
+                onClick={() => selectShowDocRevisions(true)}
               >
                 {tr("修订", "Revisions")}
               </button>
@@ -2947,7 +3387,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={rtfViewMode === "render"}
                 className="agent-file-mode-tab"
-                onClick={() => setRtfViewMode("render")}
+                onClick={() => selectRtfViewMode("render")}
               >
                 {tr("排版", "Formatted")}
               </button>
@@ -2956,7 +3396,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={rtfViewMode === "raw"}
                 className="agent-file-mode-tab"
-                onClick={() => setRtfViewMode("raw")}
+                onClick={() => selectRtfViewMode("raw")}
               >
                 {tr("源码", "Source")}
               </button>
@@ -2969,7 +3409,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={htmlViewMode === "render"}
                 className="agent-file-mode-tab"
-                onClick={() => setHtmlViewMode("render")}
+                onClick={() => selectHtmlViewMode("render")}
               >
                 {compact ? tr("预览", "Preview") : tr("页面预览", "Page Preview")}
               </button>
@@ -2978,7 +3418,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={htmlViewMode === "source"}
                 className="agent-file-mode-tab"
-                onClick={() => setHtmlViewMode("source")}
+                onClick={() => selectHtmlViewMode("source")}
               >
                 {tr("源码", "Source")}
               </button>
@@ -2991,7 +3431,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={csvViewMode === "table"}
                 className="agent-file-mode-tab"
-                onClick={() => setCsvViewMode("table")}
+                onClick={() => selectCsvViewMode("table")}
               >
                 {tr("表格", "Table")}
               </button>
@@ -3000,7 +3440,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={csvViewMode === "raw"}
                 className="agent-file-mode-tab"
-                onClick={() => setCsvViewMode("raw")}
+                onClick={() => selectCsvViewMode("raw")}
               >
                 {tr("原文", "Raw")}
               </button>
@@ -3013,7 +3453,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={jsonViewMode === "formatted"}
                 className="agent-file-mode-tab"
-                onClick={() => setJsonViewMode("formatted")}
+                onClick={() => selectJsonViewMode("formatted")}
               >
                 {tr("格式化", "Formatted")}
               </button>
@@ -3022,7 +3462,7 @@ function FilePreviewCore({
                 role="tab"
                 aria-selected={jsonViewMode === "raw"}
                 className="agent-file-mode-tab"
-                onClick={() => setJsonViewMode("raw")}
+                onClick={() => selectJsonViewMode("raw")}
               >
                 {tr("原文", "Raw")}
               </button>
@@ -3067,6 +3507,7 @@ function FilePreviewCore({
         </div>
       </header>
       <div
+        ref={contentScrollRef}
         className="agent-file-content"
         data-image={isMediaStage || undefined}
         data-full-bleed={isFullBleed || undefined}
@@ -3115,7 +3556,7 @@ function FilePreviewCore({
               <FileTypeIcon kind="audio" />
             </div>
             <strong>{name}</strong>
-            <small>{formatArtifactDetails(file)}</small>
+            <small title={formatArtifactProvenanceTooltip(file.mediaProvenance, tr)}>{formatArtifactDetails(file)}</small>
             <div className="agent-file-audio-player">
               <ArtifactAudioPlayer url={effectivePreview.url} onError={mediaSource.handleMediaError} />
             </div>
@@ -3137,19 +3578,50 @@ function FilePreviewCore({
         ) : effectivePreview.kind === "legacy-html" ? (
           <SandboxedHtmlFrame className="agent-file-html-frame" mode="static" html={effectivePreview.html} title={name} />
         ) : effectivePreview.kind === "spreadsheet" ? (
-          <SpreadsheetView data={effectivePreview.data} />
+          <SpreadsheetView
+            data={effectivePreview.data}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "presentation" ? (
-          <PresentationView data={effectivePreview.data} onOpenLink={onOpenLink} />
+          <PresentationView
+            data={effectivePreview.data}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+          />
         ) : effectivePreview.kind === "epub" ? (
-          <EpubView data={effectivePreview.data} onOpenLink={onOpenLink} />
+          <EpubView
+            data={effectivePreview.data}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "email" ? (
-          <EmailView data={effectivePreview.data} />
+          <EmailView
+            data={effectivePreview.data}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "font" ? (
           <FontSpecimenView bytes={effectivePreview.bytes} name={name} />
         ) : effectivePreview.kind === "zip" ? (
-          <ArchiveExplorerView compact={compact} entries={zipEntries} extractEntry={extractZipEntry} onOpenLink={onOpenLink} />
+          <ArchiveExplorerView
+            compact={compact}
+            entries={zipEntries}
+            extractEntry={extractZipEntry}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : effectivePreview.kind === "tar" ? (
-          <ArchiveExplorerView compact={compact} entries={effectivePreview.entries} extractEntry={extractTarEntry} onOpenLink={onOpenLink} />
+          <ArchiveExplorerView
+            compact={compact}
+            entries={effectivePreview.entries}
+            extractEntry={extractTarEntry}
+            onOpenLink={onOpenLink}
+            scrollScopeKey={fileViewScopeKey ?? undefined}
+            scrollVisible={scrollVisible}
+          />
         ) : !effectivePreview.text ? (
           <p>{tr("文件为空。", "File is empty.")}</p>
         ) : effectiveTextKind === "html" && htmlViewMode === "render" ? (
@@ -3167,7 +3639,7 @@ function FilePreviewCore({
             />
           )
         ) : effectiveTextKind === "csv" && csvViewMode === "table" && parsedCsv && parsedCsv.headers.length > 0 ? (
-          <div className="agent-csv-wrap">
+          <div ref={csvWrapScrollRef} className="agent-csv-wrap">
             <table className="agent-csv-table">
               <thead>
                 <tr>

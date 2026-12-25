@@ -63,6 +63,7 @@ export interface DynamicIslandSettingsRecord {
   alertsEnabled: boolean;
   followCursorDisplay: boolean;
   expandedWidth: number;
+  pinnedQuotaProviderId?: string;
   layout?: DynamicIslandLayoutConfig;
 }
 
@@ -87,6 +88,7 @@ export interface UnifiedIslandWidget {
     kind: IslandCompactKind;
   };
   compactState?: IslandCompactState;
+  compactRuntimeProvider?: RuntimeProviderRecord;
   expandedUi?: IslandExpandedUiMode;
   expandedState?: IslandExpandedState;
   supportsAlerts: boolean;
@@ -116,6 +118,8 @@ export interface ResolvedCompactIndicator {
   title: string;
   kind: IslandCompactKind;
   icon?: string;
+  runtimeProvider?: RuntimeProviderRecord;
+  runtimeBrand?: string;
   label?: string;
   value?: string;
   percent?: number;
@@ -152,6 +156,8 @@ export interface IslandCompactPillSyncPayload {
   leftTone: number;
   leftText: string;
   rightTone: number;
+  rightIconKey: string;
+  rightLabel: string;
   rightText: string;
   rightPercent: number;
 }
@@ -165,6 +171,7 @@ export interface IslandQuotaRingSummary {
   providerId: string;
   provider: RuntimeProviderRecord;
   shortName: string;
+  pillLabel?: string;
   valueText: string;
   subLabel?: string;
   caption?: string;
@@ -174,7 +181,43 @@ export interface IslandQuotaRingSummary {
   tone: IslandTone;
   detail: string;
   groups?: IslandQuotaGroupReadout[];
+  activeGroupLabel?: string;
+  todayRuns?: number;
+  monthRuns?: number;
+  lastUsedAt?: number;
   isAvailable: boolean;
+}
+
+export type IslandQuotaFocusSource =
+  | "pinned"
+  | "live_run"
+  | "recent_usage"
+  | "lowest_quota"
+  | "primary_agent"
+  | "fallback";
+
+export interface IslandLiveQuotaSignal {
+  providerId?: string;
+  model?: string;
+  startedAt?: number;
+}
+
+export interface IslandRecentUsageSignal {
+  providerId: string;
+  model?: string;
+  at: number;
+}
+
+export interface IslandQuotaFocusResolution {
+  ring: IslandQuotaRingSummary | undefined;
+  source: IslandQuotaFocusSource;
+  pinned: boolean;
+  reasonLabel?: string;
+}
+
+export interface SummarizeQuotaRingsOptions {
+  preferredProviderIds?: readonly string[];
+  activeModelsByProvider?: Readonly<Record<string, string | undefined>>;
 }
 
 export function defaultDynamicIslandLayout(): DynamicIslandLayoutConfig {
@@ -225,6 +268,12 @@ export function clampIslandExpandedWidth(raw: number | undefined): number {
   );
 }
 
+export function normalizePinnedQuotaProviderId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  return trimmed ? trimmed.slice(0, 160) : undefined;
+}
+
 function dedupeStrings(list: unknown, maxLen = 64): string[] {
   if (!Array.isArray(list)) return [];
   const seen = new Set<string>();
@@ -273,8 +322,13 @@ export function buildBuiltinIslandWidgets(params: {
   liveProgressCount: number;
   urgentCount: number;
   topQuotaRing?: IslandQuotaRingSummary;
+  quotaFocus?: IslandQuotaFocusResolution;
 }): UnifiedIslandWidget[] {
-  const { liveProgressCount, urgentCount, topQuotaRing } = params;
+  const { liveProgressCount, urgentCount, topQuotaRing, quotaFocus } = params;
+  const focusedRing = quotaFocus?.ring ?? topQuotaRing;
+  const focusTooltip = focusedRing
+    ? (quotaFocus?.reasonLabel ? `${focusedRing.detail} · ${quotaFocus.reasonLabel}` : focusedRing.detail)
+    : undefined;
   const activityTone: IslandTone = urgentCount > 0
     ? "warn"
     : liveProgressCount > 0
@@ -301,20 +355,21 @@ export function buildBuiltinIslandWidgets(params: {
       defaultWhen: "always",
       priority: 100,
       compactSpec: { preferredSide: "right", kind: "ring" },
-      compactState: topQuotaRing
+      compactState: focusedRing
         ? {
-            kind: topQuotaRing.percent !== undefined ? "ring" : "metric",
-            label: topQuotaRing.shortName,
-            value: topQuotaRing.valueText,
-            percent: topQuotaRing.percent,
-            tone: topQuotaRing.tone,
-            tooltip: topQuotaRing.detail,
+            kind: focusedRing.percent !== undefined ? "ring" : "metric",
+            label: focusedRing.pillLabel || focusedRing.shortName,
+            value: focusedRing.valueText,
+            percent: focusedRing.percent,
+            tone: focusedRing.tone,
+            tooltip: focusTooltip,
           }
         : {
             kind: "metric",
             value: tr("待命", "Ready"),
             tone: "neutral",
           },
+      ...(focusedRing ? { compactRuntimeProvider: focusedRing.provider } : {}),
       expandedUi: "template",
       supportsAlerts: false,
     },
@@ -555,6 +610,15 @@ export function convertPluginAlertToIslandAlert(alert: IslandPluginAlert): Islan
   };
 }
 
+function resolveCompactRuntimeBrand(
+  provider: Pick<RuntimeProviderRecord, "kind" | "preset" | "id" | "name" | "command">,
+): string {
+  const catalogEntry = findRuntimeCatalogEntry(provider);
+  if (catalogEntry) return catalogEntry.preset;
+  if (provider.preset === "acp" || provider.kind === "acp_local") return "acp";
+  return "custom";
+}
+
 function buildCompactIndicatorFromWidget(
   widget: UnifiedIslandWidget,
   preempted = false,
@@ -562,11 +626,14 @@ function buildCompactIndicatorFromWidget(
   if (!widget.compactSpec && !widget.compactState) return null;
   const kind = widget.compactState?.kind ?? widget.compactSpec?.kind ?? "dot";
   const tone = widget.compactState?.tone ?? "neutral";
+  const runtimeProvider = widget.compactRuntimeProvider;
+  const runtimeBrand = runtimeProvider ? resolveCompactRuntimeBrand(runtimeProvider) : undefined;
   return {
     key: widget.key,
     title: widget.title,
     kind,
     icon: widget.compactState?.icon ?? widget.icon,
+    ...(runtimeProvider ? { runtimeProvider, runtimeBrand } : {}),
     label: widget.compactState?.label,
     value: widget.compactState?.value,
     percent: widget.compactState?.percent,
@@ -641,6 +708,7 @@ export function resolveCompactPresentation(
 }
 
 const COMPACT_ENGINE_LABELS: Record<string, string> = {
+  keyline: "Keyline AI",
   agy: "AGY",
   codex: "Codex",
   claude: "Claude",
@@ -666,6 +734,55 @@ const COMPACT_ENGINE_LABELS: Record<string, string> = {
   droid: "Droid",
   amp: "Amp",
 };
+
+const PILL_ENGINE_TAGS: Record<string, string> = {
+  keyline: "Keyline",
+  agy: "AGY",
+  codex: "Codex",
+  claude: "Claude",
+  dsh: "DS",
+  cursor: "Cursor",
+  grok: "Grok",
+  gemini: "Gemini",
+  copilot: "Copilot",
+  hermes: "Hermes",
+  opencode: "OC",
+  openclaw: "Claw",
+  qwen: "Qwen",
+  kimi: "Kimi",
+  codebuddy: "CB",
+  doubao: "豆包",
+  trae: "Trae",
+  qoder: "Qoder",
+  iflow: "iFlow",
+  aider: "Aider",
+  cline: "Cline",
+  goose: "Goose",
+  kiro: "Kiro",
+  droid: "Droid",
+  amp: "Amp",
+};
+
+function matchQuotaGroupForModel<T extends { label?: string }>(
+  model: string | undefined,
+  groups: readonly T[],
+): T | undefined {
+  const cleanModel = model?.trim().toLowerCase();
+  if (!cleanModel || groups.length <= 1) return undefined;
+  return groups.find((grp) => {
+    const group = grp.label?.trim().toLowerCase() ?? "";
+    if (!group) return false;
+    if (group.includes("gemini") && /gemini/.test(cleanModel)) return true;
+    if (
+      (group.includes("claude") || group.includes("gpt"))
+      && /(?:claude|sonnet|opus|haiku|gpt|o1|o3|o4|openai|codex)/.test(cleanModel)
+    ) {
+      return true;
+    }
+    const tokens = group.split(/[\s/·,_-]+/).filter((token) => token.length >= 2);
+    return tokens.some((token) => cleanModel.includes(token));
+  });
+}
 
 function formatQuotaPercent(raw: number): string {
   const clamped = Math.max(0, Math.min(100, raw));
@@ -743,14 +860,19 @@ export function summarizeRuntimeQuotaRings(
   quotas: readonly RuntimeQuotaSnapshot[],
   maxItems = 6,
   authStates: readonly RuntimeAuthStateInfo[] = [],
+  options: SummarizeQuotaRingsOptions = {},
 ): IslandQuotaRingSummary[] {
   const quotaById = new Map(quotas.map((q) => [q.providerId, q]));
   const authById = new Map(authStates.map((a) => [a.providerId, a]));
+  const preferredSet = new Set(
+    (options.preferredProviderIds ?? []).filter((id): id is string => typeof id === "string" && id.trim().length > 0),
+  );
 
   const providerRank = (p: RuntimeProviderRecord): number => {
     const auth = authById.get(p.id)?.status;
     const hasWin = (quotaById.get(p.id)?.windows ?? []).some((w) => Number.isFinite(w.remainingPercent));
-    return (hasWin ? 8 : 0)
+    return (preferredSet.has(p.id) ? 16 : 0)
+      + (hasWin ? 8 : 0)
       + (auth === "authenticated" ? 4 : auth === "unauthenticated" ? 0 : 2)
       + (p.available ? 1 : 0);
   };
@@ -775,6 +897,7 @@ export function summarizeRuntimeQuotaRings(
       || provider.name?.trim()
       || provider.preset
       || provider.id;
+    const pillLabel = PILL_ENGINE_TAGS[presetKey] || shortName.slice(0, 7);
     const validWindows = (quota?.windows ?? []).filter((w) => Number.isFinite(w.remainingPercent));
 
     // Hide engines that are installed/prepared locally but NOT logged in / not ready to use.
@@ -794,14 +917,18 @@ export function summarizeRuntimeQuotaRings(
     let percent: number | undefined;
     let valueText = "";
     let subLabel: string | undefined;
+    let activeGroupLabel: string | undefined;
     let tone: IslandTone = "neutral";
     let detail = provider.name || shortName;
     let groups: IslandQuotaGroupReadout[] | undefined;
 
     if (validWindows.length > 0) {
       // Group by model family (e.g. Antigravity has independent "Gemini" and "Claude/GPT" pools).
-      // Within a single pool, the tightest window (min) governs usability; across independent pools,
-      // the engine remains usable as long as the best pool (max) still has quota remaining.
+      // Within a single pool, the tightest window (min) governs usability. Across independent pools:
+      // 1) If an active model matches a pool, surface that exact pool;
+      // 2) Otherwise prefer the tightest still-usable (> 0%) pool so an untouched 100% sibling pool
+      //    never hides real consumption on the pool being burned, while a 0% sibling pool does not
+      //    falsely mark an otherwise usable engine as 0%.
       const groupMap = new Map<string, typeof validWindows>();
       for (const w of validWindows) {
         const gKey = w.group?.trim() || "__default__";
@@ -851,13 +978,25 @@ export function summarizeRuntimeQuotaRings(
         };
       });
 
-      const bestGroup = [...groupSummaries].sort((a, b) => b.effectivePct - a.effectivePct)[0]!;
-      percent = Number(bestGroup.effectivePct.toFixed(1));
-      valueText = formatQuotaPercent(bestGroup.effectivePct);
-      tone = bestGroup.tone;
-      if (groupSummaries.length > 1 && bestGroup.label && bestGroup.effectivePct > 0) {
+      const activeModel = options.activeModelsByProvider?.[provider.id]
+        ?? (presetKey ? options.activeModelsByProvider?.[`preset:${presetKey}`] : undefined);
+      const matchedGroup = matchQuotaGroupForModel(activeModel, groupSummaries);
+      const usableGroups = groupSummaries.filter((g) => g.effectivePct > 0);
+      const selectedGroup = matchedGroup
+        ?? (usableGroups.length > 0
+          ? [...usableGroups].sort((a, b) => a.effectivePct - b.effectivePct)[0]!
+          : groupSummaries[0]!);
+
+      percent = Number(selectedGroup.effectivePct.toFixed(1));
+      valueText = formatQuotaPercent(selectedGroup.effectivePct);
+      tone = selectedGroup.tone;
+      activeGroupLabel = selectedGroup.label;
+      if (groupSummaries.length > 1 && selectedGroup.label) {
         const hasExhaustedSibling = groupSummaries.some((g) => g.effectivePct <= 0);
-        if (hasExhaustedSibling) subLabel = bestGroup.label;
+        const hasHigherSibling = groupSummaries.some((g) => g.effectivePct > selectedGroup.effectivePct);
+        if (matchedGroup || (selectedGroup.effectivePct > 0 && (hasExhaustedSibling || hasHigherSibling))) {
+          subLabel = selectedGroup.label;
+        }
       }
       groups = groupSummaries.map((g) => g.readout);
       detail = `${shortName} · ${groupSummaries.map((g) => g.groupText).join(" · ")}`;
@@ -884,6 +1023,7 @@ export function summarizeRuntimeQuotaRings(
 
     const todayRuns = quota?.localUsage?.todayRuns ?? 0;
     const monthRuns = quota?.localUsage?.monthRuns ?? 0;
+    const lastUsedAt = quota?.localUsage?.lastUsedAt;
     const monthTokens = (quota?.localUsage?.monthInputTokens ?? 0) + (quota?.localUsage?.monthOutputTokens ?? 0);
     const monthTokensText = formatCompactTokenCount(monthTokens);
 
@@ -929,11 +1069,16 @@ export function summarizeRuntimeQuotaRings(
       providerId: provider.id,
       provider,
       shortName: shortName.slice(0, 10),
+      pillLabel,
       valueText,
       ...(subLabel ? { subLabel } : {}),
+      ...(activeGroupLabel ? { activeGroupLabel } : {}),
       ...(caption ? { caption } : {}),
       ...(metaRight ? { metaRight } : {}),
       ...(stats ? { stats } : {}),
+      ...(todayRuns > 0 ? { todayRuns } : {}),
+      ...(monthRuns > 0 ? { monthRuns } : {}),
+      ...(lastUsedAt && lastUsedAt > 0 ? { lastUsedAt } : {}),
       percent,
       tone,
       detail,
@@ -956,9 +1101,211 @@ export function summarizeRuntimeQuotaRings(
   return summaries.slice(0, maxItems);
 }
 
+const RECENT_USAGE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const FRESH_FULL_USAGE_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+export function resolveCompactQuotaFocus(params: {
+  rings: readonly IslandQuotaRingSummary[];
+  pinnedQuotaProviderId?: string | null;
+  liveSignals?: readonly IslandLiveQuotaSignal[];
+  recentSignals?: readonly IslandRecentUsageSignal[];
+  agentProviderIds?: readonly string[];
+  providers?: readonly RuntimeProviderRecord[];
+  nowMs?: number;
+}): IslandQuotaFocusResolution {
+  const {
+    rings,
+    pinnedQuotaProviderId,
+    liveSignals = [],
+    recentSignals = [],
+    agentProviderIds = [],
+    providers = [],
+    nowMs = Date.now(),
+  } = params;
+
+  if (rings.length === 0) {
+    return { ring: undefined, source: "fallback", pinned: false };
+  }
+
+  const ringById = new Map(rings.map((r) => [r.providerId, r]));
+  const ringByPreset = new Map<string, IslandQuotaRingSummary>();
+  for (const ring of rings) {
+    const preset = (ring.provider.preset || "").trim().toLowerCase();
+    if (preset && !ringByPreset.has(preset)) {
+      ringByPreset.set(preset, ring);
+    }
+  }
+  const providerPresetById = new Map<string, string>();
+  for (const p of providers) {
+    if (p.preset) providerPresetById.set(p.id, p.preset.toLowerCase());
+  }
+
+  const resolveRing = (providerId?: string | null): IslandQuotaRingSummary | undefined => {
+    const clean = normalizePinnedQuotaProviderId(providerId);
+    if (!clean) return undefined;
+    const direct = ringById.get(clean);
+    if (direct) return direct;
+    const presetFromList = providerPresetById.get(clean);
+    if (presetFromList && ringByPreset.has(presetFromList)) {
+      return ringByPreset.get(presetFromList);
+    }
+    if (clean.startsWith("rt:")) {
+      const inferredPreset = clean.slice(3).split(":")[0]?.toLowerCase();
+      if (inferredPreset && ringByPreset.has(inferredPreset)) {
+        return ringByPreset.get(inferredPreset);
+      }
+    }
+    return undefined;
+  };
+
+  // 1. Explicit user pin takes top priority whenever that engine is present
+  const pinnedRing = resolveRing(pinnedQuotaProviderId);
+  if (pinnedRing) {
+    return {
+      ring: pinnedRing,
+      source: "pinned",
+      pinned: true,
+      reasonLabel: tr("已钉选", "Pinned"),
+    };
+  }
+
+  // 2. Currently running live engine (prefer metered; if multiple metered engines run concurrently, show tightest remaining %)
+  const liveCandidates: Array<{ ring: IslandQuotaRingSummary; startedAt: number }> = [];
+  const seenLive = new Set<string>();
+  for (const sig of liveSignals) {
+    const ring = resolveRing(sig.providerId);
+    if (!ring || seenLive.has(ring.providerId)) continue;
+    seenLive.add(ring.providerId);
+    liveCandidates.push({ ring, startedAt: sig.startedAt ?? 0 });
+  }
+  const liveMetered = liveCandidates.filter((c) => c.ring.percent !== undefined);
+  if (liveMetered.length > 0) {
+    liveMetered.sort(
+      (a, b) => (a.ring.percent ?? 100) - (b.ring.percent ?? 100)
+        || b.startedAt - a.startedAt
+        || a.ring.shortName.localeCompare(b.ring.shortName),
+    );
+    return {
+      ring: liveMetered[0]!.ring,
+      source: "live_run",
+      pinned: false,
+      reasonLabel: tr("运行中", "Running"),
+    };
+  }
+
+  const meteredRings = rings.filter((r) => r.percent !== undefined);
+  const hasConsumedMetered = meteredRings.some((r) => (r.percent ?? 100) < 100);
+
+  // 3. Most recently active metered engine (in-memory recent run activity + Keyline localUsage)
+  const recentSignalByRing = new Map<string, number>();
+  for (const sig of recentSignals) {
+    const ring = resolveRing(sig.providerId);
+    if (!ring || !Number.isFinite(sig.at) || sig.at <= 0) continue;
+    const prev = recentSignalByRing.get(ring.providerId) ?? 0;
+    if (sig.at > prev) recentSignalByRing.set(ring.providerId, sig.at);
+  }
+
+  const recentMetered = meteredRings
+    .map((ring) => ({
+      ring,
+      recentAt: Math.max(ring.lastUsedAt ?? 0, recentSignalByRing.get(ring.providerId) ?? 0),
+    }))
+    .filter(({ ring, recentAt }) => {
+      if (recentAt <= 0) return false;
+      const ageMs = Math.max(0, nowMs - recentAt);
+      const isRecent = (ring.todayRuns ?? 0) > 0 || ageMs <= RECENT_USAGE_WINDOW_MS;
+      if (!isRecent) return false;
+      // If this engine has already reset back to 100% and wasn't touched in the last 2h while
+      // another metered engine is actively consumed (< 100%), let Tier 4 surface the consumed one.
+      if (hasConsumedMetered && (ring.percent ?? 100) >= 100 && ageMs > FRESH_FULL_USAGE_WINDOW_MS) {
+        return false;
+      }
+      return true;
+    });
+
+  if (recentMetered.length > 0) {
+    recentMetered.sort(
+      (a, b) => b.recentAt - a.recentAt
+        || (b.ring.todayRuns ?? 0) - (a.ring.todayRuns ?? 0)
+        || (a.ring.percent ?? 100) - (b.ring.percent ?? 100)
+        || a.ring.shortName.localeCompare(b.ring.shortName),
+    );
+    return {
+      ring: recentMetered[0]!.ring,
+      source: "recent_usage",
+      pinned: false,
+      reasonLabel: tr("最近活跃", "Recently active"),
+    };
+  }
+
+  // 4. Lowest remaining metered engine with real consumption (< 100%, catches external CLI usage too!)
+  const consumedMetered = meteredRings.filter((r) => (r.percent ?? 100) < 100);
+  if (consumedMetered.length > 0) {
+    consumedMetered.sort(
+      (a, b) => (a.percent ?? 100) - (b.percent ?? 100)
+        || (b.monthRuns ?? 0) - (a.monthRuns ?? 0)
+        || (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0)
+        || a.shortName.localeCompare(b.shortName),
+    );
+    return {
+      ring: consumedMetered[0]!,
+      source: "lowest_quota",
+      pinned: false,
+      reasonLabel: tr("余量最低", "Lowest remaining"),
+    };
+  }
+
+  // 5. Primary agent's bound metered engine when all metered engines are at 100%
+  if (meteredRings.length > 0 && agentProviderIds.length > 0) {
+    const counts = new Map<string, { ring: IslandQuotaRingSummary; count: number; firstIdx: number }>();
+    agentProviderIds.forEach((pid, idx) => {
+      const ring = resolveRing(pid);
+      if (!ring || ring.percent === undefined) return;
+      const existing = counts.get(ring.providerId);
+      if (existing) existing.count += 1;
+      else counts.set(ring.providerId, { ring, count: 1, firstIdx: idx });
+    });
+    if (counts.size > 0) {
+      const ranked = [...counts.values()].sort(
+        (a, b) => b.count - a.count || a.firstIdx - b.firstIdx,
+      );
+      return {
+        ring: ranked[0]!.ring,
+        source: "primary_agent",
+        pinned: false,
+        reasonLabel: tr("主力引擎", "Primary engine"),
+      };
+    }
+  }
+
+  // 6. Clean fallbacks
+  if (meteredRings.length > 0) {
+    return { ring: meteredRings[0], source: "fallback", pinned: false };
+  }
+  if (liveCandidates.length > 0) {
+    liveCandidates.sort((a, b) => b.startedAt - a.startedAt);
+    return {
+      ring: liveCandidates[0]!.ring,
+      source: "live_run",
+      pinned: false,
+      reasonLabel: tr("运行中", "Running"),
+    };
+  }
+  return { ring: rings[0], source: "fallback", pinned: false };
+}
+
+export function orderQuotaRingsForIsland(
+  rings: readonly IslandQuotaRingSummary[],
+  focus: IslandQuotaFocusResolution,
+): IslandQuotaRingSummary[] {
+  if (!focus.ring) return [...rings];
+  const rest = rings.filter((r) => r.providerId !== focus.ring!.providerId);
+  return [focus.ring, ...rest];
+}
+
 export const ISLAND_STAGE_MARGIN_X = 56;
 export const ISLAND_STAGE_BOTTOM_SHADOW_PAD = 76;
-export const ISLAND_EAR_HIT_PAD = 14;
+export const ISLAND_EAR_HIT_PAD = 16;
 export const ISLAND_COMPACT_EAR_PAD = 12;
 
 export type IslandStageSurface = "compact" | "expanded";
@@ -995,6 +1342,47 @@ export function resolveIslandBarHeight(metrics: IslandScreenMetrics): number {
   return Math.max(22, Math.min(48, Math.round(raw)));
 }
 
+function estimateCompactTextWidth(text: string | undefined, charPx = 6.4): number {
+  if (!text) return 0;
+  let w = 0;
+  for (const ch of text) {
+    w += ch.charCodeAt(0) > 0x2e80 ? charPx * 1.7 : charPx;
+  }
+  return Math.ceil(w);
+}
+
+export function estimateCompactWingWidth(indicators: readonly ResolvedCompactIndicator[]): number {
+  if (indicators.length === 0) return 0;
+  let total = 18;
+  for (let i = 0; i < indicators.length; i += 1) {
+    const ind = indicators[i]!;
+    if (i > 0) total += 8;
+    const hasEngineIcon = Boolean(ind.runtimeProvider || ind.runtimeBrand);
+    if (ind.kind === "ring" && ind.percent !== undefined) {
+      const valW = estimateCompactTextWidth(ind.value ?? `${ind.percent}%`, 7.1);
+      if (hasEngineIcon) {
+        // Scheme B: 12.5/13.5pt engine icon + 4pt gap + 12pt mini ring + 4pt gap + tabular %
+        total += 36 + valW;
+      } else {
+        const lblW = ind.label ? estimateCompactTextWidth(ind.label, 6.2) + 4 : 0;
+        total += 16 + lblW + valW;
+      }
+    } else if (ind.kind === "dot") {
+      const textW = estimateCompactTextWidth(ind.value || ind.label, 6.4);
+      total += 12 + (textW > 0 ? textW + 5 : 0);
+    } else if (hasEngineIcon) {
+      // Engine icon + 4.5pt gap + status text (e.g. BYOK / Max / Ready)
+      const valW = estimateCompactTextWidth(ind.value, 6.8);
+      total += Math.max(18, 20 + valW);
+    } else {
+      const lblW = ind.label ? estimateCompactTextWidth(ind.label, 6.2) + 4 : 0;
+      const valW = estimateCompactTextWidth(ind.value, 6.6);
+      total += Math.max(18, lblW + valW + (ind.icon ? 14 : 0));
+    }
+  }
+  return total;
+}
+
 export function resolveIslandStageGeometry(params: {
   mode: IslandWindowMode;
   stageSurface?: IslandStageSurface;
@@ -1003,6 +1391,8 @@ export function resolveIslandStageGeometry(params: {
   expandedContentHeight: number;
   leftIndicatorCount: number;
   rightIndicatorCount: number;
+  leftWingMinWidth?: number;
+  rightWingMinWidth?: number;
 }): IslandStageGeometry {
   const {
     mode,
@@ -1012,6 +1402,8 @@ export function resolveIslandStageGeometry(params: {
     expandedContentHeight,
     leftIndicatorCount,
     rightIndicatorCount,
+    leftWingMinWidth,
+    rightWingMinWidth,
   } = params;
   const maxScreenW = Math.max(440, (metrics.screenWidth || 1440) - 16);
   const maxScreenH = Math.max(360, (metrics.screenHeight || 900) - 40);
@@ -1023,11 +1415,16 @@ export function resolveIslandStageGeometry(params: {
   const expandedStageWidth = toEvenPx(Math.min(clampedExpandedW + ISLAND_STAGE_MARGIN_X * 2, maxScreenW));
   const expandedStageHeight = Math.min(740, maxScreenH);
 
-  const leftW = Math.max(66, leftIndicatorCount * 68);
-  const rightW = Math.max(58, rightIndicatorCount * 66);
+  const leftW = Math.max(66, leftIndicatorCount * 68, Math.ceil(leftWingMinWidth ?? 0));
+  const rightW = Math.max(58, rightIndicatorCount * 66, Math.ceil(rightWingMinWidth ?? 0));
 
   const collapsedShellWidth = metrics.hasNotch
-    ? toEvenPx(Math.min(Math.max(metrics.notchWidth + leftW + rightW, 280), Math.min(440, clampedExpandedW)))
+    ? toEvenPx(
+        Math.min(
+          Math.max(metrics.notchWidth + Math.max(leftW + rightW, Math.max(leftW, rightW) * 2), 280),
+          Math.min(440, clampedExpandedW),
+        ),
+      )
     : toEvenPx(Math.min(Math.max(196, leftW + rightW + 30), Math.min(340, clampedExpandedW)));
 
   const baseNotch = metrics.hasNotch ? metrics.notchWidth : 0;
@@ -1137,6 +1534,9 @@ export function resolveCompactPillSyncPayload(params: {
   const rightText = primaryRight
     ? (primaryRight.value || (primaryRight.percent !== undefined ? `${primaryRight.percent}%` : primaryRight.label || "")).trim()
     : "";
+  const rawRightLabel = primaryRight?.label?.trim() ?? "";
+  const rightLabel = rawRightLabel && rawRightLabel !== rightText ? rawRightLabel : "";
+  const rightIconKey = primaryRight?.runtimeBrand?.trim() ?? "";
   const rightPercent = primaryRight?.kind === "ring" && primaryRight.percent !== undefined
     ? primaryRight.percent
     : -1;
@@ -1146,6 +1546,8 @@ export function resolveCompactPillSyncPayload(params: {
     leftTone: toneToNativeCode(primaryLeft?.tone ?? "ok"),
     leftText,
     rightTone: toneToNativeCode(primaryRight?.tone ?? "neutral"),
+    rightIconKey,
+    rightLabel,
     rightText,
     rightPercent,
   };

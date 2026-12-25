@@ -957,3 +957,66 @@ test("file reads negotiate bytes only with capable Cloud, preserving authorizati
     assert.deepEqual(calls, [[null, undefined], ["application/octet-stream", true]]);
   } finally { env.restore(); }
 });
+
+test("free_remote_access.v1 keeps base remote RPCs and approvals active without Personal Cloud while blocking attachments and file reads", async () => {
+  const rpcCalls = [];
+  const env = installMockBrowserEnv({
+    fetchImpl: async (path, init) => {
+      if (path === "/v1/workspace/rpc") {
+        const body = JSON.parse(init.body);
+        rpcCalls.push(body.method);
+        return Response.json({ ok: true, result: { ok: true, method: body.method } });
+      }
+      assert.fail("Unexpected fetch: " + path);
+    },
+  });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    bridge.meta = {
+      capabilities: ["workspace_device.v1", "entitlements.v1", "personal_cloud.v1", "free_remote_access.v1"],
+    };
+    bridge.handleWsFrame({
+      type: "welcome",
+      capabilities: ["workspace_device.v1", "personal_cloud.v1", "free_remote_access.v1"],
+      personalCloudEnabled: false,
+      devices: [mac, { ...laptop, online: true }],
+    });
+    assert.equal(bridge.getSnapshot().workstationState, "choose");
+    await assert.rejects(bridge.invokeCloudWorkspaceRpc("send", { text: "before-select" }), /选择要访问的电脑|Choose a computer/);
+    await assert.rejects(bridge.invokeCloudWorkspaceRpc("artifact_read", { id: "a" }), { code: "CLOUD_SERVICE_REQUIRED" });
+    bridge.selectWorkstation(mac.deviceId);
+    assert.equal(bridge.getSnapshot().workstationState, "selected");
+    assert.equal(bridge.buildCloudStatusSnapshot().freeRemoteAccess, true);
+
+    // Text RPC and approvals flow without Personal Cloud.
+    const events = [];
+    bridge.addEventListener("agent-event", payload => events.push(payload));
+    bridge.handleWsFrame({ type: "rpc:event", event: "agent-event", sourceDeviceId: mac.deviceId, payload: "live" });
+    bridge.handleWsFrame({ type: "approval:request", approvalId: "ap-1", requestDeviceId: mac.deviceId });
+    assert.deepEqual(events, ["live"]);
+    assert.equal(bridge.getSnapshot().pendingApprovals.length, 1);
+    assert.deepEqual(await bridge.invokeCloudWorkspaceRpc("send", { text: "hello" }), { ok: true, method: "send" });
+    assert.deepEqual(rpcCalls, ["send"]);
+
+    // File/artifact transfers and attachments are blocked both on relay and on P2P direct, without tearing down the session.
+    bridge.peers.isDirect = () => true;
+    bridge.peers.request = () => assert.fail("P2P must not bypass Personal Cloud file-transfer gate");
+    await assert.rejects(
+      bridge.prepareWorkspaceAttachment(new Blob(["abc"]), "a.txt", "text/plain"),
+      { code: "CLOUD_SERVICE_REQUIRED" },
+    );
+    for (const [method, args] of [
+      ["artifact_read", { id: "a", offset: 0, length: 16 }],
+      ["workspace_file_read", { path: "README.md" }],
+      ["run_tool_image_read", { id: "img-1" }],
+      ["send", { text: "attached", attachments: [{ name: "a.txt", mimeType: "text/plain", base64: "YQ==" }] }],
+    ]) {
+      await assert.rejects(bridge.invokeCloudWorkspaceRpc(method, args), { code: "CLOUD_SERVICE_REQUIRED" });
+    }
+    assert.equal(bridge.getSnapshot().workstationState, "selected");
+    assert.equal(bridge.getSnapshot().pendingApprovals.length, 1);
+  } finally {
+    env.restore();
+  }
+});

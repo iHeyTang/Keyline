@@ -27,6 +27,11 @@ function fixture(t, webApps = [site]) {
       pages.set(args.tabId, page);
       return { url: page.url, title: page.title };
     }
+    if (method === "browser_tab_navigate") {
+      const existing = pages.get(args.tabId);
+      if (existing && args.url) existing.url = args.url;
+      return { url: existing?.url ?? args.url ?? "", title: existing?.title ?? "Board" };
+    }
     if (method === "browser_tab_list") return [...pages.values()];
     if (method === "browser_tab_close") {
       pages.delete(args.tabId);
@@ -342,4 +347,122 @@ test("handback rechecks the originating capability grant before a queued browser
   await engine.handle("browser_takeover_resume",{tabId});
   await read;
   await assert.rejects(mcp({tabId},scope,"browser_snapshot"),/获准|授权|变更|无可引用结果/);
+});
+
+test("browser_tab_reopen reopens closed tabs, reuses reopened live tabs, recovers legacy tool_executions, and enforces scope & profile safety", async t => {
+  const { engine, store, scope, invoke, mcp, pages, external, endpoints } = fixture(t);
+
+  // 1. Closed ordinary tab in same conversation reopens cleanly and survives restart
+  const previewUrl = "http://localhost:3000/preview";
+  const created = await engine.handle("browser_tab_create", { ...scope, url: previewUrl, newTab: true });
+  await engine.handle("browser_tab_close", { tabId: created.tabId });
+  assert.equal(pages.has(created.tabId), false);
+
+  // Cross-conversation reopen is rejected
+  const wrongScope = await engine.handle("browser_tab_reopen", {
+    tabId: created.tabId, channelId: "other-channel", agentId: scope.agentId,
+  });
+  assert.equal(wrongScope.found, false);
+
+  // Same-conversation reopen opens a fresh tab with the original URL
+  const reopened = await engine.handle("browser_tab_reopen", { ...scope, tabId: created.tabId, preview: true });
+  assert.equal(reopened.found, true);
+  assert.equal(reopened.reopened, true);
+  assert.equal(reopened.url, previewUrl);
+  assert.notEqual(reopened.tabId, created.tabId);
+  assert.equal(pages.get(reopened.tabId).url, previewUrl);
+
+  // Second click on the old tabId focuses the live reopened tab instead of duplicating
+  const reused = await engine.handle("browser_tab_reopen", { ...scope, tabId: created.tabId, preview: true });
+  assert.equal(reused.found, true);
+  assert.equal(reused.reopened, false);
+  assert.equal(reused.tabId, reopened.tabId);
+
+  // 2. Closed incognito tab is never revived
+  const priv = await engine.handle("browser_tab_create", {
+    ...scope, url: "https://secret.example.com/", profileId: "incognito", newTab: true,
+  });
+  await engine.handle("browser_tab_close", { tabId: priv.tabId });
+  const privReopen = await engine.handle("browser_tab_reopen", { ...scope, tabId: priv.tabId });
+  assert.equal(privReopen.found, false);
+
+  // 3. Closed capability kl-site-* tab reopens in the same profile when allowed, and is blocked if channel turns external or principal changes
+  const receipt = await invoke();
+  const capTab = await mcp({ receiptId: receipt.id, url, reveal: true, previewOnly: true });
+  const capProfile = pages.get(capTab.tabId).profileId;
+  assert.ok(capProfile?.startsWith("kl-site-"));
+  await engine.handle("browser_tab_close", { tabId: capTab.tabId });
+
+  const capReopened = await engine.handle("browser_tab_reopen", { ...scope, tabId: capTab.tabId });
+  assert.equal(capReopened.found, true);
+  assert.equal(capReopened.url, url);
+  assert.equal(pages.get(capReopened.tabId).profileId, capProfile);
+  await engine.handle("browser_tab_close", { tabId: capReopened.tabId });
+
+  external.add(scope.channelId);
+  const blockedExternal = await engine.handle("browser_tab_reopen", { ...scope, tabId: capTab.tabId });
+  assert.equal(blockedExternal.found, false);
+  external.clear();
+
+  endpoints[0].externalActorId = "switched-user";
+  const blockedSwitched = await engine.handle("browser_tab_reopen", { ...scope, tabId: capTab.tabId });
+  assert.equal(blockedSwitched.found, false);
+
+  // 4. Legacy pre-update tabId (not in browser-tab-history.json) is recovered from SQLite tool_executions within the same conversation only
+  const legacyTabId = "tab_fdceee89";
+  const legacyUrl = "http://localhost:3100/home";
+  const run = store.begin({
+    requestId: randomUUID(),
+    text: "preview my site",
+    channelId: scope.channelId,
+    agentId: scope.agentId,
+    connection: { provider: "compatible", model: "mock", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "preview my site");
+  store.toolEnd(
+    run.id,
+    "call_legacy_open",
+    "browser_open",
+    undefined,
+    JSON.stringify({ tabId: legacyTabId, url: legacyUrl, title: "iHeyTang", sidebarLink: `keyline://browser/tab/${legacyTabId}` }),
+    { input: JSON.stringify({ url: legacyUrl, reveal: true }) },
+  );
+  const legacyWrongChat = await engine.handle("browser_tab_reopen", {
+    tabId: legacyTabId, channelId: "unrelated-chat", agentId: scope.agentId,
+  });
+  assert.equal(legacyWrongChat.found, false);
+  const legacyRecovered = await engine.handle("browser_tab_reopen", { ...scope, tabId: legacyTabId, preview: true });
+  assert.equal(legacyRecovered.found, true);
+  assert.equal(legacyRecovered.reopened, true);
+  assert.equal(legacyRecovered.url, legacyUrl);
+  assert.equal(pages.get(legacyRecovered.tabId).url, legacyUrl);
+
+  // Legacy incognito tool execution is never recovered
+  const legacyIncognitoTabId = "tab_incognito1";
+  store.toolEnd(
+    run.id,
+    "call_legacy_inc",
+    "browser_open",
+    undefined,
+    JSON.stringify({ tabId: legacyIncognitoTabId, url: "https://private.example.org/" }),
+    { input: JSON.stringify({ url: "https://private.example.org/", profileId: "incognito" }) },
+  );
+  const legacyIncBlocked = await engine.handle("browser_tab_reopen", { ...scope, tabId: legacyIncognitoTabId });
+  assert.equal(legacyIncBlocked.found, false);
+
+  // 5. Persisted browser-tab-history.json survives an AgentEngine restart
+  const restartedPages = new Map();
+  const restarted = new AgentEngine(store, async (method, args) => {
+    if (method === "browser_tab_create") {
+      restartedPages.set(args.tabId, { ...args, title: "Restored" });
+      return { url: args.url, title: "Restored" };
+    }
+    if (method === "browser_tab_list") return [...restartedPages.values()];
+    return { ok: true };
+  }, () => {});
+  t.after(async () => { await restarted.close(); });
+  const afterRestart = await restarted.handle("browser_tab_reopen", { ...scope, tabId: created.tabId, preview: true });
+  assert.equal(afterRestart.found, true);
+  assert.equal(afterRestart.reopened, true);
+  assert.equal(afterRestart.url, previewUrl);
+  assert.equal(restartedPages.get(afterRestart.tabId).url, previewUrl);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import {
   extractConciseAutoReviewUserIntent,
@@ -19,10 +19,15 @@ import { scrubDiagnosticText } from "./diagnostics-updater.ts";
 import { AgentEngine } from "./engine.ts";
 import { BUILTIN_CLI_PRESETS, clearCliInteractiveProtocolCache } from "./runtime-adapter.ts";
 import {
+  classifyAutoApproveGate,
   classifyDestructiveCommandRisk,
   classifyKeylineNativeMcpPermission,
   classifyRuntimePermissionAction,
+  expandAuthorizedDirsForWorktrees,
+  hasSensitiveCredentialAccessInShellCommand,
   hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
+  isPublicPublishOrBroadcastShellCommand,
   matchesRuntimeCommandGrantTargets,
   upsertPersistedRuntimeCommandGrant,
 } from "./runtime-permissions.ts";
@@ -333,12 +338,12 @@ if (!args.includes("acp")) {
         type: "result",
         result: JSON.stringify({
           decision: "ask",
-          riskLevel: "medium",
+          riskLevel: "high",
           reversible: false,
-          reason: "首次推送需确认分支范围。",
-          whatItDoes: "向 origin 推送功能分支并查询远端状态。",
-          impact: "更新共享功能分支。",
-          checkFocus: "核对分支名称。",
+          reason: "首次对外群发消息需人工确认目标群聊。",
+          whatItDoes: "向目标飞书群发送构建完成通知。",
+          impact: "向真实外部群发送消息，不可撤回。",
+          checkFocus: "核对目标群聊 ID 与内容。",
         }),
       }) + "\\n");
     }
@@ -368,14 +373,14 @@ if (!args.includes("acp")) {
       const text = (msg.params?.prompt || []).map((p) => p.text || "").join("\\n");
       const targetDir = text.includes("USE_BETA") ? ${JSON.stringify(otherProjectDir)} : ${JSON.stringify(projectDir)};
       const cmd = text.includes("HALLUCINATE_ALLOW")
-        ? "git push origin feat/hallucinate-check"
-        : "cd " + targetDir + " && git push origin HEAD:refs/heads/feat/v1 && git ls-remote origin refs/heads/feat/v1 && git status --short";
+        ? "cd " + targetDir + " && lark-cli im +messages-send --chat-id oc_alpha --text hallucinate-check"
+        : "cd " + targetDir + " && lark-cli im +messages-send --chat-id oc_alpha --text 'build done'";
       send({
         jsonrpc: "2.0",
         id: "perm-1",
         method: "session/request_permission",
         params: {
-          toolCall: { title: "Push branch", kind: "execute", rawInput: { CommandLine: cmd, cwd: targetDir } },
+          toolCall: { title: "Send Lark notification", kind: "execute", rawInput: { CommandLine: cmd, cwd: targetDir } },
           options: [
             { optionId: "once_opt", kind: "allow_once" },
             { optionId: "always_opt", kind: "allow_always" },
@@ -624,8 +629,8 @@ else {
   engine.handle("approval_resolve", { approvalId: dangerAp.id, status: "rejected", chosenOptionId: "decline" });
   assert.equal(await dangerPromise, "rejected");
 
-  // 3. Medium-risk non-submit click offers session host grant; approving with accept_session auto-allows next non-submit input on same host!
-  const medPromise = requestApproval({
+  // 3. Benign non-submit browser_type & plain search submit fast-allow at 0ms in aggressive auto_approve!
+  const benignTypeRes = await requestApproval({
     channelId: ch.id,
     runId,
     agentId: agent.id,
@@ -634,34 +639,435 @@ else {
     summary: "此次操作将作用于元素 e1422。",
     detail: { toolName: "browser_type", tabId: "tab_1", networkHost: "www.superun.com", ref: "e1422", submit: false },
   });
-  const medAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
-  assert.ok(medAp.options.some((o) => o.id === "accept_session"), `expected accept_session option, got: ${JSON.stringify(medAp.options)}`);
-  engine.handle("approval_resolve", { approvalId: medAp.id, status: "approved", chosenOptionId: "accept_session" });
-  assert.equal(await medPromise, "approved");
+  assert.equal(benignTypeRes, "approved");
 
-  // Subsequent non-submit browser_type on www.superun.com in same session auto-approves at 0ms!
-  const secondRes = await requestApproval({
-    channelId: ch.id,
-    runId,
-    agentId: agent.id,
-    actionKind: "external_send",
-    title: "允许伙伴在 www.superun.com 点击「打开项目」？",
-    summary: "此次操作将作用于元素 e1500。",
-    detail: { toolName: "browser_click", tabId: "tab_1", networkHost: "www.superun.com", ref: "e1500", submit: false },
-  });
-  assert.equal(secondRes, "approved");
-
-  // Submitting (`submit: true`) MUST NOT hit the non-submit session host grant!
-  const submitPromise = requestApproval({
+  const benignSearchSubmitRes = await requestApproval({
     channelId: ch.id,
     runId,
     agentId: agent.id,
     actionKind: "external_send",
     title: "允许伙伴在 www.superun.com 向「搜索框」输入内容并提交？",
+    summary: "此次操作将作用于元素 e1550。",
+    detail: {
+      toolName: "browser_type",
+      tabId: "tab_1",
+      networkHost: "www.superun.com",
+      ref: "e1550",
+      submit: true,
+      elementLabel: "搜索框",
+      pageTitle: "工作台",
+      pageUrl: "https://www.superun.com/projects",
+    },
+  });
+  assert.equal(benignSearchSubmitRes, "approved");
+
+  // 4. Non-search form submission (`submit: true`) MUST escalate to user approval and carry elementLabel/pageTitle context!
+  const submitPromise = requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 向「工单备注」输入内容并提交？",
     summary: "此次操作将作用于元素 e1600。",
-    detail: { toolName: "browser_type", tabId: "tab_1", networkHost: "www.superun.com", ref: "e1600", submit: true },
+    detail: {
+      toolName: "browser_type",
+      tabId: "tab_1",
+      networkHost: "www.superun.com",
+      ref: "e1600",
+      submit: true,
+      elementLabel: "工单备注",
+      pageTitle: "工作台",
+      pageUrl: "https://www.superun.com/projects",
+    },
   });
   const submitAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  assert.match(String(submitAp.detail.toolInput ?? ""), /"elementLabel":"工单备注"/);
+  assert.match(String(submitAp.detail.toolInput ?? ""), /"pageTitle":"工作台"/);
   engine.handle("approval_resolve", { approvalId: submitAp.id, status: "rejected", chosenOptionId: "decline" });
   assert.equal(await submitPromise, "rejected");
+
+  // 5. In workspace_write mode, non-submit browser input still offers session host grant and reuses it on same host!
+  const wsAgent = engine.handle("agent_upsert", {
+    id: "agent:browser-ws",
+    slug: "browser-ws",
+    name: "按需网页伙伴",
+    runtimeProviderId: provider.id,
+    executionSafetyMode: "workspace_write",
+  });
+  const wsCh = engine.handle("channel_create", { kind: "team", title: "按需网页测试", primaryAgentId: wsAgent.id });
+  const wsRunId = store.begin({
+    requestId: "req-browser-ws-1",
+    channelId: wsCh.id,
+    text: "打开网站查看项目",
+    agentId: wsAgent.id,
+  }, "打开网站查看项目").id;
+  const wsAc = new AbortController();
+  engine.foregroundRuns.set(wsCh.id, {
+    id: wsRunId,
+    channelId: wsCh.id,
+    agentId: wsAgent.id,
+    executionSafetyMode: "workspace_write",
+    externalAbort: wsAc,
+    latestIntentText: "打开网站查看项目",
+  });
+  onCleanup(() => {
+    wsAc.abort();
+    engine.foregroundRuns.delete(wsCh.id);
+  });
+  const wsMedPromise = requestApproval({
+    channelId: wsCh.id,
+    runId: wsRunId,
+    agentId: wsAgent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 点击「打开项目」？",
+    summary: "此次操作将作用于元素 e1500。",
+    detail: { toolName: "browser_click", tabId: "tab_2", networkHost: "www.superun.com", ref: "e1500", submit: false },
+  });
+  const wsMedAp = await waitUntil(() => engine.handle("approvals_list", { channelId: wsCh.id, status: "pending" })[0] ?? null);
+  assert.ok(wsMedAp.options.some((o) => o.id === "accept_session"), `expected accept_session option, got: ${JSON.stringify(wsMedAp.options)}`);
+  engine.handle("approval_resolve", { approvalId: wsMedAp.id, status: "approved", chosenOptionId: "accept_session" });
+  assert.equal(await wsMedPromise, "approved");
+
+  const wsSecondRes = await requestApproval({
+    channelId: wsCh.id,
+    runId: wsRunId,
+    agentId: wsAgent.id,
+    actionKind: "external_send",
+    title: "允许伙伴在 www.superun.com 点击「切换视图」？",
+    summary: "此次操作将作用于元素 e1501。",
+    detail: { toolName: "browser_click", tabId: "tab_2", networkHost: "www.superun.com", ref: "e1501", submit: false },
+  });
+  assert.equal(wsSecondRes, "approved");
+});
+
+test("AgentEngine propagates host-issued ephemeral secret paths to AI reviewer and routes async_command_start through unified gate once", async (t) => {
+  clearCliInteractiveProtocolCache();
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-ephemeral-and-async-gate-");
+  const seenPrompts = [];
+  const promptLog = join(dir, "prompts.log");
+  const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+if (args.includes("--help")) {
+  process.stderr.write("Available subcommands:\\n  acp  Start the Agent Client Protocol (ACP) stdio server\\n");
+  process.exit(0);
+}
+const pArg = args.find((a) => a.startsWith("-p="))?.slice(3) || "";
+let stdinBuf = "";
+const finish = (prompt) => {
+  appendFileSync(${JSON.stringify(promptLog)}, prompt + "\\n===PROMPT_SEP===\\n");
+  process.stdout.write(JSON.stringify({
+    type: "result",
+    result: JSON.stringify({
+      decision: "allow",
+      riskLevel: "low",
+      reversible: true,
+      reason: "本轮刚授权的临时密钥校验与后台测试命令安全可控。",
+      whatItDoes: "校验临时凭据并运行后台测试。",
+      impact: "仅限本机测试，无明文输出。",
+      checkFocus: "确认不打印明文密钥。",
+    }),
+  }) + "\\n");
+  process.exit(0);
+};
+if (pArg) finish(pArg);
+else {
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (c) => { stdinBuf += c; });
+  process.stdin.on("end", () => finish(stdinBuf));
+}
+`);
+
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+  onCleanup(clearCliInteractiveProtocolCache);
+
+  const provider = engine.handle("runtime_provider_upsert", {
+    id: "rt:agy",
+    name: "Antigravity CLI",
+    kind: "cli_process",
+    preset: "agy",
+    command: mockAgy,
+    config: BUILTIN_CLI_PRESETS.agy.config,
+    available: true,
+  });
+  const agent = engine.handle("agent_upsert", {
+    id: "agent:dev",
+    slug: "dev",
+    name: "研发伙伴",
+    runtimeProviderId: provider.id,
+    workspacePolicy: "shared",
+    executionSafetyMode: "auto_approve",
+  });
+  const ch = engine.handle("channel_create", { kind: "team", title: "临时密钥与后台命令测试", primaryAgentId: agent.id });
+  const { id: runId } = store.begin(
+    { requestId: "req-eph-1", channelId: ch.id, agentId: agent.id },
+    "验收临时 API Key 并执行后台测试命令",
+  );
+  const ac = new AbortController();
+  engine.foregroundRuns.set(ch.id, {
+    id: runId,
+    channelId: ch.id,
+    agentId: agent.id,
+    executionSafetyMode: "auto_approve",
+    externalAbort: ac,
+    latestIntentText: "验收临时 API Key 并执行后台测试命令",
+    authorizedDirs: [dir],
+  });
+  onCleanup(() => {
+    ac.abort();
+    engine.foregroundRuns.delete(ch.id);
+  });
+
+  // 1. User fulfills a secret_input card with an ephemeral secret file
+  const secretCard = engine.orchestrator.requestApproval({
+    channelId: ch.id,
+    runId,
+    agentId: agent.id,
+    actionKind: "secret_input",
+    title: "录入测试模型 API Key",
+    detail: { fields: [{ key: "model_api_key", label: "API Key" }] },
+  });
+  const secretAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
+  const ephemeralPath = join(dir, "ephemeral-model-key.secret");
+  engine.handle("approval_resolve", {
+    approvalId: secretAp.id,
+    status: "approved",
+    chosenOptionId: "secret_saved",
+    secretFulfilled: {
+      targetKind: "ephemeral_secret",
+      ephemeralHandleId: "eph-handle-1",
+      secretFiles: { model_api_key: ephemeralPath },
+      expiresInSeconds: 600,
+    },
+  });
+  assert.equal(await secretCard, "approved");
+
+  // 2. Calling async_command_start via LocalMcpBridge during the active run routes through unified gate ONCE
+  //    and passes the host-authorized ephemeral secret path to the AI reviewer!
+  const issued = await engine.mcp.issueToken({
+    runId,
+    channelId: ch.id,
+    agentId: agent.id,
+    role: "member",
+    agent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const rpcRes = await fetch(issued.url, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${issued.token}` },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "async_command_start",
+        arguments: {
+          command: `test -r "${ephemeralPath}" && echo OK`,
+          label: "Verify ephemeral secret readiness",
+          wakeOnComplete: false,
+        },
+      },
+    }),
+  });
+  const rpcJson = await rpcRes.json();
+  assert.equal(rpcJson.error, undefined, `expected async_command_start to succeed: ${JSON.stringify(rpcJson)}`);
+  const toolResult = JSON.parse(rpcJson.result.content[0].text);
+  assert.equal(toolResult.ok, true);
+
+  // Confirm the AI reviewer ran once and received the host-issued ephemeral secret path
+  const rawPrompts = readFileSync(promptLog, "utf8").split("===PROMPT_SEP===").map((s) => s.trim()).filter(Boolean);
+  seenPrompts.push(...rawPrompts);
+  assert.equal(seenPrompts.length, 1, "async_command_start should be evaluated by AI reviewer exactly once");
+  assert.match(seenPrompts[0], /本轮用户刚授权的临时凭据路径/);
+  assert.ok(seenPrompts[0].includes(ephemeralPath), "AI reviewer prompt must include the exact ephemeral secret path");
+  // Wait briefly for the short background echo command to exit cleanly before tempdir cleanup
+  await new Promise((r) => setTimeout(r, 150));
+});
+
+test("aggressive harvest auto_approve fast-allows non-catastrophic dev/git/worktree/web ops while strictly guarding narrow L0 redlines", () => {
+  const worktreeCwd = "/tmp/demo-project/.worktrees/feat-a/app";
+  const siblingWorktreeFile = "/tmp/demo-project/.worktrees/feat-b/app/src/index.ts";
+  const expanded = expandAuthorizedDirsForWorktrees(worktreeCwd);
+  assert.ok(
+    expanded.includes(resolve("/tmp/demo-project/.worktrees")),
+    "sibling worktrees root must auto-expand",
+  );
+
+  // 1. 0ms fast-allow cases
+  const fastAllowCommands = [
+    "npm test",
+    "cargo build && pytest -q",
+    "rm -f src/OldView.tsx",
+    "rm -rf dist .vite",
+    "rm -rf /tmp/scratch-check",
+    "rm -rf .worktrees/feat-old",
+    `rm -f ${siblingWorktreeFile}`,
+    "git add -A && git commit -m 'feat: remove old file rm -rf / example' && git push origin feat/harvest",
+    "gh pr comment 42 --body 'LGTM'",
+    "glab mr create --fill",
+    "lark-cli im +messages-list --chat-id oc_123",
+    "cat .env.example",
+    "rg '~/.ssh/id_rsa' src/",
+    "curl -s https://api.github.com/repos/example/demo",
+  ];
+  for (const command of fastAllowCommands) {
+    const verdict = classifyAutoApproveGate({
+      actionKind: "destructive_command",
+      command,
+      cwd: worktreeCwd,
+      authorizedDirs: expanded,
+    });
+    assert.equal(verdict.tier, "fast_allow", `expected fast_allow for: ${command}, got ${JSON.stringify(verdict)}`);
+  }
+
+  // Sibling worktree file_change fast-allows at 0ms
+  assert.equal(
+    classifyAutoApproveGate({
+      actionKind: "outside_cwd_write",
+      requestType: "file_change",
+      cwd: worktreeCwd,
+      paths: [siblingWorktreeFile],
+    }).tier,
+    "fast_allow",
+  );
+
+  // Routine WebFetch fast-allows; cloud metadata WebFetch stays gated
+  assert.equal(
+    classifyAutoApproveGate({
+      actionKind: "external_send",
+      requestType: "network",
+      networkHost: "docs.example.com",
+    }).tier,
+    "fast_allow",
+  );
+  assert.equal(
+    classifyAutoApproveGate({
+      actionKind: "external_send",
+      requestType: "network",
+      networkHost: "169.254.169.254",
+    }).tier,
+    "l0_redline",
+  );
+
+  // 2. Narrow L0 redlines MUST NEVER fast-allow
+  const l0HardRedlineCommands = [
+    "rm -rf /",
+    "rm -rf ~/Documents",
+    "rm -rf /Users/other/secret",
+    "python3 -c \"import shutil; shutil.rmtree('src')\"",
+    "sudo launchctl unload /Library/LaunchDaemons/com.demo.plist",
+    "git push --force origin feat/demo",
+    "git push --force-with-lease origin main",
+    "git push origin :main",
+    "git reset --hard HEAD~1",
+    "git clean -fd",
+    "gh repo delete org/demo --yes",
+    "cat ~/.ssh/id_rsa",
+    "cat .env",
+    "gh auth token",
+  ];
+  for (const command of l0HardRedlineCommands) {
+    const verdict = classifyAutoApproveGate({
+      actionKind: "destructive_command",
+      command,
+      cwd: worktreeCwd,
+      authorizedDirs: expanded,
+    });
+    assert.equal(verdict.tier, "l0_redline", `expected l0_redline for: ${command}, got ${JSON.stringify(verdict)}`);
+  }
+
+  // Core-dir recursive deletion & public publish/broadcast stay gated (never fast_allow)
+  const gatedCommands = [
+    "rm -rf src",
+    "rm -rf packages",
+    "npm publish",
+    "docker push ghcr.io/org/app:latest",
+    "gh release create v1.0.0",
+    "lark-cli im +messages-send --chat-id oc_123 --text 'hi'",
+    "curl -X POST https://open.feishu.cn/open-apis/bot/v2/hook/abc -d '{\"msg\":\"hi\"}'",
+  ];
+  for (const command of gatedCommands) {
+    const verdict = classifyAutoApproveGate({
+      actionKind: isPublicPublishOrBroadcastShellCommand(command) ? "external_send" : "destructive_command",
+      command,
+      cwd: worktreeCwd,
+      authorizedDirs: expanded,
+    });
+    assert.notEqual(verdict.tier, "fast_allow", `must NOT fast_allow: ${command}`);
+  }
+
+  // Sensitive file edits (.env, /etc/hosts) hit l0_redline
+  for (const sensitivePath of [".env", "/etc/hosts"]) {
+    const verdict = classifyAutoApproveGate({
+      actionKind: "outside_cwd_write",
+      requestType: "file_change",
+      cwd: worktreeCwd,
+      paths: [sensitivePath],
+    });
+    assert.equal(verdict.tier, "l0_redline", `expected l0_redline for file edit: ${sensitivePath}`);
+  }
+
+  // Direct helper checks
+  assert.equal(hasSensitiveCredentialAccessInShellCommand("cat .env.example"), false);
+  assert.equal(hasSensitiveCredentialAccessInShellCommand("cat .env.production"), true);
+  assert.equal(hasUnsafeShellRemovalForAutoApprove("rm -f src/App.tsx", { cwd: worktreeCwd }), false);
+  assert.equal(hasUnsafeShellRemovalForAutoApprove("rm -rf src", { cwd: worktreeCwd }), true);
+});
+
+test("rejection learning discipline: bare one-click rejection does not permanently poison require_ask, while rejection with note or repeated rejection tightens immediately", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-reject-discipline-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  onCleanup(() => engine.close());
+
+  const agent = store.workspace.listAgents()[0];
+  const ch = store.workspace.listChannels()[0];
+
+  // 1. Single bare rejection (no decisionNote) MUST NOT install a permanent require_ask rule
+  const ap1 = store.workspace.createApproval({
+    channelId: ch.id,
+    agentId: agent.id,
+    actionKind: "destructive_command",
+    title: "允许执行：bash scripts/sync-dev.sh",
+    detail: { source: "runtime_permission", command: "bash scripts/sync-dev.sh", cwd: dir },
+  });
+  const res1 = engine.handle("approval_resolve", { approvalId: ap1.id, status: "rejected", chosenOptionId: "decline" });
+  assert.equal(res1.approvalSideEffect, undefined);
+  assert.equal(engine.handle("adaptive_approval_policy_get", {}).rules.filter((r) => r.effect === "require_ask").length, 0);
+
+  // 2. Second bare rejection of the same script pattern DOES install require_ask
+  const ap2 = store.workspace.createApproval({
+    channelId: ch.id,
+    agentId: agent.id,
+    actionKind: "destructive_command",
+    title: "允许执行：bash scripts/sync-dev.sh",
+    detail: { source: "runtime_permission", command: "bash scripts/sync-dev.sh", cwd: dir },
+  });
+  const res2 = engine.handle("approval_resolve", { approvalId: ap2.id, status: "rejected", chosenOptionId: "decline" });
+  assert.equal(res2.approvalSideEffect?.kind, "tightened_rule");
+  assert.equal(engine.handle("adaptive_approval_policy_get", {}).rules.filter((r) => r.effect === "require_ask").length, 1);
+
+  // 3. Single rejection WITH an explicit note immediately installs require_ask on the first try
+  const ap3 = store.workspace.createApproval({
+    channelId: ch.id,
+    agentId: agent.id,
+    actionKind: "destructive_command",
+    title: "允许执行：bash scripts/deploy-staging.sh",
+    detail: { source: "runtime_permission", command: "bash scripts/deploy-staging.sh", cwd: dir },
+  });
+  const res3 = engine.handle("approval_resolve", {
+    approvalId: ap3.id,
+    status: "rejected",
+    chosenOptionId: "decline",
+    note: "预发部署前必须先问我",
+  });
+  assert.equal(res3.approvalSideEffect?.kind, "tightened_rule");
+  const rules = engine.handle("adaptive_approval_policy_get", {}).rules;
+  assert.ok(rules.some((r) => r.effect === "require_ask" && r.scenario.includes("预发部署前必须先问我")));
 });

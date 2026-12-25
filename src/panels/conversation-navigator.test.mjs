@@ -283,3 +283,41 @@ test("the history loader and message window cannot reuse the same React key on t
   };
   assert.notEqual(keyOf("ConversationHistoryTop"), keyOf("VirtualThread"));
 });
+
+test("top history loader ignores scrollTop clamping when content shrinks on collapse, but still loads on genuine upward scroll or wheel", async () => {
+  let calls = 0;
+  const { render, streamEl } = mount({
+    virtual: true,
+    loadEarlier: async () => { calls++; },
+  });
+  streamEl.scrollHeight = 2000;
+  streamEl.scrollTop = 900;
+  render();
+
+  // Collapsing a long timeline shrinks scrollHeight and clamps scrollTop to 0 -> must NOT trigger loadEarlier
+  streamEl.scrollHeight = 600;
+  streamEl.scrollTop = 0;
+  streamEl.scroll();
+  assert.equal(calls, 0);
+
+  // Genuine upward wheel when collapsed page fits inside viewport (scrollHeight <= clientHeight) -> MUST trigger loadEarlier
+  streamEl.scrollHeight = 400;
+  streamEl.clientHeight = 400;
+  streamEl.scrollTop = 0;
+  streamEl.wheel({ deltaY: -120 });
+  assert.equal(calls, 1);
+
+  // While VirtualThread still has unmounted earlier rows (data-virtual-start > 0), must NOT fetch earlier page prematurely
+  const unmountedTop = mount({
+    virtual: true,
+    loadEarlier: async () => { calls++; },
+  });
+  unmountedTop.thread.dataset = { virtualStart: "5" };
+  unmountedTop.streamEl.scrollHeight = 2000;
+  unmountedTop.streamEl.scrollTop = 300;
+  unmountedTop.render();
+  unmountedTop.streamEl.scrollTop = 20;
+  unmountedTop.streamEl.scroll();
+  unmountedTop.streamEl.wheel({ deltaY: -120 });
+  assert.equal(calls, 1, "must wait until virtualStart === 0 before requesting earlier page");
+});

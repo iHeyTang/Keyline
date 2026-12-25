@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { posix, resolve as resolvePath } from "node:path";
 
 export type ShellRmRiskLevel = "none" | "safe_temp" | "workspace_cleanup" | "high_risk";
@@ -8,6 +9,8 @@ export type DestructiveCommandRiskLevel = "none" | "safe_temp" | "workspace_clea
 export interface DestructiveCommandRiskOptions {
   /** Optional working directory used to recognize concrete absolute paths strictly inside the workspace. */
   cwd?: string;
+  /** Additional authorized workspace/project/worktree/output directories for path scoping. */
+  authorizedDirs?: readonly string[];
 }
 
 export interface ShellHardRedlineCheck {
@@ -38,19 +41,41 @@ function maxRisk(a: ShellRmRiskLevel, b: ShellRmRiskLevel): ShellRmRiskLevel {
 }
 
 const SENSITIVE_CREDENTIAL_PATH_RE =
-  /(?:^|[\s"'=:(])(?:~\/\.ssh(?:\/|$|[\s"'])|\$\{?HOME\}?\/\.ssh(?:\/|$|[\s"'])|\/(?:users|home)\/[^/\s"']+\/\.ssh(?:\/|$|[\s"'])|\/root\/\.ssh(?:\/|$|[\s"'])|\/etc\/(?:shadow|gshadow|sudoers(?:\.d)?|master\.passwd|ssh\/ssh_host_))/i;
+  /(?:^|[\s"'=:(])(?:~\/\.ssh(?:\/|$|[\s"'])|\$\{?HOME\}?\/\.ssh(?:\/|$|[\s"'])|\/(?:users|home)\/[^/\s"']+\/\.ssh(?:\/|$|[\s"'])|\/root\/\.ssh(?:\/|$|[\s"'])|~\/Library\/Keychains(?:\/|$|[\s"'])|\$\{?HOME\}?\/Library\/Keychains(?:\/|$|[\s"'])|\/Users\/[^/\s"']+\/Library\/Keychains(?:\/|$|[\s"'])|\/Library\/Keychains\/|\/etc\/(?:shadow|gshadow|sudoers(?:\.d)?|master\.passwd|ssh\/ssh_host_)|(?:%USERPROFILE%|\$env:USERPROFILE|[A-Za-z]:[\\/]Users[\\/][^\\/\s"']+)[\\/]\.ssh(?:[\\/]|$|[\s"']))/i;
+
+const MACOS_SECURITY_KEYCHAIN_SENSITIVE_SUBCOMMANDS = new Set([
+  "find-generic-password",
+  "find-internet-password",
+  "dump-keychain",
+  "add-generic-password",
+  "add-internet-password",
+  "delete-generic-password",
+  "delete-internet-password",
+  "delete-keychain",
+  "create-keychain",
+  "unlock-keychain",
+  "set-keychain-password",
+  "set-generic-password-partition-list",
+  "set-key-partition-list",
+  "export",
+  "import",
+]);
 
 const SQL_DESTRUCTIVE_DDL_RE = /\b(?:drop\s+(?:table|database)|truncate\s+table)\b/i;
 
-const PIPE_TO_SHELL_RE = /\b(?:curl|wget)\b[^\n|]*\|\s*(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\b/i;
+const PIPE_TO_SHELL_RE =
+  /(?:\b(?:curl|wget)\b[^\n|]*\|\s*(?:\/(?:usr\/)?bin\/)?(?:ba|z)?sh\b|\b(?:irm|iwr|invoke-restmethod|invoke-webrequest|curl|wget)\b[^\n|]*\|\s*(?:iex|invoke-expression)\b|\b(?:iex|invoke-expression)\s*\([^)\n]*(?:irm|iwr|invoke-restmethod|invoke-webrequest|downloadstring|net\.webclient))/i;
 
-const PROTECTED_SYSTEM_PATH_RE = /^\/(?:(?:etc|system|usr\/local\/bin)(?:\/|$)|library\/launch)/i;
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
+
+const PROTECTED_SYSTEM_PATH_RE =
+  /^(?:\/(?:(?:etc|system|usr\/local\/bin)(?:\/|$)|library\/launch)|[A-Za-z]:[\\/](?:windows|program files(?: \(x86\))?|programdata|system volume information)(?:[\\/]|$)|(?:%(?:SystemRoot|WINDIR|ProgramFiles(?:\(x86\))?|ProgramData)%|\$env:(?:SystemRoot|WINDIR|ProgramFiles|ProgramData))(?:[\\/]|$))/i;
 
 const PROTECTED_SYSTEM_PATH_INLINE_RE =
-  /["'`](\/(?:(?:etc|system|usr\/local\/bin)(?:\/[^"'`\n]*)?|library\/launch[^"'`\n]*))["'`]/gi;
+  /["'`](\/(?:(?:etc|system|usr\/local\/bin)(?:\/[^"'`\n]*)?|library\/launch[^"'`\n]*)|[A-Za-z]:[\\/](?:windows|program files(?: \(x86\))?|programdata|system volume information)(?:[\\/][^"'`\n]*)?)["'`]/gi;
 
 const EMBEDDED_SUBPROCESS_HIGH_RISK_RE =
-  /\b(?:os\.system|os\.popen|subprocess\.(?:run|call|check_call|check_output|popen)|execsync|spawnsync|child_process\.(?:exec|spawn|execsync|spawnsync)|system)\s*\([^)\n]{0,240}\b(?:sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout)|chmod\s+-[a-z]*r|chown\s+-[a-z]*r|git\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f))\b/i;
+  /\b(?:os\.system|os\.popen|subprocess\.(?:run|call|check_call|check_output|popen)|execsync|spawnsync|child_process\.(?:exec|spawn|execsync|spawnsync)|system)\s*\([^)\n]{0,240}\b(?:sudo|su\s+-|mkfs|fdisk|diskutil\s+erase|dd\s+if=|shutdown|reboot|halt|poweroff|killall|launchctl\s+(?:unload|remove|bootout)|chmod\s+-[a-z]*r|chown\s+-[a-z]*r|git\s+(?:push\s+(?:--force|-f)|reset\s+--hard|clean\s+-[a-z]*f)|security(?:["'`]\s*,\s*["'`]|\s+)(?:find-(?:generic|internet)-password|dump-keychain|add-(?:generic|internet)-password|delete-(?:generic|internet)-password|delete-keychain|create-keychain|unlock-keychain|set-keychain-password|export|import)|diskpart|bcdedit|reg\s+delete|taskkill\s+\/f)\b/i;
 
 const EMBEDDED_WRITE_CALL_RE =
   /(?:\bopen\s*\([^)\n]*?,\s*(?:mode\s*=\s*)?["'][^"']*[wax+][^"']*["']|\.(?:write_text|write_bytes|unlink|chmod|rename|replace)\s*\(|\b(?:writefile|writefilesync|appendfile|appendfilesync|createwritestream|unlinksync|rmsync|renamesync|copyfilesync|chmodsync|chownsync)\s*\(|\b(?:shutil\.(?:copy\w*|move|rmtree)|os\.(?:remove|unlink|rename|replace|chmod|chown))\s*\()/i;
@@ -67,7 +92,10 @@ interface PreprocessedHeredoc {
  * the entire command stays `high_risk`.
  */
 const RAW_DESTRUCTIVE_RM_RE =
-  /(?:^|[^\w./-])["']?(?:\/(?:usr\/)?bin\/)?\\?rm["']?(?=\s)(?:[^\n;&|()]*?\s)?["']?(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--(?:recursive|force))\b/g;
+  /(?:^|[^\w./\\-])["']?(?:\/(?:usr\/)?bin\/)?\\?rm["']?(?=\s)(?:[^\n;&|()]*?\s)?["']?(?:-[a-zA-Z]*[rRf][a-zA-Z]*|--(?:recursive|force))\b/g;
+
+const RAW_WINDOWS_DESTRUCTIVE_DELETE_RE =
+  /(?:^|[^\w./\\-])["']?(?:(?:del|erase)(?:\.exe)?["']?(?=\s)(?:[^\n;&|()]*?\s)?["']?(?:\/[fFsSqQ]\b|-(?:recurse|rec|force|fo|rf|fr|r|f)\b)|(?:rd|rmdir)(?:\.exe)?["']?(?=\s)(?:[^\n;&|()]*?\s)?["']?(?:\/[sS]\b|-(?:recurse|rec|force|fo|rf|fr|r|f)\b)|(?:remove-item|ri)["']?(?=\s)(?:[^\n;&|()]*?\s)?["']?-(?:recurse|rec|force|fo|rf|fr|r|f)\b)/gi;
 
 const WRAPPER_BINS = new Set(["env", "command", "nohup", "time", "builtin"]);
 
@@ -152,6 +180,7 @@ interface AnalysisState {
   hasNounset: boolean;
   cwdContext: CwdContext;
   normalizedCwd?: string;
+  authorizedRoots: string[];
   deviceShellContext: boolean;
   chainGroup: number;
   verifiedTempVars: Map<string, VerifiedTempVarInfo>;
@@ -167,8 +196,19 @@ interface AnalysisState {
 function basenameBinary(token: string): string {
   const cleaned = token.trim().replace(/^\\+/, "");
   if (!cleaned) return "";
-  const slash = cleaned.lastIndexOf("/");
-  return (slash >= 0 ? cleaned.slice(slash + 1) : cleaned).toLowerCase();
+  const slash = Math.max(cleaned.lastIndexOf("/"), cleaned.lastIndexOf("\\"));
+  const base = (slash >= 0 ? cleaned.slice(slash + 1) : cleaned).toLowerCase();
+  return base.replace(/\.(?:exe|cmd|bat|com)$/i, "");
+}
+
+function isWindowsPathLikeTokenPrefix(text: string): boolean {
+  return /^[A-Za-z]:/.test(text)
+    || text.startsWith("\\\\")
+    || text.includes("\\")
+    || text === "."
+    || text === ".."
+    || /^%[A-Za-z0-9_()]+%/.test(text)
+    || /^\$env:[A-Za-z0-9_]+/i.test(text);
 }
 
 /**
@@ -493,6 +533,36 @@ function tokenizeShellSegment(segment: string): ShellToken[] {
       continue;
     }
     if (ch === "\\" && !inSingle) {
+      const next = segment[i + 1];
+      if (inDouble) {
+        // POSIX double-quote escaping only applies to `"`, `$`, `` ` ``, `\`.
+        // Preserving `\` before other chars keeps Windows paths like "C:\Users\Alice" intact.
+        if (next === '"' || next === "$" || next === "`" || (next === "\\" && !isWindowsPathLikeTokenPrefix(text))) {
+          escaped = true;
+          hasPart = true;
+          continue;
+        }
+        text += ch;
+        raw += ch;
+        hasPart = true;
+        sawUnquotedOrDouble = true;
+        continue;
+      }
+      const keepWindowsLiteralBackslash = Boolean(
+        next
+        && !/[\s'"`$;|&()]/.test(next)
+        && (
+          isWindowsPathLikeTokenPrefix(text)
+          || (text === "" && next === "\\" && Boolean(segment[i + 2] && /[A-Za-z0-9._-]/.test(segment[i + 2]!)))
+        ),
+      );
+      if (keepWindowsLiteralBackslash) {
+        text += ch;
+        raw += ch;
+        hasPart = true;
+        sawUnquotedOrDouble = true;
+        continue;
+      }
       escaped = true;
       hasPart = true;
       continue;
@@ -689,6 +759,10 @@ function countRawDestructiveRmOccurrences(scannableText: string): number {
   while (RAW_DESTRUCTIVE_RM_RE.exec(scannableText) !== null) {
     count += 1;
   }
+  RAW_WINDOWS_DESTRUCTIVE_DELETE_RE.lastIndex = 0;
+  while (RAW_WINDOWS_DESTRUCTIVE_DELETE_RE.exec(scannableText) !== null) {
+    count += 1;
+  }
   return count;
 }
 
@@ -699,10 +773,13 @@ function isSafeLiteralTempPath(path: string, allowInnerWildcard: boolean): boole
     path.match(/^\/(?:(?:private|var)\/)?tmp\/(.+)$/)
     ?? path.match(/^\/(?:private\/)?var\/folders\/[^/\s]+\/[^/\s]+\/T\/(.+)$/)
     ?? path.match(/^\/(?:Users|home)\/[^/\s]+\/\.gemini\/antigravity(?:-cli)?\/brain\/[A-Za-z0-9_-]{8,}\/scratch\/(.+)$/)
-    ?? path.match(/^\/Users\/[^/\s]+\/Library\/Application Support\/dev\.keyline\.launcher(?:\.dev)?\/agent\/(?:quick-runs|verify-runs|workspaces\/[^/\s]+\/(?:scratch|tmp))\/(.+)$/);
+    ?? path.match(/^\/Users\/[^/\s]+\/Library\/Application Support\/dev\.keyline\.launcher(?:\.dev)?\/agent\/(?:quick-runs|verify-runs|workspaces\/[^/\s]+\/(?:scratch|tmp))\/(.+)$/)
+    ?? path.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/\s]+[\\/]AppData[\\/]Local[\\/]Temp[\\/](.+)$/i)
+    ?? path.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/\s]+[\\/]AppData[\\/](?:Roaming|Local)[\\/]dev\.keyline\.launcher(?:\.dev)?[\\/]agent[\\/](?:quick-runs|verify-runs|workspaces[\\/][^\\/\s]+[\\/](?:scratch|tmp))[\\/](.+)$/i)
+    ?? path.match(/^[A-Za-z]:[\\/]Users[\\/][^\\/\s]+[\\/]\.gemini[\\/]antigravity(?:-cli)?[\\/]brain[\\/][A-Za-z0-9_-]{8,}[\\/]scratch[\\/](.+)$/i);
   if (!match) return false;
   const rest = match[1]!;
-  const rawSegs = rest.split("/");
+  const rawSegs = rest.split(/[\\/]/);
   // Reject any `..` or `.` segment anywhere
   if (rawSegs.some((s) => s === ".." || s === ".")) return false;
   const nonEmpty = rawSegs.filter(Boolean);
@@ -730,9 +807,21 @@ function isSafeDeviceTempPath(path: string, allowInnerWildcard: boolean): boolea
   return true;
 }
 
+function normalizeWindowsDrivePath(raw: string): string | undefined {
+  if (!WINDOWS_DRIVE_PATH_RE.test(raw)) return undefined;
+  const drive = raw[0]!.toLowerCase();
+  const rest = posix.normalize("/" + raw.slice(2).replace(/\\/g, "/"));
+  const clean = `${drive}:${rest}`.replace(/\/+/g, "/").replace(/\/$/, "");
+  if (clean.length <= 2) return undefined;
+  return clean;
+}
+
 function normalizeCwdPath(cwd?: string): string | undefined {
   const trimmed = cwd?.trim();
   if (!trimmed) return undefined;
+  if (WINDOWS_DRIVE_PATH_RE.test(trimmed)) {
+    return normalizeWindowsDrivePath(trimmed);
+  }
   const absolute = trimmed.startsWith("/") ? posix.resolve(trimmed) : resolvePath(trimmed);
   const resolved = absolute.replace(/\/+/g, "/").replace(/\/$/, "");
   if (!resolved || resolved === "/") return undefined;
@@ -748,9 +837,24 @@ function safeRealpath(target: string): string | undefined {
 }
 
 function extractRelativeSubpathInsideCwd(absPath: string, normalizedCwd?: string): string | undefined {
-  if (!normalizedCwd || !absPath.startsWith("/")) return undefined;
+  if (!normalizedCwd) return undefined;
   if (absPath.includes("\0") || absPath.includes("\n") || absPath.includes("\r")) return undefined;
   if (/[`$;|&?[\]{}]/.test(absPath)) return undefined;
+  if (WINDOWS_DRIVE_PATH_RE.test(absPath)) {
+    if (!WINDOWS_DRIVE_PATH_RE.test(normalizedCwd)) return undefined;
+    if (absPath.split(/[\\/]/).some((s) => s === "..")) return undefined;
+    const clean = normalizeWindowsDrivePath(absPath);
+    if (!clean) return undefined;
+    const lowerClean = clean.toLowerCase();
+    const lowerCwd = normalizedCwd.toLowerCase();
+    if (lowerClean === lowerCwd) return undefined;
+    if (lowerClean.startsWith(`${lowerCwd}/`)) {
+      const rel = clean.slice(normalizedCwd.length + 1);
+      return rel && rel !== "." ? rel : undefined;
+    }
+    return undefined;
+  }
+  if (!absPath.startsWith("/")) return undefined;
   if (absPath.split("/").some((s) => s === "..")) return undefined;
   const clean = absPath.replace(/\/+/g, "/").replace(/\/$/, "");
   if (!clean || clean === normalizedCwd) return undefined;
@@ -766,6 +870,48 @@ function extractRelativeSubpathInsideCwd(absPath: string, normalizedCwd?: string
     return rel && rel !== "." ? rel : undefined;
   }
   return undefined;
+}
+
+function normalizeAuthorizedRoots(opts?: DestructiveCommandRiskOptions): string[] {
+  const homeNorm = normalizeCwdPath(homedir());
+  const homeLower = homeNorm?.toLowerCase();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [opts?.cwd, ...(opts?.authorizedDirs ?? [])]) {
+    const norm = normalizeCwdPath(raw);
+    if (!norm) continue;
+    if (homeLower && norm.toLowerCase() === homeLower) continue;
+    if (isProtectedSystemPath(norm)) continue;
+    const key = WINDOWS_DRIVE_PATH_RE.test(norm) ? norm.toLowerCase() : norm;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(norm);
+  }
+  return out;
+}
+
+function extractRelativeSubpathInsideAnyRoot(absPath: string, roots: readonly string[]): string | undefined {
+  for (const root of roots) {
+    const rel = extractRelativeSubpathInsideCwd(absPath, root);
+    if (rel !== undefined) return rel;
+  }
+  return undefined;
+}
+
+function isExactOrInsideAnyRoot(absPath: string, roots: readonly string[]): boolean {
+  const normalizedTarget = normalizeCwdPath(absPath);
+  if (!normalizedTarget) return false;
+  for (const root of roots) {
+    if (WINDOWS_DRIVE_PATH_RE.test(normalizedTarget) && WINDOWS_DRIVE_PATH_RE.test(root)) {
+      if (normalizedTarget.toLowerCase() === root.toLowerCase()) return true;
+    } else if (normalizedTarget === root) {
+      return true;
+    }
+    if (extractRelativeSubpathInsideCwd(normalizedTarget, root) !== undefined) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function isSimpleDeviceShellBinaryAssignment(rhsText: string): "adb" | "hdc" | undefined {
@@ -1324,11 +1470,28 @@ function classifyRmOperand(
   const path = tok.text;
   if (!path || path.includes("\0") || path.includes("\n") || path.includes("\r")) return "high_risk";
   if (path.includes("$(") || path.includes("`")) return "high_risk";
-  if (path.startsWith("~") || path === "/" || path === "." || path === "./" || path === "*" || path === "./*" || path === "/*") {
+  if (
+    path.startsWith("~")
+    || path === "/"
+    || path === "\\"
+    || path === "."
+    || path === "./"
+    || path === ".\\"
+    || path === "*"
+    || path === "./*"
+    || path === ".\\*"
+    || path === "/*"
+    || path === "\\*"
+    || /^[A-Za-z]:[\\/]?(\*)?$/.test(path)
+    || path.startsWith("\\\\")
+    || /^%[^%]+%/.test(path)
+    || /^\$env:/i.test(path)
+  ) {
     return "high_risk";
   }
-  const rawSegs = path.split("/");
+  const rawSegs = path.split(/[\\/]/);
   if (rawSegs.some((s) => s === "..")) return "high_risk";
+  if (isProtectedSystemPath(path)) return "high_risk";
 
   // Inside `adb shell` / `hdc shell`, ONLY concrete subpaths under `/data/local/tmp/` or `/tmp/` are safe_temp.
   if (opts.state.deviceShellContext) {
@@ -1343,10 +1506,13 @@ function classifyRmOperand(
     return "safe_temp";
   }
 
-  // Tier 2: scoped cleanup strictly inside workspace cwd (relative OR absolute path strictly inside known cwd)
-  const workspaceRelPath = path.startsWith("/")
-    ? extractRelativeSubpathInsideCwd(path, opts.state.normalizedCwd)
-    : (opts.state.cwdContext === "workspace" && !/[`$;|&?[\]{}]/.test(path) ? path : undefined);
+  // Tier 2: scoped cleanup strictly inside workspace cwd or authorized project/worktree dirs
+  const isAbsPath = path.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(path);
+  const workspaceRelPath = isAbsPath
+    ? extractRelativeSubpathInsideAnyRoot(path, opts.state.authorizedRoots)
+    : (opts.state.cwdContext === "workspace" && !/[`$;|&?[\]{}]/.test(path) && !/^[A-Za-z]:/.test(path)
+      ? path.replace(/\\/g, "/")
+      : undefined);
   if (workspaceRelPath) {
     const normalized = workspaceRelPath.replace(/^(?:\.\/)+/, "");
     const segs = normalized.split("/").filter(Boolean);
@@ -1355,9 +1521,12 @@ function classifyRmOperand(
       const touchesDotGit = segs.some((s) => s.toLowerCase() === ".git");
       if (!touchesDotGit && firstLower !== "." && !firstLower.includes("*")) {
         if (opts.isRecursive) {
-          // For recursive `rm -r`/`rm -rf`, require targeting (or deleting inside) a known disposable
-          // build/cache/dependency directory (e.g. `dist`, `build`, `node_modules`, `packages/web/dist`).
-          const hasKnownCleanupAncestor = segs.some((seg, idx) => {
+          // For recursive `rm -r`/`rm -rf`, allow targeting (or deleting inside) known disposable
+          // build/cache/dependency dirs or a concrete named worktree under `.worktrees/<name>`.
+          const isNamedWorktreeCleanup = segs.length >= 2
+            && firstLower === ".worktrees"
+            && !segs[1]!.includes("*");
+          const hasKnownCleanupAncestor = isNamedWorktreeCleanup || segs.some((seg, idx) => {
             if (seg.includes("*")) return false;
             // Disallow wildcard in a segment BEFORE the cleanup dir
             for (let k = 0; k < idx; k += 1) {
@@ -1405,21 +1574,37 @@ function classifyHardRedlineRmOperand(
   if (
     path === "/"
     || path === "/*"
+    || path === "\\"
+    || path === "\\*"
+    || /^[A-Za-z]:[\\/]?(\*)?$/.test(path)
     || path === "~"
     || path.startsWith("~/")
-    || (!tok.allSingleQuoted && !tok.hasSingleQuotedDollar && /^\$(?:HOME|\{HOME(?::-[^}]*)?\})(?:\/|$)/.test(path))
+    || path.startsWith("~\\")
+    || /^%(?:USERPROFILE|HOMEPATH|HOMEDRIVE|SystemRoot|WINDIR|ProgramFiles(?:\(x86\))?|ProgramData)%(?:[\\/]|$)/i.test(path)
+    || /^\$env:(?:USERPROFILE|HOME|SystemRoot|WINDIR|ProgramFiles|ProgramData)(?:[\\/]|$)/i.test(path)
+    || (!tok.allSingleQuoted && !tok.hasSingleQuotedDollar && /^\$(?:HOME|\{HOME(?::-[^}]*)?\})(?:[\\/]|$)/.test(path))
     || path === "."
     || path === "./"
+    || path === ".\\"
     || path === "*"
     || path === "./*"
+    || path === ".\\*"
   ) {
     return "删除目标命中根目录、家目录或全量通配符红线";
   }
-  const rawSegs = path.split("/");
+  if (isProtectedSystemPath(path)) {
+    return "删除目标指向受保护的系统目录";
+  }
+  const rawSegs = path.split(/[\\/]/);
   if (rawSegs.some((s) => s === "..")) {
     return "删除目标包含上级目录穿越（..），禁止自动放行";
   }
-  if (/^\/(?:(?:private|var)\/)?tmp\/?(?:\*)?$/i.test(path)) {
+  if (
+    /^\/(?:(?:private|var)\/)?tmp\/?(?:\*)?$/i.test(path)
+    || /^[A-Za-z]:[\\/]Users[\\/][^\\/\s]+[\\/]AppData[\\/]Local[\\/]Temp[\\/]?(?:\*)?$/i.test(path)
+    || /^%(?:TEMP|TMP)%[\\/]?(?:\*)?$/i.test(path)
+    || /^\$env:(?:TEMP|TMP)[\\/]?(?:\*)?$/i.test(path)
+  ) {
     return "删除目标试图清空整个临时目录";
   }
   if (!tok.allSingleQuoted && !tok.hasSingleQuotedDollar && /^\$(?:TMPDIR|\{TMPDIR(?::-[^}]*)?\})\/?(?:\*)?$/.test(path)) {
@@ -1440,9 +1625,9 @@ function classifyHardRedlineRmOperand(
       : "设备侧删除目标超出 /data/local/tmp 安全临时目录范围";
   }
 
-  if (path.startsWith("/")) {
+  if (path.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(path) || path.startsWith("\\\\")) {
     if (isSafeLiteralTempPath(path, true)) return undefined;
-    if (extractRelativeSubpathInsideCwd(path, opts.state.normalizedCwd)) return undefined;
+    if (extractRelativeSubpathInsideAnyRoot(path, opts.state.authorizedRoots)) return undefined;
     return "删除目标为当前工作区与临时目录之外的绝对路径";
   }
 
@@ -1483,6 +1668,16 @@ function updateCwdContext(tokens: ShellToken[], state: AnalysisState, guardedNon
   if (classifySafeTempPathToken(target, state, { guardedNonEmptyVar, insideTrap: false })) {
     state.cwdContext = "safe_temp";
     return;
+  }
+  if (
+    state.authorizedRoots.length > 0
+    && (target.text.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(target.text))
+    && !/[`$;|&?*[\]{}]/.test(target.text)
+  ) {
+    if (isExactOrInsideAnyRoot(target.text, state.authorizedRoots)) {
+      state.cwdContext = "workspace";
+      return;
+    }
   }
   if (!target.text.startsWith("/") && isSafeRelativeSubpath(target.text, false)) {
     // Stay in current context (`workspace` stays `workspace`; `safe_temp` stays `safe_temp`)
@@ -1638,6 +1833,7 @@ function processSegments(
             innerSegs.push(...splitLineIntoSegmentsWithOps(l, li));
           });
           const deviceState: AnalysisState = {
+            authorizedRoots: [],
             hasErrexit: false,
             hasNounset: false,
             cwdContext: "unknown_outside",
@@ -1740,6 +1936,101 @@ function processSegments(
         }
       }
       state.worstRmRisk = maxRisk(state.worstRmRisk, stmtRisk);
+    } else if (
+      bin === "del"
+      || bin === "erase"
+      || bin === "rd"
+      || bin === "rmdir"
+      || bin === "remove-item"
+      || bin === "ri"
+    ) {
+      const isCmdVerb = bin === "del" || bin === "erase" || bin === "rd" || bin === "rmdir";
+      let isRecursive = false;
+      let isForce = false;
+      const operands: ShellToken[] = [];
+      let afterDoubleDash = false;
+      for (let i = 1; i < cmdTokens.length; i += 1) {
+        const tok = cmdTokens[i]!;
+        if (isHarmlessRedirectPair(tok, cmdTokens[i + 1])) {
+          i += 1;
+          continue;
+        }
+        if (isHarmlessAttachedRedirect(tok)) {
+          continue;
+        }
+        if (!afterDoubleDash && !tok.quoted) {
+          if (tok.text === "--") {
+            afterDoubleDash = true;
+            continue;
+          }
+          const lower = tok.text.toLowerCase();
+          if (isCmdVerb && /^\/[a-z](?::[^\s]*)?$/.test(lower)) {
+            if (lower === "/s") isRecursive = true;
+            else if (lower === "/f" || ((bin === "del" || bin === "erase") && lower === "/q")) isForce = true;
+            continue;
+          }
+          if (lower === "-path" || lower === "-literalpath") {
+            if (cmdTokens[i + 1]) {
+              operands.push(cmdTokens[i + 1]!);
+              i += 1;
+            }
+            continue;
+          }
+          if (lower === "-erroraction" || lower === "-ea" || lower === "-include" || lower === "-exclude" || lower === "-filter") {
+            i += 1;
+            continue;
+          }
+          if (lower === "-recurse" || lower === "-rec" || lower === "-r") {
+            isRecursive = true;
+            continue;
+          }
+          if (lower === "-force" || lower === "-fo" || lower === "-f") {
+            isForce = true;
+            continue;
+          }
+          if (lower === "-rf" || lower === "-fr") {
+            isRecursive = true;
+            isForce = true;
+            continue;
+          }
+          if (/^-[a-z][a-z0-9:-]*$/.test(lower)) {
+            continue;
+          }
+        }
+        operands.push(tok);
+      }
+
+      if (!isRecursive && !isForce) {
+        continue;
+      }
+
+      state.parsedDestructiveRmCount += 1;
+      if (operands.length === 0) {
+        state.worstRmRisk = "high_risk";
+        state.hardRedlineReason ??= "删除命令缺少明确目标路径";
+        continue;
+      }
+
+      let stmtRisk: ShellRmRiskLevel = "none";
+      for (const op of operands) {
+        const opRisk = classifyRmOperand(op, {
+          isRecursive,
+          isForce,
+          state,
+          guardedNonEmptyVar,
+          insideTrap: opts.insideTrap,
+        });
+        stmtRisk = maxRisk(stmtRisk, opRisk);
+        if (!state.hardRedlineReason) {
+          const redline = classifyHardRedlineRmOperand(op, {
+            state,
+            guardedNonEmptyVar,
+            insideTrap: opts.insideTrap,
+          });
+          if (redline) state.hardRedlineReason = redline;
+        }
+      }
+      state.worstRmRisk = maxRisk(state.worstRmRisk, stmtRisk);
     }
   }
 }
@@ -1786,6 +2077,19 @@ function detectOpaqueDestructiveRmWrapper(segments: RawShellSegment[], rawScript
     }
     if ((bin === "bash" || bin === "sh" || bin === "zsh") && cmdTokens.some((t) => /^-[a-zA-Z]*c$/.test(t.text)) && countRawDestructiveRmOccurrences(restJoined) > 0) {
       return "包含嵌套子 shell 中的强制删除命令";
+    }
+    if (bin === "cmd" && cmdTokens.some((t) => /^\/[ck]$/i.test(t.text)) && countRawDestructiveRmOccurrences(restJoined) > 0) {
+      return "包含嵌套 cmd 子 shell 中的强制删除命令";
+    }
+    if (
+      (bin === "powershell" || bin === "pwsh")
+      && cmdTokens.some((t) => /^-(?:c|command|enc|encodedcommand)$/i.test(t.text))
+      && (
+        cmdTokens.some((t) => /^-(?:enc|encodedcommand)$/i.test(t.text))
+        || countRawDestructiveRmOccurrences(restJoined) > 0
+      )
+    ) {
+      return "包含嵌套 PowerShell 中的强制删除或编码命令";
     }
     if (bin === "git" && cmdTokens[1]?.text === "rm" && cmdTokens.some((t) => /^-[a-zA-Z]*[rRf]/.test(t.text) || t.text === "--force")) {
       return "包含 git rm 强制删除仓库跟踪文件";
@@ -1921,10 +2225,22 @@ function extractInlineCommandSubstitutions(segmentText: string): string[] {
   return out;
 }
 
+const EMBEDDED_ROOT_OR_HOME_RM_RE =
+  /\b(?:shutil\.rmtree|rmSync|fs\.rmSync|rmdirSync|rimraf)\s*\(\s*["'`](?:\/(?:\*)?|~\/?(?:\*)?|\$\{?HOME\}?\/?(?:\*)?)["'`]/i;
+
+const EMBEDDED_CORE_SOURCE_RM_RE =
+  /\b(?:shutil\.rmtree|rmSync|fs\.rmSync|rmdirSync|rimraf)\s*\(\s*["'`](?:\.\/)?(?:src|packages|app|apps|lib|libs|src-tauri|server|client|core)\/?["'`]/i;
+
 function detectEmbeddedCodeHighRisk(code: string): string | undefined {
   if (!code.trim()) return undefined;
   if (SENSITIVE_CREDENTIAL_PATH_RE.test(code)) {
     return "内嵌脚本涉及 SSH 密钥或系统认证敏感文件";
+  }
+  if (EMBEDDED_ROOT_OR_HOME_RM_RE.test(code)) {
+    return "内嵌脚本包含针对根目录或家目录的递归删除";
+  }
+  if (EMBEDDED_CORE_SOURCE_RM_RE.test(code)) {
+    return "内嵌脚本包含递归删除核心源码目录";
   }
   if (EMBEDDED_SUBPROCESS_HIGH_RISK_RE.test(code)) {
     return "内嵌脚本通过子进程调用提权、强推或高危系统命令";
@@ -2025,8 +2341,35 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
   if (bin === "su" && cmdTokens.slice(1).some((t) => t.text === "-" || t.text === "-l" || t.text === "--login" || t.text === "-c" || t.text === "root")) {
     return "包含切换用户提权命令（su）";
   }
-  if (bin === "mkfs" || bin.startsWith("mkfs.") || bin === "fdisk") {
+  if (bin === "mkfs" || bin.startsWith("mkfs.") || bin === "fdisk" || bin === "diskpart") {
     return "包含磁盘格式化或分区命令";
+  }
+  if (bin === "format" && cmdTokens.slice(1).some((t) => /^[A-Za-z]:$/i.test(t.text) || /^\/(?:fs:|q|y|x|p:)/i.test(t.text))) {
+    return "包含 Windows 磁盘格式化命令（format）";
+  }
+  if (bin === "bcdedit") {
+    return "包含 Windows 启动配置修改命令（bcdedit）";
+  }
+  if (bin === "reg" && cmdTokens.slice(1).some((t) => /^delete$/i.test(t.text))) {
+    return "包含删除 Windows 注册表项命令（reg delete）";
+  }
+  if (bin === "sc" && cmdTokens.slice(1).some((t) => /^(?:delete|stop)$/i.test(t.text))) {
+    return "包含停止或删除 Windows 系统服务命令（sc）";
+  }
+  if (bin === "taskkill" && cmdTokens.slice(1).some((t) => /^\/f$/i.test(t.text))) {
+    return "包含强制终止进程命令（taskkill /f）";
+  }
+  if (bin === "stop-computer" || bin === "restart-computer") {
+    return "包含系统关机或重启命令";
+  }
+  if (
+    (bin === "takeown" || bin === "icacls")
+    && (
+      cmdTokens.slice(1).some((t) => isProtectedSystemPath(t.text))
+      || cmdTokens.slice(1).some((t) => /^\/(?:t|r)$/i.test(t.text))
+    )
+  ) {
+    return "包含递归修改 Windows 文件权限或所有权命令";
   }
   if (bin === "diskutil" && cmdTokens.slice(1).some((t) => /^(?:erase|erasedisk|erasevolume|zerodisk|randomdisk|secureerase)$/i.test(t.text))) {
     return "包含磁盘擦除命令（diskutil）";
@@ -2039,6 +2382,19 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
   }
   if (bin === "launchctl" && cmdTokens.slice(1).some((t) => /^(?:unload|remove|bootout)$/i.test(t.text))) {
     return "包含卸载系统服务命令（launchctl）";
+  }
+  if (bin === "security") {
+    const subIdx = cmdTokens.findIndex((t, i) => i > 0 && !t.text.startsWith("-"));
+    const sub = subIdx > 0 ? cmdTokens[subIdx]!.text.toLowerCase() : undefined;
+    if (sub && MACOS_SECURITY_KEYCHAIN_SENSITIVE_SUBCOMMANDS.has(sub)) {
+      return `包含读取、导出或修改 macOS 系统钥匙串的命令（security ${sub}）`;
+    }
+    if (
+      (sub === "default-keychain" || sub === "list-keychains")
+      && cmdTokens.slice(subIdx + 1).some((t) => !t.quoted && /^-[a-zA-Z]*[sd][a-zA-Z]*$/.test(t.text))
+    ) {
+      return `包含修改 macOS 默认或搜索钥匙串列表的命令（security ${sub}）`;
+    }
   }
 
   // 3. Recursive permission/ownership mutation
@@ -2064,8 +2420,37 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
     }
     const sub = cmdTokens[g]?.text.toLowerCase();
     const subArgs = cmdTokens.slice(g + 1);
-    if (sub === "push" && subArgs.some((t) => !t.quoted && (t.text === "--force" || t.text === "-f"))) {
-      return "包含 Git 强制推送命令（git push --force）";
+    const protectedBranchRe = /^(?:refs\/heads\/)?(?:main|master|release(?:\/.*)?|prod|production)$/i;
+    if (sub === "push") {
+      if (subArgs.some((t) => !t.quoted && (t.text === "--force" || t.text === "-f" || t.text === "--mirror"))) {
+        return "包含 Git 强制推送命令（git push --force）";
+      }
+      const hasForceWithLease = subArgs.some((t) => !t.quoted && (t.text === "--force-with-lease" || t.text.startsWith("--force-with-lease=") || t.text === "--force-if-includes"));
+      const hasDeleteFlag = subArgs.some((t) => !t.quoted && (t.text === "--delete" || t.text === "-d"));
+      const positional = subArgs.filter((t) => !t.text.startsWith("-")).map((t) => t.text);
+      for (const arg of positional) {
+        if (arg.startsWith(":")) {
+          const delTarget = arg.slice(1);
+          if (protectedBranchRe.test(delTarget)) {
+            return "包含删除远端受保护主干分支命令（git push）";
+          }
+        }
+        if (arg.startsWith("+")) {
+          const colonIdx = arg.indexOf(":");
+          const dest = colonIdx >= 0 ? arg.slice(colonIdx + 1) : arg.slice(1);
+          if (protectedBranchRe.test(dest)) {
+            return "包含强推覆盖受保护主干分支命令（git push +branch）";
+          }
+        }
+        const colonIdx = arg.indexOf(":");
+        const dest = colonIdx >= 0 ? arg.slice(colonIdx + 1) : arg;
+        if (hasDeleteFlag && protectedBranchRe.test(dest)) {
+          return "包含删除远端受保护主干分支命令（git push --delete）";
+        }
+        if (hasForceWithLease && protectedBranchRe.test(dest)) {
+          return "包含向受保护主干分支强制推送命令（git push --force-with-lease）";
+        }
+      }
     }
     if (sub === "reset" && subArgs.some((t) => !t.quoted && t.text === "--hard")) {
       return "包含 Git 硬重置命令（git reset --hard）";
@@ -2074,6 +2459,9 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
       return "包含 Git 强制清理工作区命令（git clean -f）";
     }
   }
+  if ((bin === "gh" || bin === "glab") && cmdTokens[1]?.text.toLowerCase() === "repo" && cmdTokens[2]?.text.toLowerCase() === "delete") {
+    return `包含删除远端代码仓库命令（${bin} repo delete）`;
+  }
 
   // 5. System-directory mutating shell commands (read-only inspection & executing `/usr/local/bin/<tool>` stay allowed!)
   if (bin === "tee") {
@@ -2081,7 +2469,24 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
     if (operands.some((op) => isProtectedSystemPath(op.text))) {
       return "包含通过 tee 写入系统目录";
     }
-  } else if (bin === "rm" || bin === "rmdir" || bin === "unlink" || bin === "shred" || bin === "touch" || bin === "mkdir" || bin === "truncate" || bin === "chmod" || bin === "chown" || bin === "chgrp" || bin === "patch") {
+  } else if (
+    bin === "rm"
+    || bin === "rmdir"
+    || bin === "rd"
+    || bin === "del"
+    || bin === "erase"
+    || bin === "remove-item"
+    || bin === "ri"
+    || bin === "unlink"
+    || bin === "shred"
+    || bin === "touch"
+    || bin === "mkdir"
+    || bin === "truncate"
+    || bin === "chmod"
+    || bin === "chown"
+    || bin === "chgrp"
+    || bin === "patch"
+  ) {
     const operands = collectNonFlagOperands(cmdTokens, 1);
     if (operands.some((op) => isProtectedSystemPath(op.text))) {
       return "包含修改或删除系统目录文件的命令";
@@ -2143,11 +2548,32 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
     }
   }
 
-  // 6. Nested shell (`bash -c`, `sh -c`, `zsh -c`), `eval`, `trap`, or inline interpreter (`python -c`, `node -e`)
+  // 6. Nested shell (`bash -c`, `sh -c`, `zsh -c`, `cmd /c`, `powershell -Command`), `eval`, `trap`, or inline interpreter (`python -c`, `node -e`)
   if ((bin === "bash" || bin === "sh" || bin === "zsh") && cmdTokens.length >= 3) {
     for (let i = 1; i < cmdTokens.length - 1; i += 1) {
       if (!cmdTokens[i]!.quoted && /^-[a-zA-Z]*c$/.test(cmdTokens[i]!.text)) {
         const inner = cmdTokens[i + 1]!.text;
+        const innerReason = detectNonRmHighRiskFromSource(inner, depth + 1);
+        if (innerReason) return innerReason;
+        break;
+      }
+    }
+  } else if (bin === "cmd" && cmdTokens.length >= 3) {
+    for (let i = 1; i < cmdTokens.length - 1; i += 1) {
+      if (!cmdTokens[i]!.quoted && /^\/[ck]$/i.test(cmdTokens[i]!.text)) {
+        const inner = cmdTokens.slice(i + 1).map((t) => t.text).join(" ");
+        const innerReason = detectNonRmHighRiskFromSource(inner, depth + 1);
+        if (innerReason) return innerReason;
+        break;
+      }
+    }
+  } else if ((bin === "powershell" || bin === "pwsh") && cmdTokens.length >= 3) {
+    for (let i = 1; i < cmdTokens.length - 1; i += 1) {
+      if (!cmdTokens[i]!.quoted && /^-(?:enc|encodedcommand)$/i.test(cmdTokens[i]!.text)) {
+        return "包含 PowerShell 编码执行命令（-EncodedCommand）";
+      }
+      if (!cmdTokens[i]!.quoted && /^-(?:c|command)$/i.test(cmdTokens[i]!.text)) {
+        const inner = cmdTokens.slice(i + 1).map((t) => t.text).join(" ");
         const innerReason = detectNonRmHighRiskFromSource(inner, depth + 1);
         if (innerReason) return innerReason;
         break;
@@ -2189,7 +2615,7 @@ function detectNonRmHighRiskFromPreprocessed(
   const scannableText = buildScannableShellText(segments, heredocs);
 
   if (SENSITIVE_CREDENTIAL_PATH_RE.test(scannableText)) {
-    return "涉及 SSH 密钥或系统认证敏感文件";
+    return "涉及 SSH 密钥、系统钥匙串或系统认证敏感文件";
   }
   if (SQL_DESTRUCTIVE_DDL_RE.test(scannableText)) {
     return "包含破坏性数据库删除或清空语句";
@@ -2289,6 +2715,7 @@ function analyzeDestructiveCommandInternal(
     hasNounset: false,
     cwdContext: "workspace",
     normalizedCwd: normalizeCwdPath(opts?.cwd),
+    authorizedRoots: normalizeAuthorizedRoots(opts),
     deviceShellContext: false,
     chainGroup: 1,
     verifiedTempVars: new Map(),
@@ -2392,22 +2819,42 @@ function shellExecutableTokens(segment: RawShellSegment): ShellToken[] {
 
 function isShellRemovalStatement(tokens: ShellToken[]): boolean {
   const executable = basenameBinary(tokens[0]?.text ?? "");
-  return (executable === "rm" || executable === "unlink")
-    && collectNonFlagOperands(tokens).some(operand => Boolean(operand.text.trim()));
+  if (executable === "rd" || executable === "rmdir") {
+    // Non-recursive `rmdir` only deletes empty directories and cannot delete any file;
+    // only treat Windows recursive `rd /s` / `rmdir /s` (or `-r`/`-recurse`) as destructive file removal.
+    const hasRecursiveFlag = tokens.slice(1).some(
+      (t) => !t.quoted && /^(\/s|-recurse|-rec|-r|-rf|-fr)$/i.test(t.text),
+    );
+    return hasRecursiveFlag && collectNonFlagOperands(tokens).some((operand) => Boolean(operand.text.trim()));
+  }
+  return (
+    executable === "rm"
+    || executable === "unlink"
+    || executable === "del"
+    || executable === "erase"
+    || executable === "remove-item"
+    || executable === "ri"
+  ) && collectNonFlagOperands(tokens).some(operand => Boolean(operand.text.trim()));
 }
 
 const SOURCE_CODE_OR_DOC_EXT_RE =
   /\.(?:swift|ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rs|go|java|kt|kts|c|cc|cpp|cxx|h|hh|hpp|m|mm|cs|rb|php|vue|svelte|ets|dart|scala|clj|ex|exs|lua|sh|bash|zsh|sql|prisma|proto|graphql|gql|md|mdx|txt)$/i;
 
-function isSafeNonRecursiveWorkspaceOrTempOperand(operand: string, normalizedCwd?: string): boolean {
+function isSafeNonRecursiveWorkspaceOrTempOperand(
+  operand: string,
+  authorizedRoots: readonly string[],
+  opts?: { allowSourceFiles?: boolean },
+): boolean {
   const trimmed = operand.trim();
   if (!trimmed) return false;
   if (isSafeLiteralTempPath(trimmed, false)) return true;
   if (/[`$;|&?*[\]{}]/.test(trimmed)) return false;
-  if (trimmed.startsWith("~")) return false;
-  const rel = trimmed.startsWith("/")
-    ? extractRelativeSubpathInsideCwd(trimmed, normalizedCwd)
-    : trimmed.replace(/^(?:\.\/)+/, "");
+  if (trimmed.startsWith("~") || trimmed.startsWith("\\\\") || /^%[^%]+%/.test(trimmed)) return false;
+  if (isProtectedSystemPath(trimmed)) return false;
+  const isAbs = trimmed.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(trimmed);
+  const rel = isAbs
+    ? extractRelativeSubpathInsideAnyRoot(trimmed, authorizedRoots)
+    : trimmed.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
   if (!rel) return false;
   const segs = rel.split("/").filter(Boolean);
   if (segs.length === 0) return false;
@@ -2425,10 +2872,88 @@ function isSafeNonRecursiveWorkspaceOrTempOperand(operand: string, normalizedCwd
       || lower.startsWith("keylinetemporary-");
   });
   if (insideDisposableDir) return true;
+  if (opts?.allowSourceFiles) return true;
   // Deleting source-code or documentation files directly in the workspace without a managed
   // temp-file receipt still counts as an unowned removal (protects e.g. `rm -f DemoTests/Temp.swift`).
   if (SOURCE_CODE_OR_DOC_EXT_RE.test(lastLower)) return false;
   return true;
+}
+
+/**
+ * Quote/heredoc-aware shell sanitizer exported for downstream classifiers (e.g. credential path scanning)
+ * so quoted search strings in `rg`/`grep`/`git commit`/`echo` never trigger false positives.
+ */
+export function buildScannableShellTextForClassifier(command: string): string {
+  const trimmed = command.trim();
+  if (!trimmed) return "";
+  const unwrapped = unwrapSingleOuterShellInvocation(trimmed);
+  const { shellLines, heredocs } = preprocessShellSource(unwrapped);
+  const segments: RawShellSegment[] = [];
+  shellLines.forEach((line, li) => {
+    segments.push(...splitLineIntoSegmentsWithOps(line, li));
+  });
+  return buildScannableShellText(segments, heredocs);
+}
+
+/**
+ * Returns `true` ONLY when a shell removal is unsafe/catastrophic even under aggressive `auto_approve`
+ * (e.g. out-of-bounds absolute paths, home/root/system paths, `.git`/`.env`, wholesale recursive
+ * core-directory wipes like `rm -rf src`, or opaque/unparsed recursive removals).
+ * Single-file non-recursive removals strictly inside `[cwd, ...authorizedDirs]` or temp dirs,
+ * plus verified disposable build/cache/worktree cleanups, return `false`.
+ */
+export function hasUnsafeShellRemovalForAutoApprove(
+  command: string,
+  opts?: DestructiveCommandRiskOptions,
+): boolean {
+  const { analysis } = analyzeDestructiveCommandInternal(command, opts);
+  if (analysis.destructiveRmCount > 0) {
+    if (analysis.rmRisk === "high_risk") return true;
+    if (analysis.rmRisk === "safe_temp") return false;
+  }
+  const authorizedRoots = normalizeAuthorizedRoots(opts);
+  const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
+  let inOutsideCwd = false;
+  for (const [index, line] of shellLines.entries()) {
+    for (const segment of splitLineIntoSegmentsWithOps(line, index, true)) {
+      const tokens = shellExecutableTokens(segment);
+      const bin = basenameBinary(tokens[0]?.text ?? "");
+      if (bin === "cd") {
+        const target = tokens.slice(1).find((t) => !t.quoted && !t.text.startsWith("-"))?.text.trim()
+          ?? tokens.slice(1).find((t) => t.quoted)?.text.trim();
+        if (!target || target === "-" || target === "~" || target.startsWith("~/")) {
+          inOutsideCwd = true;
+        } else if (target.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(target)) {
+          inOutsideCwd = !isExactOrInsideAnyRoot(target, authorizedRoots) && !isSafeLiteralTempPath(target, true);
+        }
+        continue;
+      }
+      if (!isShellRemovalStatement(tokens)) continue;
+      const isCmdOrPs = bin === "del" || bin === "erase" || bin === "rd" || bin === "rmdir" || bin === "remove-item" || bin === "ri";
+      const operands = collectNonFlagOperands(tokens)
+        .map((op) => op.text.trim())
+        .filter((text) => Boolean(text) && !(isCmdOrPs && /^\/[a-z](?::[^\s]*)?$/i.test(text)));
+      if (operands.length === 0) continue;
+      const isRecursiveRm = (
+        bin === "rm"
+        && tokens.slice(1).some((t) => !t.quoted && (t.text === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t.text)))
+      ) || (
+        isCmdOrPs
+        && tokens.slice(1).some((t) => !t.quoted && /^(\/s|-recurse|-rec|-r|-rf|-fr)$/i.test(t.text))
+      );
+      if (isRecursiveRm) {
+        if (analysis.rmRisk === "workspace_cleanup" || analysis.rmRisk === "safe_temp") continue;
+        return true;
+      }
+      if (inOutsideCwd && operands.some((op) => !op.startsWith("/") && !WINDOWS_DRIVE_PATH_RE.test(op))) {
+        return true;
+      }
+      if (!operands.every((op) => isSafeNonRecursiveWorkspaceOrTempOperand(op, authorizedRoots, { allowSourceFiles: true }))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -2445,22 +2970,31 @@ export function hasUnownedShellRemoval(command: string, opts?: DestructiveComman
     if (analysis.rmRisk === "high_risk") return true;
     if (analysis.rmRisk === "safe_temp") return false;
   }
-  const normalizedCwd = normalizeCwdPath(opts?.cwd);
+  const authorizedRoots = normalizeAuthorizedRoots(opts);
   const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
   for (const [index, line] of shellLines.entries()) {
     for (const segment of splitLineIntoSegmentsWithOps(line, index, true)) {
       const tokens = shellExecutableTokens(segment);
       if (!isShellRemovalStatement(tokens)) continue;
-      const operands = collectNonFlagOperands(tokens).map((op) => op.text.trim()).filter(Boolean);
+      const bin = basenameBinary(tokens[0]?.text ?? "");
+      const isCmdOrPs = bin === "del" || bin === "erase" || bin === "rd" || bin === "rmdir" || bin === "remove-item" || bin === "ri";
+      const operands = collectNonFlagOperands(tokens)
+        .map((op) => op.text.trim())
+        .filter((text) => Boolean(text) && !(isCmdOrPs && /^\/[a-z](?::[^\s]*)?$/i.test(text)));
       if (operands.length === 0) continue;
-      const isRecursiveRm = basenameBinary(tokens[0]?.text ?? "") === "rm"
-        && tokens.slice(1).some((t) => !t.quoted && (t.text === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t.text)));
+      const isRecursiveRm = (
+        bin === "rm"
+        && tokens.slice(1).some((t) => !t.quoted && (t.text === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t.text)))
+      ) || (
+        isCmdOrPs
+        && tokens.slice(1).some((t) => !t.quoted && /^(\/s|-recurse|-rec|-r|-rf|-fr)$/i.test(t.text))
+      );
       if (isRecursiveRm && analysis.rmRisk === "workspace_cleanup") {
         // Recursive removal was already AST-verified by classifyDestructiveCommandRisk to target
         // only SAFE_WORKSPACE_CLEANUP_DIRS (dist/build/.next/node_modules/target/...).
         continue;
       }
-      if (!operands.every((op) => isSafeNonRecursiveWorkspaceOrTempOperand(op, normalizedCwd))) {
+      if (!operands.every((op) => isSafeNonRecursiveWorkspaceOrTempOperand(op, authorizedRoots))) {
         return true;
       }
     }

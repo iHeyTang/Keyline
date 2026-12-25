@@ -1,6 +1,16 @@
-import type { RuntimeModelCatalog, RuntimeModelOption, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
+import {
+  readAgentReasoningEffort,
+} from "../../packages/agent/reasoning-effort.ts";
+import {
+  normalizeReasoningEffort,
+  type ReasoningEffortLevel,
+  type RuntimeModelCatalog,
+  type RuntimeModelOption,
+  type RuntimeProviderRecord,
+} from "../../packages/agent/protocol.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry, runtimeEngineKey } from "../../packages/agent/runtime-catalog.ts";
 import { tr } from "../shared/i18n.ts";
+import { openInFileManagerLabel } from "../shared/platform-copy.ts";
 
 export const MAX_INLINE_RUNTIME_SLOTS = 6;
 
@@ -111,10 +121,7 @@ export function runtimeCapabilityBadges(
 }
 
 export function revealInFileManagerLabel(): string {
-  if (typeof navigator !== "undefined" && navigator.platform.startsWith("Mac")) {
-    return tr("在访达中打开", "Reveal in Finder");
-  }
-  return tr("在文件管理器中打开", "Reveal in File Manager");
+  return openInFileManagerLabel();
 }
 
 /**
@@ -207,14 +214,15 @@ export function filterRuntimeProviders<
 
 /** A blank choice inherits the runtime default. Only local runtimes accept custom IDs. */
 export function runtimeModelChoice(
-  provider: Pick<RuntimeProviderRecord, "id"> | undefined,
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | undefined,
   catalog: RuntimeModelCatalog | null,
   value: string,
 ) {
   const current = catalog?.providerId === provider?.id ? catalog : null;
   const builtin = isKeylineRuntime(provider);
   const models = current?.models ?? [];
-  const id = value.trim();
+  const rawId = value.trim();
+  const id = rawId === "__auto__" ? "" : rawId;
   const match = models.find((model) => model.id === id);
   const configured = current?.configuredDefault;
   const fallback = configured
@@ -279,16 +287,46 @@ export function readAgentModelOverride(
   return typeof raw === "string" ? raw.trim() : "";
 }
 
+export function readAgentPickerModelValue(
+  agent?: { runtimeOverride?: Record<string, unknown>; runtimeProviderId?: string } | null,
+): string {
+  const pinned = readAgentModelOverride(agent);
+  return pinned && pinned !== "__auto__" ? pinned : "";
+}
+
 export function withAgentModelOverride(
   existingOverride: Record<string, unknown> | undefined,
   model: string,
 ): Record<string, unknown> | undefined {
-  const clean = model.trim();
+  const raw = model.trim();
+  const clean = raw === "__auto__" ? "" : raw;
   const next: Record<string, unknown> = { ...(existingOverride ?? {}) };
+  delete next.modelMode;
+  delete next.autoBias;
   if (clean) {
     next.model = clean;
   } else {
     delete next.model;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+export function readAgentReasoningEffortOverride(
+  agent?: { runtimeOverride?: Record<string, unknown>; reasoningEffort?: ReasoningEffortLevel } | null,
+): ReasoningEffortLevel | "" {
+  return readAgentReasoningEffort(agent) ?? "";
+}
+
+export function withAgentReasoningEffort(
+  existingOverride: Record<string, unknown> | undefined,
+  effort: ReasoningEffortLevel | "" | undefined,
+): Record<string, unknown> | undefined {
+  const next: Record<string, unknown> = { ...(existingOverride ?? {}) };
+  const normalized = normalizeReasoningEffort(effort);
+  if (normalized) {
+    next.reasoningEffort = normalized;
+  } else {
+    delete next.reasoningEffort;
   }
   return Object.keys(next).length > 0 ? next : undefined;
 }

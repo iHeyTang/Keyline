@@ -690,6 +690,31 @@ export class SignalFlowStore {
     return row ? this.mapEntity(row) : undefined;
   }
 
+  findEntitiesByLinkedTargets(
+    linkedTargetKind: NonNullable<SignalEntityState["linkedTargetKind"]>,
+    linkedTargetIds: readonly string[],
+    preferBatchOrigin = false,
+  ): Map<string, SignalEntityState> {
+    const result = new Map<string, SignalEntityState>();
+    if (!linkedTargetIds.length) return result;
+    const order = preferBatchOrigin
+      ? "(instr(entity_key, 'batch:' || source_id || ':') = 1 AND title LIKE '% · 合并处理 % 条记录') DESC, "
+      : "";
+    const rows = this.db.prepare(
+      `SELECT * FROM signal_entity_states
+       WHERE linked_target_kind = ?
+         AND linked_target_id IN (SELECT value FROM json_each(?))
+         AND source_id NOT LIKE 'detached:%'
+       ORDER BY linked_target_id, ${order}last_seen_at DESC`,
+    ).all(linkedTargetKind, JSON.stringify([...new Set(linkedTargetIds)])) as EntityRow[];
+    for (const row of rows) {
+      if (row.linked_target_id && !result.has(row.linked_target_id)) {
+        result.set(row.linked_target_id, this.mapEntity(row));
+      }
+    }
+    return result;
+  }
+
   assertPluginEntityScope(sourceId: string, entityKey: string, orgId: string | null): void {
     const id = this.getEntityState(sourceId, entityKey)?.flowId;
     if (id) this.assertPluginFlowScope(id, orgId);

@@ -8,6 +8,7 @@ import { ToolSchemaForm } from "./ToolSchemaForm";
 export interface SchemaRunStatus {
   running: boolean;
   input?: Record<string, unknown>;
+  result?: ToolRunResult;
 }
 
 export interface WorkbenchForm {
@@ -43,7 +44,7 @@ export function WorkbenchSchemaTool({
         method: "tool_run", args: { toolId, input, actor: "human" },
       });
       setResult(response);
-      setStatus({ running: false, input });
+      setStatus({ running: false, input, result: response });
       usage.current?.();
     } catch (failure) {
       setStatus({ running: false });

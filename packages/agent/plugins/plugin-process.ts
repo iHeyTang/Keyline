@@ -12,6 +12,7 @@ import type {
   ConnectorSidecarStatus,
   PlatformEndpointConfig,
 } from "../connectors/types.ts";
+import { CAPABILITY_PREFLIGHT_RPC_CODE, CapabilityPreflightError } from "./capability-mcp-plan.ts";
 import { redactSecretText } from "../micro-tool-runner.ts";
 import { wrapCommandWithOsSandbox, type OsSandboxNetworkPolicy, type WrappedSandboxSpawn } from "../os-sandbox.ts";
 import { extendedEnv, resolveExecutable } from "../runtime-adapter.ts";
@@ -343,7 +344,7 @@ export interface ManagedSidecarSupervisorOptions {
 /**
  * Unified supervisor for optional managed or detached sidecar processes across
  * all Keyline plugins (both connector sidecars like `wx serve` and workspace
- * daemons like `keyline-pty-daemon` or `ClipboardHistory`).
+ * daemons like `keyline-pty-daemon`).
  */
 export class ManagedSidecarSupervisor {
   private readonly spec: KeylinePluginSidecarSpec;
@@ -1068,7 +1069,11 @@ export class PluginProcessHost {
       if (msg.error && typeof msg.error === "object") {
         const errObj = msg.error as { message?: unknown; code?: unknown };
         const message = typeof errObj.message === "string" ? errObj.message : "插件调用失败";
-        pending.reject(new Error(this.redact(message)));
+        if (errObj.code === CAPABILITY_PREFLIGHT_RPC_CODE) {
+          pending.reject(new CapabilityPreflightError(this.redact(message)));
+        } else {
+          pending.reject(new Error(this.redact(message)));
+        }
       } else {
         pending.resolve(msg.result);
       }

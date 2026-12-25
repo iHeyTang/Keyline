@@ -15,8 +15,8 @@ import {
   type A2UIUserAction,
 } from "../../packages/agent/a2ui.ts";
 import type { Artifact } from "../../packages/agent/protocol.ts";
-import { useMatterReplyInteraction } from "../panels/AgentSnippetCard";
-import { browserLinkHref } from "../panels/browser-links";
+import { useKeylineMarkdownWorkspace, useMatterReplyInteraction } from "../panels/AgentSnippetCard";
+import { browserLinkDisplayUrl, browserLinkHref, isBrowserTabRefHref } from "../panels/browser-links";
 import { useNotice } from "../shared/FloatingNotice";
 import { useI18n } from "../shared/i18n";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
@@ -107,6 +107,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
   fallback,
 }: InlineA2UICardProps) {
   const { tr } = useI18n();
+  const { readOnlySnapshot, resolveBrowserLinkUrl } = useKeylineMarkdownWorkspace();
   const interaction = useMatterReplyInteraction();
   const [dataModel, setDataModel] = useState<Record<string, unknown>>(() => ({ ...surface.dataModel }));
   const [sending, setSending] = useState(false);
@@ -174,6 +175,40 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       return formatA2UIActionPreview(payload, { maxLines: 4, maxChars: 180 });
     };
 
+    const buildLinkActionState = (href: string): A2UIResolvedActionState => {
+      const isWebLink = Boolean(browserLinkHref(href));
+      const isTabRef = isBrowserTabRefHref(href);
+      const displayUrl = browserLinkDisplayUrl(href, isTabRef ? resolveBrowserLinkUrl?.(href) : undefined);
+      if (readOnlySnapshot && (!isWebLink || (isTabRef && !displayUrl))) {
+        return {
+          disabled: true,
+          title: tr("只读快照中暂不支持打开桌面端内部链接", "Internal Keyline links are disabled in read-only snapshots"),
+          actionKind: "link",
+        };
+      }
+      if (isTabRef && !displayUrl) {
+        return {
+          actionKind: "link",
+          href,
+          tooltip: {
+            heading: tr("在内置浏览器中打开（已关闭将自动重新打开）", "Open in built-in browser (reopens if closed)"),
+            tone: "link",
+          },
+        };
+      }
+      return {
+        actionKind: "link",
+        href,
+        tooltip: {
+          heading: isWebLink
+            ? tr("打开网页链接（右键可选择浏览器）", "Open web link (right-click to choose browser)")
+            : tr("在 Keyline 内打开", "Open in Keyline"),
+          preview: formatA2UIActionPreview(displayUrl ?? href, { maxLines: 2, maxChars: 140 }),
+          tone: "link",
+        },
+      };
+    };
+
     // Read-only actions (open links, copy, open overview, toast) stay usable forever, even in historical turns
     if (isReadOnlyInlineA2UIAction(name)) {
       if (kind === "link") {
@@ -182,18 +217,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
         if (!href) {
           return { disabled: true, title: tr("链接地址无效", "Invalid link URL"), actionKind: "link" };
         }
-        const isWebLink = Boolean(browserLinkHref(href));
-        return {
-          actionKind: "link",
-          href,
-          tooltip: {
-            heading: isWebLink
-              ? tr("打开网页链接（右键可选择浏览器）", "Open web link (right-click to choose browser)")
-              : tr("在 Keyline 内打开", "Open in Keyline"),
-            preview: formatA2UIActionPreview(href, { maxLines: 2, maxChars: 140 }),
-            tone: "link",
-          },
-        };
+        return buildLinkActionState(href);
       }
       if (kind === "copy") {
         const ctx = resolveActionContext(spec.context, dm, scopePath);
@@ -211,14 +235,22 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       if (kind === "overview") {
         return {
           actionKind: "overview",
-          disabled: !interaction.onOpenLedger,
-          tooltip: {
+          disabled: readOnlySnapshot || !interaction.onOpenLedger,
+          title: readOnlySnapshot ? tr("只读快照暂不支持此操作", "Disabled in read-only snapshots") : undefined,
+          tooltip: readOnlySnapshot ? undefined : {
             heading: tr("打开任务概览面板", "Open task overview panel"),
             tone: "link",
           },
         };
       }
       return undefined;
+    }
+
+    if (readOnlySnapshot) {
+      return {
+        disabled: true,
+        title: tr("只读快照暂不支持触发此操作", "Actions are disabled in read-only snapshots"),
+      };
     }
 
     // Split / open-new-task action: opens Keyline's native New Task modal prefilled with context (and turn attachments).
@@ -385,18 +417,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
     // Fallback custom action name carrying a safe href or prompt payload
     const fallbackHref = isSafeA2UIHref(ctx.href ?? ctx.url);
     if (fallbackHref) {
-      const isWebLink = Boolean(browserLinkHref(fallbackHref));
-      return {
-        actionKind: "link",
-        href: fallbackHref,
-        tooltip: {
-          heading: isWebLink
-            ? tr("打开网页链接（右键可选择浏览器）", "Open web link (right-click to choose browser)")
-            : tr("在 Keyline 内打开", "Open in Keyline"),
-          preview: formatA2UIActionPreview(fallbackHref, { maxLines: 2, maxChars: 140 }),
-          tone: "link",
-        },
-      };
+      return buildLinkActionState(fallbackHref);
     }
     const fallbackPreview = resolvePayloadPreview(ctx);
     if (fallbackPreview && interaction.onSendPrompt) {
@@ -410,7 +431,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
       };
     }
     return undefined;
-  }, [interaction, isMatterClosed, isMatterWaiting, sending, superseded, surface.surfaceId, tr, turnAttachments]);
+  }, [interaction, isMatterClosed, isMatterWaiting, readOnlySnapshot, resolveBrowserLinkUrl, sending, superseded, surface.surfaceId, tr, turnAttachments]);
 
   const handleUserAction = useCallback((action: A2UIUserAction) => {
     const name = action.actionName.trim().toLowerCase();
@@ -654,6 +675,7 @@ export const InlineA2UICard = memo(function InlineA2UICard({
           renderToolEmbed={renderToolEmbed}
           busy={streaming}
           inline
+          readOnly={readOnlySnapshot}
         />
         {streaming && (
           <div className="a2ui-stream-badge" role="status">

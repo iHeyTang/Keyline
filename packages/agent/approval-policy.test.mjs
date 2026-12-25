@@ -406,12 +406,12 @@ if (!args.includes("acp")) {
     return snap;
   };
 
-  // 1. Turn 1: `bash scripts/glow-local-sync.sh feat/demo` is auto-approved by AI and cached!
+  // 1. Turn 1: `bash scripts/glow-local-sync.sh feat/demo` fast-allows at 0ms and records an auditable fast-allow event!
   await runCompleted("t-1", "请同步脚本");
   assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
   const allowAudit = store.audit.list({ category: "approval", limit: 10 })
-    .find((e) => e.action === "auto_approve_ai_review" && e.outcome === "allowed");
-  assert.ok(allowAudit, "must have recorded auto_approve_ai_review event");
+    .find((e) => e.action === "auto_approve_fast_allow" && e.outcome === "allowed");
+  assert.ok(allowAudit, "must have recorded auto_approve_fast_allow event");
 
   // 2. User clicks "下次问我" (Ask Next Time) on that audit event -> immediately creates active tighten rule & clears cache!
   const tightened = engine.handle("adaptive_approval_tighten_from_audit", { auditEventId: allowAudit.id });
@@ -479,10 +479,8 @@ if (!args.includes("acp")) {
   assert.equal(adoptedPush?.status, "active");
   assert.equal(adoptedPush?.source, "user_pinned");
 
-  // 6. Run gradlew -> AI prompt receives `[可优先放行]` and hitCount increments!
+  // 6. Run gradlew -> fast-allows at 0ms while recording the adaptive prefer_allow rule hitCount!
   await runCompleted("t-3", "RUN_GRADLE");
-  const promptsAfter3 = JSON.parse(readFileSync(logFile, "utf8")).reviewPrompts;
-  assert.match(promptsAfter3.at(-1), /\[可优先放行 · 全局\].*gradlew/);
   const finalView = engine.handle("adaptive_approval_policy_get", {});
   assert.equal(finalView.rules.find((r) => r.id === gradlewRule.id)?.hitCount, 1);
 
@@ -599,6 +597,16 @@ test("adaptive policy prevents generic PATH/worktree hint poisoning on require_a
     command: "opscli deploy status 2857672 && cd /Users/dev/CodeRepo/superun/.worktrees/fix-scroll/uxarts-glow-pre && git fetch origin pre master",
   }, { now });
   assert.equal(gitFetchMatch.hasTightenMatch, false, "worktree directory name alone must NOT trigger bin/deploy-pre.sh require_ask");
+
+  // Even when a bare worktree/directory token appears space-bounded in echo/ls output, it must stay weak context
+  // and NEVER trigger a require_ask rule that specifies a concrete script hint (`bin/deploy-pre.sh`).
+  const spaceBoundedDirMatch = selectRelevantAdaptivePolicies(legacyState, {
+    actionKind: "destructive_command",
+    projectId: "proj:superun",
+    cwd: "/Users/dev/CodeRepo",
+    command: 'ls -la /Users/dev/CodeRepo/.worktrees/fix-scroll && echo "=== WORKTREE 2: uxarts-glow-pre ==="',
+  }, { now });
+  assert.equal(spaceBoundedDirMatch.hasTightenMatch, false, "space-bounded bare worktree directory token must NOT trigger concrete script require_ask");
 
   // The actual deploy-pre.sh invocation MUST STILL match require_ask!
   const realDeployMatch = selectRelevantAdaptivePolicies(legacyState, {

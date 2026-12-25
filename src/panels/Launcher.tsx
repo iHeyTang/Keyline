@@ -2528,7 +2528,7 @@ export function Launcher() {
             : (mod
                 ? (mac
                     ? tr("无法在访达中定位该路径。", "Unable to reveal this path in Finder.")
-                    : tr("无法在访达中定位该路径。", "Unable to reveal this path in Explorer."))
+                    : tr("无法在资源管理器中定位该路径。", "Unable to reveal this path in File Explorer."))
                 : tr("无法打开该本地文件。", "Unable to open this local file.")),
         });
       }

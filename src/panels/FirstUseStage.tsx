@@ -3,11 +3,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { KEYLINE_RUNTIME, KEYLINE_RUNTIME_ID } from "../../packages/agent/runtime-catalog.ts";
 import { defaultFirstPartner, firstPartnerValidationError } from "../../packages/agent/first-partner.ts";
 import type { Organization, RuntimeAuthStateInfo, RuntimeProviderRecord } from "../../packages/agent/protocol.ts";
-import { weeklyResetLabel } from "../shared/ai-allowance";
+import { formatCny, weeklyResetLabel } from "../shared/ai-allowance";
 import type { ServiceResult } from "../../packages/agent/service-entitlements.ts";
 import mallow from "../../src-tauri/icons/Keyline.icon/Assets/Mallow.svg?inline";
 import { openKeylineAccountAuthModal } from "../shared/AccountAuthModal";
-import { deviceDisplayName, otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
+import { deviceDisplayName, isRemoteAccessBlocked, otherComputers, summarizeAvailableDeviceEngines, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { formatDateTime, useI18n } from "../shared/i18n";
 import { FirstUseTools, useFirstUseCli } from "./FirstUseCli";
 import { AgentFileGlyph } from "./AgentGlyph";
@@ -100,8 +100,8 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
     history.current.push({ step: "cli", error: "" });
     setStep("partner");
   });
-  const cloudInactive = cloudStatus?.personalCloudEnabled === false;
-  const devices = account && !cloudInactive ? otherComputers(account) : [];
+  const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
+  const devices = account && !remoteBlocked ? otherComputers(account) : [];
   const peers = cloudStatus ? otherComputers(cloudStatus) : [];
   const webHost = peers.find(p => p.deviceId === cloudStatus?.workstationId);
   const [queueDraft, setQueueDraft] = useState("");
@@ -179,7 +179,10 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
       if (result?.state === "ready") {
         setBenefits(result);
         const quota = result.summary.ai;
-        if (quota?.remainingPercent === 0 && (quota.packRemainingPercent ?? 0) <= 0) {
+        const exhausted = quota?.prepaid
+          ? quota.prepaid.balanceTokens <= 0
+          : quota?.remainingPercent === 0 && (quota.packRemainingPercent ?? 0) <= 0;
+        if (exhausted) {
           go("ai");
           return;
         }
@@ -223,7 +226,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   const startLogin = () => {
     if (cloudStatus?.signedIn) void inspectAccount();
     else openKeylineAccountAuthModal({
-      contextHint: tr("登录后可使用免费 AI 额度。远程访问其他电脑需开通个人云服务。", "Sign in for a free AI allowance. Remote access requires personal cloud."),
+      contextHint: tr("登录后可免费使用基础远程协作，新用户可获限时赠送额度体验内置 AI。", "Sign in for free base remote access and new-user bonus credit for built-in AI."),
       onSuccess: () => { void inspectAccount(); },
     });
   };
@@ -260,7 +263,12 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   const backupLabel = tr("导入备份", "Import backup");
   const retry = tr("重新检查", "Check again");
   const useAI = () => void run(tr("正在检查 Keyline AI…", "Checking Keyline AI…"), checkAI);
-  const aiInfo = remaining !== undefined && <p>
+  const aiInfo = ai?.prepaid ? <p>
+    {tr("余额 {amount}", "Balance {amount}", { amount: formatCny(ai.prepaid.balanceCny) })}
+    {ai.prepaid.bonusCny > 0 && ai.prepaid.nextBonusExpiresAt && <> · {tr("含赠送额度，{time} 到期", "Includes bonus, expires {time}", {
+      time: formatDateTime(ai.prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+    })}</>}
+  </p> : remaining !== undefined && <p>
     {tr("个人 AI 额度剩余 {n}%", "{n}% of your AI allowance remaining", { n: remaining })}
     {weeklyReset !== undefined && <> · {weeklyResetLabel(weeklyReset)}</>}
   </p>;
@@ -277,7 +285,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
   };
   const content = () => {
     switch (step) {
-      case "home": return web && cloudInactive ? <>
+      case "home": return web && remoteBlocked ? <>
         {heading(tr("个人云服务未开通", "Personal cloud is inactive"), tr(
           "从网页访问电脑、查看近期记录和处理审批需要个人云服务。接收团队分享无需开通。",
           "Remote computer access, recent activity and approvals on the web require personal cloud. You can still receive team shares.",
@@ -385,7 +393,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
       />;
       case "account": return account && <>
         {heading(account.name ? tr("欢迎回来，{name}", "Welcome back, {name}", { name: account.name }) : tr("欢迎回来", "Welcome back"))}
-        {cloudInactive && otherComputers(account).length > 0 && (
+        {remoteBlocked && otherComputers(account).length > 0 && (
           <p>{tr("可直接在这台电脑上开始。远程访问其他电脑需开通个人云服务。", "You can start here. Accessing another computer requires personal cloud.")}</p>
         )}
         {devices.length > 0 && <p>{tr("打开原电脑的工作台，继续使用那里的伙伴和对话。", "Open another computer to continue with its partners and conversations.")}</p>}
@@ -413,7 +421,7 @@ export function FirstUseStage({ orgId, providers, cloudStatus, onOpenTeams, queu
         </div>
         <div className="kl-start-links">
           {button(backupLabel, openBackup)}
-          {cloudInactive && button(tr("查看权益", "View benefits"), () => onSettings("services"))}
+          {remoteBlocked && button(tr("查看权益", "View benefits"), () => onSettings("services"))}
           {button(retry, inspectAccount)}
         </div>
       </>;

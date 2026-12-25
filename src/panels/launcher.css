@@ -19,7 +19,7 @@
   --dl-hairline-strong: rgb(0 0 0 / 10%);
   --dl-ink: #18191c;
   --dl-ink-secondary: #686a70;
-  --dl-ink-faint: rgb(24 25 28 / 40%);
+  --dl-ink-faint: rgb(24 25 28 / 65%);
   --dl-primary-bg: #18191c;
   --dl-primary-hover: #2d3038;
   --dl-primary-fg: #ffffff;
@@ -48,7 +48,7 @@
     --dl-hairline-strong: rgb(255 255 255 / 12%);
     --dl-ink: #f2f2f5;
     --dl-ink-secondary: #a1a1aa;
-    --dl-ink-faint: rgb(242 242 245 / 38%);
+    --dl-ink-faint: rgb(242 242 245 / 54%);
     --dl-primary-bg: #f1f2f5;
     --dl-primary-hover: #ffffff;
     --dl-primary-fg: #141518;
@@ -74,7 +74,7 @@
   --dl-hairline-strong: rgb(255 255 255 / 12%);
   --dl-ink: #f2f2f5;
   --dl-ink-secondary: #a1a1aa;
-  --dl-ink-faint: rgb(242 242 245 / 38%);
+  --dl-ink-faint: rgb(242 242 245 / 54%);
   --dl-primary-bg: #f1f2f5;
   --dl-primary-hover: #ffffff;
   --dl-primary-fg: #141518;
@@ -95,6 +95,17 @@
   background: var(--dl-surface);
   color: var(--dl-ink);
   box-shadow: inset 0 0 0 1px var(--dl-hairline-strong);
+}
+
+/* Windows uses native DWM rounded corners on the opaque launcher HWND; keep root
+   and card flush with the surface color so rounded corners never expose dark triangles. */
+:root[data-desktop-platform="windows"][data-window="launcher"] {
+  background: var(--dl-surface);
+}
+
+:root[data-desktop-platform="windows"][data-window="launcher"] .launcher.dispatch-bar {
+  --launcher-corner-radius: 0px;
+  border-radius: 0;
 }
 
 /* ── Top Input Row ─────────────────────────────────────────────────────────── */

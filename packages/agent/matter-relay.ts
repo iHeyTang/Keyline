@@ -448,7 +448,7 @@ export function formatRelayHopGuidance(params: {
     );
   } else {
     lines.push(
-      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序伙伴转述。仅当用户要求协作或确需补足专长、工具或通道时用 `team_handoff`，写清授权范围、材料和待办。交接或通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只需简述进展和去向，无需发推进卡。",
+      "- 自主推进与受众区分：完成后直接回复用户，无需再交给前序伙伴转述。仅当用户要求协作或确需补足专长、工具或通道时用 `team_handoff`，写清授权范围、材料和待办。通过 `wakeup_watch_create`、`async_command_start` 等待自动续跑时，只用一句话交代当前进展与正在执行的后台任务即可（无需展开长篇阶段汇报或发推进卡）。",
     );
   }
 

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, posix } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -33,14 +33,22 @@ const MACOS_SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
 const { dirname, join: joinMacPath, relative, resolve } = posix;
 
-export function defaultSensitivePaths(home = homedir()): string[] {
+export function defaultHostKeychainPath(home = homedir()): string {
+  return joinMacPath(home, "Library", "Keychains");
+}
+
+export function defaultSensitivePaths(
+  home = homedir(),
+  options: { includeKeychains?: boolean } = {},
+): string[] {
+  const includeKeychains = options.includeKeychains !== false;
   return [
     joinMacPath(home, ".ssh"),
     joinMacPath(home, ".aws"),
     joinMacPath(home, ".gnupg"),
     joinMacPath(home, ".kube"),
     joinMacPath(home, ".netrc"),
-    joinMacPath(home, "Library", "Keychains"),
+    ...(includeKeychains ? [defaultHostKeychainPath(home)] : []),
     joinMacPath(home, "Library", "Cookies"),
     joinMacPath(home, "Library", "Safari", "Cookies"),
     joinMacPath(home, "Library", "Application Support", "Google", "Chrome", "Default", "Login Data"),
@@ -94,6 +102,22 @@ export interface MacOsSeatbeltProfileOptions {
   allowedExecutables?: readonly string[];
   deniedPaths?: string[];
   protectSensitivePaths?: boolean;
+  /**
+   * When true (external CLI/ACP master processes whose own OAuth credentials live in macOS Keychain),
+   * omit ~/Library/Keychains from defaultSensitivePaths and allow Keychain read/write so the runtime can
+   * load and refresh its own credentials (guarded by macOS per-item Keychain ACL + Keyline L0 approval redlines),
+   * while keeping plaintext credential directories (~/.ssh, ~/.aws, etc.) kernel-blocked.
+   * Defaults to false (strict: micro-tools, plugins, read-only inspection, and built-in shell commands).
+   */
+  allowHostKeychain?: boolean;
+  /**
+   * When true (external CLI/ACP master processes and interactive shell commands),
+   * allows allocating self-owned POSIX pseudo-terminals via `/dev/ptmx` and confines
+   * `/dev/ttys*` access strictly to kernel-issued `com.apple.sandbox.pty` extensions.
+   * Defaults to false (strict: micro-tools, plugins, read-only inspection, and regression
+   * sandboxes cannot allocate PTYs or access any host terminal device).
+   */
+  allowPseudoTty?: boolean;
   networkPolicy?: OsSandboxNetworkPolicy;
   homeDir?: string;
 }
@@ -101,19 +125,23 @@ export interface MacOsSeatbeltProfileOptions {
 /**
  * Generates a macOS Seatbelt (SBPL v1) profile.
  * - Default-allows normal process execution & system reads so external CLI runtimes and scripts boot cleanly.
- * - Explicitly denies reads AND writes on high-value host credential directories (~/.ssh, ~/.aws, Keychains, browser cookies, etc.).
+ * - Explicitly denies reads AND writes on high-value host credential directories (~/.ssh, ~/.aws, Keychains unless `allowHostKeychain`, browser cookies, etc.).
  * - In `readonly` mode, denies all filesystem writes except `/dev/null` and explicit scratch paths.
  * - In `workspace_write` / `approve_high_risk` / `auto_approve`, confines writes to allowed workspace & temp dirs.
+ * - Isolates host terminal devices (`/dev/ttys*`, legacy BSD `/dev/pty*`/`/dev/tty[p-w]*`): denies PTY allocation by default,
+ *   or scopes `/dev/ttys*` access strictly to self-allocated PTYs via `(extension "com.apple.sandbox.pty")` when `allowPseudoTty` is true.
  * - Supports `localhost_only` or `deny` outbound network isolation for micro-tools.
  */
 export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions = {}): string {
   const home = options.homeDir ?? homedir();
   const mode = options.safetyMode ?? "workspace_write";
   const networkPolicy = options.networkPolicy ?? "allow";
+  const allowHostKeychain = options.allowHostKeychain === true;
+  const allowPseudoTty = options.allowPseudoTty === true;
 
   const deniedSet = new Set<string>();
   if (options.protectSensitivePaths !== false) {
-    for (const p of defaultSensitivePaths(home)) {
+    for (const p of defaultSensitivePaths(home, { includeKeychains: !allowHostKeychain })) {
       for (const expanded of expandCanonicalPaths(p)) deniedSet.add(expanded);
     }
   }
@@ -164,6 +192,9 @@ export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions =
     lines.push('(allow file-write* (literal "/dev/null"))');
     lines.push('(allow file-write* (literal "/dev/tty"))');
     const writeDirs = new Set<string>();
+    if (allowHostKeychain) {
+      for (const expanded of expandCanonicalPaths(defaultHostKeychainPath(home))) writeDirs.add(expanded);
+    }
     for (const dir of options.allowedWriteDirs ?? []) {
       if (dir && dir.trim()) {
         for (const expanded of expandCanonicalPaths(dir.trim())) writeDirs.add(expanded);
@@ -179,6 +210,9 @@ export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions =
       "/private/var/folders",
       ...expandCanonicalPaths(tmpdir()),
     ]);
+    if (allowHostKeychain) {
+      for (const expanded of expandCanonicalPaths(defaultHostKeychainPath(home))) writeDirs.add(expanded);
+    }
     for (const dir of options.allowedWriteDirs ?? []) {
       if (dir && dir.trim()) {
         for (const expanded of expandCanonicalPaths(dir.trim())) writeDirs.add(expanded);
@@ -190,6 +224,21 @@ export function buildMacOsSeatbeltProfile(options: MacOsSeatbeltProfileOptions =
     for (const dir of writeDirs) {
       lines.push(`(allow file-write* (subpath "${escapeSbplString(dir)}"))`);
     }
+  }
+
+  // Isolate host terminal devices: never allow reading, writing, or ioctl on arbitrary host /dev/ttys*
+  // or legacy BSD PTY nodes. When `allowPseudoTty` is enabled, allow allocating self-owned PTYs via
+  // `/dev/ptmx` and restrict `/dev/ttys*` strictly to kernel-issued `com.apple.sandbox.pty` extensions.
+  if (allowPseudoTty) {
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/ttys[0-9]+$"))');
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/(pty|tty)[p-w][0-9a-f]$"))');
+    lines.push("(allow pseudo-tty)");
+    lines.push('(allow file-read* file-write-data file-ioctl (literal "/dev/ptmx"))');
+    lines.push('(allow file-read* file-write* file-ioctl (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))');
+  } else {
+    lines.push('(deny file-read* file-write* file-ioctl (literal "/dev/ptmx"))');
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/ttys[0-9]+$"))');
+    lines.push('(deny file-read* file-write* file-ioctl (regex #"^/dev/(pty|tty)[p-w][0-9a-f]$"))');
   }
 
   // Always enforce sensitive credential path denial LAST so it overrides earlier broad allows
@@ -215,6 +264,40 @@ export interface WrappedSandboxSpawn {
   cleanup: () => void;
 }
 
+const STALE_PROFILE_PRUNE_INTERVAL_MS = 30 * 60_000;
+const STALE_PROFILE_MAX_AGE_MS = 24 * 60 * 60_000;
+const STALE_PROFILE_MAX_DELETE_PER_SWEEP = 200;
+const lastProfilePruneByDir = new Map<string, number>();
+
+export function pruneStaleSandboxProfiles(
+  profileDir: string,
+  options: { maxAgeMs?: number; nowMs?: number; force?: boolean } = {},
+): number {
+  const now = options.nowMs ?? Date.now();
+  if (!options.force) {
+    const last = lastProfilePruneByDir.get(profileDir) ?? 0;
+    if (now - last < STALE_PROFILE_PRUNE_INTERVAL_MS) return 0;
+  }
+  lastProfilePruneByDir.set(profileDir, now);
+  const maxAgeMs = options.maxAgeMs ?? STALE_PROFILE_MAX_AGE_MS;
+  let removed = 0;
+  try {
+    for (const entry of readdirSync(profileDir)) {
+      if (removed >= STALE_PROFILE_MAX_DELETE_PER_SWEEP) break;
+      if (!entry.startsWith("sb-") || !entry.endsWith(".sb")) continue;
+      const fullPath = join(profileDir, entry);
+      try {
+        const st = statSync(fullPath);
+        if (st.isFile() && now - st.mtimeMs >= maxAgeMs) {
+          rmSync(fullPath, { force: true });
+          removed += 1;
+        }
+      } catch { /* ignore per-file races */ }
+    }
+  } catch { /* best-effort */ }
+  return removed;
+}
+
 export function wrapCommandWithOsSandbox(
   command: string,
   args: readonly string[],
@@ -232,6 +315,7 @@ export function wrapCommandWithOsSandbox(
 
   const profileDir = options.profileDir ?? join(tmpdir(), "keyline-sandbox-profiles");
   mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  pruneStaleSandboxProfiles(profileDir);
   const profilePath = join(profileDir, `sb-${randomUUID().slice(0, 12)}.sb`);
   const profile = buildMacOsSeatbeltProfile(options);
   writeFileSync(profilePath, profile, { mode: 0o600 });

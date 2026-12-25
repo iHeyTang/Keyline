@@ -348,6 +348,23 @@ test("buildApprovalNotificationPayload routes directly to task, chat, or browser
     agentId: "agent:general",
     approvalId: "ap-3",
   });
+
+  const sideChatApproval = makeApproval("ap-side", {
+    actionKind: "destructive_command",
+    channelId: "sidechat:deadbeef0001",
+    detail: { sideChatParentTaskId: "task-88", sideChatChannelTitle: "核对账单" },
+    title: "允许后台执行高风险命令：Inspect schema",
+  });
+  const pSide = buildApprovalNotificationPayload(sideChatApproval, {
+    agentName: "Hey 研发",
+    matterTitle: "去掉7天免费额度",
+  });
+  assert.match(pSide.subtitle, /侧边对话 · 去掉7天免费额度/);
+  assert.deepEqual(pSide.target, {
+    taskId: "task-88",
+    sideChatChannelId: "sidechat:deadbeef0001",
+    approvalId: "ap-side",
+  });
 });
 
 test("enqueuePetBubble deduplicates same-task decision vs approval bubbles while preserving multiple distinct approvals", () => {

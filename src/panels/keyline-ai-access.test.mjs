@@ -143,3 +143,105 @@ test("Built-in settings show one shared percentage and run counts without exposi
     assert.doesNotMatch(old, /101|Vista|额度已用完|Limit reached/);
   }
 });
+
+test("Built-in settings display prepaid compute balance cleanly without legacy trial or jargon", async () => {
+  const { KeylineRuntimePanel } = await loadUi();
+  const baseQuota = {
+    coverage: "live_quota",
+    modelCatalog: { cloudDefault: "v", models: [{ id: "v", displayName: "Vista" }] },
+    localUsage: { todayRuns: 2, monthRuns: 8 },
+    windows: [{ id: "weekly-tokens", used: 0, remaining: 50_000_000, limit: 50_000_000, remainingPercent: 100 }],
+    prepaid: {
+      balanceTokens: 50_000_000, balanceCny: 50,
+      paidTokens: 40_000_000, paidCny: 40,
+      bonusTokens: 10_000_000, bonusCny: 10,
+      expiringBonusTokens: 0, nextBonusExpiresAt: null,
+    },
+    freeAllowance: {
+      enabled: true, limitTokens: 200_000, usedTokens: 50_000, remainingTokens: 150_000,
+      remainingPercent: 75, resetPeriodDays: 7, resetsAt: null,
+    },
+  };
+  const render = (patch = {}) => renderToStaticMarkup(React.createElement(KeylineRuntimePanel, {
+    provider: available, quota: { ...baseQuota, ...patch }, busy: false, resetText: "08:00",
+  }));
+  const withTrial = render();
+  assert.match(withTrial, /class="rt-ai-balance"/);
+  assert.match(withTrial, />(余额|Balance)<\/span>/);
+  assert.match(withTrial, /¥50\.00/);
+  assert.match(withTrial, /¥40\.00/);
+  assert.match(withTrial, /¥10\.00/);
+  assert.doesNotMatch(withTrial, /Vista|Token|余额不足|Low balance|免费体验额度|Free trial|role="meter"|rt-ai-counter|永久有效|按量计费|Never expires|Pay as you go|算力|Compute/i);
+
+  const paidPlusExpiringBonus = render({
+    prepaid: {
+      ...baseQuota.prepaid,
+      expiringBonusTokens: 10_000_000,
+      nextBonusExpiresAt: Date.now() + 5 * 86_400_000,
+    },
+  });
+  assert.match(paidPlusExpiringBonus, /¥50\.00/);
+  assert.match(paidPlusExpiringBonus, /¥40\.00/);
+  assert.match(paidPlusExpiringBonus, /¥10\.00/);
+  assert.match(paidPlusExpiringBonus, /到期|expires/i);
+
+  const paidOnly = render({
+    prepaid: {
+      balanceTokens: 1_860_000, balanceCny: 1.86, paidTokens: 1_860_000, paidCny: 1.86,
+      bonusTokens: 0, bonusCny: 0, expiringBonusTokens: 0, nextBonusExpiresAt: null,
+    },
+    freeAllowance: {
+      enabled: false, limitTokens: 0, usedTokens: 0, remainingTokens: 0,
+      remainingPercent: 0, resetPeriodDays: 7, resetsAt: null,
+    },
+  });
+  assert.match(paidOnly, /class="rt-ai-balance"/);
+  assert.match(paidOnly, />(余额|Balance)<\/span>/);
+  assert.match(paidOnly, /¥1\.86/);
+  assert.doesNotMatch(paidOnly, /rt-ai-balance-meta|rt-ai-counter|算力|Compute|永久有效|按量计费|Never expires|Pay as you go|余额不足|Low balance/i);
+
+  const noTrialExhausted = render({
+    prepaid: {
+      balanceTokens: 0, balanceCny: 0, paidTokens: 0, paidCny: 0,
+      bonusTokens: 0, bonusCny: 0, expiringBonusTokens: 0, nextBonusExpiresAt: null,
+    },
+    freeAllowance: {
+      enabled: false, limitTokens: 0, usedTokens: 0, remainingTokens: 0,
+      remainingPercent: 0, resetPeriodDays: 7, resetsAt: null,
+    },
+  });
+  assert.match(noTrialExhausted, /class="rt-ai-balance-value" data-tone="danger">¥0\.00<\/strong>/);
+  assert.match(noTrialExhausted, /余额不足|Low balance/);
+  assert.doesNotMatch(noTrialExhausted, /role="meter"|rt-ai-balance-meta|永久有效|按量计费|Never expires|Pay as you go/);
+
+  const bonusOnly = render({
+    prepaid: {
+      balanceTokens: 5_000_000, balanceCny: 5, paidTokens: 0, paidCny: 0,
+      bonusTokens: 5_000_000, bonusCny: 5, expiringBonusTokens: 5_000_000,
+      nextBonusExpiresAt: Date.now() + 7 * 86_400_000,
+    },
+    freeAllowance: {
+      enabled: false, limitTokens: 0, usedTokens: 0, remainingTokens: 0,
+      remainingPercent: 0, resetPeriodDays: 7, resetsAt: null,
+    },
+  });
+  assert.match(bonusOnly, /¥5\.00/);
+  assert.match(bonusOnly, /赠送额度|Bonus/);
+  assert.match(bonusOnly, /到期|Expires/);
+  assert.doesNotMatch(bonusOnly, /role="meter"|余额不足|Low balance|免费体验额度|Free trial|永久有效|按量计费|Never expires|Pay as you go/);
+
+  const bonusPermanent = render({
+    prepaid: {
+      balanceTokens: 5_000_000, balanceCny: 5, paidTokens: 0, paidCny: 0,
+      bonusTokens: 5_000_000, bonusCny: 5, expiringBonusTokens: 0,
+      nextBonusExpiresAt: null,
+    },
+    freeAllowance: {
+      enabled: false, limitTokens: 0, usedTokens: 0, remainingTokens: 0,
+      remainingPercent: 0, resetPeriodDays: 7, resetsAt: null,
+    },
+  });
+  assert.match(bonusPermanent, /¥5\.00/);
+  assert.match(bonusPermanent, /赠送额度|Bonus credit/);
+  assert.doesNotMatch(bonusPermanent, /到期|Expires|永久有效|按量计费/);
+});

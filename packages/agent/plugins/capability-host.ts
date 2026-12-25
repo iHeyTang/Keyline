@@ -15,7 +15,7 @@ import type { KeylinePluginManifest } from "./types.ts";
 import { matchesWebApp, sessionResource } from "./capability-web.ts";
 import type { CapabilityWebApp, CapabilitySite, CapabilityAccount, CapabilityDeclarations, CapabilityIdentity, CapabilityInput, CapabilityReceipt } from "./capability-types.ts";
 import { resourceId } from "./resource-id.ts";
-import { mcpRecovery, mcpPreview } from "./capability-mcp-plan.ts";
+import { connectorPaidRecovery, mcpRecovery, mcpPreview, validateConnectorPaidBudget } from "./capability-mcp-plan.ts";
 import { CapabilityRuntime, type CapabilityScope, type CapabilityBinding } from "./capability-runtime.ts";
 import { CapabilityMcp, type McpAccount } from "./capability-mcp.ts";
 import { requireCapability as check, isRecord, validateInput } from "./capability-manifest.ts";
@@ -31,6 +31,15 @@ interface Dependencies {
 
 // Outside the public manifest identifier grammar.
 const remoteResultId = "$receipt";
+const RESCAN_ACCOUNT_TIMEOUT_MS = 6_000;
+function rejectAfter(ms: number, message: string): { promise: Promise<never>; cancel: () => void } {
+  let timer: NodeJS.Timeout | undefined;
+  const promise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+    timer.unref?.();
+  });
+  return { promise, cancel: () => { if (timer) clearTimeout(timer); } };
+}
 const text = (s:unknown) => typeof s === "string" && s.trim() ? s.trim() : undefined;
 function id(v:unknown) { const s = text(v); check(s && s.length <= 240, "请指定有效标识"); return s; }
 function scope(args: CapabilityInput):CapabilityScope {
@@ -60,6 +69,7 @@ export class CapabilityHost {
   private cache?: CapabilityBinding[];
   private remote:RemoteTools;
   private detachPreferences:()=>void;
+  private rescanInFlight?: Promise<void>;
 
   constructor(deps: Dependencies) {
     this.deps = deps;
@@ -96,39 +106,59 @@ export class CapabilityHost {
     return { slug, viewId, html, revisions };
   }
 
-  private async rescan(agentId?:string) {
-    const accounts = this.deps.registry.capabilityManifests().flatMap(({manifest}) =>
-      manifest.contributes.accounts!.filter(a => a.mcpUrl).map(a => ({slug:manifest.slug,a})));
-    await Promise.all(accounts.map(async ({slug,a}) => {
-      const m = mcpAccount(slug,a);
-      const k = mcpKey(m);
-      if (agentId && !this.runtime.hasMcpGrant(agentId,"mcp:"+k.slice(0,24)+":")) return;
-      const state = await this.deps.mcp.status(m).catch(() => ({
-        connected:false, pending:false, error:"无法读取账号，请重新授权",identity:undefined,
-        source:undefined,sourceName:undefined,accountLabel:undefined,
-      }));
-      const identity:CapabilityIdentity = {
-        account:a.id, title:a.title, endpointId:mcpEndpoint(m,state.identity),
-        source:state.source,sourceName:state.sourceName,accountLabel:state.accountLabel,
-        reauthorize:state.source === "codex" && !state.connected,
-        connected:state.connected && Boolean(state.identity),pending:state.pending,error:state.error,
-      };
-      if (a.mcpDiscovery && identity.connected) {
-        try { await this.remote.inspect(m,identity.endpointId); }
-        catch {
-          identity.error = "暂时无法读取 MCP 工具，请稍后刷新";
-          if (state.source === "codex") {
-            this.remote.forgetCatalog(identity.endpointId);
-            this.deps.mcp.suspend(m);
-            identity.connected = false;
-            identity.reauthorize = true;
-            identity.error = "未能验证 Codex 连接，请检查网络和当前账号，或重新关联。";
+  private async rescan(agentId?:string, force = false) {
+    if (!agentId && !force && this.rescanInFlight) {
+      return this.rescanInFlight;
+    }
+    const run = async () => {
+      const accounts = this.deps.registry.capabilityManifests().flatMap(({manifest}) =>
+        manifest.contributes.accounts!.filter(a => a.mcpUrl).map(a => ({slug:manifest.slug,a})));
+      await Promise.all(accounts.map(async ({slug,a}) => {
+        const m = mcpAccount(slug,a);
+        const k = mcpKey(m);
+        if (agentId && !this.runtime.hasMcpGrant(agentId,"mcp:"+k.slice(0,24)+":")) return;
+        const statusGuard = rejectAfter(RESCAN_ACCOUNT_TIMEOUT_MS, "读取账号状态超时");
+        const state = await Promise.race([this.deps.mcp.status(m), statusGuard.promise])
+          .finally(() => statusGuard.cancel())
+          .catch(() => ({
+            connected:false, pending:false, error:"无法读取账号，请重新授权",identity:undefined,
+            source:undefined,sourceName:undefined,accountLabel:undefined,
+          }));
+        const identity:CapabilityIdentity = {
+          account:a.id, title:a.title, endpointId:mcpEndpoint(m,state.identity),
+          source:state.source,sourceName:state.sourceName,accountLabel:state.accountLabel,
+          reauthorize:state.source === "codex" && !state.connected,
+          connected:state.connected && Boolean(state.identity),pending:state.pending,error:state.error,
+        };
+        if (a.mcpDiscovery && identity.connected) {
+          const inspectGuard = rejectAfter(RESCAN_ACCOUNT_TIMEOUT_MS, "读取 MCP 工具超时");
+          try { await Promise.race([this.remote.inspect(m,identity.endpointId,{ force }), inspectGuard.promise]); }
+          catch (err) {
+            const msg = err instanceof Error ? err.message : "暂时无法读取 MCP 工具，请稍后刷新";
+            this.remote.noteInspectFailure(identity.endpointId, msg);
+            identity.error = "暂时无法读取 MCP 工具，请稍后刷新";
+            if (state.source === "codex") {
+              this.remote.forgetCatalog(identity.endpointId);
+              this.remote.noteInspectFailure(identity.endpointId, msg);
+              this.deps.mcp.suspend(m);
+              identity.connected = false;
+              identity.reauthorize = true;
+              identity.error = "未能验证 Codex 连接，请检查网络和当前账号，或重新关联。";
+            }
+          } finally {
+            inspectGuard.cancel();
           }
         }
-      }
-      this.identities.set(k,identity);
-    }));
-    this.cache = undefined;
+        this.identities.set(k,identity);
+      }));
+      this.cache = undefined;
+    };
+    if (agentId || force) return run();
+    const promise = run().finally(() => {
+      if (this.rescanInFlight === promise) this.rescanInFlight = undefined;
+    });
+    this.rescanInFlight = promise;
+    return promise;
   }
 
   private bindings(): CapabilityBinding[] {
@@ -308,8 +338,9 @@ export class CapabilityHost {
             const a = accounts.find((acc) => acc.id === action.account);
             const platform = a?.connectorId ? platforms.get(a.connectorId) : undefined;
             check(a && platform, "缺少预览连接器");
+            const budget = action.risk === "paid" ? validateConnectorPaidBudget(action, input) : undefined;
             const parentEpId = parentEndpoints.get(endpointId) ?? endpointId;
-            return connectors.previewCapability(parentEpId, platform, {
+            const data = await connectors.previewCapability(parentEpId, platform, {
               actionId: action.id,
               handler: action.handler,
               account: action.account,
@@ -317,6 +348,11 @@ export class CapabilityHost {
               input,
               scope,
             });
+            if (budget) {
+              check(isRecord(data), "无法取得付费预览数据，已停止操作");
+              return { ...data, budget };
+            }
+            return data;
           }
           if (!action.previewAction) return;
           const a = accounts.find((acc) => acc.id === action.account);
@@ -334,6 +370,7 @@ export class CapabilityHost {
             const result = await mcp.invoke(account, { handler: read.handler, risk: "read", input: args, requestId });
             return a.mcpPlan ? mcpPreview(a.mcpPlan, result, input) : result.data;
           }
+          const budget = action.risk === "paid" ? validateConnectorPaidBudget(action, input) : undefined;
           const platform = platforms.get(a.connectorId!);
           check(platform, "缺少预览连接器");
           const parentEpId = parentEndpoints.get(endpointId) ?? endpointId;
@@ -346,10 +383,14 @@ export class CapabilityHost {
             requestId,
           });
           check(isRecord(result) && isRecord(result.data), "无法取得原始数据，已停止操作");
-          return result.data;
+          return budget ? { ...result.data, budget } : result.data;
         },
-        recovery: (action, input, requestId) => action.risk === "paid"
-          ? mcpRecovery(accounts.find((a) => a.id === action.account)?.mcpPlan, input, requestId) : undefined,
+        recovery: (action, input, requestId) => {
+          if (action.risk !== "paid") return undefined;
+          const a = accounts.find((acc) => acc.id === action.account);
+          if (a?.mcpUrl) return mcpRecovery(a.mcpPlan, input, requestId);
+          return connectorPaidRecovery(action, input, requestId);
+        },
         run: async (action, endpointId, input, requestId, beforeDispatch, approved, scope) => {
           const a = accounts.find((acc) => acc.id === action.account)!;
           const { handler, risk } = action;
@@ -363,6 +404,9 @@ export class CapabilityHost {
                 webApps.find((w) => w.account === action.account && w.sessionTarget));
             }
             return mcp.invoke(account, { handler, risk, input, requestId, beforeDispatch });
+          }
+          if (risk === "paid") {
+            validateConnectorPaidBudget(action, input);
           }
           const platform = platforms.get(a.connectorId!);
           check(platform, "缺少连接器");
@@ -463,6 +507,17 @@ export class CapabilityHost {
       return {tabId:existing.tabId,url,title:existing.title,isNewTab:false};
     }
     return browser.open({url,activate,newTab:true,profileId,context:{actor:"human",...s}});
+  }
+
+  canReopenSiteProfile(profileId:string, s:CapabilityScope):boolean {
+    if (!profileId.startsWith("kl-site-")) return true;
+    const key = profileId.slice("kl-site-".length);
+    if (!key) return false;
+    return this.sites(s).some(site => site.key === key);
+  }
+
+  openReceiptForHuman(s:CapabilityScope, receiptId:string, linkId?:string) {
+    return this.openResult(s, receiptId, linkId);
   }
 
   openForAgent(grant:CapabilityScope & {rootTaskId?:string;runId?:string}, receiptId:string, linkId:string|undefined, url:string, previewOnly = false) {
@@ -801,7 +856,7 @@ export class CapabilityHost {
       case "plugin_capability_list": {
         const includeIcons = args.includeIcons === true;
         if (args.sitesOnly === true) return this.sites(s, includeIcons);
-        await this.rescan();
+        await this.rescan(undefined, args.refresh === true);
         const snapshot = this.runtime.list(s);
         if (isRecord(args.panel)) {
           snapshot.panel = this.panel(id(args.panel.slug), id(args.panel.id), s);
@@ -949,7 +1004,9 @@ export class CapabilityHost {
             throw error;
           }
         }
-        if (args.disconnect !== true) return this.deps.mcp.authorize(account);
+        if (args.disconnect !== true) {
+          return this.deps.mcp.authorize(account);
+        }
         this.remote.clear(slug);
         const prior = this.identities.get(mcpKey(account));
         if (prior) this.runtime.invalidate(slug,prior.endpointId);

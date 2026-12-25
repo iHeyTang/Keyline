@@ -7,6 +7,7 @@ import type {
   ApprovalRequestInput,
   BrowserActionKind,
   BrowserActionLogEntry,
+  BrowserClosedTabSnapshot,
   BrowserControlState,
   BrowserTabOwner,
   BrowserTabSnapshot,
@@ -39,6 +40,8 @@ import {
 import { EmbeddedWebViewDriver, type BrowserHostCall } from "./webview-driver.ts";
 
 const MAX_ACTIONS_PER_TAB = 50;
+const MAX_REMEMBERED_TABS = 200;
+const MAX_SNAPSHOT_CLOSED_TABS = 64;
 const GROUP_COLOR_PALETTE_SIZE = 8;
 // Allow a follow-up to reuse one recent page without keeping entire research sessions alive.
 const COMPLETED_TAB_GRACE_MS = 60_000;
@@ -64,6 +67,72 @@ export interface BrowserActionContext {
   rootTaskId?: string;
   channelId?: string;
   actor?: "agent" | "human";
+}
+
+export interface BrowserTabScopeQuery {
+  taskId?: string;
+  rootTaskId?: string;
+  channelId?: string;
+  agentId?: string;
+}
+
+function isPrivateBrowserProfile(profileId?: string): boolean {
+  const clean = profileId?.trim().toLowerCase();
+  return clean === "incognito" || clean === "ephemeral";
+}
+
+function isRememberableTabUrl(rawUrl?: string): string | null {
+  if (typeof rawUrl !== "string") return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.length > 8_192 || /[\u0000-\u001f\u007f]/u.test(trimmed)) return null;
+  if (!/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname || parsed.username || parsed.password) {
+      return null;
+    }
+    return parsed.href.length <= 8_192 ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeRememberedOwner(owner: BrowserTabOwner): BrowserTabOwner {
+  return {
+    kind: owner.kind === "agent" ? "agent" : "user",
+    ...(owner.scopeKey ? { scopeKey: owner.scopeKey } : {}),
+    ...(typeof owner.groupColorIndex === "number" ? { groupColorIndex: owner.groupColorIndex } : {}),
+    ...(owner.taskId ? { taskId: owner.taskId } : {}),
+    ...(owner.rootTaskId ? { rootTaskId: owner.rootTaskId } : {}),
+    ...(owner.taskTitle ? { taskTitle: owner.taskTitle } : {}),
+    ...(owner.channelId ? { channelId: owner.channelId } : {}),
+    ...(owner.agentId ? { agentId: owner.agentId } : {}),
+    ...(owner.agentName ? { agentName: owner.agentName } : {}),
+  };
+}
+
+function hasConversationOwner(owner: BrowserTabOwner): boolean {
+  return Boolean(owner.rootTaskId?.trim() || owner.taskId?.trim() || owner.channelId?.trim() || owner.scopeKey?.trim());
+}
+
+export function matchesBrowserTabScope(owner: BrowserTabOwner, scope: BrowserTabScopeQuery): boolean {
+  const targetTaskId = (scope.rootTaskId || scope.taskId || "").trim();
+  if (targetTaskId) {
+    return (
+      owner.rootTaskId === targetTaskId
+      || owner.taskId === targetTaskId
+      || owner.scopeKey === targetTaskId
+    );
+  }
+  if (owner.rootTaskId || owner.taskId) return false;
+  const targetChannelId = scope.channelId?.trim();
+  const targetAgentId = scope.agentId?.trim();
+  const channelMatch = Boolean(
+    (targetChannelId && (owner.channelId === targetChannelId || owner.scopeKey === targetChannelId))
+    || (targetAgentId && !owner.channelId && owner.agentId === targetAgentId),
+  );
+  if (!channelMatch) return false;
+  return !targetAgentId || !owner.agentId || owner.agentId === targetAgentId;
 }
 
 interface BrowserFormOperation extends BrowserClickTarget {
@@ -114,6 +183,8 @@ export interface ControlledBrowserManagerOptions {
     chosenOptionId?: string,
   ) => unknown;
   onStateChange?: (snapshot: BrowserWorkspaceSnapshot) => void;
+  initialRememberedTabs?: readonly BrowserClosedTabSnapshot[];
+  onRememberedTabsChange?: (records: BrowserClosedTabSnapshot[]) => void;
   driver?: EmbeddedBrowserDriver;
   presentationTimeoutMs?: number;
   manualWaitTimeoutMs?: number;
@@ -276,6 +347,7 @@ export class ControlledBrowserManager {
   private readonly options: ControlledBrowserManagerOptions;
   private readonly driver: EmbeddedBrowserDriver;
   private readonly tabs = new Map<string, InternalBrowserTab>();
+  private readonly rememberedTabs = new Map<string, BrowserClosedTabSnapshot>();
   private readonly activeRuns = new Map<string, AbortController>();
   private readonly references = new LiveBrowserReferences();
 
@@ -383,6 +455,116 @@ export class ControlledBrowserManager {
   constructor(options: ControlledBrowserManagerOptions) {
     this.options = options;
     this.driver = options.driver ?? new EmbeddedWebViewDriver(options.hostCall);
+    if (Array.isArray(options.initialRememberedTabs)) {
+      for (const raw of options.initialRememberedTabs) {
+        this.upsertRememberedTabRecord(raw, false);
+      }
+    }
+  }
+
+  private upsertRememberedTabRecord(raw: BrowserClosedTabSnapshot, notify = true): boolean {
+    if (!raw || typeof raw !== "object") return false;
+    const tabId = typeof raw.tabId === "string" ? raw.tabId.trim() : "";
+    if (!tabId || !/^[a-zA-Z0-9_-]{1,96}$/u.test(tabId)) return false;
+    const profileId = typeof raw.profileId === "string" && raw.profileId.trim() ? raw.profileId.trim().slice(0, 64) : undefined;
+    if (isPrivateBrowserProfile(profileId)) return false;
+    const url = isRememberableTabUrl(raw.url);
+    if (!url || !raw.owner || typeof raw.owner !== "object") return false;
+    const owner = sanitizeRememberedOwner(raw.owner);
+    if (!hasConversationOwner(owner)) return false;
+    const title = typeof raw.title === "string" ? raw.title.trim().slice(0, 240) : "";
+    const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : Date.now();
+    const closedAt = typeof raw.closedAt === "number" && Number.isFinite(raw.closedAt) ? raw.closedAt : updatedAt;
+    const existing = this.rememberedTabs.get(tabId);
+    const sameMetadata = Boolean(
+      existing
+      && existing.url === url
+      && existing.title === title
+      && existing.profileId === profileId
+      && existing.owner.kind === owner.kind
+      && existing.owner.taskId === owner.taskId
+      && existing.owner.rootTaskId === owner.rootTaskId
+      && existing.owner.channelId === owner.channelId
+      && existing.owner.agentId === owner.agentId
+      && existing.owner.scopeKey === owner.scopeKey
+      && existing.closedAt === closedAt,
+    );
+    if (sameMetadata) return false;
+    const record: BrowserClosedTabSnapshot = {
+      tabId,
+      url,
+      title,
+      ...(profileId ? { profileId } : {}),
+      owner,
+      updatedAt,
+      closedAt,
+    };
+    this.rememberedTabs.delete(tabId);
+    this.rememberedTabs.set(tabId, record);
+    while (this.rememberedTabs.size > MAX_REMEMBERED_TABS) {
+      const oldestKey = this.rememberedTabs.keys().next().value;
+      if (!oldestKey) break;
+      this.rememberedTabs.delete(oldestKey);
+    }
+    if (notify) {
+      try {
+        this.options.onRememberedTabsChange?.([...this.rememberedTabs.values()]);
+      } catch { /* non-fatal persistence notification */ }
+    }
+    return true;
+  }
+
+  private rememberTab(tab: InternalBrowserTab, closedAt?: number) {
+    if (isPrivateBrowserProfile(tab.profileId)) return;
+    if (!hasConversationOwner(tab.owner)) return;
+    const url = isRememberableTabUrl(tab.url);
+    if (!url) return;
+    const existing = this.rememberedTabs.get(tab.tabId);
+    const nextClosedAt = closedAt ?? existing?.closedAt ?? tab.updatedAt;
+    this.upsertRememberedTabRecord({
+      tabId: tab.tabId,
+      url,
+      title: tab.title,
+      ...(tab.profileId ? { profileId: tab.profileId } : {}),
+      owner: tab.owner,
+      updatedAt: tab.updatedAt,
+      closedAt: nextClosedAt,
+    }, true);
+  }
+
+  recordRememberedTab(record: BrowserClosedTabSnapshot) {
+    const changed = this.upsertRememberedTabRecord(record, true);
+    if (changed) this.emitState();
+  }
+
+  lookupScopedTab(
+    tabId: string,
+    scope: BrowserTabScopeQuery,
+  ): { live: true; tab: BrowserTabSnapshot } | { live: false; remembered: BrowserClosedTabSnapshot } | null {
+    const cleanTabId = tabId.trim();
+    if (!cleanTabId) return null;
+    const live = this.tabs.get(cleanTabId);
+    if (live) {
+      return matchesBrowserTabScope(live.owner, scope) ? { live: true, tab: this.snapshotTab(live) } : null;
+    }
+    const remembered = this.rememberedTabs.get(cleanTabId);
+    if (!remembered || isPrivateBrowserProfile(remembered.profileId)) return null;
+    return matchesBrowserTabScope(remembered.owner, scope) ? { live: false, remembered } : null;
+  }
+
+  findLiveTabByUrl(url: string, scope: BrowserTabScopeQuery, profileId?: string): BrowserTabSnapshot | null {
+    const normalizedUrl = isRememberableTabUrl(url);
+    if (!normalizedUrl) return null;
+    const targetProfile = profileId?.trim() || "default";
+    for (const tabId of this.tabOrder) {
+      const tab = this.tabs.get(tabId);
+      if (!tab || tab.closing) continue;
+      if ((tab.profileId?.trim() || "default") !== targetProfile) continue;
+      if (tab.url === normalizedUrl && matchesBrowserTabScope(tab.owner, scope)) {
+        return this.snapshotTab(tab);
+      }
+    }
+    return null;
   }
 
   private snapshotTab(tab: InternalBrowserTab): BrowserTabSnapshot {
@@ -431,8 +613,17 @@ export class ControlledBrowserManager {
           ? "human"
           : "idle";
 
+    const closedTabs: BrowserClosedTabSnapshot[] = [];
+    for (const record of this.rememberedTabs.values()) {
+      if (this.tabs.has(record.tabId) || isPrivateBrowserProfile(record.profileId)) continue;
+      closedTabs.push({ ...record, owner: { ...record.owner } });
+    }
+    closedTabs.sort((a, b) => (b.closedAt || b.updatedAt) - (a.closedAt || a.updatedAt));
+    const recentClosedTabs = closedTabs.slice(0, MAX_SNAPSHOT_CLOSED_TABS);
+
     return {
       tabs: orderedTabs,
+      ...(recentClosedTabs.length > 0 ? { closedTabs: recentClosedTabs } : {}),
       activeTabId: this.activeTabId && this.tabs.has(this.activeTabId) ? this.activeTabId : (orderedTabs[0]?.tabId ?? null),
       overallState,
       awaitingTakeoverCount,
@@ -969,6 +1160,7 @@ export class ControlledBrowserManager {
         targetTab.isLoading = false;
         targetTab.progress = 1;
       }
+      this.rememberTab(targetTab);
       this.logAction(targetTab, {
         kind: "open",
         summary: `打开网页：${targetTab.title || targetTab.url}`,
@@ -1031,6 +1223,7 @@ export class ControlledBrowserManager {
         tab.isLoading = false;
         tab.progress = 1;
       }
+      this.rememberTab(tab);
       if (safeUrl !== "about:blank") {
         this.logAction(tab, {
           kind: "open",
@@ -1213,6 +1406,7 @@ export class ControlledBrowserManager {
       tab.isLoading = false;
       tab.progress = 1;
     }
+    this.rememberTab(tab);
 
     const labelMap: Record<BrowserNavigateAction, string> = {
       url: `跳转至 ${tab.url}`,
@@ -2096,6 +2290,7 @@ export class ControlledBrowserManager {
   private removeTabState(tabId: string) {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
+    this.rememberTab(tab, Date.now());
     clearTimeout(tab.idleCloseTimer);
     this.invalidateFormDraft(tab);
     if (this.visibleTabId === tabId) this.visibleTabId = null;
@@ -2244,6 +2439,9 @@ export class ControlledBrowserManager {
       }
       if (changed) {
         tab.updatedAt = Date.now();
+        if (typeof event.url === "string" || typeof event.title === "string") {
+          this.rememberTab(tab);
+        }
         this.emitState();
       }
       if (!event.documentLost && !tab.diagnosticsRequested && event.isLoading === false && /^https?:\/\//i.test(tab.url)) {
@@ -2319,10 +2517,15 @@ export class ControlledBrowserManager {
       }
       if (tab.bindingKey) tab.agentSelection = ++this.agentSelection;
       try {
-        await this.createNativeTab(tab, safeUrl, {
+        const loc = await this.createNativeTab(tab, safeUrl, {
           waitForSettle: false,
           ...(parent.profileId ? { profileId: parent.profileId } : {}),
         });
+        if (!tab.closing && this.tabs.get(tabId) === tab) {
+          this.updateTabUrl(tab, loc.url);
+          if (loc.title) tab.title = loc.title;
+          this.rememberTab(tab);
+        }
       } catch {
         await this.closeFailedCreation(tab);
       }

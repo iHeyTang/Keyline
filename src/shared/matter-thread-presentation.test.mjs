@@ -171,6 +171,19 @@ test("classifies system-synthesized boss_instruction items (new metadata and leg
   assert.equal(asyncFailPres.tone, "warn");
   assert.match(asyncFailPres.label, /退出码 65/);
 
+  const asyncLegacy = {
+    id: "mail:async-legacy",
+    kind: "mail",
+    at: 3_470,
+    subKind: "boss_instruction",
+    title: "命令完成续跑：示例任务",
+    body: "【Keyline 异步后台命令完成通知】\n- 任务标签：历史构建\n- 执行结果：成功完成（exitCode=0）",
+  };
+  assert.equal(isSyntheticBossInstructionItem(asyncLegacy), true);
+  const asyncLegacyPres = classifyMatterTimelineItem(asyncLegacy, ctx);
+  assert.equal(asyncLegacyPres.kind, "system_notice");
+  assert.equal(asyncLegacyPres.tone, "accent");
+
   // A5: Plan document approval / changes requested (legacy + new)
   const planLegacy = {
     id: "mail:plan-legacy",
@@ -1220,4 +1233,81 @@ test("planned restart and abnormal-exit resume notices render as unified quiet s
     }),
     { kind: "summary", text: "正在后台执行命令：构建生产包（完成后自动续跑）" },
   );
+});
+
+
+test("silent_continuity_advance folds superseded intermediate followup into a single expandable system_notice hairline", () => {
+  const supersededFollowup = {
+    id: "followup:f-mid",
+    kind: "followup",
+    at: 2_000,
+    taskId: "f-mid",
+    subKind: "followup_completed",
+    title: "跟进响应",
+    body: "代码已经修好了，请问需要我跑一下本地测试吗？",
+    metadata: { status: "completed" },
+  };
+  const continuityMail = {
+    id: "mail:cont-1",
+    kind: "mail",
+    at: 2_050,
+    taskId: "matter-1",
+    subKind: "boss_instruction",
+    title: "自动衔接",
+    body: "【自动衔接下一步：本地端到端测试】直接运行本地测试",
+    metadata: {
+      triggerKind: "silent_continuity_advance",
+      silentContinuity: true,
+      supersededTaskId: "f-mid",
+      nextStepLabel: "本地端到端测试",
+      triggerLabel: "代码修改已完成，正在跑本地端到端测试",
+      followupTaskId: "f-final",
+    },
+  };
+  const finalFollowup = {
+    id: "followup:f-final",
+    kind: "followup",
+    at: 3_000,
+    taskId: "f-final",
+    subKind: "followup_completed",
+    title: "自动衔接",
+    body: "问题已修复，本地测试与预发 E2E 均已通过，请验收。",
+    metadata: { status: "completed" },
+  };
+  const timeline = [supersededFollowup, continuityMail, finalFollowup];
+  const ctx = {
+    rootTaskId: "matter-1",
+    timeline,
+    decisions: [],
+    agentsById: AGENTS,
+  };
+
+  // Intermediate superseded followup folds into a muted expandable hairline strip with original body in detail.
+  const midPres = classifyMatterTimelineItem(supersededFollowup, ctx);
+  assert.equal(midPres.kind, "system_notice");
+  assert.equal(midPres.label, "代码修改已完成，正在跑本地端到端测试");
+  assert.equal(midPres.detail, supersededFollowup.body);
+
+  // Paired silent_continuity_advance mail hides cleanly to avoid duplicate strips.
+  const mailPres = classifyMatterTimelineItem(continuityMail, ctx);
+  assert.equal(mailPres.kind, "hidden");
+
+  // Final checkpoint delivery remains a full visible followup turn.
+  const finalPres = classifyMatterTimelineItem(finalFollowup, ctx);
+  assert.equal(finalPres.kind, "followup");
+
+  // When the root turn is superseded, the continuity mail shows as a muted system_notice (never user_bubble).
+  const rootContMail = {
+    ...continuityMail,
+    id: "mail:cont-root",
+    metadata: { ...continuityMail.metadata, supersededTaskId: "matter-1" },
+  };
+  const rootMailPres = classifyMatterTimelineItem(rootContMail, {
+    rootTaskId: "matter-1",
+    timeline: [rootContMail],
+    decisions: [],
+    agentsById: AGENTS,
+  });
+  assert.equal(rootMailPres.kind, "system_notice");
+  assert.equal(rootMailPres.label, "代码修改已完成，正在跑本地端到端测试");
 });

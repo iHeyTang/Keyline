@@ -31,9 +31,9 @@ import { CREDENTIAL_IN_MEMORY, MemoryStore, type MemoryChange } from "./memory.t
 import { WEB_SEARCH_HISTORY_NAMES, canonicalToolName } from "./tool-names.ts";
 import {
   DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID,
-  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply,
+  MAX_ARTIFACT_READ_BYTES, MAX_UPLOAD_BYTES, boundText, hasFilteredReply, normalizeReasoningEffort,
   type AbnormalExitReason, type AbnormalExitRecoveryItem, type AbnormalExitRecoveryRecord,
-  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
+  type ActiveAsyncCommandSummary, type ActiveWakeupWatchSummary, type Artifact, type ArtifactMediaProvenance, type AutomationRuleKind, type AutomationTaskCursor, type BackgroundTask, type BackgroundTaskDetail, type ChannelSession, type Checkpoint, type ConnectorPlatform, type ConversationMessage,
   type DetachedBrokerRunState, type ExecutionSafetyMode, type ExtensionHandoff, type InboxItem, type InterruptedRunResumeBrief,
   type ReasoningEffortLevel,
   type MailboxMessage, type MatterAutomationOrigin, type MatterNavigation, type MatterDisposition, type MatterInteractionState, type MatterLedgerPatchInput, type MatterPhase, type MatterRunSummary, type MatterSummary, type MatterTimelineItem, type MatterWaitingMeta, type MatterWorkingLedger, type MatterXray,
@@ -42,6 +42,12 @@ import {
   type ThinkingStep, type ToolExecution, type FulltextWikiHit, type PartnerCreationState,
 } from "./protocol.ts";
 import { mergeUsage } from "./execution-trace.ts";
+import {
+  boundMediaAwareToolPayload,
+  compactMediaToolForPagePreview,
+  isMediaToolName,
+  MEDIA_TOOL_CANDIDATE_SQL_NAMES,
+} from "./media-provenance.ts";
 import { submissionAttachments } from "./engine-helpers.ts";
 import { assertStringArray, mailFromRow, parseJson, type MailboxRow } from "./workspace-store-mappers.ts";
 import { applyMatterLedgerPatch } from "./matter-ledger.ts";
@@ -57,6 +63,9 @@ const MAX_IN_MEMORY_ARTIFACT_READ_BYTES = 64 * 1024 * 1024;
 const ABNORMAL_EXIT_RECOVERY_SETTING_KEY = "abnormal_exit_recovery_v1";
 const PLANNED_RESTART_CHECKPOINT_SETTING_KEY = "planned_restart_checkpoint_v1";
 const PLANNED_RESTART_CHECKPOINT_TTL_MS = 30 * 60 * 1000;
+const ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY = "keyline_media_artifact_provenance_v1";
+const MAX_MEDIA_PROVENANCE_ENTRIES = 500;
+const MEDIA_TOOL_SQL_IN = MEDIA_TOOL_CANDIDATE_SQL_NAMES.map((name) => `'${name}'`).join(", ");
 
 export interface AgentStoreOptions {
   abnormalExitReason?: AbnormalExitReason | "none";
@@ -301,15 +310,26 @@ function runActivityKinds(deferTrace: boolean) {
     : "'started', 'runtime_failover', 'run_usage', 'model_request', 'model_finished', 'thinking_finished', 'answer_finished', 'tool_started', 'tool_finished'";
 }
 
+function parseActivityReasoningEffort(data: Record<string, unknown>): ReasoningEffortLevel | undefined {
+  const direct = normalizeReasoningEffort(data.reasoningEffort);
+  if (direct) return direct;
+  const legacyRouting = data.routing && typeof data.routing === "object" && !Array.isArray(data.routing)
+    ? data.routing as Record<string, unknown>
+    : undefined;
+  return normalizeReasoningEffort(legacyRouting?.reasoningEffort);
+}
+
 function timeline(events: ActivityEvent[]) {
   const thinking = new Map<number, ThinkingStep>();
   const toolTiming = new Map<string, Pick<ToolExecution, "order" | "startedAt" | "finishedAt">>();
   let runtimeProviderId: string | undefined;
   let runtimeModel: string | undefined;
+  let reasoningEffort: ReasoningEffortLevel | undefined;
   let usage: RunUsage | undefined;
   const resetProviderModel = (nextProvider: string | undefined) => {
     if (nextProvider && runtimeProviderId && nextProvider !== runtimeProviderId) {
       runtimeModel = undefined;
+      reasoningEffort = undefined;
       if (usage?.model) {
         const { model: _staleModel, ...rest } = usage;
         usage = Object.keys(rest).length > 0 ? rest : undefined;
@@ -334,6 +354,10 @@ function timeline(events: ActivityEvent[]) {
       resetProviderModel(nextProvider);
       if (typeof data.model === "string" && data.model.trim()) {
         runtimeModel = data.model.trim();
+      }
+      const nextEffort = parseActivityReasoningEffort(data);
+      if (nextEffort) {
+        reasoningEffort = nextEffort;
       }
       continue;
     }
@@ -377,7 +401,7 @@ function timeline(events: ActivityEvent[]) {
       toolTiming.set(data.id, timing);
     }
   }
-  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, usage };
+  return { thinking: [...thinking.values()], toolTiming, runtimeProviderId, runtimeModel, reasoningEffort, usage };
 }
 
 export class AgentStore {
@@ -408,12 +432,17 @@ export class AgentStore {
   private readonly completedMatterRunCache = new Map<string, {
     sig: string;
     tools: ToolExecution[];
+    mediaTools?: ToolExecution[];
     cliLogCount: number;
+    traceCount?: number;
+    traceStepTimes?: number[];
     thinking: ThinkingStep[];
     runtimeProviderId?: string;
     runtimeModel?: string;
+    reasoningEffort?: ReasoningEffortLevel;
     usage?: RunUsage;
   }>();
+  private readonly matterUsageCache = new Map<string, { sig: string; usage: ReturnType<typeof readMatterUsage> }>();
   private activeAsyncCommandsResolver?: (rootTaskId: string) => ActiveAsyncCommandSummary[];
   private activeWakeupWatchesResolver?: (rootTaskId: string) => ActiveWakeupWatchSummary[];
 
@@ -426,14 +455,18 @@ export class AgentStore {
   }
 
   private invalidateRunCache(runId?: string) {
+    this.matterUsageCache.clear();
     if (!runId) {
       this.completedRunCache.clear();
       this.completedMatterRunCache.clear();
       return;
     }
-    this.completedRunCache.delete(`${runId}|0`);
-    this.completedRunCache.delete(`${runId}|1`);
-    this.completedMatterRunCache.delete(runId);
+    this.completedRunCache.delete(`${runId}|0|full`);
+    this.completedRunCache.delete(`${runId}|1|full`);
+    this.completedRunCache.delete(`${runId}|0|page`);
+    this.completedRunCache.delete(`${runId}|1|page`);
+    this.completedMatterRunCache.delete(`${runId}|full`);
+    this.completedMatterRunCache.delete(`${runId}|page`);
   }
 
   constructor(directory: string, options: AgentStoreOptions = {}) {
@@ -464,8 +497,9 @@ export class AgentStore {
       PRAGMA synchronous = NORMAL;
       PRAGMA busy_timeout = 3000;
       PRAGMA temp_store = MEMORY;
-      PRAGMA cache_size = -32000;
-      PRAGMA mmap_size = 134217728;
+      PRAGMA cache_size = -64000;
+      PRAGMA mmap_size = 268435456;
+      PRAGMA wal_autocheckpoint = 2000;
     `);
     try {
       this.migrationReport = runLocalMigrations({
@@ -563,6 +597,7 @@ export class AgentStore {
       CREATE INDEX IF NOT EXISTS runs_foreground_task_idx ON runs(foreground_task_id);
       CREATE INDEX IF NOT EXISTS runs_topic_idx ON runs(topic_id);
       CREATE INDEX IF NOT EXISTS runs_channel_idx ON runs(channel_id, created_at);
+      CREATE INDEX IF NOT EXISTS runs_channel_main_idx ON runs(channel_id, background_only, topic_id, rewound_at);
       CREATE INDEX IF NOT EXISTS runs_agent_idx ON runs(agent_id, status);
       CREATE INDEX IF NOT EXISTS messages_run_idx ON messages(run_id);
       CREATE INDEX IF NOT EXISTS messages_channel_idx ON messages(channel_id, created_at);
@@ -1739,9 +1774,10 @@ export class AgentStore {
         if (request.topicAnchorId !== undefined && !text.trim() && !attachments.length) {
           throw new Error("请输入消息或添加附件。");
         }
+        const senderType = request.senderType === "system" ? "system" : "user";
         this.db.prepare(`INSERT INTO messages
           (id, run_id, role, text, attachments, created_at, reply_to, channel_id, sender_type, mentions_json, external_origin_json)
-          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, 'user', ?, ?)`)
+          VALUES (?, ?, 'user', ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(
             userId,
             id,
@@ -1750,6 +1786,7 @@ export class AgentStore {
             at,
             replyTo ?? null,
             channel.id,
+            senderType,
             JSON.stringify(mentions),
             request.externalOrigin ? JSON.stringify(request.externalOrigin) : null,
           );
@@ -2449,32 +2486,218 @@ export class AgentStore {
     });
   }
 
-  private buildMatterSummary(task: BackgroundTask, preview = true, omitAttempts = false): MatterSummary {
-    const enriched = this.withTaskResults(task, preview, omitAttempts);
-    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
-      ?? (legacyPartnerCreation(enriched.partnerCreation) || this.background.taskRequestId(enriched.id)?.startsWith("saved-work:")
-        ? "" : this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID);
-    const pendingRow = this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
-      WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number };
-    const subRow = this.db.prepare(`SELECT
+  private prefetchMatterSummaryBatch(tasks: readonly BackgroundTask[]) {
+    const rootIds = [...new Set(tasks.map((t) => t.id))];
+    const scope = JSON.stringify(rootIds);
+    const pendingDecisionCounts = new Map<string, number>();
+    const subtaskStats = new Map<string, { total: number; activeTotal: number; done: number }>();
+    const activeMatterIds = new Set<string>();
+    const childArtRowsByRoot = new Map<string, { artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[]>();
+    const subtasksPreviewByRoot = new Map<string, { id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null }[]>();
+    const childParticipantsByRoot = new Map<string, { assigneeAgentId: string | null; reviewerAgentId: string | null }[]>();
+    const mailParticipantsByRoot = new Map<string, { fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number }[]>();
+    const latestDocsByRoot = new Map<string, { id: string; title: string; revision: number; updatedAt: number }[]>();
+    const pendingStagedCounts = new Map<string, number>();
+    const linkedSignalEntities = rootIds.length > 0
+      ? this.signalFlows.findEntitiesByLinkedTargets("matter", rootIds, true)
+      : new Map<string, NonNullable<ReturnType<SignalFlowStore["findEntityByLinkedTarget"]>>>();
+
+    if (rootIds.length === 0) {
+      return {
+        pendingDecisionCounts,
+        subtaskStats,
+        activeMatterIds,
+        childArtRowsByRoot,
+        subtasksPreviewByRoot,
+        childParticipantsByRoot,
+        mailParticipantsByRoot,
+        latestDocsByRoot,
+        pendingStagedCounts,
+        linkedSignalEntities,
+      };
+    }
+
+    const rootSet = new Set(rootIds);
+    const approvalRows = this.db.prepare(`SELECT id, root_task_id AS rootTaskId, task_id AS taskId
+      FROM approval_requests
+      WHERE status = 'pending'
+        AND (root_task_id IN (SELECT value FROM json_each(?)) OR task_id IN (SELECT value FROM json_each(?)))`)
+      .all(scope, scope) as { id: string; rootTaskId: string | null; taskId: string | null }[];
+    const seenApprovalPerRoot = new Map<string, Set<string>>();
+    for (const row of approvalRows) {
+      const targets = new Set<string>();
+      if (row.rootTaskId && rootSet.has(row.rootTaskId)) targets.add(row.rootTaskId);
+      if (row.taskId && rootSet.has(row.taskId)) targets.add(row.taskId);
+      for (const rid of targets) {
+        let seen = seenApprovalPerRoot.get(rid);
+        if (!seen) {
+          seen = new Set();
+          seenApprovalPerRoot.set(rid, seen);
+        }
+        seen.add(row.id);
+      }
+    }
+    for (const [rid, seen] of seenApprovalPerRoot) pendingDecisionCounts.set(rid, seen.size);
+
+    const subRows = this.db.prepare(`SELECT root_task_id AS rootId,
       COUNT(*) AS total,
       SUM(CASE WHEN status != 'stopped' THEN 1 ELSE 0 END) AS activeTotal,
       SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done
       FROM background_tasks
-      WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as {
-      total: number;
-      activeTotal: number | null;
-      done: number | null;
+      WHERE root_task_id IN (SELECT value FROM json_each(?)) AND id != root_task_id AND task_kind = 'subtask'
+      GROUP BY root_task_id`).all(scope) as { rootId: string; total: number; activeTotal: number | null; done: number | null }[];
+    for (const row of subRows) {
+      subtaskStats.set(row.rootId, {
+        total: Number(row.total ?? 0),
+        activeTotal: Number(row.activeTotal ?? 0),
+        done: Number(row.done ?? 0),
+      });
+    }
+
+    const activeRows = this.db.prepare(`SELECT DISTINCT CASE WHEN t.id IN (SELECT value FROM json_each(?)) THEN t.id ELSE t.root_task_id END AS rootId
+      FROM background_tasks t
+      WHERE (t.id IN (SELECT value FROM json_each(?)) OR t.root_task_id IN (SELECT value FROM json_each(?)))
+        AND (
+          t.status = 'running'
+          OR (
+            t.status = 'queued'
+            AND NOT EXISTS (
+              SELECT 1 FROM task_dependencies d
+              JOIN background_tasks dep ON dep.id = d.depends_on_task_id
+              WHERE d.task_id = t.id AND dep.status != 'completed'
+            )
+          )
+        )`).all(scope, scope, scope) as { rootId: string | null }[];
+    for (const row of activeRows) {
+      if (row.rootId) activeMatterIds.add(row.rootId);
+    }
+
+    const artRows = this.db.prepare(`SELECT bt.root_task_id AS rootId, a.id AS artifactId, a.name, a.created_at AS createdAt, a.run_id AS runId, u.attachments AS attachments
+      FROM background_tasks bt
+      JOIN artifacts a ON a.run_id = bt.run_id
+      JOIN runs r ON r.id = a.run_id
+      JOIN messages u ON u.id = r.user_id
+      WHERE bt.root_task_id IN (SELECT value FROM json_each(?)) AND bt.id != bt.root_task_id AND bt.run_id IS NOT NULL`)
+      .all(scope) as { rootId: string; artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[];
+    for (const row of artRows) {
+      const list = childArtRowsByRoot.get(row.rootId);
+      if (list) list.push(row);
+      else childArtRowsByRoot.set(row.rootId, [row]);
+    }
+
+    const childRows = this.db.prepare(`SELECT root_task_id AS rootId, id, title, status, task_kind AS taskKind,
+      assignee_agent_id AS assigneeAgentId, reviewer_agent_id AS reviewerAgentId
+      FROM background_tasks
+      WHERE root_task_id IN (SELECT value FROM json_each(?)) AND id != root_task_id
+      ORDER BY created_at ASC, rowid ASC`).all(scope) as {
+      rootId: string; id: string; title: string; status: BackgroundTask["status"];
+      taskKind: TaskKind | null; assigneeAgentId: string | null; reviewerAgentId: string | null;
+    }[];
+    for (const row of childRows) {
+      const participants = childParticipantsByRoot.get(row.rootId);
+      if (participants) participants.push(row);
+      else childParticipantsByRoot.set(row.rootId, [row]);
+      if (row.taskKind === "subtask" || row.taskKind === "review") {
+        let preview = subtasksPreviewByRoot.get(row.rootId);
+        if (!preview) {
+          preview = [];
+          subtasksPreviewByRoot.set(row.rootId, preview);
+        }
+        if (preview.length < 24) preview.push(row);
+      }
+    }
+
+    const mailRows = this.db.prepare(`SELECT root_task_id AS rootId, from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
+      CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
+      CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
+        AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
+          NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
+        THEN 1 ELSE 0 END AS isUserFollowup
+      FROM agent_mailbox
+      WHERE root_task_id IN (SELECT value FROM json_each(?))`).all(scope) as {
+      rootId: string; fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number;
+    }[];
+    for (const row of mailRows) {
+      const list = mailParticipantsByRoot.get(row.rootId);
+      if (list) list.push(row);
+      else mailParticipantsByRoot.set(row.rootId, [row]);
+    }
+
+    const docRows = this.db.prepare(`SELECT root_task_id AS rootId, id, title, current_revision AS revision, updated_at AS updatedAt
+      FROM matter_documents
+      WHERE root_task_id IN (SELECT value FROM json_each(?)) AND author_type != 'user'
+      ORDER BY updated_at DESC`).all(scope) as {
+      rootId: string; id: string; title: string; revision: number; updatedAt: number;
+    }[];
+    for (const row of docRows) {
+      const list = latestDocsByRoot.get(row.rootId);
+      if (list) list.push(row);
+      else latestDocsByRoot.set(row.rootId, [row]);
+    }
+
+    const stagedRows = this.db.prepare(`SELECT matter_id AS rootId, COUNT(*) AS cnt
+      FROM staged_actions
+      WHERE matter_id IN (SELECT value FROM json_each(?)) AND status IN ('staged', 'failed')
+      GROUP BY matter_id`).all(scope) as { rootId: string; cnt: number }[];
+    for (const row of stagedRows) pendingStagedCounts.set(row.rootId, Number(row.cnt ?? 0));
+
+    return {
+      pendingDecisionCounts,
+      subtaskStats,
+      activeMatterIds,
+      childArtRowsByRoot,
+      subtasksPreviewByRoot,
+      childParticipantsByRoot,
+      mailParticipantsByRoot,
+      latestDocsByRoot,
+      pendingStagedCounts,
+      linkedSignalEntities,
     };
+  }
+
+  private buildMatterSummaries(tasks: readonly BackgroundTask[], preview = true, omitAttempts = false): MatterSummary[] {
+    if (tasks.length === 0) return [];
+    if (tasks.length === 1) return [this.buildMatterSummary(tasks[0]!, preview, omitAttempts)];
+    const batch = this.prefetchMatterSummaryBatch(tasks);
+    return tasks.map((t) => this.buildMatterSummary(t, preview, omitAttempts, batch));
+  }
+
+  private buildMatterSummary(
+    task: BackgroundTask,
+    preview = true,
+    omitAttempts = false,
+    batch?: ReturnType<AgentStore["prefetchMatterSummaryBatch"]>,
+  ): MatterSummary {
+    const enriched = this.withTaskResults(task, preview, omitAttempts);
+    const ownerAgentId = enriched.ownerAgentId ?? enriched.assigneeAgentId
+      ?? (legacyPartnerCreation(enriched.partnerCreation) || this.background.taskRequestId(enriched.id)?.startsWith("saved-work:")
+        ? "" : this.workspace.findSecretaryAgent(enriched.orgId)?.id ?? DEFAULT_AGENT_ID);
+    const pendingDecisionCount = batch
+      ? (batch.pendingDecisionCounts.get(task.id) ?? 0)
+      : Number((this.db.prepare(`SELECT COUNT(*) AS n FROM approval_requests
+          WHERE (root_task_id = ? OR task_id = ?) AND status = 'pending'`).get(task.id, task.id) as { n: number })?.n ?? 0);
+    const subRow = batch
+      ? batch.subtaskStats.get(task.id)
+      : (this.db.prepare(`SELECT
+          COUNT(*) AS total,
+          SUM(CASE WHEN status != 'stopped' THEN 1 ELSE 0 END) AS activeTotal,
+          SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS done
+          FROM background_tasks
+          WHERE root_task_id = ? AND id != ? AND task_kind = 'subtask'`).get(task.id, task.id) as {
+          total: number;
+          activeTotal: number | null;
+          done: number | null;
+        });
     const subtaskCount = Number(subRow?.total ?? 0);
     const activeSubtaskCount = Number(subRow?.activeTotal ?? 0);
     const completedSubtaskCount = Number(subRow?.done ?? 0);
-    const pendingDecisionCount = Number(pendingRow?.n ?? 0);
     const activeAsyncCommands = this.activeAsyncCommandsResolver?.(task.id) ?? [];
     const hasWakeAsyncCommands = activeAsyncCommands.some((c) => c.wakeOnComplete);
     const activeWakeupWatches = this.activeWakeupWatchesResolver?.(task.id) ?? [];
     const hasActiveWakeupWatches = activeWakeupWatches.some((w) => w.status === "active");
-    const hasDbLiveWork = this.background.hasActiveMatterWork(task.id);
+    const hasDbLiveWork = batch
+      ? batch.activeMatterIds.has(task.id)
+      : this.background.hasActiveMatterWork(task.id);
     const hasLiveWork = hasDbLiveWork || hasWakeAsyncCommands || hasActiveWakeupWatches;
     const rawPhase = enriched.matterPhase;
     const isRawActivePhase = rawPhase === "running"
@@ -2512,14 +2735,16 @@ export class AgentStore {
       artifactIds.add(art.id);
       if (!latestArtifact || art.createdAt >= latestArtifact.createdAt) latestArtifact = art;
     }
-    const childArtRows = this.db.prepare(`SELECT a.id AS artifactId, a.name, a.created_at AS createdAt, a.run_id AS runId, u.attachments AS attachments
-      FROM artifacts a
-      JOIN runs r ON r.id = a.run_id
-      JOIN messages u ON u.id = r.user_id
-      WHERE a.run_id IN (
-        SELECT run_id FROM background_tasks
-        WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL
-      )`).all(task.id, task.id) as { artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[];
+    const childArtRows = batch
+      ? (batch.childArtRowsByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT a.id AS artifactId, a.name, a.created_at AS createdAt, a.run_id AS runId, u.attachments AS attachments
+          FROM artifacts a
+          JOIN runs r ON r.id = a.run_id
+          JOIN messages u ON u.id = r.user_id
+          WHERE a.run_id IN (
+            SELECT run_id FROM background_tasks
+            WHERE root_task_id = ? AND id != ? AND run_id IS NOT NULL
+          )`).all(task.id, task.id) as { artifactId: string; name: string; createdAt: number; runId: string; attachments: string }[]);
     if (childArtRows.length > 0) {
       const inputIdsByRun = new Map<string, Set<string>>();
       for (const row of childArtRows) {
@@ -2569,12 +2794,14 @@ export class AgentStore {
 
     const cleanBossSummary = extractReadableSummary(enriched.bossSummary, 140);
 
-    const subtasksPreview = (this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, assignee_agent_id AS assigneeAgentId
-      FROM background_tasks
-      WHERE root_task_id = ? AND id != ? AND task_kind IN ('subtask', 'review')
-      ORDER BY created_at ASC, rowid ASC LIMIT 24`).all(task.id, task.id) as {
-      id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null;
-    }[]).map((row) => ({
+    const subtasksPreview = (batch
+      ? (batch.subtasksPreviewByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT id, title, status, task_kind AS taskKind, assignee_agent_id AS assigneeAgentId
+          FROM background_tasks
+          WHERE root_task_id = ? AND id != ? AND task_kind IN ('subtask', 'review')
+          ORDER BY created_at ASC, rowid ASC LIMIT 24`).all(task.id, task.id) as {
+          id: string; title: string; status: BackgroundTask["status"]; taskKind: TaskKind | null; assigneeAgentId: string | null;
+        }[])).map((row) => ({
       id: row.id,
       title: row.title,
       status: row.status,
@@ -2585,27 +2812,31 @@ export class AgentStore {
     const collaboratorSet = new Set<string>(
       (enriched.collaboratorIds ?? []).filter((id) => Boolean(id) && id !== ownerAgentId),
     );
-    const childParticipants = this.db.prepare(`SELECT assignee_agent_id AS assigneeAgentId, reviewer_agent_id AS reviewerAgentId
-      FROM background_tasks
-      WHERE root_task_id = ? AND id != ?`).all(task.id, task.id) as {
-      assigneeAgentId: string | null; reviewerAgentId: string | null;
-    }[];
+    const childParticipants = batch
+      ? (batch.childParticipantsByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT assignee_agent_id AS assigneeAgentId, reviewer_agent_id AS reviewerAgentId
+          FROM background_tasks
+          WHERE root_task_id = ? AND id != ?`).all(task.id, task.id) as {
+          assigneeAgentId: string | null; reviewerAgentId: string | null;
+        }[]);
     for (const row of childParticipants) {
       if (row.assigneeAgentId && row.assigneeAgentId !== ownerAgentId) collaboratorSet.add(row.assigneeAgentId);
       if (row.reviewerAgentId && row.reviewerAgentId !== ownerAgentId) collaboratorSet.add(row.reviewerAgentId);
     }
     let turnStartedAt = task.createdAt;
     let userIntervened = false;
-    const mailParticipants = this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
-      CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
-      CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
-        AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
-          NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
-        THEN 1 ELSE 0 END AS isUserFollowup
-      FROM agent_mailbox
-      WHERE root_task_id = ?`).all(task.id) as {
-      fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number;
-    }[];
+    const mailParticipants = batch
+      ? (batch.mailParticipantsByRoot.get(task.id) ?? [])
+      : (this.db.prepare(`SELECT from_agent_id AS fromAgentId, to_agent_id AS toAgentId,
+          CASE WHEN kind = 'boss_instruction' THEN created_at END AS instructionAt,
+          CASE WHEN kind = 'boss_instruction' AND from_agent_id IS NULL
+            AND CASE WHEN json_valid(metadata_json) THEN COALESCE(json_extract(metadata_json, '$.triggerKind'), '') ELSE '' END
+              NOT IN ('async_command_completed', 'async_wakeup_triggered', 'signal_flow_wake')
+            THEN 1 ELSE 0 END AS isUserFollowup
+          FROM agent_mailbox
+          WHERE root_task_id = ?`).all(task.id) as {
+          fromAgentId: string | null; toAgentId: string | null; instructionAt: number | null; isUserFollowup: number;
+        }[]);
     for (const row of mailParticipants) {
       if (row.instructionAt) turnStartedAt = Math.max(turnStartedAt, row.instructionAt);
       if (row.isUserFollowup) userIntervened = true;
@@ -2640,10 +2871,12 @@ export class AgentStore {
     // Only read indexed metadata of the most recent document, never its full contents.
     let latestDeliverable: MatterSummary["latestDeliverable"];
     if (interactionState === "needs_review" && effectiveMatterPhase === "completed") {
-      const doc = this.db.prepare(`SELECT id, title, current_revision AS revision, updated_at AS updatedAt
-        FROM matter_documents WHERE root_task_id = ? AND updated_at >= ? AND author_type != 'user'
-        ORDER BY updated_at DESC LIMIT 1`).get(task.id, turnStartedAt) as
-        { id: string; title: string; revision: number; updatedAt: number } | undefined;
+      const doc = batch
+        ? (batch.latestDocsByRoot.get(task.id) ?? []).find((d) => d.updatedAt >= turnStartedAt)
+        : (this.db.prepare(`SELECT id, title, current_revision AS revision, updated_at AS updatedAt
+            FROM matter_documents WHERE root_task_id = ? AND updated_at >= ? AND author_type != 'user'
+            ORDER BY updated_at DESC LIMIT 1`).get(task.id, turnStartedAt) as
+            { id: string; title: string; revision: number; updatedAt: number } | undefined);
       if (doc && (!latestArtifact || doc.updatedAt > latestArtifact.createdAt)) {
         latestDeliverable = { kind: "document", id: doc.id, title: doc.title, revision: doc.revision };
       } else if (latestArtifact && latestArtifact.createdAt >= turnStartedAt) {
@@ -2651,12 +2884,16 @@ export class AgentStore {
       }
     }
 
-    const pendingStagedActions = this.stagedActions.list({
-      matterId: task.id,
-      status: ["staged", "failed"],
-      limit: 50,
-    });
-    const linkedSignalEntity = this.signalFlows.findEntityByLinkedTarget("matter", task.id, true);
+    const pendingStagedActionCount = batch
+      ? (batch.pendingStagedCounts.get(task.id) ?? 0)
+      : this.stagedActions.list({
+          matterId: task.id,
+          status: ["staged", "failed"],
+          limit: 50,
+        }).length;
+    const linkedSignalEntity = batch
+      ? batch.linkedSignalEntities.get(task.id)
+      : this.signalFlows.findEntityByLinkedTarget("matter", task.id, true);
     const linkedFlow = linkedSignalEntity?.flowId ? this.signalFlows.getFlow(linkedSignalEntity.flowId) : undefined;
     const resolvedTask = linkedSignalEntity?.flowId
       && (!enriched.automationSource
@@ -2743,7 +2980,7 @@ export class AgentStore {
       hasActiveTaskWork: hasDbLiveWork,
       ...(activeAsyncCommands.length > 0 ? { activeAsyncCommands } : {}),
       ...(activeWakeupWatches.length > 0 ? { activeWakeupWatches } : {}),
-      ...(pendingStagedActions.length > 0 ? { pendingStagedActionCount: pendingStagedActions.length } : {}),
+      ...(pendingStagedActionCount > 0 ? { pendingStagedActionCount } : {}),
       ...(userIntervened ? { userIntervened: true } : {}),
       ...(automationOrigin ? { automationOrigin } : {}),
       ...(linkedSignalEntity ? {
@@ -2762,7 +2999,7 @@ export class AgentStore {
   }
 
   listMatters(filter: MatterListFilter = {}): MatterSummary[] {
-    return this.background.listMatters(filter).map((t) => this.buildMatterSummary(t, true));
+    return this.buildMatterSummaries(this.background.listMatters(filter), true);
   }
 
   listAutomationMatters(filter: {
@@ -2773,7 +3010,7 @@ export class AgentStore {
     limit?: number;
     page?: { after?: AutomationTaskCursor };
   } = {}): MatterSummary[] {
-    return this.background.listAutomationMatters(filter).map((t) => this.buildMatterSummary(t, true));
+    return this.buildMatterSummaries(this.background.listAutomationMatters(filter), true);
   }
 
   setMatterProject(taskOrRootId: string, projectId: string | null): MatterSummary {
@@ -3003,10 +3240,48 @@ export class AgentStore {
 
   getMatterUsage(taskId: string, now = Date.now()) {
     const task = this.background.task(taskId);
-    const activity = this.db.prepare(`SELECT seq, kind, created_at AS createdAt, payload FROM events
-      WHERE run_id = ? AND kind IN (${runActivityKinds(true)}) ORDER BY seq`);
-    return readMatterUsage(this.db, task.rootTaskId ?? task.id, now,
-      (id) => timeline(activity.all(id) as unknown as ActivityEvent[]));
+    const rootId = task.rootTaskId ?? task.id;
+    const sigRow = this.db.prepare(`SELECT
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(updated_at), 0) || ':' || SUM(CASE WHEN status = 'running' THEN 1 ELSE 0 END)
+        FROM background_tasks WHERE id = ? OR root_task_id = ?) AS tasksSig,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(COALESCE(resolved_at, created_at)), 0) || ':' || SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END)
+        FROM approval_requests WHERE root_task_id = ? OR task_id = ?) AS approvalsSig,
+      (SELECT COUNT(*) || ':' || COALESCE(MAX(created_at), 0)
+        FROM usage_ledger WHERE root_task_id = ?) AS ledgerSig`).get(rootId, rootId, rootId, rootId, rootId) as {
+      tasksSig: string; approvalsSig: string; ledgerSig: string;
+    };
+    const sig = `${sigRow.tasksSig}|${sigRow.approvalsSig}|${sigRow.ledgerSig}`;
+    const hit = this.matterUsageCache.get(rootId);
+    if (hit && hit.sig === sig && !hit.usage.running && !hit.usage.waitingForHuman) {
+      this.matterUsageCache.delete(rootId);
+      this.matterUsageCache.set(rootId, hit);
+      return hit.usage;
+    }
+    const usage = readMatterUsage(this.db, rootId, now, (runIds) => {
+      const result = new Map<string, ReturnType<typeof timeline>>();
+      if (!runIds.length) return result;
+      const rows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload FROM events
+        WHERE run_id IN (SELECT value FROM json_each(?)) AND kind IN (${runActivityKinds(true)})
+        ORDER BY seq`).all(JSON.stringify(runIds)) as unknown as (ActivityEvent & { runId: string })[];
+      const grouped = new Map<string, ActivityEvent[]>();
+      for (const row of rows) {
+        const list = grouped.get(row.runId);
+        if (list) list.push(row);
+        else grouped.set(row.runId, [row]);
+      }
+      for (const [rid, evs] of grouped) result.set(rid, timeline(evs));
+      return result;
+    });
+    if (!usage.running && !usage.waitingForHuman) {
+      this.matterUsageCache.set(rootId, { sig, usage });
+      if (this.matterUsageCache.size > 128) {
+        const oldest = this.matterUsageCache.keys().next().value;
+        if (oldest !== undefined) this.matterUsageCache.delete(oldest);
+      }
+    } else {
+      this.matterUsageCache.delete(rootId);
+    }
+    return usage;
   }
 
   getMatterXray(taskOrRootId: string, threadPage?: { before?: string }): MatterXray {
@@ -3068,32 +3343,39 @@ export class AgentStore {
 
       const cachedMetaByRun = new Map<string, {
         tools: ToolExecution[];
+        mediaTools?: ToolExecution[];
         cliLogCount: number;
+        traceCount?: number;
+        traceStepTimes?: number[];
         thinking: ThinkingStep[];
         runtimeProviderId?: string;
         runtimeModel?: string;
+        reasoningEffort?: ReasoningEffortLevel;
         usage?: RunUsage;
       }>();
-      const traceCounts = page ? this.readTraceCounts(runIds) : undefined;
+      const cacheVariant = page ? "page" : "full";
       const uncachedRunIds: string[] = [];
       const runningRunIds: string[] = [];
       for (const r of runRows) {
-        if (r.status === "running") runningRunIds.push(r.id);
-        if (page || r.status === "running") {
+        if (r.status === "running") {
+          runningRunIds.push(r.id);
           uncachedRunIds.push(r.id);
           continue;
         }
+        const cacheKey = `${r.id}|${cacheVariant}`;
         const sig = `${r.status}|${r.updatedAt}|${r.error ?? ""}`;
-        const hit = this.completedMatterRunCache.get(r.id);
+        const hit = this.completedMatterRunCache.get(cacheKey);
         if (hit && hit.sig === sig) {
           // Promote to MRU position
-          this.completedMatterRunCache.delete(r.id);
-          this.completedMatterRunCache.set(r.id, hit);
+          this.completedMatterRunCache.delete(cacheKey);
+          this.completedMatterRunCache.set(cacheKey, hit);
           cachedMetaByRun.set(r.id, hit);
         } else {
           uncachedRunIds.push(r.id);
         }
       }
+      const traceSummaries = page && uncachedRunIds.length > 0 ? this.readTraceSummaries(uncachedRunIds) : undefined;
+      const pagedMediaToolsByRun = page && uncachedRunIds.length > 0 ? this.readPagedMediaTools(uncachedRunIds) : undefined;
 
       const activityByRun = new Map<string, ReturnType<typeof timeline>>();
       const toolsByRun = new Map<string, ToolExecution[]>();
@@ -3102,8 +3384,16 @@ export class AgentStore {
       if (uncachedRunIds.length > 0) {
         const uncachedJson = JSON.stringify(uncachedRunIds);
         const toolRows = page ? [] : this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error,
-          CASE WHEN input IS NULL THEN NULL ELSE substr(input, 1, 1601) END AS input,
-          CASE WHEN output IS NULL THEN NULL ELSE substr(output, 1, 2001) END AS output
+          CASE
+            WHEN input IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN input
+            ELSE substr(input, 1, 1601)
+          END AS input,
+          CASE
+            WHEN output IS NULL THEN NULL
+            WHEN name IN (${MEDIA_TOOL_SQL_IN}) THEN output
+            ELSE substr(output, 1, 2001)
+          END AS output
           FROM tool_executions WHERE run_id IN (SELECT value FROM json_each(?)) ORDER BY rowid ASC`)
           .all(uncachedJson) as {
             runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
@@ -3136,6 +3426,13 @@ export class AgentStore {
         for (const tr of toolRows) {
           const list = toolsByRun.get(tr.runId) ?? [];
           const timing = activityByRun.get(tr.runId)?.toolTiming.get(tr.id);
+          const isMedia = isMediaToolName(tr.name, tr.input ?? undefined);
+          const boundedInput = tr.input ? boundMediaAwareToolPayload(tr.name, tr.input, 1_600) : undefined;
+          const boundedOutput = tr.output ? boundMediaAwareToolPayload(tr.name, tr.output, 2_000) : undefined;
+          const mediaDeferred = Boolean(
+            isMedia
+            && ((tr.input && boundedInput !== tr.input) || (tr.output && boundedOutput !== tr.output)),
+          );
           list.push({
             id: tr.id,
             name: tr.name,
@@ -3143,8 +3440,9 @@ export class AgentStore {
             ...(tr.label ? { label: tr.label } : {}),
             status: tr.status,
             ...(tr.error ? { error: tr.error } : {}),
-            ...(tr.input ? { input: boundText(tr.input, 1_600) } : {}),
-            ...(tr.output ? { output: boundText(tr.output, 2_000) } : {}),
+            ...(boundedInput ? { input: boundedInput } : {}),
+            ...(boundedOutput ? { output: boundedOutput } : {}),
+            ...(mediaDeferred ? { outputDeferred: true as const } : {}),
           });
           toolsByRun.set(tr.runId, list);
         }
@@ -3172,25 +3470,33 @@ export class AgentStore {
 
       const runById = new Map(runRows.map((r) => [r.id, r]));
       for (const r of runRows) {
-        if (page || r.status === "running" || cachedMetaByRun.has(r.id)) continue;
+        if (r.status === "running" || cachedMetaByRun.has(r.id)) continue;
         const runActivity = activityByRun.get(r.id);
         const runUsage = runActivity?.usage;
         const runtimeProviderId = runActivity?.runtimeProviderId;
         const runtimeModel = runActivity?.runtimeModel ?? runUsage?.model;
+        const reasoningEffort = runActivity?.reasoningEffort;
         const rawThinking = runActivity?.thinking ?? [];
         const thinking = rawThinking.filter(({ detail }) => detail?.trim() && detail !== r.error);
+        const pagedMedia = pagedMediaToolsByRun?.get(r.id);
+        const traceSummary = traceSummaries?.get(r.id);
+        const cacheKey = `${r.id}|${cacheVariant}`;
         const entry = {
           sig: `${r.status}|${r.updatedAt}|${r.error ?? ""}`,
           tools: toolsByRun.get(r.id) ?? [],
+          ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
           cliLogCount: cliCountByRun.get(r.id) ?? 0,
+          ...(traceSummaries ? { traceCount: traceSummary?.count ?? 0 } : {}),
+          ...(traceSummaries && traceSummary?.stepTimes.length ? { traceStepTimes: traceSummary.stepTimes } : {}),
           thinking,
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
         };
         cachedMetaByRun.set(r.id, entry);
-        this.completedMatterRunCache.set(r.id, entry);
-        if (this.completedMatterRunCache.size > 400) {
+        this.completedMatterRunCache.set(cacheKey, entry);
+        if (this.completedMatterRunCache.size > 600) {
           const oldest = this.completedMatterRunCache.keys().next().value;
           if (oldest !== undefined) this.completedMatterRunCache.delete(oldest);
         }
@@ -3207,14 +3513,19 @@ export class AgentStore {
         const runUsage = cached ? cached.usage : runActivity?.usage;
         const runtimeProviderId = cached ? cached.runtimeProviderId : runActivity?.runtimeProviderId;
         const runtimeModel = cached ? cached.runtimeModel : (runActivity?.runtimeModel ?? runUsage?.model);
+        const reasoningEffort = cached ? cached.reasoningEffort : runActivity?.reasoningEffort;
         const thinking = cached ? cached.thinking : (runActivity?.thinking ?? []);
         const tools = cached ? cached.tools : (toolsByRun.get(r.id) ?? []);
+        const mediaTools = cached ? cached.mediaTools : pagedMediaToolsByRun?.get(r.id);
         const cliLogCount = cached ? cached.cliLogCount : (cliCountByRun.get(r.id) ?? 0);
         // While a run is still running, runs.updated_at is not updated per tool/log;
         // reflect the latest recorded event timestamp so chronological placement tracks live progress.
         const effectiveUpdatedAt = r.status === "running"
           ? Math.max(r.updatedAt, lastEventAtByRun.get(r.id) ?? r.createdAt)
           : r.updatedAt;
+        const traceStepTimes = page
+          ? (cached ? cached.traceStepTimes : traceSummaries?.get(r.id)?.stepTimes)
+          : undefined;
         runsByTask[t.id] = {
           runId: r.id,
           taskId: t.id,
@@ -3223,6 +3534,7 @@ export class AgentStore {
           ...(r.runtimeKind ? { runtimeKind: r.runtimeKind } : {}),
           ...(runtimeProviderId ? { runtimeProviderId } : {}),
           ...(runtimeModel ? { runtimeModel } : {}),
+          ...(reasoningEffort ? { reasoningEffort } : {}),
           ...(runUsage ? { usage: runUsage } : {}),
           startedAt: r.createdAt,
           updatedAt: effectiveUpdatedAt,
@@ -3230,8 +3542,10 @@ export class AgentStore {
           durationMs: Math.max(0, (finishedAt ?? now) - r.createdAt),
           ...(r.error ? { error: r.error } : {}),
           ...(thinking.length ? { thinking } : {}),
-          ...(traceCounts ? { traceCount: traceCounts.get(r.id) ?? 0 } : {}),
+          ...(page ? { traceCount: cached ? (cached.traceCount ?? 0) : (traceSummaries?.get(r.id)?.count ?? 0) } : {}),
+          ...(traceStepTimes?.length ? { traceStepTimes } : {}),
           tools,
+          ...(mediaTools?.length ? { mediaTools } : {}),
           cliLogCount,
         };
       }
@@ -4315,10 +4629,13 @@ export class AgentStore {
     const precomputedById = precomputedMatters?.length
       ? new Map(precomputedMatters.map((m) => [m.task.id, m]))
       : undefined;
-    const completedMatters = this.background.listMatters({
+    const completedRaw = this.background.listMatters({
       orgId, phase: "completed", limit: 40,
       ...(!includeResolved ? { scheduleList: "visible" } as const : {}),
-    }).map((task) => precomputedById?.get(task.id) ?? this.buildMatterSummary(task, true));
+    });
+    const missingCompleted = completedRaw.filter((task) => !precomputedById?.has(task.id));
+    const missingSummaries = new Map(this.buildMatterSummaries(missingCompleted, true).map((m) => [m.task.id, m]));
+    const completedMatters = completedRaw.map((task) => precomputedById?.get(task.id) ?? missingSummaries.get(task.id)!);
     for (const matter of completedMatters) {
       const updatedAt = matter.lastDeliveredAt ?? matter.task.finishedAt ?? matter.task.updatedAt;
       const id = `inbox:matter:${matter.task.id}`;
@@ -5077,18 +5394,46 @@ export class AgentStore {
       .all(JSON.stringify(sourceRuns), summary).map(({ artifact_id }) => String(artifact_id));
   }
 
+  private loadArtifactMediaProvenanceMap(): Record<string, ArtifactMediaProvenance> {
+    const raw = this.workspace.getWorkspaceSettingJson<unknown>(ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY);
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+    return raw as Record<string, ArtifactMediaProvenance>;
+  }
+
+  recordArtifactMediaProvenance(artifactId: string, provenance: ArtifactMediaProvenance): void {
+    if (!artifactId) return;
+    const map = { ...this.loadArtifactMediaProvenanceMap(), [artifactId]: provenance };
+    const keys = Object.keys(map);
+    if (keys.length > MAX_MEDIA_PROVENANCE_ENTRIES) {
+      for (const stale of keys.slice(0, keys.length - MAX_MEDIA_PROVENANCE_ENTRIES)) {
+        delete map[stale];
+      }
+    }
+    this.workspace.setWorkspaceSettingJson(ARTIFACT_MEDIA_PROVENANCE_SETTING_KEY, map);
+  }
+
+  private hydrateArtifact<T extends Artifact>(artifact: T, map?: Record<string, ArtifactMediaProvenance>): T {
+    const provenance = (map ?? this.loadArtifactMediaProvenanceMap())[artifact.id];
+    if (!provenance || provenance.provider !== "keyline") return artifact;
+    return { ...artifact, mediaProvenance: provenance };
+  }
+
   artifact(id: string, orgId?: string | null): Artifact {
     const row = this.db.prepare(`
       SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt
       FROM artifacts WHERE id = ? AND (? IS NULL OR org_id IS NULL OR org_id = ?)
     `).get(id, orgId ?? null, orgId ?? null) as Artifact | undefined;
     if (!row) throw new Error("未找到附件。");
-    return row;
+    return this.hydrateArtifact(row);
   }
 
   runArtifacts(runId: string): Artifact[] {
-    return this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id = ? ORDER BY rowid")
+    const rows = this.db.prepare("SELECT id, name, mime_type AS mimeType, size, created_at AS createdAt FROM artifacts WHERE run_id = ? ORDER BY rowid")
       .all(runId) as unknown as ArtifactRecord[];
+    if (rows.length === 0) return rows;
+    const map = this.loadArtifactMediaProvenanceMap();
+    if (Object.keys(map).length === 0) return rows;
+    return rows.map((row) => this.hydrateArtifact(row, map));
   }
 
   getRunToolImageContext(runId: string): {
@@ -5509,9 +5854,35 @@ export class AgentStore {
   toolStart(runId: string, id: string, name: string, label?: string, input?: string) {
     this.invalidateRunCache(runId);
     this.transaction(() => {
+      const existing = this.db.prepare(
+        "SELECT input, status FROM tool_executions WHERE run_id = ? AND id = ?",
+      ).get(runId, id) as { input?: string | null; status?: string | null } | undefined;
+      let mergedInput = input ?? null;
+      if (mergedInput && existing && isMediaToolName(name, mergedInput)) {
+        if (typeof existing.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, input)
-        VALUES (?, ?, ?, ?, 'running', ?)`).run(runId, id, name, label ?? null, input ?? null);
-      this.event(runId, "tool_started", { id, name, label });
+        VALUES (?, ?, ?, ?, 'running', ?)
+        ON CONFLICT(run_id, id) DO UPDATE SET
+          label = COALESCE(excluded.label, tool_executions.label),
+          input = COALESCE(excluded.input, tool_executions.input)`)
+        .run(runId, id, name, label ?? null, mergedInput);
+      if (!existing) {
+        this.event(runId, "tool_started", { id, name, label });
+      }
     });
   }
 
@@ -5526,6 +5897,26 @@ export class AgentStore {
     this.invalidateRunCache(runId);
     this.transaction(() => {
       const status = opts?.status ?? (error ? "failed" : "completed");
+      let mergedInput = opts?.input ?? null;
+      if (mergedInput && isMediaToolName(name, mergedInput)) {
+        const existing = this.db.prepare(
+          "SELECT input FROM tool_executions WHERE run_id = ? AND id = ?",
+        ).get(runId, id) as { input?: string | null } | undefined;
+        if (typeof existing?.input === "string" && existing.input.trim().startsWith("{") && mergedInput.trim().startsWith("{")) {
+          try {
+            const prevObj = JSON.parse(existing.input) as unknown;
+            const nextObj = JSON.parse(mergedInput) as unknown;
+            if (prevObj && typeof prevObj === "object" && !Array.isArray(prevObj)
+              && nextObj && typeof nextObj === "object" && !Array.isArray(nextObj)) {
+              mergedInput = boundMediaAwareToolPayload(
+                name,
+                JSON.stringify({ ...(prevObj as Record<string, unknown>), ...(nextObj as Record<string, unknown>) }),
+                1_600,
+              );
+            }
+          } catch { /* keep incoming input */ }
+        }
+      }
       this.db.prepare(`INSERT INTO tool_executions (run_id, id, name, label, status, error, input, output)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(run_id, id) DO UPDATE SET
@@ -5534,16 +5925,241 @@ export class AgentStore {
           label = COALESCE(excluded.label, tool_executions.label),
           input = COALESCE(excluded.input, tool_executions.input),
           output = COALESCE(excluded.output, tool_executions.output)`)
-        .run(runId, id, name, opts?.label ?? null, status, error ?? null, opts?.input ?? null, output ?? null);
+        .run(runId, id, name, opts?.label ?? null, status, error ?? null, mergedInput, output ?? null);
       this.event(runId, "tool_finished", { id, name, status, error });
     });
   }
 
+  toolExecutionDetail(runId: string, toolCallId: string): { input?: string; output: string } {
+    const row = this.db.prepare(`SELECT name, input, output FROM tool_executions
+      WHERE run_id = ? AND id = ?`).get(runId, toolCallId) as { name?: string; input?: string | null; output?: string | null } | undefined;
+    if (!row?.name) throw new Error("找不到这次搜索的结果。");
+    if ((WEB_SEARCH_HISTORY_NAMES as readonly string[]).includes(row.name)) {
+      if (typeof row.output !== "string") throw new Error("找不到这次搜索的结果。");
+      return { output: row.output };
+    }
+    if (isMediaToolName(row.name, row.input ?? undefined)) {
+      return {
+        ...(typeof row.input === "string" ? { input: row.input } : {}),
+        output: typeof row.output === "string" ? row.output : "",
+      };
+    }
+    throw new Error("找不到这次搜索的结果。");
+  }
+
   webSearchOutput(runId: string, toolCallId: string) {
-    const row = this.db.prepare(`SELECT output FROM tool_executions
-      WHERE run_id = ? AND id = ? AND name IN (?, ?) AND output IS NOT NULL`).get(runId, toolCallId, ...WEB_SEARCH_HISTORY_NAMES);
-    if (typeof row?.output !== "string") throw new Error("找不到这次搜索的结果。");
-    return { output: row.output };
+    return this.toolExecutionDetail(runId, toolCallId);
+  }
+
+  lookupConversationBrowserTab(
+    tabId: string,
+    scope: { taskId?: string; rootTaskId?: string; channelId?: string; agentId?: string },
+  ): {
+    url: string;
+    title?: string;
+    profileId?: string;
+    receiptId?: string;
+    linkId?: string;
+    taskId?: string;
+    channelId?: string;
+    agentId?: string;
+  } | null {
+    const cleanTabId = tabId.trim();
+    if (!/^[a-zA-Z0-9_-]{1,96}$/u.test(cleanTabId)) return null;
+    const targetTaskId = (scope.rootTaskId || scope.taskId || "").trim();
+    const targetChannelId = scope.channelId?.trim() || "";
+    const targetAgentId = scope.agentId?.trim() || null;
+
+    type CandidateRow = {
+      name: string;
+      input: string | null;
+      output: string | null;
+      taskId: string | null;
+      channelId: string | null;
+      agentId: string | null;
+    };
+    let rows: CandidateRow[] = [];
+    if (targetTaskId) {
+      rows = this.db.prepare(`
+        SELECT te.name, te.input, te.output,
+          COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
+          r.channel_id AS channelId,
+          r.agent_id AS agentId
+        FROM tool_executions te
+        JOIN runs r ON r.id = te.run_id
+        WHERE (
+          r.background_task_id = ?
+          OR r.foreground_task_id = ?
+          OR r.topic_id = ?
+          OR r.background_task_id IN (SELECT id FROM background_tasks WHERE root_task_id = ?)
+          OR r.foreground_task_id IN (SELECT id FROM background_tasks WHERE root_task_id = ?)
+        )
+        AND te.output IS NOT NULL
+        AND instr(te.output, ?) > 0
+        ORDER BY r.created_at DESC, te.rowid DESC
+        LIMIT 30
+      `).all(targetTaskId, targetTaskId, targetTaskId, targetTaskId, targetTaskId, cleanTabId) as CandidateRow[];
+    } else if (targetChannelId) {
+      rows = this.db.prepare(`
+        SELECT te.name, te.input, te.output,
+          COALESCE(r.foreground_task_id, r.background_task_id) AS taskId,
+          r.channel_id AS channelId,
+          r.agent_id AS agentId
+        FROM tool_executions te
+        JOIN runs r ON r.id = te.run_id
+        WHERE r.channel_id = ?
+          AND r.background_task_id IS NULL
+          AND r.foreground_task_id IS NULL
+          AND r.topic_id IS NULL
+          AND (? IS NULL OR r.agent_id = ? OR r.agent_id IS NULL)
+          AND te.output IS NOT NULL
+          AND instr(te.output, ?) > 0
+        ORDER BY r.created_at DESC, te.rowid DESC
+        LIMIT 30
+      `).all(targetChannelId, targetAgentId, targetAgentId, cleanTabId) as CandidateRow[];
+    } else {
+      return null;
+    }
+
+    const parseSafeHttp = (value: unknown): string | null => {
+      if (typeof value !== "string") return null;
+      const trimmed = value.trim();
+      if (!trimmed || trimmed.length > 8_192 || /[\u0000-\u001f\u007f]/u.test(trimmed) || !/^https?:\/\//i.test(trimmed)) {
+        return null;
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname || parsed.username || parsed.password) {
+          return null;
+        }
+        return parsed.href.length <= 8_192 ? parsed.href : null;
+      } catch {
+        return null;
+      }
+    };
+
+    const unwrapToolInput = (raw: string | null): Record<string, unknown> | null => {
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+        const rec = parsed as Record<string, unknown>;
+        if (rec.arguments && typeof rec.arguments === "object" && !Array.isArray(rec.arguments)) {
+          return rec.arguments as Record<string, unknown>;
+        }
+        return rec;
+      } catch {
+        return null;
+      }
+    };
+
+    const parseJsonCandidate = (raw: string): unknown => {
+      try {
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    };
+
+    const collectPayloads = (raw: string): Record<string, unknown>[] => {
+      const parsed = parseJsonCandidate(raw);
+      const out: Record<string, unknown>[] = [];
+      const visit = (node: unknown, depth = 0) => {
+        if (depth > 4 || !node) return;
+        if (typeof node === "string") {
+          if (node.includes(cleanTabId)) {
+            const inner = parseJsonCandidate(node);
+            if (inner && typeof inner === "object") visit(inner, depth + 1);
+          }
+          return;
+        }
+        if (Array.isArray(node)) {
+          for (const item of node) visit(item, depth + 1);
+          return;
+        }
+        if (typeof node === "object") {
+          const rec = node as Record<string, unknown>;
+          out.push(rec);
+          if (typeof rec.text === "string") visit(rec.text, depth + 1);
+          if (rec.content) visit(rec.content, depth + 1);
+          if (rec.result) visit(rec.result, depth + 1);
+        }
+      };
+      visit(parsed);
+      return out;
+    };
+
+    let best: {
+      url: string;
+      title?: string;
+      profileId?: string;
+      receiptId?: string;
+      linkId?: string;
+      taskId?: string;
+      channelId?: string;
+      agentId?: string;
+    } | null = null;
+
+    for (const row of rows) {
+      const lowerName = row.name.toLowerCase();
+      if (!lowerName.includes("browser") && !lowerName.includes("toolset")) continue;
+      const inputArgs = unwrapToolInput(row.input);
+      const inputProfile = typeof inputArgs?.profileId === "string" ? inputArgs.profileId.trim() : undefined;
+      const inputReceiptId = typeof inputArgs?.receiptId === "string" && inputArgs.receiptId.trim() ? inputArgs.receiptId.trim() : undefined;
+      const inputLinkId = typeof inputArgs?.linkId === "string" && inputArgs.linkId.trim() ? inputArgs.linkId.trim() : undefined;
+
+      const payloads = row.output ? collectPayloads(row.output) : [];
+      for (const payload of payloads) {
+        if (payload.tabId === cleanTabId) {
+          if (inputProfile && (inputProfile.toLowerCase() === "incognito" || inputProfile.toLowerCase() === "ephemeral")) {
+            return null;
+          }
+          const url = parseSafeHttp(payload.url);
+          const profileId = inputProfile && inputProfile !== "default" && !/^kl-site-/i.test(inputProfile) ? inputProfile : undefined;
+          if (!best && url) {
+            const title = typeof payload.title === "string" && payload.title.trim() ? payload.title.trim().slice(0, 240) : undefined;
+            best = {
+              url,
+              ...(title ? { title } : {}),
+              ...(profileId ? { profileId } : {}),
+              ...(inputReceiptId ? { receiptId: inputReceiptId } : {}),
+              ...(inputLinkId ? { linkId: inputLinkId } : {}),
+              ...(row.taskId ? { taskId: row.taskId } : {}),
+              ...(row.channelId ? { channelId: row.channelId } : {}),
+              ...(row.agentId ? { agentId: row.agentId } : {}),
+            };
+          } else if (best) {
+            if (!best.profileId && profileId) best.profileId = profileId;
+            if (!best.receiptId && inputReceiptId) {
+              best.receiptId = inputReceiptId;
+              if (inputLinkId) best.linkId = inputLinkId;
+              if (row.taskId) best.taskId = row.taskId;
+              if (row.channelId) best.channelId = row.channelId;
+              if (row.agentId) best.agentId = row.agentId;
+            }
+          }
+        }
+        if (!best && Array.isArray(payload.tabs)) {
+          for (const item of payload.tabs) {
+            if (!item || typeof item !== "object") continue;
+            const tabRec = item as Record<string, unknown>;
+            if (tabRec.tabId !== cleanTabId) continue;
+            const url = parseSafeHttp(tabRec.url);
+            if (url) {
+              const title = typeof tabRec.title === "string" && tabRec.title.trim() ? tabRec.title.trim().slice(0, 240) : undefined;
+              best = {
+                url,
+                ...(title ? { title } : {}),
+                ...(row.taskId ? { taskId: row.taskId } : {}),
+                ...(row.channelId ? { channelId: row.channelId } : {}),
+                ...(row.agentId ? { agentId: row.agentId } : {}),
+              };
+            }
+          }
+        }
+      }
+    }
+    return best;
   }
 
   /** Only use this owner's matter binding. Stopped turns can carry restrictions, never a reply. */
@@ -6072,7 +6688,7 @@ export class AgentStore {
     // Legacy restart markers may be attached to a turn that now belongs inside its topic.
     // Project those onto the preceding visible turn without changing any stored boundary.
     const list = this.db.prepare(`SELECT ${runFields}, (
-      SELECT MAX(marker.created_at) FROM conversation_restarts marker JOIN runs after ON after.id = marker.after_run_id
+      SELECT MAX(marker.created_at) FROM conversation_restarts marker CROSS JOIN runs after ON after.id = marker.after_run_id
       WHERE after.channel_id = r.channel_id AND after.rowid >= r.rowid AND after.rowid < COALESCE((
         SELECT next.rowid FROM runs next WHERE next.channel_id = r.channel_id AND next.rowid > r.rowid AND next.background_only = 0 AND next.topic_id IS NULL AND next.rewound_at IS NULL
         ORDER BY next.rowid LIMIT 1
@@ -6124,27 +6740,127 @@ export class AgentStore {
     ) as RunRow | undefined;
     if (!run) throw new Error("找不到此任务或对话的运行记录。");
     const { tools, thinking, cliLogCount } = this.readRuns([run]).runs[0]!;
+    // Paged RunTrace omits ephemeral live draftText, so omit empty-detail model_request entries
+    // to match readTraceSummaries and avoid exposing empty expandable rows.
+    const visibleThinking = thinking?.filter((step) => Boolean(step.detail?.trim()));
     return {
-      tools: taskId ? tools.map((tool) => ({
-        ...tool,
-        ...(tool.input ? { input: boundText(tool.input, 1_600) } : {}),
-        ...(tool.output ? { output: boundText(tool.output, 2_000) } : {}),
-      })) : tools,
-      ...(thinking?.length ? { thinking } : {}),
+      tools: taskId ? tools.map((tool) => {
+        const isMedia = isMediaToolName(tool.name, tool.input);
+        const boundedInput = tool.input ? boundMediaAwareToolPayload(tool.name, tool.input, 1_600) : undefined;
+        const boundedOutput = tool.output ? boundMediaAwareToolPayload(tool.name, tool.output, 2_000) : undefined;
+        const mediaDeferred = Boolean(
+          isMedia
+          && ((tool.input && boundedInput !== tool.input) || (tool.output && boundedOutput !== tool.output)),
+        );
+        return {
+          ...tool,
+          ...(boundedInput ? { input: boundedInput } : {}),
+          ...(boundedOutput ? { output: boundedOutput } : {}),
+          ...(mediaDeferred ? { outputDeferred: true as const } : {}),
+        };
+      }) : tools,
+      ...(visibleThinking?.length ? { thinking: visibleThinking } : {}),
       ...(cliLogCount ? { cliLogCount } : {}),
     };
   }
 
-  private readTraceCounts(runIds: readonly string[]) {
-    const counts = new Map<string, number>();
-    if (!runIds.length) return counts;
+  private readPagedMediaTools(runIds: readonly string[]): Map<string, ToolExecution[]> {
+    const byRun = new Map<string, ToolExecution[]>();
+    if (!runIds.length) return byRun;
     const scope = JSON.stringify(runIds);
-    const rows = this.db.prepare(`SELECT run_id AS runId, COUNT(*) AS count FROM tool_executions
-      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview' GROUP BY run_id`)
-      .all(scope) as { runId: string; count: number }[];
-    for (const row of rows) counts.set(row.runId, row.count);
+    const rows = this.db.prepare(`SELECT run_id AS runId, id, name, label, status, error, input, output
+      FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND name IN (${MEDIA_TOOL_SQL_IN})
+      ORDER BY rowid ASC`).all(scope) as {
+        runId: string; id: string; name: string; label: string | null; status: ToolExecution["status"];
+        error: string | null; input: string | null; output: string | null;
+      }[];
+    if (!rows.length) return byRun;
+    const mediaRunIds = [...new Set(rows.map((r) => r.runId))];
+    const timingEvents = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+      FROM events
+      WHERE run_id IN (SELECT value FROM json_each(?))
+        AND kind IN ('tool_started', 'tool_finished')
+      ORDER BY seq ASC`).all(JSON.stringify(mediaRunIds)) as unknown as (ActivityEvent & { runId: string })[];
+    const evsByRun = new Map<string, ActivityEvent[]>();
+    for (const ev of timingEvents) {
+      const bucket = evsByRun.get(ev.runId);
+      if (bucket) bucket.push(ev);
+      else evsByRun.set(ev.runId, [ev]);
+    }
+    const timingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+    for (const [rid, evs] of evsByRun) {
+      timingByRun.set(rid, timeline(evs).toolTiming);
+    }
+    for (const row of rows) {
+      if (!isMediaToolName(row.name, row.input ?? undefined)) continue;
+      const timing = timingByRun.get(row.runId)?.get(row.id);
+      const compact = compactMediaToolForPagePreview({
+        id: row.id,
+        name: canonicalToolName(row.name),
+        ...(timing ?? {}),
+        ...(row.label ? { label: row.label } : {}),
+        status: row.status,
+        ...(row.error ? { error: row.error } : {}),
+        ...(row.input ? { input: row.input } : {}),
+        ...(row.output ? { output: row.output } : {}),
+      });
+      const list = byRun.get(row.runId);
+      if (list) list.push(compact);
+      else byRun.set(row.runId, [compact]);
+    }
+    return byRun;
+  }
+
+  private readTraceSummaries(runIds: readonly string[]) {
+    const summaries = new Map<string, { count: number; stepTimes: number[] }>();
+    if (!runIds.length) return summaries;
+    const ensure = (runId: string) => {
+      let item = summaries.get(runId);
+      if (!item) {
+        item = { count: 0, stepTimes: [] };
+        summaries.set(runId, item);
+      }
+      return item;
+    };
+    const scope = JSON.stringify(runIds);
+    const toolRows = this.db.prepare(`SELECT run_id AS runId, id, status FROM tool_executions
+      WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview'
+      ORDER BY rowid ASC`)
+      .all(scope) as { runId: string; id: string; status: string }[];
+    if (toolRows.length > 0) {
+      const runsWithTools = [...new Set(toolRows.map((r) => r.runId))];
+      const timingRows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
+        FROM events
+        WHERE run_id IN (SELECT value FROM json_each(?))
+          AND kind IN ('tool_started', 'tool_finished')
+        ORDER BY seq ASC`).all(JSON.stringify(runsWithTools)) as unknown as (ActivityEvent & { runId: string })[];
+      const timingEventsByRun = new Map<string, ActivityEvent[]>();
+      for (const ev of timingRows) {
+        const list = timingEventsByRun.get(ev.runId);
+        if (list) list.push(ev);
+        else timingEventsByRun.set(ev.runId, [ev]);
+      }
+      const toolTimingByRun = new Map<string, ReturnType<typeof timeline>["toolTiming"]>();
+      for (const [rid, evs] of timingEventsByRun) {
+        toolTimingByRun.set(rid, timeline(evs).toolTiming);
+      }
+      for (const row of toolRows) {
+        const item = ensure(row.runId);
+        item.count += 1;
+        // Still-running tools always stay in the tail segment (matching filterToolsForSegmentWindow),
+        // so omit their timestamps from stepTimes while retaining them in total count.
+        if (row.status === "running") continue;
+        const timing = toolTimingByRun.get(row.runId)?.get(row.id);
+        const ts = timing?.startedAt ?? timing?.finishedAt;
+        if (typeof ts === "number" && Number.isFinite(ts)) {
+          item.stepTimes.push(ts);
+        }
+      }
+    }
     // Preserve activity order and model request/finish behavior while avoiding loading trace text.
-    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, e.seq, e.created_at AS createdAt,
+    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, r.status AS runStatus, e.seq, e.created_at AS createdAt,
       CASE WHEN e.kind = 'answer_finished' THEN 'model_finished' ELSE e.kind END AS kind,
       json_object('ordinal', json_extract(e.payload, '$.ordinal'), 'detail', CASE
         WHEN e.kind = 'thinking_finished' AND typeof(json_extract(e.payload, '$.detail')) = 'text'
@@ -6155,31 +6871,48 @@ export class AgentStore {
       FROM events e JOIN runs r ON r.id = e.run_id
       WHERE e.run_id IN (SELECT value FROM json_each(?)) AND json_valid(e.payload)
         AND e.kind IN ('model_request', 'model_finished', 'answer_finished', 'thinking_finished')
-      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string })[];
+      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string; runStatus: string })[];
     const byRun = new Map<string, ActivityEvent[]>();
+    const runStatusByRun = new Map<string, string>();
     for (const row of thinkingRows) {
+      runStatusByRun.set(row.runId, row.runStatus);
       const events = byRun.get(row.runId);
       if (events) events.push(row);
       else byRun.set(row.runId, [row]);
     }
     for (const [id, events] of byRun) {
-      const visibleThinking = timeline(events).thinking.filter(({ detail }) => detail).length;
-      counts.set(id, (counts.get(id) ?? 0) + visibleThinking);
+      const isRunRunning = runStatusByRun.get(id) === "running";
+      // Count only thinking steps with visible detail (matching paged runTrace and UI visibility),
+      // so bare in-flight model_request events do not advertise empty expandable traces.
+      const visibleThinking = timeline(events).thinking.filter(({ detail }) => Boolean(detail));
+      if (!visibleThinking.length) continue;
+      const item = ensure(id);
+      item.count += visibleThinking.length;
+      for (const th of visibleThinking) {
+        if (isRunRunning && th.finishedAt === undefined) continue;
+        if (typeof th.startedAt === "number" && Number.isFinite(th.startedAt)) {
+          item.stepTimes.push(th.startedAt);
+        }
+      }
     }
-    return counts;
+    for (const item of summaries.values()) {
+      item.stepTimes.sort((a, b) => a - b);
+    }
+    return summaries;
   }
 
   private readRuns(rows: RunRow[], hideMovedReplies = false, conversationPage = false) {
     if (rows.length === 0) return { messages: [] as ConversationMessage[], runs: [] as Run[] };
 
     const hideFlag = hideMovedReplies ? "1" : "0";
+    const pageVariant = conversationPage ? "page" : "full";
     const resolvedByIndex = new Array<{ run: Run; messages: ConversationMessage[] } | undefined>(rows.length);
     const uncachedIndices: number[] = [];
 
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i]!;
-      if (!conversationPage && row.status !== "running") {
-        const cacheKey = `${row.id}|${hideFlag}`;
+      if (row.status !== "running") {
+        const cacheKey = `${row.id}|${hideFlag}|${pageVariant}`;
         const sig = `${row.status}|${row.updatedAt}|${row.error ?? ""}|${row.backgroundTaskId ?? ""}|${row.taskId ?? ""}|${row.topicId ?? ""}|${row.restartAfter ?? ""}`;
         const hit = this.completedRunCache.get(cacheKey);
         if (hit && hit.sig === sig) {
@@ -6214,7 +6947,8 @@ export class AgentStore {
         .filter((r) => !(hideMovedReplies && Boolean(r.backgroundTaskId)))
         .map((r) => r.id);
 
-      const traceCounts = conversationPage ? this.readTraceCounts(detailIds) : undefined;
+      const traceSummaries = conversationPage ? this.readTraceSummaries(detailIds) : undefined;
+      const pagedMediaToolsByRun = conversationPage ? this.readPagedMediaTools(detailIds) : undefined;
       const activitiesByRun = new Map<string, ActivityEvent[]>();
       const cliLogCountsByRun = new Map<string, number>();
       const toolsByRun = new Map<string, (ToolExecution & { deferred: number | null })[]>();
@@ -6334,6 +7068,7 @@ export class AgentStore {
             toolTiming,
             runtimeProviderId,
             runtimeModel,
+            reasoningEffort,
             usage,
           } = timeline(activitiesByRun.get(run.id) ?? []);
           const cliLogCount = cliLogCountsByRun.get(run.id) ?? 0;
@@ -6352,16 +7087,19 @@ export class AgentStore {
             : activity.filter(({ detail }) => detail?.trim() && detail !== error);
           const artifacts = (artifactsByRun.get(run.id) ?? []).filter(({ id }) => !inputs.has(id));
           const extensions = extensionsByRun.get(run.id) ?? [];
+          const pagedMedia = pagedMediaToolsByRun?.get(run.id);
           builtRun = {
             ...summary,
             ...(filteredReplyId ? { filteredReplyId } : {}),
             ...(runtimeProviderId ? { runtimeProviderId } : {}),
             ...(runtimeModel ? { runtimeModel } : {}),
+            ...(reasoningEffort ? { reasoningEffort } : {}),
             ...(usage ? { usage } : {}),
             ...(cliLogCount > 0 ? { cliLogCount } : {}),
-            ...(traceCounts ? { traceCount: traceCounts.get(run.id) ?? 0 } : {}),
+            ...(traceSummaries ? { traceCount: traceSummaries.get(run.id)?.count ?? 0 } : {}),
             ...(thinking.length ? { thinking } : {}),
             tools,
+            ...(pagedMedia?.length ? { mediaTools: pagedMedia } : {}),
             artifacts,
             ...(extensions.length ? { extensions } : {}),
           };
@@ -6369,11 +7107,11 @@ export class AgentStore {
 
         resolvedByIndex[idx] = { run: builtRun, messages: runMessages };
 
-        if (!conversationPage && rawRow.status !== "running" && !hasReplyReference) {
-          const cacheKey = `${rawRow.id}|${hideFlag}`;
+        if (rawRow.status !== "running" && !hasReplyReference) {
+          const cacheKey = `${rawRow.id}|${hideFlag}|${pageVariant}`;
           const sig = `${rawRow.status}|${rawRow.updatedAt}|${rawRow.error ?? ""}|${rawRow.backgroundTaskId ?? ""}|${rawRow.taskId ?? ""}|${rawRow.topicId ?? ""}|${rawRow.restartAfter ?? ""}`;
           this.completedRunCache.set(cacheKey, { sig, run: builtRun, messages: runMessages });
-          if (this.completedRunCache.size > 256) {
+          if (this.completedRunCache.size > 384) {
             const oldest = this.completedRunCache.keys().next().value;
             if (oldest !== undefined) this.completedRunCache.delete(oldest);
           }
@@ -7712,6 +8450,196 @@ export class AgentStore {
       }
     } catch {
       return false;
+    }
+  }
+
+  /**
+   * Incrementally prunes historical `cli_log` events and truncates oversized old
+   * `tool_executions` payloads while preserving all messages, run timelines,
+   * usage records, and recent debugging history. Never touches running runs.
+   */
+  pruneHistoricalTraces(options: {
+    now?: number;
+    cliLogRetentionDays?: number;
+    keepRecentCliLogRuns?: number;
+    maxCliLogsPerCompletedRun?: number;
+    toolOutputRetentionDays?: number;
+    keepRecentToolOutputRuns?: number;
+    maxTrimmedToolChars?: number;
+    maxRunsPerPass?: number;
+  } = {}): {
+    prunedCliLogEvents: number;
+    trimmedToolExecutions: number;
+    prunedRuns: number;
+    checkpointed: boolean;
+  } {
+    const now = options.now ?? Date.now();
+    const cliLogRetentionMs = Math.max(0, options.cliLogRetentionDays ?? 7) * 86_400_000;
+    const keepRecentCliLogRuns = Math.max(0, Math.floor(options.keepRecentCliLogRuns ?? 200));
+    const maxCliLogsPerCompletedRun = Math.max(50, Math.floor(options.maxCliLogsPerCompletedRun ?? 1_200));
+    const toolOutputRetentionMs = Math.max(0, options.toolOutputRetentionDays ?? 14) * 86_400_000;
+    const keepRecentToolOutputRuns = Math.max(0, Math.floor(options.keepRecentToolOutputRuns ?? 300));
+    const maxTrimmedToolChars = Math.max(512, Math.floor(options.maxTrimmedToolChars ?? 4_096));
+    const maxRunsPerPass = Math.max(1, Math.floor(options.maxRunsPerPass ?? 120));
+
+    let prunedCliLogEvents = 0;
+    let trimmedToolExecutions = 0;
+    const touchedRunIds = new Set<string>();
+
+    const cliCutoff = now - cliLogRetentionMs;
+    const oldCliRuns = this.db.prepare(`
+      WITH recent AS (
+        SELECT id FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?
+      )
+      SELECT r.id FROM runs r
+      WHERE r.status != 'running'
+        AND r.created_at < ?
+        AND r.id NOT IN (SELECT id FROM recent)
+        AND EXISTS (SELECT 1 FROM events e WHERE e.run_id = r.id AND e.kind = 'cli_log')
+      ORDER BY r.created_at ASC
+      LIMIT ?
+    `).all(keepRecentCliLogRuns, cliCutoff, maxRunsPerPass) as { id: string }[];
+
+    if (oldCliRuns.length > 0) {
+      const delStmt = this.db.prepare("DELETE FROM events WHERE run_id = ? AND kind = 'cli_log'");
+      this.transaction(() => {
+        for (const { id } of oldCliRuns) {
+          const res = delStmt.run(id);
+          const changes = Number(res.changes ?? 0);
+          if (changes > 0) {
+            prunedCliLogEvents += changes;
+            touchedRunIds.add(id);
+          }
+        }
+      });
+    }
+
+    // Cap per-run cli_log count on recent completed runs so a single noisy run cannot bloat SQLite.
+    const recentNoisyRuns = this.db.prepare(`
+      SELECT r.id FROM (
+        SELECT id, status FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?
+      ) r
+      WHERE r.status != 'running'
+        AND (SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND e.kind = 'cli_log') > ?
+      LIMIT ?
+    `).all(Math.max(keepRecentCliLogRuns, 50), maxCliLogsPerCompletedRun, Math.min(maxRunsPerPass, 40)) as { id: string }[];
+
+    if (recentNoisyRuns.length > 0) {
+      const cutoffSeqStmt = this.db.prepare(`
+        SELECT seq FROM events
+        WHERE run_id = ? AND kind = 'cli_log'
+        ORDER BY seq DESC
+        LIMIT 1 OFFSET ?
+      `);
+      const trimSeqStmt = this.db.prepare(`
+        DELETE FROM events
+        WHERE run_id = ? AND kind = 'cli_log' AND seq < ?
+      `);
+      this.transaction(() => {
+        for (const { id } of recentNoisyRuns) {
+          const boundary = cutoffSeqStmt.get(id, maxCliLogsPerCompletedRun - 1) as { seq?: number } | undefined;
+          if (typeof boundary?.seq === "number") {
+            const res = trimSeqStmt.run(id, boundary.seq);
+            const changes = Number(res.changes ?? 0);
+            if (changes > 0) {
+              prunedCliLogEvents += changes;
+              touchedRunIds.add(id);
+            }
+          }
+        }
+      });
+    }
+
+    const toolCutoff = now - toolOutputRetentionMs;
+    const trimSuffix = "\n…[历史工具输出已自动精简]";
+    const oldToolRuns = this.db.prepare(`
+      WITH recent AS (
+        SELECT id FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?
+      )
+      SELECT r.id FROM runs r
+      WHERE r.status != 'running'
+        AND r.created_at < ?
+        AND r.id NOT IN (SELECT id FROM recent)
+        AND EXISTS (
+          SELECT 1 FROM tool_executions te
+          WHERE te.run_id = r.id
+            AND (length(COALESCE(te.output, '')) > ? OR length(COALESCE(te.input, '')) > ?)
+        )
+      ORDER BY r.created_at ASC
+      LIMIT ?
+    `).all(keepRecentToolOutputRuns, toolCutoff, maxTrimmedToolChars + trimSuffix.length, maxTrimmedToolChars + trimSuffix.length, maxRunsPerPass) as { id: string }[];
+
+    if (oldToolRuns.length > 0) {
+      const trimToolStmt = this.db.prepare(`
+        UPDATE tool_executions
+        SET
+          output = CASE WHEN length(COALESCE(output, '')) > ? THEN substr(output, 1, ?) || ? ELSE output END,
+          input  = CASE WHEN length(COALESCE(input, ''))  > ? THEN substr(input, 1, ?)  || ? ELSE input  END
+        WHERE run_id = ?
+          AND (length(COALESCE(output, '')) > ? OR length(COALESCE(input, '')) > ?)
+      `);
+      const threshold = maxTrimmedToolChars + trimSuffix.length;
+      this.transaction(() => {
+        for (const { id } of oldToolRuns) {
+          const res = trimToolStmt.run(
+            threshold, maxTrimmedToolChars, trimSuffix,
+            threshold, maxTrimmedToolChars, trimSuffix,
+            id, threshold, threshold,
+          );
+          const changes = Number(res.changes ?? 0);
+          if (changes > 0) {
+            trimmedToolExecutions += changes;
+            touchedRunIds.add(id);
+          }
+        }
+      });
+    }
+
+    let checkpointed = false;
+    if (touchedRunIds.size > 0) {
+      for (const rid of touchedRunIds) this.invalidateRunCache(rid);
+      try {
+        this.db.exec("PRAGMA wal_checkpoint(PASSIVE);");
+        this.db.exec("PRAGMA optimize;");
+        checkpointed = true;
+      } catch {
+        // Best-effort WAL checkpoint
+      }
+    }
+
+    return {
+      prunedCliLogEvents,
+      trimmedToolExecutions,
+      prunedRuns: touchedRunIds.size,
+      checkpointed,
+    };
+  }
+
+  /**
+   * Reclaims database file size with `VACUUM` when idle and freelist exceeds threshold.
+   */
+  compactDatabaseIfNeeded(options: {
+    minReclaimBytes?: number;
+    minFreelistRatio?: number;
+  } = {}): { compacted: boolean; freelistBytes: number } {
+    const running = this.db.prepare("SELECT 1 FROM runs WHERE status = 'running' LIMIT 1").get();
+    if (running) return { compacted: false, freelistBytes: 0 };
+    const pageSize = Number((this.db.prepare("PRAGMA page_size").get() as { page_size?: number } | undefined)?.page_size ?? 4096);
+    const pageCount = Number((this.db.prepare("PRAGMA page_count").get() as { page_count?: number } | undefined)?.page_count ?? 0);
+    const freelistCount = Number((this.db.prepare("PRAGMA freelist_count").get() as { freelist_count?: number } | undefined)?.freelist_count ?? 0);
+    const freelistBytes = freelistCount * pageSize;
+    const minReclaimBytes = options.minReclaimBytes ?? 50 * 1024 * 1024;
+    const minFreelistRatio = options.minFreelistRatio ?? 0.25;
+    if (pageCount === 0 || freelistBytes < minReclaimBytes || freelistCount / pageCount < minFreelistRatio) {
+      return { compacted: false, freelistBytes };
+    }
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      this.db.exec("VACUUM;");
+      this.db.exec("PRAGMA optimize;");
+      return { compacted: true, freelistBytes };
+    } catch {
+      return { compacted: false, freelistBytes };
     }
   }
 

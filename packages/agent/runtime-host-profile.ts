@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
+import { REASONING_EFFORT_PRESETS } from "./reasoning-effort.ts";
 import { KEYLINE_RUNTIME_ID, findRuntimeCatalogEntry } from "./runtime-catalog.ts";
 import type { RuntimeProviderRecord } from "./protocol.ts";
 
@@ -31,7 +32,6 @@ export interface RuntimeHostProfile {
 }
 
 const NATIVE_SANDBOX_PRESETS = new Set(["codex", "claude", "gemini"]);
-const REASONING_EFFORT_PRESETS = new Set(["keyline", "codex", "claude", "agy"]);
 const SESSION_FORK_PRESETS = new Set(["codex"]);
 
 function normalizeProviderKey(provider?: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null): string {
@@ -85,6 +85,28 @@ export function resolveRuntimeHostProfile(
     supportsReasoningEffort: REASONING_EFFORT_PRESETS.has(preset),
     supportsSessionFork: false,
   };
+}
+
+/**
+ * Resolves the sanitized `X-Keyline-Media-Source` identifier for any runtime engine
+ * inside Keyline that supports Keyline's local MCP bridge (built-in Keyline AI plus
+ * all MCP-capable CLI and ACP runtimes). Engines that cannot receive Keyline MCP
+ * tools return `undefined`.
+ */
+export function resolveMediaSourceForRuntime(
+  provider: Pick<RuntimeProviderRecord, "id" | "preset" | "command" | "kind"> | null | undefined,
+  supportsMcp: boolean,
+): string | undefined {
+  if (!supportsMcp || !provider) return undefined;
+  if (provider.id === KEYLINE_RUNTIME_ID || provider.preset === "keyline") return "keyline-ai";
+  const profile = resolveRuntimeHostProfile(provider);
+  const normalized = profile.preset
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 32);
+  return normalized && /^[a-z0-9]/.test(normalized) ? normalized : "cli";
 }
 
 /**

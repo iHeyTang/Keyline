@@ -1,10 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Button, CapsuleSelect, SegmentedCapsule, TextField, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, MatterDocument, MatterDocumentKind, MatterDocumentRevision, MatterDocumentStatus,
 } from "../../packages/agent/protocol.ts";
 import { AgentMarkdown } from "./AgentMarkdown";
+import { getFileViewerSubState, patchFileViewerSubState } from "./file-preview-scroll-store";
+import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
 import { SelectionAnnotationRegion } from "./SelectionAnnotationRegion";
 import {
   StreamCard,
@@ -212,6 +214,8 @@ export function DocumentSidebar({
   onOpenLink,
   projectId,
   pinnedDocIds = [],
+  scrollScopeKey,
+  scrollVisible = true,
 }: {
   documents: MatterDocument[];
   activeDocId: string | null;
@@ -230,6 +234,8 @@ export function DocumentSidebar({
   onOpenLink: (url: string) => void;
   projectId?: string;
   pinnedDocIds?: readonly string[];
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
 }) {
   const { tr } = useI18n();
   const selectedDoc = useMemo(
@@ -267,7 +273,16 @@ export function DocumentSidebar({
     [],
   );
 
-  const [mode, setMode] = useState<"read" | "edit" | "history" | "create">(initialMode);
+  const initialDocViewKey = scrollScopeKey && initialMode !== "create" && selectedDoc
+    ? `${scrollScopeKey}::doc:${selectedDoc.id}`
+    : null;
+  const [mode, setMode] = useState<"read" | "edit" | "history" | "create">(() => {
+    if (initialMode === "create") return "create";
+    const saved = initialDocViewKey ? getFileViewerSubState(initialDocViewKey)?.docMode : undefined;
+    return saved === "history" ? "history" : initialMode;
+  });
+  const docViewStateKey = scrollScopeKey && activeDoc ? `${scrollScopeKey}::doc:${activeDoc.id}` : null;
+  const prevDocViewKeyRef = useRef<string | null>(docViewStateKey);
   const [editTitle, setEditTitle] = useState(initialDraft?.title ?? "");
   const [editKind, setEditKind] = useState<MatterDocumentKind>(initialDraft?.kind ?? "plan");
   const [editKey, setEditKey] = useState(initialDraft?.key ?? "plan");
@@ -324,6 +339,33 @@ export function DocumentSidebar({
       setEditSummary("");
     }
   }, [activeDoc?.id, activeDoc?.currentRevision, bodyUnavailable]);
+
+  useEffect(() => {
+    if (prevDocViewKeyRef.current === docViewStateKey) return;
+    prevDocViewKeyRef.current = docViewStateKey;
+    if (mode === "create") return;
+    const savedMode = docViewStateKey ? getFileViewerSubState(docViewStateKey)?.docMode : undefined;
+    setMode(savedMode === "history" ? "history" : "read");
+  }, [docViewStateKey, mode]);
+
+  const selectDocViewMode = (nextMode: "read" | "edit" | "history") => {
+    setMode(nextMode);
+    if (docViewStateKey && (nextMode === "read" || nextMode === "history")) {
+      patchFileViewerSubState(docViewStateKey, {
+        docMode: nextMode === "history" ? "history" : undefined,
+      });
+    }
+  };
+
+  const bodyScrollStorageKey = scrollScopeKey && activeDoc && (mode === "read" || mode === "history")
+    ? `${scrollScopeKey}::doc:${activeDoc.id}:${mode}`
+    : null;
+  const bodyScrollReady = mode === "read" ? !bodyUnavailable : (mode === "history" && !loadingRevs);
+  const bodyScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: bodyScrollStorageKey,
+    ready: bodyScrollReady,
+    visible: scrollVisible,
+  });
 
   useEffect(() => {
     if (mode !== "history" || !activeDoc) return;
@@ -512,9 +554,9 @@ export function DocumentSidebar({
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
               <SegmentedCapsule aria-label={tr("文档视图模式", "Document view mode")}>
-                <Button variant="capsule" aria-pressed={mode === "read"} onClick={() => setMode("read")}>{tr("阅读", "Read")}</Button>
-                <Button variant="capsule" disabled={bodyUnavailable} aria-pressed={mode === "edit"} onClick={() => setMode("edit")}>{tr("编辑", "Edit")}</Button>
-                <Button variant="capsule" aria-pressed={mode === "history"} onClick={() => setMode("history")}>{tr("历史", "History")}</Button>
+                <Button variant="capsule" aria-pressed={mode === "read"} onClick={() => selectDocViewMode("read")}>{tr("阅读", "Read")}</Button>
+                <Button variant="capsule" disabled={bodyUnavailable} aria-pressed={mode === "edit"} onClick={() => selectDocViewMode("edit")}>{tr("编辑", "Edit")}</Button>
+                <Button variant="capsule" aria-pressed={mode === "history"} onClick={() => selectDocViewMode("history")}>{tr("历史", "History")}</Button>
               </SegmentedCapsule>
               {projectId && (
                 <Button
@@ -534,7 +576,7 @@ export function DocumentSidebar({
         )}
       </header>
 
-      <div className="pp-doc-sidebar-body">
+      <div ref={bodyScrollRef} className="pp-doc-sidebar-body">
         {bodyUnavailable && (mode === "read" || mode === "edit") ? (
           <div className="pp-ws-empty">
             {hydratedDoc === null ? (

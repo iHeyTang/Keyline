@@ -39,6 +39,9 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
     unpin();
     try {
       await loadEarlier(() => {
+        // Re-assert unpinned right before the prepended rows commit so a slow
+        // RPC or short page never lets ResizeObserver snap the user back to bottom.
+        unpin();
         // Virtual rows restore their own scroll position by key.
         if (isPinned() || contentEl.querySelector(VIRTUAL_THREAD)) return;
         const viewportTop = streamEl.getBoundingClientRect().top;
@@ -65,16 +68,31 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
     streamEl.scrollTop += element.getBoundingClientRect().top - top;
   }, [loading, streamEl, isPinned]);
 
+  const loadRef = useRef(load);
+  loadRef.current = load;
+  const hasLoadEarlier = Boolean(loadEarlier);
+
   useEffect(() => {
-    if (!streamEl || !loadEarlier || failed) return;
+    if (!streamEl || !contentEl || !hasLoadEarlier || failed) return;
     let lastTop = streamEl.scrollTop;
+    let lastHeight = streamEl.scrollHeight;
+    const isAtLoadedTop = () => {
+      const thread = contentEl.querySelector<HTMLElement>(VIRTUAL_THREAD);
+      if (!thread) return true;
+      const rawStart = thread.dataset?.virtualStart;
+      return rawStart === undefined || Number(rawStart) === 0;
+    };
     const onScroll = () => {
       const top = streamEl.scrollTop;
-      if (top < lastTop && top < 72) void load();
+      const height = streamEl.scrollHeight;
+      // Ignore browser scrollTop clamping triggered when collapsing a trace/timeline shrinks content height.
+      const shrank = height < lastHeight - 2;
+      if (!shrank && top < lastTop && top < 240 && isAtLoadedTop()) void loadRef.current();
       lastTop = top;
+      lastHeight = height;
     };
     const onWheel = (event: WheelEvent) => {
-      if (event.deltaY < 0 && streamEl.scrollTop <= 0 && distanceFromBottom(streamEl) > 0) void load();
+      if (event.deltaY < 0 && streamEl.scrollTop <= 0 && streamEl.clientHeight > 0 && isAtLoadedTop()) void loadRef.current();
     };
     streamEl.addEventListener("scroll", onScroll, { passive: true });
     streamEl.addEventListener("wheel", onWheel, { passive: true });
@@ -82,7 +100,7 @@ export function ConversationHistoryTop({ scroll, loadEarlier, historyLimited }: 
       streamEl.removeEventListener("scroll", onScroll);
       streamEl.removeEventListener("wheel", onWheel);
     };
-  }, [streamEl, loadEarlier, load, failed]);
+  }, [streamEl, contentEl, hasLoadEarlier, failed]);
 
   if (!loadEarlier) return historyLimited ? (
     <div className="conversation-history-earlier pp-trace-muted">

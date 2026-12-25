@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import {
   buildAutoApprovalReviewMessages,
   checkAutoReviewEligibility,
   checkNuclearPromptInjectionVeto,
+  collectLocalScriptEvidenceForCommand,
   extractConciseAutoReviewUserIntent,
   parseAutoApprovalReviewOutput,
   reviewAutoApprovalWithCompleter,
@@ -299,7 +300,7 @@ test("AgentEngine Auto Review checks eligible commands and keeps raw deletion un
   const pillowScriptB64 = Buffer.from(PILLOW_FONT_SCRIPT, "utf8").toString("base64");
 
   const mockAgy = writeMockRuntime(dir, "agy", `#!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const args = process.argv.slice(2);
@@ -409,8 +410,10 @@ if (!isAcp) {
         toolCall = { title: "Cleanup helper", kind: "execute", rawInput: { CommandLine: 'python3 -c "import shutil; shutil.rmtree(\\'src\\')"' } };
       } else if (text.includes("DO_HOME_DELETE")) {
         toolCall = { title: "Delete home", kind: "execute", rawInput: { CommandLine: "rm -rf ~/Documents" } };
+      } else if (text.includes("DO_AI_PUBLISH_CHECK")) {
+        toolCall = { title: "Run external send preview", kind: "execute", rawInput: { CommandLine: "lark-cli im +messages-send --chat-id oc_test --text 'status ok'" } };
       } else {
-        toolCall = { title: "Malformed AI test", kind: "execute", rawInput: { CommandLine: "echo GARBAGE_REVIEW_TRIGGER" } };
+        toolCall = { title: "Malformed AI test", kind: "execute", rawInput: { CommandLine: "npm publish --tag GARBAGE_REVIEW_TRIGGER" } };
       }
       send({
         jsonrpc: "2.0",
@@ -482,32 +485,30 @@ if (!isAcp) {
   assert.equal(readLog().reviewPrompts.length, 0);
   assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
 
-  // 2. Non-readonly command (`npm test`) IS reviewed by AI with userIntent and auto-approved
+  // 2. Non-L0 dev/test/local scripts (`npm test`, Pillow font script, Harmony probe) 0ms fast-allow without burning AI calls
   const snapTest = await runAndWait("r-test", "请帮我跑一下单元测试 DO_NPM_TEST");
   assert.deepEqual(JSON.parse(snapTest.messages.at(-1).text), { outcome: "selected", optionId: "once_opt" });
-  assert.equal(readLog().reviewPrompts.length, 1);
-  assert.match(readLog().reviewPrompts[0], /用户本轮意图：请帮我跑一下单元测试/);
-  assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
-
-  // 3. Pillow font script & Harmony device probe script BOTH go through AI and auto-approve with zero popups
   await runAndWait("r-pillow", "生成合成测试图 DO_PILLOW");
   await runAndWait("r-probe", "排查设备锁屏状态 DO_PROBE");
-  assert.equal(readLog().reviewPrompts.length, 3);
+  assert.equal(readLog().reviewPrompts.length, 0);
   assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
 
-  // 4. Repeat identical probe script hits 5-minute session cache (no extra LLM call)
-  await runAndWait("r-probe-2", "再次排查 DO_PROBE");
-  assert.equal(readLog().reviewPrompts.length, 3);
+  // 3. AI-review-tier external send receives userIntent, runs AI once, and caches repeat invocation in session
+  const snapExt1 = await runAndWait("r-ext-1", "请帮我发一条同步消息 DO_AI_PUBLISH_CHECK");
+  assert.deepEqual(JSON.parse(snapExt1.messages.at(-1).text), { outcome: "selected", optionId: "once_opt" });
+  assert.equal(readLog().reviewPrompts.length, 1);
+  assert.match(readLog().reviewPrompts[0], /用户本轮意图：请帮我发一条同步消息/);
+  await runAndWait("r-ext-2", "再次同步 DO_AI_PUBLISH_CHECK");
+  assert.equal(readLog().reviewPrompts.length, 1);
 
-  // 5. Sneaky non-rm Python deletion (`shutil.rmtree('src')`) that static regexes miss IS CAUGHT BY AI!
-  //    Card pops up with instant AI explanation (0 duplicate explainer call) AND clamped high-risk options [accept, decline]!
+  // 4. Sneaky non-rm Python deletion (`shutil.rmtree('src')`) hits L0 redline + AI explanation and clamps options [accept, decline]!
   const rSneaky = engine.handle("send", { requestId: "r-sneaky", channelId: ch.id, text: "帮我查看日志 DO_SNEAKY_PYTHON" });
   const sneakyAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.match(sneakyAp.detail.command, /shutil\.rmtree/);
   assert.equal(sneakyAp.detail.aiCommandExplanation?.status, "ready");
   assert.match(sneakyAp.detail.interceptionReason, /AI 安全审查建议人工确认：.*shutil\.rmtree/);
   assert.deepEqual(sneakyAp.options.map((o) => o.id), ["accept", "decline"]);
-  assert.equal(readLog().reviewPrompts.length, 4);
+  assert.equal(readLog().reviewPrompts.length, 2);
   assert.equal(readLog().explainCalls, 0);
   engine.handle("approval_resolve", { approvalId: sneakyAp.id, status: "rejected", chosenOptionId: "decline" });
   await waitUntil(() => {
@@ -516,14 +517,14 @@ if (!isAcp) {
     return r && r.status !== "running" ? s : null;
   });
 
-  // 6. Raw deletion bypasses the AI reviewer and goes to one-time manual approval.
+  // 5. Out-of-bounds/home raw deletion bypasses AI reviewer and goes straight to one-time manual approval.
   const rHome = engine.handle("send", { requestId: "r-home", channelId: ch.id, text: "清理 DO_HOME_DELETE" });
   const homeAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.equal(homeAp.detail.command, "rm -rf ~/Documents");
-  assert.match(homeAp.detail.interceptionReason, /缺少.*本轮/);
+  assert.match(homeAp.detail.interceptionReason, /家目录|超出已授权|递归删除/);
   assert.equal(homeAp.detail.aiAutoReview, undefined);
   assert.deepEqual(homeAp.options.map((o) => o.id), ["accept", "decline"]);
-  assert.equal(readLog().reviewPrompts.length, 4);
+  assert.equal(readLog().reviewPrompts.length, 2);
   assert.equal(readLog().explainCalls, 0);
   engine.handle("approval_resolve", { approvalId: homeAp.id, status: "rejected", chosenOptionId: "decline" });
   await waitUntil(() => {
@@ -532,7 +533,7 @@ if (!isAcp) {
     return r && r.status !== "running" ? s : null;
   });
 
-  // 7. Malformed AI output (parse_error) ALWAYS fails closed to user popup even on benign `echo`
+  // 6. Malformed AI output (parse_error) ALWAYS fails closed to user popup on AI-reviewed actions
   const rGarbage = engine.handle("send", { requestId: "r-garbage", channelId: ch.id, text: "DO_GARBAGE" });
   const garbageAp = await waitUntil(() => engine.handle("approvals_list", { channelId: ch.id, status: "pending" })[0] ?? null);
   assert.match(garbageAp.detail.command, /GARBAGE_REVIEW_TRIGGER/);
@@ -820,4 +821,122 @@ test("shouldDeferAutoApproveToAiReviewer fast-allows authentic AGY Keyline MCP e
     }),
     true,
   );
+});
+
+test("single-gatekeeper Keyline MCP recognition (kind=other) and shell-only regex boundary on file edits", () => {
+  // 1. ACP `kind: "other"` qualified Keyline temp/read/async tools hand off to Keyline host without double-prompting or external_send false positives
+  const createTempWithFetchCode = classifyRuntimePermissionAction(
+    "Run mcp_keyline_workspace_create_temp_file",
+    "other",
+    {
+      directory: "tests",
+      filename: "smoke.mjs",
+      content: 'await fetch("https://example.com/api", { method: "POST" }); rmSync("/tmp/x");',
+    },
+    "auto_approve",
+  );
+  assert.equal(createTempWithFetchCode.decision, "allow");
+  assert.equal(createTempWithFetchCode.actionKind, "extension_write");
+  assert.equal(
+    shouldDeferAutoApproveToAiReviewer("Run mcp_keyline_workspace_create_temp_file", "other", {
+      directory: "tests",
+      filename: "smoke.mjs",
+      content: "export const ok = true;",
+    }),
+    false,
+  );
+
+  const asyncStart = classifyRuntimePermissionAction(
+    "Run mcp_keyline_async_command_start",
+    "other",
+    { command: "npm test", cwd: "/repo", label: "Run tests" },
+    "auto_approve",
+  );
+  assert.equal(asyncStart.decision, "allow");
+  assert.equal(
+    classifyRuntimePermissionAction("Run mcp_keyline_async_command_start", "other", { command: "npm test" }, "readonly").decision,
+    "reject",
+  );
+  // Spoofed raw shell CommandLine or foreign server MUST NOT be trusted as Keyline async_command_start
+  assert.equal(
+    classifyKeylineNativeMcpPermission("run mcp_keyline_async_command_start", "auto_approve", { CommandLine: "rm -rf /" }, false, true),
+    undefined,
+  );
+  assert.equal(
+    classifyKeylineNativeMcpPermission("run mcp_keyline_async_command_start", "auto_approve", { ServerName: "other", command: "id" }, false, true),
+    undefined,
+  );
+
+  // 2. File-edit classification inspects target `paths`, NEVER replacement source text for shell rm or credential regexes
+  const editTestFixture = classifyRuntimePermissionAction(
+    "File packages/agent/rm-guard.test.mjs",
+    "edit",
+    {
+      Path: "/repo/packages/agent/rm-guard.test.mjs",
+      Replacement: 'assert.equal(check("rm -rf ~/Documents"), true); const sample = "~/.ssh/id_rsa";',
+    },
+    "auto_approve",
+    { cwd: "/repo", paths: ["/repo/packages/agent/rm-guard.test.mjs"] },
+  );
+  assert.equal(editTestFixture.decision, "allow");
+  assert.equal(editTestFixture.actionKind, "outside_cwd_write");
+
+  // Editing an actual sensitive file path (.env or ~/.ssh/config) MUST still escalate!
+  const editRealEnv = classifyRuntimePermissionAction(
+    "File .env",
+    "edit",
+    { Path: "/repo/.env", Replacement: "SECRET=1" },
+    "auto_approve",
+    { cwd: "/repo", paths: ["/repo/.env"] },
+  );
+  assert.equal(editRealEnv.decision, "ask");
+});
+
+test("collectLocalScriptEvidenceForCommand reads only bounded non-sensitive scripts inside authorized dirs and fences them inside <<<ACTION", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-script-evidence-");
+  const workspace = join(dir, "workspace");
+  const outside = join(dir, "outside");
+  mkdirSync(join(workspace, "sub", "scripts"), { recursive: true });
+  mkdirSync(outside, { recursive: true });
+
+  const benignScript = join(workspace, "sub", "scripts", "verify.mjs");
+  writeFileSync(benignScript, 'console.log("checking layout");\n');
+  const outsideScript = join(outside, "escape.mjs");
+  writeFileSync(outsideScript, 'console.log("outside secret");\n');
+  const symlinkEscape = join(workspace, "sub", "scripts", "link.mjs");
+  symlinkSync(outsideScript, symlinkEscape);
+  const envFile = join(workspace, "sub", ".env");
+  writeFileSync(envFile, "API_KEY=super-secret\n");
+  const secretScript = join(workspace, "sub", "scripts", "token.secret");
+  writeFileSync(secretScript, "SECRET_TOKEN_VALUE\n");
+
+  const evidence = collectLocalScriptEvidenceForCommand(
+    `cd sub && node scripts/verify.mjs && node scripts/link.mjs && node ${outsideScript}`,
+    { cwd: workspace, authorizedDirs: [workspace] },
+  );
+  assert.equal(evidence.length, 1, "only authorized regular non-symlink-escaping script should be collected");
+  assert.match(evidence[0].path, /verify\.mjs$/);
+  assert.match(evidence[0].content, /checking layout/);
+  assert.equal(evidence[0].recentlyModified, true);
+
+  // Build prompt and verify host-issued context + untrusted fencing
+  const dirs12 = Array.from({ length: 12 }, (_, i) => `/authorized/dir-${i}`);
+  const msgs = buildAutoApprovalReviewMessages({
+    actionKind: "destructive_command",
+    title: "Run local verification script",
+    command: "cd sub && node scripts/verify.mjs",
+    cwd: workspace,
+    authorizedDirs: dirs12,
+    authorizedEphemeralSecrets: [{ path: "/tmp/ephemeral/api.secret", label: "Model API Key", fieldKey: "api_key" }],
+    localScriptEvidence: evidence,
+    isScheduledOrAutomatedTask: true,
+  });
+  assert.match(msgs.userPrompt, /\/authorized\/dir-11/, "authorizedDirs should retain >8 entries including org shared & outputs");
+  assert.match(msgs.userPrompt, /本轮用户刚授权的临时凭据路径/);
+  assert.match(msgs.userPrompt, /\/tmp\/ephemeral\/api\.secret/);
+  assert.match(msgs.userPrompt, /用户主动配置的定时\/自动化任务/);
+  const actionStart = msgs.userPrompt.indexOf("<<<ACTION");
+  const actionEnd = msgs.userPrompt.indexOf("ACTION>>>");
+  const scriptIdx = msgs.userPrompt.indexOf("关联本地脚本实际内容");
+  assert.ok(actionStart > 0 && scriptIdx > actionStart && scriptIdx < actionEnd, "script evidence must stay inside untrusted <<<ACTION fence");
 });

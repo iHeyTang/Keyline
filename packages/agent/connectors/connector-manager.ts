@@ -500,7 +500,8 @@ export class ConnectorManager {
       try {
         await this.deps.hostSecretSet(credentialKey, JSON.stringify(merged));
       } catch {
-        throw new Error("无法保存连接凭据，请检查系统钥匙串权限后重试。");
+        const storeLabel = process.platform === "darwin" ? "系统钥匙串" : "系统凭据库";
+        throw new Error(`无法保存连接凭据，请检查${storeLabel}权限后重试。`);
       }
     }
     // Legacy headless hosts have no secret store. Never cache a rejected write.

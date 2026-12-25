@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
   useCallback,
@@ -6,26 +6,65 @@ import {
   useMemo,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
 import type {
+  ActiveAsyncCommandSummary,
+  ActiveWakeupWatchSummary,
   AgentProfile,
   ApprovalRequest,
   Channel,
   ConversationMessage,
+  MatterDocument,
+  MatterSummary,
+  QuickAction,
   Run,
+  RuntimeProviderRecord,
   Snapshot,
+  TaskProject,
+  WorkspaceFileEntry,
 } from "../../packages/agent/protocol.ts";
-import { Tooltip } from "../../packages/ui/index.js";
-import type { ApprovalResolveExtra, ApprovalResolveOutcome } from "../shared/approval-presentation.ts";
+import { extractMentionTokens, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
+import {
+  applyPlaybookVariables,
+  BUILTIN_SLASH_COMMANDS,
+  composeComposerPrompt,
+  extractPlaybookVariables,
+  parseLeadingSlashInput,
+  SUGGESTED_SLASH_COMMANDS,
+  type ComposerDocumentItem,
+  type ComposerSkillItem,
+  type ComposerSlashCommand,
+} from "../../packages/agent/composer-commands.ts";
+import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import {
+  selectChannelPendingApprovals,
+  type ApprovalResolveExtra,
+  type ApprovalResolveOutcome,
+} from "../shared/approval-presentation.ts";
 import { useI18n } from "../shared/i18n";
-import { useImeCompositionGuard } from "../shared/useImeGuard";
-import { AgentMarkdown } from "./AgentMarkdown";
+import { buildDirectChatResumePrompt } from "../shared/runtime-recovery";
+import type { AsyncCommandInspectSnapshot } from "../shared/async-command-presentation";
+import type { WakeupWatchCheckNowResponse } from "../shared/wakeup-watch-presentation";
+import { ActiveAsyncCommandDock } from "./ActiveAsyncCommandDock";
+import { ActiveWakeupWatchDock } from "./ActiveWakeupWatchDock";
+import {
+  AgentArtifactPreview,
+  ToolImagePreview,
+  type AgentArtifactFile,
+} from "./AgentArtifactPreview";
+import { IsolatedAgentComposer, useIsolatedAgentDraft } from "./AgentComposer";
+import { MatterReplyInteractionProvider } from "./AgentSnippetCard";
+import { CapabilityDock, useCapabilityWorkspace } from "./CapabilityWorkspace";
+import { ChatTurnRow } from "./ChatTurnRow";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import type { ConversationSidebarExtension } from "./ConversationSidebar";
 import { formatRelativeDay } from "./DocumentSidebar";
+import type { CliLogEntry } from "./PaperclipViews";
 import { PartnerAvatar } from "./PartnerAvatar";
+import { emptyAgentDraft, type AgentDraft } from "./agent-draft";
+import type { ToolImageTarget } from "./agent-image";
 import type { WorkbenchSource } from "./workbench-context";
+import { encodeDraftAttachments } from "./workspace-window-helpers";
 import "./styles/task-side-chat.css";
 
 export interface TaskSideChatNewTaskPrefill {
@@ -47,7 +86,18 @@ export interface UseTaskSideChatExtensionOptions {
   ownerAgentId?: string;
   agents: readonly AgentProfile[];
   agentsById: ReadonlyMap<string, AgentProfile>;
+  runtimeProviders?: readonly RuntimeProviderRecord[];
+  projects?: readonly TaskProject[];
+  playbooks?: readonly QuickAction[];
+  availableSkills?: readonly ComposerSkillItem[];
+  mentionDocuments?: readonly ComposerDocumentItem[];
+  approvals?: readonly ApprovalRequest[];
+  logsByRun?: Record<string, CliLogEntry[]>;
+  focusedApprovalId?: string | null;
+  onConsumeFocusedApproval?: () => void;
+  onLoadLogs?: (runId: string) => void;
   onOpenLink: (url: string) => void;
+  onOpenBrowserTab?: (tabId?: string | null) => void;
   onResolveApproval: (
     id: string,
     status: "approved" | "rejected",
@@ -55,6 +105,11 @@ export interface UseTaskSideChatExtensionOptions {
     note?: string,
     extra?: ApprovalResolveExtra,
   ) => Promise<ApprovalResolveOutcome | void> | void;
+  onCancelAsyncCommand?: (jobId: string) => Promise<void> | void;
+  onFetchAsyncCommandStatus?: (jobId: string) => Promise<AsyncCommandInspectSnapshot | null>;
+  onCancelWakeupWatch?: (watchId: string) => Promise<void> | void;
+  onCheckWakeupWatchNow?: (watchId: string) => Promise<WakeupWatchCheckNowResponse | null>;
+  onTriggerWakeupWatchNow?: (watchId: string) => Promise<void> | void;
   onBindSideChatTab?: (tabId: string, channelId: string | null, title?: string) => void;
   onReferenceToMainTask: (text: string) => void;
   onCreateNewTask?: (prefill: TaskSideChatNewTaskPrefill) => void;
@@ -75,6 +130,14 @@ interface SideChatTabActionHandle {
   resetSession: () => void;
   escape: () => boolean;
 }
+
+const EMPTY_RUN_MESSAGES: Snapshot["messages"] = [];
+const EMPTY_RUN_MATTERS: readonly MatterSummary[] = [];
+const EMPTY_RUN_DOCS: readonly MatterDocument[] = [];
+const EMPTY_SENT_EXTERNAL: Record<string, boolean> = {};
+const SIDECHAT_SLASH_COMMANDS: readonly ComposerSlashCommand[] = SUGGESTED_SLASH_COMMANDS.filter(
+  (cmd) => cmd.kind === "mode" || cmd.id === "new",
+);
 
 function deriveSideChatTitleLocal(rawText: string, fallback: string): string {
   const cleaned = rawText
@@ -106,6 +169,10 @@ function formatReferenceQuote(partnerName: string, text: string): string {
   return `【来自侧边聊天 · ${partnerName}】\n${quoted}\n\n`;
 }
 
+function sideChatDraftKey(matterId: string, channelId: string | null, tabKey: string): string {
+  return channelId ? `sidechat:${channelId}` : `sidechat:draft:${matterId}:${tabKey}`;
+}
+
 function HistoryClockGlyph() {
   return (
     <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
@@ -131,22 +198,6 @@ function ChevronDownMiniGlyph() {
   );
 }
 
-function SendArrowGlyph() {
-  return (
-    <svg aria-hidden="true" width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M8 12.6V3.6M4.2 7.2 8 3.4l3.8 3.8" />
-    </svg>
-  );
-}
-
-function StopSquareGlyph() {
-  return (
-    <svg aria-hidden="true" width="11" height="11" viewBox="0 0 12 12" fill="currentColor">
-      <rect x="2" y="2" width="8" height="8" rx="1.8" />
-    </svg>
-  );
-}
-
 interface TaskSideChatTabPaneProps {
   tabKey: string;
   open: boolean;
@@ -160,7 +211,17 @@ interface TaskSideChatTabPaneProps {
   matterWorkspacePath?: string | null;
   ownerAgentId?: string;
   activeAgents: readonly AgentProfile[];
-  agentsById: ReadonlyMap<string, AgentProfile>;
+  agentsById: Map<string, AgentProfile>;
+  providersById: ReadonlyMap<string, RuntimeProviderRecord>;
+  projects: readonly TaskProject[];
+  playbooks: readonly QuickAction[];
+  availableSkills: readonly ComposerSkillItem[];
+  mentionDocuments: readonly ComposerDocumentItem[];
+  workspaceApprovals?: readonly ApprovalRequest[];
+  logsByRun: Record<string, CliLogEntry[]>;
+  focusedApprovalId?: string | null;
+  onConsumeFocusedApproval?: () => void;
+  onLoadLogs?: (runId: string) => void;
   channels: readonly Channel[];
   onUpsertChannel: (channel: Channel) => void;
   onRemoveChannel: (channelId: string) => void;
@@ -169,7 +230,13 @@ interface TaskSideChatTabPaneProps {
   onReportMeta: (tabKey: string, meta: SideChatTabRuntimeMeta | null) => void;
   onRegisterHandle: (tabKey: string, handle: SideChatTabActionHandle | null) => void;
   onOpenLink: (url: string) => void;
+  onOpenBrowserTab?: (tabId?: string | null) => void;
   onResolveApproval: UseTaskSideChatExtensionOptions["onResolveApproval"];
+  onCancelAsyncCommand?: UseTaskSideChatExtensionOptions["onCancelAsyncCommand"];
+  onFetchAsyncCommandStatus?: UseTaskSideChatExtensionOptions["onFetchAsyncCommandStatus"];
+  onCancelWakeupWatch?: UseTaskSideChatExtensionOptions["onCancelWakeupWatch"];
+  onCheckWakeupWatchNow?: UseTaskSideChatExtensionOptions["onCheckWakeupWatchNow"];
+  onTriggerWakeupWatchNow?: UseTaskSideChatExtensionOptions["onTriggerWakeupWatchNow"];
   onReferenceToMainTask: (text: string) => void;
   onCreateNewTask?: (prefill: TaskSideChatNewTaskPrefill) => void;
 }
@@ -188,6 +255,16 @@ function TaskSideChatTabPane({
   ownerAgentId,
   activeAgents,
   agentsById,
+  providersById,
+  projects,
+  playbooks,
+  availableSkills,
+  mentionDocuments,
+  workspaceApprovals,
+  logsByRun,
+  focusedApprovalId,
+  onConsumeFocusedApproval,
+  onLoadLogs,
   channels,
   onUpsertChannel,
   onRemoveChannel,
@@ -196,12 +273,17 @@ function TaskSideChatTabPane({
   onReportMeta,
   onRegisterHandle,
   onOpenLink,
+  onOpenBrowserTab,
   onResolveApproval,
+  onCancelAsyncCommand,
+  onFetchAsyncCommandStatus,
+  onCancelWakeupWatch,
+  onCheckWakeupWatchNow,
+  onTriggerWakeupWatchNow,
   onReferenceToMainTask,
   onCreateNewTask,
 }: TaskSideChatTabPaneProps) {
   const { tr } = useI18n();
-  const ime = useImeCompositionGuard();
 
   const boundChannel = useMemo(
     () => (boundChannelId ? channels.find((ch) => ch.id === boundChannelId) ?? null : null),
@@ -232,25 +314,49 @@ function TaskSideChatTabPane({
     [selectedAgentId, agentsById, activeAgents],
   );
 
+  const draftPersistenceKey = useMemo(
+    () => sideChatDraftKey(matterId, boundChannelId, tabKey),
+    [matterId, boundChannelId, tabKey],
+  );
+  const {
+    store: composerDraftStore,
+    updateDraft: setComposerDraft,
+  } = useIsolatedAgentDraft(undefined, undefined, draftPersistenceKey);
+
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [pendingApprovals, setPendingApprovals] = useState<ApprovalRequest[]>([]);
+  const [olderHistory, setOlderHistory] = useState<{
+    channelId: string;
+    runs: Run[];
+    messages: ConversationMessage[];
+    hasEarlier: boolean;
+  } | null>(null);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+  const [rpcApprovals, setRpcApprovals] = useState<ApprovalRequest[]>([]);
+  const [localLogsByRun, setLocalLogsByRun] = useState<Record<string, CliLogEntry[]>>({});
   const [loadingSnapshot, setLoadingSnapshot] = useState(false);
-  const [streamingDeltas, setStreamingDeltas] = useState<Record<string, string>>({});
-  const [draft, setDraft] = useState("");
+  const [streamingDeltas, setStreamingDeltas] = useState<Record<string, { assistantId: string; text: string }>>({});
   const [sending, setSending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [error, setError] = useState("");
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [partnerMenuOpen, setPartnerMenuOpen] = useState(false);
   const [historyMenuOpen, setHistoryMenuOpen] = useState(false);
-  const [expandedLogs, setExpandedLogs] = useState<Record<string, { open: boolean; loading: boolean; lines: string[]; error?: string }>>({});
-  const [elapsedTick, setElapsedTick] = useState(0);
+  const [previewArtifact, setPreviewArtifact] = useState<AgentArtifactFile | null>(null);
+  const [previewToolImage, setPreviewToolImage] = useState<ToolImageTarget | null>(null);
 
   const streamRef = useRef<HTMLDivElement | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const pinnedToBottomRef = useRef(true);
   const activeChannelIdRef = useRef<string | null>(boundChannelId);
   activeChannelIdRef.current = boundChannelId;
+
+  const sideChatCapabilities = useCapabilityWorkspace(
+    open && isTauri() && Boolean(boundChannelId),
+    {
+      agentId: selectedAgent?.id,
+      channelId: boundChannelId ?? undefined,
+    },
+  );
 
   const loadApprovals = useCallback(async (targetChannelId: string) => {
     if (!targetChannelId) return;
@@ -260,7 +366,7 @@ function TaskSideChatTabPane({
         args: { channelId: targetChannelId, status: "pending" },
       });
       if (activeChannelIdRef.current !== targetChannelId) return;
-      setPendingApprovals(Array.isArray(list) ? list.filter((ap) => ap.status === "pending") : []);
+      setRpcApprovals(Array.isArray(list) ? list.filter((ap) => ap.status === "pending") : []);
     } catch { /* non-fatal */ }
   }, []);
 
@@ -287,10 +393,10 @@ function TaskSideChatTabPane({
   useEffect(() => {
     setError("");
     setStreamingDeltas({});
-    setExpandedLogs({});
+    setOlderHistory(null);
     if (!boundChannelId) {
       setSnapshot(null);
-      setPendingApprovals([]);
+      setRpcApprovals([]);
       setLoadingSnapshot(false);
       return;
     }
@@ -304,9 +410,11 @@ function TaskSideChatTabPane({
     const unlistenPromises = Promise.all([
       listen<{ channelId?: string; runId: string; assistantId: string; text: string }>("agent-delta", ({ payload }) => {
         if (!mounted || !payload || payload.channelId !== boundChannelId) return;
-        setStreamingDeltas((prev) => (prev[payload.runId] === payload.text
-          ? prev
-          : { ...prev, [payload.runId]: payload.text }));
+        setStreamingDeltas((prev) => {
+          const cur = prev[payload.runId];
+          if (cur && cur.assistantId === payload.assistantId && cur.text === payload.text) return prev;
+          return { ...prev, [payload.runId]: { assistantId: payload.assistantId, text: payload.text } };
+        });
       }),
       listen<Snapshot>("agent-event", ({ payload }) => {
         if (!mounted || !payload || payload.channelId !== boundChannelId) return;
@@ -315,9 +423,9 @@ function TaskSideChatTabPane({
         setStreamingDeltas((prev) => {
           const runningIds = new Set(payload.runs.filter((r) => r.status === "running").map((r) => r.id));
           let changed = false;
-          const next: Record<string, string> = {};
-          for (const [rid, text] of Object.entries(prev)) {
-            if (runningIds.has(rid)) next[rid] = text;
+          const next: Record<string, { assistantId: string; text: string }> = {};
+          for (const [rid, entry] of Object.entries(prev)) {
+            if (runningIds.has(rid)) next[rid] = entry;
             else changed = true;
           }
           return changed ? next : prev;
@@ -330,57 +438,142 @@ function TaskSideChatTabPane({
     };
   }, [boundChannelId, loadApprovals]);
 
-  const runs = useMemo(() => snapshot?.runs ?? [], [snapshot?.runs]);
-  const messages = useMemo(() => snapshot?.messages ?? [], [snapshot?.messages]);
-  const runningRun = useMemo<Run | undefined>(
-    () => runs.find((r) => r.status === "running"),
+  const pendingApprovals = useMemo(() => {
+    if (!boundChannelId) return [];
+    if (workspaceApprovals !== undefined) {
+      return selectChannelPendingApprovals(workspaceApprovals, boundChannelId);
+    }
+    return selectChannelPendingApprovals(rpcApprovals, boundChannelId);
+  }, [boundChannelId, workspaceApprovals, rpcApprovals]);
+
+  const { runs, messages, hasEarlier } = useMemo(() => {
+    const snapRuns = snapshot?.runs ?? [];
+    const snapMsgs = snapshot?.messages ?? [];
+    if (!olderHistory || olderHistory.channelId !== boundChannelId) {
+      return {
+        runs: snapRuns,
+        messages: snapMsgs,
+        hasEarlier: Boolean(snapshot?.hasEarlier),
+      };
+    }
+    const seenRunIds = new Set<string>();
+    const mergedRuns: Run[] = [];
+    for (const r of [...olderHistory.runs, ...snapRuns]) {
+      if (seenRunIds.has(r.id)) continue;
+      seenRunIds.add(r.id);
+      mergedRuns.push(r);
+    }
+    const seenMsgIds = new Set<string>();
+    const mergedMsgs: ConversationMessage[] = [];
+    for (const m of [...olderHistory.messages, ...snapMsgs]) {
+      if (seenMsgIds.has(m.id)) continue;
+      seenMsgIds.add(m.id);
+      mergedMsgs.push(m);
+    }
+    return {
+      runs: mergedRuns,
+      messages: mergedMsgs,
+      hasEarlier: olderHistory.hasEarlier,
+    };
+  }, [snapshot, olderHistory, boundChannelId]);
+
+  const orderedRuns = useMemo(
+    () => [...runs].sort((a, b) => a.createdAt - b.createdAt),
     [runs],
   );
 
-  // Elapsed timer while streaming
-  useEffect(() => {
-    if (!runningRun) return;
-    const timer = window.setInterval(() => setElapsedTick((n) => n + 1), 1000);
-    return () => window.clearInterval(timer);
-  }, [runningRun?.id]);
-
-  // Build ordered turns (run + its user & assistant messages)
-  const turns = useMemo(() => {
-    const msgsByRun = new Map<string, ConversationMessage[]>();
+  const messagesByRun = useMemo(() => {
+    const map = new Map<string, ConversationMessage[]>();
     for (const msg of messages) {
       if (!msg.runId) continue;
-      const list = msgsByRun.get(msg.runId) ?? [];
-      list.push(msg);
-      msgsByRun.set(msg.runId, list);
+      const list = map.get(msg.runId);
+      if (list) list.push(msg);
+      else map.set(msg.runId, [msg]);
     }
-    const orderedRuns = [...runs].sort((a, b) => a.createdAt - b.createdAt);
-    return orderedRuns.map((run) => {
-      const runMsgs = (msgsByRun.get(run.id) ?? []).sort((a, b) => a.createdAt - b.createdAt);
-      const userMsg = runMsgs.find((m) => m.role === "user");
-      const assistantMsgs = runMsgs.filter((m) => m.role === "assistant");
-      const latestAssistant = assistantMsgs[assistantMsgs.length - 1];
-      const deltaText = streamingDeltas[run.id];
-      const assistantText = deltaText !== undefined && deltaText.length >= (latestAssistant?.text.length ?? 0)
-        ? deltaText
-        : (latestAssistant?.text ?? "");
-      return {
-        run,
-        userMsg,
-        assistantMsg: latestAssistant,
-        assistantText,
-      };
-    });
-  }, [runs, messages, streamingDeltas]);
+    for (const run of orderedRuns) {
+      const delta = streamingDeltas[run.id];
+      const existing = map.get(run.id) ?? [];
+      if (!delta) {
+        if (existing.length > 1) existing.sort((a, b) => a.createdAt - b.createdAt);
+        continue;
+      }
+      const next = [...existing].sort((a, b) => a.createdAt - b.createdAt);
+      let idx = delta.assistantId ? next.findIndex((m) => m.id === delta.assistantId) : -1;
+      if (idx < 0) {
+        for (let i = next.length - 1; i >= 0; i -= 1) {
+          if (next[i]!.role === "assistant") {
+            idx = i;
+            break;
+          }
+        }
+      }
+      if (idx >= 0) {
+        if (delta.text.length >= next[idx]!.text.length) {
+          next[idx] = { ...next[idx]!, text: delta.text };
+        }
+      } else if (delta.text) {
+        next.push({
+          id: delta.assistantId || `delta:${run.id}`,
+          runId: run.id,
+          role: "assistant",
+          text: delta.text,
+          attachments: [],
+          createdAt: run.createdAt,
+          ...(boundChannelId ? { channelId: boundChannelId } : {}),
+          senderType: "agent",
+          ...(run.agentId ? { senderAgentId: run.agentId } : {}),
+        });
+      }
+      map.set(run.id, next);
+    }
+    return map;
+  }, [messages, orderedRuns, streamingDeltas, boundChannelId]);
+
+  const runningRun = useMemo<Run | undefined>(
+    () => orderedRuns.find((r) => r.status === "running"),
+    [orderedRuns],
+  );
+
+  const activeAsyncCommands = useMemo<ActiveAsyncCommandSummary[]>(
+    () => (boundChannelId ? (snapshot?.activeAsyncCommands ?? []).filter((c) => !c.rootTaskId && c.channelId === boundChannelId) : []),
+    [boundChannelId, snapshot?.activeAsyncCommands],
+  );
+
+  const activeWakeupWatches = useMemo<ActiveWakeupWatchSummary[]>(
+    () => (boundChannelId
+      ? (snapshot?.activeWakeupWatches ?? []).filter((w) => w.status === "active" && !w.rootTaskId && w.channelId === boundChannelId)
+      : []),
+    [boundChannelId, snapshot?.activeWakeupWatches],
+  );
+
+  const secretGuidanceIdsByRun = useMemo(() => {
+    const byRun = new Map<string, Set<string>>();
+    for (const ap of pendingApprovals) {
+      if (ap.actionKind !== "secret_input") continue;
+      const msgId = typeof ap.detail?.guidanceMessageId === "string" && ap.detail.guidanceMessageId.trim()
+        ? ap.detail.guidanceMessageId.trim()
+        : undefined;
+      if (msgId && ap.runId) {
+        const set = byRun.get(ap.runId) ?? new Set<string>();
+        set.add(msgId);
+        byRun.set(ap.runId, set);
+      }
+    }
+    return byRun;
+  }, [pendingApprovals]);
 
   const lastCompletedReply = useMemo(() => {
-    for (let i = turns.length - 1; i >= 0; i -= 1) {
-      const t = turns[i]!;
-      if (t.run.status === "completed" && t.assistantText.trim()) {
-        return t.assistantText.trim();
+    for (let i = orderedRuns.length - 1; i >= 0; i -= 1) {
+      const r = orderedRuns[i]!;
+      if (r.status !== "completed") continue;
+      const rMsgs = messagesByRun.get(r.id) ?? EMPTY_RUN_MESSAGES;
+      for (let j = rMsgs.length - 1; j >= 0; j -= 1) {
+        const m = rMsgs[j]!;
+        if (m.role === "assistant" && m.text.trim()) return m.text.trim();
       }
     }
     return null;
-  }, [turns]);
+  }, [orderedRuns, messagesByRun]);
 
   // Report per-tab metadata to extension for tab label, icon slot, and status dot
   useEffect(() => {
@@ -388,7 +581,7 @@ function TaskSideChatTabPane({
       channelId: boundChannelId,
       title: boundChannel?.title ?? null,
       agentId: selectedAgent?.id ?? null,
-      isRunning: Boolean(runningRun || sending),
+      isRunning: Boolean(runningRun || sending || activeAsyncCommands.some((c) => c.wakeOnComplete)),
       pendingApprovalCount: pendingApprovals.length,
       lastReplyText: lastCompletedReply,
     });
@@ -400,6 +593,7 @@ function TaskSideChatTabPane({
     selectedAgent?.id,
     runningRun,
     sending,
+    activeAsyncCommands,
     pendingApprovals.length,
     lastCompletedReply,
   ]);
@@ -409,7 +603,9 @@ function TaskSideChatTabPane({
   }, [tabKey, onReportMeta]);
 
   // Auto-scroll stream when pinned to bottom
-  const scrollTrigger = `${turns.length}:${turns[turns.length - 1]?.assistantText.length ?? 0}:${runningRun?.phase ?? ""}`;
+  const latestRun = orderedRuns[orderedRuns.length - 1];
+  const latestDeltaLen = latestRun ? (streamingDeltas[latestRun.id]?.text.length ?? 0) : 0;
+  const scrollTrigger = `${orderedRuns.length}:${messages.length}:${latestDeltaLen}:${runningRun?.phase ?? ""}`;
   useEffect(() => {
     if (!open || !active || !pinnedToBottomRef.current) return;
     const el = streamRef.current;
@@ -419,23 +615,14 @@ function TaskSideChatTabPane({
     });
   }, [open, active, scrollTrigger]);
 
-  // Auto-resize composer textarea
-  useEffect(() => {
-    const el = textareaRef.current;
-    if (!el) return;
-    el.style.height = "0px";
-    const nextHeight = Math.min(148, Math.max(38, el.scrollHeight));
-    el.style.height = `${nextHeight}px`;
-  }, [draft]);
-
   // Focus composer when tab becomes active and empty
   useEffect(() => {
     if (!open || !active) return;
-    if (turns.length === 0) {
-      const raf = requestAnimationFrame(() => textareaRef.current?.focus());
+    if (orderedRuns.length === 0) {
+      const raf = requestAnimationFrame(() => composerRef.current?.focus());
       return () => cancelAnimationFrame(raf);
     }
-  }, [open, active, boundChannelId]);
+  }, [open, active, boundChannelId, orderedRuns.length]);
 
   const handleStreamScroll = () => {
     const el = streamRef.current;
@@ -443,6 +630,46 @@ function TaskSideChatTabPane({
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     pinnedToBottomRef.current = distanceFromBottom <= 48;
   };
+
+  const handleLoadEarlier = useCallback(async () => {
+    if (!boundChannelId || loadingEarlier || !hasEarlier) return;
+    const beforeRunId = orderedRuns[0]?.id;
+    if (!beforeRunId) return;
+    setLoadingEarlier(true);
+    try {
+      const older = await invoke<Snapshot>("agent_snapshot", {
+        channelId: boundChannelId,
+        beforeRunId,
+      });
+      if (activeChannelIdRef.current !== boundChannelId) return;
+      setOlderHistory((prev) => ({
+        channelId: boundChannelId,
+        runs: [...(older.runs ?? []), ...(prev && prev.channelId === boundChannelId ? prev.runs : [])],
+        messages: [...(older.messages ?? []), ...(prev && prev.channelId === boundChannelId ? prev.messages : [])],
+        hasEarlier: Boolean(older.hasEarlier),
+      }));
+    } catch (failure) {
+      setError(errorText(failure, tr("加载更早记录失败。", "Failed to load earlier messages.")));
+    } finally {
+      setLoadingEarlier(false);
+    }
+  }, [boundChannelId, loadingEarlier, hasEarlier, orderedRuns, tr]);
+
+  const handleLoadRunLogs = useCallback((runId: string) => {
+    if (onLoadLogs) {
+      onLoadLogs(runId);
+      return;
+    }
+    void invoke<{ logs?: CliLogEntry[] } | CliLogEntry[]>("agent_workspace_rpc", {
+      method: "run_logs",
+      args: { runId, limit: 160 },
+    })
+      .then((res) => {
+        const list = Array.isArray(res) ? res : (res?.logs ?? []);
+        setLocalLogsByRun((prev) => ({ ...prev, [runId]: list }));
+      })
+      .catch(() => {});
+  }, [onLoadLogs]);
 
   const handleSelectPartner = useCallback(async (nextAgent: AgentProfile) => {
     setPartnerMenuOpen(false);
@@ -463,10 +690,10 @@ function TaskSideChatTabPane({
     setHistoryMenuOpen(false);
     setPartnerMenuOpen(false);
     setError("");
-    setDraft("");
+    setComposerDraft(emptyAgentDraft());
     onBindChannel(null);
-    requestAnimationFrame(() => textareaRef.current?.focus());
-  }, [onBindChannel]);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, [onBindChannel, setComposerDraft]);
 
   const handleResetSession = useCallback(async () => {
     if (!boundChannelId || !selectedAgent) return;
@@ -532,20 +759,88 @@ function TaskSideChatTabPane({
     return () => onRegisterHandle(tabKey, null);
   }, [tabKey, onRegisterHandle]);
 
-  const sendText = useCallback(async (rawText: string) => {
-    const text = rawText.trim();
-    if (!text || sending || runningRun) return;
+  const sendDraftPayload = useCallback(async (submission: AgentDraft) => {
+    if (sending || runningRun) return;
     if (!selectedAgent) {
       setError(tr("当前工作区暂无可用伙伴。", "No active partner available."));
       return;
     }
+
+    let activeCommand = submission.command ?? null;
+    const activeSkills = [...(submission.skills ?? [])];
+    let bodyText = submission.text;
+
+    if (!activeCommand && bodyText.trim().startsWith("/")) {
+      const parsed = parseLeadingSlashInput(bodyText, availableSkills, BUILTIN_SLASH_COMMANDS);
+      if (parsed?.kind === "builtin") {
+        if (parsed.command.id === "new") {
+          handleStartFresh();
+          return;
+        }
+        if (parsed.command.kind === "mode") {
+          if (!parsed.body && !parsed.command.allowEmptyBody && submission.attachments.length === 0) {
+            setComposerDraft((current) => ({
+              ...current,
+              text: "",
+              command: {
+                id: parsed.command.id,
+                label: parsed.command.label,
+                title: parsed.command.title,
+                placeholderHint: parsed.command.placeholderHint,
+                allowEmptyBody: parsed.command.allowEmptyBody,
+              },
+              requestId: crypto.randomUUID(),
+            }));
+            return;
+          }
+          activeCommand = {
+            id: parsed.command.id,
+            label: parsed.command.label,
+            title: parsed.command.title,
+            placeholderHint: parsed.command.placeholderHint,
+            allowEmptyBody: parsed.command.allowEmptyBody,
+          };
+          bodyText = parsed.body;
+        }
+      } else if (parsed?.kind === "skill") {
+        if (!activeSkills.some((s) => s.id === parsed.skill.id)) {
+          activeSkills.push({
+            id: parsed.skill.id,
+            name: parsed.skill.name,
+            description: parsed.skill.description,
+          });
+        }
+        if (!parsed.body && submission.attachments.length === 0) {
+          setComposerDraft((current) => ({
+            ...current,
+            text: "",
+            skills: activeSkills,
+            requestId: crypto.randomUUID(),
+          }));
+          return;
+        }
+        bodyText = parsed.body;
+      }
+    }
+
+    const composedText = composeComposerPrompt({
+      text: bodyText,
+      command: activeCommand,
+      skills: activeSkills,
+      contextRefs: submission.contextRefs,
+      browserSources: submission.attachments.map((att) => att.browserSource),
+    });
+
+    if (!composedText.trim() && submission.attachments.length === 0) return;
+
     setError("");
     setSending(true);
     pinnedToBottomRef.current = true;
     try {
       let targetChannelId = boundChannelId;
       if (!targetChannelId) {
-        const title = deriveSideChatTitleLocal(text, tr("侧边聊天", "Side Chat"));
+        const titleSource = bodyText.trim() || composedText.trim() || submission.attachments[0]?.name || "";
+        const title = deriveSideChatTitleLocal(titleSource, tr("侧边聊天", "Side Chat"));
         const created = await invoke<Channel>("agent_workspace_rpc", {
           method: "channel_create",
           args: {
@@ -562,15 +857,22 @@ function TaskSideChatTabPane({
         onUpsertChannel(created);
         onBindChannel(created.id, created.title);
       }
-      setDraft("");
+
+      const attachments = await encodeDraftAttachments(submission.attachments);
+      const rawMentions = extractMentionTokens(composedText, activeAgents);
+      const mentions = activeAgents.length > 0
+        ? rawMentions.filter((token) => Boolean(resolveMentionToken(activeAgents, token)))
+        : rawMentions;
+
+      setComposerDraft(emptyAgentDraft());
       await invoke("agent_send", {
         request: {
-          requestId: crypto.randomUUID(),
-          text,
-          attachments: [],
+          requestId: submission.requestId || crypto.randomUUID(),
+          text: composedText,
+          attachments,
           channelId: targetChannelId,
           agentId: selectedAgent.id,
-          mentions: [],
+          mentions,
         },
       });
       await loadSnapshot(targetChannelId, true);
@@ -583,15 +885,30 @@ function TaskSideChatTabPane({
     sending,
     runningRun,
     selectedAgent,
+    availableSkills,
     boundChannelId,
     matterOrgId,
     matterId,
     matterWorkspacePath,
+    activeAgents,
+    handleStartFresh,
+    handleResetSession,
     onUpsertChannel,
     onBindChannel,
+    setComposerDraft,
     loadSnapshot,
     tr,
   ]);
+
+  const sendPlainText = useCallback(async (rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean) return;
+    await sendDraftPayload({
+      ...emptyAgentDraft(),
+      requestId: crypto.randomUUID(),
+      text: clean,
+    });
+  }, [sendDraftPayload]);
 
   const handleStop = useCallback(async () => {
     if (!runningRun || stopping) return;
@@ -608,39 +925,17 @@ function TaskSideChatTabPane({
     }
   }, [runningRun, stopping, boundChannelId, loadSnapshot, tr]);
 
-  const handleToggleRunLogs = useCallback(async (runId: string) => {
-    const existing = expandedLogs[runId];
-    if (existing?.open) {
-      setExpandedLogs((prev) => ({ ...prev, [runId]: { ...existing, open: false } }));
-      return;
-    }
-    if (existing && existing.lines.length > 0) {
-      setExpandedLogs((prev) => ({ ...prev, [runId]: { ...existing, open: true } }));
-      return;
-    }
-    setExpandedLogs((prev) => ({ ...prev, [runId]: { open: true, loading: true, lines: [] } }));
+  const handleSearchWorkspaceFiles = useCallback(async (query: string): Promise<WorkspaceFileEntry[]> => {
     try {
-      const res = await invoke<{ logs?: Array<{ text?: string; stream?: string }> } | Array<{ text?: string }>>(
-        "agent_workspace_rpc",
-        { method: "run_logs", args: { runId, limit: 120 } },
-      );
-      const list = Array.isArray(res) ? res : (res?.logs ?? []);
-      const lines = list
-        .map((entry) => (typeof entry?.text === "string" ? entry.text.trimEnd() : ""))
-        .filter(Boolean);
-      setExpandedLogs((prev) => ({ ...prev, [runId]: { open: true, loading: false, lines } }));
-    } catch (failure) {
-      setExpandedLogs((prev) => ({
-        ...prev,
-        [runId]: {
-          open: true,
-          loading: false,
-          lines: [],
-          error: errorText(failure, tr("无法读取执行日志。", "Failed to load run logs.")),
-        },
-      }));
+      const res = await invoke<{ entries?: WorkspaceFileEntry[] }>("agent_workspace_rpc", {
+        method: "workspace_files_search",
+        args: { scope: "matter", taskId: matterId, query, limit: 16 },
+      });
+      return Array.isArray(res?.entries) ? res.entries : [];
+    } catch {
+      return [];
     }
-  }, [expandedLogs, tr]);
+  }, [matterId]);
 
   const handleCopyText = useCallback((msgId: string, text: string) => {
     void navigator.clipboard?.writeText(text).then(() => {
@@ -649,28 +944,23 @@ function TaskSideChatTabPane({
     }).catch(() => {});
   }, []);
 
-  const handleKeyDown = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-    if (ime.shouldIgnoreKeyDown(e)) return;
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      void sendText(draft);
-    }
-  };
-
   const quickStarters = useMemo(() => [
     tr("梳理当前任务进展与潜在风险", "Summarize current task progress & risks"),
     tr("帮我检查当前工作区改动", "Inspect current workspace changes"),
     tr("讨论一下更优的实现方案", "Brainstorm a better approach"),
   ], [tr]);
 
-  const elapsedSeconds = runningRun ? Math.max(0, Math.floor((Date.now() - runningRun.createdAt) / 1000)) : 0;
-  void elapsedTick;
+  const hasRuns = orderedRuns.length > 0;
 
   return (
-    <div className="pp-sidechat-pane" onClick={() => {
-      if (partnerMenuOpen) setPartnerMenuOpen(false);
-      if (historyMenuOpen) setHistoryMenuOpen(false);
-    }}>
+    <div
+      className="pp-sidechat-pane pp-chat-main agent-view"
+      data-compact-stream="true"
+      onClick={() => {
+        if (partnerMenuOpen) setPartnerMenuOpen(false);
+        if (historyMenuOpen) setHistoryMenuOpen(false);
+      }}
+    >
       {/* Top context bar: partner picker + attached task context + history */}
       <div className="pp-sidechat-bar">
         <div className="pp-sidechat-bar-left" onClick={(e) => e.stopPropagation()}>
@@ -774,6 +1064,9 @@ function TaskSideChatTabPane({
                     {channels.map((ch) => {
                       const chAgent = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
                       const isCurrent = ch.id === boundChannelId;
+                      const chPending = workspaceApprovals
+                        ? selectChannelPendingApprovals(workspaceApprovals, ch.id).length
+                        : 0;
                       return (
                         <div
                           key={ch.id}
@@ -792,7 +1085,11 @@ function TaskSideChatTabPane({
                             <span className="pp-sidechat-popover-copy">
                               <strong>{ch.title}</strong>
                               <small>
-                                {[chAgent?.name, formatRelativeDay(ch.lastActivityAt)].filter(Boolean).join(" · ")}
+                                {[
+                                  chPending > 0 ? tr("{count} 待确认", "{count} pending", { count: chPending }) : "",
+                                  chAgent?.name,
+                                  formatRelativeDay(ch.lastActivityAt),
+                                ].filter(Boolean).join(" · ")}
                               </small>
                             </span>
                           </button>
@@ -830,261 +1127,380 @@ function TaskSideChatTabPane({
         </div>
       </div>
 
-      {/* Stream body */}
-      <div ref={streamRef} className="pp-sidechat-stream" onScroll={handleStreamScroll}>
-        {loadingSnapshot && turns.length === 0 ? (
-          <div className="pp-sidechat-empty">
-            <span className="pp-sidechat-loading-hint">{tr("正在加载对话…", "Loading side chat…")}</span>
-          </div>
-        ) : turns.length === 0 ? (
-          <div className="pp-sidechat-empty">
-            {selectedAgent && (
-              <div className="pp-sidechat-empty-avatar">
-                <PartnerAvatar agent={selectedAgent} size="md" animated={false} />
-              </div>
-            )}
-            <div className="pp-sidechat-empty-title">
-              {selectedAgent
-                ? tr("与 {name} 侧边讨论", "Side chat with {name}", { name: selectedAgent.name })
-                : tr("侧边聊天", "Side Chat")}
+      {/* Main-chat-parity conversation stream */}
+      <div ref={streamRef} className="agent-history pp-sidechat-stream" onScroll={handleStreamScroll}>
+        <div className="agent-history-inner pp-sidechat-stream-inner">
+          {loadingSnapshot && !hasRuns ? (
+            <div className="pp-sidechat-empty">
+              <span className="pp-sidechat-loading-hint">{tr("正在加载对话…", "Loading side chat…")}</span>
             </div>
-            <p className="pp-sidechat-empty-desc">
-              {tr(
-                "独立于主任务流，不阻塞主任务执行；自动带入当前任务与工作区上下文，回答可一键引用回主任务或转为新任务。",
-                "Runs independently beside the main task without blocking it, with full task & workspace context. Quote replies back or spin off new tasks in one click.",
+          ) : !hasRuns ? (
+            <div className="pp-sidechat-empty">
+              {selectedAgent && (
+                <div className="pp-sidechat-empty-avatar">
+                  <PartnerAvatar agent={selectedAgent} size="md" animated={false} />
+                </div>
               )}
-            </p>
-            <div className="pp-sidechat-starters">
-              {quickStarters.map((starter) => (
-                <button
-                  key={starter}
-                  type="button"
-                  className="pp-sidechat-starter-chip"
-                  onClick={() => { void sendText(starter); }}
-                >
-                  {starter}
-                </button>
-              ))}
+              <div className="pp-sidechat-empty-title">
+                {selectedAgent
+                  ? tr("与 {name} 侧边讨论", "Side chat with {name}", { name: selectedAgent.name })
+                  : tr("侧边聊天", "Side Chat")}
+              </div>
+              <p className="pp-sidechat-empty-desc">
+                {tr(
+                  "独立于主任务流，不阻塞主任务执行；自动带入当前任务与工作区上下文，回答可一键引用回主任务或转为新任务。",
+                  "Runs independently beside the main task without blocking it, with full task & workspace context. Quote replies back or spin off new tasks in one click.",
+                )}
+              </p>
+              <div className="pp-sidechat-starters">
+                {quickStarters.map((starter) => (
+                  <button
+                    key={starter}
+                    type="button"
+                    className="pp-sidechat-starter-chip"
+                    onClick={() => { void sendPlainText(starter); }}
+                  >
+                    {starter}
+                  </button>
+                ))}
+              </div>
             </div>
-          </div>
-        ) : (
-          <div className="pp-sidechat-turns">
-            {turns.map(({ run, userMsg, assistantMsg, assistantText }) => {
-              const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? selectedAgent;
-              const isRunActive = run.status === "running";
-              const isRunFailed = run.status === "failed";
-              const isRunStopped = run.status === "stopped";
-              const logState = expandedLogs[run.id];
-              const copyKey = assistantMsg?.id ?? run.id;
-
-              return (
-                <div key={run.id} className="pp-sidechat-turn">
-                  {userMsg && (
-                    <div className="pp-sidechat-user-row">
-                      <div className="pp-sidechat-user-bubble" data-keyline-selectable="">
-                        {userMsg.text}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="pp-sidechat-assistant-row">
-                    <div className="pp-sidechat-assistant-head">
-                      {runAgent && <PartnerAvatar agent={runAgent} size="xs" animated={false} />}
-                      <span className="pp-sidechat-assistant-name">
-                        {runAgent?.name ?? tr("伙伴", "Partner")}
-                      </span>
-                      {isRunActive && (
-                        <span className="pp-sidechat-run-pill" data-state="running">
-                          {run.phase === "tool"
-                            ? tr("调用工具中", "Running tool")
-                            : tr("思考中", "Thinking")}
-                          {elapsedSeconds > 0 ? ` · ${elapsedSeconds}s` : ""}
-                        </span>
-                      )}
-                      {isRunStopped && (
-                        <span className="pp-sidechat-run-pill" data-state="stopped">
-                          {tr("已停止", "Stopped")}
-                        </span>
-                      )}
-                    </div>
-
-                    {assistantText ? (
-                      <div className="pp-sidechat-assistant-body" data-keyline-selectable="">
-                        <AgentMarkdown
-                          text={assistantText}
-                          incomplete={isRunActive}
-                          onOpenLink={onOpenLink}
-                        />
-                      </div>
-                    ) : isRunActive ? (
-                      <div className="pp-sidechat-thinking-placeholder">
-                        <span className="pp-sidechat-pulse-dot" aria-hidden="true" />
-                        <span>{tr("正在结合当前任务上下文思考…", "Thinking with task context…")}</span>
-                      </div>
-                    ) : null}
-
-                    {isRunFailed && (
-                      <div className="pp-sidechat-run-error" role="alert">
-                        <span>{run.error || tr("本轮执行失败。", "Turn failed.")}</span>
-                        {userMsg?.text && (
+          ) : (
+            <MatterReplyInteractionProvider
+              busy={sending || Boolean(runningRun)}
+              onSendPrompt={(prompt) => { void sendPlainText(prompt); }}
+              onPrefillPrompt={(prompt) => {
+                setComposerDraft((prev) => ({ ...prev, text: prompt, requestId: crypto.randomUUID() }));
+                requestAnimationFrame(() => composerRef.current?.focus());
+              }}
+            >
+              {hasEarlier && (
+                <div className="pp-sidechat-earlier-wrap">
+                  <button
+                    type="button"
+                    className="pp-text-link"
+                    disabled={loadingEarlier}
+                    onClick={() => { void handleLoadEarlier(); }}
+                  >
+                    {loadingEarlier ? tr("正在加载更早记录…", "Loading earlier…") : tr("加载更早对话", "Load earlier messages")}
+                  </button>
+                </div>
+              )}
+              {orderedRuns.map((run, runIdx, allRuns) => {
+                const runMessages = messagesByRun.get(run.id) ?? EMPTY_RUN_MESSAGES;
+                const runAgent = (run.agentId ? agentsById.get(run.agentId) : undefined) ?? selectedAgent;
+                const agentProvider = runAgent?.runtimeProviderId ? providersById.get(runAgent.runtimeProviderId) : undefined;
+                const runProvider = (run.runtimeProviderId ? providersById.get(run.runtimeProviderId) : undefined)
+                  ?? (agentProvider && (!run.runtimeKind || agentProvider.kind === run.runtimeKind) ? agentProvider : undefined);
+                const runLogs = logsByRun[run.id] ?? localLogsByRun[run.id];
+                const turnCopiedMsgId = copiedMsgId && runMessages.some((m) => m.id === copiedMsgId)
+                  ? copiedMsgId
+                  : null;
+                return (
+                  <ChatTurnRow
+                    key={run.id}
+                    run={run}
+                    runMessages={runMessages}
+                    runAgent={runAgent}
+                    runProvider={runProvider}
+                    runMatters={EMPTY_RUN_MATTERS}
+                    runDocs={EMPTY_RUN_DOCS}
+                    logs={runLogs}
+                    agents={activeAgents as AgentProfile[]}
+                    agentsById={agentsById}
+                    playbooks={playbooks as QuickAction[]}
+                    skills={availableSkills as ComposerSkillItem[]}
+                    copiedMsgId={turnCopiedMsgId}
+                    activeDocId={null}
+                    activeSidebarArtifactId={null}
+                    activeSidebarTaskId={null}
+                    currentExternalLink={undefined}
+                    currentExternalHeaderBadge={null}
+                    canManualSendToExternal={false}
+                    currentExternalBotLabel=""
+                    sentExternalMsgIds={EMPTY_SENT_EXTERNAL}
+                    guidanceMessageIds={secretGuidanceIdsByRun.get(run.id)}
+                    isHistorical={allRuns.length >= 16 && runIdx < allRuns.length - 8 && run.status !== "running"}
+                    isLatestRun={runIdx === allRuns.length - 1}
+                    canRecoverRun={
+                      runIdx === allRuns.length - 1
+                      && (run.status === "interrupted" || run.status === "failed")
+                      && !sending
+                      && !runningRun
+                      && pendingApprovals.length === 0
+                    }
+                    onRecoverRun={(failedRun, originalUserText) => {
+                      if (sending || Boolean(runningRun) || !boundChannelId) return;
+                      const status = failedRun.status === "failed" ? "failed" : "interrupted";
+                      const prompt = buildDirectChatResumePrompt(status, originalUserText);
+                      return sendPlainText(prompt);
+                    }}
+                    canEditResend={
+                      !sending
+                      && !runningRun
+                      && pendingApprovals.length === 0
+                      && run.status !== "running"
+                      && Boolean(boundChannelId)
+                    }
+                    subsequentTurnCount={Math.max(0, allRuns.length - 1 - runIdx)}
+                    onEditResend={async (targetRun, nextText) => {
+                      if (sending || Boolean(runningRun) || !boundChannelId) return;
+                      const trimmed = nextText.trim();
+                      if (!trimmed) return;
+                      await invoke("agent_workspace_rpc", {
+                        method: "channel_rewind_to_run",
+                        args: { channelId: boundChannelId, runId: targetRun.id },
+                      });
+                      await loadSnapshot(boundChannelId, true);
+                      await sendPlainText(trimmed);
+                    }}
+                    onOpenAgentById={() => {}}
+                    onOpenLink={onOpenLink}
+                    onCopyMessage={handleCopyText}
+                    onLoadLogs={handleLoadRunLogs}
+                    onPreviewArtifact={setPreviewArtifact}
+                    onPreviewToolImage={setPreviewToolImage}
+                    onOpenDocumentInSidebar={() => {}}
+                    onOpenMatterInSidebar={() => {}}
+                    onRequestExternalSend={() => {}}
+                    renderAssistantExtraActions={({ text }) => (
+                      text.trim() ? (
+                        <>
                           <button
                             type="button"
-                            className="pp-sidechat-retry-btn"
-                            onClick={() => { void sendText(userMsg.text); }}
+                            className="pp-sidechat-action-btn"
+                            onClick={() => {
+                              onReferenceToMainTask(
+                                formatReferenceQuote(runAgent?.name ?? tr("伙伴", "Partner"), text),
+                              );
+                            }}
                           >
-                            {tr("重试", "Retry")}
+                            {tr("引用回主任务", "Quote to Task")}
                           </button>
-                        )}
-                      </div>
-                    )}
-
-                    {logState?.open && (
-                      <div className="pp-sidechat-logs">
-                        {logState.loading ? (
-                          <div className="pp-sidechat-logs-hint">{tr("读取执行日志中…", "Loading execution logs…")}</div>
-                        ) : logState.error ? (
-                          <div className="pp-sidechat-logs-hint">{logState.error}</div>
-                        ) : logState.lines.length === 0 ? (
-                          <div className="pp-sidechat-logs-hint">{tr("本轮无额外工具日志。", "No tool logs for this turn.")}</div>
-                        ) : (
-                          <pre className="pp-sidechat-logs-pre">{logState.lines.slice(-60).join("\n")}</pre>
-                        )}
-                      </div>
-                    )}
-
-                    {!isRunActive && (assistantText.trim() || run.status === "completed") && (
-                      <div className="pp-sidechat-msg-actions">
-                        {assistantText.trim() && (
-                          <>
+                          {onCreateNewTask && (
                             <button
                               type="button"
                               className="pp-sidechat-action-btn"
                               onClick={() => {
-                                onReferenceToMainTask(
-                                  formatReferenceQuote(runAgent?.name ?? tr("伙伴", "Partner"), assistantText),
-                                );
+                                onCreateNewTask({
+                                  agentId: runAgent?.id,
+                                  text: text.trim(),
+                                  projectId: matterProjectId ?? undefined,
+                                  sourceMatterId: matterId,
+                                });
                               }}
                             >
-                              {tr("引用回主任务", "Quote to Task")}
+                              {tr("转为新任务", "New Task")}
                             </button>
-                            {onCreateNewTask && (
-                              <button
-                                type="button"
-                                className="pp-sidechat-action-btn"
-                                onClick={() => {
-                                  onCreateNewTask({
-                                    agentId: runAgent?.id,
-                                    text: assistantText.trim(),
-                                    projectId: matterProjectId ?? undefined,
-                                    sourceMatterId: matterId,
-                                  });
-                                }}
-                              >
-                                {tr("转为新任务", "New Task")}
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="pp-sidechat-action-btn"
-                              onClick={() => handleCopyText(copyKey, assistantText)}
-                            >
-                              {copiedMsgId === copyKey ? tr("已复制", "Copied") : tr("复制", "Copy")}
-                            </button>
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          className="pp-sidechat-action-btn pp-sidechat-action-muted"
-                          onClick={() => { void handleToggleRunLogs(run.id); }}
-                        >
-                          {logState?.open ? tr("收起过程", "Hide trace") : tr("查看过程", "Trace")}
-                        </button>
-                      </div>
+                          )}
+                        </>
+                      ) : null
                     )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
+                  />
+                );
+              })}
+            </MatterReplyInteractionProvider>
+          )}
+        </div>
       </div>
 
-      {/* Inline error & pending approvals */}
-      {error && (
-        <div className="pp-sidechat-error" role="alert">
-          <span>{error}</span>
-          <button type="button" onClick={() => setError("")} aria-label={tr("关闭提示", "Dismiss")}>×</button>
-        </div>
-      )}
-
-      {pendingApprovals.length > 0 && (
-        <ComposerApprovalDock
-          className="pp-sidechat-approval-dock"
-          approvals={pendingApprovals}
-          agentsById={new Map(agentsById)}
-          onResolve={async (id, status, chosenOptionId, note, extra) => {
-            const res = await onResolveApproval(id, status, chosenOptionId, note, extra);
-            if (boundChannelId) {
-              await loadSnapshot(boundChannelId, true);
-            }
-            return res;
-          }}
-          onSecretSubmitted={() => {
-            if (boundChannelId) void loadSnapshot(boundChannelId, true);
-          }}
-          onOpenLink={onOpenLink}
-          contextTitle={boundChannel?.title || matterTitle}
-          showAgentBadge
+      {/* Live docks — exact parity with main conversation */}
+      {boundChannelId && selectedAgent && (
+        <CapabilityDock
+          key={boundChannelId}
+          workspace={sideChatCapabilities}
+          onOpenTab={(tabId) => onOpenBrowserTab?.(tabId)}
         />
       )}
 
-      {/* Compact multiline composer */}
-      <div className="pp-sidechat-composer-wrap">
-        <div className="pp-sidechat-composer">
-          <textarea
-            ref={textareaRef}
-            className="pp-sidechat-textarea"
-            rows={1}
-            value={draft}
-            placeholder={selectedAgent
-              ? tr("向 {name} 提问，或围绕当前任务展开讨论…", "Ask {name} anything about this task…", { name: selectedAgent.name })
-              : tr("围绕当前任务随时提问或讨论…", "Ask anything about this task…")}
-            onChange={(e) => setDraft(e.target.value)}
-            onCompositionStart={ime.onCompositionStart}
-            onCompositionEnd={ime.onCompositionEnd}
-            onBlur={ime.onBlur}
-            onKeyDown={handleKeyDown}
+      {pendingApprovals.length > 0 && (
+        <div className="pp-sidechat-dock-wrap">
+          <ComposerApprovalDock
+            className="pp-sidechat-approval-dock"
+            approvals={pendingApprovals}
+            agentsById={agentsById}
+            focusedApprovalId={focusedApprovalId}
+            onConsumeFocusedApproval={onConsumeFocusedApproval}
+            onResolve={async (id, status, chosenOptionId, note, extra) => {
+              const res = await onResolveApproval(id, status, chosenOptionId, note, extra);
+              if (boundChannelId) {
+                await loadSnapshot(boundChannelId, true);
+              }
+              return res;
+            }}
+            onSecretSubmitted={() => {
+              if (boundChannelId) void loadSnapshot(boundChannelId, true);
+            }}
+            onOpenLink={onOpenLink}
+            contextTitle={boundChannel?.title || matterTitle}
+            showAgentBadge
           />
-          <div className="pp-sidechat-composer-foot">
-            <span className="pp-sidechat-composer-hint">
-              {tr("Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for newline")}
-            </span>
-            {runningRun ? (
-              <button
-                type="button"
-                className="pp-sidechat-send-btn pp-sidechat-stop-btn"
-                disabled={stopping}
-                aria-label={tr("停止生成", "Stop")}
-                title={tr("停止生成", "Stop")}
-                onClick={() => { void handleStop(); }}
-              >
-                <StopSquareGlyph />
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="pp-sidechat-send-btn"
-                disabled={sending || !draft.trim() || !selectedAgent}
-                aria-label={tr("发送", "Send")}
-                title={tr("发送", "Send")}
-                onClick={() => { void sendText(draft); }}
-              >
-                <SendArrowGlyph />
-              </button>
-            )}
-          </div>
         </div>
+      )}
+
+      {activeAsyncCommands.length > 0 && (
+        <div className="pp-sidechat-dock-wrap">
+          <ActiveAsyncCommandDock
+            commands={activeAsyncCommands}
+            partnerName={selectedAgent?.name}
+            onCancelCommand={async (jobId) => {
+              if (onCancelAsyncCommand) {
+                await onCancelAsyncCommand(jobId);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "async_command_cancel", args: { jobId } });
+              }
+              if (boundChannelId) await loadSnapshot(boundChannelId, true);
+            }}
+            onFetchStatus={onFetchAsyncCommandStatus
+              ?? ((jobId) => invoke<AsyncCommandInspectSnapshot | null>("agent_workspace_rpc", {
+                method: "async_command_status",
+                args: { jobId, tailChars: 4_000 },
+              }))}
+          />
+        </div>
+      )}
+
+      {activeWakeupWatches.length > 0 && (
+        <div className="pp-sidechat-dock-wrap">
+          <ActiveWakeupWatchDock
+            watches={activeWakeupWatches}
+            partnerName={selectedAgent?.name}
+            onCancelWatch={async (watchId) => {
+              if (onCancelWakeupWatch) {
+                await onCancelWakeupWatch(watchId);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "wakeup_watch_cancel", args: { watchId } });
+              }
+              if (boundChannelId) await loadSnapshot(boundChannelId, true);
+            }}
+            onCheckWatchNow={async (watchId) => {
+              const res = onCheckWakeupWatchNow
+                ? await onCheckWakeupWatchNow(watchId)
+                : await invoke<WakeupWatchCheckNowResponse | null>("agent_workspace_rpc", {
+                    method: "wakeup_watch_check_now",
+                    args: { watchId },
+                  });
+              if (boundChannelId) await loadSnapshot(boundChannelId, true);
+              return res;
+            }}
+            onTriggerWatchNow={async (watchId) => {
+              if (onTriggerWakeupWatchNow) {
+                await onTriggerWakeupWatchNow(watchId);
+              } else {
+                await invoke("agent_workspace_rpc", { method: "wakeup_watch_trigger_now", args: { watchId } });
+              }
+              if (boundChannelId) await loadSnapshot(boundChannelId, true);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Full Main-Chat Composer */}
+      <div className="pp-sidechat-composer-shell">
+        <IsolatedAgentComposer
+          composer={composerRef}
+          draftStore={composerDraftStore}
+          returnOrgId={matterOrgId}
+          currentAgentId={selectedAgent?.id}
+          browserScopeId={boundChannelId ? `channel:${boundChannelId}` : `task:${matterId}`}
+          mentionAgents={activeAgents as AgentProfile[]}
+          mentionPartnerMap={agentsById}
+          slashCommands={SIDECHAT_SLASH_COMMANDS}
+          playbooks={playbooks}
+          projects={projects}
+          activeProjectId={matterProjectId}
+          availableSkills={availableSkills}
+          mentionDocuments={mentionDocuments}
+          onSearchWorkspaceFiles={handleSearchWorkspaceFiles}
+          onExecuteSlashAction={async (cmd) => {
+            if (cmd.id === "new") {
+              handleStartFresh();
+            }
+          }}
+          onSelectPlaybook={(pb, rem) => {
+            const template = pb.promptTemplate ?? "";
+            if (!template) return;
+            const vars = extractPlaybookVariables(template);
+            const nextText = (vars.length === 1 && rem.trim()) || vars.length === 0
+              ? applyPlaybookVariables(template, {}, rem)
+              : (rem.trim() ? `${template}\n\n${rem.trim()}` : template);
+            setComposerDraft((current) => ({
+              ...current,
+              text: nextText,
+              requestId: crypto.randomUUID(),
+            }));
+          }}
+          onOpenLink={onOpenLink}
+          label={tr("侧边聊天消息", "Side chat message")}
+          placeholder={
+            !runningRun && activeAsyncCommands.some((c) => c.wakeOnComplete)
+              ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", {
+                  partner: selectedAgent?.name ?? tr("伙伴", "Partner"),
+                })
+              : selectedAgent
+                ? tr("向 {name} 提问，输入 / 唤起指令，@ 引用伙伴与文件…", "Ask {name} anything — / for commands, @ for partners & files…", { name: selectedAgent.name })
+                : tr("围绕当前任务随时提问或讨论…", "Ask anything about this task…")
+          }
+          pending={sending}
+          available={Boolean(selectedAgent && !sending && !runningRun)}
+          notice={error || undefined}
+          onDismissNotice={() => setError("")}
+          showStop={Boolean(runningRun)}
+          onSubmit={sendDraftPayload}
+          onOpenTask={() => {}}
+          onOpenMessage={() => {}}
+          runActions={runningRun ? (
+            <Tooltip
+              content={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
+              placement="up"
+              renderAnchor={(props) => (
+                <Button
+                  {...props}
+                  variant="filled"
+                  iconOnly
+                  disabled={stopping}
+                  aria-label={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
+                  onClick={() => { void handleStop(); }}
+                >
+                  <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                    <rect x="4" y="4" width="8" height="8" rx="1.5" />
+                  </svg>
+                </Button>
+              )}
+            />
+          ) : undefined}
+        />
       </div>
+
+      {/* Artifact & Tool Image Preview Modals */}
+      {previewArtifact && (
+        <Modal
+          open
+          className="agent-form-modal agent-preview-modal"
+          title={previewArtifact.name}
+          onCancel={() => setPreviewArtifact(null)}
+        >
+          <AgentArtifactPreview
+            artifact={previewArtifact}
+            onClose={() => setPreviewArtifact(null)}
+            onOpenLink={onOpenLink}
+          />
+        </Modal>
+      )}
+      {previewToolImage && (
+        <Modal
+          open
+          className="agent-form-modal agent-preview-modal"
+          title={previewToolImage.name}
+          onCancel={() => setPreviewToolImage(null)}
+        >
+          <ToolImagePreview
+            target={previewToolImage}
+            onClose={() => setPreviewToolImage(null)}
+            onOpenLink={onOpenLink}
+          />
+        </Modal>
+      )}
     </div>
   );
 }
@@ -1105,8 +1521,24 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     ownerAgentId,
     agents,
     agentsById,
+    runtimeProviders = [],
+    projects = [],
+    playbooks = [],
+    availableSkills = [],
+    mentionDocuments = [],
+    approvals,
+    logsByRun = {},
+    focusedApprovalId,
+    onConsumeFocusedApproval,
+    onLoadLogs,
     onOpenLink,
+    onOpenBrowserTab,
     onResolveApproval,
+    onCancelAsyncCommand,
+    onFetchAsyncCommandStatus,
+    onCancelWakeupWatch,
+    onCheckWakeupWatchNow,
+    onTriggerWakeupWatchNow,
     onBindSideChatTab,
     onReferenceToMainTask,
     onCreateNewTask,
@@ -1120,6 +1552,11 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
   const activeAgents = useMemo(
     () => agents.filter((a) => !a.archived && (!matterOrgId || !a.orgId || a.orgId === matterOrgId)),
     [agents, matterOrgId],
+  );
+  const mutableAgentsById = useMemo(() => new Map(agentsById), [agentsById]);
+  const providersById = useMemo(
+    () => new Map(runtimeProviders.map((p) => [p.id, p])),
+    [runtimeProviders],
   );
 
   const refreshChannels = useCallback(() => {
@@ -1218,11 +1655,14 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
       },
       resolveTabStatusDot: (tab) => {
         const meta = tabMetaById[tab.id];
-        if (!meta) return undefined;
-        if (meta.pendingApprovalCount > 0) {
+        const chId = tab.sideChatChannelId ?? meta?.channelId;
+        const livePendingCount = chId && approvals
+          ? selectChannelPendingApprovals(approvals, chId).length
+          : (meta?.pendingApprovalCount ?? 0);
+        if (livePendingCount > 0) {
           return { tone: "warn", label: tr("侧边聊天等待确认", "Side chat needs confirmation") };
         }
-        if (meta.isRunning) {
+        if (meta?.isRunning) {
           return { tone: "busy", label: tr("侧边聊天回复中", "Side chat responding") };
         }
         return undefined;
@@ -1258,7 +1698,17 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
             matterWorkspacePath={matterWorkspacePath}
             ownerAgentId={ownerAgentId}
             activeAgents={activeAgents}
-            agentsById={agentsById}
+            agentsById={mutableAgentsById}
+            providersById={providersById}
+            projects={projects}
+            playbooks={playbooks}
+            availableSkills={availableSkills}
+            mentionDocuments={mentionDocuments}
+            workspaceApprovals={approvals}
+            logsByRun={logsByRun}
+            focusedApprovalId={focusedApprovalId}
+            onConsumeFocusedApproval={onConsumeFocusedApproval}
+            onLoadLogs={onLoadLogs}
             channels={channels}
             onUpsertChannel={handleUpsertChannel}
             onRemoveChannel={handleRemoveChannel}
@@ -1271,7 +1721,13 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
             onReportMeta={handleReportMeta}
             onRegisterHandle={handleRegisterHandle}
             onOpenLink={onOpenLink}
+            onOpenBrowserTab={onOpenBrowserTab}
             onResolveApproval={onResolveApproval}
+            onCancelAsyncCommand={onCancelAsyncCommand}
+            onFetchAsyncCommandStatus={onFetchAsyncCommandStatus}
+            onCancelWakeupWatch={onCancelWakeupWatch}
+            onCheckWakeupWatchNow={onCheckWakeupWatchNow}
+            onTriggerWakeupWatchNow={onTriggerWakeupWatchNow}
             onReferenceToMainTask={onReferenceToMainTask}
             onCreateNewTask={onCreateNewTask}
           />
@@ -1289,6 +1745,17 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     ownerAgentId,
     activeAgents,
     agentsById,
+    mutableAgentsById,
+    providersById,
+    projects,
+    playbooks,
+    availableSkills,
+    mentionDocuments,
+    approvals,
+    logsByRun,
+    focusedApprovalId,
+    onConsumeFocusedApproval,
+    onLoadLogs,
     channels,
     channelsById,
     tabMetaById,
@@ -1299,7 +1766,13 @@ export function useTaskSideChatExtension(options: UseTaskSideChatExtensionOption
     handleReportMeta,
     handleRegisterHandle,
     onOpenLink,
+    onOpenBrowserTab,
     onResolveApproval,
+    onCancelAsyncCommand,
+    onFetchAsyncCommandStatus,
+    onCancelWakeupWatch,
+    onCheckWakeupWatchNow,
+    onTriggerWakeupWatchNow,
     onReferenceToMainTask,
     onCreateNewTask,
     tr,

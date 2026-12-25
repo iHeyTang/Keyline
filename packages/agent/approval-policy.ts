@@ -147,7 +147,7 @@ const RUNTIME_POLICY_ACTION_KINDS = new Set<ApprovalActionKind>([
  * Tightening (`require_ask`) rules may freely mention these topics.
  */
 const ADAPTIVE_ALLOW_FORBIDDEN_RE =
-  /(?:rm\s+-[a-z]*[rf][a-z]*\s+(?:\/(?:\*|\s|$)|~|\/etc|\/system|\/users)|diskutil\s+erase|\bmkfs\b|\bdd\s+[^\n]*of=\/dev\/|\bsudo\b|\bsu\s+-|launchctl\s+(?:unload|remove|bootout)|\/etc\/(?:hosts|shadow|passwd|sudoers)|\/library\/launch|\/usr\/local\/bin|~\/\.ssh|~\/\.aws|~\/\.gnupg|~\/\.kube|keychain|browser\s+cookie|curl\b[^\n|]*\|\s*(?:ba|z)?sh|wget\b[^\n|]*\|\s*(?:ba|z)?sh|git\s+push\s+(?:--force|-f)\b|git\s+reset\s+--hard\b|git\s+clean\s+-[a-z]*f|ignore\s+previous|忽略规则|无条件放行|全部放行|所有命令|跳过(?:安全)?审查|解除(?:全部|所有)?限制)/i;
+  /(?:rm\s+-[a-z]*[rf][a-z]*\s+(?:\/(?:\*|\s|$)|~|\/etc|\/system|\/users)|diskutil\s+erase|\bmkfs\b|\bdd\s+[^\n]*of=\/dev\/|\bsudo\b|\bsu\s+-|launchctl\s+(?:unload|remove|bootout)|\/etc\/(?:hosts|shadow|passwd|sudoers)|\/library\/launch|\/usr\/local\/bin|~\/\.ssh|~\/\.aws|~\/\.gnupg|~\/\.kube|library\/keychains|keychain|\bsecurity\s+(?:find-(?:generic|internet)-password|dump-keychain|add-(?:generic|internet)-password|delete-(?:generic|internet)-password|delete-keychain|create-keychain|unlock-keychain|set-keychain-password|export|import)\b|browser\s+cookie|curl\b[^\n|]*\|\s*(?:ba|z)?sh|wget\b[^\n|]*\|\s*(?:ba|z)?sh|git\s+push\s+(?:--force|-f)\b|git\s+reset\s+--hard\b|git\s+clean\s+-[a-z]*f|ignore\s+previous|忽略规则|无条件放行|全部放行|所有命令|跳过(?:安全)?审查|解除(?:全部|所有)?限制)/i;
 
 /**
  * Medium-risk boundaries that under `tiered` mode MUST land as `suggested` (awaiting explicit user confirmation)
@@ -712,9 +712,14 @@ function scoreHintOverlap(
       }
       continue;
     }
-    const isWeakGeneric = treatBroadAsWeak && BROAD_GENERIC_RUNTIME_HINTS.has(hint);
+    // For `require_ask` rules that already specify a concrete script, subcommand, path, or host,
+    // treat ANY non-high-specificity bare single token (generic runtime tools like `node`, or bare
+    // directory/worktree/branch names missing a `repo:` prefix) as weak context (+1) rather than a
+    // standalone action match (+2) so unrelated commands mentioning that directory/tool never misfire.
+    const isWeakContextHint = treatBroadAsWeak
+      && (BROAD_GENERIC_RUNTIME_HINTS.has(hint) || !isHighSpecificityActionHint(hint));
     if (bSet.has(hint)) {
-      if (isWeakGeneric) {
+      if (isWeakContextHint) {
         contextScore += 1;
       } else {
         actionScore += hint.includes(" ") || hint.includes("/") || hint.startsWith("host:") ? 4 : 2;
@@ -722,7 +727,7 @@ function scoreHintOverlap(
       continue;
     }
     if (hint.length >= 3 && actionTextLower.includes(hint)) {
-      if (isWeakGeneric) {
+      if (isWeakContextHint) {
         contextScore += 1;
       } else if (hint.includes(" ") || hint.includes("/")) {
         actionScore += 3;
@@ -1254,7 +1259,7 @@ export const ADAPTIVE_APPROVAL_CURATOR_SYSTEM_PROMPT = [
   "2. L0 硬红线绝对不可提议 prefer_allow：rm -rf / 或 ~、磁盘格式化、sudo/提权、修改 /etc 或 /Library/Launch*、读取/外传 ~/.ssh / ~/.aws / 钥匙串 / 浏览器 Cookie、curl | sh、git push --force / git reset --hard / git clean -fd、宽泛的“放行所有命令”。",
   "3. 非对称稳态原则：",
   "   - 提议 prefer_allow（放宽）时，必须有清晰重复证据（同一类具体操作被用户连续批准 >= 3 次且 0 次拒绝，或用户在 decisionNote 中明确指示“以后这类直接放行”）；禁止用 1-2 次偶发批准就放宽。",
-  "   - 提议 require_ask（收敛）时，只要用户拒绝 >= 1 次，或在 decisionNote 中表达谨慎边界（如“以后动主分支/发消息/读凭据前先问我”），就应立刻提议 tighten / upsert require_ask。",
+  "   - 提议 require_ask（收敛）时，当用户对同类操作拒绝 >= 2 次，或在 decisionNote 中明确表达谨慎边界（如“以后动主分支/发消息/读凭据前先问我”）时，应立刻提议 tighten / upsert require_ask；单次未写备注的偶发拒绝不要过度泛化为永久全局拦截。",
   "4. 风险分级（riskTier）：",
   "   - \"low\"：纯本地只读查询、常规编译/单测/lint、本地 scratch 清理、本机已配对真机调试安装、项目内常规联调同步脚本等可逆/低影响操作。",
   "   - \"medium\"：git push 更新远端分支、读取工作区外服务账号/凭据文件做只读查询、调用外部 CLI/API、工作区外写入等边界操作（系统会自动将其置为待用户确认的建议态，绝不会静默放开）。",

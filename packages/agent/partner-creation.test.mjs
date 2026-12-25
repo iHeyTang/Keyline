@@ -150,7 +150,7 @@ test("cannot bypass login, quota exhaustion or removal of a selected Keyline mod
   assert.equal(store.workspace.listAgents(false, orgId).length, 0);
   engine.keylineAI.quota = async () => ({ modelCatalog: catalog, windows: [{status:"limit_reached"}] });
   const limit = await wait(await action(stale, "retry"), "blocked");
-  assert.match(limit.partnerCreation.issue, /额度/);
+  assert.match(limit.partnerCreation.issue, /余额/);
   engine.keylineAI.quota = quota;
   const revised = await wait(await action(limit, "retry"), "draft");
   const saved = await action(revised, "confirm");

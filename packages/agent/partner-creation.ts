@@ -447,7 +447,8 @@ export class PartnerCreationService {
       if (provider) {
         patch.runtimeProviderId = assertText(provider, "执行引擎", 96);
         patch.runtimeSource = "manual";
-        patch.model = stringOption(args.model);
+        const rawModel = stringOption(args.model);
+        patch.model = rawModel && rawModel !== "__auto__" ? rawModel : undefined;
         patch.pinProviderSlot = args.pinProviderSlot === true;
       }
       if (args.draft && draft) {
@@ -522,10 +523,11 @@ export class PartnerCreationService {
         }
         const runtimeProviderId = current.runtimeProviderId!;
         if (!store.workspace.findProvider(runtimeProviderId)?.available) throw new Error("执行引擎当前不可用。");
+        const cleanModel = current.model && current.model !== "__auto__" ? current.model : undefined;
         const result = store.workspace.upsertAgent({
           orgId, name: draft.name, roleTitle: draft.roleTitle, description: draft.description,
           runtimeProviderId, runtimeOverride: {
-            ...(current.model ? { model: current.model } : {}),
+            ...(cleanModel ? { model: cleanModel } : {}),
             ...(current.pinProviderSlot ? { pinProviderSlot: true } : {}),
           },
           systemPrompt: draft.systemPrompt, defaultCwd: draft.defaultCwd || undefined,
@@ -536,7 +538,8 @@ export class PartnerCreationService {
         });
         const read = store.workspace.getAgent(result.id);
         if (read.orgId !== orgId || read.name !== draft.name || read.runtimeProviderId !== runtimeProviderId ||
-          read.runtimeOverride?.model !== current.model || Boolean(read.runtimeOverride?.pinProviderSlot) !== Boolean(current.pinProviderSlot) ||
+          read.runtimeOverride?.model !== cleanModel ||
+          Boolean(read.runtimeOverride?.pinProviderSlot) !== Boolean(current.pinProviderSlot) ||
           read.description !== draft.description || read.systemPrompt !== draft.systemPrompt ||
           read.workspacePolicy !== draft.workspacePolicy ||
           (read.defaultCwd ?? "") !== (assertOptionalPath(draft.defaultCwd, "工作目录") ?? "")) {

@@ -15,7 +15,7 @@ html[data-web-shell="true"] #root {
   overflow: hidden;
   background: var(--pp-window-bg, var(--keyline-surface-canvas, #ffffff));
   color: var(--keyline-text-primary, #18191c);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -510,7 +510,7 @@ html[data-web-shell="true"][data-keyline-appearance="dark"] #root {
 }
 
 .kl-web-handoff-input {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, "Cascadia Mono", Consolas, monospace;
   letter-spacing: 0.08em;
   font-weight: 620;
 }

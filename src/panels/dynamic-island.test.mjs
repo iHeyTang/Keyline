@@ -9,11 +9,14 @@ import {
   convertPluginAlertToIslandAlert,
   convertSystemNotificationToIslandAlert,
   defaultDynamicIslandLayout,
+  estimateCompactWingWidth,
   formatIslandElapsedCompact,
+  orderQuotaRingsForIsland,
   reconcileIslandLayout,
   reorderIslandWidgets,
   resolveCompactPillSyncPayload,
   resolveCompactPresentation,
+  resolveCompactQuotaFocus,
   resolveIslandBarHeight,
   resolveIslandStageGeometry,
   resolveIslandWindowSize,
@@ -430,23 +433,295 @@ test("formatIslandElapsedCompact, shouldAutoExpandOnHover, and resolveCompactPil
   assert.equal(sync.barHeight, 25);
   assert.equal(sync.leftTone, 2); // accent
   assert.equal(sync.rightTone, 1); // ok
+  assert.equal(sync.rightIconKey, "codex");
+  assert.equal(sync.rightLabel, "Codex");
   assert.equal(sync.rightText, "85%");
   assert.equal(sync.rightPercent, 85);
+
+  // Scheme B (engine icon + 12pt mini ring + %) stays compact while reserving clean notch clearance
+  const leftMin = estimateCompactWingWidth(presentation.left);
+  const rightMin = estimateCompactWingWidth(presentation.right);
+  assert.ok(rightMin >= 70 && rightMin <= 84, `Expected Scheme B right wing width in 70..84px for icon + ring + 85%, got ${rightMin}`);
+  // Text-only fallback (no engine icon, e.g. plugin ring widget) still reserves full text label width
+  const textFallbackMin = estimateCompactWingWidth([
+    { key: "plugin:p:ring", title: "Demo", kind: "ring", label: "Codex", value: "85%", percent: 85, tone: "ok" },
+  ]);
+  assert.ok(textFallbackMin >= 85, `Expected text-label fallback wing width >= 85px, got ${textFallbackMin}`);
+  assert.ok(rightMin < textFallbackMin, "Scheme B icon + ring must be more compact than ring + text label");
+
+  // Non-metered engine (e.g. DeepSeek Ready / Claude Max) also carries rightIconKey with rightPercent = -1
+  const nonMeteredBuiltins = buildBuiltinIslandWidgets({
+    liveProgressCount: 0,
+    urgentCount: 0,
+    topQuotaRing: {
+      providerId: "rt:dsh",
+      provider: { id: "rt:dsh", name: "DeepSeek Harness", preset: "dsh", kind: "cli_process", command: "dsh", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+      shortName: "DeepSeek",
+      pillLabel: "DS",
+      valueText: "就绪",
+      tone: "ok",
+      detail: "DeepSeek · 已就绪",
+      isAvailable: true,
+    },
+  });
+  const nonMeteredPres = resolveCompactPresentation(defaultDynamicIslandLayout(), nonMeteredBuiltins, []);
+  const nonMeteredSync = resolveCompactPillSyncPayload({
+    presentation: nonMeteredPres,
+    collapsedShellWidth: 204,
+    barHeight: 24,
+  });
+  assert.equal(nonMeteredSync.rightIconKey, "dsh");
+  assert.equal(nonMeteredSync.rightPercent, -1);
+  assert.equal(nonMeteredSync.rightText, "就绪");
+
+  // Plugin metric pinned alone on right wing emits empty rightIconKey so native pill uses text label fallback
+  const pluginOnlySync = resolveCompactPillSyncPayload({
+    presentation: {
+      left: presentation.left,
+      right: [{ key: "plugin:wt:status", title: "Worktree", kind: "metric", label: "WT", value: "3", tone: "ok" }],
+      peekAlert: null,
+      overflowAlertCount: 0,
+    },
+    collapsedShellWidth: 204,
+    barHeight: 24,
+  });
+  assert.equal(pluginOnlySync.rightIconKey, "");
+  assert.equal(pluginOnlySync.rightLabel, "WT");
+  assert.equal(pluginOnlySync.rightText, "3");
+
+  const notchedWithLabel = resolveIslandStageGeometry({
+    mode: "collapsed",
+    metrics: {
+      hasNotch: true,
+      notchWidth: 196,
+      notchHeight: 37,
+      menuBarHeight: 37,
+      screenWidth: 1512,
+      screenHeight: 982,
+      scale: 2,
+    },
+    expandedWidth: 520,
+    expandedContentHeight: 300,
+    leftIndicatorCount: presentation.left.length,
+    rightIndicatorCount: presentation.right.length,
+    leftWingMinWidth: leftMin,
+    rightWingMinWidth: rightMin,
+  });
+  const eachWing = (notchedWithLabel.collapsedShellWidth - 196) / 2;
+  assert.ok(eachWing >= rightMin - 1, `Expected notch wing (${eachWing}px) to fit estimated width (${rightMin}px)`);
+});
+
+test("summarizeRuntimeQuotaRings and resolveCompactQuotaFocus dynamically track active/consumed engines, multi-pool models, and manual pin", () => {
+  const now = 1_750_000_000_000;
+  const providers = [
+    { id: "rt:keyline", name: "Keyline AI", preset: "keyline", kind: "acp_local", command: "builtin:keyline", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+    { id: "rt:codex", name: "Codex CLI", preset: "codex", kind: "cli_process", command: "codex", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+    { id: "rt:agy", name: "Antigravity", preset: "agy", kind: "cli_process", command: "agy", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+  ];
+  const quotas = [
+    {
+      providerId: "rt:keyline",
+      preset: "keyline",
+      billingMode: "subscription",
+      windows: [{ id: "kl-month", label: "月度", usedPercent: 0, remainingPercent: 100, status: "ok" }],
+      localUsage: { providerId: "rt:keyline", todayRuns: 0, monthRuns: 0, todayInputTokens: 0, todayOutputTokens: 0, todayEstimatedCostUsd: 0, monthInputTokens: 0, monthOutputTokens: 0, monthEstimatedCostUsd: 0 },
+    },
+    {
+      providerId: "rt:codex",
+      preset: "codex",
+      billingMode: "subscription",
+      windows: [{ id: "codex-5h", label: "5 小时窗口", usedPercent: 58, remainingPercent: 42, status: "ok" }],
+      localUsage: { providerId: "rt:codex", todayRuns: 4, monthRuns: 20, todayInputTokens: 0, todayOutputTokens: 0, todayEstimatedCostUsd: 0, monthInputTokens: 0, monthOutputTokens: 0, monthEstimatedCostUsd: 0, lastUsedAt: now - 10 * 60_000 },
+    },
+    {
+      providerId: "rt:agy",
+      preset: "agy",
+      billingMode: "subscription",
+      windows: [
+        { id: "g-5h", group: "Gemini", label: "Gemini · 5 小时", usedPercent: 38, remainingPercent: 62, status: "ok" },
+        { id: "c-5h", group: "Claude/GPT", label: "Claude/GPT · 5 小时", usedPercent: 0, remainingPercent: 100, status: "ok" },
+      ],
+      localUsage: { providerId: "rt:agy", todayRuns: 1, monthRuns: 8, todayInputTokens: 0, todayOutputTokens: 0, todayEstimatedCostUsd: 0, monthInputTokens: 0, monthOutputTokens: 0, monthEstimatedCostUsd: 0, lastUsedAt: now - 3 * 60_000 },
+    },
+  ];
+
+  // Multi-pool AGY with Gemini consumed (62%) & Claude/GPT untouched (100%) must NOT hide behind 100%
+  const baseRings = summarizeRuntimeQuotaRings(providers, quotas, 6);
+  const agyIdle = baseRings.find((r) => r.providerId === "rt:agy");
+  assert.equal(agyIdle?.percent, 62);
+  assert.equal(agyIdle?.valueText, "62%");
+  assert.equal(agyIdle?.activeGroupLabel, "Gemini");
+
+  // When an active run uses a Claude model on AGY, match that exact pool (100%)
+  const claudeActiveRings = summarizeRuntimeQuotaRings(providers, quotas, 6, [], {
+    activeModelsByProvider: { "rt:agy": "claude-opus-4-6" },
+  });
+  const agyClaude = claudeActiveRings.find((r) => r.providerId === "rt:agy");
+  assert.equal(agyClaude?.percent, 100);
+  assert.equal(agyClaude?.activeGroupLabel, "Claude/GPT");
+
+  // Tier 2 (live_run): actively running Codex (42%) beats idle Keyline AI (100%) and more-recent AGY (62%)
+  const liveFocus = resolveCompactQuotaFocus({
+    rings: baseRings,
+    liveSignals: [{ providerId: "rt:codex", model: "gpt-5.4", startedAt: now - 5_000 }],
+    providers,
+    nowMs: now,
+  });
+  assert.equal(liveFocus.source, "live_run");
+  assert.equal(liveFocus.ring?.providerId, "rt:codex");
+  assert.equal(liveFocus.ring?.valueText, "42%");
+
+  // Tier 2 concurrent runs: picks tightest remaining metered engine (Codex 42% < AGY 62%)
+  const concurrentFocus = resolveCompactQuotaFocus({
+    rings: baseRings,
+    liveSignals: [
+      { providerId: "rt:agy", startedAt: now - 1_000 },
+      { providerId: "rt:codex", startedAt: now - 5_000 },
+    ],
+    providers,
+    nowMs: now,
+  });
+  assert.equal(concurrentFocus.source, "live_run");
+  assert.equal(concurrentFocus.ring?.providerId, "rt:codex");
+
+  // Tier 3 (recent_usage): idle after runs -> follows most recently used engine (AGY 3 min ago > Codex 10 min ago), NOT idle 100% Keyline AI
+  const recentFocus = resolveCompactQuotaFocus({
+    rings: baseRings,
+    providers,
+    nowMs: now,
+  });
+  assert.equal(recentFocus.source, "recent_usage");
+  assert.equal(recentFocus.ring?.providerId, "rt:agy");
+  assert.equal(recentFocus.ring?.valueText, "62%");
+
+  // Tier 1 (pinned): explicit pin overrides live runs and recent usage
+  const pinnedFocus = resolveCompactQuotaFocus({
+    rings: baseRings,
+    pinnedQuotaProviderId: "rt:keyline",
+    liveSignals: [{ providerId: "rt:codex", startedAt: now }],
+    providers,
+    nowMs: now,
+  });
+  assert.equal(pinnedFocus.source, "pinned");
+  assert.equal(pinnedFocus.pinned, true);
+  assert.equal(pinnedFocus.ring?.providerId, "rt:keyline");
+
+  // Invalid/removed pinned provider gracefully falls back to automatic focus
+  const stalePinFocus = resolveCompactQuotaFocus({
+    rings: baseRings,
+    pinnedQuotaProviderId: "rt:removed",
+    providers,
+    nowMs: now,
+  });
+  assert.equal(stalePinFocus.pinned, false);
+  assert.equal(stalePinFocus.ring?.providerId, "rt:agy");
+
+  // Expanded Bento ordering places focused engine first
+  const ordered = orderQuotaRingsForIsland(baseRings, liveFocus);
+  assert.equal(ordered[0]?.providerId, "rt:codex");
+
+  // Tier 4 (lowest_quota): when Keyline has zero local usage (e.g. consumed in external terminal), picks lowest < 100% instead of 100%
+  const externalUsageQuotas = quotas.map((q) => ({
+    ...q,
+    localUsage: { ...q.localUsage, todayRuns: 0, lastUsedAt: undefined },
+  }));
+  const extRings = summarizeRuntimeQuotaRings(providers, externalUsageQuotas, 6);
+  const extFocus = resolveCompactQuotaFocus({ rings: extRings, providers, nowMs: now });
+  assert.equal(extFocus.source, "lowest_quota");
+  assert.equal(extFocus.ring?.providerId, "rt:codex");
+  assert.equal(extFocus.ring?.valueText, "42%");
+
+  // Tier 5 (primary_agent): when all metered engines are 100% and idle, picks the engine bound to active partners
+  const allFullQuotas = externalUsageQuotas.map((q) => ({
+    ...q,
+    windows: q.windows.map((w) => ({ ...w, usedPercent: 0, remainingPercent: 100, status: "ok" })),
+  }));
+  const fullRings = summarizeRuntimeQuotaRings(providers, allFullQuotas, 6);
+  const agentFocus = resolveCompactQuotaFocus({
+    rings: fullRings,
+    agentProviderIds: ["rt:codex", "rt:codex", "rt:agy"],
+    providers,
+    nowMs: now,
+  });
+  assert.equal(agentFocus.source, "primary_agent");
+  assert.equal(agentFocus.ring?.providerId, "rt:codex");
+
+  // With >6 configured engines, passing full provider count preserves a 7th consumed/pinned engine for focus & puts it first
+  const sevenProviders = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      id: `rt:idle-${i}`,
+      name: `Idle ${i}`,
+      preset: `idle-${i}`,
+      kind: "cli_process",
+      command: `idle-${i}`,
+      config: {},
+      available: true,
+      createdAt: 1,
+      updatedAt: 1,
+    })),
+    { id: "rt:active-7", name: "Codex", preset: "codex", kind: "cli_process", command: "codex", config: {}, available: true, createdAt: 1, updatedAt: 1 },
+  ];
+  const sevenQuotas = [
+    ...Array.from({ length: 6 }, (_, i) => ({
+      providerId: `rt:idle-${i}`,
+      preset: `idle-${i}`,
+      billingMode: "subscription",
+      windows: [{ id: `w-${i}`, label: "5h", usedPercent: 0, remainingPercent: 100, status: "ok" }],
+    })),
+    {
+      providerId: "rt:active-7",
+      preset: "codex",
+      billingMode: "subscription",
+      windows: [{ id: "w-7", label: "5h", usedPercent: 65, remainingPercent: 35, status: "ok" }],
+    },
+  ];
+  const allSevenRings = summarizeRuntimeQuotaRings(sevenProviders, sevenQuotas, Math.max(12, sevenProviders.length));
+  const sevenFocus = resolveCompactQuotaFocus({ rings: allSevenRings, providers: sevenProviders, nowMs: now });
+  assert.equal(sevenFocus.source, "lowest_quota");
+  assert.equal(sevenFocus.ring?.providerId, "rt:active-7");
+  assert.equal(orderQuotaRingsForIsland(allSevenRings, sevenFocus)[0]?.providerId, "rt:active-7");
 });
 
 test("DynamicIslandWindow and CSS support passive hover without window focus, zero-resize two-window sync, Bento quota board, and clean approval styling", () => {
   const tsx = fs.readFileSync(new URL("./DynamicIslandWindow.tsx", import.meta.url), "utf8");
   const css = fs.readFileSync(new URL("./dynamic-island.css", import.meta.url), "utf8");
   const objc = fs.readFileSync(new URL("../../src-tauri/src/platform/macos/island.m", import.meta.url), "utf8");
+  const buildRs = fs.readFileSync(new URL("../../src-tauri/build.rs", import.meta.url), "utf8");
 
   assert.match(objc, /NSWindowAnimationBehaviorNone/);
   assert.match(objc, /constrainFrameRect:toScreen:/);
+  assert.match(objc, /rightLabel/);
+  assert.match(objc, /rightIconImage/);
+  assert.match(objc, /keylineResolveCachedPillIcon/);
+  assert.match(objc, /#import <ImageIO\/ImageIO\.h>/);
+  assert.match(objc, /double iconSize = \(h >= 30\.0\) \? 13\.5 : 12\.5;/);
+  assert.match(objc, /double ringOuterD = 12\.0;/);
+  assert.match(objc, /double ringStrokeW = 1\.85;/);
+  assert.match(objc, /CGContextDrawImage\(/);
+  assert.match(objc, /backdrop\.pillOverlayView\.rightIconImage = gPillView\.rightIconImage;/);
+  assert.match(objc, /gBackdropView\.pillOverlayView\.rightIconImage = resolvedIcon;/);
+  assert.match(objc, /keylineScreenNotchWidth/);
+  assert.match(objc, /#import <CoreText\/CoreText\.h>/);
+  assert.match(objc, /keylinePillOpticalBaselineY/);
+  assert.match(objc, /CTLineDraw/);
+  assert.match(objc, /CGContextSetShouldSmoothFonts\(ctx,\s*false\)/);
+  assert.match(buildRs, /cargo:rustc-link-lib=framework=CoreText/);
+  assert.match(buildRs, /cargo:rustc-link-lib=framework=ImageIO/);
   assert.match(tsx, /"dynamic-island-pointer"/);
   assert.match(tsx, /"dynamic-island-metrics"/);
   assert.match(tsx, /"dynamic-island-hover-expand"/);
   assert.match(tsx, /"dynamic_island_set_pointer_cursor"/);
   assert.match(tsx, /"dynamic_island_morph_stage"/);
   assert.match(tsx, /"dynamic_island_sync_pill"/);
+  assert.match(tsx, /rasterizeRuntimeEngineIconPngBase64/);
+  assert.match(tsx, /rightIconKey:\s*activeRightIconKey/);
+  assert.match(tsx, /rightIconPngBase64:\s*activeRightIconPngBase64/);
+  assert.match(tsx, /rightLabel:\s*payload\.rightLabel/);
+  assert.match(tsx, /di-compact-engine-icon/);
+  assert.match(css, /--runtime-icon-ink:\s*invert\(1\)/);
+  assert.match(css, /\.di-compact-chip-engine/);
+  assert.match(tsx, /di-qb-pin-btn/);
+  assert.match(tsx, /resolveCompactQuotaFocus/);
   assert.match(tsx, /"runtime_auth_status"/);
   assert.match(tsx, /chosenOptionId:\s*option\.id/);
   assert.match(tsx, /isRejectApprovalOption/);

@@ -105,15 +105,15 @@ test("keyline_render_tool renders builtin & custom A2UI tool mini-windows, persi
       cwd: dir,
     });
 
-    // 1. Rendering remains available to restricted partners without exposing local clipboard history.
+    // 1. Rendering remains available to restricted partners while rejecting unknown tools.
     const listed = await mcpRpc(restrictedGrant.url, restrictedGrant.token, "tools/list");
     const renderDesc = listed.result.tools.find((t) => t.name === "keyline_render_tool");
     assert.ok(renderDesc, "keyline_render_tool should be exposed to every partner");
     assert.equal(renderDesc.annotations?.readOnlyHint, true);
 
     await assert.rejects(callMcpTool(restrictedGrant.url, restrictedGrant.token, "keyline_render_tool", {
-      toolId: "clipboard",
-      title: "剪贴板记录",
+      toolId: "unknown-tool",
+      title: "未知工具",
     }));
 
     // 2. Render JSON tool from raw JSON text (alias 'json' resolves to installed tool:json-viewer)

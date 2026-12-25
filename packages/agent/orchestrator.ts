@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
-  DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId,
+  CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
@@ -32,6 +32,7 @@ import {
   type MatterRelayWaveState,
 } from "./matter-relay.ts";
 import { buildLedgerDecisionFromApproval, reconcileLedgerAfterTurn } from "./matter-ledger.ts";
+import { resetExecutionTrackForNewUserWave } from "./working-routines.ts";
 import { formatSecretGuidanceMarkdown } from "./approval-links.ts";
 import { extractReadableSummary } from "./text-sanitize.ts";
 import { currentHandoffMail, handoffExcerpt, INLINE_HANDOFF_BYTES } from "./handoff-brief.ts";
@@ -68,13 +69,6 @@ export interface OrchestratorCallbacks {
   onSubtaskCompleted?: (params: { rootTaskId: string; subtask: BackgroundTask; resultText: string }) => void;
   onMatterDelivered?: (matter: MatterSummary) => void;
 }
-
-const CROSS_TURN_RESUMABLE_APPROVAL_KINDS = new Set<ApprovalRequest["actionKind"]>([
-  "owner_escalation",
-  "browser_takeover",
-  "secret_input",
-  "capability_grant",
-]);
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
   { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary", recommended: true },
@@ -1046,11 +1040,29 @@ export class TeamOrchestrator {
       },
     }, followup.createdAt);
 
+    const triggerKind = typeof options?.triggerMeta?.triggerKind === "string"
+      ? options.triggerMeta.triggerKind
+      : undefined;
+    const isSystemAutoTrigger = triggerKind === "silent_continuity_advance"
+      || triggerKind === "async_wakeup_triggered"
+      || triggerKind === "async_command_completed"
+      || triggerKind === "auto_resume_dependency"
+      || triggerKind === "auto_resume_schedule"
+      || triggerKind === "retry_with_runtime";
+    const resetLedgerForUserWave = !isSystemAutoTrigger && matter.workingLedger?.executionTrack
+      ? {
+          ...matter.workingLedger,
+          executionTrack: resetExecutionTrackForNewUserWave(matter.workingLedger.executionTrack, followup.createdAt),
+          updatedAt: followup.createdAt,
+        }
+      : undefined;
+
     // If the root matter was previously interrupted/failed/stopped, cleanly close its stale
     // interrupted status because this follow-up turn is now taking over execution on the Matter.
     const supersedeStaleRoot = matter.status === "interrupted" || matter.status === "failed" || matter.status === "stopped";
     this.store.updateMatterMeta(rootId, {
       ...(supersedeStaleRoot ? { status: "completed" as const, error: null, finishedAt: matter.finishedAt ?? followup.createdAt } : {}),
+      ...(resetLedgerForUserWave ? { workingLedger: resetLedgerForUserWave } : {}),
       matterPhase: "running",
       disposition: "in_progress",
       waitingMeta: null,
@@ -1786,6 +1798,7 @@ export class TeamOrchestrator {
     runtimeProviderId?: string;
     agentId?: string;
     instruction?: string;
+    reasoningEffort?: string;
     deferTick?: boolean;
   }) {
     const target = this.store.background.task(params.rootTaskId);
@@ -1827,6 +1840,7 @@ export class TeamOrchestrator {
       workspaceMode: matter.workspaceMode ?? "isolated_dir",
       ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
       ...(targetProvider ? { runtimeProviderId: targetProvider.id } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       priority: (matter.priority ?? 0) + 5,
     });
 

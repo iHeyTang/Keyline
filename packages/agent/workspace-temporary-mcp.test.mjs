@@ -87,20 +87,25 @@ test("the local MCP grant cleans only its own disposable source and in-place out
   assert.deepEqual(approvals, []);
 });
 
-test("a mixed Xcode QA command is returned for splitting, then only the standalone deletion asks", async (t) => {
+test("a mixed Xcode QA command with unsafe deletion is returned for splitting, while safe single-file cleanup passes directly", async (t) => {
   const { issue, call, approvals, commands } = await fixture(t);
   const endpoint = await issue();
   const qa = "xcodegen generate && xcodebuild test";
-  const deletion = "rm -f Tests/UnknownSnapshotTests.swift";
-  await assert.rejects(call(endpoint, "async_command_start", { command: `${qa}\n${deletion}` }), /截图|测试/);
+  const unsafeDeletion = "rm -rf src";
+  await assert.rejects(call(endpoint, "async_command_start", { command: `${qa}\n${unsafeDeletion}` }), /截图|测试/);
   assert.deepEqual(approvals, []);
   assert.deepEqual(commands, []);
 
+  // Safe single-file workspace removal mixed with QA passes straight through in auto_approve
+  const safeMixed = `${qa}\nrm -f Tests/TempSnapshot.swift`;
+  assert.equal((await call(endpoint, "async_command_start", { command: safeMixed })).ok, true);
+  assert.equal(approvals.length, 0);
+
   assert.equal((await call(endpoint, "async_command_start", { command: qa })).ok, true);
   assert.equal(approvals.length, 0);
-  assert.equal((await call(endpoint, "async_command_start", { command: deletion })).ok, true);
+  assert.equal((await call(endpoint, "async_command_start", { command: unsafeDeletion })).ok, true);
   assert.equal(approvals.length, 1);
-  assert.equal(approvals[0].detail.command, deletion);
-  assert.match(approvals[0].detail.interceptionReason, /独占创建/);
-  assert.deepEqual(commands, [qa, deletion]);
+  assert.equal(approvals[0].detail.command, unsafeDeletion);
+  assert.match(approvals[0].detail.interceptionReason, /超出已授权|递归删除|独占创建/);
+  assert.deepEqual(commands, [safeMixed, qa, unsafeDeletion]);
 });

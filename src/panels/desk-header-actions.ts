@@ -218,6 +218,8 @@ export interface MatterHeaderLayoutInput {
   pluginBadgeCount: number;
   /** Number of inline plugin header actions (`workspacePlugins.headerActions.length`). */
   pluginActionCount: number;
+  /** Whether the inline Share Conversation button is shown. */
+  hasShareButton?: boolean;
   /** Whether the project Wiki toggle button is shown. */
   hasWikiButton: boolean;
 }
@@ -230,6 +232,8 @@ export interface MatterHeaderLayoutPlan {
   showMembers: boolean;
   compactMembers: boolean;
   showLedgerChip: boolean;
+  /** Whether the Share button stays inline (folds into narrow overflow when false). */
+  showShareInline: boolean;
   /** Maximum number of workspace plugin status badges shown inline (remainder folded into `⋮`). */
   maxInlinePluginBadges: number;
   /** True when at least one header context item was folded and should appear in `⋮` summary. */
@@ -248,6 +252,7 @@ const LEDGER_CHIP_PX = 124;
 const PLUGIN_BADGE_WIDE_PX = 132;
 const PLUGIN_BADGE_COMPACT_PX = 104;
 const PLUGIN_ACTION_PX = 76;
+const SHARE_BTN_PX = 76;
 const WIKI_WIDE_PX = 68;
 const WIKI_COMPACT_PX = 28;
 const OVERFLOW_BTN_PX = 28;
@@ -260,9 +265,11 @@ function estimateMatterHeaderChromeWidth(state: {
   showMembers: boolean;
   compactMembers: boolean;
   showLedgerChip: boolean;
+  showShareInline: boolean;
   inlinePluginBadges: number;
   inlinePluginActions: number;
   hasWikiButton: boolean;
+  hasOverflowButton: boolean;
 }): number {
   const gap = state.compact ? 6 : 10;
   const badgeGap = state.compact ? 6 : 8;
@@ -285,12 +292,15 @@ function estimateMatterHeaderChromeWidth(state: {
   if (state.showLedgerChip) addBadge(LEDGER_CHIP_PX);
   if (badgeCount > 0) badgesWidth += badgeGap;
 
-  let actionsWidth = OVERFLOW_BTN_PX;
-  let actionCount = 1;
+  let actionsWidth = 0;
+  let actionCount = 0;
   const addAction = (width: number) => {
     actionsWidth += (actionCount > 0 ? actionGap : 0) + width;
     actionCount += 1;
   };
+  if (state.showShareInline) {
+    addAction(SHARE_BTN_PX);
+  }
   if (state.inlinePluginActions > 0) {
     addAction(state.inlinePluginActions * PLUGIN_ACTION_PX + Math.max(0, state.inlinePluginActions - 1) * actionGap);
   }
@@ -300,6 +310,9 @@ function estimateMatterHeaderChromeWidth(state: {
   }
   if (state.hasWikiButton) {
     addAction(state.compact ? WIKI_COMPACT_PX : WIKI_WIDE_PX);
+  }
+  if (state.hasOverflowButton) {
+    addAction(OVERFLOW_BTN_PX);
   }
 
   const dragMin = state.compact ? 4 : 12;
@@ -315,6 +328,7 @@ function estimateMatterHeaderChromeWidth(state: {
 export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): MatterHeaderLayoutPlan {
   const hasLeadingControl = input.hasLeadingControl ?? true;
   const hasMembers = input.memberCount > 0;
+  const hasShareButton = Boolean(input.hasShareButton);
   const maxWidePluginBadges = Math.min(input.pluginBadgeCount, 2);
 
   if (input.embedded || input.mainHeadWidth <= 0) {
@@ -326,6 +340,7 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
       showMembers: hasMembers,
       compactMembers: false,
       showLedgerChip: input.hasLedgerChip,
+      showShareInline: hasShareButton,
       maxInlinePluginBadges: maxWidePluginBadges,
       hasFoldedSummary: input.pluginBadgeCount > maxWidePluginBadges,
     };
@@ -343,13 +358,24 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
     showMembers: hasMembers,
     compactMembers: false,
     showLedgerChip: input.hasLedgerChip,
+    showShareInline: hasShareButton,
     inlinePluginBadges: maxWidePluginBadges,
     inlinePluginActions: input.pluginActionCount,
     hasWikiButton: input.hasWikiButton,
   };
 
+  const hasOverflowButton = () => Boolean(
+    (hasShareButton && !state.showShareInline)
+    || state.inlinePluginActions < input.pluginActionCount
+    || state.inlinePluginBadges < input.pluginBadgeCount
+    || (input.hasProjectCrumb && !state.showProjectCrumb)
+    || (input.hasStatusPill && !state.showStatusPill)
+    || (hasMembers && !state.showMembers)
+    || (input.hasLedgerChip && !state.showLedgerChip),
+  );
+
   const fitsTitle = (minTitlePx = MIN_TITLE_BUDGET_PX) =>
-    availableWidth - estimateMatterHeaderChromeWidth(state) >= minTitlePx;
+    availableWidth - estimateMatterHeaderChromeWidth({ ...state, hasOverflowButton: hasOverflowButton() }) >= minTitlePx;
 
   // Step 1: Enter "medium" tier — compress verbose labels (Wiki → icon, members → avatars, cap 1 plugin badge)
   if (!fitsTitle()) {
@@ -366,7 +392,13 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
     state.inlinePluginBadges = 0;
   }
 
-  // Step 3: Fold project breadcrumb (already exposed via `所属项目` inside `⋮`)
+  // Step 2b: Fold inline Share button into responsive `⋮` overflow before hiding context pills
+  if (!fitsTitle() && state.showShareInline) {
+    state.density = "narrow";
+    state.showShareInline = false;
+  }
+
+  // Step 3: Fold project breadcrumb into responsive `⋮` overflow summary
   if (!fitsTitle() && state.showProjectCrumb) {
     state.density = "narrow";
     state.showProjectCrumb = false;
@@ -406,6 +438,7 @@ export function resolveMatterHeaderLayout(input: MatterHeaderLayoutInput): Matte
     showMembers: state.showMembers,
     compactMembers: state.compactMembers,
     showLedgerChip: state.showLedgerChip,
+    showShareInline: state.showShareInline,
     maxInlinePluginBadges: state.inlinePluginBadges,
     hasFoldedSummary,
   };

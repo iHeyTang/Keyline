@@ -5,6 +5,8 @@ import { copyTextToClipboard } from "../shared/clipboard-text";
 import { useI18n } from "../shared/i18n";
 import { HTML_PREVIEW_MAX_BYTES, type HtmlPreviewMode } from "./html-preview-frame";
 import { SandboxedHtmlFrame } from "./SandboxedHtmlFrame";
+import { getFileViewerSubState, patchFileViewerSubState } from "./file-preview-scroll-store";
+import { usePersistentScrollPosition } from "./usePersistentScrollPosition";
 import {
   ARCHIVE_HORIZONTAL_DEFAULT_PX,
   canSniffAsPlainText,
@@ -375,13 +377,44 @@ export function RichDocumentView({
    Spreadsheet Viewer (XLSX, XLSM, ODS)
    -------------------------------------------------------------------------- */
 
-export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
+export function SpreadsheetView({
+  data,
+  scrollScopeKey,
+  scrollVisible = true,
+}: {
+  data: ParsedSpreadsheet;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
+}) {
   const { tr } = useI18n();
-  const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+  const resolveSavedSheetIdx = useCallback((sheetCount: number): number => {
+    if (sheetCount <= 0 || !scrollScopeKey) return 0;
+    const saved = getFileViewerSubState(scrollScopeKey)?.sheetIndex;
+    if (typeof saved === "number" && Number.isInteger(saved) && saved >= 0 && saved < sheetCount) {
+      return saved;
+    }
+    return 0;
+  }, [scrollScopeKey]);
+  const [activeSheetIdx, setActiveSheetIdx] = useState(() => resolveSavedSheetIdx(data.sheets.length));
 
   useEffect(() => {
-    setActiveSheetIdx(0);
-  }, [data]);
+    setActiveSheetIdx(resolveSavedSheetIdx(data.sheets.length));
+  }, [data, resolveSavedSheetIdx]);
+
+  const selectSheet = useCallback((idx: number) => {
+    setActiveSheetIdx(idx);
+    if (scrollScopeKey) {
+      patchFileViewerSubState(scrollScopeKey, {
+        sheetIndex: idx > 0 ? idx : undefined,
+      });
+    }
+  }, [scrollScopeKey]);
+
+  const sheetScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: scrollScopeKey && data.sheets.length > 0 ? `${scrollScopeKey}::sheet:${activeSheetIdx}` : null,
+    ready: data.sheets.length > 0,
+    visible: scrollVisible,
+  });
 
   if (data.sheets.length === 0) {
     return <p className="agent-file-notice" role="status">{tr("工作簿中没有可显示的工作表。", "No displayable sheets in this workbook.")}</p>;
@@ -401,7 +434,7 @@ export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
               role="tab"
               aria-selected={idx === activeSheetIdx}
               className="agent-sheet-tab"
-              onClick={() => setActiveSheetIdx(idx)}
+              onClick={() => selectSheet(idx)}
             >
               {s.name}
             </button>
@@ -411,7 +444,7 @@ export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
           {tr("{rows} 行 × {cols} 列", "{rows} rows × {cols} cols", { rows: sheet.totalRows, cols: sheet.totalCols })}
         </span>
       </div>
-      <div className="agent-sheet-scroll">
+      <div ref={sheetScrollRef} className="agent-sheet-scroll">
         {sheet.rows.length === 0 || colCount === 0 ? (
           <p className="agent-file-notice" style={{ padding: "16px" }}>{tr("该工作表为空。", "This worksheet is empty.")}</p>
         ) : (
@@ -469,14 +502,34 @@ export function SpreadsheetView({ data }: { data: ParsedSpreadsheet }) {
 export function PresentationView({
   data,
   onOpenLink,
+  scrollScopeKey,
 }: {
   data: ParsedPresentation;
   onOpenLink: (href: string) => void;
+  scrollScopeKey?: string;
 }) {
   const { tr } = useI18n();
   const mediaUrls = useMediaBlobUrls(data.media);
   const hasAnyNotes = useMemo(() => data.slides.some((s) => Boolean(s.notes)), [data.slides]);
-  const [showNotes, setShowNotes] = useState(false);
+  const [showNotes, setShowNotes] = useState<boolean>(() => (
+    Boolean(scrollScopeKey && getFileViewerSubState(scrollScopeKey)?.showSlideNotes)
+  ));
+
+  useEffect(() => {
+    setShowNotes(Boolean(scrollScopeKey && getFileViewerSubState(scrollScopeKey)?.showSlideNotes));
+  }, [data, scrollScopeKey]);
+
+  const toggleNotes = useCallback(() => {
+    setShowNotes((prev) => {
+      const next = !prev;
+      if (scrollScopeKey) {
+        patchFileViewerSubState(scrollScopeKey, {
+          showSlideNotes: next ? true : undefined,
+        });
+      }
+      return next;
+    });
+  }, [scrollScopeKey]);
 
   if (data.slides.length === 0) {
     return <p className="agent-file-notice" role="status">{tr("演示文稿中没有可解析的幻灯片内容。", "No parseable slides found in this presentation.")}</p>;
@@ -491,7 +544,7 @@ export function PresentationView({
             type="button"
             className="agent-slides-notes-toggle"
             aria-pressed={showNotes}
-            onClick={() => setShowNotes((v) => !v)}
+            onClick={toggleNotes}
           >
             {showNotes ? tr("隐藏备注", "Hide Notes") : tr("显示演讲者备注", "Show Speaker Notes")}
           </button>
@@ -549,16 +602,38 @@ export function PresentationView({
 export function EpubView({
   data,
   onOpenLink,
+  scrollScopeKey,
+  scrollVisible = true,
 }: {
   data: ParsedEpub;
   onOpenLink: (href: string) => void;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
 }) {
   const { tr } = useI18n();
-  const [chapterIdx, setChapterIdx] = useState(0);
+  const resolveSavedChapterIdx = useCallback((chapterCount: number): number => {
+    if (chapterCount <= 0 || !scrollScopeKey) return 0;
+    const saved = getFileViewerSubState(scrollScopeKey)?.chapterIndex;
+    if (typeof saved === "number" && Number.isInteger(saved) && saved >= 0 && saved < chapterCount) {
+      return saved;
+    }
+    return 0;
+  }, [scrollScopeKey]);
+  const [chapterIdx, setChapterIdx] = useState(() => resolveSavedChapterIdx(data.chapters.length));
 
   useEffect(() => {
-    setChapterIdx(0);
-  }, [data]);
+    setChapterIdx(resolveSavedChapterIdx(data.chapters.length));
+  }, [data, resolveSavedChapterIdx]);
+
+  const selectChapter = useCallback((nextIdx: number) => {
+    const clamped = Math.max(0, Math.min(data.chapters.length - 1, nextIdx));
+    setChapterIdx(clamped);
+    if (scrollScopeKey) {
+      patchFileViewerSubState(scrollScopeKey, {
+        chapterIndex: clamped > 0 ? clamped : undefined,
+      });
+    }
+  }, [data.chapters.length, scrollScopeKey]);
 
   const chapter = data.chapters[chapterIdx] ?? data.chapters[0];
   const chapterDoc = useMemo<ParsedRichDocument | null>(() => {
@@ -575,6 +650,12 @@ export function EpubView({
     };
   }, [chapter, data.author, data.media, data.title]);
 
+  const epubScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: scrollScopeKey && chapterDoc ? `${scrollScopeKey}::epub:${chapterIdx}` : null,
+    ready: Boolean(chapterDoc),
+    visible: scrollVisible,
+  });
+
   if (!chapterDoc || data.chapters.length === 0) {
     return <p className="agent-file-notice" role="status">{tr("电子书中没有可读取的章节内容。", "No readable chapters found in this e-book.")}</p>;
   }
@@ -586,7 +667,7 @@ export function EpubView({
           type="button"
           className="agent-epub-nav-btn"
           disabled={chapterIdx <= 0}
-          onClick={() => setChapterIdx((i) => Math.max(0, i - 1))}
+          onClick={() => selectChapter(chapterIdx - 1)}
         >
           {tr("上一章", "Previous")}
         </button>
@@ -594,7 +675,7 @@ export function EpubView({
           className="agent-epub-select"
           aria-label={tr("选择章节", "Select chapter")}
           value={chapterIdx}
-          onChange={(e) => setChapterIdx(Number(e.target.value))}
+          onChange={(e) => selectChapter(Number(e.target.value))}
         >
           {data.chapters.map((ch, idx) => (
             <option key={`${ch.id}-${idx}`} value={idx}>
@@ -606,12 +687,12 @@ export function EpubView({
           type="button"
           className="agent-epub-nav-btn"
           disabled={chapterIdx >= data.chapters.length - 1}
-          onClick={() => setChapterIdx((i) => Math.min(data.chapters.length - 1, i + 1))}
+          onClick={() => selectChapter(chapterIdx + 1)}
         >
           {tr("下一章", "Next")}
         </button>
       </div>
-      <div className="agent-epub-scroll">
+      <div ref={epubScrollRef} className="agent-epub-scroll">
         <RichDocumentView doc={chapterDoc} onOpenLink={onOpenLink} />
       </div>
     </div>
@@ -622,13 +703,43 @@ export function EpubView({
    EML Email Viewer
    -------------------------------------------------------------------------- */
 
-export function EmailView({ data }: { data: ParsedEmail }) {
+export function EmailView({
+  data,
+  scrollScopeKey,
+  scrollVisible = true,
+}: {
+  data: ParsedEmail;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
+}) {
   const { tr } = useI18n();
-  const [mode, setMode] = useState<"html" | "text">(() => (data.htmlBody ? "html" : "text"));
+  const resolveEmailMode = useCallback((): "html" | "text" => {
+    const saved = scrollScopeKey ? getFileViewerSubState(scrollScopeKey)?.emailMode : undefined;
+    if (saved === "text" && data.textBody) return "text";
+    if (saved === "html" && data.htmlBody) return "html";
+    return data.htmlBody ? "html" : "text";
+  }, [scrollScopeKey, data.htmlBody, data.textBody]);
+  const [mode, setMode] = useState<"html" | "text">(resolveEmailMode);
 
   useEffect(() => {
-    setMode(data.htmlBody ? "html" : "text");
-  }, [data]);
+    setMode(resolveEmailMode());
+  }, [data, resolveEmailMode]);
+
+  const selectEmailMode = useCallback((nextMode: "html" | "text") => {
+    setMode(nextMode);
+    if (scrollScopeKey) {
+      const defaultMode: "html" | "text" = data.htmlBody ? "html" : "text";
+      patchFileViewerSubState(scrollScopeKey, {
+        emailMode: nextMode !== defaultMode ? nextMode : undefined,
+      });
+    }
+  }, [scrollScopeKey, data.htmlBody]);
+
+  const emailBodyScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: scrollScopeKey && (mode === "text" || !data.htmlBody) ? `${scrollScopeKey}::email:text` : null,
+    ready: Boolean(data.textBody),
+    visible: scrollVisible,
+  });
 
   return (
     <div className="agent-email-viewer">
@@ -677,7 +788,7 @@ export function EmailView({ data }: { data: ParsedEmail }) {
                 role="tab"
                 aria-selected={mode === "html"}
                 className="agent-file-mode-tab"
-                onClick={() => setMode("html")}
+                onClick={() => selectEmailMode("html")}
               >
                 {tr("富文本", "Rich Text")}
               </button>
@@ -686,7 +797,7 @@ export function EmailView({ data }: { data: ParsedEmail }) {
                 role="tab"
                 aria-selected={mode === "text"}
                 className="agent-file-mode-tab"
-                onClick={() => setMode("text")}
+                onClick={() => selectEmailMode("text")}
               >
                 {tr("纯文本", "Plain Text")}
               </button>
@@ -694,7 +805,7 @@ export function EmailView({ data }: { data: ParsedEmail }) {
           </div>
         )}
       </header>
-      <div className="agent-email-body">
+      <div ref={emailBodyScrollRef} className="agent-email-body">
         {mode === "html" && data.htmlBody ? (
           <SandboxedHtmlFrame className="agent-file-html-frame" mode="static" html={data.htmlBody} title={data.subject} />
         ) : data.textBody ? (
@@ -856,11 +967,15 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
   extractEntry,
   onOpenLink,
   compact = false,
+  scrollScopeKey,
+  scrollVisible = true,
 }: {
   entries: T[];
   extractEntry: (entry: T) => Promise<Uint8Array>;
   onOpenLink: (href: string) => void;
   compact?: boolean;
+  scrollScopeKey?: string;
+  scrollVisible?: boolean;
 }) {
   const { tr } = useI18n();
   const explorerRef = useRef<HTMLDivElement>(null);
@@ -876,10 +991,16 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
     () => fileEntries.reduce((sum, e) => sum + e.size, 0),
     [fileEntries],
   );
-  const [selectedName, setSelectedName] = useState<string>(() => fileEntries[0]?.name ?? "");
+  const [selectedName, setSelectedName] = useState<string>(() => {
+    const saved = scrollScopeKey ? getFileViewerSubState(scrollScopeKey)?.archiveEntryName : undefined;
+    if (saved && fileEntries.some((entry) => entry.name === saved)) return saved;
+    return fileEntries[0]?.name ?? "";
+  });
   const [entryPreview, setEntryPreview] = useState<ArchiveEntryPreviewState | null>(null);
   const [loadingEntry, setLoadingEntry] = useState(false);
-  const [listCollapsed, setListCollapsed] = useState(false);
+  const [listCollapsed, setListCollapsed] = useState<boolean>(() => (
+    Boolean(scrollScopeKey && getFileViewerSubState(scrollScopeKey)?.archiveListCollapsed)
+  ));
   const [customSplitSize, setCustomSplitSize] = useState<number | null>(null);
   const [draggingSplit, setDraggingSplit] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copying" | "copied" | "error">("idle");
@@ -898,8 +1019,31 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
 
   useEffect(() => {
     setCustomSplitSize(null);
-    setListCollapsed(false);
-  }, [orientation, entries]);
+    const saved = scrollScopeKey ? getFileViewerSubState(scrollScopeKey) : null;
+    setListCollapsed(Boolean(saved?.archiveListCollapsed));
+  }, [orientation, entries, scrollScopeKey]);
+
+  const selectArchiveEntry = useCallback((name: string) => {
+    setSelectedName(name);
+    if (scrollScopeKey) {
+      const defaultName = fileEntries[0]?.name ?? "";
+      patchFileViewerSubState(scrollScopeKey, {
+        archiveEntryName: name && name !== defaultName ? name : undefined,
+      });
+    }
+  }, [scrollScopeKey, fileEntries]);
+
+  const toggleArchiveListCollapsed = useCallback(() => {
+    setListCollapsed((prev) => {
+      const next = !prev;
+      if (scrollScopeKey) {
+        patchFileViewerSubState(scrollScopeKey, {
+          archiveListCollapsed: next ? true : undefined,
+        });
+      }
+      return next;
+    });
+  }, [scrollScopeKey]);
 
   const handleResizerPointerDown = useCallback((e: PointerEvent<HTMLDivElement>) => {
     const explorer = explorerRef.current;
@@ -1218,15 +1362,29 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
     [activeSplitSize],
   );
 
-  if (fileEntries.length === 0) {
-    return <p role="status">{tr("压缩包内没有可列出的文件，可保存到本地后解压查看。", "No listable files in this archive. Save it locally and extract to view.")}</p>;
-  }
-
   const isPaneFullBleed = entryPreview?.kind === "pdf"
     || entryPreview?.kind === "html"
     || entryPreview?.kind === "spreadsheet"
     || entryPreview?.kind === "epub"
     || entryPreview?.kind === "email";
+
+  const zipListScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: scrollScopeKey && fileEntries.length > 0 && !listCollapsed ? `${scrollScopeKey}::zip-list` : null,
+    ready: fileEntries.length > 0,
+    visible: scrollVisible,
+  });
+  const zipBodyScrollRef = usePersistentScrollPosition<HTMLDivElement>({
+    storageKey: scrollScopeKey && selectedEntry && !isPaneFullBleed ? `${scrollScopeKey}::zip-body:${selectedEntry.name}` : null,
+    ready: !loadingEntry && Boolean(entryPreview) && !isPaneFullBleed,
+    visible: scrollVisible,
+  });
+  const nestedEntryScrollScopeKey = scrollScopeKey && selectedEntry
+    ? `${scrollScopeKey}::zip-entry:${selectedEntry.name}`
+    : undefined;
+
+  if (fileEntries.length === 0) {
+    return <p role="status">{tr("压缩包内没有可列出的文件，可保存到本地后解压查看。", "No listable files in this archive. Save it locally and extract to view.")}</p>;
+  }
 
   return (
     <div
@@ -1251,14 +1409,14 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
               type="button"
               className="agent-zip-collapse-btn"
               aria-expanded={!listCollapsed}
-              onClick={() => setListCollapsed((v) => !v)}
+              onClick={toggleArchiveListCollapsed}
             >
               {listCollapsed ? tr("展开列表", "Show List") : tr("收起", "Collapse")}
             </button>
           )}
         </div>
         {!listCollapsed && (
-          <div className="agent-zip-list" role="listbox" aria-label={tr("压缩包文件列表", "Archive file list")}>
+          <div ref={zipListScrollRef} className="agent-zip-list" role="listbox" aria-label={tr("压缩包文件列表", "Archive file list")}>
             {fileEntries.map((entry) => {
               const active = selectedEntry?.name === entry.name;
               return (
@@ -1269,7 +1427,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
                   aria-selected={active}
                   className="agent-zip-entry"
                   data-active={active || undefined}
-                  onClick={() => setSelectedName(entry.name)}
+                  onClick={() => selectArchiveEntry(entry.name)}
                 >
                   <span className="agent-zip-entry-name" title={entry.name}>{entry.name}</span>
                   <span className="agent-zip-entry-size">{formatArtifactSize(entry.size)}</span>
@@ -1349,7 +1507,7 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
             </div>
           </div>
         )}
-        <div className="agent-zip-pane-body" data-full-bleed={isPaneFullBleed || undefined}>
+        <div ref={zipBodyScrollRef} className="agent-zip-pane-body" data-full-bleed={isPaneFullBleed || undefined}>
           {loadingEntry ? (
             <p role="status">{tr("正在读取条目…", "Loading entry…")}</p>
           ) : !entryPreview ? null : entryPreview.kind === "error" ? (
@@ -1375,13 +1533,30 @@ export function ArchiveExplorerView<T extends ArchiveBrowserEntry>({
           ) : entryPreview.kind === "rich-doc" ? (
             <RichDocumentView doc={entryPreview.doc} onOpenLink={onOpenLink} embedded />
           ) : entryPreview.kind === "spreadsheet" ? (
-            <SpreadsheetView data={entryPreview.data} />
+            <SpreadsheetView
+              data={entryPreview.data}
+              scrollScopeKey={nestedEntryScrollScopeKey}
+              scrollVisible={scrollVisible}
+            />
           ) : entryPreview.kind === "presentation" ? (
-            <PresentationView data={entryPreview.data} onOpenLink={onOpenLink} />
+            <PresentationView
+              data={entryPreview.data}
+              onOpenLink={onOpenLink}
+              scrollScopeKey={nestedEntryScrollScopeKey}
+            />
           ) : entryPreview.kind === "epub" ? (
-            <EpubView data={entryPreview.data} onOpenLink={onOpenLink} />
+            <EpubView
+              data={entryPreview.data}
+              onOpenLink={onOpenLink}
+              scrollScopeKey={nestedEntryScrollScopeKey}
+              scrollVisible={scrollVisible}
+            />
           ) : entryPreview.kind === "email" ? (
-            <EmailView data={entryPreview.data} />
+            <EmailView
+              data={entryPreview.data}
+              scrollScopeKey={nestedEntryScrollScopeKey}
+              scrollVisible={scrollVisible}
+            />
           ) : entryPreview.kind === "font" ? (
             <FontSpecimenView bytes={entryPreview.bytes} name={entryPreview.name} />
           ) : entryPreview.kind === "csv" ? (

@@ -4,6 +4,11 @@ import type { WorkspaceBackupSyncConfig } from "../../packages/agent/workspace-s
 import { Button } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr, useI18n } from "../shared/i18n";
+import {
+  osCredentialStoreInline,
+  osCredentialStoreSavedPill,
+  osCredentialStoreShort,
+} from "../shared/platform-copy";
 import { SettingsGroup, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
 import { getProviderTitle, type SyncProviderId, type SyncStatus } from "./sync-provider";
 
@@ -540,14 +545,14 @@ export function CloudSyncPreferences({
       if (kind === "webdav_password") {
         setWebdavPasswordInput("");
         setEditingWebdavPassword(false);
-        showNotice(tr("密码已安全存入系统钥匙串。", "Password securely saved to the system keychain."));
+        showNotice(tr("密码已安全存入{store}。", "Password securely saved to the {store}.", { store: osCredentialStoreInline() }));
       } else {
         setVaultPassphraseInput("");
         setEditingVaultPassphrase(false);
-        showNotice(tr("加密口令已安全存入系统钥匙串。", "Encryption passphrase securely saved to the system keychain."));
+        showNotice(tr("加密口令已安全存入{store}。", "Encryption passphrase securely saved to the {store}.", { store: osCredentialStoreInline() }));
       }
     } catch (failure) {
-      setError(typeof failure === "string" ? failure : tr("保存凭据到钥匙串失败。", "Failed to save credential to keychain."));
+      setError(typeof failure === "string" ? failure : tr("保存凭据到{store}失败。", "Failed to save credential to {store}.", { store: osCredentialStoreShort() }));
     } finally {
       setBusy(false);
     }
@@ -562,8 +567,8 @@ export function CloudSyncPreferences({
       if (kind === "webdav_password") setEditingWebdavPassword(false);
       else setEditingVaultPassphrase(false);
       showNotice(kind === "webdav_password"
-        ? tr("已从钥匙串清除密码。", "Password removed from keychain.")
-        : tr("已从钥匙串清除加密口令。", "Encryption passphrase removed from keychain."));
+        ? tr("已从{store}清除密码。", "Password removed from {store}.", { store: osCredentialStoreShort() })
+        : tr("已从{store}清除加密口令。", "Encryption passphrase removed from {store}.", { store: osCredentialStoreShort() }));
     } catch (failure) {
       setError(typeof failure === "string" ? failure : tr("清除凭据失败。", "Failed to remove credential."));
     } finally {
@@ -1117,8 +1122,8 @@ export function CloudSyncPreferences({
               <SettingsRow
                 label={draft.provider === "nutstore" ? tr("应用专用密码", "App Password") : tr("密码", "Password")}
                 description={draft.provider === "nutstore"
-                  ? tr("在坚果云网页版「安全选项 → 第三方应用管理」中生成，将安全存入系统钥匙串。", "Generate this in Nutstore Web under Security Options → Third-Party Apps. Stored securely in your system keychain.")
-                  : tr("将安全存入本机系统钥匙串。", "Stored securely in your system keychain.")}
+                  ? tr("在坚果云网页版「安全选项 → 第三方应用管理」中生成，将安全存入{store}。", "Generate this in Nutstore Web under Security Options → Third-Party Apps. Stored securely in your {store}.", { store: osCredentialStoreInline() })
+                  : tr("将安全存入本机{store}。", "Stored securely in your {store}.", { store: osCredentialStoreInline() })}
               >
                 {desktopOnly ? <span>{desktopOnly}</span> : <SettingsInput
                   type="password"
@@ -1129,7 +1134,7 @@ export function CloudSyncPreferences({
                   }}
                   placeholder={
                     config.provider === draft.provider && config.hasWebdavPassword
-                      ? tr("已存钥匙串（留空沿用）", "Saved in keychain (leave blank to keep)")
+                      ? tr("已存{store}（留空沿用）", "Saved in {store} (leave blank to keep)", { store: osCredentialStoreShort() })
                       : draft.provider === "nutstore"
                         ? tr("输入坚果云应用密码", "Enter Nutstore app password")
                         : tr("输入密码", "Enter password")
@@ -1337,14 +1342,14 @@ export function CloudSyncPreferences({
                 <SettingsRow
                   label={config.provider === "nutstore" ? tr("应用专用密码", "App Password") : tr("密码", "Password")}
                   description={config.hasWebdavPassword && !editingWebdavPassword
-                    ? tr("已安全存入系统钥匙串。", "Securely stored in the system keychain.")
+                    ? tr("已安全存入{store}。", "Securely stored in the {store}.", { store: osCredentialStoreInline() })
                     : config.provider === "nutstore"
                       ? tr("在坚果云网页版「安全选项 → 第三方应用管理」中生成，非登录密码。", "Generate this in Nutstore Web under Security Options → Third-Party Apps (not your login password).")
-                      : tr("密码仅存入本机系统钥匙串。", "Password is stored only in your local system keychain.")}
+                      : tr("密码仅存入本机{store}。", "Password is stored only in your local {store}.", { store: osCredentialStoreInline() })}
                 >
                   {desktopOnly ? <span>{desktopOnly}</span> : config.hasWebdavPassword && !editingWebdavPassword ? (
                     <div className="sync-inline-controls">
-                      <span className="sync-pill is-green">{tr("已存入钥匙串", "Saved in Keychain")}</span>
+                      <span className="sync-pill is-green">{osCredentialStoreSavedPill()}</span>
                       <Button variant="capsule" size="small" disabled={busy} onClick={() => setEditingWebdavPassword(true)}>
                         {tr("更换", "Change")}
                       </Button>
@@ -1605,7 +1610,7 @@ export function CloudSyncPreferences({
                   <SettingsRow
                     label={tr("端到端加密口令", "Encryption Passphrase")}
                     description={config.hasVaultPassphrase && !editingVaultPassphrase
-                      ? tr("口令已存入本机钥匙串，其他设备输入相同口令即可解密。", "Passphrase is saved in this device's keychain. Enter the same passphrase on other devices to decrypt.")
+                      ? tr("口令已存入本机{store}，其他设备输入相同口令即可解密。", "Passphrase is saved in this device's {store}. Enter the same passphrase on other devices to decrypt.", { store: osCredentialStoreShort() })
                       : tr("至少 6 个字符，所有设备需保持一致。", "At least 6 characters; must match across all devices.")}
                   >
                     {config.hasVaultPassphrase && !editingVaultPassphrase ? (

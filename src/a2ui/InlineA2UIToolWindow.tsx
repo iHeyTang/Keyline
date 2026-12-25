@@ -1,20 +1,31 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { A2UISurfaceState, A2UIToolEmbedSpec } from "../../packages/agent/a2ui.ts";
+import {
+  classifyInlineA2UIAction,
+  isSafeA2UIHref,
+  type A2UISurfaceState,
+  type A2UIToolEmbedSpec,
+  type A2UIUserAction,
+} from "../../packages/agent/a2ui.ts";
 import { findBuiltinTool, type BuiltinA2UIToolDefinition } from "../../packages/agent/builtin-tools.ts";
 import type { ToolEmbedRecord } from "../../packages/agent/protocol.ts";
 import { Tooltip } from "../../packages/ui/index.js";
 import { useKeylineMarkdownWorkspace } from "../panels/AgentSnippetCard";
+import { browserLinkHref } from "../panels/browser-links";
 import { useI18n } from "../shared/i18n";
+import { computeInlineToolEmbedKey, type SharedInlineToolSnapshot } from "../shared/share-view";
 import { openPinnedToolWindow } from "../shared/tool-launcher";
 import { A2UIErrorBoundary } from "./A2UIErrorBoundary";
 import { getBuiltinA2UIController } from "./builtin-controllers";
+import { KeylineA2UIRenderer } from "./KeylineA2UIRenderer";
 import { ToolPanelHost } from "./ToolPanelHost";
 
 export interface InlineA2UIToolWindowProps {
   spec: A2UIToolEmbedSpec;
   onOpenLink?: (href: string) => void;
   fallback?: ReactNode;
+  /** Optional frozen snapshot used when rendering inside a read-only shared view. */
+  frozenSnapshot?: SharedInlineToolSnapshot;
 }
 
 const MAX_EMBED_CACHE_SIZE = 128;
@@ -172,6 +183,27 @@ function ExpandHeightGlyph({ expanded }: { expanded: boolean }) {
   );
 }
 
+function ShareSnapshotGlyph() {
+  return (
+    <svg
+      width="12"
+      height="12"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.55"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M8 2.4v7.4M5.2 5.2 8 2.4l2.8 2.8" />
+      <path d="M3.2 8.8v3.2a1.4 1.4 0 0 0 1.4 1.4h6.8a1.4 1.4 0 0 0 1.4-1.4V8.8" />
+    </svg>
+  );
+}
+
+const NOOP_DATA_CHANGE = () => {};
+
 type EmbedErrorState =
   | { kind: "env_unsupported" }
   | { kind: "not_found" }
@@ -182,18 +214,47 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
   spec,
   onOpenLink,
   fallback,
+  frozenSnapshot,
 }: InlineA2UIToolWindowProps) {
   const { tr } = useI18n();
   const workspace = useKeylineMarkdownWorkspace();
 
-  const initialCached = spec.embedId ? getCachedToolEmbed(spec.embedId) : undefined;
+  const resolvedFrozenSnapshot = useMemo<SharedInlineToolSnapshot | undefined>(() => {
+    if (frozenSnapshot) return frozenSnapshot;
+    const map = workspace.sharedInlineTools;
+    if (!map || map.size === 0) return undefined;
+    const exactKey = computeInlineToolEmbedKey(spec);
+    const byKey = map.get(exactKey);
+    if (byKey) return byKey;
+    if (spec.embedId) {
+      for (const item of map.values()) {
+        if (item.embedId === spec.embedId) return item;
+      }
+    }
+    return undefined;
+  }, [frozenSnapshot, spec, workspace.sharedInlineTools]);
+
+  const isReadOnlySnapshot = Boolean(workspace.readOnlySnapshot || resolvedFrozenSnapshot);
+
+  const initialCached = !isReadOnlySnapshot && spec.embedId ? getCachedToolEmbed(spec.embedId) : undefined;
   const [embedRecord, setEmbedRecord] = useState<ToolEmbedRecord | null>(initialCached ?? null);
-  const [embedLoading, setEmbedLoading] = useState<boolean>(Boolean(spec.embedId && !initialCached && !spec.input));
+  const [embedLoading, setEmbedLoading] = useState<boolean>(!isReadOnlySnapshot && Boolean(spec.embedId && !initialCached && !spec.input));
   const [embedErrorState, setEmbedErrorState] = useState<EmbedErrorState>(null);
-  const [surfaceLayout, setSurfaceLayout] = useState<"compact" | "split" | "panel">("compact");
+  const [surfaceLayout, setSurfaceLayout] = useState<"compact" | "split" | "panel">(
+    resolvedFrozenSnapshot?.surface?.layout === "split" || resolvedFrozenSnapshot?.surface?.layout === "panel"
+      ? resolvedFrozenSnapshot.surface.layout
+      : "compact",
+  );
   const [expanded, setExpanded] = useState(false);
+  const latestSurfaceRef = useRef<A2UISurfaceState | null>(null);
+  const [hasLiveSurface, setHasLiveSurface] = useState(false);
 
   useEffect(() => {
+    if (isReadOnlySnapshot) {
+      setEmbedLoading(false);
+      setEmbedErrorState(null);
+      return;
+    }
     const eid = spec.embedId?.trim();
     if (!eid) {
       setEmbedRecord(null);
@@ -244,7 +305,7 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
     return () => {
       cancelled = true;
     };
-  }, [spec.embedId, spec.input]);
+  }, [isReadOnlySnapshot, spec.embedId, spec.input]);
 
   const embedError = embedErrorState
     ? embedErrorState.kind === "env_unsupported"
@@ -295,13 +356,15 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
     () => ({ ...(embedRecord?.input ?? {}), ...(spec.input ?? {}) }),
     [embedRecord?.input, spec.input],
   );
-  const toolDisplayName = builtinDef?.title ?? registeredTool?.title ?? resolvedToolId;
-  const customTitle = (spec.title ?? embedRecord?.title ?? "").trim();
+  const toolDisplayName = resolvedFrozenSnapshot?.toolTitle ?? builtinDef?.title ?? registeredTool?.title ?? resolvedToolId;
+  const customTitle = (resolvedFrozenSnapshot?.title ?? spec.title ?? embedRecord?.title ?? "").trim();
   const primaryTitle = customTitle || toolDisplayName;
   const showToolBadge = Boolean(customTitle && customTitle !== toolDisplayName);
-  const subtitle = (spec.subtitle ?? embedRecord?.subtitle ?? "").trim();
+  const subtitle = (resolvedFrozenSnapshot?.subtitle ?? spec.subtitle ?? embedRecord?.subtitle ?? "").trim();
 
   const handleSurfaceChange = useCallback((nextSurface: A2UISurfaceState | null) => {
+    latestSurfaceRef.current = nextSurface;
+    setHasLiveSurface(Boolean(nextSurface));
     if (!nextSurface) return;
     if (nextSurface.layout === "split" || nextSurface.layout === "panel" || nextSurface.layout === "compact") {
       setSurfaceLayout(nextSurface.layout);
@@ -309,6 +372,34 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
       setSurfaceLayout("compact");
     }
   }, []);
+
+  const handleReadOnlyAction = useCallback((action: A2UIUserAction) => {
+    const kind = classifyInlineA2UIAction(action.actionName);
+    if (kind === "copy") {
+      const raw = action.context?.text ?? action.context?.value ?? action.context?.code ?? "";
+      const text = typeof raw === "string" ? raw : JSON.stringify(raw);
+      if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+      return;
+    }
+    if (kind === "link") {
+      const href = browserLinkHref(isSafeA2UIHref(action.context?.href ?? action.context?.url));
+      if (href) {
+        if (onOpenLink) onOpenLink(href);
+        else window.open(href, "_blank", "noopener,noreferrer");
+      }
+    }
+  }, [onOpenLink]);
+
+  const onShareInlineTool = workspace.onShareInlineTool;
+  const handleShareSnapshot = useCallback(() => {
+    if (!onShareInlineTool || !latestSurfaceRef.current) return;
+    onShareInlineTool({
+      toolId: resolvedToolId,
+      ...(registeredTool?.slug ? { toolSlug: registeredTool.slug } : {}),
+      toolTitle: primaryTitle,
+      surface: latestSurfaceRef.current,
+    });
+  }, [onShareInlineTool, primaryTitle, registeredTool?.slug, resolvedToolId]);
 
   const openToolInSidebar = workspace.onOpenToolInSidebar;
   const handleOpenInSidebar = useCallback(() => {
@@ -390,7 +481,25 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
                 </button>
               )}
             />
-            {openToolInSidebar && (
+            {!isReadOnlySnapshot && onShareInlineTool && hasLiveSurface && (
+              <Tooltip
+                content={tr("将当前工具界面生成只读分享快照", "Share a read-only snapshot of this tool view")}
+                placement="down"
+                renderAnchor={(props) => (
+                  <button
+                    {...props}
+                    type="button"
+                    className="a2ui-tool-win-btn"
+                    aria-label={tr("分享工具界面", "Share tool view")}
+                    onClick={handleShareSnapshot}
+                  >
+                    <ShareSnapshotGlyph />
+                    <span>{tr("分享", "Share")}</span>
+                  </button>
+                )}
+              />
+            )}
+            {!isReadOnlySnapshot && openToolInSidebar && (
               <Tooltip
                 content={tr("在右侧边栏中打开此工具", "Open this tool in the right sidebar")}
                 placement="down"
@@ -412,7 +521,30 @@ export const InlineA2UIToolWindow = memo(function InlineA2UIToolWindow({
         </header>
 
         <div className="a2ui-tool-win-body" style={bodyStyle}>
-          {embedLoading ? (
+          {isReadOnlySnapshot ? (
+            resolvedFrozenSnapshot?.surface ? (
+              <KeylineA2UIRenderer
+                surface={resolvedFrozenSnapshot.surface}
+                readOnly
+                inline
+                onDataChange={NOOP_DATA_CHANGE}
+                onUserAction={handleReadOnlyAction}
+                onOpenLink={onOpenLink}
+              />
+            ) : (
+              <div className="a2ui-tool-win-placeholder" data-tone="warn" role="status">
+                <span>
+                  {resolvedFrozenSnapshot?.unavailableReason
+                    || tr("该内嵌工具界面未包含在当前只读快照中。", "This embedded tool view was not included in this snapshot.")}
+                </span>
+                {(resolvedFrozenSnapshot?.fallbackMarkdown || spec.summary) && (
+                  <pre className="a2ui-tool-win-fallback-summary" style={{ whiteSpace: "pre-wrap", textAlign: "left", maxWidth: "100%", overflowX: "auto" }}>
+                    {resolvedFrozenSnapshot?.fallbackMarkdown || spec.summary}
+                  </pre>
+                )}
+              </div>
+            )
+          ) : embedLoading ? (
             <div className="a2ui-tool-win-placeholder" role="status">
               {tr("正在打开工具…", "Opening tool…")}
             </div>

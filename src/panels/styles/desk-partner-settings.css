@@ -846,6 +846,49 @@
   max-height: none;
 }
 
+.pp-em-axis-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding-top: 9px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-em-axis-copy {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pp-em-axis-label {
+  font-size: 12px;
+  font-weight: var(--keyline-font-weight-medium);
+  color: var(--keyline-text-primary);
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-em-axis-hint,
+.pp-em-axis-muted {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--pp-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pp-em-axis-select {
+  flex: 0 0 auto;
+}
+
 .pp-em-footer {
   width: 100%;
   display: flex;
@@ -1581,7 +1624,7 @@
 }
 
 .pp-skill-res-badge {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
 }
 
 .pp-skill-update-badge {
@@ -1650,7 +1693,7 @@
   border: 0.5px solid var(--keyline-surface-border);
   background: var(--keyline-surface-control);
   color: var(--pp-ink-muted);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
   font-size: 11.5px;
   cursor: pointer;
   user-select: none;

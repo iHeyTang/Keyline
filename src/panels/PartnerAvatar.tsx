@@ -3,7 +3,7 @@ import type { PetConfig } from "@mofli/core";
 import type { AgentMofliConfig } from "../../packages/agent/protocol.ts";
 import { useI18n } from "../shared/i18n";
 import { mountMofliPet, type MountedMofliPet } from "./mofli-live";
-import { createMofliRenderer } from "./mofli-renderer";
+import { createMofliRenderer, type MofliRendererOptions } from "./mofli-renderer";
 import {
   getCachedStaticMofliUrl,
   scheduleStaticMofliBitmapCapture,
@@ -31,6 +31,7 @@ export interface PartnerAvatarProps {
   animated?: boolean;
   /** Enables full interactive Mofli pet (pointer gaze, tap, drag, keyboard greet, materials). */
   interactive?: boolean;
+  liveSurfaceMode?: MofliRendererOptions["surfaceMode"];
   /** Semantic AI companion scene controlling live choreography (when animated or interactive). */
   scene?: PartnerCompanionScene;
   /** Optional status indicator dot (ready is silent, busy/offline visible). */
@@ -59,6 +60,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
   size = "sm",
   animated = false,
   interactive = false,
+  liveSurfaceMode,
   scene = "idle",
   dotState,
   fallbackLabel,
@@ -154,7 +156,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
     const gazeTarget = windowGaze
       ? window
       : (gazeContainerRef?.current ?? null);
-    const surfaceMode = size === "xs" || size === "sm" ? "none" : "canvas";
+    const surfaceMode = liveSurfaceMode ?? (size === "xs" || size === "sm" ? "none" : "canvas");
 
     let pet: MountedMofliPet;
     try {
@@ -183,7 +185,7 @@ export const PartnerAvatar = memo(function PartnerAvatar({
       petRef.current = null;
       pet.destroy();
     };
-  }, [live, interactive, size, configSig, windowGaze, gazeContainerRef, hasWindowDrag, hasDoubleClick]);
+  }, [live, interactive, liveSurfaceMode, size, configSig, windowGaze, gazeContainerRef, hasWindowDrag, hasDoubleClick]);
 
   // Attach gaze target once ancestor refs have committed (handles first mount when parent ref attaches after child layout effect)
   useEffect(() => {

@@ -857,6 +857,7 @@ export function applyMatterLedgerPatch(
     turnDeltas,
     ...(scopeDrift ? { scopeDrift } : {}),
     ...(dismissedDriftIds.length > 0 ? { dismissedDriftIds } : {}),
+    ...(base.executionTrack ? { executionTrack: base.executionTrack } : {}),
     ...(ctx.preserveDerivedFlag && base.derived ? { derived: true } : {}),
     ...(base.curatedBy ? { curatedBy: base.curatedBy } : {}),
     updatedAt: changed ? now : base.updatedAt,

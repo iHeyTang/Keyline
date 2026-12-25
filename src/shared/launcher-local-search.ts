@@ -40,6 +40,7 @@ export type LauncherSystemIconKind =
 export interface LauncherSystemAction {
   id: LauncherSystemActionId;
   title: string;
+  windowsTitle?: string;
   subtitle: string;
   windowsSubtitle?: string;
   keywords: readonly string[];
@@ -106,6 +107,7 @@ interface LocalizedText {
 interface LauncherSystemActionSpec {
   id: LauncherSystemActionId;
   title: LocalizedText;
+  windowsTitle?: LocalizedText;
   subtitle: LocalizedText;
   windowsSubtitle?: LocalizedText;
   keywords: readonly string[];
@@ -203,6 +205,7 @@ const SYSTEM_LAUNCHER_ACTION_SPECS: readonly LauncherSystemActionSpec[] = [
   {
     id: "open_trash",
     title: { zh: "打开废纸篓", en: "Open Trash" },
+    windowsTitle: { zh: "打开回收站", en: "Open Recycle Bin" },
     subtitle: { zh: "在访达中查看废纸篓内容（不执行清空）", en: "View Trash in Finder (without emptying)" },
     windowsSubtitle: { zh: "打开系统回收站（不执行清空）", en: "Open Recycle Bin (without emptying)" },
     keywords: [
@@ -265,6 +268,9 @@ function resolveSystemAction(spec: LauncherSystemActionSpec): LauncherSystemActi
   return {
     id: spec.id,
     title: tr(spec.title.zh, spec.title.en),
+    ...(spec.windowsTitle
+      ? { windowsTitle: tr(spec.windowsTitle.zh, spec.windowsTitle.en) }
+      : {}),
     subtitle: tr(spec.subtitle.zh, spec.subtitle.en),
     ...(spec.windowsSubtitle
       ? { windowsSubtitle: tr(spec.windowsSubtitle.zh, spec.windowsSubtitle.en) }
@@ -283,6 +289,9 @@ export function getSystemLauncherActions(): LauncherSystemAction[] {
 export const SYSTEM_LAUNCHER_ACTIONS: readonly LauncherSystemAction[] = SYSTEM_LAUNCHER_ACTION_SPECS.map((spec) => ({
   id: spec.id,
   get title() { return tr(spec.title.zh, spec.title.en); },
+  ...(spec.windowsTitle
+    ? { get windowsTitle() { return tr(spec.windowsTitle!.zh, spec.windowsTitle!.en); } }
+    : {}),
   get subtitle() { return tr(spec.subtitle.zh, spec.subtitle.en); },
   ...(spec.windowsSubtitle
     ? { get windowsSubtitle() { return tr(spec.windowsSubtitle!.zh, spec.windowsSubtitle!.en); } }
@@ -772,8 +781,12 @@ export function rankLocalHits(input: RankLocalHitsInput): RankLocalHitsResult {
         id: `sys:${action.id}`,
         score: scored.score,
         strong: scored.strong,
-        action: !isMac && action.windowsSubtitle
-          ? { ...action, subtitle: action.windowsSubtitle }
+        action: !isMac && (action.windowsTitle || action.windowsSubtitle)
+          ? {
+              ...action,
+              ...(action.windowsTitle ? { title: action.windowsTitle } : {}),
+              ...(action.windowsSubtitle ? { subtitle: action.windowsSubtitle } : {}),
+            }
           : action,
       });
     }

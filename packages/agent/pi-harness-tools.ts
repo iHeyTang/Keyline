@@ -1,6 +1,11 @@
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { McpToolDescriptor } from "./mcp/types.ts";
 import { boundText, errorMessage } from "./protocol.ts";
+import {
+  boundMediaAwareToolPayload,
+  isMediaToolName,
+  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+} from "./media-provenance.ts";
 import type { RuntimeLaunchRequest, RuntimeMcpEndpoint } from "./runtime-adapter.ts";
 import {
   buildRuntimePermissionOptions,
@@ -54,6 +59,11 @@ const WRITE_HOSTED = new Set([
   "project_list_files",
   "project_read_file",
   "project_write_file",
+  "keyline_generate_image",
+  "keyline_generate_video",
+  "keyline_generate_music",
+  "keyline_generate_speech",
+  "keyline_get_media_job",
 ]);
 
 const DENIED = "该工具操作未获授权，已停止执行。";
@@ -107,6 +117,11 @@ const INTENTS = new Map<string, RegExp>([
   ["read_document", /附件|读取|查看|核对|提取|文档|表格|报告|docx|pdf|pptx|xlsx|csv/],
   ["organize_files", /打包|整理文件|整理附件|归类|压缩包|转换|zip/],
   ["view_image", /截图|图片|看图|裁剪|识图|图像|放大/],
+  ["keyline_generate_image", /seedream|nano.?banana|gpt.?image|生图|出图|画一张|绘制|(?:生成|创作|制作).{0,32}(?:图|海报|插画|图标|icon)|generate.{0,32}image/i],
+  ["keyline_generate_video", /seedance|kling|可灵|omni|视频|短片|动画|(?:生成|创作|制作).{0,32}(?:视频|短片|mv|宣传片)|generate.{0,32}video/i],
+  ["keyline_generate_music", /seed.?audio|mureka|音乐|配乐|歌曲|bgm|伴奏|作曲|(?:生成|创作|制作).{0,32}(?:音乐|配乐|歌曲|曲子|bgm)|generate.{0,32}(?:music|song)/i],
+  ["keyline_generate_speech", /tts|语音|配音|旁白|朗读|读出来|播报|豆包语音|(?:生成|合成).{0,32}(?:语音|配音|旁白|音频)|text.?to.?speech|generate.{0,32}(?:speech|voice)/i],
+  ["keyline_get_media_job", /(?:视频|音乐|歌曲|配乐|媒体).{0,12}(?:进度|状态|结果|任务)|media_job|(?:video|music).{0,12}status/i],
   ["browser_open", /浏览器|网站|网页|https?:/],
   ["browser_snapshot", /浏览器|网站|网页|https?:|页面|快照/],
   ["browser_screenshot", /网页截图|浏览器截图|截屏|截图/],
@@ -160,18 +175,30 @@ export class PiTools {
   readonly deliveries = new Map<string, string>();
   private readonly changedAt = new Map<string, number>();
   private changes = 0;
+  private batchDenied = false;
   stopped?: string;
   handoff?: string;
+
+  resetBatchDenial() {
+    this.batchDenied = false;
+  }
 
   private readonly request: RuntimeLaunchRequest;
   private readonly signal: AbortSignal;
   private readonly timer: PauseableTimeout;
+  private readonly onValidatedToolStart?: (toolCallId: string, toolName: string, args: unknown) => void;
 
-  constructor(request: RuntimeLaunchRequest, signal: AbortSignal, timer: PauseableTimeout) {
+  constructor(
+    request: RuntimeLaunchRequest,
+    signal: AbortSignal,
+    timer: PauseableTimeout,
+    onValidatedToolStart?: (toolCallId: string, toolName: string, args: unknown) => void,
+  ) {
     this.request = request;
     this.limit = piBudget(request).tools;
     this.signal = signal;
     this.timer = timer;
+    this.onValidatedToolStart = onValidatedToolStart;
   }
 
   async load(hasRecentFiles = false) {
@@ -263,9 +290,10 @@ export class PiTools {
       name: tool.name, label: tool.name, description: boundText(tool.description, 750),
       parameters: tool.inputSchema,
       ...(parallelSafe ? {} : { executionMode: "sequential" as const }),
-      execute: async (_, args) => {
+      execute: async (toolCallId, args) => {
         this.signal.throwIfAborted();
         if (this.stopped) return textResult(this.stopped, true);
+        this.onValidatedToolStart?.(toolCallId, tool.name, args);
         const endpoint = this.request.mcpEndpoint!;
         let text: string;
         let failed: boolean;
@@ -320,12 +348,21 @@ export class PiTools {
           failed = true;
         }
         if (approvalDenied(text, failed)) {
-          this.stopped = DENIED;
-          return textResult(DENIED, true);
+          // Do not terminate the entire run on host/user denial; only skip remaining calls in
+          // the same stale batch and hand the actual redacted denial feedback back to the model.
+          this.batchDenied = true;
+          failed = true;
         }
+        const actualForCap = tool.annotations && /^keyline_toolset_(exec|read)$/.test(tool.name)
+          ? String((args as Record<string, unknown>).tool ?? tool.name)
+          : tool.name;
         const safe = redact(text, endpoint.token);
-        const clipped = boundText(safe, MAX_RESULT_BYTES);
-        const output = textResult(clipped === safe ? safe : clipped + "\n[内容已截短。如需更多，请缩小范围或分页读取。]", failed);
+        const output = isMediaToolName(actualForCap)
+          ? textResult(boundMediaAwareToolPayload(actualForCap, safe, MAX_RESULT_BYTES, MEDIA_TOOL_MAX_PAYLOAD_BYTES), failed)
+          : (() => {
+              const clipped = boundText(safe, MAX_RESULT_BYTES);
+              return textResult(clipped === safe ? safe : clipped + "\n[内容已截短。如需更多，请缩小范围或分页读取。]", failed);
+            })();
         output.content.push(...images);
         return output;
       },
@@ -336,6 +373,12 @@ export class PiTools {
     this.signal.throwIfAborted();
     if (this.handoff) return { block: true, terminate: true, reason: "已交接后台，跳过重复的前台操作。" };
     if (this.stopped) return this.block(this.stopped);
+    if (this.batchDenied) {
+      return {
+        block: true,
+        reason: "同批次前序工具未获授权，已跳过本次后续调用；请结合前序拒绝反馈重新决定下一步。",
+      };
+    }
     const gateway = this.hasNative(name) && /^keyline_toolset_(read|exec)$/.test(name)
       ? args as Record<string, unknown> : undefined;
     const actual = gateway ? String(gateway.tool) : name;
@@ -349,30 +392,52 @@ export class PiTools {
     }
     const count = (this.repeats.get(key) ?? 0) + 1;
     this.repeats.set(key, count);
-    if (++this.calls > this.limit || count > (scroll ? 8 : 2)) {
+    if (++this.calls > this.limit || count > ((scroll || name === "keyline_get_media_job") ? 8 : 2)) {
       return this.block("已停止重复或过多的工具调用，请缩小任务范围后继续。");
     }
     if (name === DISCOVER) return;
     const tool = this.catalog.get(name);
-    if (!tool) return this.block(DENIED);
+    if (!tool) return this.deny(`当前安全策略已拒绝工具「${name}」：该工具未在本轮授权目录中。请先查询可用工具或改用其他方式。`);
     const mode = this.request.executionSafetyMode ?? this.request.agent.executionSafetyMode ?? "workspace_write";
     // Only native descriptors have host annotations. Plugin authority comes from
     // the run's grant lookup, never from arguments or a trusted-looking name.
     // These built-ins apply the live grant and action-specific approvals in the host.
     // Never authorize a plugin or external tool based on its name alone.
     const codeReadHosted = tool.annotations && CODE_READ_HOSTED.has(name);
-    if (codeReadHosted && (this.request.externalTrustScope ?? "owner") !== "owner") return this.block(DENIED);
+    if (codeReadHosted && (this.request.externalTrustScope ?? "owner") !== "owner") {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：外部会话信任边界不允许直接访问本地工作区。请改用允许的方式或向用户说明限制。`);
+    }
     const hosted = tool.annotations && WRITE_HOSTED.has(name);
-    if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) return this.block(DENIED);
+    if (hosted && (mode === "readonly" || (this.request.externalTrustScope ?? "owner") !== "owner")) {
+      return this.deny(mode === "readonly"
+        ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止写操作或外部命令。请改用只读方式继续或向用户说明限制。`
+        : `当前安全策略已拒绝工具「${name}」：外部会话信任边界不允许该写操作。请改用允许的方式或向用户说明限制。`);
+    }
     const decision = (hosted || codeReadHosted) ? { decision: "allow" as const, actionKind: "extension_write" as const } : tool.annotations
       ? classifyKeylineNativeMcpPermission(name, mode, { server: "keyline", toolName: name, arguments: args })
       : classifyPluginTool(name, mode, this.request.resolvePluginToolRisk);
-    if (decision?.decision === "reject") return this.block(DENIED);
+    if (decision?.decision === "reject") {
+      return this.deny(mode === "readonly"
+        ? `当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`
+        : `当前安全策略已拒绝工具「${name}」，未执行。请勿重复该调用，自行决定改用替代方案或向用户说明限制。`);
+    }
     const read = tool.annotations ? (tool.annotations.readOnlyHint || (name === "analyze_data"
       && (args as Record<string,unknown>).export === undefined)) : this.request.resolvePluginToolRisk?.(name) === "read";
-    if (count > 1 && !read && !scroll && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
+    const mediaReplay = (
+      name === "keyline_generate_image"
+      || name === "keyline_generate_video"
+      || name === "keyline_generate_music"
+      || name === "keyline_generate_speech"
+      || name === "keyline_get_media_job"
+    ) && tool.annotations?.idempotentHint;
+    if (count > 1 && !read && !scroll && !mediaReplay && name !== "external_mcp_list") return this.block("检测到相同的写入请求，已停止以避免重复执行。");
     if (read || decision?.decision === "allow") return; // Native writes use the host's own approval cards.
-    if (mode === "readonly" || !this.request.onPermissionRequest) return this.block(DENIED);
+    if (mode === "readonly") {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：当前任务或伙伴处于只读安全模式（readonly），禁止该操作。请改用只读方式继续或向用户说明限制。`);
+    }
+    if (!this.request.onPermissionRequest) {
+      return this.deny(`当前安全策略已拒绝工具「${name}」：当前运行环境不支持交互式审批。请改用免审批方式或向用户说明限制。`);
+    }
     this.timer.pause();
     try {
       const result = await this.request.onPermissionRequest({
@@ -380,12 +445,22 @@ export class PiTools {
         options: buildRuntimePermissionOptions({ allowSession: false }),
         detail: { engine: "Keyline AI", toolName: name, toolInput: boundText(redact(JSON.stringify(args), this.request.mcpEndpoint?.token), 4_000) },
       });
-      if (result !== "approved" && (typeof result === "string" || result?.status !== "approved")) return this.block(DENIED);
+      if (result !== "approved" && (typeof result === "string" || result?.status !== "approved")) {
+        const note = typeof result === "object" && typeof result?.note === "string" ? result.note.trim() : "";
+        return this.deny(note
+          ? `用户已拒绝工具「${name}」的执行请求（用户附言：${boundText(note, 500)}）。请勿重复发起该操作，结合用户要求调整方案或向用户说明。`
+          : `用户已拒绝工具「${name}」的执行请求，未执行。请勿重复发起该操作，自行决定改用其他方式或向用户说明。`);
+      }
     } catch {
-      return this.block(DENIED);
+      return this.deny(`${DENIED} 请改用其他方式或向用户说明。`);
     } finally {
       this.timer.resume();
     }
+  }
+
+  private deny(reason: string) {
+    this.batchDenied = true;
+    return { block: true, reason };
   }
 
   private block(reason: string) {

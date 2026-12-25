@@ -582,7 +582,7 @@
 }
 
 .skm-input-mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
   font-size: 12px;
 }
 
@@ -674,7 +674,7 @@
   border-radius: 8px;
   background: var(--keyline-surface-control);
   color: var(--keyline-text-primary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
   font-size: 12px;
   line-height: 1.5;
   resize: vertical;
@@ -696,7 +696,7 @@
   border-radius: 999px;
   background: var(--keyline-surface-control);
   color: var(--keyline-text-secondary);
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--keyline-font-mono);
   font-size: 11.5px;
   cursor: pointer;
 }

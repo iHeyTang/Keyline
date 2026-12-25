@@ -321,13 +321,224 @@ test("MatterXrayView docks queued followups into ComposerQueueTray above compose
   assert.match(cssSrc, /\.pp-composer-queue-tray\s*\{/);
   assert.match(cssSrc, /margin-bottom:\s*-1px/);
 
-  // Queue direct-send action is an icon-only button labeled "直接发送" rather than a "插队" text pill
+  // Queue direct-send action is an icon-only button labeled "直接发送" (or "立即续跑" for synthetic wakeups) rather than a "插队" text pill
   assert.match(traySrc, /pp-queue-action-btn pp-queue-action-icon pp-queue-action-send/);
-  assert.match(traySrc, /content=\{isBusy \? (?:"正在发送…"|tr\("正在发送…",[^)]*\)) : (?:"直接发送"|tr\("直接发送",[^)]*\))\}/);
-  assert.match(traySrc, /aria-label=\{isBusy \? (?:"正在发送"|tr\("正在发送",[^)]*\)) : (?:"直接发送"|tr\("直接发送",[^)]*\))\}/);
+  assert.match(traySrc, /tr\("直接发送", "Send now"\)/);
+  assert.match(traySrc, /tr\("正在发送…", "Sending…"\)/);
+  assert.match(traySrc, /tr\("立即续跑（会中断当前轮）", "Run now \(interrupts current turn\)"\)/);
+  assert.match(traySrc, /tr\("取消本次续跑", "Dismiss queued wakeup"\)/);
   assert.doesNotMatch(traySrc, /插队/);
   assert.match(cssSrc, /\.pp-queue-action-send:hover:not\(:disabled\)\s*\{/);
   assert.doesNotMatch(cssSrc, /\.pp-queue-action-prioritize\b/);
+  assert.match(cssSrc, /\.pp-queue-item-source\s*\{/);
+  assert.match(cssSrc, /\.pp-queue-item-detail\s*\{/);
+  assert.match(traySrc, /pp-queue-action-expand/);
+  assert.match(traySrc, /pp-queue-item-chev/);
+  assert.match(traySrc, /tr\("展开详情", "Expand details"\)/);
+  assert.match(cssSrc, /\.pp-queue-item-chev\[data-expanded="true"\]\s*\{/);
+});
+
+test("subtask rows and partner settings advanced nav expose reliable expand/collapse controls", () => {
+  const xraySrc = readFileSync(new URL("../panels/MatterXrayView.tsx", import.meta.url), "utf8");
+  const partnerSrc = readFileSync(new URL("../panels/PartnerSettingsView.tsx", import.meta.url), "utf8");
+
+  assert.match(
+    xraySrc,
+    /className="pp-subtask-side-head"[\s\S]*?pp-trace-chev[\s\S]*?<\/button>/,
+    "side subtask rows should render an explicit disclosure chevron",
+  );
+  assert.match(
+    partnerSrc,
+    /const expanded = !isCollapsible \|\| advancedNavOpen;/,
+    "partner settings advanced group must allow collapsing even when a child is active or dirty",
+  );
+});
+
+test("formats queued async command and wakeup notifications semantically instead of exposing raw wakeup prompts", () => {
+  const cmdOkBody = [
+    "【Keyline 异步后台命令完成通知】",
+    "- 任务标签：Glow 正式打包与产物 MR 创建 (bus/20261224)（jobId: acmd_e92a0712ab）",
+    "- 执行结果：成功完成（exitCode=0），总耗时 1m 23s",
+    "- 完整日志：`/tmp/acmd_e92a0712ab.log`",
+  ].join("\n\n");
+  const cmdFailBody = [
+    "【Keyline 异步后台命令完成通知】",
+    "- 任务标签：iOS 归档构建（jobId: acmd_4b1f0311cd）",
+    "- 执行结果：执行失败（exitCode=65），总耗时 48s",
+  ].join("\n\n");
+  const legacyCmdBody = [
+    "【Keyline 异步后台命令完成通知】",
+    "- 任务标签：排查 Desktop v0.2.20 构建日志与 Glow Node 环境（jobId: acmd_legacy001）",
+    "- 执行结果：超时终止（超过 600s），总耗时 10m 0s",
+  ].join("\n\n");
+  const watchBody = [
+    "【Keyline 长周期异步唤醒通知】",
+    "- 监听名称：轮询双站 OPS 审批单状态（watchId: aw_12345）",
+    "- 唤醒原因：监听条件已命中",
+  ].join("\n\n");
+
+  const timeline = [
+    {
+      id: "mail:cmd-ok",
+      kind: "mail",
+      at: 2_000,
+      taskId: "matter-1",
+      subKind: "boss_instruction",
+      title: "命令完成续跑：发布任务",
+      body: cmdOkBody,
+      metadata: {
+        followupTaskId: "f-cmd-ok",
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Glow 正式打包与产物 MR 创建 (bus/20261224)，退出码 0，耗时 1m 23s），已自动续跑",
+        asyncCommandJobId: "acmd_e92a0712ab",
+        asyncCommandLabel: "Glow 正式打包与产物 MR 创建 (bus/20261224)",
+        asyncCommandStatus: "completed",
+        asyncCommandExitCode: 0,
+      },
+    },
+    {
+      id: "followup:f-cmd-ok",
+      kind: "followup",
+      at: 2_000,
+      taskId: "f-cmd-ok",
+      subKind: "followup_queued",
+      title: "命令完成续跑：发布任务",
+      body: "",
+      metadata: { status: "queued", createdAt: 2_000 },
+    },
+    {
+      id: "mail:cmd-fail",
+      kind: "mail",
+      at: 2_100,
+      taskId: "matter-1",
+      subKind: "boss_instruction",
+      title: "命令异常唤醒：发布任务",
+      body: cmdFailBody,
+      metadata: {
+        followupTaskId: "f-cmd-fail",
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令执行失败（iOS 归档构建，退出码 65，耗时 48s），已自动唤醒排查",
+        asyncCommandJobId: "acmd_4b1f0311cd",
+        asyncCommandLabel: "iOS 归档构建",
+        asyncCommandStatus: "failed",
+        asyncCommandExitCode: 65,
+      },
+    },
+    {
+      id: "followup:f-cmd-fail",
+      kind: "followup",
+      at: 2_100,
+      taskId: "f-cmd-fail",
+      subKind: "followup_queued",
+      title: "命令异常唤醒：发布任务",
+      body: "",
+      metadata: { status: "queued", createdAt: 2_100 },
+    },
+    {
+      id: "mail:cmd-legacy",
+      kind: "mail",
+      at: 2_200,
+      taskId: "matter-1",
+      subKind: "boss_instruction",
+      title: "命令异常唤醒：发布任务",
+      body: legacyCmdBody,
+      metadata: { followupTaskId: "f-cmd-legacy" },
+    },
+    {
+      id: "followup:f-cmd-legacy",
+      kind: "followup",
+      at: 2_200,
+      taskId: "f-cmd-legacy",
+      subKind: "followup_queued",
+      title: "命令异常唤醒：发布任务",
+      body: "",
+      metadata: { status: "queued", createdAt: 2_200 },
+    },
+    {
+      id: "mail:watch-1",
+      kind: "mail",
+      at: 2_300,
+      taskId: "matter-1",
+      subKind: "boss_instruction",
+      title: "异步唤醒续跑：发布任务",
+      body: watchBody,
+      metadata: {
+        followupTaskId: "f-watch-1",
+        triggerKind: "async_wakeup_triggered",
+        triggerLabel: "命令轮询命中（轮询双站 OPS 审批单状态），已自动唤醒续跑",
+        wakeupWatchLabel: "轮询双站 OPS 审批单状态",
+        wakeupTriggerReason: "matched",
+      },
+    },
+    {
+      id: "followup:f-watch-1",
+      kind: "followup",
+      at: 2_300,
+      taskId: "f-watch-1",
+      subKind: "followup_queued",
+      title: "异步唤醒续跑：发布任务",
+      body: "",
+      metadata: { status: "queued", createdAt: 2_300 },
+    },
+    {
+      id: "mail:dep-resume",
+      kind: "mail",
+      at: 2_400,
+      taskId: "matter-1",
+      subKind: "boss_instruction",
+      title: "补充指示：发布任务",
+      body: "前置等待的任务「后端接口」已完成，请结合最新结论自动继续推进本任务。",
+      metadata: {
+        followupTaskId: "f-dep-resume",
+        triggerKind: "auto_resume_dependency",
+        triggerLabel: "前置任务「后端接口」已完成，已自动续跑",
+      },
+    },
+    {
+      id: "followup:f-dep-resume",
+      kind: "followup",
+      at: 2_400,
+      taskId: "f-dep-resume",
+      subKind: "followup_queued",
+      title: "跟进响应：发布任务",
+      body: "",
+      metadata: { status: "queued", createdAt: 2_400 },
+    },
+  ];
+
+  const state = extractMatterQueueDockState({ timeline });
+  assert.equal(state.visibleTimeline.length, 0);
+  assert.equal(state.queuedItems.length, 5);
+
+  // 1. Completed async command
+  assert.equal(state.queuedItems[0].isSynthetic, true);
+  assert.equal(state.queuedItems[0].canRestoreToComposer, false);
+  assert.deepEqual(state.queuedItems[0].sourceBadge, { label: "命令完成", tone: "accent" });
+  assert.equal(state.queuedItems[0].displaySummary, "Glow 正式打包与产物 MR 创建 (bus/20261224)");
+  assert.equal(state.queuedItems[0].metaHint, "耗时 1m 23s");
+  assert.equal(state.queuedItems[0].expandedDetail, cmdOkBody);
+
+  // 2. Failed async command
+  assert.deepEqual(state.queuedItems[1].sourceBadge, { label: "命令失败", tone: "warn" });
+  assert.equal(state.queuedItems[1].displaySummary, "iOS 归档构建");
+  assert.equal(state.queuedItems[1].metaHint, "退出码 65 · 耗时 48s");
+  assert.equal(state.queuedItems[1].expandedDetail, cmdFailBody);
+
+  // 3. Legacy async command without triggerKind metadata (timed out)
+  assert.equal(state.queuedItems[2].isSynthetic, true);
+  assert.deepEqual(state.queuedItems[2].sourceBadge, { label: "命令超时", tone: "warn" });
+  assert.equal(state.queuedItems[2].displaySummary, "排查 Desktop v0.2.20 构建日志与 Glow Node 环境");
+  assert.equal(state.queuedItems[2].metaHint, "超过 600s · 耗时 10m 0s");
+  assert.equal(state.queuedItems[2].expandedDetail, legacyCmdBody);
+
+  // 4. Async wakeup watch triggered
+  assert.deepEqual(state.queuedItems[3].sourceBadge, { label: "异步唤醒", tone: "accent" });
+  assert.equal(state.queuedItems[3].displaySummary, "轮询双站 OPS 审批单状态");
+  assert.equal(state.queuedItems[3].expandedDetail, watchBody);
+
+  // 5. Dependency auto-resume strips premature "已自动续跑" suffix while queued
+  assert.deepEqual(state.queuedItems[4].sourceBadge, { label: "自动续跑", tone: "accent" });
+  assert.equal(state.queuedItems[4].displaySummary, "前置任务「后端接口」已完成");
 });
 
 test("ComposerQueueTray prevents flex-shrinking rows from overlapping adjacent queued items when expanded", () => {

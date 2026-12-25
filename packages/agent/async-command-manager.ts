@@ -341,7 +341,7 @@ export function buildAsyncCommandWakeupPrompt(job: AsyncCommandJobSnapshot): str
   } else {
     sections.push("（命令未产生标准输出或错误输出。）");
   }
-  sections.push("请直接基于本次命令结果继续推进后续步骤并向用户汇报进展；如还有新的长耗时命令需要等待，可再次调用 `async_command_start` 后结束本轮。");
+  sections.push("请直接基于本次命令结果继续推进后续步骤：若还有新的长耗时命令需要等待，调用 `async_command_start` 后只需用一句话简述当前进展与正在执行的任务即可结束本轮（无需展开长篇阶段汇报）；若全部完成，请直接输出自包含的最终交付结论与关键验收信息（不要只写「见上条汇报」）。");
   return sections.join("\n\n");
 }
 
@@ -848,20 +848,42 @@ export class AsyncCommandManager {
     job.pollTimer.unref?.();
   }
 
+  private shouldAcknowledge(
+    job: AsyncCommandJobInternal,
+    opts?: {
+      acknowledgeByRunId?: string;
+      acknowledgeScope?: { rootTaskId?: string; agentId?: string };
+    },
+  ): boolean {
+    if (job.status === "running" || job.wakeTriggered) return false;
+    if (opts?.acknowledgeByRunId && opts.acknowledgeByRunId === job.runId) {
+      return true;
+    }
+    if (
+      opts?.acknowledgeScope?.rootTaskId
+      && opts.acknowledgeScope.agentId
+      && job.agentId === opts.acknowledgeScope.agentId
+      && (job.rootTaskId === opts.acknowledgeScope.rootTaskId || job.taskId === opts.acknowledgeScope.rootTaskId)
+    ) {
+      return true;
+    }
+    return false;
+  }
+
   getStatus(
     jobId: string,
-    opts?: { tailChars?: number; acknowledgeByRunId?: string },
+    opts?: {
+      tailChars?: number;
+      acknowledgeByRunId?: string;
+      acknowledgeScope?: { rootTaskId?: string; agentId?: string };
+    },
   ): AsyncCommandJobSnapshot | undefined {
     const job = this.jobs.get(jobId);
     if (!job) return undefined;
-    // If the originating run inspects an already-finished job before its wakeup fired,
-    // mark acknowledged so we don't fire a redundant duplicate wakeup turn.
-    if (
-      opts?.acknowledgeByRunId
-      && opts.acknowledgeByRunId === job.runId
-      && job.status !== "running"
-      && !job.wakeTriggered
-    ) {
+    // If the originating run (or an active follow-up run by the same partner on the same Matter)
+    // inspects an already-finished job before its wakeup fires, mark acknowledged so we don't
+    // enqueue a redundant duplicate wakeup turn.
+    if (this.shouldAcknowledge(job, opts)) {
       job.wakeAcknowledged = true;
     }
     return this.toSnapshot(job, opts?.tailChars ?? DEFAULT_TAIL_CHARS);
@@ -872,6 +894,8 @@ export class AsyncCommandManager {
     channelId?: string;
     onlyRunning?: boolean;
     tailChars?: number;
+    acknowledgeByRunId?: string;
+    acknowledgeScope?: { rootTaskId?: string; agentId?: string };
   }): AsyncCommandJobSnapshot[] {
     const tailChars = filter?.tailChars ?? 600;
     const result: AsyncCommandJobSnapshot[] = [];
@@ -881,6 +905,9 @@ export class AsyncCommandManager {
         if (job.rootTaskId !== filter.rootTaskId && job.taskId !== filter.rootTaskId) continue;
       } else if (filter?.channelId) {
         if (job.channelId !== filter.channelId) continue;
+      }
+      if (this.shouldAcknowledge(job, filter)) {
+        job.wakeAcknowledged = true;
       }
       result.push(this.toSnapshot(job, tailChars));
     }

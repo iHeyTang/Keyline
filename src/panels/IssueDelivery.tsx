@@ -194,7 +194,8 @@ export function IssueDeliveryFields({control, project, maintenanceScope, mainten
           <label className="pp-onboard-field">
             <span className="pp-onboard-label">{tr("Git 子仓绝对路径", "Absolute path to the Git repository")}</span>
             <input className="pp-onboard-input" value={maintenance.repositoryPath}
-              placeholder="/Users/you/Projects/repo" maxLength={1000} autoCapitalize="none" spellCheck={false}
+              placeholder={typeof navigator !== "undefined" && /^win/i.test(navigator.platform) ? "C:\\Projects\\repo" : "/Users/you/Projects/repo"}
+              maxLength={1000} autoCapitalize="none" spellCheck={false}
               onChange={e => update({maintenance: {...maintenance, repositoryPath: e.target.value}})} />
             <span className="pp-auto-ai-hint">{tr("填写与所选 GitHub 仓库对应的本机 Git 工作树根目录。",
               "Enter the root of the local Git worktree for the selected GitHub repository.")}</span>

@@ -1,4 +1,6 @@
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::Write;
@@ -54,9 +56,192 @@ mod store {
     }
 }
 
+const CHUNKED_CRED_MAX_BYTES: usize = 2000;
+const CHUNKED_CRED_MAX_CHUNKS: usize = 24;
+const CHUNKED_CRED_MANIFEST_PREFIX: &str = "__KEYLINE_CRED_CHUNKS_V1__:";
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ChunkedCredManifest {
+    v: u8,
+    #[serde(default)]
+    r#gen: String,
+    chunks: usize,
+    len: usize,
+    sha256: String,
+}
+
+#[allow(dead_code)]
+trait RawCredBackend {
+    fn read_raw(&self, target: &str) -> Result<Option<Vec<u8>>, String>;
+    fn write_raw(&self, target: &str, bytes: &[u8]) -> Result<(), String>;
+    fn delete_raw(&self, target: &str) -> Result<(), String>;
+}
+
+#[allow(dead_code)]
+fn chunk_target_name(base_target: &str, generation: &str, idx: usize) -> String {
+    if generation.is_empty() {
+        format!("{base_target}#c:{idx}")
+    } else {
+        format!("{base_target}#g:{generation}:c:{idx}")
+    }
+}
+
+#[allow(dead_code)]
+fn parse_chunked_manifest(raw: &str) -> Option<ChunkedCredManifest> {
+    let json = raw.strip_prefix(CHUNKED_CRED_MANIFEST_PREFIX)?;
+    let manifest = serde_json::from_str::<ChunkedCredManifest>(json).ok()?;
+    if manifest.v != 1
+        || manifest.chunks == 0
+        || manifest.chunks > CHUNKED_CRED_MAX_CHUNKS
+        || manifest.len > MAX_SECRET_VALUE_BYTES
+        || manifest.sha256.len() != 64
+    {
+        return None;
+    }
+    Some(manifest)
+}
+
+#[allow(dead_code)]
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+#[allow(dead_code)]
+fn chunked_cred_get<B: RawCredBackend>(
+    backend: &B,
+    base_target: &str,
+) -> Result<Option<String>, String> {
+    let Some(base_bytes) = backend.read_raw(base_target)? else {
+        return Ok(None);
+    };
+    let raw = String::from_utf8(base_bytes).map_err(|_| credential_error().to_owned())?;
+    if !raw.starts_with(CHUNKED_CRED_MANIFEST_PREFIX) {
+        return Ok(Some(raw));
+    }
+    let manifest = parse_chunked_manifest(&raw).ok_or_else(|| credential_error().to_owned())?;
+    let mut assembled = Vec::with_capacity(manifest.len);
+    for idx in 0..manifest.chunks {
+        let part_target = chunk_target_name(base_target, &manifest.r#gen, idx);
+        let part = backend
+            .read_raw(&part_target)?
+            .ok_or_else(|| credential_error().to_owned())?;
+        assembled.extend_from_slice(&part);
+        if assembled.len() > MAX_SECRET_VALUE_BYTES {
+            return Err(credential_error().into());
+        }
+    }
+    if assembled.len() != manifest.len || sha256_hex(&assembled) != manifest.sha256 {
+        return Err(credential_error().into());
+    }
+    String::from_utf8(assembled)
+        .map(Some)
+        .map_err(|_| credential_error().into())
+}
+
+#[allow(dead_code)]
+fn chunked_cred_set<B: RawCredBackend>(
+    backend: &B,
+    base_target: &str,
+    value: Option<&str>,
+) -> Result<(), String> {
+    let previous_manifest = backend
+        .read_raw(base_target)
+        .ok()
+        .flatten()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|raw| parse_chunked_manifest(&raw));
+
+    let cleanup_manifest = |manifest: &ChunkedCredManifest| {
+        for idx in 0..manifest.chunks {
+            let part_target = chunk_target_name(base_target, &manifest.r#gen, idx);
+            let _ = backend.delete_raw(&part_target);
+        }
+    };
+
+    let Some(text) = value else {
+        backend.delete_raw(base_target)?;
+        if let Some(prev) = previous_manifest.as_ref() {
+            cleanup_manifest(prev);
+        }
+        return Ok(());
+    };
+
+    let bytes = text.as_bytes();
+    if bytes.len() > MAX_SECRET_VALUE_BYTES {
+        return Err(crate::i18n::tr(
+            "机密内容过长（上限 32 KiB）。",
+            "Secret value is too long (maximum 32 KiB).",
+        )
+        .into());
+    }
+
+    // Small values without manifest prefix collision stay single-entry for full backwards compatibility.
+    if bytes.len() <= CHUNKED_CRED_MAX_BYTES && !text.starts_with(CHUNKED_CRED_MANIFEST_PREFIX) {
+        backend.write_raw(base_target, bytes)?;
+        if let Some(prev) = previous_manifest.as_ref() {
+            cleanup_manifest(prev);
+        }
+        return Ok(());
+    }
+
+    let generation = Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let chunks: Vec<&[u8]> = if bytes.is_empty() {
+        vec![&[]]
+    } else {
+        bytes.chunks(CHUNKED_CRED_MAX_BYTES).collect()
+    };
+    if chunks.len() > CHUNKED_CRED_MAX_CHUNKS {
+        return Err(credential_error().into());
+    }
+
+    let mut written = 0usize;
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let part_target = chunk_target_name(base_target, &generation, idx);
+        if let Err(err) = backend.write_raw(&part_target, chunk) {
+            for rollback_idx in 0..written {
+                let rollback_target = chunk_target_name(base_target, &generation, rollback_idx);
+                let _ = backend.delete_raw(&rollback_target);
+            }
+            return Err(err);
+        }
+        written += 1;
+    }
+
+    let manifest = ChunkedCredManifest {
+        v: 1,
+        r#gen: generation.clone(),
+        chunks: chunks.len(),
+        len: bytes.len(),
+        sha256: sha256_hex(bytes),
+    };
+    let manifest_payload = format!(
+        "{CHUNKED_CRED_MANIFEST_PREFIX}{}",
+        serde_json::to_string(&manifest).map_err(|_| credential_error().to_owned())?
+    );
+    if let Err(err) = backend.write_raw(base_target, manifest_payload.as_bytes()) {
+        for rollback_idx in 0..chunks.len() {
+            let rollback_target = chunk_target_name(base_target, &generation, rollback_idx);
+            let _ = backend.delete_raw(&rollback_target);
+        }
+        return Err(err);
+    }
+
+    if let Some(prev) = previous_manifest.as_ref() {
+        cleanup_manifest(prev);
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "windows")]
 mod store {
-    use super::credential_error;
+    use super::{chunked_cred_get, chunked_cred_set, credential_error, RawCredBackend};
     use std::{ptr, slice};
     use windows_sys::Win32::{
         Foundation::{GetLastError, ERROR_NOT_FOUND},
@@ -66,65 +251,83 @@ mod store {
         },
     };
 
-    fn target(service: &str, account: &str) -> Vec<u16> {
-        format!("{service}/{account}")
-            .encode_utf16()
-            .chain([0])
-            .collect()
+    struct WinCredBackend;
+
+    fn encode_target(target: &str) -> Vec<u16> {
+        target.encode_utf16().chain([0]).collect()
+    }
+
+    impl RawCredBackend for WinCredBackend {
+        fn read_raw(&self, target: &str) -> Result<Option<Vec<u8>>, String> {
+            let wide = encode_target(target);
+            let mut credential = ptr::null_mut();
+            unsafe {
+                if CredReadW(wide.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) == 0 {
+                    return if GetLastError() == ERROR_NOT_FOUND {
+                        Ok(None)
+                    } else {
+                        Err(credential_error().into())
+                    };
+                }
+                let entry = &*credential;
+                let bytes = if entry.CredentialBlobSize == 0 {
+                    Vec::new()
+                } else {
+                    slice::from_raw_parts(entry.CredentialBlob, entry.CredentialBlobSize as usize)
+                        .to_vec()
+                };
+                CredFree(credential.cast());
+                Ok(Some(bytes))
+            }
+        }
+
+        fn write_raw(&self, target: &str, bytes: &[u8]) -> Result<(), String> {
+            let mut wide = encode_target(target);
+            let mut payload = bytes.to_vec();
+            let saved = unsafe {
+                let credential = CREDENTIALW {
+                    Type: CRED_TYPE_GENERIC,
+                    TargetName: wide.as_mut_ptr(),
+                    CredentialBlobSize: payload.len() as u32,
+                    CredentialBlob: if payload.is_empty() {
+                        ptr::null_mut()
+                    } else {
+                        payload.as_mut_ptr()
+                    },
+                    Persist: CRED_PERSIST_LOCAL_MACHINE,
+                    ..Default::default()
+                };
+                CredWriteW(&credential, 0) != 0
+            };
+            if saved {
+                Ok(())
+            } else {
+                Err(credential_error().into())
+            }
+        }
+
+        fn delete_raw(&self, target: &str) -> Result<(), String> {
+            let wide = encode_target(target);
+            let deleted = unsafe {
+                CredDeleteW(wide.as_ptr(), CRED_TYPE_GENERIC, 0) != 0
+                    || GetLastError() == ERROR_NOT_FOUND
+            };
+            if deleted {
+                Ok(())
+            } else {
+                Err(credential_error().into())
+            }
+        }
     }
 
     pub fn get(service: &str, account: &str) -> Result<Option<String>, String> {
-        let target = target(service, account);
-        let mut credential = ptr::null_mut();
-        unsafe {
-            if CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) == 0 {
-                return if GetLastError() == ERROR_NOT_FOUND {
-                    Ok(None)
-                } else {
-                    Err(credential_error().into())
-                };
-            }
-            let entry = &*credential;
-            let bytes = if entry.CredentialBlobSize == 0 {
-                &[][..]
-            } else {
-                slice::from_raw_parts(entry.CredentialBlob, entry.CredentialBlobSize as usize)
-            };
-            let result = std::str::from_utf8(bytes)
-                .map(|key| Some(key.to_string()))
-                .map_err(|_| credential_error().into());
-            CredFree(credential.cast());
-            result
-        }
+        let base_target = format!("{service}/{account}");
+        chunked_cred_get(&WinCredBackend, &base_target)
     }
 
     pub fn set(service: &str, account: &str, key: Option<&str>) -> Result<(), String> {
-        let mut target = target(service, account);
-        let saved = unsafe {
-            match key {
-                Some(key) => {
-                    let mut bytes = key.as_bytes().to_vec();
-                    let credential = CREDENTIALW {
-                        Type: CRED_TYPE_GENERIC,
-                        TargetName: target.as_mut_ptr(),
-                        CredentialBlobSize: bytes.len() as u32,
-                        CredentialBlob: bytes.as_mut_ptr(),
-                        Persist: CRED_PERSIST_LOCAL_MACHINE,
-                        ..Default::default()
-                    };
-                    CredWriteW(&credential, 0) != 0
-                }
-                None => {
-                    CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) != 0
-                        || GetLastError() == ERROR_NOT_FOUND
-                }
-            }
-        };
-        if saved {
-            Ok(())
-        } else {
-            Err(credential_error().into())
-        }
+        let base_target = format!("{service}/{account}");
+        chunked_cred_set(&WinCredBackend, &base_target, key)
     }
 }
 
@@ -306,17 +509,31 @@ fn validate_generic_keychain_target<'a>(
     let service = service.trim();
     let account = account.trim();
     if service.is_empty() || service.len() > 128 || service.chars().any(char::is_control) {
-        return Err(crate::i18n::tr(
-            "钥匙串项目名称无效（需为 1~128 个非控制字符）。",
-            "Invalid Keychain service name (must be 1–128 non-control characters).",
-        )
+        return Err(if cfg!(target_os = "macos") {
+            crate::i18n::tr(
+                "钥匙串项目名称无效（需为 1~128 个非控制字符）。",
+                "Invalid Keychain service name (must be 1–128 non-control characters).",
+            )
+        } else {
+            crate::i18n::tr(
+                "系统凭据服务名称无效（需为 1~128 个非控制字符）。",
+                "Invalid credential service name (must be 1–128 non-control characters).",
+            )
+        }
         .into());
     }
     if account.is_empty() || account.len() > 128 || account.chars().any(char::is_control) {
-        return Err(crate::i18n::tr(
-            "钥匙串账户名称无效（需为 1~128 个非控制字符）。",
-            "Invalid Keychain account name (must be 1–128 non-control characters).",
-        )
+        return Err(if cfg!(target_os = "macos") {
+            crate::i18n::tr(
+                "钥匙串账户名称无效（需为 1~128 个非控制字符）。",
+                "Invalid Keychain account name (must be 1–128 non-control characters).",
+            )
+        } else {
+            crate::i18n::tr(
+                "系统凭据账户名称无效（需为 1~128 个非控制字符）。",
+                "Invalid credential account name (must be 1–128 non-control characters).",
+            )
+        }
         .into());
     }
     let lower_service = service.to_ascii_lowercase();
@@ -330,10 +547,17 @@ fn validate_generic_keychain_target<'a>(
             .iter()
             .any(|reserved| lower_service == *reserved)
     {
-        return Err(crate::i18n::tr(
-            "安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。",
-            "Security policy prohibits blind-writing to system-reserved or sensitive browser Keychain items.",
-        )
+        return Err(if cfg!(target_os = "macos") {
+            crate::i18n::tr(
+                "安全策略禁止通过通用盲填写入系统保留或浏览器敏感钥匙串项。",
+                "Security policy prohibits blind-writing to system-reserved or sensitive browser Keychain items.",
+            )
+        } else {
+            crate::i18n::tr(
+                "安全策略禁止通过通用盲填写入系统保留或浏览器敏感凭据项。",
+                "Security policy prohibits blind-writing to system-reserved or sensitive browser credential items.",
+            )
+        }
         .into());
     }
     Ok((service, account))
@@ -1244,5 +1468,121 @@ mod tests {
         assert_eq!(cleaned, 1);
         assert!(!secret_file.exists());
         assert!(!orphan.exists());
+    }
+
+    #[test]
+    fn chunked_credential_store_handles_windows_2560_byte_limit_cleanly() {
+        struct MockWinCredBackend {
+            max_blob: usize,
+            entries: Mutex<HashMap<String, Vec<u8>>>,
+            fail_on_write_count: Mutex<Option<usize>>,
+            writes: Mutex<usize>,
+        }
+
+        impl MockWinCredBackend {
+            fn new(max_blob: usize) -> Self {
+                Self {
+                    max_blob,
+                    entries: Mutex::new(HashMap::new()),
+                    fail_on_write_count: Mutex::new(None),
+                    writes: Mutex::new(0),
+                }
+            }
+
+            fn keys(&self) -> Vec<String> {
+                let mut k: Vec<String> = self.entries.lock().unwrap().keys().cloned().collect();
+                k.sort();
+                k
+            }
+        }
+
+        impl RawCredBackend for MockWinCredBackend {
+            fn read_raw(&self, target: &str) -> Result<Option<Vec<u8>>, String> {
+                Ok(self.entries.lock().unwrap().get(target).cloned())
+            }
+
+            fn write_raw(&self, target: &str, bytes: &[u8]) -> Result<(), String> {
+                let mut count = self.writes.lock().unwrap();
+                *count += 1;
+                if *self.fail_on_write_count.lock().unwrap() == Some(*count) {
+                    return Err("simulated write error".into());
+                }
+                if bytes.len() > self.max_blob {
+                    return Err(format!("blob exceeds {} bytes", self.max_blob));
+                }
+                self.entries
+                    .lock()
+                    .unwrap()
+                    .insert(target.to_owned(), bytes.to_vec());
+                Ok(())
+            }
+
+            fn delete_raw(&self, target: &str) -> Result<(), String> {
+                self.entries.lock().unwrap().remove(target);
+                Ok(())
+            }
+        }
+
+        let backend = MockWinCredBackend::new(2560);
+        let base = "dev.keyline.launcher.connector/mcp:big-server:secrets";
+
+        // 1. Small secret stays single-entry without manifest wrapper
+        chunked_cred_set(&backend, base, Some("small-token-123")).unwrap();
+        assert_eq!(backend.keys(), vec![base.to_owned()]);
+        assert_eq!(
+            chunked_cred_get(&backend, base).unwrap().as_deref(),
+            Some("small-token-123")
+        );
+
+        // 2. Full 32 KiB secret (exceeds Windows 2560B cap) roundtrips across chunks
+        let large_secret = "A".repeat(MAX_SECRET_VALUE_BYTES - 64) + "END-MARKER-0123456789";
+        chunked_cred_set(&backend, base, Some(&large_secret)).unwrap();
+        assert!(backend.keys().len() > 1);
+        assert_eq!(
+            chunked_cred_get(&backend, base).unwrap().as_deref(),
+            Some(large_secret.as_str())
+        );
+
+        // 3. Atomic rollback on partial write failure preserves previous secret intact
+        *backend.writes.lock().unwrap() = 0;
+        *backend.fail_on_write_count.lock().unwrap() = Some(2);
+        let replacement = "B".repeat(5000);
+        assert!(chunked_cred_set(&backend, base, Some(&replacement)).is_err());
+        *backend.fail_on_write_count.lock().unwrap() = None;
+        assert_eq!(
+            chunked_cred_get(&backend, base).unwrap().as_deref(),
+            Some(large_secret.as_str())
+        );
+
+        // 4. Shrinking overwrite cleans up all old chunks
+        chunked_cred_set(&backend, base, Some("tiny-again")).unwrap();
+        assert_eq!(backend.keys(), vec![base.to_owned()]);
+        assert_eq!(
+            chunked_cred_get(&backend, base).unwrap().as_deref(),
+            Some("tiny-again")
+        );
+
+        // 5. Prefix-collision literal string still roundtrips safely
+        let literal_prefix = format!("{CHUNKED_CRED_MANIFEST_PREFIX}user-supplied");
+        chunked_cred_set(&backend, base, Some(&literal_prefix)).unwrap();
+        assert_eq!(
+            chunked_cred_get(&backend, base).unwrap().as_deref(),
+            Some(literal_prefix.as_str())
+        );
+
+        // 6. Corruption / missing chunk is detected via SHA-256 verification
+        let chunk_key = backend
+            .keys()
+            .into_iter()
+            .find(|k| k != base)
+            .expect("chunk key must exist");
+        backend.delete_raw(&chunk_key).unwrap();
+        assert!(chunked_cred_get(&backend, base).is_err());
+
+        // 7. Delete cleans up manifest + all chunks
+        chunked_cred_set(&backend, base, Some(&large_secret)).unwrap();
+        chunked_cred_set(&backend, base, None).unwrap();
+        assert!(backend.keys().is_empty());
+        assert_eq!(chunked_cred_get(&backend, base).unwrap(), None);
     }
 }

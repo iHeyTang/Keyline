@@ -104,6 +104,7 @@ import { GeneralPreferences, type LocalWorkspaceSettings } from "../settings/Gen
 import { useI18n, tr } from "../shared/i18n";
 import { SettingsRail, useSettingsJump } from "../settings/SettingsRail";
 import { getSettingsGroups, resolveSettingsLocation, type SettingsLocation, type SettingsPageId } from "../settings/settings-navigation";
+import type { CloudStatusSnapshotView } from "../shared/cloud-presentation";
 
 const AccountSettings = lazy(() =>
   import("../settings/AccountSettings").then(({ AccountSettings }) => ({ default: AccountSettings })),
@@ -644,6 +645,7 @@ export const TasksView = memo(function TasksView({
   playbooks = [],
   agents,
   channels = [],
+  sideChatChannels = [],
   externalChannelLinks = [],
   inboxItems = [],
   schedules,
@@ -731,6 +733,7 @@ export const TasksView = memo(function TasksView({
   playbooks?: QuickAction[];
   agents: AgentProfile[];
   channels?: Channel[];
+  sideChatChannels?: Channel[];
   externalChannelLinks?: ExternalChannelLink[];
   inboxItems?: InboxItem[];
   schedules: TaskSchedule[];
@@ -780,7 +783,7 @@ export const TasksView = memo(function TasksView({
   onEditProject?: (project: TaskProject) => void;
   onBootstrapProject?: (project: TaskProject) => Promise<void> | void;
   onToggleProjectArchived?: (project: TaskProject) => Promise<void> | void;
-  onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[] }) => void;
+  onOpenMatterXray: (rootTaskId: string, opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[]; sideChatChannelId?: string }) => void;
   onOpenChannel?: (target: { channelId?: string; agentId?: string; approvalId?: string; documentId?: string }) => void;
   onSetMatterDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onCompleteMatters?: (rootTaskIds: readonly string[]) => Promise<void> | void;
@@ -1032,7 +1035,12 @@ export const TasksView = memo(function TasksView({
   const setCurrentProjectFilter = onProjectFilterChange ?? setLocalProjectFilter;
 
   const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
-  const channelsById = useMemo(() => new Map(channels.map((c) => [c.id, c])), [channels]);
+  const channelsById = useMemo(() => {
+    const map = new Map<string, Channel>();
+    for (const c of channels) map.set(c.id, c);
+    for (const sc of sideChatChannels) map.set(sc.id, sc);
+    return map;
+  }, [channels, sideChatChannels]);
   const externalChannelLinksById = useMemo(
     () => new Map(externalChannelLinks.map((link) => [link.channelId, link])),
     [externalChannelLinks],
@@ -1128,6 +1136,24 @@ export const TasksView = memo(function TasksView({
 
   const scopedExternalPending = useMemo(() => {
     let list = externalPendingInboxItems;
+    if (effectiveProjectFilter !== "all") {
+      list = list.filter((item) => {
+        const source = resolveInboxItemSource(item, {
+          channelsById, externalChannelLinksById, mattersById, agentsById,
+        });
+        if (source.kind !== "side_chat") return true;
+        const parentTaskId = source.target?.type === "task" ? source.target.rootTaskId : undefined;
+        const parentMatter = parentTaskId ? mattersById.get(parentTaskId) : undefined;
+        const detailProjectId = typeof item.approval?.detail?.projectId === "string" && item.approval.detail.projectId.trim()
+          ? item.approval.detail.projectId.trim()
+          : undefined;
+        const itemProjectId = parentMatter?.task.projectId ?? detailProjectId;
+        if (effectiveProjectFilter === "unassigned") {
+          return !itemProjectId || !projectsById.has(itemProjectId);
+        }
+        return itemProjectId === effectiveProjectFilter;
+      });
+    }
     if (effectiveAgentFilter !== "all") {
       list = list.filter((item) => item.agentId === effectiveAgentFilter);
     }
@@ -1141,7 +1167,7 @@ export const TasksView = memo(function TasksView({
       ));
     }
     return list;
-  }, [externalPendingInboxItems, effectiveAgentFilter, normalizedQuery, channelsById, externalChannelLinksById, mattersById, agentsById, locale]);
+  }, [externalPendingInboxItems, effectiveProjectFilter, projectsById, effectiveAgentFilter, normalizedQuery, channelsById, externalChannelLinksById, mattersById, agentsById, locale]);
 
   const filteredSchedules = useMemo(() => {
     return schedules.filter((s) => {
@@ -1601,13 +1627,20 @@ export const TasksView = memo(function TasksView({
       return { kind: "matter", matterId: selectedMatterInScope };
     }
     if (scopedExternalPending.length > 0) {
-      return { kind: "external", item: scopedExternalPending[0]! };
+      const lead = scopedExternalPending[0]!;
+      const leadSource = resolveInboxItemSource(lead, {
+        channelsById, externalChannelLinksById, mattersById, agentsById,
+      });
+      if (leadSource.kind === "side_chat" && leadSource.target?.type === "task" && mattersById.has(leadSource.target.rootTaskId)) {
+        return { kind: "matter", matterId: leadSource.target.rootTaskId };
+      }
+      return { kind: "external", item: lead };
     }
     if (firstMatterId) {
       return { kind: "matter", matterId: firstMatterId };
     }
     return { kind: "empty" };
-  }, [wikiActive, wikiStageProject, shortcutsActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterInScope, scopedExternalPending, firstMatterId]);
+  }, [wikiActive, wikiStageProject, shortcutsActive, selectedProject, automationsActive, selectedExternalItem, selectedMatterInScope, scopedExternalPending, firstMatterId, channelsById, externalChannelLinksById, mattersById, agentsById]);
 
   const toggleProjectWiki = useCallback((targetProject: TaskProject) => {
     if (wikiActive && wikiStageProject?.id === targetProject.id) {
@@ -1681,6 +1714,24 @@ export const TasksView = memo(function TasksView({
     if (automationsActive) setAutomationsActive(false);
     if (wikiActive) setWikiActive(false);
     if (shortcutsActive) setShortcutsActive(false);
+    const matched = scopedExternalPending.find((item) => item.id === itemId);
+    if (matched) {
+      const source = resolveInboxItemSource(matched, {
+        channelsById,
+        externalChannelLinksById,
+        mattersById,
+        agentsById,
+      });
+      if (source.kind === "side_chat" && source.target?.type === "task") {
+        setSelectedExternalItemId(null);
+        onOpenMatterXray(source.target.rootTaskId, {
+          ...(source.target.sideChatChannelId ? { sideChatChannelId: source.target.sideChatChannelId } : {}),
+          ...(source.target.approvalId ? { approvalId: source.target.approvalId } : {}),
+          ...(source.target.documentId ? { documentId: source.target.documentId } : {}),
+        });
+        return;
+      }
+    }
     setSelectedExternalItemId(itemId);
   };
 
@@ -2727,12 +2778,18 @@ export const TasksView = memo(function TasksView({
               <div className="pp-scroll-centered pp-wb-external-stage">
                 <div className="pp-wb-approval-origin-bar">
                   <span>{tr("来源：{source}", "Source: {source}", { source: source.fullLabel })}</span>
-                  {source.target && source.target.type !== "task" && onOpenChannel && (
+                  {source.target && (source.target.type === "task" || Boolean(onOpenChannel)) && (
                     <button
                       type="button"
                       className="pp-text-link"
                       onClick={() => {
-                        if (source.target && source.target.type !== "task") {
+                        if (source.target?.type === "task") {
+                          onOpenMatterXray(source.target.rootTaskId, {
+                            ...(source.target.sideChatChannelId ? { sideChatChannelId: source.target.sideChatChannelId } : {}),
+                            ...(source.target.approvalId ? { approvalId: source.target.approvalId } : {}),
+                            ...(source.target.documentId ? { documentId: source.target.documentId } : {}),
+                          });
+                        } else if (source.target && onOpenChannel) {
                           onOpenChannel(source.target);
                         }
                       }}
@@ -3451,6 +3508,7 @@ export function TeamOrgView({
 
 export function SettingsView({
   location: requestedLocation,
+  cloudStatus,
   cloudInactive,
   localWorkspace,
   partnerConnections,
@@ -3472,6 +3530,7 @@ export function SettingsView({
   onUpdatePlugin,
 }: {
   location: SettingsLocation;
+  cloudStatus?: CloudStatusSnapshotView | null;
   cloudInactive?: boolean;
   localWorkspace?: LocalWorkspaceSettings;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
@@ -3528,7 +3587,11 @@ export function SettingsView({
               {activePage === "general" && <GeneralPreferences localWorkspace={localWorkspace} />}
               {activePage === "account" && (
                 <Suspense fallback={<p className="settings-note" role="status">{tr("正在读取 Keyline 账号…", "Loading Keyline Account…")}</p>}>
-                  <AccountSettings onOpenBackup={() => onChangePage("backup")} onOpenServices={() => onChangePage("services")} />
+                  <AccountSettings
+                    initialCloudStatus={cloudStatus}
+                    onOpenBackup={() => onChangePage("backup")}
+                    onOpenServices={() => onChangePage("services")}
+                  />
                 </Suspense>
               )}
               {activePage === "services" && (

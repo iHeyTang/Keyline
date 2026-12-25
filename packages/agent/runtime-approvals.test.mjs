@@ -127,7 +127,12 @@ test("auto_approve routes Codex and Claude through Keyline unified approval brai
     safetyMode: "auto_approve",
   });
   const pmIdx = claudeArgs.indexOf("--permission-mode");
-  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "acceptEdits");
+  assert.ok(pmIdx >= 0 && claudeArgs[pmIdx + 1] === "default");
+  const atIdx = claudeArgs.indexOf("--allowedTools");
+  assert.ok(atIdx >= 0);
+  assert.equal(claudeArgs[atIdx + 1].includes("Edit"), false);
+  assert.equal(claudeArgs[atIdx + 1].includes("Write"), false);
+  assert.equal(claudeArgs[atIdx + 1].includes("WebFetch"), false);
 
   // Regular non-destructive command allowed under auto_approve
   assert.equal(
@@ -140,13 +145,30 @@ test("auto_approve routes Codex and Claude through Keyline unified approval brai
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf /tmp/demo" }, "auto_approve").decision,
     "allow",
   );
-  // High-risk destructive command, unowned source deletion, extension write, and external send still ask under auto_approve
+  // Non-recursive workspace file deletion passes static auto_approve, while core-dir recursive wipe,
+  // home deletion, force-push, L0 publish/broadcast, and system escalation still ask under auto_approve.
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -f src/App.tsx" }, "auto_approve").decision,
+    "allow",
+  );
   assert.equal(
     classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf ~/Documents" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(
-    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -f src/App.tsx" }, "auto_approve").decision,
+    classifyRuntimePermissionAction("Run command", "execute", { command: "rm -rf src" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "git push --force origin main" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "npm publish" }, "auto_approve").decision,
+    "ask",
+  );
+  assert.equal(
+    classifyRuntimePermissionAction("Run command", "execute", { command: "lark-cli im +messages-send --chat-id oc_1 --text hi" }, "auto_approve").decision,
     "ask",
   );
   assert.equal(
@@ -655,7 +677,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0",
       id: "cmd-deny",
       method: "item/commandExecution/requestApproval",
-      params: { kind: "command", threadId: "thr-matter-1", turnId: "t1", itemId: "c1", startedAtMs: Date.now(), environmentId: "local", command: "rm -rf /tmp/foo" },
+      params: { kind: "command", threadId: "thr-matter-1", turnId: "t1", itemId: "c1", startedAtMs: Date.now(), environmentId: "local", command: "rm -rf ~/Documents" },
     });
   } else if (msg.id === "cmd-deny") {
     send({ jsonrpc: "2.0", method: "item/agentMessage/delta", params: { threadId: "thr-matter-1", turnId: "t1", itemId: "m1", delta: "已跳过被拒绝的命令，继续完成了只读分析。" } });
@@ -695,6 +717,7 @@ rl.on("line", (line) => {
     requestId: "matter-live-approval-1",
     channelId: channel.id,
     assigneeAgentId: agent.id,
+    executionSafetyMode: "workspace_write",
     title: "排查线上状态",
     text: "请先做只读排查",
   });
@@ -2091,6 +2114,8 @@ let sessCounter = 0;
 let mixedSession = "";
 let mixedRetryCount = 0;
 let qaOutcome;
+let rejectionContinuationCount = 0;
+let lastContinuationPrompt = "";
 rl.on("line", (line) => {
   if (!line.trim()) return;
   const msg = JSON.parse(line);
@@ -2102,6 +2127,41 @@ rl.on("line", (line) => {
   } else if (msg.method === "session/prompt") {
     promptId = msg.id;
     const text = String(msg.params?.prompt?.[0]?.text ?? "");
+    if (text.includes("[Keyline 工具执行反馈]")) {
+      rejectionContinuationCount += 1;
+      lastContinuationPrompt = text;
+      if (scenario === "cancel_after_reject_stalls") {
+        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
+      } else if (scenario === "policy_reject_loop") {
+        send({
+          jsonrpc: "2.0",
+          id: "perm-policy-loop-" + rejectionContinuationCount,
+          method: "session/request_permission",
+          params: {
+            toolCall: {
+              toolCallId: "tc-policy-loop-" + rejectionContinuationCount,
+              title: "MCP Tool async_command_start",
+              kind: "execute",
+              rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git status" } },
+            },
+            options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+          },
+        });
+      } else {
+        send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "CONTINUATION_ADAPTED:" + JSON.stringify({ scenario, count: rejectionContinuationCount, feedback: lastContinuationPrompt }) },
+            },
+          },
+        });
+        send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
+      }
+      return;
+    }
     if (text.includes("SCENARIO_CONTINUE_ON_REJECT")) {
       scenario = "continue";
       send({
@@ -2131,8 +2191,42 @@ rl.on("line", (line) => {
           ],
         },
       });
+    } else if (text.includes("SCENARIO_CANCEL_AFTER_REJECT_STALLS")) {
+      scenario = "cancel_after_reject_stalls";
+      rejectionContinuationCount = 0;
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "好的，我现在就执行清理部署。" } } },
+      });
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-orphan-stall-1",
+            kind: "execute",
+            title: "opscli purge-cache",
+            rawInput: { command: "opscli purge-cache" },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "perm-cancel-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: { toolCallId: "tc-orphan-stall-1", title: "opscli purge-cache", kind: "execute", rawInput: { command: "opscli purge-cache" } },
+          options: [
+            { optionId: "allow_1", kind: "allow_once" },
+            { optionId: "reject_1", kind: "reject_once" },
+          ],
+        },
+      });
     } else if (text.includes("SCENARIO_CANCEL_AFTER_REJECT")) {
       scenario = "cancel_after_reject";
+      rejectionContinuationCount = 0;
       // Stale pre-tool narration before tool_call + permission request
       send({
         jsonrpc: "2.0",
@@ -2164,6 +2258,53 @@ rl.on("line", (line) => {
           ],
         },
       });
+    } else if (text.includes("SCENARIO_POLICY_REJECT_LOOP")) {
+      scenario = "policy_reject_loop";
+      rejectionContinuationCount = 0;
+      send({
+        jsonrpc: "2.0",
+        id: "perm-policy-loop-0",
+        method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-policy-loop-0",
+            title: "MCP Tool async_command_start",
+            kind: "execute",
+            rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git status" } },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
+    } else if (text.includes("SCENARIO_POLICY_REJECT_ASYNC_CMD")) {
+      scenario = "policy_reject_async_cmd";
+      rejectionContinuationCount = 0;
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "tc-async-ro-1",
+            kind: "execute",
+            title: "MCP Tool async_command_start",
+            rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git log -n 5" } },
+          },
+        },
+      });
+      send({
+        jsonrpc: "2.0",
+        id: "perm-cancel-1",
+        method: "session/request_permission",
+        params: {
+          toolCall: {
+            toolCallId: "tc-async-ro-1",
+            title: "MCP Tool async_command_start",
+            kind: "execute",
+            rawInput: { ServerName: "keyline", ToolName: "async_command_start", Arguments: { command: "git log -n 5" } },
+          },
+          options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
+        },
+      });
     } else if (text.includes("SCENARIO_NO_REJECT_OPTION")) {
       scenario = "no_reject_option";
       send({
@@ -2185,7 +2326,7 @@ rl.on("line", (line) => {
         method: "session/request_permission",
         params: {
           toolCall: { toolCallId: "tc-mixed", title: "Run local snapshot check", kind: "execute",
-            rawInput: { CommandLine: "xcodebuild -scheme Demo test; rm -f DemoTests/TempSnapshot.swift" } },
+            rawInput: { CommandLine: "xcodebuild -scheme Demo test; rm -rf src" } },
           options: [
             { optionId: "allow_1", kind: "allow_once" },
             { optionId: "reject_all", kind: "reject_always" },
@@ -2198,7 +2339,7 @@ rl.on("line", (line) => {
       process.stderr.write("mixed QA retry received\\n");
       if (scenario === "mixed_stalls") {
         send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
-      } else if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -f")) {
+      } else if (msg.params.sessionId === mixedSession && mixedRetryCount === 1 && !text.includes("rm -rf")) {
         send({
           jsonrpc: "2.0", id: "perm-retry-qa", method: "session/request_permission",
           params: {
@@ -2238,7 +2379,7 @@ rl.on("line", (line) => {
       });
       send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "end_turn" } });
     }
-  } else if (msg.id === "perm-cancel-1" && promptId !== null) {
+  } else if ((msg.id === "perm-cancel-1" || String(msg.id || "").startsWith("perm-policy-loop-")) && promptId !== null) {
     // Even after receiving selected reject_once, some servers still return stopReason: "cancelled" with no text or tool_call_update.
     send({ jsonrpc: "2.0", id: promptId, result: { stopReason: "cancelled" } });
   } else if (msg.id === "perm-mixed-qa" && promptId !== null) {
@@ -2251,7 +2392,7 @@ rl.on("line", (line) => {
       jsonrpc: "2.0", id: "perm-retry-cleanup", method: "session/request_permission",
       params: {
         toolCall: { toolCallId: "tc-retry-cleanup", title: "Clean snapshot test source", kind: "execute",
-          rawInput: { CommandLine: "rm -f DemoTests/TempSnapshot.swift" } },
+          rawInput: { CommandLine: "rm -rf src" } },
         options: [{ optionId: "allow_1", kind: "allow_once" }, { optionId: "reject_1", kind: "reject_once" }],
       },
     });
@@ -2329,12 +2470,18 @@ rl.on("line", (line) => {
   const mixedCallbacks = [];
   await adapter.run({
     ...makeReq("mixed-qa", "SCENARIO_MIXED_NATIVE_QA", async request => {
-      mixedCallbacks.push(request.detail.command);
-      return "rejected";
+      mixedCallbacks.push({
+        command: request.detail.command,
+        staticAllow: request.detail.staticAutoApproveDecision === "allow",
+      });
+      return request.detail.staticAutoApproveDecision === "allow" ? "approved" : "rejected";
     }),
     executionSafetyMode: "auto_approve",
   }, event => mixedEvents.push(event));
-  assert.deepEqual(mixedCallbacks, ["rm -f DemoTests/TempSnapshot.swift"]);
+  assert.deepEqual(mixedCallbacks, [
+    { command: "xcodebuild -scheme Demo test", staticAllow: true },
+    { command: "rm -rf src", staticAllow: false },
+  ]);
   assert.deepEqual(JSON.parse(mixedEvents.find(event => event.type === "completed").finalText), {
     qa: { outcome: "selected", optionId: "allow_1" },
     cleanup: { outcome: "selected", optionId: "reject_1" },
@@ -2362,21 +2509,81 @@ rl.on("line", (line) => {
   assert.equal(cancelledEvents.some(event => event.type === "cli_log" && event.line === "mixed QA retry received"), false);
   assert.equal(cancelledEvents.find(event => event.type === "failed")?.error, "运行已停止。");
 
-  // 2. Server still returns stopReason: "cancelled" with empty reply after user rejection:
-  //    must NOT emit "ACP 任务已完成。" or stale pre-tool narration, and must close orphaned rejected tool.
+  // 2a. Server cancels with empty reply after user rejection -> Keyline hands rejection feedback
+  //     (including user note) back to the same ACP session so the agent decides how to continue.
   const events2 = [];
   await adapter.run(
-    makeReq("r2", "SCENARIO_CANCEL_AFTER_REJECT", async () => ({ status: "rejected", chosenOptionId: "decline" })),
+    makeReq("r2", "SCENARIO_CANCEL_AFTER_REJECT", async () => ({
+      status: "rejected",
+      chosenOptionId: "decline",
+      note: "先别清缓存，只输出排查结论",
+    })),
     (ev) => events2.push(ev),
   );
   const completed2 = events2.find((e) => e.type === "completed");
   assert.ok(completed2);
-  assert.doesNotMatch(completed2.finalText, /ACP 任务已完成/);
+  assert.ok(completed2.finalText.startsWith("CONTINUATION_ADAPTED:"), completed2.finalText);
+  const contPayload2 = JSON.parse(completed2.finalText.slice("CONTINUATION_ADAPTED:".length));
+  assert.equal(contPayload2.count, 1);
+  assert.match(contPayload2.feedback, /已被用户拒绝/);
+  assert.match(contPayload2.feedback, /先别清缓存，只输出排查结论/);
   assert.doesNotMatch(completed2.finalText, /我现在就执行清理部署/);
-  assert.match(completed2.finalText, /已拒绝「.*」，当前执行已停止/);
   const orphanToolEnd = events2.find((e) => e.type === "tool_end" && e.id === "tc-orphan-1");
   assert.ok(orphanToolEnd, "orphaned rejected tool must be closed as failed");
   assert.equal(orphanToolEnd.status, "failed");
+
+  // 2b. If server STILL cancels with empty reply on continuation, never leak stale narration or hang.
+  const events2b = [];
+  await adapter.run(
+    makeReq("r2b", "SCENARIO_CANCEL_AFTER_REJECT_STALLS", async () => ({ status: "rejected", chosenOptionId: "decline" })),
+    (ev) => events2b.push(ev),
+  );
+  const completed2b = events2b.find((e) => e.type === "completed");
+  assert.ok(completed2b);
+  assert.doesNotMatch(completed2b.finalText, /ACP 任务已完成/);
+  assert.doesNotMatch(completed2b.finalText, /我现在就执行清理部署/);
+  assert.match(completed2b.finalText, /已拒绝「.*」，执行引擎未继续输出后续答复/);
+  const stallToolEnd = events2b.find((e) => e.type === "tool_end" && e.id === "tc-orphan-stall-1");
+  assert.ok(stallToolEnd);
+  assert.equal(stallToolEnd.status, "failed");
+
+  // 2c. Policy rejection (e.g. readonly rejecting MCP Tool async_command_start) does NOT hard-stop:
+  //     Keyline feeds the concrete readonly policy reason back so the agent can adapt or explain.
+  const events2c = [];
+  let policyApprovalCalls = 0;
+  await adapter.run(
+    {
+      ...makeReq("r2c", "SCENARIO_POLICY_REJECT_ASYNC_CMD", async () => {
+        policyApprovalCalls += 1;
+        return "approved";
+      }),
+      executionSafetyMode: "readonly",
+    },
+    (ev) => events2c.push(ev),
+  );
+  assert.equal(policyApprovalCalls, 0, "readonly policy reject must not pop approval card");
+  const completed2c = events2c.find((e) => e.type === "completed");
+  assert.ok(completed2c);
+  assert.ok(completed2c.finalText.startsWith("CONTINUATION_ADAPTED:"), completed2c.finalText);
+  const contPayload2c = JSON.parse(completed2c.finalText.slice("CONTINUATION_ADAPTED:".length));
+  assert.equal(contPayload2c.count, 1);
+  assert.match(contPayload2c.feedback, /MCP Tool async_command_start/);
+  assert.match(contPayload2c.feedback, /只读安全模式（readonly）/);
+
+  // 2d. Stubborn ACP agent repeatedly invoking policy-rejected tool is bounded by MAX_ACP_REJECTION_CONTINUATIONS
+  //     and falls back with an explicit policy reason instead of looping forever.
+  const events2d = [];
+  await adapter.run(
+    {
+      ...makeReq("r2d", "SCENARIO_POLICY_REJECT_LOOP"),
+      executionSafetyMode: "readonly",
+    },
+    (ev) => events2d.push(ev),
+  );
+  const completed2d = events2d.find((e) => e.type === "completed");
+  assert.ok(completed2d);
+  assert.match(completed2d.finalText, /当前安全策略已拒绝「MCP Tool async_command_start」/);
+  assert.match(completed2d.finalText, /只读安全模式（readonly）/);
 
   // 3. Server offers no reject option -> falls back to spec-compliant { outcome: "cancelled" } without optionId.
   const events3 = [];

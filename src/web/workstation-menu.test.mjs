@@ -132,9 +132,10 @@ test("team management opens on membership with shared resources independent of b
   const view = props => renderToStaticMarkup(React.createElement(TeamHub, { teams, current: "lab", ...props }));
   const detail = view();
   assert.match(detail, /aria-pressed="true"[^>]*>(成员与权限|Members &amp; access)/);
+  assert.match(detail, /aria-pressed="false"[^>]*>(共享视图|Shared views)/);
   assert.match(detail, /生成邀请链接|Invite Link/);
   assert.doesNotMatch(detail, /共享文件|>Files</);
-  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 2);
+  assert.equal((detail.match(/aria-pressed=/g) ?? []).length, 3);
   assert.doesNotMatch(detail, /席位|套餐|[Ss]eats|[Pp]lans/);
   assert.doesNotMatch(detail, /团队中转|Team transfer|团队容量|team storage/);
   const list = view({current: ""});
@@ -314,4 +315,19 @@ test("explicit computer labels take priority, preserve model suffixes and leave 
   assert.match(renderMobile(MobileComputerMenu, { bridge: data, workstations: [labeled], computerLabel: label }), />剪辑 Mac mini</);
   assert.match(popup({ ...data, devices: [labeled, { ...office, deviceId: "other-4321", remark: labeled.remark }] }, []), /4321/);
   assert.equal(shortComputerName(home, [home, { ...office, remark: "家里" }]), home.name);
+});
+
+test("freeRemoteAccess keeps peer computers and remote approval badges available even without Personal Cloud", () => {
+  const opened = [];
+  const menu = nativeComputerMenu({
+    ...localStatus,
+    personalCloudEnabled: false,
+    freeRemoteAccess: true,
+    devices: [home, office],
+    remotePendingApprovals: [{ requestDeviceId: office.deviceId }],
+  }, d => opened.push(d));
+  assert.deepEqual(menu.options.map(device => device.deviceId), ["home", "office"]);
+  assert.deepEqual([...menu.approvalDeviceIds], [office.deviceId]);
+  menu.select(office.deviceId);
+  assert.deepEqual(opened, [office]);
 });

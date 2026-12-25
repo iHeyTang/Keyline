@@ -11,7 +11,7 @@ use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::TrayIconBuilder,
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, RunEvent, State, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    WebviewWindow, WindowEvent,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -244,7 +244,9 @@ fn load_theme_settings(app: &AppHandle) -> Value {
 
 pub(super) fn apply_native_theme_to_window(app: &AppHandle, window: &WebviewWindow) {
     let settings = load_theme_settings(app);
-    let _ = window.set_theme(resolve_native_theme(&settings));
+    let target_theme = resolve_native_theme(&settings);
+    let _ = window.set_theme(target_theme);
+    platform::sync_window_theme_chrome(window, target_theme);
 }
 
 fn apply_native_theme_to_all_windows(app: &AppHandle, settings: &Value) {
@@ -253,12 +255,14 @@ fn apply_native_theme_to_all_windows(app: &AppHandle, settings: &Value) {
     let apply = move || {
         for window in handle.webview_windows().values() {
             let _ = window.set_theme(target_theme);
+            platform::sync_window_theme_chrome(window, target_theme);
         }
         let _ = handle.emit("system-colors-changed", ());
     };
     if app.run_on_main_thread(apply).is_err() {
         for window in app.webview_windows().values() {
             let _ = window.set_theme(target_theme);
+            platform::sync_window_theme_chrome(window, target_theme);
         }
         let _ = app.emit("system-colors-changed", ());
     }
@@ -900,7 +904,7 @@ async fn desktop_notification_test(
 fn coexistence_menu_label(yielding: bool) -> &'static str {
     if yielding {
         crate::i18n::tr(
-            "共存模式：正式版运行中（热键/随境/剪贴板已避让）",
+            "共存模式：正式版运行中（热键/随境已避让）",
             "Coexistence: Release Running (Hotkeys/Context Yielded)",
         )
     } else {
@@ -1381,6 +1385,17 @@ fn clamp_dynamic_island_expanded_width(width: u32) -> u32 {
     }
 }
 
+fn normalize_pinned_quota_provider_id(raw: Option<String>) -> Option<String> {
+    raw.and_then(|value| {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.chars().take(160).collect())
+        }
+    })
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct DynamicIslandSettings {
@@ -1397,6 +1412,8 @@ struct DynamicIslandSettings {
     #[serde(default = "default_dynamic_island_expanded_width")]
     expanded_width: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pinned_quota_provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     layout: Option<Value>,
 }
 
@@ -1409,6 +1426,7 @@ impl Default for DynamicIslandSettings {
             alerts_enabled: default_dynamic_island_alerts_enabled(),
             follow_cursor_display: false,
             expanded_width: default_dynamic_island_expanded_width(),
+            pinned_quota_provider_id: None,
             layout: None,
         }
     }
@@ -1434,6 +1452,8 @@ fn load_dynamic_island_settings(app: &AppHandle) -> DynamicIslandSettings {
         .unwrap_or_default();
     parsed.hover_delay_ms = clamp_dynamic_island_hover_delay_ms(parsed.hover_delay_ms);
     parsed.expanded_width = clamp_dynamic_island_expanded_width(parsed.expanded_width);
+    parsed.pinned_quota_provider_id =
+        normalize_pinned_quota_provider_id(parsed.pinned_quota_provider_id);
     if let Some(cache) = app.try_state::<CachedDynamicIslandSettings>() {
         if let Ok(mut guard) = cache.0.write() {
             *guard = Some(parsed.clone());
@@ -1448,6 +1468,8 @@ fn store_dynamic_island_settings(
 ) -> Result<DynamicIslandSettings, String> {
     settings.hover_delay_ms = clamp_dynamic_island_hover_delay_ms(settings.hover_delay_ms);
     settings.expanded_width = clamp_dynamic_island_expanded_width(settings.expanded_width);
+    settings.pinned_quota_provider_id =
+        normalize_pinned_quota_provider_id(settings.pinned_quota_provider_id);
     if let Some(layout) = &settings.layout {
         if !layout.is_object() {
             return Err(crate::i18n::tr(
@@ -2783,7 +2805,9 @@ pub(crate) fn close_panel(window: &WebviewWindow, restore: bool) -> tauri::Resul
         context::set_passive_menu(window, None);
     }
 
-    let animated = window.is_visible().unwrap_or(false) && !platform::reduce_panel_motion();
+    let animated = cfg!(target_os = "macos")
+        && window.is_visible().unwrap_or(false)
+        && !platform::reduce_panel_motion();
     if animated {
         let _ = window.emit_to(window.label(), "panel-motion", "closing");
         #[cfg(target_os = "macos")]
@@ -2957,7 +2981,7 @@ fn build_management_window(
     label: &str,
     title: &str,
 ) -> tauri::Result<WebviewWindow> {
-    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+    let builder = crate::platform::webview_window(app, label, WebviewUrl::default())
         .title(title)
         .inner_size(850.0, 580.0)
         .min_inner_size(540.0, 430.0)
@@ -3069,7 +3093,7 @@ where
 }
 
 fn build_agent_workspace_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    let builder = WebviewWindowBuilder::new(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
+    let builder = crate::platform::webview_window(app, AGENT_WORKSPACE_WINDOW_LABEL, WebviewUrl::default())
         .title(workspace_window_title(app))
         .visible(false)
         .focused(false)
@@ -3166,7 +3190,7 @@ fn emit_desktop_pet_state(app: &AppHandle, visible: bool) {
 
 fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let (compact_w, compact_h) = desktop_pet_compact_size(load_desktop_pet_settings(app).size);
-    let window = WebviewWindowBuilder::new(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
+    let builder = crate::platform::webview_window(app, DESKTOP_PET_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 桌面宠物", "Keyline Desktop Pet"))
         .inner_size(compact_w, compact_h)
         .decorations(false)
@@ -3177,14 +3201,18 @@ fn build_desktop_pet_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .shadow(false)
         .transparent(true)
         .visible(false)
-        .focused(false)
-        .build()?;
-    #[cfg(target_os = "macos")]
-    {
-        if let Err(error) = platform::configure_desktop_pet_window(&window) {
-            let _ = window.destroy();
-            return Err(error);
-        }
+        .focused(false);
+    #[cfg(target_os = "windows")]
+    let builder = if platform::only_software_display_adapters() {
+        // The SVG surface avoids compiling the pet's WebGL shaders at startup.
+        builder.initialization_script("window.__KEYLINE_PET_USE_SVG__ = true;")
+    } else {
+        builder
+    };
+    let window = builder.build()?;
+    if let Err(error) = platform::configure_desktop_pet_window(&window) {
+        let _ = window.destroy();
+        return Err(error);
     }
     if let Ok(Some(monitor)) = window.primary_monitor() {
         let scale = monitor.scale_factor();
@@ -3346,7 +3374,7 @@ fn build_dynamic_island_window(app: &AppHandle) -> tauri::Result<WebviewWindow> 
     };
     let init_hit_x = ((stage_w - even_pill_hit_w) / 2.0).max(0.0);
 
-    let window = WebviewWindowBuilder::new(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
+    let window = crate::platform::webview_window(app, DYNAMIC_ISLAND_WINDOW_LABEL, WebviewUrl::default())
         .title(crate::i18n::tr("Keyline 灵动岛", "Keyline Dynamic Island"))
         .inner_size(stage_w, stage_h)
         .decorations(false)
@@ -3617,12 +3645,29 @@ fn dynamic_island_sync_pill(
     left_tone: i32,
     left_text: String,
     right_tone: i32,
+    right_icon_key: Option<String>,
+    right_icon_png_base64: Option<String>,
+    right_label: Option<String>,
     right_text: String,
     right_percent: f64,
 ) -> Result<(), String> {
     if window.label() != DYNAMIC_ISLAND_WINDOW_LABEL {
         return Ok(());
     }
+    let clean_icon_key = right_icon_key.unwrap_or_default().trim().to_owned();
+    let icon_png_bytes = if clean_icon_key.is_empty() {
+        Vec::new()
+    } else if let Some(b64) = right_icon_png_base64 {
+        let trimmed = b64.trim();
+        if trimmed.is_empty() || trimmed.len() > 350_000 {
+            Vec::new()
+        } else {
+            use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
+            BASE64_STANDARD.decode(trimmed).unwrap_or_default()
+        }
+    } else {
+        Vec::new()
+    };
     platform::sync_dynamic_island_pill(
         &window,
         pill_width,
@@ -3632,6 +3677,9 @@ fn dynamic_island_sync_pill(
         left_tone,
         left_text,
         right_tone,
+        clean_icon_key,
+        icon_png_bytes,
+        right_label.unwrap_or_default(),
         right_text,
         right_percent,
     )
@@ -3817,6 +3865,37 @@ fn compute_pet_idle_resize_position(
             prev_y + prev_h - next_h,
         )
     }
+}
+
+#[derive(Deserialize)]
+struct DesktopPetHitRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[tauri::command]
+fn desktop_pet_set_hit_rects(
+    window: WebviewWindow,
+    rects: Vec<DesktopPetHitRect>,
+) -> Result<(), String> {
+    if window.label() != DESKTOP_PET_WINDOW_LABEL {
+        return Ok(());
+    }
+    let normalized = rects
+        .into_iter()
+        .filter(|r| {
+            r.x.is_finite()
+                && r.y.is_finite()
+                && r.width.is_finite()
+                && r.height.is_finite()
+                && r.width > 0.0
+                && r.height > 0.0
+        })
+        .map(|r| (r.x, r.y, r.width, r.height))
+        .collect();
+    platform::set_desktop_pet_hit_rects(&window, normalized).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -4449,6 +4528,8 @@ pub(crate) fn request_show(app: &AppHandle) {
 
 pub fn run() {
     let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    let context = crate::platform::configure_webview_graphics(context);
     if let Err(error) = crate::coexistence::ensure_safe_runtime_identity(
         &context.config().identifier,
         cfg!(debug_assertions),
@@ -4623,6 +4704,7 @@ pub fn run() {
             desktop_pet_hide,
             desktop_pet_is_visible,
             desktop_pet_resize,
+            desktop_pet_set_hit_rects,
             desktop_pet_dismiss_bubbles,
             dynamic_island_settings,
             dynamic_island_save_settings,
@@ -4661,6 +4743,7 @@ pub fn run() {
             agent::agent_open_org_dir,
             agent::agent_open_terminal_dir,
             agent::agent_workspace_reveal,
+            agent::agent_workspace_trash,
             agent::agent_workspace_open_file,
             agent::agent_workspace_copy_file,
             agent::agent_workspace_preview_html,
@@ -4737,6 +4820,7 @@ pub fn run() {
             crate::table_ocr::tool_table_ocr,
             records::copy_image_base64,
             crate::browser::browser_viewport_sync,
+            crate::browser::browser_capture_poster,
             crate::browser::browser_popup_bookmark_menu,
             crate::browser_favicons::browser_favicons_resolve,
             crate::browser_import::browser_chrome_list_profiles,
@@ -4769,7 +4853,7 @@ pub fn run() {
             }
 
             let context_size = context_size(CONTEXT_MENU_HEIGHT);
-            let context_window = WebviewWindowBuilder::new(app, "context", WebviewUrl::default())
+            let context_window = crate::platform::webview_window(app, "context", WebviewUrl::default())
                 .title(crate::i18n::tr("随境面板", "Context Panel"))
                 .inner_size(context_size.width, context_size.height)
                 .visible(false)
@@ -4787,7 +4871,7 @@ pub fn run() {
             apply_native_theme_to_window(app.handle(), &context_window);
 
             let screenshot_window =
-                WebviewWindowBuilder::new(app, SCREENSHOT_WINDOW_LABEL, WebviewUrl::default())
+                crate::platform::webview_window(app, SCREENSHOT_WINDOW_LABEL, WebviewUrl::default())
                     .title(crate::i18n::tr("截屏", "Screenshot"))
                     .inner_size(800.0, 600.0)
                     .visible(false)
@@ -5415,6 +5499,18 @@ mod tests {
 
         let empty: DynamicIslandSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(empty, fresh);
+        assert_eq!(fresh.pinned_quota_provider_id, None);
+
+        let pinned: DynamicIslandSettings =
+            serde_json::from_str(r#"{"pinnedQuotaProviderId":"  rt:codex  "}"#).unwrap();
+        assert_eq!(
+            super::normalize_pinned_quota_provider_id(pinned.pinned_quota_provider_id),
+            Some("rt:codex".to_owned())
+        );
+        assert_eq!(
+            super::normalize_pinned_quota_provider_id(Some("   ".to_owned())),
+            None
+        );
 
         assert_eq!(clamp_dynamic_island_hover_delay_ms(0), DYNAMIC_ISLAND_DEFAULT_HOVER_DELAY_MS);
         assert_eq!(clamp_dynamic_island_hover_delay_ms(20), DYNAMIC_ISLAND_MIN_HOVER_DELAY_MS);

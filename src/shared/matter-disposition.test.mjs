@@ -619,7 +619,7 @@ test("resolveMatterInteractionState strictly separates awaiting_approval from ne
 
   assert.match(xraySrc, /const interactionState = resolveMatterInteractionState\(matter, interactionCtx\);/);
   assert.match(xraySrc, /\{interactionState === "awaiting_approval" && \(\s*<ComposerApprovalDock/);
-  assert.match(xraySrc, /const showMarkCompleteAction = canMarkMatterComplete\(interactionState\)/);
+  assert.match(xraySrc, /const showComposerComplete = !embedded && !composerStateTone && canMarkMatterComplete\(interactionState\)/);
   assert.match(viewsSrc, /const setupPending = isPartnerSetupPending\(matter\);\s*const canComplete = !setupPending && canMarkMatterComplete\(state\);/);
   assert.match(storeSrc, /const interactionState: MatterInteractionState =/);
   assert.match(storeSrc, /=== "needs_review";/);

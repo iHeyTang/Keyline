@@ -59,8 +59,8 @@
   --pp-row-selected: rgb(0 0 0 / 4.8%);
   --pp-row-selected-border: transparent;
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 10%, transparent);
-  --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 64%, transparent);
-  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
+  --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 70%, transparent);
+  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 65%, transparent);
 
   /* Restrained monochrome primary button & badge */
   --pp-primary-bg: #18191c;
@@ -112,7 +112,7 @@
     --pp-row-selected: rgb(255 255 255 / 6.5%);
     --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
     --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 68%, transparent);
-    --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
+    --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 54%, transparent);
     --pp-primary-bg: #f1f2f5;
     --pp-primary-hover: #ffffff;
     --pp-accent-fg: #141518;
@@ -150,7 +150,7 @@
   --pp-row-selected: rgb(255 255 255 / 6.5%);
   --pp-accent-soft: color-mix(in srgb, var(--keyline-accent) 16%, transparent);
   --pp-glass-ink-muted: color-mix(in srgb, var(--keyline-text-primary) 68%, transparent);
-  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 42%, transparent);
+  --pp-ink-faint: color-mix(in srgb, var(--keyline-text-primary) 54%, transparent);
   --pp-primary-bg: #f1f2f5;
   --pp-primary-hover: #ffffff;
   --pp-accent-fg: #141518;

@@ -1,32 +1,46 @@
+mod display_adapters;
 pub(crate) mod notifications;
 pub(crate) mod screenshot;
 pub(crate) mod webview_browser;
+mod webview_graphics;
 
 use std::{
     collections::HashSet,
     os::windows::{ffi::OsStrExt, process::CommandExt},
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Condvar, Mutex, OnceLock,
+    },
+    time::Duration,
 };
 
 use serde::Deserialize;
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use windows_sys::Win32::{
-    Foundation::HWND,
+    Foundation::{HWND, POINT, RECT},
+    Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
+        DWMWCP_ROUND,
+    },
+    System::Threading::CREATE_NEW_CONSOLE,
     UI::{
         Input::KeyboardAndMouse::{
-            IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-            KEYEVENTF_KEYUP, VK_CONTROL, VK_V,
+            GetAsyncKeyState, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
+            KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LBUTTON, VK_V,
         },
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos,
-            SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SWP_NOACTIVATE, SWP_NOOWNERZORDER,
-            SWP_NOZORDER, SW_SHOWNORMAL,
+            GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
+            SetForegroundWindow, SetWindowPos, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
+            SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_SHOWNORMAL,
         },
     },
 };
 
+pub(crate) use display_adapters::only_software_display_adapters;
+pub(crate) use webview_graphics::{configure_webview_graphics, software_webview_arguments};
 pub(crate) use notifications::{
     deliver_native_notification, deliver_native_notification_verified,
     request_notification_permission, setup_notifications,
@@ -42,8 +56,53 @@ pub struct FocusAnchor {
     pub(crate) process_id: u32,
 }
 
-pub fn configure_window(_: &tauri::WebviewWindow) -> tauri::Result<()> {
+pub fn configure_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    sync_window_theme_chrome(window, window.theme().ok());
     Ok(())
+}
+
+pub fn sync_window_theme_chrome(window: &tauri::WebviewWindow, theme: Option<tauri::Theme>) {
+    let label = window.label();
+    if label == crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL
+        || label == crate::launcher::DESKTOP_PET_WINDOW_LABEL
+        || label == crate::launcher::SCREENSHOT_WINDOW_LABEL
+        || crate::launcher::pinned::is_pinned_shot_label(label)
+    {
+        return;
+    }
+    let is_dark = match theme {
+        Some(tauri::Theme::Dark) => true,
+        Some(tauri::Theme::Light) => false,
+        _ => matches!(window.theme(), Ok(tauri::Theme::Dark)),
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        let dark_mode: i32 = if is_dark { 1 } else { 0 };
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0,
+                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                (&dark_mode as *const i32).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+        if label == "launcher" || label == "context" {
+            let corner_pref = DWMWCP_ROUND;
+            unsafe {
+                let _ = DwmSetWindowAttribute(
+                    hwnd.0,
+                    DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                    std::ptr::addr_of!(corner_pref).cast(),
+                    std::mem::size_of_val(&corner_pref) as u32,
+                );
+            }
+            let bg = if is_dark {
+                tauri::window::Color(28, 28, 30, 255)
+            } else {
+                tauri::window::Color(255, 255, 255, 255)
+            };
+            let _ = window.set_background_color(Some(bg));
+        }
+    }
 }
 
 pub fn desktop_material() -> &'static str {
@@ -214,6 +273,7 @@ pub fn list_apps() -> Result<Vec<super::AppEntry>, String> {
 }
 
 pub fn open_app(target: &Path) -> Result<(), String> {
+    let target = dunce::simplified(target);
     let wide = |text: &std::ffi::OsStr| text.encode_wide().chain(Some(0)).collect::<Vec<_>>();
     let open = wide("open".as_ref());
     let file = wide(target.as_os_str());
@@ -281,8 +341,17 @@ pub fn search_local_files(query: &str, limit: usize) -> Vec<super::LocalFileHit>
 }
 
 pub fn reveal_path(target: &Path) -> Result<(), String> {
+    let simplified = dunce::simplified(target);
+    let text = simplified.to_string_lossy();
+    if text.contains('"') || text.chars().any(char::is_control) {
+        return Err(crate::i18n::tr(
+            "路径包含非法字符，无法在资源管理器中定位。",
+            "Path contains invalid characters and cannot be revealed in File Explorer.",
+        )
+        .into());
+    }
     Command::new("explorer.exe")
-        .arg(format!("/select,{}", target.display()))
+        .raw_arg(format!("/select,\"{text}\""))
         .spawn()
         .map(|_| ())
         .map_err(|error| {
@@ -290,6 +359,89 @@ pub fn reveal_path(target: &Path) -> Result<(), String> {
                 format!("Unable to reveal this path in File Explorer: {error}")
             } else {
                 format!("无法在资源管理器中定位该路径：{error}")
+            }
+        })
+}
+
+pub fn trash_path(target: &Path) -> Result<(), String> {
+    use windows::{
+        core::HSTRING,
+        Win32::{
+            Foundation::RPC_E_CHANGED_MODE,
+            System::Com::{
+                CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_ALL,
+                COINIT_APARTMENTTHREADED,
+            },
+            UI::Shell::{
+                FileOperation, IFileOperation, IShellItem, SHCreateItemFromParsingName,
+                FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE, FOF_ALLOWUNDO, FOF_NO_UI,
+            },
+        },
+    };
+    struct ComGuard;
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let _guard = if hr.is_ok() {
+        Some(ComGuard)
+    } else if hr == RPC_E_CHANGED_MODE {
+        None
+    } else {
+        return Err(crate::i18n::tr(
+            "无法初始化系统回收站接口。",
+            "Unable to initialize the Windows Recycle Bin COM interface.",
+        )
+        .into());
+    };
+    let simplified = dunce::simplified(target);
+    let path_str = HSTRING::from(simplified.as_os_str());
+    let aborted = (|| -> windows::core::Result<bool> {
+        unsafe {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            op.SetOperationFlags(
+                FOF_ALLOWUNDO | FOF_NO_UI | FOFX_RECYCLEONDELETE | FOFX_EARLYFAILURE,
+            )?;
+            let item: IShellItem = SHCreateItemFromParsingName(&path_str, None)?;
+            op.DeleteItem(&item, None)?;
+            op.PerformOperations()?;
+            Ok(op.GetAnyOperationsAborted()?.as_bool())
+        }
+    })()
+    .map_err(|_| -> String {
+        crate::i18n::tr(
+            "无法移到回收站（该位置可能不支持回收站或缺少权限）。",
+            "Unable to move item to Recycle Bin (location may not support Recycle Bin or permissions denied).",
+        )
+        .into()
+    })?;
+    if aborted {
+        return Err(crate::i18n::tr(
+            "移到回收站操作已中止。",
+            "Move to Recycle Bin was aborted.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+pub fn open_terminal_dir(target: &Path) -> Result<(), String> {
+    let dir = dunce::simplified(target);
+    if Command::new("wt.exe").arg("-d").arg(dir).spawn().is_ok() {
+        return Ok(());
+    }
+    Command::new("cmd.exe")
+        .current_dir(dir)
+        .creation_flags(CREATE_NEW_CONSOLE)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| {
+            if crate::i18n::is_en() {
+                format!("Unable to open terminal in directory: {error}")
+            } else {
+                format!("无法在该目录中打开终端：{error}")
             }
         })
 }
@@ -330,6 +482,151 @@ pub fn configure_screenshot_overlay(window: &tauri::WebviewWindow) -> tauri::Res
     Ok(())
 }
 
+struct PetHitMonitorState {
+    window: Option<tauri::WebviewWindow>,
+    hwnd: isize,
+    rects: Vec<(f64, f64, f64, f64)>,
+    ignoring: Option<bool>,
+    was_inside: bool,
+}
+
+impl Default for PetHitMonitorState {
+    fn default() -> Self {
+        Self {
+            window: None,
+            hwnd: 0,
+            rects: Vec::new(),
+            ignoring: None,
+            was_inside: false,
+        }
+    }
+}
+
+static PET_HIT_MONITOR: OnceLock<(Mutex<PetHitMonitorState>, Condvar)> = OnceLock::new();
+static PET_MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn pet_hit_monitor() -> &'static (Mutex<PetHitMonitorState>, Condvar) {
+    PET_HIT_MONITOR.get_or_init(|| (Mutex::new(PetHitMonitorState::default()), Condvar::new()))
+}
+
+fn ensure_pet_hit_monitor_started() {
+    if PET_MONITOR_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("keyline-win-pet-hit".into())
+        .spawn(|| {
+            let (lock, cvar) = pet_hit_monitor();
+            loop {
+                let snapshot = {
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while state.window.is_none() || state.hwnd == 0 || state.rects.is_empty() {
+                        state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                    }
+                    (
+                        state.window.clone().unwrap(),
+                        state.hwnd,
+                        state.rects.clone(),
+                        state.ignoring,
+                        state.was_inside,
+                    )
+                };
+                let (window, hwnd, rects, prev_ignoring, prev_inside) = snapshot;
+                if !window.is_visible().unwrap_or(false) {
+                    if prev_ignoring == Some(true) {
+                        let _ = window.set_ignore_cursor_events(false);
+                        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        state.ignoring = Some(false);
+                        state.was_inside = false;
+                    }
+                    let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = cvar.wait_timeout(state, Duration::from_millis(250));
+                    continue;
+                }
+
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut wr = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let ok = unsafe {
+                    GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd as HWND, &mut wr) != 0
+                };
+                if ok {
+                    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                    let pad = (4.0 * scale).round() as i32;
+                    let inside = rects.iter().any(|&(rx, ry, rw, rh)| {
+                        let left = wr.left + (rx * scale).round() as i32 - pad;
+                        let top = wr.top + (ry * scale).round() as i32 - pad;
+                        let right = wr.left + ((rx + rw) * scale).round() as i32 + pad;
+                        let bottom = wr.top + ((ry + rh) * scale).round() as i32 + pad;
+                        pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom
+                    });
+                    let lbutton_down =
+                        unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 };
+                    let want_ignore = if lbutton_down && prev_inside {
+                        false
+                    } else {
+                        !inside
+                    };
+                    if prev_ignoring != Some(want_ignore) {
+                        let _ = window.set_ignore_cursor_events(want_ignore);
+                    }
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state.ignoring = Some(want_ignore);
+                    state.was_inside = inside;
+                }
+
+                let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cvar.wait_timeout(state, Duration::from_millis(24));
+            }
+        });
+}
+
+pub fn configure_desktop_pet_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _ = window.set_decorations(false);
+    let _ = window.set_shadow(false);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_always_on_top(true);
+    if let Ok(hwnd) = window.hwnd() {
+        let (lock, cvar) = pet_hit_monitor();
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.window = Some(window.clone());
+        state.hwnd = hwnd.0 as isize;
+        state.ignoring = None;
+        cvar.notify_all();
+    }
+    Ok(())
+}
+
+pub fn set_desktop_pet_hit_rects(
+    window: &tauri::WebviewWindow,
+    rects: Vec<(f64, f64, f64, f64)>,
+) -> tauri::Result<()> {
+    let hwnd = window.hwnd()?.0 as isize;
+    let empty = rects.is_empty();
+    let (lock, cvar) = pet_hit_monitor();
+    {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.window = Some(window.clone());
+        state.hwnd = hwnd;
+        state.rects = rects;
+        if empty {
+            state.ignoring = Some(false);
+            state.was_inside = false;
+        }
+        cvar.notify_all();
+    }
+    if empty {
+        let _ = window.set_ignore_cursor_events(false);
+    } else {
+        ensure_pet_hit_monitor_started();
+    }
+    Ok(())
+}
+
 pub fn set_desktop_pet_frame_atomic(
     window: &tauri::WebviewWindow,
     dx_logical: f64,
@@ -338,38 +635,172 @@ pub fn set_desktop_pet_frame_atomic(
     next_h_logical: f64,
 ) -> tauri::Result<()> {
     let scale = window.scale_factor().unwrap_or(1.0);
-    let prev_pos = window.outer_position().ok();
-    window.set_size(tauri::LogicalSize::new(next_w_logical, next_h_logical))?;
-    if let Some(pos) = prev_pos {
+    if let Ok(pos) = window.outer_position() {
         let tx = pos.x + (dx_logical * scale).round() as i32;
         let ty = pos.y + (dy_top_down_logical * scale).round() as i32;
-        let _ = window.set_position(tauri::PhysicalPosition::new(tx, ty));
+        return set_panel_frame(
+            window,
+            tauri::PhysicalPosition::new(tx, ty),
+            tauri::LogicalSize::new(next_w_logical, next_h_logical),
+            scale,
+        );
     }
-    Ok(())
+    window.set_size(tauri::LogicalSize::new(next_w_logical, next_h_logical))
 }
 
-pub fn configure_dynamic_island_window(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
+struct IslandHitMonitorState {
+    window: Option<tauri::WebviewWindow>,
+    hwnd: isize,
+    rect: (f64, f64, f64, f64),
+    expanded: bool,
+    enabled: bool,
+    ignoring: Option<bool>,
+    was_inside: bool,
+    was_lbutton_down: bool,
+}
+
+impl Default for IslandHitMonitorState {
+    fn default() -> Self {
+        Self {
+            window: None,
+            hwnd: 0,
+            rect: (0.0, 0.0, 0.0, 0.0),
+            expanded: false,
+            enabled: false,
+            ignoring: None,
+            was_inside: false,
+            was_lbutton_down: false,
+        }
+    }
+}
+
+static ISLAND_HIT_MONITOR: OnceLock<(Mutex<IslandHitMonitorState>, Condvar)> = OnceLock::new();
+static ISLAND_MONITOR_STARTED: AtomicBool = AtomicBool::new(false);
+
+fn island_hit_monitor() -> &'static (Mutex<IslandHitMonitorState>, Condvar) {
+    ISLAND_HIT_MONITOR
+        .get_or_init(|| (Mutex::new(IslandHitMonitorState::default()), Condvar::new()))
+}
+
+fn ensure_island_hit_monitor_started() {
+    if ISLAND_MONITOR_STARTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("keyline-win-island-hit".into())
+        .spawn(|| {
+            let (lock, cvar) = island_hit_monitor();
+            loop {
+                let snapshot = {
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    while !state.enabled || state.window.is_none() || state.hwnd == 0 {
+                        state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
+                    }
+                    (
+                        state.window.clone().unwrap(),
+                        state.hwnd,
+                        state.rect,
+                        state.expanded,
+                        state.ignoring,
+                        state.was_inside,
+                        state.was_lbutton_down,
+                    )
+                };
+                let (window, hwnd, rect, expanded, prev_ignoring, prev_inside, prev_lbutton) =
+                    snapshot;
+                if !window.is_visible().unwrap_or(false) {
+                    let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = cvar.wait_timeout(state, Duration::from_millis(200));
+                    continue;
+                }
+
+                let mut pt = POINT { x: 0, y: 0 };
+                let mut wr = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let ok = unsafe {
+                    GetCursorPos(&mut pt) != 0 && GetWindowRect(hwnd as HWND, &mut wr) != 0
+                };
+                if ok {
+                    let scale = window.scale_factor().unwrap_or(1.0).max(0.5);
+                    let (rx, ry, rw, rh) = rect;
+                    let inside = if rw > 0.0 && rh > 0.0 {
+                        let left = wr.left + (rx * scale).round() as i32;
+                        let top = wr.top + (ry * scale).round() as i32;
+                        let right = wr.left + ((rx + rw) * scale).round() as i32;
+                        let bottom = wr.top + ((ry + rh) * scale).round() as i32;
+                        pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom
+                    } else {
+                        false
+                    };
+                    let lbutton_down =
+                        unsafe { (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0 };
+                    let want_ignore = !inside;
+                    if prev_ignoring != Some(want_ignore) {
+                        let _ = window.set_ignore_cursor_events(want_ignore);
+                    }
+                    if inside != prev_inside {
+                        let _ = window.emit(
+                            "dynamic-island-hover",
+                            serde_json::json!({ "inside": inside }),
+                        );
+                    }
+                    if expanded && !inside && lbutton_down && !prev_lbutton {
+                        let _ = window.emit("dynamic-island-outside-click", ());
+                    }
+                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                    state.ignoring = Some(want_ignore);
+                    state.was_inside = inside;
+                    state.was_lbutton_down = lbutton_down;
+                }
+
+                let state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = cvar.wait_timeout(state, Duration::from_millis(24));
+            }
+        });
+}
+
+pub fn configure_dynamic_island_window(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    let _ = window.set_shadow(false);
+    let _ = window.set_skip_taskbar(true);
+    let _ = window.set_always_on_top(true);
+    if let Ok(hwnd) = window.hwnd() {
+        let (lock, cvar) = island_hit_monitor();
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.window = Some(window.clone());
+        state.hwnd = hwnd.0 as isize;
+        state.ignoring = None;
+        cvar.notify_all();
+    }
     Ok(())
 }
 
 pub fn set_dynamic_island_hit_rect(
-    window: &tauri::WebviewWindow, x: f64, y: f64, width: f64, height: f64, _expanded: bool,
+    window: &tauri::WebviewWindow,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    expanded: bool,
 ) -> tauri::Result<()> {
-    use windows_sys::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, SetWindowRgn};
-    let scale = window.scale_factor()?;
-    let px = |v: f64| (v * scale).round() as i32;
-    let hwnd = window.hwnd()?.0;
-    // Clip the native window itself: a transparent WebView still receives clicks.
-    unsafe {
-        let region = CreateRectRgn(px(x), px(y), px(x + width), px(y + height));
-        if region.is_null() { return Err(std::io::Error::last_os_error().into()); }
-        if SetWindowRgn(hwnd, region, 1) == 0 {
-            let err = std::io::Error::last_os_error();
-            DeleteObject(region);
-            return Err(err.into());
+    let hwnd = window.hwnd()?.0 as isize;
+    let visible = window.is_visible().unwrap_or(false);
+    let (lock, cvar) = island_hit_monitor();
+    {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.window = Some(window.clone());
+        state.hwnd = hwnd;
+        state.rect = (x, y, width, height);
+        state.expanded = expanded;
+        if visible {
+            state.enabled = true;
         }
-        // Windows owns the region following a successful SetWindowRgn.
+        cvar.notify_all();
     }
+    ensure_island_hit_monitor_started();
     Ok(())
 }
 
@@ -400,9 +831,23 @@ pub fn set_dynamic_island_enabled(
     enabled: bool,
     _initial_boot: bool,
 ) -> tauri::Result<()> {
+    let hwnd = window.hwnd().map(|h| h.0 as isize).unwrap_or(0);
+    let (lock, cvar) = island_hit_monitor();
+    {
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.window = Some(window.clone());
+        state.hwnd = hwnd;
+        state.enabled = enabled;
+        state.ignoring = None;
+        state.was_inside = false;
+        state.was_lbutton_down = false;
+        cvar.notify_all();
+    }
     if enabled {
+        ensure_island_hit_monitor_started();
         window.show()
     } else {
+        let _ = window.set_ignore_cursor_events(false);
         window.hide()
     }
 }
@@ -437,11 +882,16 @@ pub fn sync_dynamic_island_pill(
     _left_tone: i32,
     _left_text: String,
     _right_tone: i32,
+    _right_icon_key: String,
+    _right_icon_png: Vec<u8>,
+    _right_label: String,
     _right_text: String,
     _right_percent: f64,
 ) -> tauri::Result<()> {
     Ok(())
 }
+
+const WINDOWS_ISLAND_BAR_HEIGHT: f64 = 24.0;
 
 pub fn query_island_screen_metrics(
     app: &tauri::AppHandle,
@@ -457,7 +907,7 @@ pub fn query_island_screen_metrics(
             has_notch: false,
             notch_width: 0.0,
             notch_height: 30.0,
-            menu_bar_height: 0.0,
+            menu_bar_height: WINDOWS_ISLAND_BAR_HEIGHT,
             screen_width: size.width as f64 / scale.max(1.0),
             screen_height: size.height as f64 / scale.max(1.0),
             scale,
@@ -467,7 +917,7 @@ pub fn query_island_screen_metrics(
         has_notch: false,
         notch_width: 0.0,
         notch_height: 30.0,
-        menu_bar_height: 0.0,
+        menu_bar_height: WINDOWS_ISLAND_BAR_HEIGHT,
         screen_width: 1920.0,
         screen_height: 1080.0,
         scale: 1.0,
@@ -495,16 +945,16 @@ pub fn set_dynamic_island_frame_top_center(
         let x = pos.x + ((size.width as i32 - phys_w) / 2);
         let y = pos.y + (top_offset * scale).round() as i32;
         let origin = tauri::PhysicalPosition::new(x, y);
-        if window.outer_position()? != origin {
-            window.set_position(origin)?;
+        let target_logical = tauri::LogicalSize::new(width, height);
+        let target_phys = target_logical.to_physical::<u32>(scale);
+        if window.outer_position()? != origin || window.inner_size()? != target_phys {
+            set_panel_frame(window, origin, target_logical, scale)?;
         }
-        let target = tauri::LogicalSize::new(width, height).to_physical::<u32>(scale);
-        if window.inner_size()? != target { window.set_size(target)?; }
         return Ok(super::IslandScreenMetrics {
             has_notch: false,
             notch_width: 0.0,
             notch_height: 30.0,
-            menu_bar_height: 0.0,
+            menu_bar_height: WINDOWS_ISLAND_BAR_HEIGHT,
             screen_width: size.width as f64 / scale.max(1.0),
             screen_height: size.height as f64 / scale.max(1.0),
             scale,

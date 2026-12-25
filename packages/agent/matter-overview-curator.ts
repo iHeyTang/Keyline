@@ -938,6 +938,7 @@ export function applyCuratedOverviewSnapshot(
     turnDeltas,
     ...(scopeDrift ? { scopeDrift } : {}),
     ...(dismissedDriftIds.length > 0 ? { dismissedDriftIds } : {}),
+    ...(existing?.executionTrack ? { executionTrack: existing.executionTrack } : {}),
     curatedBy,
     updatedAt: now,
   };

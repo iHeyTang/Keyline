@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr as translate, useI18n } from "../shared/i18n";
+import { osCredentialStoreShort } from "../shared/platform-copy";
 import {
   SettingsGroup,
   SettingsHeading,
@@ -185,6 +186,8 @@ function getCategoryLabel(category: string, tr: TrFn): string {
 
 function getAuditActionLabel(action: string, tr: TrFn): string {
   switch (action) {
+    case "auto_approve_fast_allow":
+      return tr("帮我批准 · 自动放行", "Auto Review · Fast-Allowed");
     case "auto_approve_ai_review":
       return tr("AI 自动放行", "AI Auto-Allowed");
     case "auto_approve_fallback_allow":
@@ -320,11 +323,15 @@ function getAdaptiveRuleSourceLabel(source: AdaptiveApprovalPolicyRuleView["sour
   }
 }
 
+function lastPathSegment(raw: string): string | undefined {
+  return raw.replace(/[\\/]+$/, "").split(/[\\/]+/).filter(Boolean).pop();
+}
+
 function getAdaptiveRuleScopeLabel(rule: AdaptiveApprovalPolicyRuleView, tr: TrFn): string {
   if (rule.scopeKind === "global") return tr("全局", "Global");
   if (rule.projectName) return tr("项目：{name}", "Project: {name}", { name: rule.projectName });
   if (rule.cwdPrefix) {
-    const seg = rule.cwdPrefix.replace(/\/+$/, "").split("/").filter(Boolean).pop();
+    const seg = lastPathSegment(rule.cwdPrefix);
     if (seg) return tr("目录：{name}", "Dir: {name}", { name: seg });
   }
   return tr("当前项目", "Project");
@@ -765,8 +772,9 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
                 label={tr("学习模式", "Learning Mode")}
                 htmlFor="sec-adaptive-mode"
                 tooltip={tr(
-                  "L0 硬红线（如破坏系统目录、提权、读私钥/钥匙串、强推远端等）永远不会因学习而放宽。",
-                  "L0 hard redlines (destructive system wipes, sudo, reading SSH/Keychain secrets, force-push) are never relaxed.",
+                  "L0 硬红线（如破坏系统目录、提权、读私钥/{store}、强推远端等）永远不会因学习而放宽。",
+                  "L0 hard redlines (destructive system wipes, sudo, reading SSH/{store} secrets, force-push) are never relaxed.",
+                  { store: osCredentialStoreShort() },
                 )}
                 description={tr(
                   "低风险高频操作自动放宽，中风险边界先给建议，拒绝或在审计页点「下次问我」立即收敛。",
@@ -1059,7 +1067,7 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
                   ? (grant.projectName
                       ? tr("项目：{name}", "Project: {name}", { name: grant.projectName })
                       : grant.cwdPrefix
-                        ? tr("目录：{name}", "Dir: {name}", { name: grant.cwdPrefix.replace(/\/+$/, "").split("/").filter(Boolean).pop() || grant.cwdPrefix })
+                        ? tr("目录：{name}", "Dir: {name}", { name: lastPathSegment(grant.cwdPrefix) || grant.cwdPrefix })
                         : tr("项目级", "Project"))
                   : tr("全局", "Global");
                 return (
@@ -1155,8 +1163,8 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
               label={tr("拦截高敏凭据目录", "Block Sensitive Credential Paths")}
               htmlFor="sec-sandbox-sensitive"
               description={tr(
-                "强制禁止子进程读写 ~/.ssh、~/.aws、~/.gnupg、~/.kube、钥匙串与浏览器 Cookie / Login Data。",
-                "Forbid subprocesses from reading or writing ~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, Keychains, and browser Cookies/Login Data.",
+                "强制禁止子进程读写 ~/.ssh、~/.aws、~/.gnupg、~/.kube 与浏览器 Cookie / Login Data；小工具与内置沙箱同时封禁系统钥匙串，外部 CLI/ACP 主进程则交由系统钥匙串 ACL 与 L0 审批红线防护以兼容 OAuth 登录态。",
+                "Forbid subprocesses from reading or writing ~/.ssh, ~/.aws, ~/.gnupg, ~/.kube, and browser Cookies/Login Data; Keychains remain blocked for Micro-Tools & built-in sandboxes, while external CLI/ACP master processes rely on macOS Keychain ACL + L0 approval redlines so OAuth sign-in keeps working.",
               )}
             >
               <SettingsSwitch
@@ -1319,7 +1327,8 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
               <>
                 {events.slice(0, 40).map((ev) => {
                   const canTighten = (
-                    ev.action === "auto_approve_ai_review"
+                    ev.action === "auto_approve_fast_allow"
+                    || ev.action === "auto_approve_ai_review"
                     || ev.action === "auto_approve_fallback_allow"
                     || ev.action === "runtime_command_grant_hit"
                   )

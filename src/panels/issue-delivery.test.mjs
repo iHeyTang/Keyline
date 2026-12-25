@@ -65,7 +65,13 @@ test("repository maintenance uses the active policy and requires an explicit loc
     ...policy,baseBranch:maintenanceScope.baseBranch,followUp:false,maxRevisions:2,
   });
   assert.equal(issuePolicy({...draft,autoPr:false}).maintenance,undefined);
-  for (const repositoryPath of ["", "Keyline/Keyline", "~/Keyline", "C:\\Keyline", "/Keyline\n/Keyline", "/" + "a".repeat(1000)]) {
+  for (const validWinPath of ["C:\\Keyline", "D:/Projects/Handbook"]) {
+    assert.equal(
+      issuePolicy({...draft,maintenance:{...draft.maintenance,repositoryPath:validWinPath}},maintenanceScope).maintenance.repositoryPath,
+      validWinPath,
+    );
+  }
+  for (const repositoryPath of ["", "Keyline/Keyline", "~/Keyline", "C:Keyline", "C:", "\\\\server\\share", "//server/share", "/Keyline\n/Keyline", "/" + "a".repeat(1000)]) {
     assert.throws(()=>issuePolicy({...draft,maintenance:{...draft.maintenance,repositoryPath}},maintenanceScope));
   }
   for (const minimumIssueNumber of ["", " ", "-1", "1.5", "1e2", "0x12", "9007199254740992"]) {

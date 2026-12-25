@@ -890,4 +890,93 @@ test("owner_escalation unifies all decisions as options + built-in Other and for
   assert.match(inboxSrc, /isCustomDecisionOptionId/);
 });
 
+test("side-chat approvals are excluded from Partner Chat counts and resolve to parent task side_chat source", () => {
+  const sideChatApproval = makeApproval({
+    id: "ap-side-1",
+    channelId: "sidechat:aabbccddeeff",
+    agentId: "agent:hey",
+    detail: {
+      sideChatParentTaskId: "matter-7",
+      sideChatChannelTitle: "排查扣费明细",
+    },
+  });
+  const directApproval = makeApproval({
+    id: "ap-direct-1",
+    channelId: "channel:direct:hey",
+    agentId: "agent:hey",
+  });
+
+  // Partner nav counts must NEVER include side-chat approvals
+  const counts = countPendingChatApprovalsByChannel([sideChatApproval, directApproval]);
+  assert.equal(counts.get("sidechat:aabbccddeeff"), undefined);
+  assert.equal(counts.get("channel:direct:hey"), 1);
+
+  const agentsById = new Map([["agent:hey", { id: "agent:hey", name: "Hey 研发" }]]);
+  const channelsById = new Map([
+    ["channel:direct:hey", { id: "channel:direct:hey", kind: "direct", title: "Hey 研发", primaryAgentId: "agent:hey" }],
+  ]);
+  const mattersById = new Map([
+    ["matter-7", { task: { id: "matter-7", title: "现在，把那个7天免费额度的，去了吧" }, ownerAgentId: "agent:hey" }],
+  ]);
+  const ctx = {
+    channelsById,
+    externalChannelLinksById: new Map(),
+    mattersById,
+    agentsById,
+  };
+
+  // Even when bundle.channels omits sidechat:*, detail.sideChatParentTaskId resolves cleanly to side_chat
+  const source = resolveInboxItemSource(
+    {
+      kind: "decision",
+      channelId: "sidechat:aabbccddeeff",
+      agentId: "agent:hey",
+      approval: sideChatApproval,
+    },
+    ctx,
+  );
+  assert.equal(source.kind, "side_chat");
+  assert.equal(source.typeLabel, "侧边对话");
+  assert.equal(source.fullLabel, "侧边对话 · 现在，把那个7天免费额度的，去了吧");
+  assert.equal(source.actionLabel, "前往侧边对话");
+  assert.deepEqual(source.target, {
+    type: "task",
+    rootTaskId: "matter-7",
+    sideChatChannelId: "sidechat:aabbccddeeff",
+    approvalId: "ap-side-1",
+  });
+
+  // Legacy side-chat approvals without detail.sideChatParentTaskId still resolve via sideChatChannels map
+  const legacyApproval = makeApproval({
+    id: "ap-side-legacy",
+    channelId: "sidechat:112233445566",
+    agentId: "agent:hey",
+    detail: {},
+  });
+  const ctxWithSideChat = {
+    ...ctx,
+    channelsById: new Map([
+      ...channelsById,
+      ["sidechat:112233445566", { id: "sidechat:112233445566", kind: "direct", parentTaskId: "matter-7", title: "旧侧边对话", primaryAgentId: "agent:hey" }],
+    ]),
+  };
+  const legacySource = resolveInboxItemSource(
+    {
+      kind: "decision",
+      channelId: "sidechat:112233445566",
+      agentId: "agent:hey",
+      approval: legacyApproval,
+    },
+    ctxWithSideChat,
+  );
+  assert.equal(legacySource.kind, "side_chat");
+  assert.deepEqual(legacySource.target, {
+    type: "task",
+    rootTaskId: "matter-7",
+    sideChatChannelId: "sidechat:112233445566",
+    approvalId: "ap-side-legacy",
+  });
+});
+
+
 

@@ -9,6 +9,7 @@ import { handleWorkspaceMcpTool } from "./mcp/handlers-workspace.ts";
 import { ensureProjectWikiScaffold, readProjectWikiFile, resolveProjectWikiRoot } from "./project-wiki.ts";
 import { applyProjectWikiCuratorOperations, curateProjectWikiWithCompleter } from "./project-wiki-curator.ts";
 import { AgentEngine } from "./engine.ts";
+import { remoteWorkspaceArgs } from "./remote-workspace.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
 
 function setupOrgAndProject(store) {
@@ -894,4 +895,253 @@ test("initialize migrates legacy false-L3 initial external baselines and approva
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-unmodified.md")?.trustLevel, 1);
   assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/old-approved-loop.md")?.trustLevel, 2);
   assert.deepEqual(store.wikiVersions.getFileHead(project.id, "wiki/old-hand-edited.md")?.lockedHeadings, ["二"]);
+});
+
+test("scoped rollbackMatter(seqs) reverts only the specified revisions and enforces expectedCurrentSeqs on force", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-scoped-rb-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const { project, orgWsDir } = setupOrgAndProject(store);
+
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/decisions.md", content: "# Decisions\n\n- base\n" }],
+    provenance: { actorType: "user", reason: "init" },
+  });
+
+  const revDecisions = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/decisions.md", content: "# Decisions\n\n- base\n- agent rule\n" }],
+    provenance: { actorType: "agent", matterId: "matter-scoped-1", taskId: "t-1", runId: "r-1", reason: "explicit write" },
+  });
+  const revProposal = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/proposal.md", content: "# Proposal\n\n- curator proposal\n" }],
+    provenance: { actorType: "user", matterId: "matter-scoped-1", reason: "approved proposal" },
+  });
+
+  // Scoped rollback of ONLY revProposal leaves wiki/decisions.md untouched
+  const rb1 = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revProposal.revision.seq],
+    force: false,
+  });
+  assert.equal(rb1.ok, true);
+  assert.deepEqual(rb1.rolledBackPaths, ["wiki/proposal.md"]);
+  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/proposal.md")?.deleted, true);
+  const decisionsAfter = readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md");
+  assert.match(decisionsAfter.content, /agent rule/);
+
+  // Another matter edits decisions.md, creating a conflict on revDecisions
+  const laterEdit = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/decisions.md", content: "# Decisions\n\n- base\n- agent rule\n- other matter\n" }],
+    provenance: { actorType: "agent", matterId: "matter-other", reason: "later edit" },
+  });
+
+  const preflight = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revDecisions.revision.seq],
+    force: false,
+  });
+  assert.equal(preflight.ok, false);
+  assert.equal(preflight.conflicts.length, 1);
+  assert.equal(preflight.conflicts[0].currentSeq, laterEdit.revision.seq);
+
+  // Force with stale expectedCurrentSeqs is rejected safely
+  const staleForce = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revDecisions.revision.seq],
+    expectedCurrentSeqs: { "wiki/decisions.md": laterEdit.revision.seq - 1 },
+    force: true,
+  });
+  assert.equal(staleForce.ok, false);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md").content, /other matter/);
+
+  // Force with matching expectedCurrentSeqs succeeds cleanly
+  const matchedForce = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-scoped-1",
+    seqs: [revDecisions.revision.seq],
+    expectedCurrentSeqs: { "wiki/decisions.md": laterEdit.revision.seq },
+    force: true,
+  });
+  assert.equal(matchedForce.ok, true);
+  assert.deepEqual(matchedForce.rolledBackPaths, ["wiki/decisions.md"]);
+  assert.doesNotMatch(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/decisions.md").content, /agent rule/);
+});
+
+test("rollbackMatter detects interleaved edits by another matter on the same file and blocks non-force revert", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-interleaved-rb-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const { project, orgWsDir } = setupOrgAndProject(store);
+
+  // Baseline v2
+  store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/shared.md", content: "# Shared\n\n- base\n" }],
+    provenance: { actorType: "user", reason: "init" },
+  });
+
+  // Matter A writes v3, Matter B writes v4 in between, Matter A writes v5
+  const revA1 = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/shared.md", content: "# Shared\n\n- base\n- A1\n" }],
+    provenance: { actorType: "agent", matterId: "matter-A", taskId: "t-a", runId: "r-a", reason: "A step 1" },
+  });
+  const revB = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/shared.md", content: "# Shared\n\n- base\n- A1\n- B-interleaved\n" }],
+    provenance: { actorType: "agent", matterId: "matter-B", taskId: "t-b", runId: "r-b", reason: "B interleaved edit" },
+  });
+  const revA2 = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/shared.md", content: "# Shared\n\n- base\n- A1\n- B-interleaved\n- A2\n" }],
+    provenance: { actorType: "agent", matterId: "matter-A", taskId: "t-a", runId: "r-a", reason: "A step 2" },
+  });
+
+  // Scoped non-force rollback of Matter A's [v3, v5] MUST detect Matter B's interleaved v4 and refuse to touch disk
+  const blockedScoped = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-A",
+    seqs: [revA1.revision.seq, revA2.revision.seq],
+    force: false,
+  });
+  assert.equal(blockedScoped.ok, false);
+  assert.equal(blockedScoped.conflicts.length, 1);
+  assert.equal(blockedScoped.conflicts[0]?.relativePath, "wiki/shared.md");
+  assert.equal(blockedScoped.conflicts[0]?.currentSeq, revA2.revision.seq);
+  assert.equal(blockedScoped.conflicts[0]?.laterMatterId, "matter-B");
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/shared.md").content, /B-interleaved/);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/shared.md").content, /A2/);
+
+  // Unscoped non-force rollback of Matter A must ALSO catch interleaved v4
+  const blockedWhole = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-A",
+    force: false,
+  });
+  assert.equal(blockedWhole.ok, false);
+  assert.equal(blockedWhole.conflicts.length, 1);
+  assert.equal(blockedWhole.conflicts[0]?.laterMatterId, "matter-B");
+
+  // Force with mismatched expectedCurrentSeqs is rejected safely
+  const staleForce = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-A",
+    seqs: [revA1.revision.seq, revA2.revision.seq],
+    expectedCurrentSeqs: { "wiki/shared.md": revB.revision.seq },
+    force: true,
+  });
+  assert.equal(staleForce.ok, false);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/shared.md").content, /B-interleaved/);
+
+  // Force with exact matched expectedCurrentSeqs succeeds
+  const matchedForce = store.wikiVersions.rollbackMatter({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    matterId: "matter-A",
+    seqs: [revA1.revision.seq, revA2.revision.seq],
+    expectedCurrentSeqs: { "wiki/shared.md": revA2.revision.seq },
+    force: true,
+  });
+  assert.equal(matchedForce.ok, true);
+  assert.deepEqual(matchedForce.rolledBackPaths, ["wiki/shared.md"]);
+  assert.doesNotMatch(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/shared.md").content, /B-interleaved/);
+  assert.doesNotMatch(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/shared.md").content, /A1/);
+});
+
+test("dedicated project_wiki_rollback_revisions RPC enforces seqs, passes remote allowlist, and fails closed on old desktops", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-wiki-rpc-compat-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  onCleanup(() => engine.close());
+  const { project, orgWsDir } = setupOrgAndProject(store);
+
+  const revDocA = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/doc-a.md", content: "# Doc A\n\n- keep me\n" }],
+    provenance: { actorType: "agent", matterId: "matter-compat", taskId: "t-1", runId: "r-1", reason: "write doc A" },
+  });
+  const revDocB = store.wikiVersions.applyChangeset({
+    orgWorkspaceDir: orgWsDir,
+    project,
+    mutations: [{ op: "write_text", relativePath: "wiki/doc-b.md", content: "# Doc B\n\n- revert me\n" }],
+    provenance: { actorType: "curator", matterId: "matter-compat", reason: "write doc B" },
+  });
+
+  // Remote workspace allowlist accepts the dedicated RPC and forwards seqs + expectedCurrentSeqs
+  const forwarded = remoteWorkspaceArgs("project_wiki_rollback_revisions", {
+    projectId: project.id,
+    matterId: "matter-compat",
+    seqs: [revDocB.revision.seq],
+    expectedCurrentSeqs: { "wiki/doc-b.md": revDocB.revision.seq },
+    force: false,
+    targetDeviceId: "dev_host",
+  });
+  assert.deepEqual(forwarded, {
+    projectId: project.id,
+    matterId: "matter-compat",
+    seqs: [revDocB.revision.seq],
+    expectedCurrentSeqs: { "wiki/doc-b.md": revDocB.revision.seq },
+    force: false,
+  });
+
+  // Missing or empty seqs is rejected explicitly instead of reverting the whole matter
+  await assert.rejects(
+    async () => await engine.handle("project_wiki_rollback_revisions", {
+      projectId: project.id,
+      matterId: "matter-compat",
+      seqs: [],
+      force: false,
+    }),
+    /seqs/,
+  );
+
+  // Simulate an old desktop (pre-project_wiki_rollback_revisions, e.g. dev 41c18fb9):
+  // the dedicated RPC fails closed without touching either document
+  const legacyDesktopAllowlist = new Set(["project_wiki_rollback", "project_wiki_rollback_matter"]);
+  const invokeOldDesktop = (method) => {
+    if (!legacyDesktopAllowlist.has(method)) {
+      throw new Error("无法远程执行此操作。");
+    }
+    return store.wikiVersions.rollbackMatter({ orgWorkspaceDir: orgWsDir, project, matterId: "matter-compat" });
+  };
+  assert.throws(() => invokeOldDesktop("project_wiki_rollback_revisions"), /无法远程执行此操作/);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/doc-a.md").content, /keep me/);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/doc-b.md").content, /revert me/);
+
+  // New desktop handles project_wiki_rollback_revisions and reverts ONLY doc-b, preserving doc-a
+  const res = await engine.handle("project_wiki_rollback_revisions", {
+    projectId: project.id,
+    matterId: "matter-compat",
+    seqs: [revDocB.revision.seq],
+    force: false,
+  });
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.rolledBackPaths, ["wiki/doc-b.md"]);
+  assert.equal(store.wikiVersions.getFileHead(project.id, "wiki/doc-b.md")?.deleted, true);
+  assert.match(readProjectWikiFile(orgWsDir, project, "wiki", "wiki/doc-a.md").content, /keep me/);
+  assert.equal(revDocA.revision.seq > 0, true);
 });

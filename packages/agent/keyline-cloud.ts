@@ -1,4 +1,9 @@
 import { ARTIFACT_BINARY, binaryArtifactResponse } from "../../src/shared/artifact-download.ts";
+import {
+  FREE_REMOTE_ACCESS_CAPABILITY,
+  isPersonalCloudWorkspaceRpc,
+  personalCloudFileTransferMessage,
+} from "../../src/shared/cloud-presentation.ts";
 import { cloudArtifactFrame } from "./cloud-artifact.ts";
 import {
   isCloudUploadFrame,
@@ -16,6 +21,11 @@ import { sha256Hex } from "./ktool-zip.ts";
 import type { AgentProfile, RuntimeProviderRecord } from "./protocol.ts";
 import type { AgentStore } from "./store.ts";
 import { remoteWorkspaceArgs, remoteWorkspaceAttachments, remoteWorkspaceUpdate } from "./remote-workspace.ts";
+import {
+  emptyMediaCatalogSnapshot,
+  parseMediaCatalogSnapshot,
+  type MediaCatalogSnapshot,
+} from "./media-provenance.ts";
 import { readEntitlements, type ServiceSummary } from "./service-entitlements.ts";
 import { getBackupSyncConfig, getOrCreateSyncDeviceIdentity } from "./workspace-sync.ts";
 
@@ -33,6 +43,30 @@ const DEFAULT_WS_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_WS_HEARTBEAT_INTERVAL_MS = 25_000;
 const DEFAULT_WS_PONG_TIMEOUT_MS = 60_000;
 const DEFAULT_REFRESH_TIMEOUT_MS = 15_000;
+export const KEYLINE_MEDIA_CAPABILITY = "seedream-image-v1";
+export const KEYLINE_MEDIA_CATALOG_CAPABILITY = "media.catalog.v1";
+export const KEYLINE_MEDIA_VIDEO_CAPABILITY = "media.video.v1";
+export const KEYLINE_MEDIA_AUDIO_CAPABILITY = "media.audio.v1";
+
+const KEYLINE_MEDIA_CAPABILITIES = new Set([
+  KEYLINE_MEDIA_CAPABILITY,
+  KEYLINE_MEDIA_CATALOG_CAPABILITY,
+  KEYLINE_MEDIA_VIDEO_CAPABILITY,
+  KEYLINE_MEDIA_AUDIO_CAPABILITY,
+]);
+
+type MediaRequest =
+  | { kind: "status" }
+  | { kind: "generate"; key: string; body: string; source?: string }
+  | { kind: "result"; id: string }
+  | { kind: "video_create"; key: string; body: string; source?: string }
+  | { kind: "video_status"; id: string }
+  | { kind: "video_content"; id: string }
+  | { kind: "music_create"; key: string; body: string; source?: string }
+  | { kind: "music_status"; id: string }
+  | { kind: "music_content"; id: string }
+  | { kind: "speech_create"; key: string; body: string; source?: string }
+  | { kind: "speech_content"; id: string };
 
 const TERMINAL_REFRESH_ERROR_CODES = new Set([
   "REFRESH_TOKEN_REUSE",
@@ -206,6 +240,7 @@ export interface KeylineCloudStatusSnapshot {
   supportsDeviceRemarks?: boolean;
   supportsPersonalSharing?: boolean;
   personalCloudEnabled?: boolean;
+  freeRemoteAccess?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;
@@ -413,7 +448,9 @@ export class KeylineCloudService {
   private state: KeylineCloudPersistedState;
   private cachedTokens: KeylineCloudTokenBundle | null = null;
   private tokensLoadedForNs: string | null = null;
-  private refreshInFlight: Promise<KeylineCloudTokenBundle> | null = null;
+  private authEpoch = 0;
+  private sessionStorage = Promise.resolve();
+  private refreshInFlight?: { epoch: number; result: Promise<KeylineCloudTokenBundle> };
 
   private ws: WebSocket | null = null;
   private wsStatus: CloudWsStatus = "disconnected";
@@ -435,9 +472,16 @@ export class KeylineCloudService {
     create: agentRtc,
     signal: frame => this.sendWsFrame(frame),
     allowed: () => !this.closed && this.ws?.readyState === 1 && this.isSignedIn()
-      && this.personalCloudEnabled === true && !!this.serverCapabilities?.has(PEER_CAPABILITY),
+      && (this.personalCloudEnabled === true || this.supportsFreeRemoteAccess())
+      && !!this.serverCapabilities?.has(PEER_CAPABILITY),
     execute: async (sourceDeviceId, reqId, method, args) => {
       if (!this.callbacks.onRpcRequest) throw new Error("当前桌面端尚未启用远程工作台隧道。");
+      if (isPersonalCloudWorkspaceRpc(method, args) && (
+        this.personalCloudEnabled === false
+        || (this.serverCapabilities?.has("personal_cloud.v1") && this.personalCloudEnabled !== true)
+      )) {
+        throw new Error(personalCloudFileTransferMessage());
+      }
       return this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName: sourceDeviceId, method, args });
     },
     event: frame => this.receiveRemoteEvent(frame),
@@ -452,8 +496,16 @@ export class KeylineCloudService {
   private registrationPolicy: KeylineCloudRegistrationPolicy | null = null;
   private serverCompatibility: CloudServerCompatibilityInfo | null = null;
   private serverCapabilities: Set<string> | null = null;
+  private mediaSessionId: string | undefined = randomUUID();
+  private mediaCatalogCache: { accountId: string; snapshot: MediaCatalogSnapshot; fetchedAt: number } | null = null;
+  private mediaCatalogInFlight?: Promise<MediaCatalogSnapshot>;
   // Ephemeral account state only. Older servers do not advertise a paid gate.
   private personalCloudEnabled?: boolean;
+  private entitlementFreeRemoteAccess = false;
+
+  supportsFreeRemoteAccess(): boolean {
+    return this.serverCapabilities?.has(FREE_REMOTE_ACCESS_CAPABILITY) === true || this.entitlementFreeRemoteAccess;
+  }
 
   canUsePersonalCloud(): boolean {
     return this.isSignedIn() && this.personalCloudEnabled !== false;
@@ -461,12 +513,13 @@ export class KeylineCloudService {
 
   private setPersonalCloudAccess(enabled: unknown): void {
     if (typeof enabled !== "boolean" || enabled === this.personalCloudEnabled) return;
-    if (!enabled) {
+    const freeRemote = this.supportsFreeRemoteAccess();
+    if (!enabled && !freeRemote) {
       this.clearRemoteWatch();
       this.peers.suspend();
     }
     this.personalCloudEnabled = enabled;
-    if (!enabled) {
+    if (!enabled && !freeRemote) {
       this.remotePendingApprovals.clear();
       this.clearPendingSnapshotTimer();
     }
@@ -573,6 +626,7 @@ export class KeylineCloudService {
       : undefined;
     if (caps) {
       this.serverCapabilities = new Set(caps);
+      this.mediaCatalogCache = null;
     }
     const next: CloudServerCompatibilityInfo = {
       ...(this.serverCompatibility ?? {}),
@@ -602,6 +656,7 @@ export class KeylineCloudService {
       supportsDeviceRemarks: this.serverCapabilities?.has("device_remark.v1") ?? false,
       supportsPersonalSharing: this.serverCapabilities?.has("personal_sharing.v1") ?? false,
       personalCloudEnabled: this.personalCloudEnabled,
+      ...(this.supportsFreeRemoteAccess() ? { freeRemoteAccess: true } : {}),
       serverUrl: this.state.serverUrl,
       defaultServerUrl: DEFAULT_KEYLINE_CLOUD_SERVER_URL,
       deviceId: identity.deviceId,
@@ -650,11 +705,13 @@ export class KeylineCloudService {
   }
 
   private async loadTokensFromKeychain(): Promise<KeylineCloudTokenBundle | null> {
+    const epoch = this.authEpoch;
     const ns = cloudServerNamespace(this.state.serverUrl);
     if (this.tokensLoadedForNs === ns) {
       return this.cachedTokens;
     }
     const raw = await this.secrets.get(cloudSessionKeychainKey(this.state.serverUrl));
+    this.assertAuthEpoch(epoch);
     this.tokensLoadedForNs = ns;
     if (!raw) {
       this.cachedTokens = null;
@@ -673,18 +730,32 @@ export class KeylineCloudService {
     return null;
   }
 
-  private async saveTokensToKeychain(bundle: KeylineCloudTokenBundle): Promise<void> {
+  private assertAuthEpoch(epoch: number): void {
+    if (this.closed || epoch !== this.authEpoch) throw new Error("Keyline 登录已变更，请重新发起任务。");
+  }
+
+  private writeSessionStorage(epoch: number, write: () => Promise<void>): Promise<void> {
+    const result = this.sessionStorage.then(async () => {
+      this.assertAuthEpoch(epoch);
+      await write();
+      this.assertAuthEpoch(epoch);
+    });
+    this.sessionStorage = result.catch(() => {});
+    return result;
+  }
+
+  private async saveTokensToKeychain(bundle: KeylineCloudTokenBundle, epoch: number): Promise<void> {
     const ns = cloudServerNamespace(bundle.serverUrl);
-    await this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle));
+    await this.writeSessionStorage(epoch, () => this.secrets.set(cloudSessionKeychainKey(bundle.serverUrl), JSON.stringify(bundle)));
+    this.assertAuthEpoch(epoch);
     this.cachedTokens = bundle;
     this.tokensLoadedForNs = ns;
   }
 
-  private async clearTokensInKeychain(serverUrl = this.state.serverUrl): Promise<void> {
-    await this.secrets.delete(cloudSessionKeychainKey(serverUrl)).catch(() => {});
-    if (cloudServerNamespace(serverUrl) === this.tokensLoadedForNs) {
-      this.cachedTokens = null;
-    }
+  private async clearTokensInKeychain(serverUrl: string, epoch: number): Promise<void> {
+    await this.writeSessionStorage(epoch, () => this.secrets.delete(cloudSessionKeychainKey(serverUrl)).catch(() => {}));
+    this.assertAuthEpoch(epoch);
+    if (cloudServerNamespace(serverUrl) === this.tokensLoadedForNs) this.cachedTokens = null;
   }
 
   async setServerUrl(rawUrl: string): Promise<KeylineCloudStatusSnapshot> {
@@ -692,6 +763,10 @@ export class KeylineCloudService {
     if (nextUrl === this.state.serverUrl) {
       return this.getStatusSnapshot();
     }
+    const epoch = ++this.authEpoch;
+    this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     this.disconnectRealtime();
     this.state = {
       serverUrl: nextUrl,
@@ -705,6 +780,7 @@ export class KeylineCloudService {
     this.serverCompatibility = null;
     this.serverCapabilities = null;
     this.personalCloudEnabled = undefined;
+    this.entitlementFreeRemoteAccess = false;
     this.upgradeRequired = null;
     this.lastError = undefined;
     this.tokensLoadedForNs = null;
@@ -720,6 +796,7 @@ export class KeylineCloudService {
           user: KeylineCloudUser;
           regionRouting: KeylineCloudRegionRouting;
         }>("/v1/auth/me", { method: "GET" });
+        this.assertAuthEpoch(epoch);
         this.state.user = {
           id: me.user.id,
           email: me.user.email,
@@ -728,11 +805,12 @@ export class KeylineCloudService {
           region: me.user.region,
         };
         this.state.regionRouting = me.regionRouting;
+        this.mediaSessionId = randomUUID();
         this.savePersistedState();
         void this.refreshDevices().catch(() => {});
         void this.connectRealtime().catch(() => {});
       } catch {
-        await this.clearTokensInKeychain(nextUrl);
+        await this.clearTokensInKeychain(nextUrl, epoch);
       }
     }
 
@@ -769,7 +847,12 @@ export class KeylineCloudService {
       regionRouting: KeylineCloudRegionRouting;
     },
   ): Promise<KeylineCloudStatusSnapshot> {
+    const epoch = ++this.authEpoch;
+    this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     if (this.state.user && this.state.user.id !== resp.user.id) this.disconnectRealtime();
+    if (serverUrl !== this.state.serverUrl) this.serverCapabilities = null;
     this.personalCloudEnabled = undefined;
     this.state = {
       serverUrl,
@@ -786,7 +869,9 @@ export class KeylineCloudService {
       deviceId: resp.device.deviceId,
       userId: resp.user.id,
       serverUrl,
-    });
+    }, epoch);
+    this.assertAuthEpoch(epoch);
+    this.mediaSessionId = randomUUID();
 
     await this.refreshDevices().catch(() => {});
     await this.connectRealtime().catch(() => {});
@@ -869,6 +954,7 @@ export class KeylineCloudService {
     registrationPolicy?: KeylineCloudRegistrationPolicy;
   }> {
     const norm = normalizeCloudServerUrl(serverUrl);
+    const epoch = this.authEpoch;
     const [regionMeta, oauthMeta] = await Promise.all([
       this.rawJson<{
         ok: boolean;
@@ -895,7 +981,7 @@ export class KeylineCloudService {
     if (regionMeta.registrationPolicy) {
       this.registrationPolicy = { ...regionMeta.registrationPolicy };
     }
-    this.applyServerCompatibility(regionMeta);
+    if (epoch === this.authEpoch) this.applyServerCompatibility(regionMeta);
     return {
       ok: Boolean(regionMeta.ok),
       region: regionMeta.region,
@@ -1072,9 +1158,12 @@ export class KeylineCloudService {
   }
 
   async refreshTokens(): Promise<KeylineCloudTokenBundle> {
-    if (this.refreshInFlight) return this.refreshInFlight;
-    this.refreshInFlight = (async () => {
+    const epoch = this.authEpoch;
+    const serverUrl = this.state.serverUrl;
+    if (this.refreshInFlight?.epoch === epoch) return this.refreshInFlight.result;
+    const result = (async () => {
       const current = await this.loadTokensFromKeychain();
+      this.assertAuthEpoch(epoch);
       if (!current?.refreshToken) {
         throw new Error("尚未登录 Keyline 官方云。");
       }
@@ -1085,7 +1174,7 @@ export class KeylineCloudService {
           device: { deviceId: string; name: string };
           tokens: { accessToken: string; refreshToken: string; expiresAt: number };
           regionRouting: KeylineCloudRegionRouting;
-        }>(this.state.serverUrl, "/v1/auth/refresh", {
+        }>(serverUrl, "/v1/auth/refresh", {
           method: "POST",
           body: {
             refreshToken: current.refreshToken,
@@ -1093,32 +1182,38 @@ export class KeylineCloudService {
           },
           timeoutMs: this.refreshTimeoutMs,
         });
-        this.state.user = res.user;
-        this.state.regionRouting = res.regionRouting;
-        this.savePersistedState();
+        this.assertAuthEpoch(epoch);
+        if (res.user.id !== current.userId || res.device.deviceId !== current.deviceId) {
+          throw new Error("Keyline 云端返回的登录信息与当前设备不符。");
+        }
         const nextBundle: KeylineCloudTokenBundle = {
           accessToken: res.tokens.accessToken,
           refreshToken: res.tokens.refreshToken,
           expiresAt: res.tokens.expiresAt,
           deviceId: res.device.deviceId,
           userId: res.user.id,
-          serverUrl: this.state.serverUrl,
+          serverUrl,
         };
-        await this.saveTokensToKeychain(nextBundle);
+        await this.saveTokensToKeychain(nextBundle, epoch);
+        this.assertAuthEpoch(epoch);
+        this.state.user = res.user;
+        this.state.regionRouting = res.regionRouting;
+        this.savePersistedState();
         return nextBundle;
       } catch (err) {
         const code = (err as { code?: string })?.code;
-        if (code && TERMINAL_REFRESH_ERROR_CODES.has(code)) {
+        if (!this.closed && epoch === this.authEpoch && code && TERMINAL_REFRESH_ERROR_CODES.has(code)) {
           await this.handleLocalSessionInvalidated(err instanceof Error ? err.message : "会话已失效，请重新登录。");
         }
         throw err;
       }
     })();
+    this.refreshInFlight = { epoch, result };
 
     try {
-      return await this.refreshInFlight;
+      return await result;
     } finally {
-      this.refreshInFlight = null;
+      if (this.refreshInFlight?.result === result) this.refreshInFlight = undefined;
     }
   }
 
@@ -1141,12 +1236,166 @@ export class KeylineCloudService {
     return createHash("sha256").update(JSON.stringify([tokens.serverUrl, tokens.userId, tokens.deviceId])).digest("hex");
   }
 
-  /** Fixed destination only. Never forward client-supplied headers, credentials or routing. */
   async requestAi(
     accountId: string,
     signal: AbortSignal,
     body?: string,
   ): Promise<Response> {
+    return this.requestAiAccount(accountId, signal, "ai.chat.v1", body === undefined ? {
+      path: "/v1/ai/status", headers: { "x-keyline-ai-period-days": "7" },
+    } : {
+      path: "/v1/ai/chat/completions", body,
+      headers: { "content-type": "application/json", accept: "text/event-stream", "idempotency-key": randomUUID() },
+    });
+  }
+
+  hasMediaCapability(capability: string): boolean {
+    return Boolean(this.mediaSessionId && this.serverCapabilities?.has(capability));
+  }
+
+  getMediaAccountId(): string | undefined {
+    if (!this.mediaSessionId || !(
+      this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)
+      || this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
+      || this.serverCapabilities?.has(KEYLINE_MEDIA_VIDEO_CAPABILITY)
+      || this.serverCapabilities?.has(KEYLINE_MEDIA_AUDIO_CAPABILITY)
+    )) return undefined;
+    const account = this.getAiAccountId();
+    return account && `${account}.${this.mediaSessionId}`;
+  }
+
+  async getMediaCatalogSnapshot(opts?: { force?: boolean }): Promise<MediaCatalogSnapshot> {
+    await this.init();
+    if (!this.isSignedIn()) return emptyMediaCatalogSnapshot();
+    if (!this.serverCapabilities) {
+      await this.fetchServerMeta().catch(() => {});
+    }
+    const accountId = this.getMediaAccountId();
+    if (!accountId) return emptyMediaCatalogSnapshot();
+    const now = Date.now();
+    if (
+      !opts?.force
+      && this.mediaCatalogCache
+      && this.mediaCatalogCache.accountId === accountId
+      && now - this.mediaCatalogCache.fetchedAt < 60_000
+    ) {
+      return this.mediaCatalogCache.snapshot;
+    }
+    if (!opts?.force && this.mediaCatalogInFlight) {
+      return this.mediaCatalogInFlight;
+    }
+    const pending = (async (): Promise<MediaCatalogSnapshot> => {
+      try {
+        const res = await this.requestMedia(accountId, AbortSignal.timeout(8_000), { kind: "status" });
+        const raw = res.ok ? await res.json().catch(() => null) : null;
+        const snapshot = parseMediaCatalogSnapshot(raw);
+        if (accountId === this.getMediaAccountId()) {
+          this.mediaCatalogCache = { accountId, snapshot, fetchedAt: Date.now() };
+        }
+        return snapshot;
+      } catch {
+        return this.mediaCatalogCache?.accountId === accountId
+          ? this.mediaCatalogCache.snapshot
+          : emptyMediaCatalogSnapshot();
+      }
+    })();
+    this.mediaCatalogInFlight = pending;
+    try {
+      return await pending;
+    } finally {
+      if (this.mediaCatalogInFlight === pending) this.mediaCatalogInFlight = undefined;
+    }
+  }
+
+  private resolveImageCapability(): string {
+    return this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
+      ? KEYLINE_MEDIA_CATALOG_CAPABILITY
+      : KEYLINE_MEDIA_CAPABILITY;
+  }
+
+  async requestMedia(accountId: string, signal: AbortSignal, request: MediaRequest): Promise<Response> {
+    if (accountId !== this.getMediaAccountId()) {
+      throw new Error("Keyline 登录已变更或云端媒体服务不可用，请重新发起任务。");
+    }
+    switch (request.kind) {
+      case "status": {
+        const cap = this.serverCapabilities?.has(KEYLINE_MEDIA_CATALOG_CAPABILITY)
+          ? KEYLINE_MEDIA_CATALOG_CAPABILITY
+          : this.serverCapabilities?.has(KEYLINE_MEDIA_CAPABILITY)
+            ? KEYLINE_MEDIA_CAPABILITY
+            : this.serverCapabilities?.has(KEYLINE_MEDIA_VIDEO_CAPABILITY)
+              ? KEYLINE_MEDIA_VIDEO_CAPABILITY
+              : KEYLINE_MEDIA_AUDIO_CAPABILITY;
+        return this.requestAiAccount(accountId, signal, cap, { path: "/v1/media/status" });
+      }
+      case "generate":
+        return this.requestAiAccount(accountId, signal, this.resolveImageCapability(), {
+          path: "/v1/media/images", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "result":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, this.resolveImageCapability(), {
+          path: `/v1/media/images/${request.id}`,
+        });
+      case "video_create":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_VIDEO_CAPABILITY, {
+          path: "/v1/media/videos", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "video_status":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_VIDEO_CAPABILITY, {
+          path: `/v1/media/videos/${request.id}`,
+        });
+      case "video_content":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_VIDEO_CAPABILITY, {
+          path: `/v1/media/videos/${request.id}/content`,
+        });
+      case "music_create":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: "/v1/media/music", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "music_status":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: `/v1/media/music/${request.id}`,
+        });
+      case "music_content":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: `/v1/media/music/${request.id}/content`,
+        });
+      case "speech_create":
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: "/v1/media/speech", body: request.body,
+          headers: {
+            "content-type": "application/json", "idempotency-key": request.key,
+            ...(request.source ? { "x-keyline-media-source": request.source } : {}),
+          },
+        });
+      case "speech_content":
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(request.id)) throw new Error("媒体服务返回的任务编号无效。");
+        return this.requestAiAccount(accountId, signal, KEYLINE_MEDIA_AUDIO_CAPABILITY, {
+          path: `/v1/media/speech/${request.id}/content`,
+        });
+    }
+  }
+
+  /** All callers choose fixed Cloud routes and host-owned headers. */
+  private async requestAiAccount(accountId: string, signal: AbortSignal, capability: string,
+    request: { path: string; body?: string; headers?: Record<string, string> }): Promise<Response> {
     const base = this.state.serverUrl;
     const { protocol, hostname } = new URL(base);
     if (protocol !== "https:" && !(protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(hostname))) {
@@ -1154,26 +1403,24 @@ export class KeylineCloudService {
     }
     const checkSession = () => {
       signal.throwIfAborted();
-      if (!accountId || accountId !== this.getAiAccountId()) throw new Error("Keyline 登录已变更，请重新发起任务。");
-      this.assertCapability("ai.chat.v1", "Keyline AI");
+      const current = KEYLINE_MEDIA_CAPABILITIES.has(capability) ? this.getMediaAccountId() : this.getAiAccountId();
+      if (!accountId || accountId !== current) throw new Error("Keyline 登录已变更，请重新发起任务。");
+      this.assertCapability(capability, "Keyline AI");
     };
     checkSession();
-    const key = randomUUID();
-    const generate = body !== undefined;
     const send = async (refresh: boolean) => {
       checkSession();
       const token = await this.getValidAccessToken({ forceRefresh: refresh });
       checkSession();
-      const response = await this.fetchImpl(base + (generate ? "/v1/ai/chat/completions" : "/v1/ai/status"), {
-        method: generate ? "POST" : "GET",
+      const response = await this.fetchImpl(base + request.path, {
+        method: request.body === undefined ? "GET" : "POST",
         redirect: "error",
         headers: this.getClientHeaders({
           authorization: `Bearer ${token}`,
-          ...(generate ? { "content-type": "application/json", accept: "text/event-stream", "idempotency-key": key }
-            : { "x-keyline-ai-period-days": "7" }),
+          ...request.headers,
         }),
         signal,
-        body,
+        body: request.body,
       });
       try {
         checkSession();
@@ -1207,7 +1454,7 @@ export class KeylineCloudService {
     if (this.closed || !this.isSignedIn() || !this.state.user || this.state.user.id !== userId || this.state.serverUrl !== serverUrl) {
       throw new Error("账号已切换，请重新选择电脑。");
     }
-    if (this.personalCloudEnabled === false) throw new Error("请先开通个人云服务。");
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess()) throw new Error("请先开通个人云服务。");
     const device = this.devices.find(d => d.deviceId === targetDeviceId);
     if (!device || device.isCurrentDevice || device.deviceId === getOrCreateSyncDeviceIdentity(this.store).deviceId ||
       device.capabilities?.supportsWorkstation === false || device.capabilities?.isWebClient ||
@@ -1279,6 +1526,13 @@ export class KeylineCloudService {
     };
     if (typeof method !== "string") throw new Error("无法远程执行此操作。");
     const payload = remoteWorkspaceArgs(method, input.args);
+    const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, payload);
+    if (needsPersonalCloud && this.personalCloudEnabled === false) {
+      const err = new Error(personalCloudFileTransferMessage()) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 403;
+      err.code = "CLOUD_SERVICE_REQUIRED";
+      throw err;
+    }
     // Older servers interpret a target as a hint and can execute on another device.
     // Require an explicit capability even if no metadata has been fetched yet.
     if (!this.serverCapabilities?.has("workspace_device.v1")) {
@@ -1306,13 +1560,15 @@ export class KeylineCloudService {
       if (!response.ok) throw new Error("远程访问失败，请刷新重试。");
       return response.result;
     };
+    const allowDirect = this.peers.isDirect(targetDeviceId)
+      && (!needsPersonalCloud || this.personalCloudEnabled === true || !this.serverCapabilities?.has("personal_cloud.v1"));
     // Keep large attachments inline only on the data channel. A confirmed
     // fallback materializes the original cloud upload immediately before HTTP.
-    if (payload.attachments !== undefined && this.peers.isDirect(targetDeviceId)) {
+    if (payload.attachments !== undefined && allowDirect) {
       payload.attachments = await remoteWorkspaceAttachments(payload.attachments);
       ensureTarget();
     }
-    const result = await (this.peers.request(targetDeviceId, method, payload, relay) ?? relay(method, payload));
+    const result = await ((allowDirect ? this.peers.request(targetDeviceId, method, payload, relay) : undefined) ?? relay(method, payload));
     ensureTarget();
     if (["send", "matter_create", "matter_instruct"].includes(method) && !result) {
       throw new Error("未收到发送确认，请刷新后检查。");
@@ -1338,7 +1594,10 @@ export class KeylineCloudService {
       this.supports(capability),
       path => this.authenticatedJson<ServiceSummary>(path),
     );
-    if (result.state === "ready") this.setPersonalCloudAccess(result.summary.cloud.enabled);
+    if (result.state === "ready") {
+      if (result.summary.cloud.freeRemoteAccess === true) this.entitlementFreeRemoteAccess = true;
+      this.setPersonalCloudAccess(result.summary.cloud.enabled);
+    }
     return result;
   }
 
@@ -1390,9 +1649,18 @@ export class KeylineCloudService {
   }
 
   private async handleLocalSessionInvalidated(reason: string): Promise<void> {
+    const epoch = ++this.authEpoch;
+    this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     this.disconnectRealtime();
-    await this.clearTokensInKeychain(this.state.serverUrl);
-    if (this.closed) return;
+    try {
+      await this.clearTokensInKeychain(this.state.serverUrl, epoch);
+    } catch (error) {
+      if (this.closed || epoch !== this.authEpoch) return;
+      throw error;
+    }
+    if (this.closed || epoch !== this.authEpoch) return;
     this.state.user = null;
     this.personalCloudEnabled = undefined;
     this.devices = [];
@@ -1404,16 +1672,23 @@ export class KeylineCloudService {
   }
 
   async logout(): Promise<KeylineCloudStatusSnapshot> {
+    const epoch = ++this.authEpoch;
+    const serverUrl = this.state.serverUrl;
+    this.mediaSessionId = undefined;
+    this.mediaCatalogCache = null;
+    this.mediaCatalogInFlight = undefined;
     const tokens = await this.loadTokensFromKeychain();
+    this.assertAuthEpoch(epoch);
     this.disconnectRealtime();
     if (tokens) {
-      await this.rawJson(this.state.serverUrl, "/v1/auth/logout", {
+      await this.rawJson(serverUrl, "/v1/auth/logout", {
         method: "POST",
         headers: { authorization: `Bearer ${tokens.accessToken}` },
         body: { refreshToken: tokens.refreshToken },
       }).catch(() => {});
     }
-    await this.clearTokensInKeychain(this.state.serverUrl);
+    await this.clearTokensInKeychain(serverUrl, epoch);
+    this.assertAuthEpoch(epoch);
     this.state.user = null;
     this.devices = [];
     this.remotePendingApprovals.clear();
@@ -1422,6 +1697,7 @@ export class KeylineCloudService {
     this.serverCompatibility = null;
     this.serverCapabilities = null;
     this.personalCloudEnabled = undefined;
+    this.entitlementFreeRemoteAccess = false;
     this.upgradeRequired = null;
     this.lastError = undefined;
     this.savePersistedState();
@@ -1520,7 +1796,10 @@ export class KeylineCloudService {
     data: Buffer;
   }, ensureCurrent?: () => void): Promise<CloudAttachmentRef> {
     if (!this.canUsePersonalCloud()) {
-      throw new Error("请先开通个人云服务后再使用远程附件传输。");
+      const err = new Error(personalCloudFileTransferMessage()) as Error & { statusCode?: number; code?: string };
+      err.statusCode = 403;
+      err.code = "CLOUD_SERVICE_REQUIRED";
+      throw err;
     }
     const sha256 = sha256Hex(params.data);
     const total = params.data.byteLength;
@@ -1891,7 +2170,7 @@ export class KeylineCloudService {
   }
 
   sendWsFrame(frame: Record<string, unknown>): boolean {
-    if (this.personalCloudEnabled === false && /^(rpc|approval):/.test(String(frame.type))) return false;
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess() && /^(rpc|approval):/.test(String(frame.type))) return false;
     if (!this.ws || this.ws.readyState !== 1) return false;
     try {
       this.ws.send(JSON.stringify(frame));
@@ -1909,7 +2188,7 @@ export class KeylineCloudService {
       this.sendRpcResponse(frame.reqId, {
         ok: false,
         code: "CLOUD_SERVICE_REQUIRED",
-        error: "请先开通个人云服务。",
+        error: personalCloudFileTransferMessage(),
       });
       return;
     }
@@ -1944,6 +2223,7 @@ export class KeylineCloudService {
     }
 
     const type = String(msg.type || "");
+    if (type === "welcome") this.applyServerCompatibility(msg);
     if (type === "pong" || type === "welcome") this.setPersonalCloudAccess(msg.personalCloudEnabled);
     if (msg.code === "CLOUD_SERVICE_REQUIRED") this.setPersonalCloudAccess(false);
     if (type === "workspace:peer") {
@@ -1964,7 +2244,6 @@ export class KeylineCloudService {
     const identity = getOrCreateSyncDeviceIdentity(this.store);
 
     if (type === "welcome") {
-      this.applyServerCompatibility(msg);
       this.peers.configure(msg);
       if (Array.isArray(msg.devices)) {
         this.devices = (msg.devices as KeylineCloudDevice[]).map((d) => ({
@@ -1990,8 +2269,9 @@ export class KeylineCloudService {
 
     // Already queued frames may arrive after an entitlement change. Keep device
     // management and revocations working on the same socket.
-    if (this.personalCloudEnabled === false &&
-        /^(approval:request|rpc:request|plugin_webhook:event)$/.test(type)) return;
+    if (this.personalCloudEnabled === false && type === "plugin_webhook:event") return;
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess() &&
+        /^(approval:request|rpc:request)$/.test(type)) return;
 
     if (type === "plugin_webhook:event") {
       const subscriptionId = typeof msg.subscriptionId === "string" ? msg.subscriptionId.trim() : "";
@@ -2062,6 +2342,15 @@ export class KeylineCloudService {
         });
         return;
       }
+      const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, args);
+      if (this.personalCloudEnabled === false && needsPersonalCloud) {
+        this.sendRpcResponse(reqId, {
+          ok: false,
+          code: "CLOUD_SERVICE_REQUIRED",
+          error: personalCloudFileTransferMessage(),
+        });
+        return;
+      }
       const sourceSocket = this.ws;
       const wantsBytes = method === "artifact_read" && msg.binaryArtifact === true && sourceDeviceId === "keyline-cloud";
       void Promise.resolve(
@@ -2070,7 +2359,7 @@ export class KeylineCloudService {
           : this.callbacks.onRpcRequest({ reqId, sourceDeviceId, sourceDeviceName, method, args }),
       ).then(
         (result) => {
-          if (sourceSocket !== this.ws || this.personalCloudEnabled === false) return;
+          if (sourceSocket !== this.ws || (this.personalCloudEnabled === false && (!this.supportsFreeRemoteAccess() || needsPersonalCloud))) return;
           if (wantsBytes && sourceSocket?.readyState === 1) {
             const frame = cloudArtifactFrame(reqId, args, result);
             if (frame) {

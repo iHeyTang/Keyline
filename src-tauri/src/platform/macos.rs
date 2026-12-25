@@ -387,6 +387,15 @@ pub fn configure_desktop_pet_window(window: &tauri::WebviewWindow) -> tauri::Res
     Ok(())
 }
 
+pub fn set_desktop_pet_hit_rects(
+    _window: &tauri::WebviewWindow,
+    _rects: Vec<(f64, f64, f64, f64)>,
+) -> tauri::Result<()> {
+    Ok(())
+}
+
+pub fn sync_window_theme_chrome(_window: &tauri::WebviewWindow, _theme: Option<tauri::Theme>) {}
+
 pub fn set_desktop_pet_frame_atomic(
     window: &tauri::WebviewWindow,
     dx_logical: f64,
@@ -692,12 +701,24 @@ pub fn sync_dynamic_island_pill(
     left_tone: i32,
     left_text: String,
     right_tone: i32,
+    right_icon_key: String,
+    right_icon_png: Vec<u8>,
+    right_label: String,
     right_text: String,
     right_percent: f64,
 ) -> tauri::Result<()> {
     let apply = move || {
         let left_c = std::ffi::CString::new(left_text.replace('\0', "")).unwrap_or_default();
+        let right_icon_key_c =
+            std::ffi::CString::new(right_icon_key.replace('\0', "")).unwrap_or_default();
+        let right_label_c = std::ffi::CString::new(right_label.replace('\0', "")).unwrap_or_default();
         let right_c = std::ffi::CString::new(right_text.replace('\0', "")).unwrap_or_default();
+        let png_ptr = if right_icon_png.is_empty() {
+            std::ptr::null()
+        } else {
+            right_icon_png.as_ptr()
+        };
+        let png_len = right_icon_png.len();
         unsafe {
             keyline_island_sync_pill(
                 pill_width,
@@ -707,6 +728,10 @@ pub fn sync_dynamic_island_pill(
                 left_tone,
                 left_c.as_ptr(),
                 right_tone,
+                right_icon_key_c.as_ptr(),
+                png_ptr,
+                png_len,
+                right_label_c.as_ptr(),
                 right_c.as_ptr(),
                 right_percent,
             );
@@ -872,6 +897,10 @@ extern "C" {
         left_tone: std::os::raw::c_int,
         left_text: *const std::os::raw::c_char,
         right_tone: std::os::raw::c_int,
+        right_icon_key: *const std::os::raw::c_char,
+        right_icon_png_bytes: *const u8,
+        right_icon_png_len: usize,
+        right_label: *const std::os::raw::c_char,
         right_text: *const std::os::raw::c_char,
         right_percent: f64,
     );
@@ -1576,6 +1605,33 @@ pub fn reveal_path(target: &Path) -> Result<(), String> {
         )
         .into())
     }
+}
+
+pub fn trash_path(target: &Path) -> Result<(), String> {
+    let text = target.to_string_lossy();
+    autoreleasepool(|_| {
+        let ns_path = NSString::from_str(&text);
+        let url = NSURL::fileURLWithPath(&ns_path);
+        let fm = NSFileManager::defaultManager();
+        let mut err: *mut objc2::runtime::AnyObject = std::ptr::null_mut();
+        let ok: bool = unsafe {
+            msg_send![
+                &*fm,
+                trashItemAtURL: &*url,
+                resultingItemURL: std::ptr::null_mut::<*mut objc2::runtime::AnyObject>(),
+                error: &mut err
+            ]
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(crate::i18n::tr(
+                "无法移到废纸篓，请检查文件权限。",
+                "Unable to move item to Trash. Please check file permissions.",
+            )
+            .into())
+        }
+    })
 }
 
 pub fn run_system_action(action_id: &str) -> Result<(), String> {

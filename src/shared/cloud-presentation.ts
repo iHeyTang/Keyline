@@ -1,5 +1,41 @@
 import { tr } from "./i18n.ts";
 
+export const FREE_REMOTE_ACCESS_CAPABILITY = "free_remote_access.v1";
+
+const PERSONAL_CLOUD_RPC_METHODS = new Set([
+  "artifact_read",
+  "workspace_file_read",
+  "run_tool_image_read",
+]);
+
+const ATTACHMENT_CARRYING_RPC_METHODS = new Set([
+  "send",
+  "matter_create",
+  "matter_instruct",
+]);
+
+export function isPersonalCloudWorkspaceRpc(method: string, args?: Record<string, unknown>): boolean {
+  const clean = method.trim();
+  if (PERSONAL_CLOUD_RPC_METHODS.has(clean)) return true;
+  if (ATTACHMENT_CARRYING_RPC_METHODS.has(clean) && Array.isArray(args?.attachments) && args.attachments.length > 0) {
+    return true;
+  }
+  return false;
+}
+
+export function personalCloudFileTransferMessage(): string {
+  return tr(
+    "远程附件上传与文件/产物传输需开通个人云服务。",
+    "Personal Cloud is required for cross-device attachments and remote file/artifact transfers.",
+  );
+}
+
+export function isRemoteAccessBlocked(
+  status: { personalCloudEnabled?: boolean; freeRemoteAccess?: boolean } | null | undefined,
+): boolean {
+  return status?.personalCloudEnabled === false && status.freeRemoteAccess !== true;
+}
+
 export interface CloudRegionRoutingView {
   region: string;
   apiBaseUrl: string;
@@ -90,6 +126,7 @@ export interface CloudStatusSnapshotView {
   supportsDeviceRemarks?: boolean;
   supportsPersonalSharing?: boolean;
   personalCloudEnabled?: boolean;
+  freeRemoteAccess?: boolean;
   signedIn: boolean;
   serverUrl: string;
   defaultServerUrl: string;

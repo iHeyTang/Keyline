@@ -113,6 +113,8 @@ import {
 import { AgentLoading } from "./AgentLoading";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { ChatTurnRow, type ExternalSendRequestPayload } from "./ChatTurnRow";
+import { ConversationShareSelectBar } from "./ConversationShareSelectBar";
+import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { CopyActionIcon } from "./RunExecutionTrace";
 import {
   KeylineMarkdownWorkspaceProvider,
@@ -144,9 +146,11 @@ import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import {
   countPendingChatApprovalsByChannel,
   formatApprovalDisplayTitle,
+  isSideChatChannelId,
   normalizeApprovalRequests,
   pickRemoteApproveOptionId,
   pickRemoteRejectOptionId,
+  resolveApprovalSideChatParentTaskId,
   selectChannelPendingApprovals,
   type ApprovalResolveExtra,
   type ApprovalResolveOutcome,
@@ -203,15 +207,20 @@ import {
 import {
   activateSidebarTab,
   bindBrowserTabToSidebarTab,
+  bindFilesStateToSidebarTab,
   bindToolToSidebarTab,
   closeSidebarTab,
   createInitialSidebarTabGroup,
   getActiveSidebarExtensionId,
+  getActiveSidebarTab,
   openExtensionInSidebarTabs,
   openNewBlankSidebarTab,
   reconcileSidebarTabs,
+  type SidebarTabFilesState,
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
+import { resolveActiveSidebarSharedSelection, shouldUseFilesSplitView } from "./conversation-files-model";
+import { clearFilePreviewState, pruneFilePreviewStateByTabId } from "./file-preview-scroll-store";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
 import { BrowserWorkspaceView } from "./BrowserWorkspaceView";
@@ -243,6 +252,7 @@ import {
   deviceDisplayName,
   deviceNameForId,
   evaluateLocalEngineConsistencyClient,
+  isRemoteAccessBlocked,
   pickOnlinePeerWorkstations,
   otherComputers,
   type CloudDeviceView,
@@ -281,6 +291,7 @@ import { JoinSpaceModal, type JoinedTeam } from "./SpaceCollaborationModal";
 import type { ResourceTarget } from "./marketplace-resources";
 import { TemplateRemixModal, type TemplateInspectTarget } from "./TemplateRemixModal";
 import { TemplateShareModal, type TemplateShareInitialSelection } from "./TemplateShareModal";
+import { ShareViewModal, type ShareViewModalTarget } from "./ShareViewModal";
 import type { KeylinePluginRecord } from "../../packages/agent/plugins/types.ts";
 import type { AgentSkill } from "../../packages/agent/skills.ts";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
@@ -334,6 +345,7 @@ import {
 import "./agent-workspace.css";
 import "./paperclip-desk.css";
 
+import { resolveWorkspaceShellVisibility } from "./workspace-shell-visibility";
 import {
   DEFAULT_CHANNEL,
   DEFAULT_SECRETARY_CHANNEL_ID,
@@ -656,6 +668,10 @@ export function AgentWorkspaceWindow({
   }, [marketplaceInspectTarget, bundle?.activeOrgId]);
   const [marketplaceShareOpen, setMarketplaceShareOpen] = useState(false);
   const [marketplaceShareInitial, setMarketplaceShareInitial] = useState<TemplateShareInitialSelection | null>(null);
+  const [shareViewTarget, setShareViewTarget] = useState<ShareViewModalTarget | null>(null);
+  const openShareViewModal = useCallback((target: ShareViewModalTarget) => {
+    setShareViewTarget(target);
+  }, []);
   const [marketplaceRefreshSeq, setMarketplaceRefreshSeq] = useState(0);
   const [marketplaceInitialKind, setMarketplaceInitialKind] = useState<string | null>(null);
   const [marketplaceSkills, setMarketplaceSkills] = useState<AgentSkill[]>([]);
@@ -1018,10 +1034,58 @@ export function AgentWorkspaceWindow({
   const [partnerSidebarToolId, setPartnerSidebarToolId] = useState<string | null>(null);
   const [partnerSidebarToolHandoff, setPartnerSidebarToolHandoff] = useState<ConversationSidebarToolHandoff | null>(null);
   const [partnerSidebarToolReloadSeq, setPartnerSidebarToolReloadSeq] = useState(0);
-  const [activeDocId, setActiveDocId] = useState<string | null>(null);
-  const [sidebarDocOpenSeq, setSidebarDocOpenSeq] = useState(0);
-  const [activeSidebarArtifact, setActiveSidebarArtifact] = useState<AgentArtifactFile | null>(null);
-  const [sidebarArtifactOpenSeq, setSidebarArtifactOpenSeq] = useState(0);
+  const [activeDocState, setActiveDocState] = useState<{ channelKey?: string; docId: string | null; openSeq: number }>({
+    docId: null,
+    openSeq: 0,
+  });
+  const [activeArtifactState, setActiveArtifactState] = useState<{ channelKey?: string; artifact: AgentArtifactFile | null; openSeq: number }>({
+    artifact: null,
+    openSeq: 0,
+  });
+  const activeDocId = activeDocState.channelKey === partnerTabChannelKey ? activeDocState.docId : null;
+  const sidebarDocOpenSeq = activeDocState.channelKey === partnerTabChannelKey ? activeDocState.openSeq : 0;
+  const activeSidebarArtifact = activeArtifactState.channelKey === partnerTabChannelKey ? activeArtifactState.artifact : null;
+  const sidebarArtifactOpenSeq = activeArtifactState.channelKey === partnerTabChannelKey ? activeArtifactState.openSeq : 0;
+  const setActiveDocId = useCallback((docId: string | null, explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveDocState((prev) => ({
+      channelKey: key,
+      docId,
+      openSeq: prev.channelKey === key ? prev.openSeq : 0,
+    }));
+  }, []);
+  const setSidebarDocOpenSeq = useCallback((updater: number | ((n: number) => number), explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveDocState((prev) => {
+      const base = prev.channelKey === key ? prev.openSeq : 0;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return {
+        channelKey: key,
+        docId: prev.channelKey === key ? prev.docId : null,
+        openSeq: next,
+      };
+    });
+  }, []);
+  const setActiveSidebarArtifact = useCallback((artifact: AgentArtifactFile | null, explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveArtifactState((prev) => ({
+      channelKey: key,
+      artifact,
+      openSeq: prev.channelKey === key ? prev.openSeq : 0,
+    }));
+  }, []);
+  const setSidebarArtifactOpenSeq = useCallback((updater: number | ((n: number) => number), explicitChannelKey?: string) => {
+    const key = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+    setActiveArtifactState((prev) => {
+      const base = prev.channelKey === key ? prev.openSeq : 0;
+      const next = typeof updater === "function" ? updater(base) : updater;
+      return {
+        channelKey: key,
+        artifact: prev.channelKey === key ? prev.artifact : null,
+        openSeq: next,
+      };
+    });
+  }, []);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [sentExternalMsgIds, setSentExternalMsgIds] = useState<Record<string, boolean>>({});
   const [pendingExternalSend, setPendingExternalSend] = useState<{
@@ -1038,27 +1102,28 @@ export function AgentWorkspaceWindow({
   const [joinSpaceModal, setJoinSpaceModal] = useState<{ open: boolean; initialCode?: string }>({ open: false });
   const [teamHub, setTeamHub] = useState<{ id: string } | null>(null);
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
+  const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
   const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string } | null>(null);
-  const remoteDevice = remoteAccess && !cloudInactive && remoteAccess.account === teamAccount && cloudStatus
+  const remoteDevice = remoteAccess && !remoteBlocked && remoteAccess.account === teamAccount && cloudStatus
     ? otherComputers(cloudStatus).find(d => d.deviceId === remoteAccess.deviceId)
     : undefined;
   const openRemoteDevice = useCallback((device: CloudDeviceView) => {
-    if (cloudInactive) {
+    if (remoteBlocked) {
       setSettingsPage("services");
       setSection("settings");
       return;
     }
     if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount });
-  }, [teamAccount, cloudInactive, setSettingsPage, setSection]);
+  }, [teamAccount, remoteBlocked, setSettingsPage, setSection]);
   useEffect(() => {
     if (remoteAccess && !remoteDevice) {
       setRemoteAccess(null);
-      if (remoteAccess.account === teamAccount && !cloudInactive) {
+      if (remoteAccess.account === teamAccount && !remoteBlocked) {
         setError(trNow("所选电脑已不可用，已返回本机。", "The selected computer is unavailable. Returned to this computer."));
       }
     }
-  }, [remoteAccess, remoteDevice, teamAccount, cloudInactive]);
+  }, [remoteAccess, remoteDevice, teamAccount, remoteBlocked]);
   useEffect(() => {
     if (!isTauri() || !cloudStatus?.signedIn) return;
     const handleOpen = (event: Event) => {
@@ -1695,6 +1760,11 @@ export function AgentWorkspaceWindow({
       ...(cloudConversationPages ? [
         listen<{ channelId?: string }>("conversation-updated", (event) => {
           if (!event.payload?.channelId || event.payload.channelId === channelId) scheduleConversationSync();
+          // WSS relay folds snapshot broadcasts (including project wikiRevision / wikiCurating)
+          // into `conversation-updated`; trigger a debounced bundle sync when viewing tasks or on global events.
+          if (sectionRef.current === "tasks" || !event.payload?.channelId) {
+            scheduleEventBundleSync(600);
+          }
         }),
       ] : []),
     ]).then((list) => {
@@ -1776,8 +1846,8 @@ export function AgentWorkspaceWindow({
   }, []);
 
   const onlinePeerWorkstations = useMemo(
-    () => isTauri() && teamAccount && !cloudInactive ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
-    [cloudStatus?.devices, teamAccount, cloudInactive],
+    () => isTauri() && teamAccount && !remoteBlocked ? pickOnlinePeerWorkstations(cloudStatus?.devices ?? []) : [],
+    [cloudStatus?.devices, teamAccount, remoteBlocked],
   );
 
   const primaryAgentEngineConsistency = useMemo(() => {
@@ -1834,6 +1904,13 @@ export function AgentWorkspaceWindow({
   const [matterBrowserReveal, setMatterBrowserReveal] = useState<{
     matterId: string;
     tabId?: string;
+    nonce: number;
+  } | null>(null);
+  const sideChatRevealNonceRef = useRef(0);
+  const [matterSideChatReveal, setMatterSideChatReveal] = useState<{
+    matterId: string;
+    channelId: string;
+    approvalId?: string;
     nonce: number;
   } | null>(null);
 
@@ -2025,6 +2102,10 @@ export function AgentWorkspaceWindow({
   }, [bundle?.snapshot.runs, channelId, runningRun]);
 
   const pendingApprovals = useMemo(() => normalizeApprovalRequests(bundle?.approvals), [bundle?.approvals]);
+  const sideChatChannelsById = useMemo(
+    () => new Map((bundle?.sideChatChannels ?? []).map((c) => [c.id, c])),
+    [bundle?.sideChatChannels],
+  );
   const matters = useMemo(() => withPendingApprovals(bundle?.matters ?? [], pendingApprovals), [bundle?.matters, pendingApprovals]);
   const prevMattersBySourceRunRef = useRef<Map<string, MatterSummary[]>>(new Map());
   const mattersBySourceRun = useMemo(() => {
@@ -2184,6 +2265,7 @@ export function AgentWorkspaceWindow({
     setBrowserSidebarPartnerId(null);
     setBrowserSidebarPartnerVisible(false);
     setPartnerSidebarTabsByChannel({});
+    clearFilePreviewState();
   }, [activeOrgId]);
   useEffect(() => {
     setToolChannelError("");
@@ -2577,8 +2659,55 @@ export function AgentWorkspaceWindow({
       }
       if (target.taskId) {
         await focusMatterByIdRef.current(target.taskId);
+        if (target.sideChatChannelId) {
+          setMatterSideChatReveal({
+            matterId: target.taskId,
+            channelId: target.sideChatChannelId,
+            ...(target.approvalId ? { approvalId: target.approvalId } : {}),
+            nonce: ++sideChatRevealNonceRef.current,
+          });
+        }
         if (target.approvalId) setFocusedApprovalId(target.approvalId);
         return;
+      }
+      if (target.channelId && isSideChatChannelId(target.channelId)) {
+        const scParent = sideChatChannelsById.get(target.channelId)?.parentTaskId
+          ?? (target.approvalId
+            ? resolveApprovalSideChatParentTaskId(
+                pendingApprovals.find((a) => a.id === target.approvalId),
+                sideChatChannelsById,
+              )
+            : undefined)
+          ?? resolveApprovalSideChatParentTaskId(
+            pendingApprovals.find((a) => a.channelId === target.channelId),
+            sideChatChannelsById,
+          );
+        if (scParent) {
+          await focusMatterByIdRef.current(scParent);
+          setMatterSideChatReveal({
+            matterId: scParent,
+            channelId: target.channelId,
+            ...(target.approvalId ? { approvalId: target.approvalId } : {}),
+            nonce: ++sideChatRevealNonceRef.current,
+          });
+          if (target.approvalId) setFocusedApprovalId(target.approvalId);
+          return;
+        }
+      }
+      if (target.section === "inbox" && target.approvalId) {
+        const matchedAp = pendingApprovals.find((a) => a.id === target.approvalId);
+        const scParent = resolveApprovalSideChatParentTaskId(matchedAp, sideChatChannelsById);
+        if (scParent && matchedAp?.channelId) {
+          await focusMatterByIdRef.current(scParent);
+          setMatterSideChatReveal({
+            matterId: scParent,
+            channelId: matchedAp.channelId,
+            approvalId: matchedAp.id,
+            nonce: ++sideChatRevealNonceRef.current,
+          });
+          setFocusedApprovalId(matchedAp.id);
+          return;
+        }
       }
       if (target.settingsPage) {
         setSettingsPage(target.settingsPage);
@@ -3263,7 +3392,7 @@ export function AgentWorkspaceWindow({
 
   const openMatterXray = useCallback((
     rootTaskId: string,
-    opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[] },
+    opts?: { approvalId?: string; documentId?: string; artifactId?: string; queueIds?: string[]; sideChatChannelId?: string },
   ) => {
     const matchedMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId);
     if (matchedMatter) {
@@ -3288,6 +3417,14 @@ export function AgentWorkspaceWindow({
     setFocusedMatterFile(opts?.documentId || opts?.artifactId
       ? { matterId: rootTaskId, documentId: opts.documentId, artifactId: opts.artifactId }
       : null);
+    if (opts?.sideChatChannelId) {
+      setMatterSideChatReveal({
+        matterId: rootTaskId,
+        channelId: opts.sideChatChannelId,
+        ...(opts.approvalId ? { approvalId: opts.approvalId } : {}),
+        nonce: ++sideChatRevealNonceRef.current,
+      });
+    }
     setSection("tasks");
     void loadMatterXray(rootTaskId);
   }, [bundle?.matters, loadMatterXray, setSection, taskAgentFilter, taskProjectFilter]);
@@ -3298,15 +3435,40 @@ export function AgentWorkspaceWindow({
     approvalId?: string;
     documentId?: string;
   }) => {
+    if (target.channelId && isSideChatChannelId(target.channelId)) {
+      const sideChatParentTaskId = sideChatChannelsById.get(target.channelId)?.parentTaskId
+        ?? (target.approvalId
+          ? resolveApprovalSideChatParentTaskId(
+              pendingApprovals.find((a) => a.id === target.approvalId),
+              sideChatChannelsById,
+            )
+          : undefined)
+        ?? resolveApprovalSideChatParentTaskId(
+          pendingApprovals.find((a) => a.channelId === target.channelId),
+          sideChatChannelsById,
+        );
+      if (sideChatParentTaskId) {
+        openMatterXray(sideChatParentTaskId, {
+          sideChatChannelId: target.channelId,
+          ...(target.approvalId ? { approvalId: target.approvalId } : {}),
+          ...(target.documentId ? { documentId: target.documentId } : {}),
+        });
+        return;
+      }
+    }
     setPartnerConfigMode(null);
     setFocusedApprovalId(target.approvalId ?? null);
     setSection("chat");
-    const openDocIfNeeded = () => {
+    const openDocIfNeeded = (explicitChannelKey?: string) => {
       if (!target.documentId) return;
-      setActiveDocId(target.documentId);
-      setActiveSidebarArtifact(null);
-      setWorkspaceSidebarTab("files");
-      setSidebarDocOpenSeq((n) => n + 1);
+      const targetChannelKey = explicitChannelKey ?? partnerTabChannelKeyRef.current;
+      setActiveDocId(target.documentId, targetChannelKey);
+      setActiveSidebarArtifact(null, targetChannelKey);
+      commitPartnerSidebarTabGroup(
+        (prev) => openExtensionInSidebarTabs(prev, { extensionId: "files" }),
+        targetChannelKey,
+      );
+      setSidebarDocOpenSeq((n) => n + 1, targetChannelKey);
       setDocSidebarVisible(true);
     };
     if (target.channelId) {
@@ -3315,7 +3477,7 @@ export function AgentWorkspaceWindow({
       if (ch && isExternalChannel(ch) && ch.primaryAgentId) {
         setExpandedExtPartners((prev) => (prev[ch.primaryAgentId!] ? prev : { ...prev, [ch.primaryAgentId!]: true }));
       }
-      openDocIfNeeded();
+      openDocIfNeeded(target.channelId);
       return;
     }
     if (target.agentId) {
@@ -3328,7 +3490,7 @@ export function AgentWorkspaceWindow({
       }
     }
     openDocIfNeeded();
-  }, [agentsById, bundle?.channels, ensureDirectChannel, setChannelId, setDocSidebarVisible, setSection]);
+  }, [agentsById, bundle?.channels, ensureDirectChannel, openMatterXray, pendingApprovals, setChannelId, setDocSidebarVisible, setSection, sideChatChannelsById]);
 
   const openMatterInSidebar = useCallback((rootTaskId: string) => {
     setSidebarTaskId(rootTaskId);
@@ -3474,12 +3636,20 @@ export function AgentWorkspaceWindow({
         setSidebarTaskId(null);
         setPartnerSidebarToolId(null);
         setPartnerSidebarToolHandoff(null);
-        setActiveSidebarArtifact(null);
-        setSidebarArtifactOpenSeq(0);
       }
       prevSidebarAgentIdRef.current = primaryAgent?.id;
     }
   }, [primaryAgent?.id]);
+
+  const prevSidebarChannelKeyRef = useRef<string>(partnerTabChannelKey);
+  useEffect(() => {
+    const prevKey = prevSidebarChannelKeyRef.current;
+    if (prevKey !== partnerTabChannelKey) {
+      prevSidebarChannelKeyRef.current = partnerTabChannelKey;
+      setActiveDocState((prev) => (prev.channelKey === prevKey ? { docId: null, openSeq: 0 } : prev));
+      setActiveArtifactState((prev) => (prev.channelKey === prevKey ? { artifact: null, openSeq: 0 } : prev));
+    }
+  }, [partnerTabChannelKey]);
 
   const activeTasksMatterId = section === "tasks"
     ? (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id ?? null)
@@ -3632,49 +3802,98 @@ export function AgentWorkspaceWindow({
     if (target) void ensureDirectChannel(target);
   }, [ensureDirectChannel]);
 
-  const linkScope = activeTasksMatterId
-    ? { kind: "matter" as const, taskId: activeTasksMatterId }
-    : section === "chat" && currentChannel && !partnerConfigMode
-      ? { kind: "agent" as const, channelId: currentChannel.id, agentId: primaryAgent?.id }
-      : null;
-  const resolveLinkPage = (href: string) => linkScope
-    ? resolveConversationPage(href, linkScope, browserSnapshot?.tabs ?? [])
-    : undefined;
+  const linkScope = useMemo(
+    () => activeTasksMatterId
+      ? { kind: "matter" as const, taskId: activeTasksMatterId }
+      : section === "chat" && currentChannel && !partnerConfigMode
+        ? { kind: "agent" as const, channelId: currentChannel.id, agentId: primaryAgent?.id }
+        : null,
+    [activeTasksMatterId, section, currentChannel?.id, partnerConfigMode, primaryAgent?.id],
+  );
+  const browserTabUrlSignature = useMemo(() => {
+    const live = (browserSnapshot?.tabs ?? []).map((t) => `${t.tabId}=${t.url}`).join("\n");
+    const closed = (browserSnapshot?.closedTabs ?? []).map((t) => `${t.tabId}=${t.url}`).join("\n");
+    return `${live}\n--\n${closed}`;
+  }, [browserSnapshot?.tabs, browserSnapshot?.closedTabs]);
+  const browserSnapshotForLinksRef = useRef(browserSnapshot);
+  browserSnapshotForLinksRef.current = browserSnapshot;
+  const resolveLinkPage = useCallback((href: string) => linkScope
+    ? resolveConversationPage(
+      href,
+      linkScope,
+      browserSnapshotForLinksRef.current?.tabs ?? [],
+      browserSnapshotForLinksRef.current?.closedTabs,
+    )
+    : undefined, [linkScope, browserTabUrlSignature]);
+  const resolveBrowserLinkUrl = useCallback((href: string) => resolveLinkPage(href)?.url.href, [resolveLinkPage]);
   const openExternalLinkImplRef = useRef<(url: string, once?: LinkOpenAction) => void>(() => {});
   openExternalLinkImplRef.current = (url: string, once?: LinkOpenAction) => {
     const internal = agentInternalLink(url);
     if (!internal || internal.kind === "browser") {
+      const revealBoundBrowserTab = (targetTabId?: string | null) => {
+        if (!linkScope) return;
+        const normalizedTabId = targetTabId?.trim() || undefined;
+        if (linkScope.kind === "matter") {
+          browserRevealNonceRef.current += 1;
+          setMatterBrowserReveal({
+            matterId: linkScope.taskId,
+            ...(normalizedTabId ? { tabId: normalizedTabId } : {}),
+            nonce: browserRevealNonceRef.current,
+          });
+        } else {
+          commitPartnerSidebarTabGroup(
+            (prev) => openExtensionInSidebarTabs(prev, {
+              extensionId: "browser",
+              ...(normalizedTabId ? { browserTabId: normalizedTabId } : {}),
+            }),
+            linkScope.channelId,
+          );
+          setDocSidebarVisible(true);
+        }
+      };
+      const scopeRpcArgs = linkScope
+        ? (linkScope.kind === "matter"
+          ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
+          : { channelId: linkScope.channelId, agentId: linkScope.agentId })
+        : null;
       const page = resolveLinkPage(url);
-      if (page && linkScope) {
-        const action = conversationLinkAction(page, once ?? preferredLinkBrowser(page.url));
+      if (page && linkScope && scopeRpcArgs) {
+        const effectiveBrowser = once ?? (page.profileId ? "builtin" : preferredLinkBrowser(page.url));
+        const action = conversationLinkAction(page, effectiveBrowser);
         if (action.kind === "system") {
           void invoke("agent_open_link", { url: page.url.href }).catch((failure) => setError(errorText(failure)));
           return;
         }
-        const revealBoundBrowserTab = (targetTabId?: string | null) => {
-          const normalizedTabId = targetTabId?.trim() || undefined;
-          if (linkScope.kind === "matter") {
-            browserRevealNonceRef.current += 1;
-            setMatterBrowserReveal({
-              matterId: linkScope.taskId,
-              ...(normalizedTabId ? { tabId: normalizedTabId } : {}),
-              nonce: browserRevealNonceRef.current,
-            });
-          } else {
-            commitPartnerSidebarTabGroup(
-              (prev) => openExtensionInSidebarTabs(prev, {
-                extensionId: "browser",
-                ...(normalizedTabId ? { browserTabId: normalizedTabId } : {}),
-              }),
-              linkScope.channelId,
-            );
-            setDocSidebarVisible(true);
-          }
-        };
         if (action.kind === "activate") {
           revealBoundBrowserTab(action.tabId);
           void workspaceRpc<BrowserWorkspaceSnapshot>("browser_tab_activate", { tabId: action.tabId })
             .then((snap) => { if (snap && "tabs" in snap) setBrowserSnapshot(snap); })
+            .catch((failure) => setError(errorText(failure)));
+          return;
+        }
+        const reopenTabId = page.reopenTabId ?? (internal?.kind === "browser" && internal.tabId && page.profileId ? internal.tabId : undefined);
+        if (reopenTabId) {
+          void workspaceRpc<{ found?: boolean; tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>(
+            "browser_tab_reopen",
+            {
+              tabId: reopenTabId,
+              preview: action.preview,
+              ...(once === "new-tab" ? { newTab: true } : {}),
+              ...scopeRpcArgs,
+            },
+          )
+            .then((result) => {
+              if (!result?.found) {
+                setError(tr("此页签已关闭或不属于当前对话。", "Tab closed or outside this conversation."));
+                return;
+              }
+              const snap = result.snapshot;
+              if (snap && "tabs" in snap) setBrowserSnapshot(snap);
+              const reopenedTabId = typeof result.tabId === "string" && result.tabId.trim()
+                ? result.tabId.trim()
+                : snap?.activeTabId;
+              revealBoundBrowserTab(reopenedTabId);
+            })
             .catch((failure) => setError(errorText(failure)));
           return;
         }
@@ -3683,9 +3902,7 @@ export function AgentWorkspaceWindow({
           {
             url: page.url.href,
             preview: action.preview,
-            ...(linkScope.kind === "matter"
-              ? { taskId: linkScope.taskId, rootTaskId: linkScope.taskId }
-              : { channelId: linkScope.channelId, agentId: linkScope.agentId }),
+            ...scopeRpcArgs,
           },
         )
           .then((result) => {
@@ -3695,6 +3912,31 @@ export function AgentWorkspaceWindow({
               ? result.tabId.trim()
               : snap?.activeTabId;
             revealBoundBrowserTab(createdTabId);
+          })
+          .catch((failure) => setError(errorText(failure)));
+        return;
+      }
+      if (internal?.kind === "browser" && internal.tabId && linkScope && scopeRpcArgs) {
+        void workspaceRpc<{ found?: boolean; tabId?: string; snapshot?: BrowserWorkspaceSnapshot }>(
+          "browser_tab_reopen",
+          {
+            tabId: internal.tabId,
+            preview: once !== "new-tab",
+            ...(once === "new-tab" ? { newTab: true } : {}),
+            ...scopeRpcArgs,
+          },
+        )
+          .then((result) => {
+            if (!result?.found) {
+              setError(tr("此页签已关闭或不属于当前对话。", "Tab closed or outside this conversation."));
+              return;
+            }
+            const snap = result.snapshot;
+            if (snap && "tabs" in snap) setBrowserSnapshot(snap);
+            const reopenedTabId = typeof result.tabId === "string" && result.tabId.trim()
+              ? result.tabId.trim()
+              : snap?.activeTabId;
+            revealBoundBrowserTab(reopenedTabId);
           })
           .catch((failure) => setError(errorText(failure)));
         return;
@@ -5848,6 +6090,105 @@ export function AgentWorkspaceWindow({
     () => chatNavigationTurns(snapshotRuns ?? [], messagesByRun, currentExternalLink),
     [snapshotRuns, messagesByRun, currentExternalLink, locale],
   );
+
+  // In-stream multi-select mode for sharing direct / topic conversations
+  const [chatShareSelectMode, setChatShareSelectMode] = useState(false);
+  const [chatShareSelectedIds, setChatShareSelectedIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    setChatShareSelectMode(false);
+    setChatShareSelectedIds([]);
+  }, [currentChannel?.id]);
+
+  useEffect(() => {
+    if (!chatShareSelectMode) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setChatShareSelectMode(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [chatShareSelectMode]);
+
+  const { allChatShareMsgIds, latestChatShareMsgIds } = useMemo(() => {
+    const items: Array<{ msgId: string; isUser: boolean }> = [];
+    for (const run of snapshotRuns ?? []) {
+      const runMsgs = messagesByRun.get(run.id) ?? EMPTY_RUN_MESSAGES;
+      for (const m of runMsgs) {
+        if (m.role === "user") {
+          items.push({ msgId: m.id, isUser: true });
+        } else if (m.role === "assistant") {
+          const visibleText = stripProactiveHints(m.text, run.status === "running");
+          if (visibleText.trim() || m.attachments?.length) {
+            items.push({ msgId: m.id, isUser: false });
+          }
+        }
+      }
+    }
+    const allIds = items.map((x) => x.msgId);
+    let lastUserIdx = -1;
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      if (items[i]!.isUser) {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    const latestIds = lastUserIdx >= 0
+      ? items.slice(lastUserIdx).map((x) => x.msgId)
+      : allIds.slice(-2);
+    return { allChatShareMsgIds: allIds, latestChatShareMsgIds: latestIds };
+  }, [snapshotRuns, messagesByRun]);
+
+  const chatShareSelectedIdSet = useMemo(() => new Set(chatShareSelectedIds), [chatShareSelectedIds]);
+  const validChatShareSelectedCount = useMemo(
+    () => allChatShareMsgIds.reduce((n, id) => n + (chatShareSelectedIdSet.has(id) ? 1 : 0), 0),
+    [allChatShareMsgIds, chatShareSelectedIdSet],
+  );
+
+  const toggleChatShareMsgId = useCallback((msgId: string) => {
+    setChatShareSelectedIds((prev) => (
+      prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId]
+    ));
+  }, []);
+
+  const enterChatShareSelectMode = useCallback(() => {
+    const initial = allChatShareMsgIds.length <= 6
+      ? allChatShareMsgIds
+      : (latestChatShareMsgIds.length > 0 ? latestChatShareMsgIds : allChatShareMsgIds.slice(-2));
+    setChatShareSelectedIds(initial);
+    setChatShareSelectMode(true);
+  }, [allChatShareMsgIds, latestChatShareMsgIds]);
+
+  const confirmChatShareSelection = useCallback(() => {
+    if (!currentChannel) return;
+    const ordered = allChatShareMsgIds.filter((id) => chatShareSelectedIdSet.has(id));
+    if (ordered.length === 0) return;
+    setChatShareSelectMode(false);
+    openShareViewModal({
+      kind: "conversation",
+      sourceType: "channel",
+      channelId: currentChannel.id,
+      defaultTitle: currentChannel.title || primaryAgent?.name || tr("对话分享", "Shared Conversation"),
+      selectedMessageIds: ordered,
+      onReselect: () => {
+        setChatShareSelectedIds(ordered);
+        setChatShareSelectMode(true);
+      },
+    });
+  }, [currentChannel, allChatShareMsgIds, chatShareSelectedIdSet, openShareViewModal, primaryAgent?.name, tr]);
+
+  const chatShareSelectProp = useMemo(
+    () => (chatShareSelectMode
+      ? {
+          active: true,
+          selectedIds: chatShareSelectedIdSet,
+          onToggle: toggleChatShareMsgId,
+        }
+      : undefined),
+    [chatShareSelectMode, chatShareSelectedIdSet, toggleChatShareMsgId],
+  );
   const currentExternalHeaderBadge = useMemo(
     () => (currentChannel && isExternalChannel(currentChannel)
       ? formatChannelExternalBadge(currentChannel)
@@ -5996,12 +6337,12 @@ export function AgentWorkspaceWindow({
     [pendingApprovals, currentChannel?.id],
   );
   const visibleRemotePendingApprovals = useMemo(() => {
-    if (cloudInactive) return [];
+    if (remoteBlocked) return [];
     const remoteList = cloudStatus?.remotePendingApprovals;
     if (!Array.isArray(remoteList) || remoteList.length === 0) return [];
     const shownIds = new Set(currentChannelApprovals.map((ap) => ap.id));
     return remoteList.filter((ap) => !shownIds.has(ap.approvalId));
-  }, [cloudInactive, cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
+  }, [remoteBlocked, cloudStatus?.remotePendingApprovals, currentChannelApprovals]);
   const { secretGuidanceIdsByRun, legacySecretGuidanceApprovals } = useMemo(() => {
     const byRun = new Map<string, Set<string>>();
     const legacy: ApprovalRequest[] = [];
@@ -6098,12 +6439,17 @@ export function AgentWorkspaceWindow({
       for (const ap of pendingApprovals) {
         if (seen.has(ap.id)) continue;
         const agent = agentsById.get(ap.agentId);
-        const matterTitle = ap.rootTaskId
+        const sideChatParentId = resolveApprovalSideChatParentTaskId(ap, sideChatChannelsById);
+        const matterTitle = (ap.rootTaskId
           ? matters.find((m) => m.task.id === ap.rootTaskId)?.task.title?.trim()
-          : undefined;
+          : undefined)
+          || (sideChatParentId
+            ? matters.find((m) => m.task.id === sideChatParentId)?.task.title?.trim()
+            : undefined);
         const payload = buildApprovalNotificationPayload(ap, {
           agentName: agent?.name,
           matterTitle,
+          channelsById: sideChatChannelsById,
         });
         void invoke("desktop_notify", payload).catch(() => {});
       }
@@ -6114,7 +6460,7 @@ export function AgentWorkspaceWindow({
     if (bundle) {
       approvalsHydratedRef.current = true;
     }
-  }, [agentsById, bundle, matters, pendingApprovals]);
+  }, [agentsById, bundle, matters, pendingApprovals, sideChatChannelsById]);
 
   // Automatically clear matching Desktop Pet bubbles whenever the user actively views a task, chat, or browser tab in the focused workspace.
   useEffect(() => {
@@ -6239,7 +6585,6 @@ export function AgentWorkspaceWindow({
   }, [channelId, bundle?.snapshot.runs, channelDocs.length]);
   const browserOccluded = !!remoteAccess || commandPaletteOpen
     || guideModalTab !== null
-    || orgSwitcherOpen
     || teamOpen || joinSpaceModal.open || marketplaceShareOpen || Boolean(marketplaceInspectTarget)
     || Boolean(modal)
     || runtimeInstallModalOpen
@@ -6257,6 +6602,14 @@ export function AgentWorkspaceWindow({
     || abnormalExitRecoveryOpen;
 
   const partnerSidebarOpen = section === "chat" && partnerConfigMode === null && docSidebarOpen;
+
+  const handleBindPartnerFilesTab = useCallback((
+    tabId: string,
+    filesState: SidebarTabFilesState,
+    title: string | null,
+  ) => {
+    commitPartnerSidebarTabGroup((prev) => bindFilesStateToSidebarTab(prev, tabId, filesState, title));
+  }, [commitPartnerSidebarTabGroup]);
 
   const partnerFilesExtension = useConversationFilesExtension({
     scope: "agent",
@@ -6291,6 +6644,7 @@ export function AgentWorkspaceWindow({
       void loadBundle();
     },
     onOpenLink: openExternalLink,
+    onBindTabFilesState: handleBindPartnerFilesTab,
   });
 
   const partnerTasksExtension = usePartnerTasksExtension({
@@ -6347,6 +6701,9 @@ export function AgentWorkspaceWindow({
   const handlePartnerSidebarCloseTab = useCallback((tabId: string) => {
     const res = closeSidebarTab(partnerSidebarTabGroupRef.current, tabId);
     commitPartnerSidebarTabGroup(() => res.next);
+    if (res.closedTab?.extensionId === "files") {
+      pruneFilePreviewStateByTabId(tabId);
+    }
     maybeCloseRecycledBrowserTab(res.closedTab, res.next.tabs, browserSnapshot, setBrowserSnapshot);
     if (res.shouldCollapseSidebar) {
       setDocSidebarVisible(false);
@@ -7034,6 +7391,20 @@ export function AgentWorkspaceWindow({
     schedIssues.push({ target: "sched-connector", message: tr("请重新选择通知去向", "Reselect a notification destination") });
   }
 
+  const {
+    isWorkspaceLoading,
+    isOnboardingCard,
+    hideSidebar,
+  } = resolveWorkspaceShellVisibility({
+    hasBundle: Boolean(bundle),
+    hasError: Boolean(error),
+    section,
+    showOrgOnboarding,
+    showFirstAgentOnboarding,
+    needsFirstOrg,
+    needsFirstAgent,
+  });
+
   useEffect(() => {
     const mac = navigator.platform.toLowerCase().includes("mac");
     const onKeyDown = (event: KeyboardEvent) => {
@@ -7042,7 +7413,7 @@ export function AgentWorkspaceWindow({
       if (!mod || event.altKey) return;
       const key = event.key.toLowerCase();
       if (event.shiftKey) {
-        if (key === "o" && !showOrgOnboarding && !showFirstAgentOnboarding) {
+        if (key === "o" && !isWorkspaceLoading && !showOrgOnboarding && !showFirstAgentOnboarding) {
           event.preventDefault();
           openTeams();
         }
@@ -7052,7 +7423,7 @@ export function AgentWorkspaceWindow({
         event.preventDefault();
         setSettingsPage("general");
         setSection("settings");
-      } else if (showOrgOnboarding || showFirstAgentOnboarding) {
+      } else if (isWorkspaceLoading || showOrgOnboarding || showFirstAgentOnboarding) {
         return;
       } else if (key === "1") {
         event.preventDefault();
@@ -7087,12 +7458,9 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
-  const isOnboardingCard = showOrgOnboarding || showFirstAgentOnboarding;
-  const hideSidebar = isOnboardingCard
-    || ((needsFirstOrg || needsFirstAgent) && section === "settings");
 
   const exploreProgress = useMemo(() => resolveWorkspaceExploreProgress(workspaceExploreState, {
     hasChatTurn: hasRuns,
@@ -7227,6 +7595,16 @@ export function AgentWorkspaceWindow({
         onChangeProject={handleMoveMatterToProject}
         onRequestOwnerChange={setPendingOwnerChange}
         onRenameMatter={handleRenameMatter}
+        onShareMatter={isTauri() ? (targetMatter, options) => {
+          openShareViewModal({
+            kind: "conversation",
+            sourceType: "matter",
+            rootTaskId: targetMatter.task.id,
+            defaultTitle: targetMatter.task.title,
+            ...(options?.selectedMessageIds ? { selectedMessageIds: options.selectedMessageIds } : {}),
+            ...(options?.onReselect ? { onReselect: options.onReselect } : {}),
+          });
+        } : undefined}
         onCreateProject={() => setProjectModal({ mode: "create", assignMatterId: matterId })}
         onRefresh={(rootTaskId) => {
           void loadBundle();
@@ -7291,6 +7669,10 @@ export function AgentWorkspaceWindow({
           matterBrowserReveal?.matterId === matterId ? matterBrowserReveal : null
         }
         onConsumeBrowserReveal={() => setMatterBrowserReveal(null)}
+        sideChatRevealRequest={
+          matterSideChatReveal?.matterId === matterId ? matterSideChatReveal : null
+        }
+        onConsumeSideChatReveal={() => setMatterSideChatReveal(null)}
         browserOccluded={browserOccluded}
         tools={bundle?.tools ?? []}
         companionToolRequest={companionToolRequest}
@@ -7440,6 +7822,7 @@ export function AgentWorkspaceWindow({
         setSchedToolDraft(initialToolDraft(tool, input ? JSON.stringify(input) : ""));
       }}
       onShareTool={(tool) => openTemplateShareModal({ toolIds: [tool.id] })}
+      onShareToolSurface={isTauri() ? openShareViewModal : undefined}
       onSharePlaybook={(playbook) => openTemplateShareModal({ playbookIds: [playbook.id] })}
     />
   );
@@ -7570,12 +7953,23 @@ export function AgentWorkspaceWindow({
       tools={bundle?.tools ?? []}
       busyByAgent={effectiveActiveRunCounts.byAgent}
       onOpenToolInSidebar={canOpenToolInSidebar ? openToolInConversationSidebar : undefined}
+      resolveBrowserLinkUrl={resolveBrowserLinkUrl}
+      onShareInlineTool={isTauri() ? ({ toolId, toolSlug, toolTitle, surface }) => {
+        openShareViewModal({
+          kind: "tool_surface",
+          toolId,
+          toolSlug,
+          toolTitle,
+          surface,
+        });
+      } : undefined}
     >
     <div
       className="pp-desk"
       data-windows-layout={winNav.layout}
       data-full-bleed={hideSidebar ? "true" : undefined}
       data-onboarding-canvas={isOnboardingCard ? "true" : undefined}
+      data-workspace-loading={isWorkspaceLoading ? "true" : undefined}
     >
       {/* Floating Rounded Sidebar Card (macOS System Settings Grammar) */}
       {!hideSidebar && (
@@ -7586,7 +7980,7 @@ export function AgentWorkspaceWindow({
                 className="pp-sidebar-dev-anchor"
                 placement="down"
                 content={platformCaps.yieldingToRelease
-                  ? tr("Keyline Dev · 共存避让中（闪派热键、右键手势与剪贴板由正式版接管，数据目录独立隔离）", "Keyline Dev · Yielding to Release (Quick Dispatch hotkeys, context gestures, and clipboard are handled by the release app; data directory is isolated)")
+                  ? tr("Keyline Dev · 共存避让中（闪派热键与右键手势由正式版接管，数据目录独立隔离）", "Keyline Dev · Yielding to Release (Quick Dispatch hotkeys and context gestures are handled by the release app; data directory is isolated)")
                   : tr("Keyline Dev · 独立运行中（独立数据目录 dev.keyline.launcher.dev，不影响正式版）", "Keyline Dev · Standalone Mode (isolated data directory dev.keyline.launcher.dev; does not affect the release app)")}
                 renderAnchor={(tooltipProps) => (
                   <span
@@ -8079,7 +8473,7 @@ export function AgentWorkspaceWindow({
           </header>
 
           {workstationNotice && <div className="kl-remote-notice" role="status">{workstationNotice}</div>}
-          <main className="pp-main">
+          <main className="pp-main" data-tauri-drag-region={isWorkspaceLoading ? "" : undefined}>
             <DeskHeaderProvider slot={headerSlotEl}>
               <ToolWorkbenchProvider orgId={activeOrgId} transfer={workbenchTransfer}>
         {isOnboardingCard && (
@@ -8124,6 +8518,7 @@ export function AgentWorkspaceWindow({
             playbooks={agentPlaybooks}
             agents={bundle?.agents ?? []}
             channels={bundle?.channels ?? []}
+            sideChatChannels={bundle?.sideChatChannels ?? []}
             externalChannelLinks={bundle?.externalChannelLinks ?? []}
             inboxItems={inboxItems}
             schedules={bundle?.schedules ?? []}
@@ -8265,7 +8660,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!bundle && !error && section !== "settings" && section !== "tools" && <WorkspaceLoading />}
+        {isWorkspaceLoading && <WorkspaceLoading />}
 
         {!bundle && error && section !== "settings" && (
           <div
@@ -8296,6 +8691,7 @@ export function AgentWorkspaceWindow({
         {section === "settings" && (
           <SettingsView
             location={settingsLocation}
+            cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
             partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
               setPartnerConfigMode({ mode: "edit", agentId, initialSection: "connectors" });
@@ -8418,7 +8814,7 @@ export function AgentWorkspaceWindow({
           />
         )}
 
-        {!showOrgOnboarding && (section === "tools" || section === "browser" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
+        {bundle && !showOrgOnboarding && (section === "tools" || section === "browser" || (section === "chat" && !showFirstAgentOnboarding)) && (() => {
           const embedded = section === "tools" || section === "browser";
           if (section === "tools" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== toolPartner?.id)) {
             return renderToolsWorkspace();
@@ -8426,7 +8822,6 @@ export function AgentWorkspaceWindow({
           if (section === "browser" && (!toolChatId || !directPartnerChat || currentChannel?.primaryAgentId !== browserPartner?.id)) {
             return renderBrowserWorkspace();
           }
-          if (!bundle) return null;
           const editingPartner = partnerConfigMode?.mode === "edit"
             ? (agentsById.get(partnerConfigMode.agentId) ?? primaryAgent)
             : undefined;
@@ -8650,6 +9045,30 @@ export function AgentWorkspaceWindow({
               ) : undefined}
               actions={(
                 <>
+                  {isTauri() && currentChannel && hasRuns && (
+                    <Tooltip
+                      content={chatShareSelectMode
+                        ? tr("退出多选模式", "Exit selection mode")
+                        : tr("在对话流中勾选内容并生成只读分享链接", "Select messages from this conversation to share")}
+                      placement="down"
+                      renderAnchor={(props) => (
+                        <Button
+                          {...props}
+                          variant={chatShareSelectMode ? "filled" : "glass"}
+                          size="small"
+                          onClick={() => {
+                            if (chatShareSelectMode) {
+                              setChatShareSelectMode(false);
+                            } else {
+                              enterChatShareSelectMode();
+                            }
+                          }}
+                        >
+                          {chatShareSelectMode ? tr("取消选择", "Cancel") : tr("分享对话", "Share")}
+                        </Button>
+                      )}
+                    />
+                  )}
                   <div className="pp-header-more" ref={chatMenuRef}>
                     <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
                       <button
@@ -9379,7 +9798,7 @@ export function AgentWorkspaceWindow({
                             </div>
                           ) : <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
                         ) : !bundle && !error ? (
-                          <AgentLoading label={tr("正在连接工作区…", "Connecting to workspace…")} />
+                          <AgentLoading variant="minimal" label={tr("正在连接工作区…", "Connecting to workspace…")} />
                         ) : !hasRuns ? (
                           <div className="agent-empty">
                             {renderHeroCompanion()}
@@ -9441,14 +9860,31 @@ export function AgentWorkspaceWindow({
                         const turnCopiedMsgId = copiedMsgId && runMessages.some((m) => m.id === copiedMsgId)
                           ? copiedMsgId
                           : null;
-                        const turnActiveDocId = docSidebarOpen && activeDocId && runDocs.some((d) => d.id === activeDocId)
-                          ? activeDocId
+                        const activePartnerTab = getActiveSidebarTab(partnerSidebarTabGroup);
+                        const activePartnerFilesState = activePartnerTab?.extensionId === "files"
+                          ? activePartnerTab.filesState
+                          : null;
+                        const activePartnerSharedSelection = resolveActiveSidebarSharedSelection(
+                          activePartnerFilesState,
+                          shouldUseFilesSplitView(workspaceSidebarFullscreen, chatPaneLayout.rightWidth),
+                        );
+                        const resolvedPartnerActiveDocId = activePartnerFilesState
+                          ? activePartnerSharedSelection.docId
+                          : activeDocId;
+                        const resolvedPartnerActiveArtifactId = activePartnerFilesState
+                          ? activePartnerSharedSelection.artifactId
+                          : (activeSidebarArtifact?.id ?? null);
+                        const turnActiveDocId = docSidebarOpen
+                          && workspaceSidebarTab === "files"
+                          && resolvedPartnerActiveDocId
+                          && runDocs.some((d) => d.id === resolvedPartnerActiveDocId)
+                          ? resolvedPartnerActiveDocId
                           : null;
                         const turnActiveArtifactId = docSidebarOpen
                           && workspaceSidebarTab === "files"
-                          && activeSidebarArtifact
-                          && run.artifacts.some((a) => a.id === activeSidebarArtifact.id)
-                          ? activeSidebarArtifact.id
+                          && resolvedPartnerActiveArtifactId
+                          && run.artifacts.some((a) => a.id === resolvedPartnerActiveArtifactId)
+                          ? resolvedPartnerActiveArtifactId
                           : null;
                         const turnActiveTaskId = docSidebarOpen
                           && workspaceSidebarTab === "tasks"
@@ -9538,6 +9974,7 @@ export function AgentWorkspaceWindow({
                               ? doc => openChannelTarget({ channelId: toolChatId, documentId: doc.id }) : openDocumentInSidebar}
                             onOpenMatterInSidebar={directPartnerChat ? openMatterXray : openMatterInSidebar}
                             onRequestExternalSend={handleRequestExternalSend}
+                            shareSelect={chatShareSelectProp}
                           />
                         );
                       })}
@@ -9851,6 +10288,18 @@ export function AgentWorkspaceWindow({
                 </div>
               )}
 
+              {chatShareSelectMode ? (
+                <ConversationShareSelectBar
+                  selectedCount={validChatShareSelectedCount}
+                  totalCount={allChatShareMsgIds.length}
+                  hasLatestPreset={latestChatShareMsgIds.length > 0 && latestChatShareMsgIds.length < allChatShareMsgIds.length}
+                  onSelectAll={() => setChatShareSelectedIds(allChatShareMsgIds)}
+                  onSelectLatest={() => setChatShareSelectedIds(latestChatShareMsgIds)}
+                  onClear={() => setChatShareSelectedIds([])}
+                  onCancel={() => setChatShareSelectMode(false)}
+                  onConfirm={confirmChatShareSelection}
+                />
+              ) : (
               <IsolatedAgentComposer
                 composer={composerRef}
                 draftStore={chatDraftStore}
@@ -9904,6 +10353,7 @@ export function AgentWorkspaceWindow({
                   />
                 ) : undefined}
               />
+              )}
               </div>
           );
           return section === "tools"
@@ -11300,6 +11750,23 @@ export function AgentWorkspaceWindow({
           );
         }}
         onOpenCloudSignIn={() => setAccountAuthModal({ open: true, nativeDialog: true })}
+      />
+      <ShareViewModal
+        open={Boolean(shareViewTarget)}
+        target={shareViewTarget}
+        teams={directory.teams}
+        cloudSignedIn={Boolean(cloudStatus?.signedIn)}
+        onTeamCreated={directory.add}
+        onOpenCloudSignIn={() => setAccountAuthModal({ open: true, nativeDialog: true })}
+        onClose={() => setShareViewTarget(null)}
+        onPublished={(res) => {
+          sharingChanged();
+          showDotWhisper(
+            res.share.publicEnabled
+              ? tr("已生成公开只读分享链接", "Public read-only share link created")
+              : tr("已分享给所选团队", "Shared with selected teams"),
+          );
+        }}
       />
       <TemplateRemixModal
         target={marketplaceInspectTarget}

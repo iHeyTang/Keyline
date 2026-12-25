@@ -8,6 +8,17 @@ import { workspaceAccess, workspaceTools } from "../pi-workspace.ts";
 import { piHostDescriptors } from "../pi-host-tools.ts";
 import { browserToolAccess } from "./browser-policy.ts";
 import {
+  canUseMediaAudio,
+  canUseMediaImage,
+  canUseMediaJob,
+  canUseMediaVideo,
+  mediaGetJobTool,
+  mediaImageTool,
+  mediaMusicTool,
+  mediaSpeechTool,
+  mediaVideoTool,
+} from "./handlers-media.ts";
+import {
   MOFLI_VALID_EYES,
   MOFLI_VALID_HANDS,
   MOFLI_VALID_MATERIALS,
@@ -45,6 +56,7 @@ const DEFER_ON_GREETING = new Set([
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
   "team_list_agents", "independent_verify", "skill_read",
+  "working_routine_inspect", "working_routine_update",
   "partner_list_channel_threads", "partner_search_channel_history",
 ]);
 
@@ -246,6 +258,14 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
   // =========================================================================
   // LAYER 1: CORE ALWAYS-ON TOOLS (high-frequency, clean single-purpose)
   // =========================================================================
+
+  if (canUseMediaImage(ctx, grant)) register(mediaImageTool, { expose: true });
+  if (canUseMediaVideo(ctx, grant)) register(mediaVideoTool, { expose: true });
+  if (canUseMediaAudio(ctx, grant)) {
+    register(mediaMusicTool, { expose: true });
+    register(mediaSpeechTool, { expose: true });
+  }
+  if (canUseMediaJob(ctx, grant)) register(mediaGetJobTool, { expose: true });
 
   // 1. Upward Management & Human-in-the-Loop
   if (inMatter ? (policy.team || Boolean(grant.rootTaskId)) : isOwner) {
@@ -473,6 +493,65 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
       },
       { expose: true },
     );
+  }
+
+  if (isOwner) {
+    register(
+      {
+        name: "working_routine_inspect",
+        description: "Inspect remembered working habits/routines for the current project or organization in plain language when the user asks how tasks are normally carried out.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectId: { type: "string", description: "Optional project ID; defaults to current Matter's project." },
+            includePaused: { type: "boolean" },
+          },
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    if (grant.agent.executionSafetyMode !== "readonly") {
+      register(
+        {
+          name: "working_routine_update",
+          description: "Save, update, pause, or delete a remembered working habit/routine when the owner explicitly asks to remember or change their default workflow cadence.",
+          inputSchema: {
+            type: "object",
+            properties: {
+              action: { type: "string", enum: ["upsert", "pause", "activate", "delete"] },
+              id: { type: "string" },
+              scope: { type: "string", enum: ["project", "org"] },
+              projectId: { type: "string" },
+              title: { type: "string" },
+              triggerSummary: { type: "string" },
+              intentKinds: { type: "array", items: { type: "string" } },
+              projectFacts: { type: "object", additionalProperties: { type: "string" } },
+              steps: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    label: { type: "string" },
+                    goal: { type: "string" },
+                    condition: { type: "string" },
+                    autonomy: { type: "string", enum: ["auto", "human_checkpoint", "async_wait"] },
+                    riskTier: { type: "string", enum: ["reversible", "external_collab", "irreversible_prod"] },
+                    userPinned: { type: "boolean" },
+                  },
+                  required: ["label"],
+                },
+              },
+            },
+            required: ["action"],
+            additionalProperties: false,
+          },
+        },
+        { expose: true },
+      );
+    }
   }
 
   // 4. Micro-Tools High-Freq (Use & Render in Core)

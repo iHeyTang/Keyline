@@ -2,6 +2,7 @@ import { useContext, useMemo, type ReactNode } from "react";
 import {
   parseInlineA2UIBlock,
   parseInlineA2UIToolEmbed,
+  parseStreamingA2UIBlock,
   type A2UIComponent,
   type A2UIToolEmbedSpec,
 } from "../../../packages/agent/a2ui.ts";
@@ -31,11 +32,28 @@ function mobileComponent(component: A2UIComponent): A2UIComponent {
     case "TextArea":
     case "Select":
     case "Switch":
+    case "CheckboxGroup":
+    case "RadioGroup":
+    case "Slider":
       return { ...component, changeAction: undefined };
     case "Tabs":
       return { ...component, action: undefined };
     case "List":
+      return { ...component, selectAction: undefined, activateAction: undefined };
+    case "Table":
       return { ...component, selectAction: undefined };
+    case "Drawer":
+      return { ...component, closeAction: undefined, side: "bottom" };
+    case "SplitPane":
+      return { ...component, resizable: false };
+    case "DiffView":
+      if (component.mode === undefined || component.mode === "auto") {
+        return { ...component, defaultMode: component.defaultMode ?? "unified" };
+      }
+      if (component.mode === "side-by-side" && component.allowModeSwitch !== true) {
+        return { ...component, mode: "unified" };
+      }
+      return component;
     case "FileDrop":
       return { id: component.id, type: "Text", variant: "muted", visible: component.visible,
         text: tr("请在电脑端添加文件", "Add files on your computer") };
@@ -44,7 +62,16 @@ function mobileComponent(component: A2UIComponent): A2UIComponent {
   }
 }
 
-function parseBlock(kind: RichFenceKind, source: string, line: number) {
+function parseBlock(kind: RichFenceKind, source: string, line: number, unclosed: boolean) {
+  if (unclosed) {
+    if (kind !== "a2ui") return null;
+    const streamingSurface = parseStreamingA2UIBlock(source, `inline-stream-${line}`);
+    if (!streamingSurface) return null;
+    const components = Object.fromEntries(
+      Object.entries(streamingSurface.components).map(([id, c]) => [id, mobileComponent(c)]),
+    );
+    return { surface: { ...streamingSurface, components }, streaming: true as const };
+  }
   if (kind === "mermaid" || kind === "vega-lite") return { visual: { kind, source } } as const;
   if (kind === "card") return { cards: parseAgentSnippetBlock(source) };
   const tool = parseInlineA2UIToolEmbed(source);
@@ -53,7 +80,7 @@ function parseBlock(kind: RichFenceKind, source: string, line: number) {
   const surface = parseInlineA2UIBlock(source, `inline-${line}`);
   if (!surface) return null;
   const components = Object.fromEntries(Object.entries(surface.components).map(([id, c]) => [id, mobileComponent(c)]));
-  return { surface: { ...surface, components } };
+  return { surface: { ...surface, components }, streaming: false as const };
 }
 
 function desktopTool(spec: A2UIToolEmbedSpec) {
@@ -67,16 +94,17 @@ function desktopTool(spec: A2UIToolEmbedSpec) {
   );
 }
 
-export default function MobileRichBlock({ kind, source, line = 0, superseded, fallback }: {
+export default function MobileRichBlock({ kind, source, line = 0, unclosed = false, superseded, fallback }: {
   kind: RichFenceKind;
   source: string;
   line?: number;
+  unclosed?: boolean;
   superseded: boolean;
   fallback: ReactNode;
 }) {
   const interaction = useContext(MobileCardInteraction);
   const { onOpenLink, onOpenNewTask, agents, matters } = useContext(MobileCardWorkspace);
-  const block = useMemo(() => parseBlock(kind, source, line), [kind, source, line]);
+  const block = useMemo(() => parseBlock(kind, source, line, unclosed), [kind, source, line, unclosed]);
   if (!block) return fallback;
   if (block.visual) return <AgentVisual visual={block.visual} />;
   if (block.tool) return desktopTool(block.tool);
@@ -85,6 +113,7 @@ export default function MobileRichBlock({ kind, source, line = 0, superseded, fa
       <MatterReplyInteractionProvider {...interaction} onOpenNewTask={onOpenNewTask}>
         <InlineA2UICard
           surface={block.surface}
+          streaming={block.streaming}
           superseded={superseded}
           onOpenLink={onOpenLink}
           renderToolEmbed={desktopTool}

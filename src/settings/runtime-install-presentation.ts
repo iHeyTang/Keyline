@@ -3,7 +3,10 @@ import { tr } from "../shared/i18n.ts";
 
 export function shortenHomePath(raw?: string): string {
   if (!raw) return "";
-  return raw.trim().replace(/^\/(?:Users|home)\/[^/]+/, "~");
+  return raw
+    .trim()
+    .replace(/^\/(?:Users|home)\/[^/]+/, "~")
+    .replace(/^[A-Za-z]:[\\/]Users[\\/][^\\/]+(?=[\\/]|$)/i, "~");
 }
 
 export function formatShortVersion(raw?: string): string | undefined {

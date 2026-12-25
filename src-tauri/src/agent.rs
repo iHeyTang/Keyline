@@ -172,6 +172,7 @@ pub(crate) struct SendRequest {
     #[serde(default)]
     mentions: Vec<String>,
     execution_safety_mode: Option<String>,
+    reasoning_effort: Option<String>,
     runtime_provider_id: Option<String>,
 }
 
@@ -679,6 +680,7 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "runtime_quota_status"
         | "runtime_discover"
         | "browser_tab_create"
+        | "browser_tab_reopen"
         | "plugin_capability_invoke"
         | "plugin_capability_decide"
         | "plugin_capability_open"
@@ -1558,7 +1560,15 @@ impl Client {
                 .is_some_and(|runs| {
                     runs.iter()
                         .any(|run| run.get("status").and_then(Value::as_str) == Some("running"))
-                });
+                })
+                || payload
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .is_some_and(|tasks| {
+                        tasks
+                            .iter()
+                            .any(|task| task.get("status").and_then(Value::as_str) == Some("running"))
+                    });
             let is_visible = |label: &str| {
                 self.app
                     .get_webview_window(label)
@@ -2181,6 +2191,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_providers_list",
     "runtime_provider_upsert",
     "runtime_provider_delete",
+    "runtime_engine_remove",
+    "runtime_engine_reset",
+    "runtime_engine_restore",
     "runtime_slot_create",
     "runtime_slot_update",
     "runtime_slot_delete",
@@ -2200,15 +2213,20 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "runtime_login_start",
     "runtime_login_status",
     "runtime_login_cancel",
+    "runtime_logout",
     "runtime_terminal_login_command",
     "runtime_models",
     "runtime_keyline_model_set",
     "agents_list",
     "agent_get",
     "agent_workspace_info",
+    "workspace_fs_places",
     "workspace_files_list",
     "workspace_files_search",
     "workspace_file_read",
+    "workspace_file_write",
+    "workspace_fs_create",
+    "workspace_fs_rename",
     "agent_upsert",
     "agent_archive",
     "agents_reorder",
@@ -2333,6 +2351,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "approval_create",
     "approval_resolve",
     "approvals_list",
+    "working_routines_list",
+    "working_routine_upsert",
+    "working_routine_delete",
     "run_logs",
     "run_trace",
     "run_tool_image_resolve",
@@ -2390,7 +2411,9 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "project_wiki_diff",
     "project_wiki_rollback",
     "project_wiki_rollback_matter",
+    "project_wiki_rollback_revisions",
     "project_wiki_audit",
+    "project_wiki_garden",
     "project_wiki_resolve_proposal",
     "project_wiki_set_protection",
     "project_set_archived",
@@ -2493,6 +2516,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "cloud_remote_watch",
     "cloud_projection_set",
     "cloud_entitlements_get",
+    "cloud_media_catalog_get",
     "cloud_server_url_set",
     "cloud_auth_send_code",
     "cloud_auth_verify_code",
@@ -2519,6 +2543,17 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "personal_resource_remove",
     "personal_resource_share",
     "personal_resource_unshare",
+    "share_view_inspect_conversation",
+    "share_view_preflight_tool",
+    "share_view_preflight_conversation",
+    "share_view_publish",
+    "share_view_list_mine",
+    "share_view_update",
+    "share_view_rotate_token",
+    "share_view_delete",
+    "space_share_views_list",
+    "space_share_view_pin",
+    "space_share_view_revoke",
     "team_files",
     "team_file_upload",
     "team_file_download",
@@ -2642,6 +2677,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "staged_actions_execute_batch",
     "browser_status",
     "browser_tab_create",
+    "browser_tab_reopen",
     "browser_tab_activate",
     "browser_tab_keep",
     "workbench_reference_create",
@@ -2860,6 +2896,14 @@ fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
                     | "tool_data_info"
                     | "plugin_micro_tool_html"
                     | "plugin_rpc"
+                    | "cloud_status_get"
+                    | "team_list"
+                    | "share_view_preflight_tool"
+                    | "share_view_publish"
+                    | "share_view_list_mine"
+                    | "share_view_update"
+                    | "share_view_rotate_token"
+                    | "share_view_delete"
             ))
 }
 
@@ -3562,12 +3606,7 @@ pub(crate) async fn agent_open_terminal_dir(
             .status()
             .is_ok_and(|status| status.success());
         #[cfg(target_os = "windows")]
-        let opened = Command::new("cmd")
-            .args(["/C", "start", "", "/D"])
-            .arg(&target)
-            .arg("cmd")
-            .status()
-            .is_ok_and(|status| status.success());
+        let opened = crate::platform::open_terminal_dir(&target).is_ok();
         #[cfg(not(any(target_os = "macos", target_os = "windows")))]
         let opened = false;
         opened.then_some(()).ok_or_else(|| {
@@ -4083,7 +4122,8 @@ pub(crate) async fn agent_runtime_open_terminal_login(
             }
             // Pass arguments and environment as process data. In particular, do
             // not write account credentials into a temporary script or argv.
-            let mut child = Command::new(&exe_path)
+            let clean_exe_path = dunce::simplified(&exe_path);
+            let mut child = Command::new(clean_exe_path)
                 .args(args)
                 .envs(validated_env)
                 .creation_flags(CREATE_NEW_CONSOLE)
@@ -4162,6 +4202,11 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         }
         if let Some(execution_safety_mode) = request.execution_safety_mode {
             args["executionSafetyMode"] = json!(execution_safety_mode);
+        }
+        if let Some(reasoning_effort) = request.reasoning_effort {
+            if !reasoning_effort.trim().is_empty() {
+                args["reasoningEffort"] = json!(reasoning_effort);
+            }
         }
         if let Some(runtime_provider_id) = request.runtime_provider_id {
             if !runtime_provider_id.trim().is_empty() {
@@ -4835,10 +4880,17 @@ pub(crate) async fn agent_skill_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该技能目录。",
-                "Unable to open this Skill directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该技能目录。",
+                    "Unable to open this Skill directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该技能目录。",
+                    "Unable to open this Skill directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -4895,10 +4947,17 @@ pub(crate) async fn agent_tool_data_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该小工具数据目录。",
-                "Unable to open this Micro-Tool data directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该小工具数据目录。",
+                    "Unable to open this Micro-Tool data directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该小工具数据目录。",
+                    "Unable to open this Micro-Tool data directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -4953,10 +5012,17 @@ pub(crate) async fn agent_tool_source_reveal(
         #[cfg(target_os = "windows")]
         let opened = crate::platform::open_app(&target).is_ok();
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr(
-                "无法在访达中打开该小工具源码目录。",
-                "Unable to open this Micro-Tool source directory in Finder.",
-            )
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "无法在访达中打开该小工具源码目录。",
+                    "Unable to open this Micro-Tool source directory in Finder.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中打开该小工具源码目录。",
+                    "Unable to open this Micro-Tool source directory in File Explorer.",
+                )
+            }
             .into()
         })
     })
@@ -5167,21 +5233,36 @@ pub(crate) async fn agent_secret_approval_submit(
                     .get("service")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        crate::i18n::tr("缺少钥匙串项目名称。", "Missing Keychain service name.")
-                            .to_owned()
+                        if cfg!(target_os = "macos") {
+                            crate::i18n::tr("缺少钥匙串项目名称。", "Missing Keychain service name.")
+                        } else {
+                            crate::i18n::tr("缺少系统凭据服务名称。", "Missing credential service name.")
+                        }
+                        .to_owned()
                     })?;
                 let account = target
                     .get("account")
                     .and_then(Value::as_str)
                     .ok_or_else(|| {
-                        crate::i18n::tr("缺少钥匙串账户名称。", "Missing Keychain account name.")
-                            .to_owned()
+                        if cfg!(target_os = "macos") {
+                            crate::i18n::tr("缺少钥匙串账户名称。", "Missing Keychain account name.")
+                        } else {
+                            crate::i18n::tr("缺少系统凭据账户名称。", "Missing credential account name.")
+                        }
+                        .to_owned()
                     })?;
                 let first = submitted.first().ok_or_else(|| {
-                    crate::i18n::tr(
-                        "请填写要存入钥匙串的密码或令牌。",
-                        "Please enter the password or token to save to Keychain.",
-                    )
+                    if cfg!(target_os = "macos") {
+                        crate::i18n::tr(
+                            "请填写要存入钥匙串的密码或令牌。",
+                            "Please enter the password or token to save to Keychain.",
+                        )
+                    } else {
+                        crate::i18n::tr(
+                            "请填写要存入系统凭据库的密码或令牌。",
+                            "Please enter the password or token to save to the system credential store.",
+                        )
+                    }
                     .to_owned()
                 })?;
                 credentials::keychain_generic_set(&app, service, account, &first.value)?;
@@ -6306,6 +6387,7 @@ struct WorkspaceStreamQuery {
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 }
 
@@ -6321,6 +6403,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
     let mut org_id = None;
     let mut project_id = None;
     let mut root_key = None;
+    let mut root_path = None;
     let mut relative_path = String::new();
     for (k, v) in parsed.query_pairs() {
         let val = v.into_owned();
@@ -6334,11 +6417,17 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
             "orgId" => org_id = Some(val),
             "projectId" => project_id = Some(val),
             "rootKey" => root_key = Some(val),
+            "rootPath" => root_path = Some(val),
             "path" => relative_path = val,
             _ => {}
         }
     }
-    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project") || relative_path.trim().is_empty() {
+    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project" | "local")
+        || relative_path.trim().is_empty()
+    {
+        return None;
+    }
+    if scope == "local" && root_path.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return None;
     }
     Some(WorkspaceStreamQuery {
@@ -6348,6 +6437,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
         org_id,
         project_id,
         root_key,
+        root_path,
         relative_path,
     })
 }
@@ -6360,9 +6450,10 @@ fn resolve_workspace_target_blocking(
     org_id: Option<&str>,
     project_id: Option<&str>,
     root_key: Option<&str>,
+    root_path: Option<&str>,
     relative_path: Option<&str>,
 ) -> Result<(WorkspaceResolvedTarget, PathBuf), String> {
-    if !matches!(scope, "agent" | "matter" | "org" | "project") {
+    if !matches!(scope, "agent" | "matter" | "org" | "project" | "local") {
         return Err(crate::i18n::tr("无效的工作区范围。", "Invalid workspace scope.").into());
     }
     let mut payload = json!({ "scope": scope });
@@ -6380,6 +6471,9 @@ fn resolve_workspace_target_blocking(
     }
     if let Some(key) = root_key.filter(|s| !s.trim().is_empty()) {
         payload["rootKey"] = json!(key.trim());
+    }
+    if let Some(rp) = root_path.filter(|s| !s.trim().is_empty()) {
+        payload["rootPath"] = json!(rp.trim());
     }
     if let Some(rel) = relative_path.filter(|s| !s.trim().is_empty()) {
         payload["relativePath"] = json!(rel.trim());
@@ -6403,7 +6497,7 @@ fn resolve_workspace_target_blocking(
         )
         .to_owned()
     })?;
-    if !canonical_root.is_dir() || !canonical_target.starts_with(&canonical_root) {
+    if !canonical_root.is_dir() || (scope != "local" && !canonical_target.starts_with(&canonical_root)) {
         return Err(crate::i18n::tr(
             "安全校验失败：目标路径超出工作区范围。",
             "Security check failed: target path is outside the workspace.",
@@ -6423,6 +6517,7 @@ pub(crate) async fn agent_workspace_reveal(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: Option<String>,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6435,6 +6530,7 @@ pub(crate) async fn agent_workspace_reveal(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             relative_path.as_deref(),
         )?;
         #[cfg(target_os = "macos")]
@@ -6449,15 +6545,167 @@ pub(crate) async fn agent_workspace_reveal(
         let opened = if target.is_dir() {
             crate::platform::open_app(&target).is_ok()
         } else {
-            Command::new("explorer.exe")
-                .arg(format!("/select,{}", target.display()))
-                .status()
-                .is_ok_and(|status| status.success())
+            crate::platform::reveal_path(&target).is_ok()
         };
         opened.then_some(()).ok_or_else(|| {
-            crate::i18n::tr("无法在访达中打开该路径。", "Unable to reveal this path in Finder.")
-                .into()
+            if cfg!(target_os = "macos") {
+                crate::i18n::tr("无法在访达中打开该路径。", "Unable to reveal this path in Finder.")
+            } else {
+                crate::i18n::tr(
+                    "无法在资源管理器中定位该路径。",
+                    "Unable to reveal this path in File Explorer.",
+                )
+            }
+            .into()
         })
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
+#[tauri::command]
+pub(crate) async fn agent_workspace_trash(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    root_key: Option<String>,
+    root_path: Option<String>,
+    relative_path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err(crate::i18n::tr(
+            "不能删除当前根目录本身。",
+            "Cannot delete the active root folder itself.",
+        )
+        .into());
+    }
+    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project" | "local") {
+        return Err(crate::i18n::tr("无效的工作区范围。", "Invalid workspace scope.").into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut payload = json!({
+            "scope": scope,
+            "relativePath": relative_path.trim(),
+            "noFollowLeaf": true,
+        });
+        if let Some(id) = agent_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["agentId"] = json!(id.trim());
+        }
+        if let Some(id) = task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["taskId"] = json!(id.trim());
+        }
+        if let Some(id) = org_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["orgId"] = json!(id.trim());
+        }
+        if let Some(id) = project_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["projectId"] = json!(id.trim());
+        }
+        if let Some(key) = root_key.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["rootKey"] = json!(key.trim());
+        }
+        if let Some(rp) = root_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["rootPath"] = json!(rp.trim());
+        }
+        let raw = app
+            .state::<AgentState>()
+            .call(&app, "workspace_file_resolve", payload)?;
+        let resolved: WorkspaceResolvedTarget =
+            serde_json::from_value(raw).map_err(|_| protocol_error().to_owned())?;
+        let canonical_root = std::fs::canonicalize(&resolved.root_path).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区根目录。",
+                "Workspace root directory not found.",
+            )
+            .to_owned()
+        })?;
+        if !canonical_root.is_dir() {
+            return Err(crate::i18n::tr(
+                "安全校验失败：工作区根目录无效。",
+                "Security check failed: invalid workspace root.",
+            )
+            .into());
+        }
+        // Resolve ONLY the parent directory canonically and join the leaf lexically so
+        // trashing a symlink removes the symlink itself rather than its target.
+        let resolved_entry = PathBuf::from(&resolved.path);
+        let Some(raw_parent) = resolved_entry.parent() else {
+            return Err(crate::i18n::tr(
+                "不能删除系统根目录。",
+                "Cannot delete a filesystem root.",
+            )
+            .into());
+        };
+        let Some(leaf_name) = resolved_entry.file_name() else {
+            return Err(crate::i18n::tr(
+                "无效的目标路径。",
+                "Invalid target path.",
+            )
+            .into());
+        };
+        let canonical_parent = std::fs::canonicalize(raw_parent).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区父目录。",
+                "Workspace parent directory not found.",
+            )
+            .to_owned()
+        })?;
+        if !canonical_parent.is_dir()
+            || (scope != "local" && !canonical_parent.starts_with(&canonical_root))
+        {
+            return Err(crate::i18n::tr(
+                "安全校验失败：目标路径超出工作区范围。",
+                "Security check failed: target path is outside the workspace.",
+            )
+            .into());
+        }
+        let entry_path = canonical_parent.join(leaf_name);
+        let meta = std::fs::symlink_metadata(&entry_path).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区文件或目录。",
+                "Workspace file or directory not found.",
+            )
+            .to_owned()
+        })?;
+        // Never allow trashing the active root, any ancestor of it, a filesystem root, or home.
+        if entry_path.parent().is_none()
+            || entry_path == canonical_root
+            || canonical_root.starts_with(&entry_path)
+        {
+            return Err(crate::i18n::tr(
+                "不能删除当前根目录或其上级系统目录。",
+                "Cannot delete the active root or a parent system folder.",
+            )
+            .into());
+        }
+        if !meta.file_type().is_symlink() {
+            if let Ok(canonical_entry) = std::fs::canonicalize(&entry_path) {
+                if canonical_entry == canonical_root || canonical_root.starts_with(&canonical_entry)
+                {
+                    return Err(crate::i18n::tr(
+                        "不能删除当前根目录或其上级目录。",
+                        "Cannot delete the active root or an ancestor folder.",
+                    )
+                    .into());
+                }
+            }
+        }
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            if let Ok(canonical_home) = std::fs::canonicalize(PathBuf::from(home)) {
+                if entry_path == canonical_home {
+                    return Err(crate::i18n::tr(
+                        "不能删除用户主目录。",
+                        "Cannot delete the home directory.",
+                    )
+                    .into());
+                }
+            }
+        }
+        crate::platform::trash_path(&entry_path)
     })
     .await
     .map_err(|_| worker_error().to_owned())?
@@ -6473,6 +6721,7 @@ pub(crate) async fn agent_workspace_open_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6491,6 +6740,7 @@ pub(crate) async fn agent_workspace_open_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6505,10 +6755,17 @@ pub(crate) async fn agent_workspace_open_file(
             .map(|s| s.to_ascii_lowercase())
             .unwrap_or_default();
         if !SAFE_OPEN_ARTIFACT_EXTENSIONS.contains(&ext.as_str()) {
-            return Err(crate::i18n::tr(
-                "出于安全考虑，此类型文件请在访达中查看后手动处理。",
-                "For security reasons, please reveal this file in Finder and handle it manually.",
-            )
+            return Err(if cfg!(target_os = "macos") {
+                crate::i18n::tr(
+                    "出于安全考虑，此类型文件请在访达中查看后手动处理。",
+                    "For security reasons, please reveal this file in Finder and handle it manually.",
+                )
+            } else {
+                crate::i18n::tr(
+                    "出于安全考虑，此类型文件请在资源管理器中查看后手动处理。",
+                    "For security reasons, please reveal this file in File Explorer and handle it manually.",
+                )
+            }
             .into());
         }
         #[cfg(target_os = "macos")]
@@ -6540,6 +6797,7 @@ pub(crate) async fn agent_workspace_copy_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6559,6 +6817,7 @@ pub(crate) async fn agent_workspace_copy_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6584,6 +6843,7 @@ pub(crate) async fn agent_workspace_preview_html(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<String, String> {
     launcher_only(&window)?;
@@ -6603,6 +6863,7 @@ pub(crate) async fn agent_workspace_preview_html(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6634,6 +6895,7 @@ pub(crate) async fn agent_workspace_save_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<bool, String> {
     launcher_only(&window)?;
@@ -6653,6 +6915,7 @@ pub(crate) async fn agent_workspace_save_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )
     })
@@ -6772,6 +7035,7 @@ fn serve_workspace_file_protocol(
         query.org_id.as_deref(),
         query.project_id.as_deref(),
         query.root_key.as_deref(),
+        query.root_path.as_deref(),
         Some(&query.relative_path),
     ) else {
         return empty_protocol_response(StatusCode::NOT_FOUND);
@@ -6988,6 +7252,7 @@ fn serve_workspace_poster_protocol(
         query.org_id.as_deref(),
         query.project_id.as_deref(),
         query.root_key.as_deref(),
+        query.root_path.as_deref(),
         Some(&query.relative_path),
     ) else {
         return empty_protocol_response(StatusCode::NOT_FOUND);
@@ -7489,6 +7754,7 @@ mod tests {
                 org_id: None,
                 project_id: None,
                 root_key: Some("agent".into()),
+                root_path: None,
                 relative_path: "renders/片头.mp4".into(),
             })
         );
@@ -7505,6 +7771,7 @@ mod tests {
                 org_id: None,
                 project_id: Some("proj-1".into()),
                 root_key: Some("wiki".into()),
+                root_path: None,
                 relative_path: "files/spec.pdf".into(),
             })
         );
@@ -7521,9 +7788,32 @@ mod tests {
                 org_id: None,
                 project_id: Some("proj-1".into()),
                 root_key: Some("wiki".into()),
+                root_path: None,
                 relative_path: "files/demo.mp4".into(),
             })
         );
+        let local_uri: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.png?scope=local&rootPath=%2FUsers%2Fdemo%2Fdocs&path=assets%2Fcover.png"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_workspace_stream_query(&local_uri),
+            Some(WorkspaceStreamQuery {
+                scope: "local".into(),
+                agent_id: None,
+                task_id: None,
+                org_id: None,
+                project_id: None,
+                root_key: None,
+                root_path: Some("/Users/demo/docs".into()),
+                relative_path: "assets/cover.png".into(),
+            })
+        );
+        let local_missing_root: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.png?scope=local&path=cover.png"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_workspace_stream_query(&local_missing_root), None);
         let invalid_scope: tauri::http::Uri =
             "keyline-artifact://localhost/_ws/file.mp4?scope=system&path=a.mp4"
                 .parse()

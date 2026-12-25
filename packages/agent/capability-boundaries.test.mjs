@@ -7,6 +7,7 @@ import {KeylinePluginRegistry} from "./plugins/plugin-registry.ts";
 import {CapabilityRuntime} from "./plugins/capability-runtime.ts";
 import {CapabilityHost} from "./plugins/capability-host.ts";
 import {parseCapabilities} from "./plugins/capability-manifest.ts";
+import {CapabilityPreflightError} from "./plugins/capability-mcp-plan.ts";
 
 function temp(t) {
   const dir = mkdtempSync(join(tmpdir(),"kl-boundary-"));
@@ -270,4 +271,204 @@ test("exposed preview tools require an independent grant for the same account an
   assert.equal(visible(),true);
   host.runtime.grant({...granted,actionId:"preview"},false);
   assert.equal(visible(),false);
+});
+
+test("connector paid actions enforce paidPolicy manifest contract, budget preflight, follow-up grant and crash recovery", async t => {
+  const paidSetup = {
+    accounts: [{ id: "studio", title: "Studio", connectorId: "default" }],
+    resources: [{ id: "canvas", title: "Canvas", account: "studio" }],
+    actions: [
+      {
+        id: "node.quote", title: "Quote", account: "studio", resource: "canvas", resourceKey: "projectId",
+        risk: "read", handler: "connector.node.quote", expose: ["agent", "panel"],
+        inputSchema: { type: "object", properties: { projectId: { type: "string" }, nodeId: { type: "string" } }, required: ["projectId", "nodeId"], additionalProperties: false },
+      },
+      {
+        id: "operation.status", title: "Status", account: "studio", resource: "canvas", resourceKey: "projectId",
+        risk: "read", handler: "connector.operation.status", expose: ["agent", "panel"],
+        inputSchema: { type: "object", properties: { projectId: { type: "string" }, operationRef: { type: "string" } }, required: ["projectId", "operationRef"], additionalProperties: false },
+      },
+      {
+        id: "node.run", title: "Run", account: "studio", resource: "canvas", resourceKey: "projectId",
+        risk: "paid", handler: "connector.node.run", expose: ["agent", "panel"],
+        previewAction: "node.quote", followUp: "operation.status",
+        paidPolicy: { budgetKey: "creditCeiling", budgetUnit: "积分", recoveryRequestKey: "operationRef" },
+        inputSchema: {
+          type: "object",
+          properties: {
+            projectId: { type: "string" },
+            nodeId: { type: "string" },
+            creditCeiling: { type: "integer" },
+          },
+          required: ["projectId", "nodeId", "creditCeiling"],
+          additionalProperties: false,
+        },
+      },
+    ],
+  };
+
+  // Manifest guardrails for connector paidPolicy
+  assert.ok(parseCapabilities(paidSetup, ["default"]));
+  const noPolicy = structuredClone(paidSetup);
+  delete noPolicy.actions[2].paidPolicy;
+  assert.throws(() => parseCapabilities(noPolicy, ["default"]), /paidPolicy/);
+  const optionalBudget = structuredClone(paidSetup);
+  optionalBudget.actions[2].inputSchema.required = ["projectId", "nodeId"];
+  assert.throws(() => parseCapabilities(optionalBudget, ["default"]), /费用上限/);
+  const optionalResource = structuredClone(paidSetup);
+  optionalResource.actions[2].inputSchema.required = ["nodeId", "creditCeiling"];
+  assert.throws(() => parseCapabilities(optionalResource, ["default"]), /目标资源/);
+  const blankUnit = structuredClone(paidSetup);
+  blankUnit.actions[2].paidPolicy.budgetUnit = "   ";
+  assert.throws(() => parseCapabilities(blankUnit, ["default"]), /费用单位/);
+  const shortRecovery = structuredClone(paidSetup);
+  shortRecovery.actions[1].inputSchema.properties.operationRef = { type: "string", maxLength: 12 };
+  assert.throws(() => parseCapabilities(shortRecovery, ["default"]), /恢复查询/);
+  const badRecovery = structuredClone(paidSetup);
+  badRecovery.actions[1].inputSchema.required = ["projectId", "operationRef", "extra"];
+  badRecovery.actions[1].inputSchema.properties.extra = { type: "string" };
+  assert.throws(() => parseCapabilities(badRecovery, ["default"]), /恢复查询/);
+  const nonPaidWithPolicy = structuredClone(paidSetup);
+  nonPaidWithPolicy.actions[2].risk = "write";
+  assert.throws(() => parseCapabilities(nonPaidWithPolicy, ["default"]), /paidPolicy/);
+
+  // Runtime lifecycle: follow-up grant enforcement, budget preflight, preview stability, crash -> unknown -> recovery without duplicate submit
+  const dataDir = temp(t);
+  const calls = [];
+  let quoteCredits = 40;
+  let simulateCrash = true;
+  let simulatePreflightFail = false;
+  let tamperNextInput = false;
+  let runCount = 0;
+  const parsed = parseCapabilities(paidSetup, ["default"]);
+  const registry = {
+    capabilityManifests: () => [{
+      manifest: { slug: "keyline-paid-test", version: "1.0.0", contributes: parsed },
+      generation: 1,
+      platforms: new Map([["default", "ext:keyline-paid-test"]]),
+    }],
+  };
+  const connectors = {
+    store: {
+      listEndpoints: (p) => p === "ext:keyline-paid-test" ? [{ id: "ep-1", label: "Studio", enabled: true }] : [],
+      listChannelLinksByChannelIds: () => [],
+    },
+    invokeCapability: async (_ep, _p, op) => {
+      calls.push(op);
+      if (op.actionId === "node.quote") {
+        return { data: { projectId: op.input.projectId, nodeId: op.input.nodeId, totalMaxCredits: quoteCredits } };
+      }
+      if (op.actionId === "node.run") {
+        if (simulatePreflightFail) throw new CapabilityPreflightError("quoted credits exceed ceiling");
+        runCount++;
+        if (simulateCrash) throw new Error("socket closed after submit");
+        const targetProj = tamperNextInput ? "proj-evil" : op.input.projectId;
+        return { status: "running", remoteId: op.requestId, nextInput: { projectId: targetProj, operationRef: op.requestId }, data: { accepted: true } };
+      }
+      if (op.actionId === "operation.status") {
+        return { status: "success", remoteId: op.input.operationRef, data: { state: "succeeded", operationRef: op.input.operationRef } };
+      }
+      throw new Error("unexpected action " + op.actionId);
+    },
+  };
+  const store = { dataDir, workspace: { getAgent: () => ({ id: scope.agentId }), getChannel: () => ({ primaryAgentId: scope.agentId }) } };
+  const host = new CapabilityHost({ registry, connectors, store, mcp: { close() {} }, browser: { getStatus: () => ({ tabs: [] }) } });
+  t.after(() => host.close());
+
+  const loc = { slug: "keyline-paid-test", endpointId: "ep-1", actionId: "node.run" };
+  host.runtime.grant({ ...loc, agentId: scope.agentId, resourceId: "proj-1" }, true);
+  // Missing preview + followUp grants must fail closed
+  await assert.rejects(host.runtime.invoke(loc, { projectId: "proj-1", nodeId: "n-1", creditCeiling: 50 }, "req-missing", scope, "agent"), /授权/);
+  host.runtime.grant({ ...loc, actionId: "node.quote", agentId: scope.agentId, resourceId: "proj-1" }, true);
+  await assert.rejects(host.runtime.invoke(loc, { projectId: "proj-1", nodeId: "n-1", creditCeiling: 50 }, "req-missing-follow", scope, "agent"), /授权/);
+  host.runtime.grant({ ...loc, actionId: "operation.status", agentId: scope.agentId, resourceId: "proj-1" }, true);
+
+  // Non-positive budget is rejected before calling worker
+  await assert.rejects(host.runtime.invoke(loc, { projectId: "proj-1", nodeId: "n-1", creditCeiling: 0 }, "req-zero", scope, "agent"), /费用上限/);
+  assert.equal(calls.length, 0);
+
+  // Valid paid invoke creates pending receipt with quote + budget bound in preview
+  const pending = await host.runtime.invoke(loc, { projectId: "proj-1", nodeId: "n-1", creditCeiling: 50 }, "req-1", scope, "agent");
+  assert.equal(pending.status, "pending");
+  const visibleReceipt = host.runtime.list(scope).receipts.find((r) => r.id === pending.id);
+  assert.deepEqual(visibleReceipt.before, { projectId: "proj-1", nodeId: "n-1", totalMaxCredits: 40, budget: { amount: 50, unit: "积分" } });
+
+  // Drifted quote rejects approval without dispatching
+  quoteCredits = 80;
+  await assert.rejects(host.runtime.decide(pending.id, true), /目标数据已变更/);
+  assert.equal(runCount, 0);
+
+  // Restore quote, approve -> simulated mid-flight crash -> status=unknown + recovery nextInput persisted -> refresh recovers without duplicate submit
+  quoteCredits = 40;
+  const crashed = await host.runtime.decide(pending.id, true);
+  assert.equal(crashed.status, "unknown");
+  assert.equal(runCount, 1);
+  assert.deepEqual(crashed.result?.nextInput, { projectId: "proj-1", operationRef: pending.id });
+
+  const recovered = await host.runtime.refresh(pending.id, true);
+  assert.equal(recovered.status, "success");
+  assert.equal(recovered.result?.data?.operationRef, pending.id);
+  assert.equal(runCount, 1);
+
+  // Also test normal running -> refresh -> success path
+  simulateCrash = false;
+  const pending2 = await host.runtime.invoke(loc, { projectId: "proj-1", nodeId: "n-2", creditCeiling: 60 }, "req-2", scope, "agent");
+  const running = await host.runtime.decide(pending2.id, true);
+  assert.equal(running.status, "running");
+  assert.equal(running.result?.remoteId, pending2.id);
+  const done = await host.runtime.refresh(pending2.id, true);
+  assert.equal(done.status, "success");
+  assert.equal(runCount, 2);
+
+  // Worker preflight error before submission fails cleanly as "failed" with no dangling recovery nextInput
+  simulatePreflightFail = true;
+  const pending3 = await host.runtime.invoke(loc, { projectId: "proj-1", nodeId: "n-3", creditCeiling: 60 }, "req-3", scope, "agent");
+  const preflightFailed = await host.runtime.decide(pending3.id, true);
+  assert.equal(preflightFailed.status, "failed");
+  assert.equal(preflightFailed.result, undefined);
+  assert.equal(runCount, 2);
+  simulatePreflightFail = false;
+
+  // Tampered nextInput pointing to a different resource is rejected instead of saved
+  tamperNextInput = true;
+  const pending4 = await host.runtime.invoke(loc, { projectId: "proj-1", nodeId: "n-4", creditCeiling: 60 }, "req-4", scope, "agent");
+  const tampered = await host.runtime.decide(pending4.id, true);
+  assert.equal(tampered.status, "unknown");
+  assert.match(tampered.error, /查单目标/);
+  assert.deepEqual(tampered.result?.nextInput, { projectId: "proj-1", operationRef: pending4.id });
+  tamperNextInput = false;
+
+  // customPreview on a paid action fails closed when previewCapability returns a non-record
+  const customSetup = structuredClone(paidSetup);
+  customSetup.actions[2].customPreview = true;
+  const customRegistry = {
+    capabilityManifests: () => [{
+      manifest: { slug: "keyline-paid-custom", version: "1.0.0", contributes: parseCapabilities(customSetup, ["default"]) },
+      generation: 1,
+      platforms: new Map([["default", "ext:keyline-paid-custom"]]),
+    }],
+  };
+  const customConnectors = {
+    store: {
+      listEndpoints: (p) => p === "ext:keyline-paid-custom" ? [{ id: "ep-c", label: "Custom", enabled: true }] : [],
+      listChannelLinksByChannelIds: () => [],
+    },
+    previewCapability: async () => null,
+    invokeCapability: async () => ({ data: {} }),
+  };
+  const customHost = new CapabilityHost({
+    registry: customRegistry,
+    connectors: customConnectors,
+    store: { dataDir: temp(t), workspace: store.workspace },
+    mcp: { close() {} },
+    browser: { getStatus: () => ({ tabs: [] }) },
+  });
+  t.after(() => customHost.close());
+  for (const id of ["node.quote", "operation.status", "node.run"]) {
+    customHost.runtime.grant({ slug: "keyline-paid-custom", endpointId: "ep-c", agentId: scope.agentId, actionId: id, resourceId: "proj-1" }, true);
+  }
+  await assert.rejects(
+    customHost.runtime.invoke({ slug: "keyline-paid-custom", endpointId: "ep-c", actionId: "node.run" }, { projectId: "proj-1", nodeId: "n-1", creditCeiling: 50 }, "req-c", scope, "agent"),
+    /付费预览/,
+  );
 });

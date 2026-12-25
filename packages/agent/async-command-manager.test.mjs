@@ -655,3 +655,259 @@ test("A planned restart does not replay interrupted steps with unverified Window
   assert.doesNotMatch(xray.matter.bossSummary ?? "", /已取消/);
   assert.equal(store.listFollowupsForMatter(matter.id, false).length, 0);
 });
+
+test("matter_prioritize_followup sets an automated-wakeup bossSummary for queued async command wakeups", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-prio-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  seedTestTeam(store.workspace);
+  const channelId = DEFAULT_SECRETARY_CHANNEL_ID;
+  const agentId = "agent:coder";
+  const matter = store.createBackgroundTask({
+    requestId: "matter-prio-async",
+    title: "发布打包",
+    text: "执行打包",
+    channelId,
+    assigneeAgentId: agentId,
+    ownerAgentId: agentId,
+    taskKind: "matter",
+  });
+  store.background.updateMatterMeta(matter.id, { status: "running", matterPhase: "running" }, Date.now());
+
+  engine.orchestrator.instructMatter(
+    matter.id,
+    "【Keyline 异步后台命令完成通知】\n\n- 任务标签：Glow 正式打包（jobId: acmd_prio1）\n\n- 执行结果：成功完成（exitCode=0），总耗时 12s",
+    [],
+    {
+      deferTick: true,
+      requestId: "async-cmd:acmd_prio1",
+      assigneeAgentId: agentId,
+      titlePrefix: "命令完成续跑",
+      triggerMeta: {
+        triggerKind: "async_command_completed",
+        triggerLabel: "后台命令已完成（Glow 正式打包，退出码 0，耗时 12s），已自动续跑",
+        asyncCommandJobId: "acmd_prio1",
+        asyncCommandLabel: "Glow 正式打包",
+        asyncCommandStatus: "completed",
+        asyncCommandExitCode: 0,
+      },
+    },
+  );
+
+  const [queuedWake] = store.listFollowupsForMatter(matter.id, false);
+  assert.equal(queuedWake?.status, "queued");
+
+  // Prevent background tick from spawning a real runtime while asserting bossSummary
+  engine.tickBackground = () => {};
+  engine.handle("matter_prioritize_followup", { taskId: queuedWake.id });
+
+  const updatedMatter = store.background.task(matter.id);
+  assert.equal(updatedMatter.bossSummary, "已提前续跑异步唤醒通知，正在执行…");
+});
+
+test("defers Matter async command wakeup while originating or same-partner run is active so status inspection prevents duplicate stub turns", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-acmd-dedup-"));
+  const store = new AgentStore(dir);
+  const engine = new AgentEngine(store, async () => ({ ok: true }), () => {});
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+
+  seedTestTeam(store.workspace);
+  const channelId = DEFAULT_SECRETARY_CHANNEL_ID;
+  const devAgent = store.workspace.listAgents().find((a) => a.id === "agent:coder") ?? store.workspace.listAgents()[0];
+  assert.ok(devAgent);
+
+  // Prevent tickBackground from launching real external runtimes during unit assertion
+  engine.tickBackground = () => {};
+
+  const fastCmd = isWindows ? "echo DONE_FAST" : "echo DONE_FAST";
+
+  // 1. Command finishes while originating Matter run is STILL active -> deferred until run ends.
+  //    Originating run calls `async_command_status` -> marks acknowledged -> zero duplicate followup!
+  const matter1 = store.createBackgroundTask({
+    requestId: "req-acmd-dedup-1",
+    title: "同轮查看不重复唤醒",
+    text: "构建并汇报",
+    channelId,
+    assigneeAgentId: devAgent.id,
+    ownerAgentId: devAgent.id,
+    taskKind: "matter",
+  });
+  const runId1 = "run-dedup-1";
+  engine.backgroundRuns.set(runId1, {
+    id: runId1,
+    assistantId: "asst-1",
+    channelId,
+    agentId: devAgent.id,
+    phase: "tool",
+    startedAt: Date.now(),
+    stopRequested: false,
+    backgroundTaskId: matter1.id,
+    rootTaskId: matter1.id,
+  });
+  const issued1 = await engine.mcp.issueToken({
+    runId: runId1,
+    channelId,
+    agentId: devAgent.id,
+    taskId: matter1.id,
+    rootTaskId: matter1.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const started1 = parseMcpToolResult(await mcpRpc(issued1.url, issued1.token, "tools/call", {
+    name: "async_command_start",
+    arguments: { command: fastCmd, label: "Dev 打包校验" },
+  }));
+  const jobId1 = started1.job.jobId;
+
+  // Wait until process exits and manager finalizes the job
+  await waitUntil(() => engine.asyncCommands.getStatus(jobId1)?.status === "completed", 4_000);
+  assert.equal(
+    store.listFollowupsForMatter(matter1.id, false).length,
+    0,
+    "wakeup must be deferred while originating Matter run is still active",
+  );
+  assert.equal(engine.asyncCommands.getStatus(jobId1)?.wakeTriggered, false);
+
+  // Originating run inspects the completed job via MCP `async_command_status`
+  const status1 = parseMcpToolResult(await mcpRpc(issued1.url, issued1.token, "tools/call", {
+    name: "async_command_status",
+    arguments: { jobId: jobId1 },
+  }));
+  assert.equal(status1.job.status, "completed");
+  assert.equal(status1.job.wakeAcknowledged, true);
+
+  // Originating run ends -> flushing deferred wakeups sees wakeAcknowledged=true -> NO duplicate wakeup!
+  engine.backgroundRuns.delete(runId1);
+  const flushed1 = engine.flushDeferredMatterAsyncWakeups(runId1, { deferTick: true });
+  assert.equal(flushed1, false);
+  assert.equal(store.listFollowupsForMatter(matter1.id, false).length, 0, "acknowledged job must not enqueue a redundant followup");
+
+  // 2. Same-partner follow-up run inspecting an earlier run's finished job via `listJobs` (no jobId)
+  //    also acknowledges it and suppresses redundant wakeup.
+  const runId2a = "run-dedup-2a";
+  const runId2b = "run-dedup-2b";
+  const matter2 = store.createBackgroundTask({
+    requestId: "req-acmd-dedup-2",
+    title: "并行命令跨轮查看去重",
+    text: "构建两项产物",
+    channelId,
+    assigneeAgentId: devAgent.id,
+    ownerAgentId: devAgent.id,
+    taskKind: "matter",
+  });
+  engine.backgroundRuns.set(runId2b, {
+    id: runId2b,
+    assistantId: "asst-2b",
+    channelId,
+    agentId: devAgent.id,
+    phase: "tool",
+    startedAt: Date.now(),
+    stopRequested: false,
+    backgroundTaskId: "followup-2b",
+    rootTaskId: matter2.id,
+  });
+  const issued2a = await engine.mcp.issueToken({
+    runId: runId2a,
+    channelId,
+    agentId: devAgent.id,
+    taskId: matter2.id,
+    rootTaskId: matter2.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const issued2b = await engine.mcp.issueToken({
+    runId: runId2b,
+    channelId,
+    agentId: devAgent.id,
+    taskId: "followup-2b",
+    rootTaskId: matter2.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const started2 = parseMcpToolResult(await mcpRpc(issued2a.url, issued2a.token, "tools/call", {
+    name: "async_command_start",
+    arguments: { command: fastCmd, label: "次级回归" },
+  }));
+  const jobId2 = started2.job.jobId;
+  await waitUntil(() => engine.asyncCommands.getStatus(jobId2)?.status === "completed", 4_000);
+  assert.equal(store.listFollowupsForMatter(matter2.id, false).length, 0, "must defer to active same-partner run on the same Matter");
+
+  const listed2 = parseMcpToolResult(await mcpRpc(issued2b.url, issued2b.token, "tools/call", {
+    name: "async_command_status",
+    arguments: {},
+  }));
+  assert.equal(listed2.jobs.find((j) => j.jobId === jobId2)?.wakeAcknowledged, true);
+  engine.backgroundRuns.delete(runId2b);
+  assert.equal(engine.flushDeferredMatterAsyncWakeups(runId2b, { deferTick: true }), false);
+  assert.equal(store.listFollowupsForMatter(matter2.id, false).length, 0);
+
+  // 3. Unacknowledged fast command finishing while originating run is still active MUST still wake once run ends!
+  const matter3 = store.createBackgroundTask({
+    requestId: "req-acmd-dedup-3",
+    title: "未查看快命令仍正常唤醒",
+    text: "跑快命令",
+    channelId,
+    assigneeAgentId: devAgent.id,
+    ownerAgentId: devAgent.id,
+    taskKind: "matter",
+  });
+  const runId3 = "run-dedup-3";
+  engine.backgroundRuns.set(runId3, {
+    id: runId3,
+    assistantId: "asst-3",
+    channelId,
+    agentId: devAgent.id,
+    phase: "answer",
+    startedAt: Date.now(),
+    stopRequested: false,
+    backgroundTaskId: matter3.id,
+    rootTaskId: matter3.id,
+  });
+  const issued3 = await engine.mcp.issueToken({
+    runId: runId3,
+    channelId,
+    agentId: devAgent.id,
+    taskId: matter3.id,
+    rootTaskId: matter3.id,
+    role: "member",
+    agent: devAgent,
+    taskDir: dir,
+    cwd: dir,
+    externalTrustScope: "owner",
+  });
+  const started3 = parseMcpToolResult(await mcpRpc(issued3.url, issued3.token, "tools/call", {
+    name: "async_command_start",
+    arguments: { command: fastCmd, label: "快速校验" },
+  }));
+  const jobId3 = started3.job.jobId;
+  await waitUntil(() => engine.asyncCommands.getStatus(jobId3)?.status === "completed", 4_000);
+  assert.equal(store.listFollowupsForMatter(matter3.id, false).length, 0);
+
+  // Originating run ends WITHOUT calling async_command_status -> deferred wakeup flushes and enqueues cleanly!
+  engine.backgroundRuns.delete(runId3);
+  const flushed3 = engine.flushDeferredMatterAsyncWakeups(runId3, { deferTick: true });
+  assert.equal(flushed3, true);
+  const followups3 = store.listFollowupsForMatter(matter3.id, false);
+  assert.equal(followups3.length, 1);
+  assert.ok(followups3[0].text.includes(jobId3));
+  assert.match(followups3[0].text, /自包含的最终交付结论/);
+});

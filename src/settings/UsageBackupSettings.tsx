@@ -4,7 +4,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import type { BackupV2Counts, FullBackupInspection } from "../../packages/agent/workspace-backup-v2.ts";
 import type { LocalSnapshotSummary, WorkspaceBackupSyncConfig } from "../../packages/agent/workspace-sync.ts";
 import { Button } from "../../packages/ui/index.js";
-import { deviceDisplayName, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
+import { deviceDisplayName, isRemoteAccessBlocked, otherComputers, type CloudDeviceView, type CloudStatusSnapshotView } from "../shared/cloud-presentation";
 import { isWebShellDocument } from "../shared/mobile-web";
 import { getProviderTitle, type SyncStatus } from "./sync-provider";
 import type { SettingsLocation } from "./settings-navigation";
@@ -439,7 +439,7 @@ function WebBackupPreferences(props: BackupPageProps) {
     ? otherComputers(status).find(d => d.deviceId === status.workstationId)
     : undefined;
   if (status === undefined) return <p className="settings-note" role="status">{tr("正在确认目标电脑…", "Checking the selected computer…")}</p>;
-  if (status?.personalCloudEnabled === false) return (
+  if (isRemoteAccessBlocked(status)) return (
     <SettingsGroup>
       <SettingsRow label={tr("远程访问需开通个人云服务", "Remote access requires personal cloud")}
         description={tr("本机备份和恢复仍可在电脑上使用。", "Local backup and restore are available on the computer.")}>

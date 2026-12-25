@@ -123,20 +123,23 @@ export function resolveSystemAssistantRuntime(params: {
   providers: readonly RuntimeProviderRecord[];
   agents?: readonly AgentProfile[];
   preferredAgentId?: string;
+  /**
+   * When true (used by active approval safety review / explanation / adaptive curation),
+   * pure Keyline AI users with no external CLI can fall back to `rt:keyline` when signed in.
+   * Passive background titles, summaries, and wiki curation leave this false by default.
+   */
+  allowKeylineFallback?: boolean;
 }): ResolvedSystemAssistantRuntimeResult {
+  const enabledProviders = params.providers.filter((p) =>
+    p.available
+    && getProviderSlotMeta(p).poolRole !== "disabled");
+  const keylineFallback = params.allowKeylineFallback === true
+    ? enabledProviders.find((p) => p.id === KEYLINE_RUNTIME_ID)
+    : undefined;
   // Background titles, summaries and reviews must never silently opt in to cloud usage
   // or pick runtime slots explicitly marked as disabled in the runtime pool.
-  const availableProviders = params.providers.filter((p) =>
-    p.available
-    && getProviderSlotMeta(p).poolRole !== "disabled"
-    && (p.id !== KEYLINE_RUNTIME_ID || params.settings.providerId === p.id));
-  if (availableProviders.length === 0) {
-    return {
-      provider: null,
-      agent: null,
-      summary: { source: "none" },
-    };
-  }
+  const availableProviders = enabledProviders.filter((p) =>
+    p.id !== KEYLINE_RUNTIME_ID || params.settings.providerId === p.id);
   const byId = new Map(availableProviders.map((p) => [p.id, p]));
 
   const finish = (
@@ -159,6 +162,21 @@ export function resolveSystemAssistantRuntime(params: {
       },
     };
   };
+
+  if (availableProviders.length === 0) {
+    if (keylineFallback) {
+      const agents = params.agents ?? [];
+      const boundToKeyline = (params.preferredAgentId
+        && agents.some((a) => a.id === params.preferredAgentId && a.runtimeProviderId === KEYLINE_RUNTIME_ID))
+        || agents.some((a) => a.runtimeProviderId === KEYLINE_RUNTIME_ID);
+      return finish(keylineFallback, boundToKeyline ? "active_agent" : "first_available");
+    }
+    return {
+      provider: null,
+      agent: null,
+      summary: { source: "none" },
+    };
+  }
 
   // 1. Explicit software-level configured provider (+ optional explicit model)
   if (params.settings.providerId) {

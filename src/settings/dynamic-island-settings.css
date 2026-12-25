@@ -24,6 +24,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.di-quota-select {
+  min-width: 210px;
+  max-width: 260px;
+}
+
 /* ---------------- Section Header (never stacks action buttons vertically!) ---------------- */
 .di-layout-section-head {
   display: flex;
