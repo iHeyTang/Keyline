@@ -863,9 +863,13 @@ export function parseAgentSnippetBlock(source: string): AgentSnippetCardData[] |
   if (Array.isArray(parsed)) {
     candidates = parsed;
   } else if (typeof parsed === "object" && "items" in parsed && Array.isArray(parsed.items)) {
-    // Never reinterpret an invalid partner reference as a wrapper for nested cards.
-    if ("type" in parsed && typeof parsed.type === "string" && parsed.type.trim().toLowerCase() === "partner_creation") return null;
-    candidates = parsed.items;
+    const rawType = "type" in parsed && typeof parsed.type === "string"
+      ? parsed.type.trim().toLowerCase()
+      : "";
+    // Never reinterpret a partner_creation reference (or any typed card such as triage/summary)
+    // as a multi-card container wrapper.
+    if (rawType === "partner_creation") return null;
+    candidates = rawType ? [parsed] : parsed.items;
   } else {
     candidates = [parsed];
   }
