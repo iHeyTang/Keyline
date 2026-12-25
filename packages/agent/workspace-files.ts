@@ -22,6 +22,7 @@ export const MAX_WORKSPACE_SLICE_END_BYTES = 16 * 1024 * 1024;
 export const MAX_WORKSPACE_WRITE_BYTES = 4 * 1024 * 1024;
 const MAX_WORKSPACE_PATH_SEGMENTS = 40;
 const INVALID_WINDOWS_NAME_RE = /[<>:"|?*\x00-\x1f]/;
+const RESERVED_WINDOWS_NAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
 
 const IGNORED_OS_FILES = new Set([".DS_Store", "Thumbs.db", "desktop.ini"]);
 const DEFAULT_HIDDEN_NAMES = new Set(["node_modules", "__pycache__", ".venv"]);
@@ -457,10 +458,69 @@ function validateEntrySegment(segment: string): string {
   if (trimmed.includes("/") || trimmed.includes("\\") || trimmed.includes("\0")) {
     throw new Error("名称不能包含路径分隔符或非法字符。");
   }
-  if (process.platform === "win32" && INVALID_WINDOWS_NAME_RE.test(trimmed)) {
-    throw new Error("名称包含 Windows 不允许的字符。");
+  if (process.platform === "win32") {
+    if (INVALID_WINDOWS_NAME_RE.test(trimmed)) {
+      throw new Error("名称包含 Windows 不允许的字符。");
+    }
+    if (trimmed.endsWith(".") || trimmed.endsWith(" ")) {
+      throw new Error("名称不能以句点或空格结尾。");
+    }
+    if (RESERVED_WINDOWS_NAME_RE.test(trimmed)) {
+      throw new Error("名称为 Windows 系统保留文件名，请更换名称。");
+    }
   }
   return trimmed;
+}
+
+/**
+ * Resolves a workspace entry lexically by canonicalizing only its parent directory,
+ * without dereferencing the leaf entry itself. Used for symlink-safe rename and trash.
+ */
+export function resolveWorkspaceEntryLexical(
+  rootPath: string,
+  rawRelativePath: string,
+  options?: { allowExternalSymlinks?: boolean },
+): { resolvedRoot: string; parentPath: string; entryPath: string; relativePath: string; name: string } {
+  const raw = (rawRelativePath ?? "").trim();
+  if (!raw) {
+    throw new Error("请指定有效的相对路径。");
+  }
+  if (raw.includes("\0") || isAbsolute(raw) || raw.startsWith("/") || raw.startsWith("\\") || /^[a-zA-Z]:/.test(raw)) {
+    throw new Error("路径必须是工作区内的相对路径。");
+  }
+  const normalized = raw.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+  const segments = normalized.split("/").filter(Boolean);
+  if (segments.length === 0 || segments.length > MAX_WORKSPACE_PATH_SEGMENTS || segments.some((s) => s === "." || s === "..")) {
+    throw new Error("路径包含不允许的目录跳转或层级过深。");
+  }
+  const leafName = segments[segments.length - 1]!;
+  const parentRel = segments.slice(0, -1).join("/");
+  const { resolvedRoot, targetPath: parentPath, relativePath: resolvedParentRel } = resolveSafeWorkspacePath(
+    rootPath,
+    parentRel,
+    options,
+  );
+  if (!statSync(parentPath).isDirectory()) {
+    throw new Error("目标父路径不是目录。");
+  }
+  const entryPath = join(parentPath, leafName);
+  if (!options?.allowExternalSymlinks && !isInsideCanonicalRoot(resolvedRoot, entryPath)) {
+    throw new Error("目标路径超出了工作区目录范围。");
+  }
+  let lstat;
+  try {
+    lstat = lstatSync(entryPath);
+  } catch {
+    throw new Error("找不到该工作区文件或目录。");
+  }
+  if (!lstat.isSymbolicLink() && !options?.allowExternalSymlinks) {
+    const canonicalEntry = realpathSync(entryPath);
+    if (!isInsideCanonicalRoot(resolvedRoot, canonicalEntry)) {
+      throw new Error("安全校验失败：目标路径指向工作区目录外部。");
+    }
+  }
+  const relativePath = resolvedParentRel ? `${resolvedParentRel}/${leafName}` : leafName;
+  return { resolvedRoot, parentPath, entryPath, relativePath, name: leafName };
 }
 
 export function writeWorkspaceFile(
@@ -576,6 +636,33 @@ export function createWorkspaceEntry(
   if (!isInsideCanonicalRoot(parentDir, destPath)) {
     throw new Error("目标路径超出了父目录范围。");
   }
+
+  // Validate every existing ancestor segment BEFORE creating anything on disk so
+  // an existing escaping symlink directory can never be traversed to write outside root.
+  let probe = parentDir;
+  for (let i = 0; i < cleanSegments.length - 1; i += 1) {
+    probe = join(probe, cleanSegments[i]!);
+    let probeLstat;
+    try {
+      probeLstat = lstatSync(probe);
+    } catch {
+      break;
+    }
+    let probeReal: string;
+    try {
+      probeReal = realpathSync(probe);
+    } catch {
+      throw new Error("无法解析目标父目录路径。");
+    }
+    if (!options.allowExternalSymlinks && !isInsideCanonicalRoot(resolvedRoot, probeReal)) {
+      throw new Error("安全校验失败：父目录符号链接指向工作区外部。");
+    }
+    const probeStat = probeLstat.isSymbolicLink() ? statSync(probeReal) : probeLstat;
+    if (!probeStat.isDirectory()) {
+      throw new Error("目标路径中的父级已存在同名文件。");
+    }
+  }
+
   try {
     lstatSync(destPath);
     throw new Error("同名文件或文件夹已存在。");
@@ -631,22 +718,30 @@ export function renameWorkspaceEntry(
   if (!rawRelativePath || !rawRelativePath.trim()) {
     throw new Error("不能重命名根目录本身。");
   }
-  const { resolvedRoot, targetPath, relativePath } = resolveSafeWorkspacePath(rootPath, rawRelativePath, {
-    allowExternalSymlinks: options?.allowExternalSymlinks,
-  });
+  const { parentPath, entryPath: sourceEntryPath, relativePath, name: oldName } = resolveWorkspaceEntryLexical(
+    rootPath,
+    rawRelativePath,
+    { allowExternalSymlinks: options?.allowExternalSymlinks },
+  );
   if (!relativePath) {
     throw new Error("不能重命名根目录本身。");
   }
   const newName = validateEntrySegment(rawNewName);
-  const oldParts = relativePath.split("/").filter(Boolean);
-  const oldName = oldParts[oldParts.length - 1]!;
+  const srcLstat = lstatSync(sourceEntryPath);
+  const statForEntry = (entryFilePath: string) => {
+    try {
+      return statSync(entryFilePath);
+    } catch {
+      return lstatSync(entryFilePath);
+    }
+  };
   if (newName === oldName) {
-    const st = statSync(targetPath);
+    const st = statForEntry(sourceEntryPath);
     const isDir = st.isDirectory();
     return {
       oldRelativePath: relativePath,
       newRelativePath: relativePath,
-      path: targetPath,
+      path: sourceEntryPath,
       entry: {
         name: oldName,
         relativePath,
@@ -658,31 +753,36 @@ export function renameWorkspaceEntry(
     };
   }
 
-  // Operate on the lexical entry path inside resolvedRoot so symlinks themselves get renamed cleanly.
-  const sourceEntryPath = resolve(resolvedRoot, ...oldParts);
-  const parentDir = dirname(sourceEntryPath);
-  const destPath = join(parentDir, newName);
+  const destPath = join(parentPath, newName);
   const caseOnlyRename = oldName.toLowerCase() === newName.toLowerCase();
 
-  if (!caseOnlyRename) {
-    try {
-      lstatSync(destPath);
+  let dstLstat;
+  try {
+    dstLstat = lstatSync(destPath);
+  } catch {
+    dstLstat = null;
+  }
+  if (dstLstat) {
+    const sameInode = caseOnlyRename
+      && dstLstat.dev === srcLstat.dev
+      && dstLstat.ino === srcLstat.ino
+      && srcLstat.ino !== 0;
+    if (!sameInode) {
       throw new Error("目标名称已存在。");
-    } catch (err) {
-      if (err instanceof Error && err.message === "目标名称已存在。") throw err;
     }
   }
 
   renameSync(sourceEntryPath, destPath);
-  const nextStat = statSync(destPath);
+  const nextStat = statForEntry(destPath);
   const isDir = nextStat.isDirectory();
+  const oldParts = relativePath.split("/").filter(Boolean);
   const nextParts = [...oldParts.slice(0, -1), newName];
   const newRelativePath = nextParts.join("/");
 
   return {
     oldRelativePath: relativePath,
     newRelativePath,
-    path: realpathSync(destPath),
+    path: destPath,
     entry: {
       name: newName,
       relativePath: newRelativePath,
@@ -697,8 +797,27 @@ export function renameWorkspaceEntry(
 export function resolveWorkspaceTargetInfo(
   root: WorkspaceRootInfo,
   rawRelativePath?: string,
-  options?: { allowExternalSymlinks?: boolean },
+  options?: { allowExternalSymlinks?: boolean; noFollowLeaf?: boolean },
 ): WorkspaceResolvedTarget {
+  if (options?.noFollowLeaf && rawRelativePath?.trim()) {
+    const { resolvedRoot, entryPath, relativePath, name } = resolveWorkspaceEntryLexical(
+      root.path,
+      rawRelativePath,
+      { allowExternalSymlinks: options.allowExternalSymlinks },
+    );
+    const lstat = lstatSync(entryPath);
+    const isDir = lstat.isDirectory();
+    return {
+      path: entryPath,
+      rootPath: resolvedRoot,
+      rootKey: root.rootKey,
+      relativePath,
+      name,
+      isDir,
+      size: isDir || lstat.isSymbolicLink() ? 0 : lstat.size,
+      mimeType: isDir ? "inode/directory" : inferMimeType(name),
+    };
+  }
   const { resolvedRoot, targetPath, relativePath } = resolveSafeWorkspacePath(root.path, rawRelativePath, options);
   const stat = statSync(targetPath);
   const isDir = stat.isDirectory();

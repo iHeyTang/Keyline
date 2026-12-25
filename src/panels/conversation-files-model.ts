@@ -93,7 +93,10 @@ export interface LocalPathBreadcrumbSegment {
 }
 
 function normalizePathSlashes(raw: string): string {
-  return raw.replaceAll("\\", "/").replace(/\/+$/, "");
+  const replaced = raw.replaceAll("\\", "/");
+  if (!replaced) return "";
+  const stripped = replaced.replace(/\/+$/, "");
+  return stripped || "/";
 }
 
 /**

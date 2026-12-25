@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { AgentEngine } from "./engine.ts";
@@ -7,7 +7,7 @@ import { AgentStore } from "./store.ts";
 import {
   computeParentDirectory, createWorkspaceEntry, expandLocalDirPath, listOsQuickPlaces,
   listWorkspaceDirectory, readWorkspaceFileSlice, renameWorkspaceEntry,
-  resolveSafeWorkspacePath, writeWorkspaceFile,
+  resolveSafeWorkspacePath, resolveWorkspaceTargetInfo, writeWorkspaceFile,
 } from "./workspace-files.ts";
 import { remoteWorkspaceArgs } from "./remote-workspace.ts";
 import { createTemporaryDirectory } from "./test-temp-directory.mjs";
@@ -262,6 +262,32 @@ test("workspace-files supports arbitrary local browsing, editing with conflict c
   assert.equal(renamed.newRelativePath, "src/utils/calc.ts");
   assert.throws(() => renameWorkspaceEntry(projectDir, "a.txt", "b.txt"), /已存在/);
   assert.throws(() => renameWorkspaceEntry(projectDir, "a.txt", "../x.txt"), /路径分隔符/);
+
+  // Security regression (P0-1, P0-2, P1-2): symlink-safe create, rename, and noFollowLeaf resolve
+  const outsideDir = join(base, "outside-secret");
+  mkdirSync(outsideDir, { recursive: true });
+  symlinkSync(outsideDir, join(projectDir, "out-link"));
+  assert.throws(
+    () => createWorkspaceEntry(projectDir, { name: "out-link/pwn.txt", kind: "file", content: "bad" }),
+    /符号链接指向工作区外部/,
+  );
+  assert.equal(existsSync(join(outsideDir, "pwn.txt")), false, "Must reject escaping symlink BEFORE creating anything on disk");
+
+  // Internal symlink rename must rename the symlink itself, leaving its target untouched
+  symlinkSync(join(projectDir, "src", "utils", "calc.ts"), join(projectDir, "alias.ts"));
+  const renamedLink = renameWorkspaceEntry(projectDir, "alias.ts", "alias2.ts");
+  assert.equal(renamedLink.oldRelativePath, "alias.ts");
+  assert.equal(renamedLink.newRelativePath, "alias2.ts");
+  assert.equal(lstatSync(join(projectDir, "alias2.ts")).isSymbolicLink(), true);
+  assert.equal(existsSync(join(projectDir, "src", "utils", "calc.ts")), true);
+
+  // noFollowLeaf resolve must return the symlink path itself (never dereferencing target for trash)
+  const noFollow = resolveWorkspaceTargetInfo(localRoot, "out-link", {
+    allowExternalSymlinks: true,
+    noFollowLeaf: true,
+  });
+  assert.equal(noFollow.path, join(canonicalProjectDir, "out-link"));
+  assert.equal(noFollow.relativePath, "out-link");
 
   // Engine RPCs + strict remote cloud boundary checks
   const { dir: dataDir } = createTemporaryDirectory(t, "keyline-ws-local-engine-");

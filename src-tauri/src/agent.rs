@@ -6572,29 +6572,119 @@ pub(crate) async fn agent_workspace_trash(
         )
         .into());
     }
+    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project" | "local") {
+        return Err(crate::i18n::tr("无效的工作区范围。", "Invalid workspace scope.").into());
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        let (_resolved, target) = resolve_workspace_target_blocking(
-            &app,
-            &scope,
-            agent_id.as_deref(),
-            task_id.as_deref(),
-            org_id.as_deref(),
-            project_id.as_deref(),
-            root_key.as_deref(),
-            root_path.as_deref(),
-            Some(&relative_path),
-        )?;
-        // Never allow trashing a filesystem root or user home directory.
-        if target.parent().is_none() {
+        let mut payload = json!({
+            "scope": scope,
+            "relativePath": relative_path.trim(),
+            "noFollowLeaf": true,
+        });
+        if let Some(id) = agent_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["agentId"] = json!(id.trim());
+        }
+        if let Some(id) = task_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["taskId"] = json!(id.trim());
+        }
+        if let Some(id) = org_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["orgId"] = json!(id.trim());
+        }
+        if let Some(id) = project_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["projectId"] = json!(id.trim());
+        }
+        if let Some(key) = root_key.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["rootKey"] = json!(key.trim());
+        }
+        if let Some(rp) = root_path.as_deref().filter(|s| !s.trim().is_empty()) {
+            payload["rootPath"] = json!(rp.trim());
+        }
+        let raw = app
+            .state::<AgentState>()
+            .call(&app, "workspace_file_resolve", payload)?;
+        let resolved: WorkspaceResolvedTarget =
+            serde_json::from_value(raw).map_err(|_| protocol_error().to_owned())?;
+        let canonical_root = std::fs::canonicalize(&resolved.root_path).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区根目录。",
+                "Workspace root directory not found.",
+            )
+            .to_owned()
+        })?;
+        if !canonical_root.is_dir() {
+            return Err(crate::i18n::tr(
+                "安全校验失败：工作区根目录无效。",
+                "Security check failed: invalid workspace root.",
+            )
+            .into());
+        }
+        // Resolve ONLY the parent directory canonically and join the leaf lexically so
+        // trashing a symlink removes the symlink itself rather than its target.
+        let resolved_entry = PathBuf::from(&resolved.path);
+        let Some(raw_parent) = resolved_entry.parent() else {
             return Err(crate::i18n::tr(
                 "不能删除系统根目录。",
                 "Cannot delete a filesystem root.",
             )
             .into());
+        };
+        let Some(leaf_name) = resolved_entry.file_name() else {
+            return Err(crate::i18n::tr(
+                "无效的目标路径。",
+                "Invalid target path.",
+            )
+            .into());
+        };
+        let canonical_parent = std::fs::canonicalize(raw_parent).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区父目录。",
+                "Workspace parent directory not found.",
+            )
+            .to_owned()
+        })?;
+        if !canonical_parent.is_dir()
+            || (scope != "local" && !canonical_parent.starts_with(&canonical_root))
+        {
+            return Err(crate::i18n::tr(
+                "安全校验失败：目标路径超出工作区范围。",
+                "Security check failed: target path is outside the workspace.",
+            )
+            .into());
+        }
+        let entry_path = canonical_parent.join(leaf_name);
+        let meta = std::fs::symlink_metadata(&entry_path).map_err(|_| {
+            crate::i18n::tr(
+                "找不到对应的工作区文件或目录。",
+                "Workspace file or directory not found.",
+            )
+            .to_owned()
+        })?;
+        // Never allow trashing the active root, any ancestor of it, a filesystem root, or home.
+        if entry_path.parent().is_none()
+            || entry_path == canonical_root
+            || canonical_root.starts_with(&entry_path)
+        {
+            return Err(crate::i18n::tr(
+                "不能删除当前根目录或其上级系统目录。",
+                "Cannot delete the active root or a parent system folder.",
+            )
+            .into());
+        }
+        if !meta.file_type().is_symlink() {
+            if let Ok(canonical_entry) = std::fs::canonicalize(&entry_path) {
+                if canonical_entry == canonical_root || canonical_root.starts_with(&canonical_entry)
+                {
+                    return Err(crate::i18n::tr(
+                        "不能删除当前根目录或其上级目录。",
+                        "Cannot delete the active root or an ancestor folder.",
+                    )
+                    .into());
+                }
+            }
         }
         if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
             if let Ok(canonical_home) = std::fs::canonicalize(PathBuf::from(home)) {
-                if target == canonical_home {
+                if entry_path == canonical_home {
                     return Err(crate::i18n::tr(
                         "不能删除用户主目录。",
                         "Cannot delete the home directory.",
@@ -6603,7 +6693,7 @@ pub(crate) async fn agent_workspace_trash(
                 }
             }
         }
-        crate::platform::trash_path(&target)
+        crate::platform::trash_path(&entry_path)
     })
     .await
     .map_err(|_| worker_error().to_owned())?

@@ -52,11 +52,12 @@ export interface WorkspaceFileDraft {
 
 export interface WorkspaceFileEditorProps {
   target: WorkspaceFileTarget;
+  fileKey?: string;
   compact?: boolean;
   writable?: boolean;
   draft?: WorkspaceFileDraft | null;
-  onDraftChange?: (draft: WorkspaceFileDraft | null) => void;
-  onSaved?: (saved: { size: number; updatedAt: number; mtimeMs: number }) => void;
+  onDraftChange?: (draft: WorkspaceFileDraft | null, fileKey?: string) => void;
+  onSaved?: (saved: { size: number; updatedAt: number; mtimeMs: number }, fileKey?: string) => void;
   leadingAction?: ReactNode;
   onOpenLink: (href: string) => void;
   scrollScopeKey?: string;
@@ -151,6 +152,7 @@ function FormatMiniGlyph() {
 
 export function WorkspaceFileEditor({
   target,
+  fileKey,
   compact = false,
   writable = true,
   draft,
@@ -246,6 +248,20 @@ export function WorkspaceFileEditor({
   onSavedRef.current = onSaved;
   const isDirtyRef = useRef(isDirty);
   isDirtyRef.current = isDirty;
+  const targetIdentityRef = useRef(targetIdentity);
+  targetIdentityRef.current = targetIdentity;
+  const fileKeyRef = useRef(fileKey);
+  fileKeyRef.current = fileKey;
+  const reloadAbortRef = useRef<AbortController | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => () => {
+    reloadAbortRef.current?.abort();
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  }, []);
 
   const readFullTextFromDisk = useCallback(async (signal?: AbortSignal) => {
     const chunks: Uint8Array[] = [];
@@ -293,14 +309,23 @@ export function WorkspaceFileEditor({
     };
   }, [target]);
 
-  const prevIdentityRef = useRef(targetIdentity);
+  const prevIdentityRef = useRef<string | null>(null);
   const prevReloadNonceRef = useRef(reloadNonce);
+  const readFullTextFromDiskRef = useRef(readFullTextFromDisk);
+  readFullTextFromDiskRef.current = readFullTextFromDisk;
 
   useEffect(() => {
-    const identityChanged = prevIdentityRef.current !== targetIdentity;
+    const isInitialLoad = prevIdentityRef.current === null;
+    const identityChanged = !isInitialLoad && prevIdentityRef.current !== targetIdentity;
     const reloadTriggered = prevReloadNonceRef.current !== reloadNonce;
     prevIdentityRef.current = targetIdentity;
     prevReloadNonceRef.current = reloadNonce;
+
+    // Only reload from disk on initial mount, switching to another file, or explicit reloadNonce bump.
+    // Metadata updates after saving (size/updatedAt) must NEVER re-fetch and clobber post-save typing.
+    if (!isInitialLoad && !identityChanged && !reloadTriggered) {
+      return;
+    }
 
     if (!canEditCandidate) {
       setLoadState("binary");
@@ -308,11 +333,14 @@ export function WorkspaceFileEditor({
     }
 
     // On pure refresh nudge, do not discard unsaved user edits.
-    if (!identityChanged && reloadTriggered && isDirtyRef.current) {
+    if (!isInitialLoad && !identityChanged && reloadTriggered && isDirtyRef.current) {
       return;
     }
 
-    if (identityChanged) {
+    reloadAbortRef.current?.abort();
+    reloadAbortRef.current = null;
+
+    if (isInitialLoad || identityChanged) {
       setSaveError("");
       setConflictMtime(null);
       setSavedAt(null);
@@ -340,18 +368,17 @@ export function WorkspaceFileEditor({
       setViewMode(
         hasPreviewMode && target.size > 0 ? "preview" : "edit",
       );
-    } else if (!reloadTriggered && draftRef.current) {
-      return;
     }
 
     const controller = new AbortController();
-    if (identityChanged) setLoadState("loading");
+    reloadAbortRef.current = controller;
+    if (isInitialLoad || identityChanged) setLoadState("loading");
     setLoadError("");
 
     void (async () => {
       try {
-        const result = await readFullTextFromDisk(controller.signal);
-        if (controller.signal.aborted) return;
+        const result = await readFullTextFromDiskRef.current(controller.signal);
+        if (controller.signal.aborted || targetIdentityRef.current !== targetIdentity) return;
         if (result.kind === "binary") {
           setLoadState("binary");
           return;
@@ -361,11 +388,11 @@ export function WorkspaceFileEditor({
         setMtimeMs(result.mtimeMs);
         setFileSize(result.size);
         setLoadState("ready");
-        if (identityChanged && hasPreviewMode && result.text.length === 0) {
+        if ((isInitialLoad || identityChanged) && hasPreviewMode && result.text.length === 0) {
           setViewMode("edit");
         }
       } catch (err) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || targetIdentityRef.current !== targetIdentity) return;
         setLoadError(errorText(err, tr("读取文件失败。", "Failed to read file.")));
         setLoadState("error");
       }
@@ -379,7 +406,6 @@ export function WorkspaceFileEditor({
     hasPreviewMode,
     lang.id,
     lang.isMarkdown,
-    readFullTextFromDisk,
     target.size,
     tr,
   ]);
@@ -388,15 +414,18 @@ export function WorkspaceFileEditor({
     setContent(nextText);
     setSaveError("");
     if (nextText === baseContent) {
-      onDraftChangeRef.current?.(null);
+      onDraftChangeRef.current?.(null, fileKeyRef.current);
     } else {
-      onDraftChangeRef.current?.({ content: nextText, baseContent, mtimeMs });
+      onDraftChangeRef.current?.({ content: nextText, baseContent, mtimeMs }, fileKeyRef.current);
     }
   }, [baseContent, mtimeMs]);
 
   const handleSave = useCallback(async (force = false) => {
     if (!effectiveWritable || loadState !== "ready" || saving) return;
     if (!force && content === baseContent) return;
+    const capturedIdentity = targetIdentity;
+    const capturedKey = fileKeyRef.current;
+    const capturedContent = content;
     setSaving(true);
     setSaveError("");
     try {
@@ -411,37 +440,51 @@ export function WorkspaceFileEditor({
           ...(target.rootKey ? { rootKey: target.rootKey } : {}),
           ...(target.rootPath ? { rootPath: target.rootPath } : {}),
           relativePath: target.relativePath,
-          content,
+          content: capturedContent,
           ...(!force && mtimeMs > 0 ? { expectedMtimeMs: mtimeMs } : {}),
           force,
         },
       });
       if (!res.ok && res.conflict) {
-        setConflictMtime(res.currentMtimeMs);
+        if (targetIdentityRef.current === capturedIdentity) {
+          setConflictMtime(res.currentMtimeMs);
+        }
         return;
       }
       if (res.ok) {
-        setConflictMtime(null);
-        setBaseContent(content);
-        setMtimeMs(res.mtimeMs);
-        setFileSize(res.size);
-        setSavedAt(Date.now());
-        onDraftChangeRef.current?.(null);
-        onSavedRef.current?.({ size: res.size, updatedAt: res.updatedAt, mtimeMs: res.mtimeMs });
+        onDraftChangeRef.current?.(null, capturedKey);
+        onSavedRef.current?.({ size: res.size, updatedAt: res.updatedAt, mtimeMs: res.mtimeMs }, capturedKey);
+        if (targetIdentityRef.current === capturedIdentity) {
+          setConflictMtime(null);
+          setBaseContent(capturedContent);
+          setMtimeMs(res.mtimeMs);
+          setFileSize(res.size);
+          setSavedAt(Date.now());
+        }
       }
     } catch (err) {
-      setSaveError(errorText(err, tr("保存文件失败。", "Failed to save file.")));
+      if (targetIdentityRef.current === capturedIdentity) {
+        setSaveError(errorText(err, tr("保存文件失败。", "Failed to save file.")));
+      }
     } finally {
-      setSaving(false);
+      if (targetIdentityRef.current === capturedIdentity) {
+        setSaving(false);
+      }
     }
-  }, [effectiveWritable, loadState, saving, content, baseContent, target, mtimeMs, tr]);
+  }, [effectiveWritable, loadState, saving, content, baseContent, target, targetIdentity, mtimeMs, tr]);
 
   const handleReloadFromDisk = useCallback(async () => {
+    const capturedIdentity = targetIdentity;
+    const capturedKey = fileKeyRef.current;
+    reloadAbortRef.current?.abort();
+    const controller = new AbortController();
+    reloadAbortRef.current = controller;
     setConflictMtime(null);
     setSaveError("");
     setLoadState("loading");
     try {
-      const result = await readFullTextFromDisk();
+      const result = await readFullTextFromDisk(controller.signal);
+      if (controller.signal.aborted || targetIdentityRef.current !== capturedIdentity) return;
       if (result.kind === "binary") {
         setLoadState("binary");
         return;
@@ -451,25 +494,30 @@ export function WorkspaceFileEditor({
       setMtimeMs(result.mtimeMs);
       setFileSize(result.size);
       setLoadState("ready");
-      onDraftChangeRef.current?.(null);
+      onDraftChangeRef.current?.(null, capturedKey);
     } catch (err) {
+      if (controller.signal.aborted || targetIdentityRef.current !== capturedIdentity) return;
       setLoadError(errorText(err, tr("重新加载文件失败。", "Failed to reload file.")));
       setLoadState("error");
     }
-  }, [readFullTextFromDisk, tr]);
+  }, [readFullTextFromDisk, targetIdentity, tr]);
 
   const handleRevert = useCallback(() => {
     setContent(baseContent);
     setConflictMtime(null);
     setSaveError("");
-    onDraftChangeRef.current?.(null);
+    onDraftChangeRef.current?.(null, fileKeyRef.current);
   }, [baseContent]);
 
   const handleCopyContent = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(content);
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1400);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1400);
     } catch {
       /* ignore clipboard error */
     }
@@ -511,24 +559,24 @@ export function WorkspaceFileEditor({
     }
   }, [matches.length, activeMatchIdx]);
 
-  const focusMatchAt = useCallback((idx: number) => {
-    const m = matches[idx];
-    const ta = textareaRef.current;
-    if (!m || !ta) return;
-    ta.focus();
-    ta.setSelectionRange(m.start, m.end);
-    setCursorOffset(m.start);
-    setSelectionLength(m.end - m.start);
+  // Scroll the newly highlighted search match into view AFTER React commits data-active="true",
+  // without stealing focus from the Find input so pressing Enter repeatedly cycles matches cleanly.
+  useEffect(() => {
+    if (!findOpen || matches.length === 0) return;
     const activeMark = rootRef.current?.querySelector<HTMLElement>(".kfe-find-mark[data-active='true']");
     activeMark?.scrollIntoView({ block: "center", inline: "nearest" });
-  }, [matches]);
+  }, [findOpen, activeMatchIdx, matches]);
 
   const stepMatch = useCallback((delta: 1 | -1) => {
     if (matches.length === 0) return;
     const next = (activeMatchIdx + delta + matches.length) % matches.length;
     setActiveMatchIdx(next);
-    focusMatchAt(next);
-  }, [matches.length, activeMatchIdx, focusMatchAt]);
+    const hit = matches[next];
+    if (hit) {
+      setCursorOffset(hit.start);
+      setSelectionLength(hit.end - hit.start);
+    }
+  }, [matches, activeMatchIdx]);
 
   const handleReplaceCurrent = useCallback(() => {
     if (!effectiveWritable || matches.length === 0) return;

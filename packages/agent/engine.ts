@@ -4516,6 +4516,7 @@ export class AgentEngine {
         const relativePath = typeof args.relativePath === "string" ? args.relativePath : "";
         return resolveWorkspaceTargetInfo(root, relativePath, {
           allowExternalSymlinks: scope === "local",
+          noFollowLeaf: Boolean(args.noFollowLeaf),
         });
       }
       case "agent_upsert": {

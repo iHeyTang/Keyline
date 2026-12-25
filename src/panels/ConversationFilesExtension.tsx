@@ -190,10 +190,18 @@ function shortenWorkspacePath(raw: string, homeDir?: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
   let homeShort = trimmed;
-  if (homeDir && trimmed.startsWith(homeDir)) {
-    homeShort = `~${trimmed.slice(homeDir.length)}`;
+  if (homeDir) {
+    const cleanHome = homeDir.replace(/[\\/]+$/, "");
+    const isWin = /^[a-zA-Z]:/.test(trimmed) || /^[a-zA-Z]:/.test(cleanHome);
+    const lhs = isWin ? trimmed.toLowerCase() : trimmed;
+    const rhs = isWin ? cleanHome.toLowerCase() : cleanHome;
+    if (lhs === rhs) {
+      homeShort = "~";
+    } else if (lhs.startsWith(`${rhs}/`) || lhs.startsWith(`${rhs}\\`)) {
+      homeShort = `~${trimmed.slice(cleanHome.length)}`;
+    }
   } else {
-    homeShort = trimmed.replace(/^\/Users\/[^/]+/, "~");
+    homeShort = trimmed.replace(/^\/Users\/[^/]+(?=\/|$)/, "~");
   }
   if (homeShort.length <= 38) return homeShort;
   const parts = homeShort.split(/[\\/]/).filter(Boolean);
@@ -589,6 +597,9 @@ function ConversationFilesTabPane({
   const placesLoadedRef = useRef(false);
   const expandedPathsRef = useRef(expandedPaths);
   expandedPathsRef.current = expandedPaths;
+  const activeLocalDirRef = useRef("");
+  const skipNextAutoLoadDirRef = useRef<string | null>(null);
+  const inlineSubmittingRef = useRef(false);
 
   // Measure actual pane width so wide sidebars automatically switch to left-right split view!
   useLayoutEffect(() => {
@@ -761,6 +772,7 @@ function ConversationFilesTabPane({
   }, [isDesktopLocal, scope, agentId, taskId]);
 
   const effectiveLocalDir = isDesktopLocal ? (localDirPath || listing?.rootPath || "") : "";
+  activeLocalDirRef.current = effectiveLocalDir;
 
   const loadSubdirChildren = useCallback(async (
     dirPath: string,
@@ -781,8 +793,10 @@ function ConversationFilesTabPane({
           skipChildCount: true,
         },
       });
+      if (!isSamePath(activeLocalDirRef.current, dirPath)) return;
       setChildrenByRelPath((prev) => ({ ...prev, [relPath]: res.entries }));
     } catch {
+      if (!isSamePath(activeLocalDirRef.current, dirPath)) return;
       setChildrenByRelPath((prev) => {
         if (!(relPath in prev)) return prev;
         const next = { ...prev };
@@ -791,12 +805,14 @@ function ConversationFilesTabPane({
       });
       setExpandedPaths((prev) => prev.filter((p) => p !== relPath));
     } finally {
-      setLoadingDirs((prev) => {
-        if (!prev[relPath]) return prev;
-        const next = { ...prev };
-        delete next[relPath];
-        return next;
-      });
+      if (isSamePath(activeLocalDirRef.current, dirPath)) {
+        setLoadingDirs((prev) => {
+          if (!prev[relPath]) return prev;
+          const next = { ...prev };
+          delete next[relPath];
+          return next;
+        });
+      }
     }
   }, [isDesktopLocal, showHidden, sortBy]);
 
@@ -942,6 +958,10 @@ function ConversationFilesTabPane({
     const tokenOnlyChange = lastLoadFilesRef.current === loadFiles && lastRefreshTokenRef.current !== refreshToken;
     lastLoadFilesRef.current = loadFiles;
     lastRefreshTokenRef.current = refreshToken;
+    if (!tokenOnlyChange && skipNextAutoLoadDirRef.current && isSamePath(skipNextAutoLoadDirRef.current, localDirPath)) {
+      skipNextAutoLoadDirRef.current = null;
+      return;
+    }
     const silent = fileFilterRef.current !== "local";
     if (!tokenOnlyChange) {
       void loadFiles({ silent });
@@ -1025,6 +1045,7 @@ function ConversationFilesTabPane({
     setPendingTrash(null);
     setError("");
     if (isDesktopLocal) {
+      const seq = ++requestSeq.current;
       try {
         const res = await invoke<WorkspaceFilesListing>("agent_workspace_rpc", {
           method: "workspace_files_list",
@@ -1036,10 +1057,14 @@ function ConversationFilesTabPane({
             skipChildCount: true,
           },
         });
+        if (seq !== requestSeq.current) return;
+        skipNextAutoLoadDirRef.current = res.rootPath;
+        activeLocalDirRef.current = res.rootPath;
         setLocalDirPath(res.rootPath);
         setListing(res);
         setExpandedPaths([]);
         setChildrenByRelPath({});
+        setLoadingDirs({});
         setFocusedRelPath(null);
         setSearchQuery("");
         setSearchResults(null);
@@ -1048,6 +1073,7 @@ function ConversationFilesTabPane({
           recordRecentFolder(res.rootPath);
         }
       } catch (failure) {
+        if (seq !== requestSeq.current) return;
         setError(errorText(failure, globalTr("无法打开该目录。", "Unable to open folder.")));
       }
     }
@@ -1295,29 +1321,40 @@ function ConversationFilesTabPane({
   }, [isDesktopLocal, effectiveLocalDir, focusedRelPath, listing?.entries, childrenByRelPath, loadSubdirChildren]);
 
   const submitInlineCreate = useCallback(async () => {
-    if (!inlineCreate || !effectiveLocalDir) return;
+    if (!inlineCreate || !effectiveLocalDir || inlineSubmittingRef.current) return;
     const rawName = inlineCreate.value.trim();
     if (!rawName) {
       setInlineCreate(null);
       return;
     }
+    inlineSubmittingRef.current = true;
+    const createParent = inlineCreate.parentRelPath;
+    const createKind = inlineCreate.kind;
+    setInlineCreate(null);
     try {
       const res = await invoke<WorkspaceFsCreateResult>("agent_workspace_rpc", {
         method: "workspace_fs_create",
         args: {
           scope: "local",
           rootPath: effectiveLocalDir,
-          parentSubpath: inlineCreate.parentRelPath,
+          parentSubpath: createParent,
           name: rawName,
-          kind: inlineCreate.kind,
+          kind: createKind,
         },
       });
-      setInlineCreate(null);
       setError("");
-      if (inlineCreate.parentRelPath) {
-        await loadSubdirChildren(effectiveLocalDir, inlineCreate.parentRelPath);
-      } else {
+      // Refresh both direct parent and any already-expanded intermediate folders for nested creations like src/utils/a.ts
+      const createdParent = parentRelOf(res.entry.relativePath);
+      const dirsToRefresh = new Set<string>();
+      if (createParent) dirsToRefresh.add(createParent);
+      if (createdParent && expandedPathsRef.current.includes(createdParent)) {
+        dirsToRefresh.add(createdParent);
+      }
+      if (!createParent) {
         await loadFiles({ silent: false, refreshExpanded: false });
+      }
+      if (dirsToRefresh.size > 0) {
+        await Promise.all(Array.from(dirsToRefresh).map((rel) => loadSubdirChildren(effectiveLocalDir, rel)));
       }
       if (res.entry.kind === "file") {
         const target = entryToTarget(res.entry);
@@ -1329,6 +1366,8 @@ function ConversationFilesTabPane({
       }
     } catch (failure) {
       setError(errorText(failure, globalTr("创建失败。", "Failed to create item.")));
+    } finally {
+      inlineSubmittingRef.current = false;
     }
   }, [inlineCreate, effectiveLocalDir, loadSubdirChildren, loadFiles, entryToTarget, isSplitView]);
 
@@ -1354,38 +1393,53 @@ function ConversationFilesTabPane({
   }, [isDesktopLocal, effectiveLocalDir]);
 
   const submitInlineRename = useCallback(async () => {
-    if (!inlineRename || !effectiveLocalDir) return;
+    if (!inlineRename || !effectiveLocalDir || inlineSubmittingRef.current) return;
     const nextName = inlineRename.value.trim();
     if (!nextName) {
       setInlineRename(null);
       return;
     }
+    inlineSubmittingRef.current = true;
+    const targetRel = inlineRename.relativePath;
+    setInlineRename(null);
     try {
       const res = await invoke<WorkspaceFsRenameResult>("agent_workspace_rpc", {
         method: "workspace_fs_rename",
         args: {
           scope: "local",
           rootPath: effectiveLocalDir,
-          relativePath: inlineRename.relativePath,
+          relativePath: targetRel,
           newName: nextName,
         },
       });
-      setInlineRename(null);
       setError("");
 
-      // Update selected target & draft key if active file (or ancestor folder) was renamed
+      // Unconditionally remap all exact and descendant keys in draftsByKey (selected or unselected!)
       const oldRel = res.oldRelativePath;
       const newRel = res.newRelativePath;
+      const oldAbs = joinLocalPath(effectiveLocalDir, oldRel);
+      const newAbs = joinLocalPath(effectiveLocalDir, newRel);
+      setDraftsByKey((prev) => {
+        let changed = false;
+        const next: Record<string, WorkspaceFileDraft> = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (isSamePath(k, oldAbs)) {
+            next[newAbs] = v;
+            changed = true;
+          } else if (isSameOrDescendantPath(k, oldAbs)) {
+            const suffix = k.slice(oldAbs.length);
+            next[`${newAbs}${suffix}`] = v;
+            changed = true;
+          } else {
+            next[k] = v;
+          }
+        }
+        return changed ? next : prev;
+      });
+
+      // Update selected file target if it or an ancestor directory was renamed
       if (selectedFileTarget?.scope === "local" && isSamePath(selectedFileTarget.rootPath, effectiveLocalDir)) {
         if (selectedFileTarget.relativePath === oldRel) {
-          const oldAbs = joinLocalPath(effectiveLocalDir, oldRel);
-          const newAbs = joinLocalPath(effectiveLocalDir, newRel);
-          setDraftsByKey((prev) => {
-            if (!(oldAbs in prev)) return prev;
-            const next = { ...prev, [newAbs]: prev[oldAbs]! };
-            delete next[oldAbs];
-            return next;
-          });
           setSelectedFileTarget({
             ...selectedFileTarget,
             relativePath: newRel,
@@ -1401,19 +1455,41 @@ function ConversationFilesTabPane({
           });
         }
       }
+
+      // Remap expandedPaths AND childrenByRelPath cache keys + descendant entry.relativePath
+      const remapRel = (p: string) => (
+        p === oldRel ? newRel : p.startsWith(`${oldRel}/`) ? `${newRel}${p.slice(oldRel.length)}` : p
+      );
+      const remappedExpanded = expandedPathsRef.current.map(remapRel);
       if (expandedPathsRef.current.some((p) => p === oldRel || p.startsWith(`${oldRel}/`))) {
-        setExpandedPaths((prev) => prev.map((p) => (
-          p === oldRel ? newRel : p.startsWith(`${oldRel}/`) ? `${newRel}${p.slice(oldRel.length)}` : p
-        )));
+        setExpandedPaths(remappedExpanded);
+        setChildrenByRelPath((prev) => {
+          const next: Record<string, WorkspaceFileEntry[]> = {};
+          for (const [dirKey, entries] of Object.entries(prev)) {
+            const nextKey = remapRel(dirKey);
+            next[nextKey] = entries.map((e) => ({
+              ...e,
+              relativePath: remapRel(e.relativePath),
+            }));
+          }
+          return next;
+        });
       }
+
       const parent = parentRelOf(oldRel);
       if (parent) {
         await loadSubdirChildren(effectiveLocalDir, parent);
       } else {
-        await loadFiles({ silent: false });
+        await loadFiles({ silent: false, refreshExpanded: false });
+      }
+      // Also reload the renamed folder itself if expanded
+      if (res.entry.kind === "dir" && remappedExpanded.includes(newRel)) {
+        await loadSubdirChildren(effectiveLocalDir, newRel);
       }
     } catch (failure) {
       setError(errorText(failure, globalTr("重命名失败。", "Failed to rename item.")));
+    } finally {
+      inlineSubmittingRef.current = false;
     }
   }, [inlineRename, effectiveLocalDir, selectedFileTarget, loadSubdirChildren, loadFiles]);
 
@@ -1525,6 +1601,14 @@ function ConversationFilesTabPane({
     }
     if (e?.currentTarget.hasPointerCapture(e.pointerId)) {
       e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+  }, []);
+
+  useEffect(() => () => {
+    if (splitDragRef.current) {
+      splitDragRef.current = null;
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
     }
   }, []);
 
@@ -2745,22 +2829,29 @@ function ConversationFilesTabPane({
     return (
       <WorkspaceFileEditor
         target={selectedFileTarget}
+        fileKey={key}
         compact={opts.compact}
         writable={isDesktopLocal}
         draft={draftsByKey[key] ?? null}
-        onDraftChange={(nextDraft) => {
+        onDraftChange={(nextDraft, explicitKey) => {
+          const k = explicitKey ?? key;
           setDraftsByKey((prev) => {
             if (!nextDraft) {
-              if (!(key in prev)) return prev;
+              if (!(k in prev)) return prev;
               const copy = { ...prev };
-              delete copy[key];
+              delete copy[k];
               return copy;
             }
-            return { ...prev, [key]: nextDraft };
+            return { ...prev, [k]: nextDraft };
           });
         }}
-        onSaved={(saved) => {
-          setSelectedFileTarget((curr) => (curr ? { ...curr, size: saved.size, updatedAt: saved.updatedAt } : curr));
+        onSaved={(saved, explicitKey) => {
+          const k = explicitKey ?? key;
+          setSelectedFileTarget((curr) => (
+            curr && fileDraftKey(curr) === k
+              ? { ...curr, size: saved.size, updatedAt: saved.updatedAt }
+              : curr
+          ));
         }}
         leadingAction={leading}
         scrollScopeKey={tabScrollScopeKey}

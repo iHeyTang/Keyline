@@ -1155,6 +1155,16 @@
   overflow: visible;
 }
 
+/* Keep backdrop glyph metrics 1:1 with the transparent textarea so caret never drifts */
+.kfe-code-backdrop .kl-tok-kw,
+.kfe-code-backdrop .kl-tok-diff-hunk {
+  font-weight: inherit;
+}
+
+.kfe-code-backdrop .kl-tok-comment {
+  font-style: normal;
+}
+
 .kfe-code-textarea {
   width: 100%;
   height: 100%;
@@ -1303,9 +1313,50 @@
     color: #60a5fa;
   }
 
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="code"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="html"] {
+    color: #818cf8;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="markdown"] {
+    color: #38bdf8;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="image"] {
+    color: #34d399;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="video"] {
+    color: #60a5fa;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="audio"] {
+    color: #a78bfa;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="pdf"] {
+    color: #f87171;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="zip"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="archive"] {
+    color: #fbbf24;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="csv"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-tree-icon[data-kind="spreadsheet"] {
+    color: #2dd4bf;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-context-item[data-danger="true"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-icon-btn[data-error="true"],
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-error-banner,
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-error-inline {
     color: #fca5a5;
+  }
+
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-status-warn {
+    color: #fbbf24;
   }
 
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .kfe-status-saved {
@@ -1323,9 +1374,50 @@
   color: #60a5fa;
 }
 
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="code"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="html"] {
+  color: #818cf8;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="markdown"] {
+  color: #38bdf8;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="image"] {
+  color: #34d399;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="video"] {
+  color: #60a5fa;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="audio"] {
+  color: #a78bfa;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="pdf"] {
+  color: #f87171;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="zip"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="archive"] {
+  color: #fbbf24;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="csv"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-tree-icon[data-kind="spreadsheet"] {
+  color: #2dd4bf;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-context-item[data-danger="true"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-icon-btn[data-error="true"],
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-error-banner,
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-error-inline {
   color: #fca5a5;
+}
+
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-status-warn {
+  color: #fbbf24;
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .kfe-status-saved {

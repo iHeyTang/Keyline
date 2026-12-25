@@ -179,6 +179,8 @@ test("free directory navigation helpers build POSIX and Windows breadcrumbs and 
 
   assert.equal(isSameOrDescendantPath("/Users/demo/repo/src", "/Users/demo/repo"), true);
   assert.equal(isSameOrDescendantPath("/Users/demo/repo-other", "/Users/demo/repo"), false);
+  assert.equal(isSameOrDescendantPath("/etc", "/"), true);
+  assert.equal(isSamePath("/", "/"), true);
   assert.equal(isSamePath("C:\\Users\\Alice\\", "c:/users/alice"), true);
   assert.equal(joinLocalPath("/Users/demo/repo", "src/app.ts"), "/Users/demo/repo/src/app.ts");
   assert.equal(joinLocalPath("C:\\Repo", "src/app.ts"), "C:\\Repo\\src\\app.ts");
