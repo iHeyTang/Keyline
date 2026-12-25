@@ -18,7 +18,9 @@ import {
 } from "./auto-router.ts";
 import { AgentEngine } from "./engine.ts";
 import { piBudget } from "./pi-policy.ts";
-import { KEYLINE_RUNTIME, KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
+import { KEYLINE_RUNTIME, KEYLINE_RUNTIME_ID, runtimeEngineKey } from "./runtime-catalog.ts";
+import { draftPartnerLocally } from "./partner-architect.ts";
+import { PartnerCreationService } from "./partner-creation.ts";
 import { AgentStore } from "./store.ts";
 
 const keylineProvider = {
@@ -254,6 +256,116 @@ test("normalizeEngineAutoPolicy & canDeepRetryRun behave consistently", () => {
     provider: keylineProvider,
     routing: { mode: "auto", tier: "fast" },
   }), false);
+  // Failed / stopped / legacy (no routing) / normal fixed runs must NOT spam Deep Retry
+  assert.equal(canDeepRetryRun({
+    status: "failed",
+    provider: keylineProvider,
+    routing: { mode: "auto", tier: "fast" },
+  }), false);
+  assert.equal(canDeepRetryRun({
+    status: "completed",
+    provider: keylineProvider,
+  }), false);
+  assert.equal(canDeepRetryRun({
+    status: "completed",
+    provider: codexProvider,
+    routing: { mode: "fixed", reasoningEffort: "medium", effortSource: "manual" },
+  }), false);
+  assert.equal(canDeepRetryRun({
+    status: "completed",
+    provider: codexProvider,
+    routing: { mode: "fixed", reasoningEffort: "low", effortSource: "manual" },
+  }), true);
+});
+
+test("Cold-start Claude & Gemini default tier plans work without live catalog", () => {
+  const coldClaude = buildDefaultEngineTierPlan({ provider: claudeProvider });
+  assert.equal(coldClaude.tiers.fast.model, "sonnet");
+  assert.equal(coldClaude.tiers.fast.reasoningEffort, "low");
+  assert.equal(coldClaude.tiers.standard.model, "sonnet");
+  assert.equal(coldClaude.tiers.standard.reasoningEffort, "medium");
+  assert.equal(coldClaude.tiers.deep.model, "opus");
+  assert.equal(coldClaude.tiers.deep.reasoningEffort, "high");
+  assert.equal(coldClaude.quickModeTarget?.model, "haiku");
+
+  const geminiProvider = {
+    id: "rt:gemini",
+    name: "Gemini CLI",
+    kind: "cli_process",
+    preset: "gemini",
+    command: "gemini",
+    config: {},
+    available: true,
+    createdAt: 0,
+    updatedAt: 0,
+  };
+  const coldGemini = buildDefaultEngineTierPlan({ provider: geminiProvider });
+  assert.equal(coldGemini.tiers.fast.model, "gemini-2.5-flash");
+  assert.equal(coldGemini.tiers.deep.model, "gemini-2.5-pro");
+});
+
+test("Direct chat uses 5m KV-cache stickiness with standalone simple topic-switch breakout, while Matter keeps 30m full stickiness", () => {
+  const tracker = new StickyTierTracker();
+  const directKey = stickyTierScopeKey({ channelId: "c-direct", agentId: "a1", providerId: "rt:codex" });
+  const matterKey = stickyTierScopeKey({ channelId: "c-direct", agentId: "a1", taskScope: "task-1", providerId: "rt:codex" });
+  const t0 = 10_000;
+  tracker.record(directKey, "deep", t0, 5 * 60_000);
+  tracker.record(matterKey, "deep", t0, 30 * 60_000);
+
+  // 2 minutes later in Direct Chat: explicit standalone translation breaks out to fast
+  const topicSwitch = resolveAutoRouteForTurn({
+    agent: { runtimeProviderId: "rt:codex", runtimeOverride: { modelMode: "auto" } },
+    provider: codexProvider,
+    engineKey: "preset:codex",
+    prompt: "翻译成英文：今天天气真好",
+    stickyTracker: tracker,
+    stickyScopeKey: directKey,
+    isTaskScope: false,
+    now: t0 + 2 * 60_000,
+  });
+  assert.equal(topicSwitch.tier, "fast");
+  assert.equal(topicSwitch.routing.stickyApplied, undefined);
+
+  // 2 minutes later in Direct Chat: continuation followup stays deep
+  const followup = resolveAutoRouteForTurn({
+    agent: { runtimeProviderId: "rt:codex", runtimeOverride: { modelMode: "auto" } },
+    provider: codexProvider,
+    engineKey: "preset:codex",
+    prompt: "不对，换方案B继续改一下",
+    stickyTracker: tracker,
+    stickyScopeKey: directKey,
+    isTaskScope: false,
+    now: t0 + 2 * 60_000,
+  });
+  assert.equal(followup.tier, "deep");
+  assert.equal(followup.routing.stickyApplied, true);
+
+  // 6 minutes later in Direct Chat: 5m TTL expired -> drops back to fast
+  const afterDirectTtl = resolveAutoRouteForTurn({
+    agent: { runtimeProviderId: "rt:codex", runtimeOverride: { modelMode: "auto" } },
+    provider: codexProvider,
+    engineKey: "preset:codex",
+    prompt: "继续润色一下这句话",
+    stickyTracker: tracker,
+    stickyScopeKey: directKey,
+    isTaskScope: false,
+    now: t0 + 6 * 60_000,
+  });
+  assert.equal(afterDirectTtl.tier, "fast");
+
+  // 15 minutes later in Matter scope: still sticky (30m TTL) even for simple prompt
+  const matterStillSticky = resolveAutoRouteForTurn({
+    agent: { runtimeProviderId: "rt:codex", runtimeOverride: { modelMode: "auto" } },
+    provider: codexProvider,
+    engineKey: "preset:codex",
+    prompt: "翻译成英文：今天天气真好",
+    stickyTracker: tracker,
+    stickyScopeKey: matterKey,
+    isTaskScope: true,
+    now: t0 + 15 * 60_000,
+  });
+  assert.equal(matterStillSticky.tier, "deep");
+  assert.equal(matterStillSticky.routing.stickyApplied, true);
 });
 
 async function waitForRunComplete(engine, channelId, runId, timeoutMs = 5_000) {
@@ -381,4 +493,163 @@ test("AgentEngine persists engine autoPolicy, records Run.routing provenance, an
   const followups = store.background.listFollowupsForMatter(matter.id);
   assert.ok(followups.length >= 1);
   assert.equal(followups[0].reasoningEffort, "xhigh");
+});
+
+test("Cross-engine failover isolates primary Auto reasoningEffort and routing metadata", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-auto-failover-"));
+  const store = new AgentStore(dir);
+  const attempts = [];
+  const engine = new AgentEngine(store, async () => ({ output: null }), () => {});
+  engine.adapterFor = () => ({
+    kind: "cli_process",
+    probe: async () => ({ available: true }),
+    run: async (request, emit) => {
+      attempts.push({
+        providerId: request.provider.id,
+        reasoningEffort: request.reasoningEffort,
+      });
+      if (request.provider.id === "rt:codex") {
+        emit({ type: "rate_limit", windows: [], limitReached: true, message: "HTTP 429 rate limit exceeded" });
+        emit({ type: "failed", error: "HTTP 429 rate limit exceeded" });
+        return;
+      }
+      emit({ type: "text_delta", text: "backup ok" });
+      emit({ type: "completed", finalText: "backup ok" });
+    },
+  });
+  t.after(() => {
+    engine.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const codex = store.workspace.upsertProvider({
+    id: "rt:codex",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: "codex",
+    config: {},
+    available: true,
+  });
+  const backup = store.workspace.upsertProvider({
+    id: "rt:backup",
+    name: "Backup Custom CLI",
+    kind: "cli_process",
+    preset: "custom",
+    command: "backup-cli",
+    config: {},
+    available: true,
+  });
+  await engine.handle("runtime_pool_settings_update", {
+    engineKey: runtimeEngineKey(codex),
+    failoverPolicy: {
+      backupEngineKeys: [runtimeEngineKey(backup)],
+    },
+  });
+  const agent = store.workspace.upsertAgent({
+    name: "故障转移测试伙伴",
+    runtimeProviderId: "rt:codex",
+    runtimeOverride: { modelMode: "auto" },
+  });
+  const channel = store.workspace.createChannel({
+    kind: "direct",
+    title: "Failover 测试",
+    primaryAgentId: agent.id,
+  });
+
+  const receipt = await engine.handle("send", {
+    requestId: "auto-failover-1",
+    text: "帮我翻译成英文：你好",
+    channelId: channel.id,
+    agentId: agent.id,
+  });
+  const run = await waitForRunComplete(engine, channel.id, receipt.runId);
+  assert.equal(run.status, "completed", `run failed: ${run.error}; attempts=${JSON.stringify(attempts)}`);
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].providerId, "rt:codex");
+  assert.equal(attempts[0].reasoningEffort, "low");
+  assert.equal(attempts[1].providerId, "rt:backup");
+  // Backup custom engine does not support reasoningEffort and is a different engine -> must NOT inherit Codex's Auto effort
+  assert.equal(attempts[1].reasoningEffort, undefined);
+  assert.equal(run.runtimeProviderId, "rt:backup");
+  assert.equal(run.routing, undefined);
+});
+
+test("PartnerCreationManager sanitizes __auto__ sentinel and persists modelMode cleanly", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "keyline-pc-auto-"));
+  const store = new AgentStore(dir);
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  store.workspace.upsertProvider({
+    id: "rt:codex",
+    name: "Codex CLI",
+    kind: "cli_process",
+    preset: "codex",
+    command: "codex",
+    config: {},
+    available: true,
+  });
+  const org = store.workspace.listOrganizations()[0] ?? store.workspace.upsertOrganization({
+    name: "测试组织",
+    slug: "test-org",
+  });
+  const channel = store.workspace.listChannels()[0] ?? store.workspace.createChannel({
+    orgId: org.id,
+    kind: "direct",
+    title: "建伙伴测试",
+  });
+  let checkedModel = "UNSET";
+  const savedAgents = [];
+  const mgr = new PartnerCreationService({
+    store,
+    publish: () => {},
+    saved: (agent) => savedAgents.push(agent),
+    checkRuntime: async (_id, model) => {
+      checkedModel = model;
+      return {};
+    },
+    generate: async () => ({ text: null }),
+  });
+
+  const localDraft = draftPartnerLocally("帮我建一个测试伙伴", [], []);
+  const task = store.background.createPartnerCreationTask({
+    requestId: "pc-auto-sanitize",
+    orgId: org.id,
+    title: "创建伙伴",
+    text: "帮我建一个测试伙伴",
+    channelId: channel.id,
+    taskKind: "matter",
+  }, Date.now(), {
+    phase: "draft",
+    revision: 1,
+    startedAt: Date.now(),
+    runtimeProviderId: "rt:codex",
+    isFirstPartner: true,
+    draft: localDraft,
+  });
+
+  // Even if a legacy caller passes "__auto__" directly as `model`, backend must sanitize it to modelMode: "auto"
+  await mgr.action({
+    taskId: task.id,
+    revision: 1,
+    action: "update",
+    runtimeProviderId: "rt:codex",
+    model: "__auto__",
+  });
+  assert.equal(checkedModel, undefined);
+  const updated = store.background.task(task.id).partnerCreation;
+  assert.equal(updated?.model, undefined);
+  assert.equal(updated?.modelMode, "auto");
+
+  await mgr.action({
+    taskId: task.id,
+    revision: updated.revision,
+    action: "confirm",
+  });
+  assert.equal(savedAgents.length, 1);
+  assert.equal(savedAgents[0].runtimeOverride?.model, undefined);
+  assert.equal(savedAgents[0].runtimeOverride?.modelMode, "auto");
 });

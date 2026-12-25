@@ -2510,6 +2510,7 @@ export interface PartnerCreationState {
   finishedAt?: number;
   runtimeProviderId?: string;
   model?: string;
+  modelMode?: RuntimeModelMode;
   pinProviderSlot?: boolean;
   runtimeSource?: "explicit" | "manual" | "recommended";
   generatorName?: string;
@@ -2531,6 +2532,7 @@ export interface PartnerCreationAction {
   draft?: Partial<PartnerArchitectDraft>;
   runtimeProviderId?: string;
   model?: string;
+  modelMode?: RuntimeModelMode;
   pinProviderSlot?: boolean;
   instruction?: string;
 }

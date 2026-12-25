@@ -10766,9 +10766,12 @@ export class AgentEngine {
         routedReasoningEffort: undefined as ReasoningEffortLevel | undefined,
         tier: undefined as AutoRoutingTier | undefined,
         stickyScopeKey: undefined as string | undefined,
+        primaryEngineKey: undefined as string | undefined,
+        isTaskScope: Boolean(params.taskScope),
       };
     }
     const engineKey = runtimeEngineKey(provider);
+    const isTaskScope = Boolean(params.taskScope);
     const catalog = provider.id === KEYLINE_RUNTIME_ID
       ? (this.keylineAI.currentCatalog() ?? this.knownModelCatalogByProviderId.get(provider.id))
       : this.knownModelCatalogByProviderId.get(provider.id);
@@ -10799,6 +10802,7 @@ export class AgentEngine {
       escalatedFromRunId: params.escalatedFromRunId,
       stickyTracker: scopeKey ? this.stickyTiers : undefined,
       stickyScopeKey: scopeKey,
+      isTaskScope,
     });
     const effectiveAgent: AgentProfile = decision.model
       ? {
@@ -10815,6 +10819,8 @@ export class AgentEngine {
       routedReasoningEffort: decision.reasoningEffort,
       tier: decision.tier,
       stickyScopeKey: scopeKey,
+      primaryEngineKey: engineKey,
+      isTaskScope,
     };
   }
 
@@ -15042,6 +15048,8 @@ export class AgentEngine {
       let autoReasoningEffort: ReasoningEffortLevel | undefined;
       let autoTier: AutoRoutingTier | undefined;
       let stickyScopeKey: string | undefined;
+      let autoPrimaryEngineKey: string | undefined;
+      let autoIsTaskScope = false;
       try {
         const taskReqId = this.store.background.getTaskRequestId(task.id);
         const freshContext = usesTemporaryMatterSession(task.taskKind, taskReqId);
@@ -15056,7 +15064,7 @@ export class AgentEngine {
           channelId,
           taskScope: taskSessionScope,
           prompt: scheduledText,
-          attachmentCount: attachments.length,
+          attachmentCount: attachments?.length ?? 0,
           hasCodeWorkspace: Boolean(task.projectId || rootTaskForAuto?.projectId || task.workspacePath || rootTaskForAuto?.workspacePath || agent.defaultCwd),
           readOnly: (task.executionSafetyMode ?? rootTaskForAuto?.executionSafetyMode ?? agent.executionSafetyMode) === "readonly",
           taskKind: task.taskKind,
@@ -15069,6 +15077,8 @@ export class AgentEngine {
         autoReasoningEffort = autoPrepared.routedReasoningEffort;
         autoTier = autoPrepared.tier;
         stickyScopeKey = autoPrepared.stickyScopeKey;
+        autoPrimaryEngineKey = autoPrepared.primaryEngineKey;
+        autoIsTaskScope = autoPrepared.isTaskScope;
         const stickySession = freshContext
           ? undefined
           : this.store.workspace.getActiveSession(channelId, agent.id, taskSessionScope);
@@ -15109,6 +15119,8 @@ export class AgentEngine {
           autoReasoningEffort,
           autoTier,
           stickyScopeKey,
+          autoPrimaryEngineKey,
+          autoIsTaskScope,
         });
       } catch (error) {
         this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
@@ -15182,6 +15194,8 @@ export class AgentEngine {
         autoReasoningEffort: autoPrepared.routedReasoningEffort,
         autoTier: autoPrepared.tier,
         stickyScopeKey: autoPrepared.stickyScopeKey,
+        autoPrimaryEngineKey: autoPrepared.primaryEngineKey,
+        autoIsTaskScope: autoPrepared.isTaskScope,
       },
     );
   }
@@ -17277,16 +17291,20 @@ export class AgentEngine {
       autoReasoningEffort?: ReasoningEffortLevel;
       autoTier?: AutoRoutingTier;
       stickyScopeKey?: string;
+      autoPrimaryEngineKey?: string;
+      autoIsTaskScope?: boolean;
     },
   ) {
     const submission = this.store.begin(request, request.text, backgroundTaskId);
     const abort = new AbortController();
+    const initialSameEngine = !failoverOptions?.autoPrimaryEngineKey
+      || runtimeEngineKey(provider) === failoverOptions.autoPrimaryEngineKey;
     const active: ActiveRun = {
       id: submission.id, assistantId: submission.assistantId,
       channelId: submission.channelId, agentId: submission.agentId,
       runtimeProviderId: provider.id,
       ...(failoverOptions?.targetChain?.[0]?.model ? { runtimeModel: failoverOptions.targetChain[0].model } : {}),
-      ...(failoverOptions?.autoRouting ? { routing: failoverOptions.autoRouting } : {}),
+      ...(initialSameEngine && failoverOptions?.autoRouting ? { routing: failoverOptions.autoRouting } : {}),
       phase: "thinking", startedAt: submission.at, stopRequested: false, backgroundTaskId,
       externalAbort: abort,
       scheduleOutput: failoverOptions?.scheduleOutput,
@@ -17318,6 +17336,8 @@ export class AgentEngine {
           reasoningEffort: failoverOptions?.autoReasoningEffort,
           tier: failoverOptions?.autoTier,
           stickyScopeKey: failoverOptions?.stickyScopeKey,
+          primaryEngineKey: failoverOptions?.autoPrimaryEngineKey,
+          isTaskScope: failoverOptions?.autoIsTaskScope,
         },
       );
     });
@@ -17339,6 +17359,8 @@ export class AgentEngine {
       reasoningEffort?: ReasoningEffortLevel;
       tier?: AutoRoutingTier;
       stickyScopeKey?: string;
+      primaryEngineKey?: string;
+      isTaskScope?: boolean;
     },
   ) {
     const runId = submission.id;
@@ -17678,11 +17700,13 @@ export class AgentEngine {
       const { model: configuredModel } = resolveRuntimeAttempt(currentAgent, initialTarget, boundProvider, poolSettings);
       activeModel = configuredModel;
 
+      const initialSameEngineAsAuto = !autoMeta?.primaryEngineKey
+        || runtimeEngineKey(provider) === autoMeta.primaryEngineKey;
       this.store.event(runId, "started", {
         provider: provider.id,
         runtimeKind: provider.kind,
         ...(configuredModel ? { model: configuredModel } : {}),
-        ...(autoMeta?.routing ? { routing: autoMeta.routing } : {}),
+        ...(initialSameEngineAsAuto && autoMeta?.routing ? { routing: autoMeta.routing } : {}),
         cwd: executionWorkspace.cwd,
       });
 
@@ -18052,14 +18076,20 @@ export class AgentEngine {
         activeModel = attemptConfiguredModel;
         active.runtimeProviderId = currentProvider.id;
         active.runtimeModel = attemptConfiguredModel;
+        const attemptSameEngineAsAuto = !autoMeta?.primaryEngineKey
+          || runtimeEngineKey(currentProvider) === autoMeta.primaryEngineKey;
         if (currentProvider.id !== lastRecordedProviderId || attemptConfiguredModel !== lastRecordedModel) {
           const providerChanged = currentProvider.id !== lastRecordedProviderId;
           lastRecordedProviderId = currentProvider.id;
           lastRecordedModel = attemptConfiguredModel;
+          if (!attemptSameEngineAsAuto) {
+            active.routing = undefined;
+          }
           this.store.event(runId, "started", {
             provider: currentProvider.id,
             runtimeKind: currentProvider.kind,
             ...(attemptConfiguredModel ? { model: attemptConfiguredModel } : {}),
+            ...(attemptSameEngineAsAuto && autoMeta?.routing ? { routing: autoMeta.routing } : {}),
             cwd: executionWorkspace.cwd,
           });
           if (attemptConfiguredModel) {
@@ -18106,14 +18136,16 @@ export class AgentEngine {
           && (!executionWorkspace.backendId || executionWorkspace.backendId === LOCAL_EXECUTION_BACKEND_ID);
         const automated = Boolean(task?.automationSource || rootTaskEarly?.automationSource || task?.scheduleId || rootTaskEarly?.scheduleId);
         const localInteractiveWorkspace = localOwner && !automated;
-        const effectiveReasoningEffort = normalizeReasoningEffort(
-          request.reasoningEffort
-            ?? task?.reasoningEffort
-            ?? rootTaskEarly?.reasoningEffort
-            ?? autoMeta?.reasoningEffort
-            ?? readAgentReasoningEffort(attemptAgent)
-            ?? (currentProvider.config as Record<string, unknown> | undefined)?.reasoningEffort,
-        );
+        const effectiveReasoningEffort = hostProfile.supportsReasoningEffort
+          ? normalizeReasoningEffort(
+              request.reasoningEffort
+                ?? task?.reasoningEffort
+                ?? rootTaskEarly?.reasoningEffort
+                ?? (attemptSameEngineAsAuto ? autoMeta?.reasoningEffort : undefined)
+                ?? (attemptSameEngineAsAuto ? readAgentReasoningEffort(attemptAgent) : undefined)
+                ?? (currentProvider.config as Record<string, unknown> | undefined)?.reasoningEffort,
+            )
+          : undefined;
         const turnHints: string[] = [];
         let loadResumeFallbackContext: (() => string | undefined) | undefined;
         let resumedPrompt: string | undefined;
@@ -19025,8 +19057,15 @@ export class AgentEngine {
         submission, request.text, finalText, failure ? [failure] : [],
         [...submission.artifacts, ...this.store.runArtifacts(runId)], [`${activeProvider.kind}: ${status}`]));
       this.store.finish(runId, status, failure, groupContext);
-      if (status === "completed" && autoMeta?.stickyScopeKey && autoMeta?.tier) {
-        this.stickyTiers.record(autoMeta.stickyScopeKey, autoMeta.tier);
+      const completedOnAutoEngine = !autoMeta?.primaryEngineKey
+        || runtimeEngineKey(activeProvider) === autoMeta.primaryEngineKey;
+      if (status === "completed" && completedOnAutoEngine && autoMeta?.stickyScopeKey && autoMeta?.tier) {
+        this.stickyTiers.record(
+          autoMeta.stickyScopeKey,
+          autoMeta.tier,
+          Date.now(),
+          autoMeta.isTaskScope ? 30 * 60_000 : 5 * 60_000,
+        );
       }
       this.markWorkspaceSyncDirty();
       try {
@@ -20761,7 +20800,23 @@ export class AgentEngine {
     }
 
     try {
-      const { chain: providerChain, targets: targetChain, preflightSwitch } = this.resolveExternalProviderChain(agent, task.runtimeProviderId);
+      const autoPrepared = this.prepareAutoRoutedRun({
+        agent,
+        overrideProviderId: task.runtimeProviderId,
+        channelId,
+        taskScope: task.rootTaskId ?? task.id,
+        prompt: finalPrompt,
+        attachmentCount: attachments?.length ?? 0,
+        hasCodeWorkspace: Boolean(task.projectId || task.workspacePath || agent.defaultCwd),
+        readOnly: (task.executionSafetyMode ?? agent.executionSafetyMode) === "readonly",
+        taskKind: task.taskKind,
+        explicitReasoningEffort: task.reasoningEffort,
+        freshContext: true,
+      });
+      const { chain: providerChain, targets: targetChain, preflightSwitch } = this.resolveExternalProviderChain(
+        autoPrepared.effectiveAgent,
+        task.runtimeProviderId,
+      );
       this.startExternalRun({
         requestId: `background:${task.id}:${crypto.randomUUID()}`,
         text: finalPrompt,
@@ -20770,7 +20825,18 @@ export class AgentEngine {
         channelId,
         agentId: agent.id,
         executionSafetyMode: task.executionSafetyMode ?? DEFAULT_EXECUTION_SAFETY_MODE,
-      }, agent, providerChain[0]!, task.id, { providerChain, targetChain, preflightSwitch, scheduleOutput });
+      }, autoPrepared.effectiveAgent, providerChain[0]!, task.id, {
+        providerChain,
+        targetChain,
+        preflightSwitch,
+        scheduleOutput,
+        autoRouting: autoPrepared.routing,
+        autoReasoningEffort: autoPrepared.routedReasoningEffort,
+        autoTier: autoPrepared.tier,
+        stickyScopeKey: autoPrepared.stickyScopeKey,
+        autoPrimaryEngineKey: autoPrepared.primaryEngineKey,
+        autoIsTaskScope: autoPrepared.isTaskScope,
+      });
     } catch (error) {
       this.store.failQueuedBackgroundTask(task.id, errorMessage(error));
       this.handleAutomationTaskFinished(task.id, "failed", errorMessage(error));

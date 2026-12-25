@@ -351,7 +351,10 @@ export function buildTurnDetails(input: TurnDetailsInput): TurnDetailsViewModel 
     : input.routing?.mode === "auto"
       ? (tierText ? tr("自动 · {tier}档", "Auto · {tier}", { tier: tierText }) : tr("自动", "Auto"))
       : undefined;
-  const routingReason = input.routing?.reasonLabel?.trim() || undefined;
+  const rawRoutingReason = input.routing?.reasonLabel?.trim() || undefined;
+  const routingReason = rawRoutingReason && rawRoutingReason !== routingLabel
+    ? rawRoutingReason
+    : undefined;
   const effortLabel = formatEffortLabel(input.routing?.reasoningEffort, input.routing?.effortSource);
   const inlineBadgeLabel = formatRunInlineRoutingBadge({
     routing: input.routing,

@@ -358,6 +358,7 @@ function timeline(events: ActivityEvent[]) {
   const resetProviderModel = (nextProvider: string | undefined) => {
     if (nextProvider && runtimeProviderId && nextProvider !== runtimeProviderId) {
       runtimeModel = undefined;
+      routing = undefined;
       if (usage?.model) {
         const { model: _staleModel, ...rest } = usage;
         usage = Object.keys(rest).length > 0 ? rest : undefined;

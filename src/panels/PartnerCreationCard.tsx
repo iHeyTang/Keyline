@@ -19,7 +19,7 @@ import { PartnerAvatar } from "./PartnerAvatar";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeEngineModelField } from "./RuntimeModelSelect";
 import { randomizePartnerMofli, resolvePartnerMofliConfig } from "./mofli-partner";
-import { providerDisplayLabel } from "./runtime-provider-picker";
+import { AUTO_MODEL_UI_VALUE, providerDisplayLabel } from "./runtime-provider-picker";
 import "./styles/partner-creation.css";
 
 interface PartnerCreationCardProps {
@@ -187,7 +187,9 @@ function CreationRevision({
   const provider = providers.find((p) => p.id === runtimeProviderId);
   const engine = runtimeName(state, provider);
   const builtin = runtimeProviderId === KEYLINE_RUNTIME_ID;
-  const model = state.model || tr("默认模型", "Default model");
+  const isAutoModel = !state.model && (state.modelMode === "auto" || (!state.modelMode && builtin));
+  const pickerModelId = state.model || (isAutoModel ? AUTO_MODEL_UI_VALUE : "");
+  const model = state.model || (isAutoModel ? tr("自动", "Auto") : tr("默认模型", "Default model"));
   const origin = state.runtimeSource === "explicit" ? tr("按你的要求", "As requested")
     : state.runtimeSource === "manual" ? tr("手动选择", "Your selection") : tr("推荐", "Suggested");
   const saving = phase === "saving" || pending === "confirm";
@@ -271,11 +273,22 @@ function CreationRevision({
               <RuntimeEngineModelField
                 providers={providers}
                 providerId={runtimeProviderId ?? ""}
-                modelId={state.model ?? ""}
+                modelId={pickerModelId}
                 pinProviderSlot={state.pinProviderSlot}
                 onDiscoverCli={onDiscoverRuntimes}
                 onStaleModel={setStaleModel}
-                onChange={(runtimeProviderId, model, pinProviderSlot) => void send({ action: "update", runtimeProviderId, model, pinProviderSlot })}
+                onChange={(nextProviderId, nextModel, nextPinProviderSlot) => {
+                  const isAuto = nextModel === AUTO_MODEL_UI_VALUE;
+                  const cleanModel = isAuto ? "" : nextModel.trim();
+                  const modelMode = isAuto ? "auto" : (cleanModel ? "fixed" : "default");
+                  void send({
+                    action: "update",
+                    runtimeProviderId: nextProviderId,
+                    model: cleanModel,
+                    modelMode,
+                    pinProviderSlot: nextPinProviderSlot,
+                  });
+                }}
               />
             ) : (
               <span className="pc-readonly">

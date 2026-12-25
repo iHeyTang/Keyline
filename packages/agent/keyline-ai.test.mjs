@@ -392,3 +392,42 @@ test("prepaid pay-as-you-go AI status exposes balance and optional free trial ev
   assert.equal(empty.freeAllowance.enabled, false);
   assert.equal(empty.windows[0].status, "limit_reached");
 });
+
+test("KeylineAiAdapter retains currentAutoTiers and currentCatalog across quota cache expiration and clears on reset", async t => {
+  const payload = {
+    enabled: true,
+    model: "deepseek-flash",
+    models: [
+      { id: "deepseek-flash", displayName: "DeepSeek Flash", supportsImages: true, supportsReasoning: true },
+      { id: "deepseek-v4-pro", displayName: "DeepSeek V4 Pro", supportsImages: true, supportsReasoning: true },
+    ],
+    autoTiers: { fast: "deepseek-flash", standard: "deepseek-flash", deep: "deepseek-v4-pro" },
+    limitTokens: 1_000_000,
+    usedTokens: 0,
+    remainingTokens: 1_000_000,
+    resetsAt: Date.now() + 86_400_000,
+  };
+  const cloud = await signedIn(t, async () => Response.json(payload));
+  const ai = new KeylineAiAdapter(cloud);
+  await ai.auth(true);
+  assert.deepEqual(ai.currentAutoTiers(), {
+    fast: "deepseek-flash",
+    standard: "deepseek-flash",
+    deep: "deepseek-v4-pro",
+  });
+  assert.equal(ai.currentCatalog()?.models.length, 2);
+
+  // Simulate post-run quota cache clear (`finally { this.cached = undefined }`)
+  ai.cached = undefined;
+  assert.deepEqual(ai.currentAutoTiers(), {
+    fast: "deepseek-flash",
+    standard: "deepseek-flash",
+    deep: "deepseek-v4-pro",
+  });
+  assert.equal(ai.currentCatalog()?.configuredDefault, "deepseek-flash");
+
+  // Explicit reset (sign-out / account switch) clears retained catalog
+  ai.reset();
+  assert.equal(ai.currentAutoTiers(), undefined);
+  assert.equal(ai.currentCatalog(), undefined);
+});

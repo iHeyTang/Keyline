@@ -16,12 +16,17 @@ import {
   type RuntimeProviderRecord,
   type TaskKind,
 } from "./protocol.ts";
-import { findRuntimeCatalogEntry, KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
+import {
+  findRuntimeCatalogEntry,
+  GEMINI_CLI_FALLBACK_MODELS,
+  KEYLINE_RUNTIME_ID,
+} from "./runtime-catalog.ts";
 
 export const AUTO_ROUTING_TIERS: readonly AutoRoutingTier[] = ["fast", "standard", "deep"] as const;
 export const AUTO_CAPABLE_PRESETS = new Set(["keyline", "codex", "claude", "agy", "gemini"]);
 export const REASONING_EFFORT_PRESETS = new Set(["keyline", "codex", "claude", "agy"]);
-const DEFAULT_STICKY_TTL_MS = 30 * 60_000;
+const DEFAULT_MATTER_STICKY_TTL_MS = 30 * 60_000;
+const DEFAULT_DIRECT_STICKY_TTL_MS = 5 * 60_000;
 const MAX_STICKY_ENTRIES = 512;
 
 const TIER_RANK: Record<AutoRoutingTier, number> = {
@@ -35,6 +40,7 @@ const RESEARCH_COMPLEX_PATTERN = /(交叉验证|逐[个页项]核|多站点|逐�
 const CODING_PATTERN = /(代码|源码|仓库|修复|调试|实现|编写|补丁|单元测试|单测|回归测试|报错|编译|构建|类型错误|排查|接口|堆栈|异常|性能|日志|bug|fix|debug|implement|patch|apply_patch|edit_file|read_file|typescript|javascript|python|rust|golang|git\s|npm\s|cargo\s|pytest|vitest|issue\b|pr\b|500\b|404\b|stack\s*trace|exception)/i;
 const OFFICE_OR_WEB_PATTERN = /(文档|表格|汇总|工作簿|报告|汇报|幻灯片|演示稿|PPT|PDF|Word|Excel|docx|xlsx|网页|网站|浏览器|https?:)/i;
 const SIMPLE_PATTERN = /(翻译|润色|摘要|总结|格式化|提取|分类|改写|拼写|简报|日报|巡检|提醒|解释一下|是什么|啥意思|什么意思|帮我改一下语气|纠错|summarize|translate|format|extract|classify|proofread|triage|status check|headline|rewrite|polish|what is\b)/i;
+const CONTINUATION_PATTERN = /(继续|接着|上面|刚才|刚刚|前面|这个|那个|这句|这段|这篇|这份|那段|不对|错了|改一下|改回|再试|换个|换一种|换方案|展开|详细说说|为什么|怎么改|具体|再看|上一步|刚才那个|follow\s*up|continue|above|previous|instead|that one|this one|fix it|try again|elaborate|why did)/i;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
@@ -332,7 +338,7 @@ export class StickyTierTracker {
     now = Date.now(),
     opts?: { forceReset?: boolean; ttlMs?: number },
   ): { tier: AutoRoutingTier; stickyApplied: boolean } {
-    const ttlMs = opts?.ttlMs ?? DEFAULT_STICKY_TTL_MS;
+    const ttlMs = opts?.ttlMs ?? DEFAULT_MATTER_STICKY_TTL_MS;
     if (opts?.forceReset) {
       this.entries.delete(scopeKey);
       return { tier: rawTier, stickyApplied: false };
@@ -348,9 +354,9 @@ export class StickyTierTracker {
     return { tier: rawTier, stickyApplied: false };
   }
 
-  record(scopeKey: string, tier: AutoRoutingTier, now = Date.now()): void {
+  record(scopeKey: string, tier: AutoRoutingTier, now = Date.now(), ttlMs = DEFAULT_MATTER_STICKY_TTL_MS): void {
     const existing = this.entries.get(scopeKey);
-    const nextTier = existing && now - existing.updatedAt <= DEFAULT_STICKY_TTL_MS && TIER_RANK[existing.tier] > TIER_RANK[tier]
+    const nextTier = existing && now - existing.updatedAt <= ttlMs && TIER_RANK[existing.tier] > TIER_RANK[tier]
       ? existing.tier
       : tier;
     this.entries.delete(scopeKey);
@@ -441,9 +447,11 @@ export function buildDefaultEngineTierPlan(params: {
   }
 
   if (preset === "claude") {
-    const sonnet = findCatalogModel(models, /\bsonnet\b|claude-sonnet/i);
-    const opus = findCatalogModel(models, /\bopus\b|claude-opus/i);
-    const haiku = findCatalogModel(models, /\bhaiku\b|claude-haiku/i);
+    // Official Claude CLI aliases (`sonnet` / `opus` / `haiku`) work out of the box even
+    // before the model picker has fetched a live catalog.
+    const sonnet = findCatalogModel(models, /\bsonnet\b|claude-sonnet/i) ?? (models.length === 0 ? "sonnet" : undefined);
+    const opus = findCatalogModel(models, /\bopus\b|claude-opus/i) ?? (models.length === 0 ? "opus" : undefined);
+    const haiku = findCatalogModel(models, /\bhaiku\b|claude-haiku/i) ?? (models.length === 0 ? "haiku" : undefined);
     // Locked decision: fast uses Sonnet + low to preserve Claude CLI resume & 10% Prompt Cache;
     // stateless quickMode uses Haiku + low for instant zero-context answers.
     return {
@@ -467,8 +475,10 @@ export function buildDefaultEngineTierPlan(params: {
   }
 
   if (preset === "gemini") {
-    const flash = findCatalogModel(models, /gemini.*flash/i);
-    const pro = findCatalogModel(models, /gemini.*pro/i);
+    const effectiveGeminiModels = models.length > 0 ? models : GEMINI_CLI_FALLBACK_MODELS;
+    const flash = findCatalogModel(effectiveGeminiModels, /gemini.*flash(?!.*lite)/i)
+      ?? findCatalogModel(effectiveGeminiModels, /gemini.*flash/i);
+    const pro = findCatalogModel(effectiveGeminiModels, /gemini.*pro/i);
     return {
       tiers: {
         fast: { ...(flash ? { model: flash } : {}) },
@@ -516,6 +526,8 @@ export function resolveAutoRouteForTurn(params: {
   escalatedFromRunId?: string;
   stickyTracker?: StickyTierTracker;
   stickyScopeKey?: string;
+  /** True for Matter/Topic sessions (30m sticky); false/omitted for Direct Chat (5m KV-cache sticky with topic-switch break-out). */
+  isTaskScope?: boolean;
   now?: number;
 }): AutoRouteDecision {
   const modelMode = readAgentModelMode(params.agent, params.provider);
@@ -560,9 +572,21 @@ export function resolveAutoRouteForTurn(params: {
   let effectiveTier = rawClass.tier;
   let stickyApplied = false;
   if (params.stickyTracker && params.stickyScopeKey && !params.quickMode) {
-    const sticky = params.stickyTracker.apply(params.stickyScopeKey, rawClass.tier, params.now);
-    effectiveTier = sticky.tier;
-    stickyApplied = sticky.stickyApplied && !params.tierOverride;
+    const cleanPrompt = (params.prompt ?? "").trim();
+    const isTaskScope = Boolean(params.isTaskScope);
+    const stickyTtlMs = isTaskScope ? DEFAULT_MATTER_STICKY_TTL_MS : DEFAULT_DIRECT_STICKY_TTL_MS;
+    // In 1-on-1 direct chat, an explicit standalone simple task (e.g. "translate this")
+    // without back-reference cues shouldn't get dragged up to `deep` by an earlier unrelated task.
+    const standaloneSimpleTopicSwitch = !isTaskScope
+      && !params.tierOverride
+      && rawClass.tier === "fast"
+      && SIMPLE_PATTERN.test(cleanPrompt)
+      && !CONTINUATION_PATTERN.test(cleanPrompt);
+    if (!standaloneSimpleTopicSwitch) {
+      const sticky = params.stickyTracker.apply(params.stickyScopeKey, rawClass.tier, params.now, { ttlMs: stickyTtlMs });
+      effectiveTier = sticky.tier;
+      stickyApplied = sticky.stickyApplied && !params.tierOverride;
+    }
   }
 
   const plan = buildDefaultEngineTierPlan({
@@ -626,34 +650,37 @@ export function canDeepRetryRun(params: {
   catalog?: RuntimeModelCatalog | null;
   currentModel?: string;
 }): boolean {
-  if (!params.status || params.status === "running") return false;
+  // Failed / stopped / interrupted turns already have native Retry & Recovery actions.
+  if (params.status !== "completed") return false;
   if (!params.provider || !providerSupportsAutoRouting(params.provider)) return false;
 
   const routing = params.routing;
+  // Don't plaster Deep Retry onto pre-Phase-1 legacy history without routing metadata.
+  if (!routing) return false;
+
   const preset = resolveProviderPresetKey(params.provider);
   const supportsEffort = providerSupportsReasoningEffort(params.provider);
+  const maxEffort: ReasoningEffortLevel = preset === "keyline" ? "high" : "xhigh";
 
-  // If this turn already ran as manual_deep at max effort, don't clutter with a redundant button
-  if (routing?.mode === "manual_deep") {
-    const maxEffort: ReasoningEffortLevel = preset === "keyline" ? "high" : "xhigh";
-    if (!supportsEffort || routing.reasoningEffort === maxEffort) {
-      return false;
+  // Already ran as manual_deep at max effort -> hide to avoid redundant loop.
+  if (routing.mode === "manual_deep") {
+    return Boolean(supportsEffort && routing.reasoningEffort !== maxEffort);
+  }
+
+  // Primary purpose: Auto routed a turn to fast/standard (or deep below max effort / weaker model).
+  if (routing.mode === "auto") {
+    if (routing.tier && routing.tier !== "deep") return true;
+    if (supportsEffort && routing.reasoningEffort !== maxEffort) return true;
+    const plan = buildDefaultEngineTierPlan({ provider: params.provider, catalog: params.catalog });
+    const deepModel = plan.tiers.deep.model;
+    if (deepModel && params.currentModel && deepModel.toLowerCase() !== params.currentModel.trim().toLowerCase()) {
+      return true;
     }
+    return false;
   }
 
-  // If tier wasn't deep yet, we can always escalate
-  if (routing?.tier && routing.tier !== "deep") return true;
-
-  // If effort can still be raised (e.g. non-auto fixed model or standard/high -> xhigh on Codex/Claude/agy)
-  if (supportsEffort) {
-    const maxEffort: ReasoningEffortLevel = preset === "keyline" ? "high" : "xhigh";
-    if (routing?.reasoningEffort !== maxEffort) return true;
-  }
-
-  // If catalog has a stronger deep model different from currentModel
-  const plan = buildDefaultEngineTierPlan({ provider: params.provider, catalog: params.catalog });
-  const deepModel = plan.tiers.deep.model;
-  if (deepModel && params.currentModel && deepModel.toLowerCase() !== params.currentModel.trim().toLowerCase()) {
+  // For fixed / default runs, only offer Deep Retry when the turn ran with off/low reasoning effort.
+  if (supportsEffort && (routing.reasoningEffort === "off" || routing.reasoningEffort === "low")) {
     return true;
   }
   return false;

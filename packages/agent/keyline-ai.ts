@@ -154,6 +154,13 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
   private readonly cloud: KeylineCloudService;
   private identity?: string;
   private cached?: { value: Availability; until: number };
+  /**
+   * Last successfully fetched cloud model catalog & autoTiers for the current account.
+   * Retained across post-run quota cache invalidations (`this.cached = undefined`) and
+   * 30s quota TTLs so Auto routing never drops back to single-model defaults on Turn 2+.
+   * Cleared only on `reset()` (sign-out or account switch).
+   */
+  private lastCatalogQuota?: { account: string; quota: AiStatus };
   private pending?: Promise<Availability>;
   private generation = 0;
 
@@ -170,6 +177,7 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     this.generation++;
     this.identity = undefined;
     this.cached = undefined;
+    this.lastCatalogQuota = undefined;
     this.pending = undefined;
     clearPiSessions(this.sessionStoreDir);
   }
@@ -207,8 +215,12 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     if (!force && this.cached && this.cached.until > Date.now()) return this.cached.value;
     if (this.pending) return this.pending;
     const generation = this.generation;
-    this.pending = this.load(this.identity).then((value) => {
+    const requestedAccount = this.identity;
+    this.pending = this.load(requestedAccount).then((value) => {
       if (generation !== this.generation || this.identity !== this.cloud.getAiAccountId()) return signedOut;
+      if (value.quota) {
+        this.lastCatalogQuota = { account: requestedAccount, quota: value.quota };
+      }
       this.cached = { value, until: value.quota
         ? Math.min(
             value.quota.resetsAt ?? Infinity,
@@ -246,19 +258,30 @@ export class KeylineAiAdapter implements AgentRuntimeAdapter {
     };
   }
 
+  private currentQuotaForCatalog(): AiStatus | undefined {
+    const account = this.cloud.getAiAccountId();
+    if (!account) return undefined;
+    if (this.cached?.value.quota && this.identity === account) {
+      return this.cached.value.quota;
+    }
+    if (this.lastCatalogQuota?.account === account) {
+      return this.lastCatalogQuota.quota;
+    }
+    return undefined;
+  }
+
   currentDefault() {
-    const quota = this.cached?.value.quota;
-    return quota && this.identity === this.cloud.getAiAccountId() ? this.catalog(quota).configuredDefault : undefined;
+    const quota = this.currentQuotaForCatalog();
+    return quota ? this.catalog(quota).configuredDefault : undefined;
   }
 
   currentAutoTiers(): KeylineAiAutoTiers | undefined {
-    const quota = this.cached?.value.quota;
-    return quota && this.identity === this.cloud.getAiAccountId() ? quota.autoTiers : undefined;
+    return this.currentQuotaForCatalog()?.autoTiers;
   }
 
   currentCatalog(): RuntimeModelCatalog | undefined {
-    const quota = this.cached?.value.quota;
-    return quota && this.identity === this.cloud.getAiAccountId() ? this.catalog(quota) : undefined;
+    const quota = this.currentQuotaForCatalog();
+    return quota ? this.catalog(quota) : undefined;
   }
 
   async models(refresh = false): Promise<RuntimeModelCatalog> {

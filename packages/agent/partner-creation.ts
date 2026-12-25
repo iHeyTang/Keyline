@@ -7,6 +7,7 @@ import { partnerGoal, requestsKeylineGeneration, resolvePartnerRuntime } from ".
 import { partnerCreationReply } from "./partner-creation-reply.ts";
 import { designDistinctPartnerAppearance, extractMofliPaletteUsage, type PartnerPaletteUsage } from "./mofli-appearance.ts";
 import { KEYLINE_RUNTIME_ID } from "./runtime-catalog.ts";
+import { normalizeRuntimeModelMode } from "./auto-router.ts";
 import { assertText, assertOptionalPath, normalizeMofliConfig } from "./workspace-store-mappers.ts";
 import type {
   AgentProfile, BackgroundTask, MatterSummary, PartnerCreationAction, PartnerCreationState, RuntimeModelCatalog,
@@ -447,7 +448,15 @@ export class PartnerCreationService {
       if (provider) {
         patch.runtimeProviderId = assertText(provider, "执行引擎", 96);
         patch.runtimeSource = "manual";
-        patch.model = stringOption(args.model);
+        const rawModel = stringOption(args.model);
+        const explicitMode = normalizeRuntimeModelMode(args.modelMode);
+        if (rawModel === "__auto__") {
+          patch.model = undefined;
+          patch.modelMode = "auto";
+        } else {
+          patch.model = rawModel;
+          patch.modelMode = rawModel ? "fixed" : explicitMode;
+        }
         patch.pinProviderSlot = args.pinProviderSlot === true;
       }
       if (args.draft && draft) {
@@ -522,10 +531,15 @@ export class PartnerCreationService {
         }
         const runtimeProviderId = current.runtimeProviderId!;
         if (!store.workspace.findProvider(runtimeProviderId)?.available) throw new Error("执行引擎当前不可用。");
+        const cleanModel = current.model && current.model !== "__auto__" ? current.model : undefined;
+        const cleanMode = cleanModel
+          ? undefined
+          : (current.model === "__auto__" ? "auto" : normalizeRuntimeModelMode(current.modelMode));
         const result = store.workspace.upsertAgent({
           orgId, name: draft.name, roleTitle: draft.roleTitle, description: draft.description,
           runtimeProviderId, runtimeOverride: {
-            ...(current.model ? { model: current.model } : {}),
+            ...(cleanModel ? { model: cleanModel } : {}),
+            ...(cleanMode ? { modelMode: cleanMode } : {}),
             ...(current.pinProviderSlot ? { pinProviderSlot: true } : {}),
           },
           systemPrompt: draft.systemPrompt, defaultCwd: draft.defaultCwd || undefined,
@@ -536,7 +550,9 @@ export class PartnerCreationService {
         });
         const read = store.workspace.getAgent(result.id);
         if (read.orgId !== orgId || read.name !== draft.name || read.runtimeProviderId !== runtimeProviderId ||
-          read.runtimeOverride?.model !== current.model || Boolean(read.runtimeOverride?.pinProviderSlot) !== Boolean(current.pinProviderSlot) ||
+          read.runtimeOverride?.model !== cleanModel ||
+          read.runtimeOverride?.modelMode !== cleanMode ||
+          Boolean(read.runtimeOverride?.pinProviderSlot) !== Boolean(current.pinProviderSlot) ||
           read.description !== draft.description || read.systemPrompt !== draft.systemPrompt ||
           read.workspacePolicy !== draft.workspacePolicy ||
           (read.defaultCwd ?? "") !== (assertOptionalPath(draft.defaultCwd, "工作目录") ?? "")) {
@@ -546,6 +562,7 @@ export class PartnerCreationService {
         return {
           ...current, phase: "saved", savedAgentId: read.id,
           runtimeProviderId: read.runtimeProviderId, model: stringOption(read.runtimeOverride?.model),
+          modelMode: normalizeRuntimeModelMode(read.runtimeOverride?.modelMode),
           pinProviderSlot: read.runtimeOverride?.pinProviderSlot === true,
           draft: {
             ...draft, name: read.name, roleTitle: read.roleTitle ?? "", description: read.description,

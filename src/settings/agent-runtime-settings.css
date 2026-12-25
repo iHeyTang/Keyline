@@ -4650,3 +4650,107 @@
     flex-basis: 100%;
   }
 }
+
+/* Auto routing controls & modal */
+.rt-engine-auto-row {
+  align-items: center;
+}
+
+.rt-auto-bias-seg {
+  flex: none;
+}
+
+.rt-auto-modal-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  gap: 12px;
+}
+
+.rt-auto-modal-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.rt-auto-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 0;
+}
+
+.rt-auto-modal-intro {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--settings-muted, var(--keyline-text-secondary));
+}
+
+.rt-auto-tier-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 11px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--settings-border, var(--glass-separator, rgb(0 0 0 / 10%)));
+  background: var(--settings-surface-subtle, rgb(0 0 0 / 2%));
+}
+
+.rt-auto-tier-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.rt-auto-tier-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--keyline-text-primary, inherit);
+}
+
+.rt-auto-tier-default {
+  font-size: 11.5px;
+  color: var(--settings-muted, var(--keyline-text-secondary));
+}
+
+.rt-auto-tier-desc {
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--settings-muted, var(--keyline-text-secondary));
+}
+
+.rt-auto-tier-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+
+.rt-auto-tier-controls[data-has-effort] {
+  grid-template-columns: minmax(0, 1fr) 164px;
+}
+
+.rt-auto-modal-error {
+  font-size: 12px;
+  color: var(--keyline-status-error, #ef4444);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .rt-auto-tier-card {
+    background: rgb(255 255 255 / 3%);
+  }
+  :root:not([data-keyline-appearance="light"]) .rt-auto-modal-error {
+    color: #fca5a5;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .rt-auto-tier-card {
+  background: rgb(255 255 255 / 3%);
+}
+
+:root[data-keyline-appearance="dark"] .rt-auto-modal-error {
+  color: #fca5a5;
+}

@@ -4123,20 +4123,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
                       {rootRunSummary && rootRunSummary.status !== "running" && (
-                        <>
-                          {!isActiveMatter && onDeepRetryTask && (
-                            <DeepRetryButton
-                              matterRun={rootRunSummary}
-                              provider={rootTurnProvider}
-                              onDeepRetry={() => onDeepRetryTask(matter.task.id)}
-                            />
-                          )}
-                          <TurnDetailsButton
-                            matterRun={rootRunSummary}
-                            provider={rootTurnProvider}
-                            agent={rootTurnAgent}
-                          />
-                        </>
+                        <TurnDetailsButton
+                          matterRun={rootRunSummary}
+                          provider={rootTurnProvider}
+                          agent={rootTurnAgent}
+                        />
                       )}
                       {isRootStopped && !threadModel.hasFollowupAfterRoot && interactionState === "needs_review" && (
                         <button
@@ -4282,7 +4273,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                       )} />
                       {rootRunSummary && rootRunSummary.status !== "running" && (
                         <>
-                          {!isActiveMatter && onDeepRetryTask && (
+                          {!isActiveMatter
+                            && !threadModel.hasFollowupAfterRoot
+                            && !hasSubsequentConversationAfter(threadModel.entries, entryIndex)
+                            && onDeepRetryTask && (
                             <DeepRetryButton
                               matterRun={rootRunSummary}
                               provider={rootTurnProvider}
@@ -4617,7 +4611,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                           const fProvider = resolveTurnProvider(followupRunSummary.runtimeProviderId, providersById, followupAgent ?? owner, ownerProvider);
                           return (
                             <>
-                              {!isActiveMatter && onDeepRetryTask && (
+                              {!isActiveMatter && !hasSubsequentConversation && onDeepRetryTask && (
                                 <DeepRetryButton
                                   matterRun={followupRunSummary}
                                   provider={fProvider}
