@@ -271,7 +271,7 @@ test("entitlements gate missing sessions and capabilities, and reject stale acco
 });
 
 test("prepaid pay-as-you-go compute and free remote access render cleanly without exposing model or admin metadata", async () => {
-  for (const query of ["算力", "预付费", "余额", "充值", "compute", "prepaid"]) {
+  for (const query of ["预付费", "余额", "充值", "prepaid", "balance"]) {
     assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
   }
   const prepaidPayload = {
@@ -349,8 +349,8 @@ test("prepaid pay-as-you-go compute and free remote access render cleanly withou
   assert.match(official, /基础远程协作（免费）|Base remote access \(Free\)/);
   assert.match(official, /个人云服务未开通|Personal cloud is inactive/);
   assert.match(official, /近期充值与消耗明细|Recent top-ups &amp; usage/);
-  // Retired recurring 7-day free trial row must never render on prepaid compute, even when an older server returns freeAllowance.enabled=true.
-  assert.doesNotMatch(official, /免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days|secret-upstream-model|secret-actor|internal-ops-note|ext-999|Token/);
+  // Retired recurring 7-day free trial row and retired "算力/Compute" wording must never render on prepaid mode.
+  assert.doesNotMatch(official, /免费 AI 体验额度|Free AI trial allowance|每 7 天重置|Resets every 7 days|secret-upstream-model|secret-actor|internal-ops-note|ext-999|Token|算力|Keyline Compute|Prepaid compute|Compute top-up|Compute balance/i);
 
   // Retired periodic AI allowance rows must never render in prepaid mode, even if an older server sends legacy AI/bundle grants and freeAllowance.enabled=true.
   const legacyHolderPayload = {

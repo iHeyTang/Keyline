@@ -39,6 +39,24 @@ export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy,
   const exhausted = prepaid
     ? prepaid.balanceTokens === 0
     : tokens?.remaining === 0;
+  const bonusDetail = prepaid && prepaid.bonusCny > 0
+    ? prepaid.paidCny > 0
+      ? prepaid.nextBonusExpiresAt
+        ? tr("充值 {paid} · 赠送 {bonus}（{time} 到期）", "Paid {paid} · Bonus {bonus} (expires {time})", {
+          paid: formatCny(prepaid.paidCny),
+          bonus: formatCny(prepaid.bonusCny),
+          time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+        })
+        : tr("充值 {paid} · 赠送 {bonus}", "Paid {paid} · Bonus {bonus}", {
+          paid: formatCny(prepaid.paidCny),
+          bonus: formatCny(prepaid.bonusCny),
+        })
+      : prepaid.nextBonusExpiresAt
+        ? tr("赠送额度 · {time} 到期", "Bonus · Expires {time}", {
+          time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
+        })
+        : tr("赠送额度", "Bonus credit")
+    : null;
   return (
     <div className="rt-installed-row rt-ai-panel">
       <div className="rt-installed-main">
@@ -75,30 +93,14 @@ export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy,
             </div>}
       </div>
       {prepaid ? (
-        <div className="rt-quota-strip">
-          <div className="rt-quota-head">
-            <span className="rt-quota-head-label">{tr("预付费算力余额", "Prepaid compute")}</span>
-            <span className="rt-quota-head-label">
-              {prepaid.bonusCny > 0 && prepaid.paidCny > 0
-                ? tr("含充值 {paid} + 赠送 {bonus}", "Paid {paid} + Bonus {bonus}", {
-                  paid: formatCny(prepaid.paidCny),
-                  bonus: formatCny(prepaid.bonusCny),
-                })
-                : prepaid.bonusCny > 0
-                  ? prepaid.nextBonusExpiresAt
-                    ? tr("赠送额度 · {time} 到期", "Bonus · Expires {time}", {
-                      time: formatDateTime(prepaid.nextBonusExpiresAt, { dateStyle: "medium" }),
-                    })
-                    : tr("赠送额度", "Bonus credit")
-                  : tr("永久有效 · 按量计费", "Never expires · Pay as you go")}
-            </span>
+        <div className="rt-ai-balance">
+          <div className="rt-ai-balance-head">
+            <span className="rt-ai-balance-label">{tr("余额", "Balance")}</span>
+            {bonusDetail && <span className="rt-ai-balance-meta">{bonusDetail}</span>}
           </div>
-          <div className="rt-ai-counter">
-            <span className="rt-quota-row-label">{tr("余额", "Balance")}</span>
-            <strong className="rt-quota-row-pct" data-tone={exhausted ? "danger" : "ok"}>
-              {formatCny(prepaid.balanceCny)}
-            </strong>
-          </div>
+          <strong className="rt-ai-balance-value" data-tone={exhausted ? "danger" : "ok"}>
+            {formatCny(prepaid.balanceCny)}
+          </strong>
         </div>
       ) : tokens ? (
         <div className="rt-quota-strip">
@@ -119,10 +121,16 @@ export function KeylineRuntimePanel({ provider, quota, auth, mediaCatalog, busy,
       ) : ready && <span className="rt-installed-meta">{busy ? tr("正在读取额度…", "Loading quota…") : tr("额度暂不可用", "Quota unavailable")}</span>}
       {ready && quota?.rateLimitAlert && !quota.limitReached && <div className="rt-quota-alert">{quota.rateLimitAlert.message}</div>}
       {local && (ready || local.monthRuns > 0 || local.todayRuns > 0) && (
-        <div className="rt-quota-metrics rt-ai-runs">
-          <span className="rt-metric-k">{tr("本机运行", "Local runs")}</span>
-          <span>{tr("今日 {n} 次", "Today {n}", { n: count(local.todayRuns) })}</span>
-          <span>{tr("本月 {n} 次", "This month {n}", { n: count(local.monthRuns) })}</span>
+        <div className="rt-quota-footer rt-ai-footer">
+          <div className="rt-quota-metrics rt-ai-runs">
+            <span className="rt-metric-k rt-ai-runs-label">{tr("本机运行", "Local runs")}</span>
+            <span className="rt-metric-item">
+              <span className="rt-metric-v">{tr("今日 {n} 次", "Today {n}", { n: count(local.todayRuns) })}</span>
+            </span>
+            <span className="rt-metric-item">
+              <span className="rt-metric-v">{tr("本月 {n} 次", "This month {n}", { n: count(local.monthRuns) })}</span>
+            </span>
+          </div>
           {requests != null && (
             <span className="rt-ai-requests" title={tr("一次运行可能请求模型多次。", "One run may make multiple model requests.")}>
               {tr("今日模型请求 {n} 次", "Model requests today {n}", { n: count(requests) })}

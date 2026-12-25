@@ -385,8 +385,8 @@ export function AccountSettings({
                 <div className="account-welcome-title">{tr("登录 Keyline", "Sign in to Keyline")}</div>
                 <div className="account-welcome-sub">
                   {tr(
-                    "登录后可免费使用 P2P 直连、在线文本转发与异机审批；新用户可获限时赠送算力体验内置 AI。跨设备附件/文件传输和团队主动分享需开通个人云服务。",
-                    "Sign in for free P2P direct, live text relay and remote approvals, plus new-user bonus compute for built-in AI. Cross-device file transfers and team publishing require Personal Cloud.",
+                    "登录后可免费使用 P2P 直连、在线文本转发与异机审批；新用户可获限时赠送额度体验内置 AI。跨设备附件/文件传输和团队主动分享需开通个人云服务。",
+                    "Sign in for free P2P direct, live text relay and remote approvals, plus new-user bonus credit for built-in AI. Cross-device file transfers and team publishing require Personal Cloud.",
                   )}
                 </div>
               </div>
