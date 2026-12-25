@@ -133,3 +133,9 @@ test("EmbeddedBrowserView uses geometry-aware overlay checks and frozen poster b
   assert.match(tsx, /className="eb-occluded-poster"/);
   assert.match(css, /\.eb-occluded-poster\s*\{[^}]*pointer-events:\s*none;/);
 });
+
+test("EmbeddedBrowserView tracks ancestor transitions and animations for native viewport geometry", () => {
+  const tsx = readFileSync(new URL("./EmbeddedBrowserView.tsx", import.meta.url), "utf8");
+  assert.match(tsx, /import\s*\{\s*observeBrowserViewportGeometry\s*\}\s*from\s*"\.\.\/shared\/browser-viewport-geometry"/);
+  assert.match(tsx, /observeBrowserViewportGeometry\(viewportRef\.current,\s*\(\)\s*=>\s*pushBounds\(false\)\)/);
+});

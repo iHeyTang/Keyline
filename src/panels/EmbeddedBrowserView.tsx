@@ -84,6 +84,7 @@ import {
   releaseBrowserViewport,
   syncBrowserViewport,
 } from "../shared/browser-viewport";
+import { observeBrowserViewportGeometry } from "../shared/browser-viewport-geometry";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
 import { tr, useI18n } from "../shared/i18n";
 import { BrowserFavicon, useBrowserFavicon } from "./BrowserFavicon";
@@ -658,6 +659,10 @@ export function EmbeddedBrowserView({
     const vpRo = typeof ResizeObserver !== "undefined" ? new ResizeObserver(scheduleCheck) : null;
     if (vpRo && viewportRef.current) {
       vpRo.observe(viewportRef.current);
+      const drawerEl = viewportRef.current.closest(".pp-ws-drawer");
+      if (drawerEl) {
+        vpRo.observe(drawerEl);
+      }
     }
     window.addEventListener("resize", scheduleCheck, { passive: true });
     return () => {
@@ -980,6 +985,7 @@ export function EmbeddedBrowserView({
         hideOnce();
       });
       return () => {
+        posterSeqRef.current += 1;
         window.clearTimeout(fallbackTimer);
         if (raf1 !== 0) cancelAnimationFrame(raf1);
         if (raf2 !== 0) cancelAnimationFrame(raf2);
@@ -1017,34 +1023,21 @@ export function EmbeddedBrowserView({
     };
 
     pushBounds(true);
-    let rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      pushBounds(false);
-    });
-    const scheduleBounds = () => {
-      if (rafId !== 0) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        pushBounds(false);
-      });
+    const geometryObserver = viewportRef.current
+      ? observeBrowserViewportGeometry(viewportRef.current, () => pushBounds(false))
+      : null;
+    const onVisibility = () => {
+      pushBounds(true);
+      if (!document.hidden) {
+        geometryObserver?.nudge();
+      }
     };
-
-    // The divider already batches changes per animation frame. Send the measured
-    // viewport immediately so a shrinking native page cannot cover the divider.
-    const ro = new ResizeObserver(() => pushBounds(false));
-    if (viewportRef.current) {
-      ro.observe(viewportRef.current);
-    }
-    const onVisibility = () => pushBounds(true);
     document.addEventListener("visibilitychange", onVisibility);
-    window.addEventListener("resize", scheduleBounds, { passive: true });
 
     return () => {
       if (clearPosterRaf !== 0) cancelAnimationFrame(clearPosterRaf);
-      if (rafId !== 0) cancelAnimationFrame(rafId);
-      ro.disconnect();
+      geometryObserver?.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
-      window.removeEventListener("resize", scheduleBounds);
     };
   }, [shouldShowNativeWebView, isBrowserOccluded, capture, activeTab?.tabId, activeTab?.url, activeTab?.isLoading, onDisplayedTabChange,
     selectedAgentTab?.tabId, selectedAgentTab?.inConversation,
