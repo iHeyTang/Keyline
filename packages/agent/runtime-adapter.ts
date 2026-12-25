@@ -2446,17 +2446,86 @@ function isUsingDefaultPresetTemplate(provider: RuntimeProviderRecord, cfg: CliP
   return JSON.stringify(actualTemplate) === JSON.stringify(defaultTemplate);
 }
 
-// agy can end a successful ACP turn (or exit with code 0) with only this
-// warning. Keep a possible prefix out of the answer and the failover prompt.
-function withAgyCreditCheck(emit: (event: RuntimeEvent) => void) {
-  const warning = "your ai credits balance is too low to continue.";
-  const normalize = (text: string) => stripAnsi(text).trim().replace(/^⚠\uFE0F?\s*/, "").replace(/\s+/g, " ").toLowerCase();
+type AgyPseudoSuccessFailure = {
+  kind: "credits" | "executor_init";
+  error: string;
+  evictProcess: boolean;
+  retryColdStart: boolean;
+};
+
+const AGY_CREDIT_WARNING = "your ai credits balance is too low to continue.";
+const AGY_EXECUTOR_PREFIX = "failed to construct executor:";
+const AGY_EXECUTOR_MODEL_NOT_FOUND_RE = /^failed to construct executor:\s*(?:unknown model(?: key| id)?\b[^\r\n]{0,120}:?\s*model not found|model not found)\.?$/i;
+const AGY_EXECUTOR_ASCII_ERROR_RE = /^failed to construct executor:\s*[\x20-\x7e]{1,220}$/i;
+
+function isAgyExecutorOrModelCatalogError(errorText: string): boolean {
+  return /\b(?:failed to construct executor|unknown model(?:\s+(?:key|id))?|model not found)\b/i.test(errorText);
+}
+
+function classifyAgyPseudoSuccessReply(rawText: string): AgyPseudoSuccessFailure | null {
+  const clean = stripAnsi(rawText).trim();
+  if (!clean || clean.length > 320) return null;
+  const hasWarnPrefix = /^⚠\uFE0F?\s*/.test(clean);
+  const withoutWarn = clean.replace(/^⚠\uFE0F?\s*/, "");
+  if (!withoutWarn || /[\r\n]/.test(withoutWarn)) return null;
+  const normalized = withoutWarn.replace(/\s+/g, " ");
+  const lower = normalized.toLowerCase();
+  if (lower === AGY_CREDIT_WARNING || `${lower}.` === AGY_CREDIT_WARNING) {
+    return {
+      kind: "credits",
+      error: "Antigravity 的 AI 积分不足，请切换执行引擎或等待额度恢复。",
+      evictProcess: false,
+      retryColdStart: false,
+    };
+  }
+  if (
+    AGY_EXECUTOR_MODEL_NOT_FOUND_RE.test(normalized)
+    || (hasWarnPrefix && AGY_EXECUTOR_ASCII_ERROR_RE.test(normalized))
+  ) {
+    const detail = normalized.slice(AGY_EXECUTOR_PREFIX.length).trim();
+    const isModelMissing = /\b(?:unknown model|model not found)\b/i.test(detail);
+    return {
+      kind: "executor_init",
+      error: isModelMissing
+        ? `Antigravity 执行器初始化失败，模型表未就绪（${detail}）。`
+        : `Antigravity 执行器初始化失败（${detail}）。`,
+      evictProcess: true,
+      retryColdStart: true,
+    };
+  }
+  return null;
+}
+
+function isAgyPseudoSuccessPrefix(rawText: string): boolean {
+  const clean = stripAnsi(rawText);
+  if (!clean.trim()) return true;
+  if (clean.length > 320) return false;
+  const trimmed = clean.trim();
+  const hasWarnPrefix = /^⚠\uFE0F?/.test(trimmed);
+  const withoutWarn = trimmed.replace(/^⚠\uFE0F?\s*/, "");
+  if (/[\r\n]/.test(withoutWarn)) return false;
+  if (!withoutWarn) return hasWarnPrefix;
+  const lower = withoutWarn.replace(/\s+/g, " ").toLowerCase();
+  if (AGY_CREDIT_WARNING.startsWith(lower)) return true;
+  if (AGY_EXECUTOR_PREFIX.startsWith(lower)) return true;
+  if (lower.startsWith(AGY_EXECUTOR_PREFIX)) {
+    const rest = withoutWarn.slice(AGY_EXECUTOR_PREFIX.length);
+    return /^[\x20-\x7e]*$/.test(rest);
+  }
+  return false;
+}
+
+// agy can end a successful ACP turn (or exit with code 0) with only a fatal
+// warning (e.g. exhausted AI credits or executor construction failure when its
+// startup model catalog failed to hydrate). Buffer matching prefixes so they
+// never leak into partial answers or failover handoff prompts.
+function withAgyPseudoSuccessCheck(emit: (event: RuntimeEvent) => void) {
   let pending = "";
   let atStart = true;
   return (event: RuntimeEvent) => {
     if (event.type === "text_delta" && atStart) {
       pending += event.text;
-      if (pending.length <= 128 && warning.startsWith(normalize(pending))) return;
+      if (isAgyPseudoSuccessPrefix(pending)) return;
       atStart = false;
       emit({ type: "text_delta", text: pending });
       pending = "";
@@ -2466,11 +2535,18 @@ function withAgyCreditCheck(emit: (event: RuntimeEvent) => void) {
       pending = "";
       atStart = true;
     }
-    if (event.type === "completed" && event.finalText.length <= 128) {
-      const reply = normalize(event.finalText);
-      if (reply === warning || reply + "." === warning) {
-        emit({ type: "failed", error: "Antigravity 的 AI 积分不足，请切换执行引擎或等待额度恢复。", recoverable: true });
+    if (event.type === "completed") {
+      const failure = classifyAgyPseudoSuccessReply(event.finalText);
+      if (failure) {
+        pending = "";
+        atStart = false;
+        emit({ type: "failed", error: failure.error, recoverable: true });
         return;
+      }
+      if (pending) {
+        emit({ type: "text_delta", text: pending });
+        pending = "";
+        atStart = false;
       }
     }
     emit(event);
@@ -2946,7 +3022,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       }
     }
 
-    if (isAgy) emit = withAgyCreditCheck(emit);
+    if (isAgy) emit = withAgyPseudoSuccessCheck(emit);
     const hostProfile = resolveRuntimeHostProfile(request.provider);
     const cliHasNativeSandbox = hasNativeSandboxLaunchFlag(args);
     const useHostOsSandbox = Boolean(
@@ -3449,7 +3525,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       return;
     }
     // Generic streaming CLI process reattach
-    if (request.provider.preset === "agy") emit = withAgyCreditCheck(emit);
+    if (request.provider.preset === "agy") emit = withAgyPseudoSuccessCheck(emit);
     if (!request.brokerClient?.isConnected()) {
       emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 CLI 进程。", recoverable: true });
       return;
@@ -4701,28 +4777,31 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     quickMode?: boolean,
     osSandboxOptions?: MacOsSeatbeltProfileOptions & { enabled?: boolean },
     preferredSessionId?: string,
+    forceFresh?: boolean,
   ): Promise<AcpPooledProcess> {
-    const bucket = this.pool.get(key) ?? [];
-    const usable = bucket.filter((candidate) => (
-      candidate.alive
-      && !candidate.busy
-      && !candidate.detachedForRestart
-      && (candidate.brokerHandle ? candidate.brokerHandle.isAlive() : Boolean(candidate.child && !candidate.child.killed))
-    ));
-    const existing = usable.length > 0
-      ? (
-        (preferredSessionId ? usable.find((c) => c.knownSessions.has(preferredSessionId)) : undefined)
-        ?? usable.sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))[0]
-      )
-      : undefined;
-    if (existing) {
-      if (existing.idleTimer) {
-        clearTimeout(existing.idleTimer);
-        existing.idleTimer = undefined;
+    if (!forceFresh) {
+      const bucket = this.pool.get(key) ?? [];
+      const usable = bucket.filter((candidate) => (
+        candidate.alive
+        && !candidate.busy
+        && !candidate.detachedForRestart
+        && (candidate.brokerHandle ? candidate.brokerHandle.isAlive() : Boolean(candidate.child && !candidate.child.killed))
+      ));
+      const existing = usable.length > 0
+        ? (
+          (preferredSessionId ? usable.find((c) => c.knownSessions.has(preferredSessionId)) : undefined)
+          ?? usable.sort((a, b) => (b.lastUsedAt ?? 0) - (a.lastUsedAt ?? 0))[0]
+        )
+        : undefined;
+      if (existing) {
+        if (existing.idleTimer) {
+          clearTimeout(existing.idleTimer);
+          existing.idleTimer = undefined;
+        }
+        existing.busy = true;
+        existing.lastUsedAt = Date.now();
+        return existing;
       }
-      existing.busy = true;
-      existing.lastUsedAt = Date.now();
-      return existing;
     }
 
     const sandboxWrapped = osSandboxOptions?.enabled
@@ -4863,7 +4942,15 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     }
 
     try {
-      await this.runUnlocked(request, emit, reattachState);
+      const outcome = await this.runUnlocked(request, emit, reattachState, {
+        allowColdStartRetry: !reattachState,
+      });
+      if (outcome === "retry_cold_start" && !request.signal.aborted) {
+        await this.runUnlocked(request, emit, undefined, {
+          allowColdStartRetry: false,
+          forceFreshProcess: true,
+        });
+      }
     } finally {
       releaseSessionLock?.();
     }
@@ -4873,7 +4960,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     request: RuntimeLaunchRequest,
     forward: (event: RuntimeEvent) => void,
     reattachState?: BrokerAdapterAttachState,
-  ): Promise<void> {
+    options?: { allowColdStartRetry?: boolean; forceFreshProcess?: boolean },
+  ): Promise<"done" | "retry_cold_start"> {
     let completedUsage: RuntimeContextUsage | undefined;
     const deliver = (event: RuntimeEvent) => {
       if (event.type === "completed" && completedUsage) {
@@ -4881,11 +4969,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       forward(event);
     };
-    // An apparent completion may still be an AGY credit failure.
-    const emit = request.provider.preset === "agy" ? withAgyCreditCheck(deliver) : deliver;
+    // An apparent completion may still be an AGY credit or executor-init failure.
+    const emit = request.provider.preset === "agy" ? withAgyPseudoSuccessCheck(deliver) : deliver;
     if (request.signal.aborted) {
       emit({ type: "failed", error: "运行已停止。" });
-      return;
+      return "done";
     }
     const cfg: AcpLocalConfig = {
       ...(request.provider.config as AcpLocalConfig),
@@ -4899,7 +4987,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     if (reattachState) {
       if (!request.brokerClient?.isConnected()) {
         emit({ type: "failed", error: "Runtime Broker 未连接，无法重新接管 ACP 进程。", recoverable: true });
-        return;
+        return "done";
       }
       const attached = await request.brokerClient.attachProcess(
         reattachState.brokerProcId,
@@ -5035,6 +5123,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         request.quickMode,
         acpSandboxOptions,
         request.resumeSessionId?.trim(),
+        options?.forceFreshProcess,
       );
     }
 
@@ -5043,6 +5132,8 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
     let timeoutReason: RuntimeTimeoutReason | null = null;
     let shouldEvict = Boolean(reattachState);
     let activePromptRpcId = reattachState?.promptRpcId ?? 0;
+    let setModelRejectedUnknownId = false;
+    let sessionReportedEmptyModels = false;
 
     const onAbort = () => {
       if (entry.detachedForRestart) return;
@@ -5325,6 +5416,12 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         // A warm worker can retain the session after an unsuccessful MCP reload.
         // Keep that fallback's full instructions even when its ID is unchanged.
         let confirmedSessionId: string | undefined;
+        const inspectSessionModels = (res: unknown) => {
+          const modelsObj = (res as { models?: { availableModels?: unknown } } | undefined)?.models;
+          if (Array.isArray(modelsObj?.availableModels) && modelsObj.availableModels.length === 0) {
+            sessionReportedEmptyModels = true;
+          }
+        };
         if (alreadyKnown && mcpTokenUnchanged) {
           activeSessionId = request.resumeSessionId!;
           confirmedSessionId = activeSessionId;
@@ -5337,6 +5434,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 cwd: request.cwd,
                 mcpServers,
               }) as { sessionId?: string } | undefined;
+              inspectSessionModels(resumed);
               activeSessionId = String(resumed?.sessionId || request.resumeSessionId);
               confirmedSessionId = resumed?.sessionId ?? request.resumeSessionId;
               resumedSession = true;
@@ -5349,6 +5447,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
               const loaded = await this.rpc(entry, "session/load", {
                 sessionId: request.resumeSessionId, cwd: request.cwd, mcpServers,
               }) as { sessionId?: string } | undefined;
+              inspectSessionModels(loaded);
               confirmedSessionId = loaded?.sessionId ?? request.resumeSessionId;
               activeSessionId = request.resumeSessionId;
               resumedSession = true;
@@ -5358,12 +5457,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                 resumedSession = true;
               } else {
                 const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+                inspectSessionModels(created);
                 activeSessionId = String(created?.sessionId ?? "");
               }
             }
           }
         } else {
           const created = await this.rpc(entry, "session/new", { cwd: request.cwd, mcpServers }) as { sessionId?: string };
+          inspectSessionModels(created);
           activeSessionId = String(created?.sessionId ?? "");
         }
         if (!activeSessionId) throw new Error("ACP Agent 未返回有效的 sessionId。");
@@ -5390,7 +5491,13 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             if (selected && typeof selected === "object" && selected.success !== false) {
               appliedModel = selected.currentModelId?.trim() || selected.modelId?.trim() || acpModelOverride;
             }
-          } catch {
+          } catch (error) {
+            if (/\bunknown model(?:\s+(?:id|key))?\b|\bmodel not found\b/i.test(errorMessage(error))) {
+              setModelRejectedUnknownId = true;
+              if (request.provider.preset === "agy" && sessionReportedEmptyModels) {
+                shouldEvict = true;
+              }
+            }
             // Some ACP servers configure the model through their local settings.
           }
         }
@@ -5530,7 +5637,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
 
       if (entry.detachedForRestart || turn.detachedForRestart || result?.__detachedForRestart === true) {
-        return;
+        return "done";
       }
       turn.flushThought();
       closeOrphanedRejectedTools();
@@ -5541,7 +5648,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       if (request.signal.aborted) {
         shouldEvict = true;
         emit({ type: "failed", error: "运行已停止。" });
-        return;
+        return "done";
       }
       if (timedOut) {
         shouldEvict = true;
@@ -5553,19 +5660,47 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           }),
           recoverable: true,
         });
-        return;
-      }
-
-      if (turn.mixedQaRetry && !turn.lastUserRejectedTitle) {
-        recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
-        emit({ type: "completed", finalText: turn.mixedQaRetry.note });
-        return;
+        return "done";
       }
 
       const stopReason = acpPromptStopReason(result);
       const directReplyText = (typeof result?.text === "string" && result.text.trim())
         || turn.collectedText.trim()
         || "";
+      const agyPseudoFailure = request.provider.preset === "agy"
+        ? classifyAgyPseudoSuccessReply(directReplyText)
+        : null;
+      if (agyPseudoFailure) {
+        if (agyPseudoFailure.evictProcess || setModelRejectedUnknownId) {
+          shouldEvict = true;
+        }
+        const canColdStartRetry = Boolean(
+          options?.allowColdStartRetry
+          && !reattachState
+          && agyPseudoFailure.retryColdStart
+          && turn.seenToolCallIds.size === 0
+          && !turn.fallbackLastText.trim()
+          && !request.signal.aborted
+          && !timedOut,
+        );
+        if (canColdStartRetry) {
+          deliver({
+            type: "cli_log",
+            stream: "stderr",
+            line: `[acp] ${agyPseudoFailure.error} 正在销毁异常进程并重启新进程自动重试（1/1）…`,
+          });
+          return "retry_cold_start";
+        }
+        deliver({ type: "failed", error: agyPseudoFailure.error, recoverable: true });
+        return "done";
+      }
+
+      if (turn.mixedQaRetry && !turn.lastUserRejectedTitle) {
+        recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
+        emit({ type: "completed", finalText: turn.mixedQaRetry.note });
+        return "done";
+      }
+
       const engineLabel = request.provider.name || "执行引擎";
       const formatRejectionFallback = (kind: "user" | "policy", title: string, reason?: string): string => {
         const safeTitle = boundText(title, 90);
@@ -5581,7 +5716,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
         if (directReplyText) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
           emit({ type: "completed", finalText: directReplyText });
-          return;
+          return "done";
         }
         if (turn.lastRejection) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
@@ -5589,7 +5724,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             type: "completed",
             finalText: formatRejectionFallback(turn.lastRejection.kind, turn.lastRejection.title, turn.lastRejection.reason),
           });
-          return;
+          return "done";
         }
         if (turn.lastUserRejectedTitle) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
@@ -5597,7 +5732,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             type: "completed",
             finalText: formatRejectionFallback("user", turn.lastUserRejectedTitle),
           });
-          return;
+          return "done";
         }
         if (turn.lastPolicyRejectedTitle) {
           recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
@@ -5605,7 +5740,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             type: "completed",
             finalText: formatRejectionFallback("policy", turn.lastPolicyRejectedTitle),
           });
-          return;
+          return "done";
         }
         if (turn.permissionCallbackError) {
           emit({
@@ -5613,10 +5748,10 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
             error: `审批处理失败，本次运行已中止：${turn.permissionCallbackError}`,
             recoverable: true,
           });
-          return;
+          return "done";
         }
         emit({ type: "failed", error: "运行已中断。", recoverable: true });
-        return;
+        return "done";
       }
 
       recordDeliveredSystemContext(request.provider.id, activeSessionId, acpSystemDigest);
@@ -5627,28 +5762,28 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
       }
       if (directReplyText) {
         emit({ type: "completed", finalText: directReplyText });
-        return;
+        return "done";
       }
       if ((turn.rejectedWithoutFollowup || rejectionContinuations > 0) && turn.lastRejection) {
         emit({
           type: "completed",
           finalText: formatRejectionFallback(turn.lastRejection.kind, turn.lastRejection.title, turn.lastRejection.reason),
         });
-        return;
+        return "done";
       }
       if (turn.rejectedWithoutFollowup && turn.lastUserRejectedTitle) {
         emit({
           type: "completed",
           finalText: formatRejectionFallback("user", turn.lastUserRejectedTitle),
         });
-        return;
+        return "done";
       }
       if (turn.rejectedWithoutFollowup && turn.lastPolicyRejectedTitle) {
         emit({
           type: "completed",
           finalText: formatRejectionFallback("policy", turn.lastPolicyRejectedTitle),
         });
-        return;
+        return "done";
       }
       if (turn.rejectedWithoutFollowup && turn.permissionCallbackError) {
         emit({
@@ -5656,26 +5791,30 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           error: `审批处理失败，本次运行已中止：${turn.permissionCallbackError}`,
           recoverable: true,
         });
-        return;
+        return "done";
       }
       if (stopReason === "refusal") {
         emit({ type: "completed", finalText: "模型拒绝继续处理当前请求。" });
-        return;
+        return "done";
       }
       if (stopReason === "max_tokens" || stopReason === "max_turn_requests") {
         emit({
           type: "completed",
           finalText: turn.fallbackLastText.trim() || "达到单轮输出或步骤上限，当前执行已停止。",
         });
-        return;
+        return "done";
       }
       const finalText = turn.fallbackLastText.trim() || `${engineLabel} 已完成执行。`;
       emit({ type: "completed", finalText });
+      return "done";
     } catch (error) {
-      if (entry.detachedForRestart || turn.detachedForRestart) return;
+      if (entry.detachedForRestart || turn.detachedForRestart) return "done";
       shouldEvict = true;
-      if (request.signal.aborted) emit({ type: "failed", error: "运行已停止。" });
-      else if (timedOut) {
+      if (request.signal.aborted) {
+        emit({ type: "failed", error: "运行已停止。" });
+        return "done";
+      }
+      if (timedOut) {
         emit({
           type: "failed",
           error: formatRuntimeTimeoutError("ACP", timeoutReason, {
@@ -5684,7 +5823,27 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           }),
           recoverable: true,
         });
-      } else emit({ type: "failed", error: errorMessage(error), recoverable: true });
+        return "done";
+      }
+      const errText = errorMessage(error);
+      const canColdStartRetry = Boolean(
+        request.provider.preset === "agy"
+        && options?.allowColdStartRetry
+        && !reattachState
+        && turn.seenToolCallIds.size === 0
+        && !turn.fallbackLastText.trim()
+        && (isAgyExecutorOrModelCatalogError(errText) || (setModelRejectedUnknownId && /model|executor/i.test(errText))),
+      );
+      if (canColdStartRetry) {
+        deliver({
+          type: "cli_log",
+          stream: "stderr",
+          line: `[acp] Antigravity 执行器初始化失败（${boundText(errText, 160)}），正在销毁异常进程并重启新进程自动重试（1/1）…`,
+        });
+        return "retry_cold_start";
+      }
+      emit({ type: "failed", error: errText, recoverable: true });
+      return "done";
     } finally {
       request.onBrokerDetachReady?.(null);
       request.onTimeoutControlReady?.(null);
