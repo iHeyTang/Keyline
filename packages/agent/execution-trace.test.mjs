@@ -9,6 +9,7 @@ import {
   classifyMediaStepOutcome,
   classifyToolExecution,
   extractToolImages,
+  filterThinkingForSegmentWindow,
   filterToolsForSegmentWindow,
   formatElapsedDuration,
   formatRunElapsedDuration,
@@ -1700,19 +1701,22 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
       matter.text,
       matter.id,
     );
-    // 1 completed tool before steer + 1 still-running tool started before steer
+    // 1 completed thinking + 1 completed tool before steer + 1 in-flight model_request thinking + 1 still-running tool started before steer
+    steerStore.event(r.id, "model_request", { ordinal: 1 });
+    steerStore.thinkingEnd(r.id, 1, "先读取文件分析");
     steerStore.toolStart(r.id, "t-done-before", "read_file", "读取文件", JSON.stringify({ path: "a.ts" }));
     steerStore.toolEnd(r.id, "t-done-before", "read_file", undefined, "ok", { status: "completed" });
+    steerStore.event(r.id, "model_request", { ordinal: 2 });
     steerStore.toolStart(r.id, "t-still-running", "shell", "运行命令", JSON.stringify({ command: "npm test" }));
 
     const pagedXray = steerStore.getMatterXray(matter.id, {});
     const summary = pagedXray.runsByTask?.[matter.id];
     assert.ok(summary);
     assert.equal(summary.status, "running");
-    assert.equal(summary.traceCount, 2, "Total traceCount still counts both completed and running tools");
-    assert.equal(summary.traceStepTimes?.length, 1, "traceStepTimes must omit still-running tool timestamp");
+    assert.equal(summary.traceCount, 4, "Total traceCount includes completed + in-flight thinking and completed + running tools");
+    assert.equal(summary.traceStepTimes?.length, 2, "traceStepTimes must omit both still-running tool and in-flight thinking timestamps");
 
-    const steerAt = (summary.traceStepTimes?.[0] ?? summary.startedAt) + 50;
+    const steerAt = Math.max(...(summary.traceStepTimes ?? [summary.startedAt])) + 50;
     const adjustedSummary = {
       ...summary,
       startedAt: Math.min(summary.startedAt, steerAt - 100),
@@ -1739,16 +1743,20 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
     });
     const priorSeg = model.entries.find((e) => e.kind === "run_segment");
     const tailEntry = model.entries.find((e) => e.kind === "root_interim");
-    assert.ok(priorSeg, "Prior segment should exist for the completed pre-steer tool");
-    assert.ok(tailEntry?.runSegment, "Tail segment should exist for the still-running tool");
-    assert.equal(priorSeg.segment.traceCount, 1, "Prior segment paged traceCount must be 1, not 2");
-    assert.equal(tailEntry.runSegment.traceCount, 1, "Tail segment paged traceCount must hold the running tool");
+    assert.ok(priorSeg, "Prior segment should exist for completed pre-steer steps");
+    assert.ok(tailEntry?.runSegment, "Tail segment should exist for in-flight thinking and running tool");
+    assert.equal(priorSeg.segment.traceCount, 2, "Prior segment paged traceCount must be 2 (1 completed thinking + 1 completed tool)");
+    assert.equal(tailEntry.runSegment.traceCount, 2, "Tail segment paged traceCount must be 2 (1 in-flight thinking + 1 running tool)");
 
     // Verify exact parity with full-run window filtering
     const fullRun = steerStore.runTrace(r.id, { taskId: matter.id });
     assert.ok(fullRun);
-    assert.equal(filterToolsForSegmentWindow(fullRun.tools, priorSeg.segment.window).length, 1);
-    assert.equal(filterToolsForSegmentWindow(fullRun.tools, tailEntry.runSegment.window).length, 1);
+    const priorSteps = filterToolsForSegmentWindow(fullRun.tools, priorSeg.segment.window).length
+      + filterThinkingForSegmentWindow(fullRun.thinking ?? [], priorSeg.segment.window, "running").length;
+    const tailSteps = filterToolsForSegmentWindow(fullRun.tools, tailEntry.runSegment.window).length
+      + filterThinkingForSegmentWindow(fullRun.thinking ?? [], tailEntry.runSegment.window, "running").length;
+    assert.equal(priorSteps, 2);
+    assert.equal(tailSteps, 2);
   } finally {
     steerStore.close();
     rmSync(steerDir, { recursive: true, force: true });

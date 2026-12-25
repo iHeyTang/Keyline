@@ -2075,9 +2075,7 @@ async function handleGetMediaJobTool(
   const persistedKind: "video" | "music" | undefined = persisted
     ? (persisted.mediaKind ?? "video")
     : undefined;
-  const resolvedKindForAuth: "video" | "music" = persistedKind
-    ?? requestedKind
-    ?? (canUseMediaVideo(ctx, grant) ? "video" : "music");
+  const resolvedKindForAuth: "video" | "music" | undefined = persistedKind ?? requestedKind;
   if (!canUseMediaJob(ctx, grant)) {
     const currentAccount = cloud.getMediaAccountId();
     if (!currentAccount || currentAccount !== account) {
@@ -2085,7 +2083,7 @@ async function handleGetMediaJobTool(
         "Keyline 登录会话已变更或已退出，请重新登录后再查询。",
         {
           jobId,
-          mediaKind: resolvedKindForAuth,
+          ...(resolvedKindForAuth ? { mediaKind: resolvedKindForAuth } : {}),
           ...(persisted?.model ? { model: persisted.model } : {}),
           status: "auth_required",
           errorCode: "auth_required",

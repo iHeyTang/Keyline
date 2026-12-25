@@ -1948,10 +1948,28 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
   const serializedGwInvalidRun = JSON.stringify(piGatewayInvalid.run.tools);
   assert.equal(serializedGwInvalidEvents.includes(gatewaySecret), false, "Rejected gateway prompt must never appear in Pi events");
   assert.equal(serializedGwInvalidEvents.includes("sk-gateway-leaked-secret"), false, "Rejected gateway extra secret must never appear in Pi events");
+  assert.equal(serializedGwInvalidEvents.includes("badGatewayExtra"), false, "Rejected gateway unknown field name must never appear in Pi error events");
   assert.equal(serializedGwInvalidRun.includes(gatewaySecret), false, "Rejected gateway prompt must never be persisted to SQLite");
+  assert.equal(serializedGwInvalidRun.includes("badGatewayExtra"), false, "Rejected gateway unknown field name must never be persisted to SQLite");
   assert.equal(piGatewayInvalid.run.tools[0]?.input, undefined);
   assert.equal(piGatewayInvalid.run.tools[0]?.label, "生成视频");
   assert.equal(piGatewayInvalid.run.tools[0]?.output, undefined);
+  assert.equal(piGatewayInvalid.run.tools[0]?.error, "媒体参数校验未通过，未执行。");
+
+  // Gateway call referencing an unenabled model name must NOT echo the model value into persisted trace/SQLite error
+  const unenabledModelValue = "kling-secret-unenabled-999";
+  const piGatewayBadModel = await runPiTurn("pi-gateway-bad-model", "请通过工具包执行生成视频。", [{
+    name: "keyline_toolset_exec",
+    arguments: {
+      tool: "keyline_generate_video",
+      input: { prompt: "gateway-bad-model-prompt", model: unenabledModelValue, waitForCompletion: false },
+    },
+  }]);
+  assert.equal(JSON.stringify(piGatewayBadModel.events).includes(unenabledModelValue), false, "Unenabled model value must not leak into Pi trace events");
+  assert.equal(JSON.stringify(piGatewayBadModel.run.tools).includes(unenabledModelValue), false, "Unenabled model value must not leak into SQLite tool error");
+  assert.equal(piGatewayBadModel.run.tools[0]?.input, undefined);
+  assert.equal(piGatewayBadModel.run.tools[0]?.output, undefined);
+  assert.equal(piGatewayBadModel.run.tools[0]?.error, "请求的媒体模型当前未启用，请切换可用模型后重试。");
 
   const piGatewayValid = await runPiTurn("pi-gateway-valid", "请通过工具包执行生成一段 5 秒极光视频。", [{
     name: "keyline_toolset_exec",
@@ -2153,8 +2171,12 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
       const req = new Request(input, init);
       const url = new URL(req.url);
       if (url.pathname === "/v1/media/videos/vid-logout-body") {
+        let pulled = false;
         const stream = new ReadableStream({
-          async start(controller) {
+          async pull(controller) {
+            if (pulled) return;
+            pulled = true;
+            assert.ok(logoutCloud.getMediaAccountId(), "Session must still be signed in until handler begins reading response body");
             await logoutCloud.logout();
             controller.enqueue(new TextEncoder().encode(JSON.stringify({ id: "vid-logout-body", status: "queued" })));
             controller.close();
@@ -2639,6 +2661,42 @@ test("post-discovery logout on keyline_get_media_job returns structured auth_req
     assert.equal(gwJson.mediaKind, expectedKind);
   }
 
+  // 2.5) P3: Unknown jobId (not in persisted store) with omitted mediaKind after logout must NOT mislabel as "music"
+  for (const callPayload of [
+    { name: "keyline_get_media_job", arguments: { jobId: "unknown-job-after-logout", waitForCompletion: false } },
+    { name: "keyline_toolset_exec", arguments: { tool: "keyline_get_media_job", input: { jobId: "unknown-job-after-logout", waitForCompletion: false } } },
+  ]) {
+    const unknownPkt = await rawRpc(eligibleEp, "tools/call", callPayload);
+    assert.equal(unknownPkt.error, undefined);
+    assert.equal(unknownPkt.result.isError, true);
+    const unknownText = unknownPkt.result.content[0].text;
+    const unknownJson = JSON.parse(unknownText);
+    assert.equal(unknownJson.status, "auth_required");
+    assert.equal(unknownJson.errorCode, "auth_required");
+    assert.equal("mediaKind" in unknownJson, false, "Unknown media job after logout must omit mediaKind instead of defaulting to music");
+    const unknownRun = {
+      id: "run-unknown-auth",
+      status: "completed",
+      createdAt: 1_000,
+      updatedAt: 2_000,
+      tools: [{
+        id: "poll-unknown-auth",
+        name: "mcp__keyline__keyline_get_media_job",
+        input: JSON.stringify({ jobId: "unknown-job-after-logout" }),
+        output: unknownText,
+        error: unknownJson.error,
+        status: "failed",
+      }],
+      artifacts: [],
+    };
+    const unknownTrace = buildRunExecutionTrace(unknownRun);
+    assert.equal(unknownTrace.steps[0]?.mediaMeta?.kind, "job");
+    assert.equal(
+      summarizeExecutionTrace(unknownRun, unknownTrace, 2_000, { includeDuration: false }),
+      "需重新登录后查询媒体进度",
+    );
+  }
+
   // 3) Generation tools after logout remain unauthorized (fallback is strictly limited to keyline_get_media_job)
   const genAfterLogout = await rawRpc(eligibleEp, "tools/call", {
     name: "keyline_generate_video",
@@ -2678,8 +2736,12 @@ test("post-discovery logout on keyline_get_media_job returns structured auth_req
           });
         }
         if (url.pathname === `/v1/media/${mediaKind === "video" ? "videos" : "music"}/${jobId}/content`) {
+          let pulled = false;
           const stream = new ReadableStream({
-            async start(controller) {
+            async pull(controller) {
+              if (pulled) return;
+              pulled = true;
+              assert.ok(freshCloud.getMediaAccountId(), `Session must remain active until ${mediaKind} 410 error body is consumed`);
               await freshCloud.logout();
               controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: "media_result_expired" })));
               controller.close();

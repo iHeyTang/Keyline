@@ -45,6 +45,62 @@ function toolFailureReason(name: string, text: unknown, executed: boolean): stri
   return executed ? "本机工具执行失败。" : "本机工具未执行。";
 }
 
+// Plain-text media or gateway validation errors may echo unknown field names or rejected model/format
+// values back to the model for self-repair. Keep full repair hints in the tool result returned to the
+// model, while persisting only fixed sanitized diagnostics in execution traces and SQLite.
+function mediaFailureReason(name: string, text: unknown, executed: boolean): string {
+  if (typeof text === "string") {
+    const trimmed = text.trim();
+    if (!executed) return toolFailureReason(name, trimmed, false);
+    if (/参数校验失败|参数.*无效|格式无效|长度不能超过|必须为.*整数|不能同时指定|请提供.*(?:提示词|文本|任务编号|tool 名称|JSON 对象)/.test(trimmed)) {
+      return "媒体参数校验未通过，未执行。";
+    }
+    if (/属于写\/执行操作，不能通过 keyline_toolset_read 调用/.test(trimmed)) {
+      return "媒体生成属于写操作，不能通过只读工具网关调用。";
+    }
+    if (/当前伙伴处于只读安全模式/.test(trimmed)) {
+      return "当前伙伴处于只读模式，禁止执行媒体生成。";
+    }
+    if (/不允许嵌套调用网关元工具/.test(trimmed)) {
+      return "不允许嵌套调用工具网关。";
+    }
+    if (/无权调用 MCP 工具|未授权该工具|登录已变更|无权使用 Keyline|无权查询媒体任务|不属于当前登录/.test(trimmed)) {
+      return "当前任务无权调用该媒体服务或登录会话已变更。";
+    }
+    if (/当前未启用(?:图片|视频|音乐|语音)模型/.test(trimmed)) {
+      return "请求的媒体模型当前未启用，请切换可用模型后重试。";
+    }
+    if (/当前支持的(?:画面比例|分辨率|视频时长|音乐时长|音色|语速范围|尺寸)|仅支持纯音乐|不支持(?:纯伴奏|人声歌曲|自定义语速|格式)/.test(trimmed)) {
+      return "请求的媒体规格或参数不受所选模型支持。";
+    }
+    if (/可用额度不足/.test(trimmed)) {
+      return "Keyline AI 可用额度不足。";
+    }
+    if (/当前不可用|服务不可用|暂不支持(?:音乐|视频)任务查询/.test(trimmed)) {
+      return "Keyline 媒体服务当前不可用。";
+    }
+    if (/服务正忙|正在生成/.test(trimmed)) {
+      return "Keyline 媒体服务正忙，请稍后以相同参数重试。";
+    }
+    if (/拒绝了这次请求/.test(trimmed)) {
+      return "媒体生成服务拒绝了本次请求。";
+    }
+    if (/结果待核对/.test(trimmed)) {
+      return "媒体生成结果待核对，请勿重复提交。";
+    }
+    if (/取件时间已过/.test(trimmed)) {
+      return "云端媒体取件时间已过。";
+    }
+    if (/无效媒体内容|无效的(?:任务编号|回执|生成回执)|与(?:生成|任务)回执不符|格式.*不符|文件不完整|文件过大/.test(trimmed)) {
+      return "媒体服务返回内容校验未通过，未登记成品。";
+    }
+    if (/HTTP \d{3}/.test(trimmed)) {
+      return "Keyline 媒体服务请求失败。";
+    }
+  }
+  return toolFailureReason(name, text, executed);
+}
+
 interface PiTransport {
   accountId: string;
   fetch: typeof fetch;
@@ -816,7 +872,7 @@ export async function runPiHarness(
                 }
               }
               const safePayload = serializedRedacted ?? scrubPiTraceText(rawResultText, request.mcpEndpoint?.token);
-              if (!isGatewayMedia || !event.isError || serializedRedacted) {
+              if (!event.isError || serializedRedacted) {
                 mediaOutput = boundMediaAwareToolPayload(
                   resolvedName,
                   safePayload,
@@ -826,7 +882,7 @@ export async function runPiHarness(
               }
               if (event.isError) {
                 mediaErrorText = (mediaOutput ? extractStructuredMediaErrorMessage(mediaOutput) : undefined)
-                  ?? (!safePayload.startsWith("{") ? boundText(safePayload, 400) : undefined);
+                  ?? mediaFailureReason(resolvedName, rawResultText, executed);
               }
             }
           }

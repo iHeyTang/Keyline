@@ -6857,11 +6857,15 @@ export class AgentStore {
       else byRun.set(row.runId, [row]);
     }
     for (const [id, events] of byRun) {
-      const visibleThinking = timeline(events).thinking.filter(({ detail }) => detail);
+      const isRunRunning = runStatusByRun.get(id) === "running";
+      // Match readRuns/filterThinkingForSegmentWindow: keep in-flight model_request thinking steps
+      // in total count (assigned to the tail segment) while omitting their timestamps from stepTimes.
+      const visibleThinking = timeline(events).thinking.filter(
+        (th) => Boolean(th.detail) || (isRunRunning && th.finishedAt === undefined),
+      );
       if (!visibleThinking.length) continue;
       const item = ensure(id);
       item.count += visibleThinking.length;
-      const isRunRunning = runStatusByRun.get(id) === "running";
       for (const th of visibleThinking) {
         if (isRunRunning && th.finishedAt === undefined) continue;
         if (typeof th.startedAt === "number" && Number.isFinite(th.startedAt)) {
