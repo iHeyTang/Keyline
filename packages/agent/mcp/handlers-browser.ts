@@ -130,7 +130,15 @@ async function approveBrowserInput(
   args: Record<string, unknown>,
   tabId?: string,
 ) {
-  const mode = grant.agent.executionSafetyMode;
+  const liveTaskSafety = grant.taskId
+    ? (ctx.store.background.findTask(grant.taskId)?.executionSafetyMode
+      ?? (grant.rootTaskId && grant.rootTaskId !== grant.taskId
+        ? ctx.store.background.findTask(grant.rootTaskId)?.executionSafetyMode
+        : undefined))
+    : undefined;
+  const mode = grant.agent.executionSafetyMode === "readonly"
+    ? "readonly"
+    : (liveTaskSafety ?? grant.agent.executionSafetyMode);
   if (mode === "full_auto") return { tabId };
   const browser = ctx.callbacks.browser;
   if (!browser) throw new Error("当前运行时未启用内置浏览器能力。");

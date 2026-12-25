@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { posix, resolve as resolvePath } from "node:path";
 
 export type ShellRmRiskLevel = "none" | "safe_temp" | "workspace_cleanup" | "high_risk";
@@ -8,6 +9,8 @@ export type DestructiveCommandRiskLevel = "none" | "safe_temp" | "workspace_clea
 export interface DestructiveCommandRiskOptions {
   /** Optional working directory used to recognize concrete absolute paths strictly inside the workspace. */
   cwd?: string;
+  /** Additional authorized workspace/project/worktree/output directories for path scoping. */
+  authorizedDirs?: readonly string[];
 }
 
 export interface ShellHardRedlineCheck {
@@ -177,6 +180,7 @@ interface AnalysisState {
   hasNounset: boolean;
   cwdContext: CwdContext;
   normalizedCwd?: string;
+  authorizedRoots: string[];
   deviceShellContext: boolean;
   chainGroup: number;
   verifiedTempVars: Map<string, VerifiedTempVarInfo>;
@@ -868,6 +872,48 @@ function extractRelativeSubpathInsideCwd(absPath: string, normalizedCwd?: string
   return undefined;
 }
 
+function normalizeAuthorizedRoots(opts?: DestructiveCommandRiskOptions): string[] {
+  const homeNorm = normalizeCwdPath(homedir());
+  const homeLower = homeNorm?.toLowerCase();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [opts?.cwd, ...(opts?.authorizedDirs ?? [])]) {
+    const norm = normalizeCwdPath(raw);
+    if (!norm) continue;
+    if (homeLower && norm.toLowerCase() === homeLower) continue;
+    if (isProtectedSystemPath(norm)) continue;
+    const key = WINDOWS_DRIVE_PATH_RE.test(norm) ? norm.toLowerCase() : norm;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(norm);
+  }
+  return out;
+}
+
+function extractRelativeSubpathInsideAnyRoot(absPath: string, roots: readonly string[]): string | undefined {
+  for (const root of roots) {
+    const rel = extractRelativeSubpathInsideCwd(absPath, root);
+    if (rel !== undefined) return rel;
+  }
+  return undefined;
+}
+
+function isExactOrInsideAnyRoot(absPath: string, roots: readonly string[]): boolean {
+  const normalizedTarget = normalizeCwdPath(absPath);
+  if (!normalizedTarget) return false;
+  for (const root of roots) {
+    if (WINDOWS_DRIVE_PATH_RE.test(normalizedTarget) && WINDOWS_DRIVE_PATH_RE.test(root)) {
+      if (normalizedTarget.toLowerCase() === root.toLowerCase()) return true;
+    } else if (normalizedTarget === root) {
+      return true;
+    }
+    if (extractRelativeSubpathInsideCwd(normalizedTarget, root) !== undefined) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function isSimpleDeviceShellBinaryAssignment(rhsText: string): "adb" | "hdc" | undefined {
   const trimmed = rhsText.trim();
   if (!trimmed || /[\0\n\r`$;|&?[\]{}]/.test(trimmed)) return undefined;
@@ -1460,10 +1506,10 @@ function classifyRmOperand(
     return "safe_temp";
   }
 
-  // Tier 2: scoped cleanup strictly inside workspace cwd (relative OR absolute path strictly inside known cwd)
+  // Tier 2: scoped cleanup strictly inside workspace cwd or authorized project/worktree dirs
   const isAbsPath = path.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(path);
   const workspaceRelPath = isAbsPath
-    ? extractRelativeSubpathInsideCwd(path, opts.state.normalizedCwd)
+    ? extractRelativeSubpathInsideAnyRoot(path, opts.state.authorizedRoots)
     : (opts.state.cwdContext === "workspace" && !/[`$;|&?[\]{}]/.test(path) && !/^[A-Za-z]:/.test(path)
       ? path.replace(/\\/g, "/")
       : undefined);
@@ -1475,9 +1521,12 @@ function classifyRmOperand(
       const touchesDotGit = segs.some((s) => s.toLowerCase() === ".git");
       if (!touchesDotGit && firstLower !== "." && !firstLower.includes("*")) {
         if (opts.isRecursive) {
-          // For recursive `rm -r`/`rm -rf`, require targeting (or deleting inside) a known disposable
-          // build/cache/dependency directory (e.g. `dist`, `build`, `node_modules`, `packages/web/dist`).
-          const hasKnownCleanupAncestor = segs.some((seg, idx) => {
+          // For recursive `rm -r`/`rm -rf`, allow targeting (or deleting inside) known disposable
+          // build/cache/dependency dirs or a concrete named worktree under `.worktrees/<name>`.
+          const isNamedWorktreeCleanup = segs.length >= 2
+            && firstLower === ".worktrees"
+            && !segs[1]!.includes("*");
+          const hasKnownCleanupAncestor = isNamedWorktreeCleanup || segs.some((seg, idx) => {
             if (seg.includes("*")) return false;
             // Disallow wildcard in a segment BEFORE the cleanup dir
             for (let k = 0; k < idx; k += 1) {
@@ -1578,7 +1627,7 @@ function classifyHardRedlineRmOperand(
 
   if (path.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(path) || path.startsWith("\\\\")) {
     if (isSafeLiteralTempPath(path, true)) return undefined;
-    if (extractRelativeSubpathInsideCwd(path, opts.state.normalizedCwd)) return undefined;
+    if (extractRelativeSubpathInsideAnyRoot(path, opts.state.authorizedRoots)) return undefined;
     return "删除目标为当前工作区与临时目录之外的绝对路径";
   }
 
@@ -1621,15 +1670,11 @@ function updateCwdContext(tokens: ShellToken[], state: AnalysisState, guardedNon
     return;
   }
   if (
-    state.normalizedCwd
+    state.authorizedRoots.length > 0
     && (target.text.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(target.text))
     && !/[`$;|&?*[\]{}]/.test(target.text)
   ) {
-    const normalizedTarget = normalizeCwdPath(target.text);
-    if (
-      normalizedTarget
-      && (normalizedTarget === state.normalizedCwd || extractRelativeSubpathInsideCwd(normalizedTarget, state.normalizedCwd) !== undefined)
-    ) {
+    if (isExactOrInsideAnyRoot(target.text, state.authorizedRoots)) {
       state.cwdContext = "workspace";
       return;
     }
@@ -1788,6 +1833,7 @@ function processSegments(
             innerSegs.push(...splitLineIntoSegmentsWithOps(l, li));
           });
           const deviceState: AnalysisState = {
+            authorizedRoots: [],
             hasErrexit: false,
             hasNounset: false,
             cwdContext: "unknown_outside",
@@ -2179,10 +2225,22 @@ function extractInlineCommandSubstitutions(segmentText: string): string[] {
   return out;
 }
 
+const EMBEDDED_ROOT_OR_HOME_RM_RE =
+  /\b(?:shutil\.rmtree|rmSync|fs\.rmSync|rmdirSync|rimraf)\s*\(\s*["'`](?:\/(?:\*)?|~\/?(?:\*)?|\$\{?HOME\}?\/?(?:\*)?)["'`]/i;
+
+const EMBEDDED_CORE_SOURCE_RM_RE =
+  /\b(?:shutil\.rmtree|rmSync|fs\.rmSync|rmdirSync|rimraf)\s*\(\s*["'`](?:\.\/)?(?:src|packages|app|apps|lib|libs|src-tauri|server|client|core)\/?["'`]/i;
+
 function detectEmbeddedCodeHighRisk(code: string): string | undefined {
   if (!code.trim()) return undefined;
   if (SENSITIVE_CREDENTIAL_PATH_RE.test(code)) {
     return "内嵌脚本涉及 SSH 密钥或系统认证敏感文件";
+  }
+  if (EMBEDDED_ROOT_OR_HOME_RM_RE.test(code)) {
+    return "内嵌脚本包含针对根目录或家目录的递归删除";
+  }
+  if (EMBEDDED_CORE_SOURCE_RM_RE.test(code)) {
+    return "内嵌脚本包含递归删除核心源码目录";
   }
   if (EMBEDDED_SUBPROCESS_HIGH_RISK_RE.test(code)) {
     return "内嵌脚本通过子进程调用提权、强推或高危系统命令";
@@ -2362,8 +2420,37 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
     }
     const sub = cmdTokens[g]?.text.toLowerCase();
     const subArgs = cmdTokens.slice(g + 1);
-    if (sub === "push" && subArgs.some((t) => !t.quoted && (t.text === "--force" || t.text === "-f"))) {
-      return "包含 Git 强制推送命令（git push --force）";
+    const protectedBranchRe = /^(?:refs\/heads\/)?(?:main|master|release(?:\/.*)?|prod|production)$/i;
+    if (sub === "push") {
+      if (subArgs.some((t) => !t.quoted && (t.text === "--force" || t.text === "-f" || t.text === "--mirror"))) {
+        return "包含 Git 强制推送命令（git push --force）";
+      }
+      const hasForceWithLease = subArgs.some((t) => !t.quoted && (t.text === "--force-with-lease" || t.text.startsWith("--force-with-lease=") || t.text === "--force-if-includes"));
+      const hasDeleteFlag = subArgs.some((t) => !t.quoted && (t.text === "--delete" || t.text === "-d"));
+      const positional = subArgs.filter((t) => !t.text.startsWith("-")).map((t) => t.text);
+      for (const arg of positional) {
+        if (arg.startsWith(":")) {
+          const delTarget = arg.slice(1);
+          if (protectedBranchRe.test(delTarget)) {
+            return "包含删除远端受保护主干分支命令（git push）";
+          }
+        }
+        if (arg.startsWith("+")) {
+          const colonIdx = arg.indexOf(":");
+          const dest = colonIdx >= 0 ? arg.slice(colonIdx + 1) : arg.slice(1);
+          if (protectedBranchRe.test(dest)) {
+            return "包含强推覆盖受保护主干分支命令（git push +branch）";
+          }
+        }
+        const colonIdx = arg.indexOf(":");
+        const dest = colonIdx >= 0 ? arg.slice(colonIdx + 1) : arg;
+        if (hasDeleteFlag && protectedBranchRe.test(dest)) {
+          return "包含删除远端受保护主干分支命令（git push --delete）";
+        }
+        if (hasForceWithLease && protectedBranchRe.test(dest)) {
+          return "包含向受保护主干分支强制推送命令（git push --force-with-lease）";
+        }
+      }
     }
     if (sub === "reset" && subArgs.some((t) => !t.quoted && t.text === "--hard")) {
       return "包含 Git 硬重置命令（git reset --hard）";
@@ -2371,6 +2458,9 @@ function detectShellSegmentNonRmHighRisk(seg: RawShellSegment, depth: number): s
     if (sub === "clean" && subArgs.some((t) => !t.quoted && (t.text === "--force" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(t.text)))) {
       return "包含 Git 强制清理工作区命令（git clean -f）";
     }
+  }
+  if ((bin === "gh" || bin === "glab") && cmdTokens[1]?.text.toLowerCase() === "repo" && cmdTokens[2]?.text.toLowerCase() === "delete") {
+    return `包含删除远端代码仓库命令（${bin} repo delete）`;
   }
 
   // 5. System-directory mutating shell commands (read-only inspection & executing `/usr/local/bin/<tool>` stay allowed!)
@@ -2625,6 +2715,7 @@ function analyzeDestructiveCommandInternal(
     hasNounset: false,
     cwdContext: "workspace",
     normalizedCwd: normalizeCwdPath(opts?.cwd),
+    authorizedRoots: normalizeAuthorizedRoots(opts),
     deviceShellContext: false,
     chainGroup: 1,
     verifiedTempVars: new Map(),
@@ -2749,15 +2840,20 @@ function isShellRemovalStatement(tokens: ShellToken[]): boolean {
 const SOURCE_CODE_OR_DOC_EXT_RE =
   /\.(?:swift|ts|tsx|mts|cts|js|jsx|mjs|cjs|py|rs|go|java|kt|kts|c|cc|cpp|cxx|h|hh|hpp|m|mm|cs|rb|php|vue|svelte|ets|dart|scala|clj|ex|exs|lua|sh|bash|zsh|sql|prisma|proto|graphql|gql|md|mdx|txt)$/i;
 
-function isSafeNonRecursiveWorkspaceOrTempOperand(operand: string, normalizedCwd?: string): boolean {
+function isSafeNonRecursiveWorkspaceOrTempOperand(
+  operand: string,
+  authorizedRoots: readonly string[],
+  opts?: { allowSourceFiles?: boolean },
+): boolean {
   const trimmed = operand.trim();
   if (!trimmed) return false;
   if (isSafeLiteralTempPath(trimmed, false)) return true;
   if (/[`$;|&?*[\]{}]/.test(trimmed)) return false;
   if (trimmed.startsWith("~") || trimmed.startsWith("\\\\") || /^%[^%]+%/.test(trimmed)) return false;
+  if (isProtectedSystemPath(trimmed)) return false;
   const isAbs = trimmed.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(trimmed);
   const rel = isAbs
-    ? extractRelativeSubpathInsideCwd(trimmed, normalizedCwd)
+    ? extractRelativeSubpathInsideAnyRoot(trimmed, authorizedRoots)
     : trimmed.replace(/\\/g, "/").replace(/^(?:\.\/)+/, "");
   if (!rel) return false;
   const segs = rel.split("/").filter(Boolean);
@@ -2776,10 +2872,88 @@ function isSafeNonRecursiveWorkspaceOrTempOperand(operand: string, normalizedCwd
       || lower.startsWith("keylinetemporary-");
   });
   if (insideDisposableDir) return true;
+  if (opts?.allowSourceFiles) return true;
   // Deleting source-code or documentation files directly in the workspace without a managed
   // temp-file receipt still counts as an unowned removal (protects e.g. `rm -f DemoTests/Temp.swift`).
   if (SOURCE_CODE_OR_DOC_EXT_RE.test(lastLower)) return false;
   return true;
+}
+
+/**
+ * Quote/heredoc-aware shell sanitizer exported for downstream classifiers (e.g. credential path scanning)
+ * so quoted search strings in `rg`/`grep`/`git commit`/`echo` never trigger false positives.
+ */
+export function buildScannableShellTextForClassifier(command: string): string {
+  const trimmed = command.trim();
+  if (!trimmed) return "";
+  const unwrapped = unwrapSingleOuterShellInvocation(trimmed);
+  const { shellLines, heredocs } = preprocessShellSource(unwrapped);
+  const segments: RawShellSegment[] = [];
+  shellLines.forEach((line, li) => {
+    segments.push(...splitLineIntoSegmentsWithOps(line, li));
+  });
+  return buildScannableShellText(segments, heredocs);
+}
+
+/**
+ * Returns `true` ONLY when a shell removal is unsafe/catastrophic even under aggressive `auto_approve`
+ * (e.g. out-of-bounds absolute paths, home/root/system paths, `.git`/`.env`, wholesale recursive
+ * core-directory wipes like `rm -rf src`, or opaque/unparsed recursive removals).
+ * Single-file non-recursive removals strictly inside `[cwd, ...authorizedDirs]` or temp dirs,
+ * plus verified disposable build/cache/worktree cleanups, return `false`.
+ */
+export function hasUnsafeShellRemovalForAutoApprove(
+  command: string,
+  opts?: DestructiveCommandRiskOptions,
+): boolean {
+  const { analysis } = analyzeDestructiveCommandInternal(command, opts);
+  if (analysis.destructiveRmCount > 0) {
+    if (analysis.rmRisk === "high_risk") return true;
+    if (analysis.rmRisk === "safe_temp") return false;
+  }
+  const authorizedRoots = normalizeAuthorizedRoots(opts);
+  const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
+  let inOutsideCwd = false;
+  for (const [index, line] of shellLines.entries()) {
+    for (const segment of splitLineIntoSegmentsWithOps(line, index, true)) {
+      const tokens = shellExecutableTokens(segment);
+      const bin = basenameBinary(tokens[0]?.text ?? "");
+      if (bin === "cd") {
+        const target = tokens.slice(1).find((t) => !t.quoted && !t.text.startsWith("-"))?.text.trim()
+          ?? tokens.slice(1).find((t) => t.quoted)?.text.trim();
+        if (!target || target === "-" || target === "~" || target.startsWith("~/")) {
+          inOutsideCwd = true;
+        } else if (target.startsWith("/") || WINDOWS_DRIVE_PATH_RE.test(target)) {
+          inOutsideCwd = !isExactOrInsideAnyRoot(target, authorizedRoots) && !isSafeLiteralTempPath(target, true);
+        }
+        continue;
+      }
+      if (!isShellRemovalStatement(tokens)) continue;
+      const isCmdOrPs = bin === "del" || bin === "erase" || bin === "rd" || bin === "rmdir" || bin === "remove-item" || bin === "ri";
+      const operands = collectNonFlagOperands(tokens)
+        .map((op) => op.text.trim())
+        .filter((text) => Boolean(text) && !(isCmdOrPs && /^\/[a-z](?::[^\s]*)?$/i.test(text)));
+      if (operands.length === 0) continue;
+      const isRecursiveRm = (
+        bin === "rm"
+        && tokens.slice(1).some((t) => !t.quoted && (t.text === "--recursive" || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t.text)))
+      ) || (
+        isCmdOrPs
+        && tokens.slice(1).some((t) => !t.quoted && /^(\/s|-recurse|-rec|-r|-rf|-fr)$/i.test(t.text))
+      );
+      if (isRecursiveRm) {
+        if (analysis.rmRisk === "workspace_cleanup" || analysis.rmRisk === "safe_temp") continue;
+        return true;
+      }
+      if (inOutsideCwd && operands.some((op) => !op.startsWith("/") && !WINDOWS_DRIVE_PATH_RE.test(op))) {
+        return true;
+      }
+      if (!operands.every((op) => isSafeNonRecursiveWorkspaceOrTempOperand(op, authorizedRoots, { allowSourceFiles: true }))) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 /**
@@ -2796,7 +2970,7 @@ export function hasUnownedShellRemoval(command: string, opts?: DestructiveComman
     if (analysis.rmRisk === "high_risk") return true;
     if (analysis.rmRisk === "safe_temp") return false;
   }
-  const normalizedCwd = normalizeCwdPath(opts?.cwd);
+  const authorizedRoots = normalizeAuthorizedRoots(opts);
   const { shellLines } = preprocessShellSource(unwrapSingleOuterShellInvocation(command));
   for (const [index, line] of shellLines.entries()) {
     for (const segment of splitLineIntoSegmentsWithOps(line, index, true)) {
@@ -2820,7 +2994,7 @@ export function hasUnownedShellRemoval(command: string, opts?: DestructiveComman
         // only SAFE_WORKSPACE_CLEANUP_DIRS (dist/build/.next/node_modules/target/...).
         continue;
       }
-      if (!operands.every((op) => isSafeNonRecursiveWorkspaceOrTempOperand(op, normalizedCwd))) {
+      if (!operands.every((op) => isSafeNonRecursiveWorkspaceOrTempOperand(op, authorizedRoots))) {
         return true;
       }
     }

@@ -518,7 +518,7 @@ rl.on("line", (line) => {
   assert.equal(comp2?.finalText, "来自 turn.items 的兜底回复");
 });
 
-test("Codex Auto Review declines mixed local Xcode verification and source removal without a card", async (t) => {
+test("Codex Auto Review declines mixed local Xcode verification and unsafe recursive removal without a card", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-codex-split-qa-");
   trackChildProcesses(t, dir, onCleanup);
   const mock = join(dir, "mock-codex-split-qa.mjs");
@@ -526,7 +526,8 @@ test("Codex Auto Review declines mixed local Xcode verification and source remov
 import readline from "node:readline";
 const lineReader = readline.createInterface({ input: process.stdin });
 const send = value => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...value }) + "\\n");
-const command = "xcodebuild -scheme Demo test; rm -f DemoTests/TempSnapshot.swift";
+const command = "xcodebuild -scheme Demo test; rm -rf src";
+const safeCommand = "xcodebuild -scheme Demo test; rm -f DemoTests/TempSnapshot.swift";
 const results = {};
 lineReader.on("line", line => {
   const message = JSON.parse(line);
@@ -542,6 +543,11 @@ lineReader.on("line", line => {
     send({ id: "legacy", method: "execCommandApproval", params: { command: ["/bin/zsh", "-lc", command] } });
   } else if (message.id === "legacy") {
     results.legacy = message.result.decision;
+    send({ id: "safe-single", method: "item/commandExecution/requestApproval", params: {
+      threadId: "thread-qa", turnId: "turn-qa", itemId: "command-safe", command: safeCommand,
+    } });
+  } else if (message.id === "safe-single") {
+    results.safeSingle = message.result.decision;
     send({ method: "turn/completed", params: {
       threadId: "thread-qa", turn: { id: "turn-qa", status: "completed", error: null,
         items: [{ type: "agentMessage", id: "answer", text: JSON.stringify(results), phase: "final_answer" }] },
@@ -556,10 +562,12 @@ lineReader.on("line", line => {
   });
   const events = [];
   await runCodexViaAppServer(options, event => events.push(event));
-  assert.equal(approvals, 0);
+  // Unsafe mixed QA + `rm -rf src` is split-declined without a card; safe single-file workspace `rm -f` passes to the gate cleanly.
+  assert.equal(approvals, 1);
   assert.deepEqual(JSON.parse(events.find(event => event.type === "completed").finalText), {
     mixed: "decline",
     legacy: { denied: { rejection: SPLIT_NATIVE_QA_REMOVAL_GUIDANCE } },
+    safeSingle: "accept",
   });
 });
 

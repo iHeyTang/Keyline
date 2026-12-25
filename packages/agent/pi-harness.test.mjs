@@ -815,6 +815,18 @@ test("Issue follow-up goes through the Pi harness and runtime reviewer while aut
     return finished(store.background.listFollowupsForMatter(task.id).at(-1).id);
   }
   command = 'node -e "console.log(123456)"';
+  const fastTurn = await followup("运行本地快速验证命令");
+  assert.equal(fastTurn.status, "completed", fastTurn.error);
+  assert.equal(approvals.length, 1);
+  assert.equal(reviews.length, 0);
+  assert.match(outputs.at(-1), /123456/);
+  assert.ok(store.audit.list({ category: "approval" }).some(event =>
+    event.action === "auto_approve_fast_allow" && event.outcome === "allowed" && event.runId === fastTurn.runId));
+
+  // Commands touching an authorized ephemeral secret route through the runtime AI reviewer with user intent
+  const ephPath = join(dir, "pi-test.secret");
+  engine.recordAuthorizedEphemeralSecrets(`matter:${task.id}`, { token: ephPath }, "测试凭据", 600);
+  command = `node -e "console.log(123456)" -- "${ephPath}"`;
   const next = await followup("运行命令验证本地输出");
   assert.equal(next.status, "completed", next.error);
   assert.equal(approvals.length, 1);
@@ -824,7 +836,7 @@ test("Issue follow-up goes through the Pi harness and runtime reviewer while aut
   assert.ok(store.audit.list({ category: "approval" }).some(event =>
     event.action === "auto_approve_ai_review" && event.outcome === "allowed" && event.runId === next.runId));
   available = false;
-  command = 'node -e "console.log(654321)"';
+  command = `node -e "console.log(654321)" -- "${ephPath}"`;
   await followup("运行另一条命令");
   assert.equal(approvals.length, 2, "an unavailable reviewer cannot approve arbitrary unsandboxed commands");
   assert.equal(approvals.at(-1).detail.source, "runtime_permission");
@@ -832,7 +844,7 @@ test("Issue follow-up goes through the Pi harness and runtime reviewer while aut
   assert.equal(reviews.length, 1);
   available = true;
   switchToManual = true;
-  command = 'node -e "console.log(789012)"';
+  command = `node -e "console.log(789012)" -- "${ephPath}"`;
   await followup("再次运行命令");
   assert.equal(reviews.length, 2);
   assert.equal(approvals.length, 3);

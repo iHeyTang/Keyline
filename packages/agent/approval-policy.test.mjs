@@ -406,12 +406,12 @@ if (!args.includes("acp")) {
     return snap;
   };
 
-  // 1. Turn 1: `bash scripts/glow-local-sync.sh feat/demo` is auto-approved by AI and cached!
+  // 1. Turn 1: `bash scripts/glow-local-sync.sh feat/demo` fast-allows at 0ms and records an auditable fast-allow event!
   await runCompleted("t-1", "请同步脚本");
   assert.equal(engine.handle("approvals_list", { channelId: ch.id }).length, 0);
   const allowAudit = store.audit.list({ category: "approval", limit: 10 })
-    .find((e) => e.action === "auto_approve_ai_review" && e.outcome === "allowed");
-  assert.ok(allowAudit, "must have recorded auto_approve_ai_review event");
+    .find((e) => e.action === "auto_approve_fast_allow" && e.outcome === "allowed");
+  assert.ok(allowAudit, "must have recorded auto_approve_fast_allow event");
 
   // 2. User clicks "下次问我" (Ask Next Time) on that audit event -> immediately creates active tighten rule & clears cache!
   const tightened = engine.handle("adaptive_approval_tighten_from_audit", { auditEventId: allowAudit.id });
@@ -479,10 +479,8 @@ if (!args.includes("acp")) {
   assert.equal(adoptedPush?.status, "active");
   assert.equal(adoptedPush?.source, "user_pinned");
 
-  // 6. Run gradlew -> AI prompt receives `[可优先放行]` and hitCount increments!
+  // 6. Run gradlew -> fast-allows at 0ms while recording the adaptive prefer_allow rule hitCount!
   await runCompleted("t-3", "RUN_GRADLE");
-  const promptsAfter3 = JSON.parse(readFileSync(logFile, "utf8")).reviewPrompts;
-  assert.match(promptsAfter3.at(-1), /\[可优先放行 · 全局\].*gradlew/);
   const finalView = engine.handle("adaptive_approval_policy_get", {});
   assert.equal(finalView.rules.find((r) => r.id === gradlewRule.id)?.hitCount, 1);
 

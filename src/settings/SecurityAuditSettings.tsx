@@ -186,6 +186,8 @@ function getCategoryLabel(category: string, tr: TrFn): string {
 
 function getAuditActionLabel(action: string, tr: TrFn): string {
   switch (action) {
+    case "auto_approve_fast_allow":
+      return tr("帮我批准 · 自动放行", "Auto Review · Fast-Allowed");
     case "auto_approve_ai_review":
       return tr("AI 自动放行", "AI Auto-Allowed");
     case "auto_approve_fallback_allow":
@@ -1325,7 +1327,8 @@ export function SecurityAuditSettings({ destination }: { destination?: { target?
               <>
                 {events.slice(0, 40).map((ev) => {
                   const canTighten = (
-                    ev.action === "auto_approve_ai_review"
+                    ev.action === "auto_approve_fast_allow"
+                    || ev.action === "auto_approve_ai_review"
                     || ev.action === "auto_approve_fallback_allow"
                     || ev.action === "runtime_command_grant_hit"
                   )

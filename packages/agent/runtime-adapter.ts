@@ -3,7 +3,7 @@ import { execFile, execFileSync, spawnSync, type ChildProcessWithoutNullStreams 
 import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import { createInterface } from "node:readline";
 import {
   boundText, errorMessage, normalizeReasoningEffort,
@@ -27,11 +27,13 @@ import {
   extractFileEditPathsFromInput,
   extractShellCommandFromInput,
   classifyDestructiveCommandRisk,
+  expandAuthorizedDirsForWorktrees,
   formatRuntimePermissionTitle,
   formatRuntimeTimeoutError,
-  hasUnownedShellRemoval,
+  hasUnsafeShellRemovalForAutoApprove,
   isFileEditWithinAuthorizedWorkspace,
   isKeylineOwnedTempTool,
+  isSensitiveMetadataHost,
   isSessionApprovalChoice,
   isStrictKeylineMcpEnvelope,
   looksLikeShellCommandTitle,
@@ -4459,15 +4461,14 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           : [];
         const effectiveSafetyMode = turn.request.executionSafetyMode ?? turn.request.agent.executionSafetyMode ?? "workspace_write";
         const acpWorktreeCommonDir = effectiveSafetyMode !== "readonly" ? linkedWorktreeMetadata(turn.request.cwd) : undefined;
-        const acpAuthorizedDirs = [...new Set([
-          turn.request.cwd,
+        const acpAuthorizedDirs = expandAuthorizedDirsForWorktrees(turn.request.cwd, [
           turn.request.outputsDir?.trim() || join(turn.request.taskDir, "outputs"),
           ...(turn.request.stableWritableDir ? [turn.request.stableWritableDir] : []),
           ...(turn.request.orgSharedDir ? [turn.request.orgSharedDir] : []),
-          ...(acpWorktreeCommonDir ? [acpWorktreeCommonDir] : []),
+          ...(acpWorktreeCommonDir ? [acpWorktreeCommonDir, dirname(acpWorktreeCommonDir)] : []),
           ...(turn.request.extraWritableDirs ?? []),
           ...(turn.request.osSandbox?.extraAllowedWritePaths ?? []),
-        ].map((d) => d.trim()).filter(Boolean))];
+        ]);
         const classified = classifyAcpPermissionRequest(
           rawTitle,
           params,
@@ -4504,7 +4505,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           ),
         );
         const splitNote = !mcp && /^(?:execute|exec|bash|shell|terminal)/i.test(kindRaw)
-          ? splitNativeQaRemovalRetryNoteForToolInput(rawInput, effectiveSafetyMode) : undefined;
+          ? splitNativeQaRemovalRetryNoteForToolInput(rawInput, effectiveSafetyMode, { cwd, authorizedDirs: acpAuthorizedDirs }) : undefined;
         const deferToAiReviewer = effectiveSafetyMode === "auto_approve"
           && turn.request.aiAutoReviewEnabled === true
           && Boolean(turn.request.onPermissionRequest)
@@ -4528,14 +4529,25 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           cwd,
           paths,
         });
-        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd }) : undefined;
+        const commandRisk = command ? classifyDestructiveCommandRisk(command, { cwd, authorizedDirs: acpAuthorizedDirs }) : undefined;
         const isHighRiskCmd = commandRisk?.level === "high_risk";
-        const manualRemoval = effectiveSafetyMode === "auto_approve" && Boolean(command && hasUnownedShellRemoval(command, { cwd }));
+        const manualRemoval = effectiveSafetyMode === "auto_approve" && Boolean(command && hasUnsafeShellRemovalForAutoApprove(command, { cwd, authorizedDirs: acpAuthorizedDirs }));
         const hasRmCommand = manualRemoval || (commandRisk !== undefined && commandRisk.level !== "none");
         const isShellLike = Boolean(command) || /^(?:execute|exec|bash|shell|terminal)/i.test(kindRaw);
         const isEditLike = /^(?:edit|write|create|multiedit|notebookedit|file_change|apply_patch)/i.test(kindRaw)
           || (!isShellLike && /\b(edit_file|write_file|create_file|patch|replace)\b/i.test(rawTitle));
         const isWebFetchLike = /^(?:fetch|webfetch)/i.test(kindRaw) || (!isShellLike && /\bwebfetch\b/i.test(rawTitle));
+        const acpNetworkHost = (() => {
+          const rawUrl = typeof rawInputObj?.url === "string"
+            ? rawInputObj.url.trim()
+            : (typeof rawInputObj?.URL === "string" ? rawInputObj.URL.trim() : "");
+          if (!rawUrl) return undefined;
+          try {
+            return new URL(rawUrl).hostname.toLowerCase() || undefined;
+          } catch {
+            return undefined;
+          }
+        })();
         const inWorkspaceEdit = isEditLike
           && !isForeignMcp
           && (effectiveSafetyMode === "auto_approve" || effectiveSafetyMode === "workspace_write")
@@ -4551,11 +4563,11 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
           && !manualRemoval;
         const staticAllowable = effectiveSafetyMode === "auto_approve"
           && !isForeignMcp
-          && !isWebFetchLike
           && !manualRemoval
           && !isHighRiskCmd
+          && !isSensitiveMetadataHost(acpNetworkHost)
           && classified.decision === "allow"
-          && (inWorkspaceEdit || readOnlyFastAllow || isShellLike);
+          && (inWorkspaceEdit || readOnlyFastAllow || isShellLike || isWebFetchLike);
         // Never collapse shell commands to a blanket `"destructive_command:execute"` session key.
         // Keyline host manages scoped project/session/global grants authoritatively.
         const permGroupKey = isShellLike || isForeignMcp || classified.actionKind === "external_send"
@@ -4623,6 +4635,7 @@ export class AcpLocalAdapter implements AgentRuntimeAdapter {
                       ...(isForeignMcp && mcp?.tool_name ? { mcpToolName: mcp.tool_name } : {}),
                       ...(command ? { command } : {}),
                       ...(cwd ? { cwd } : {}),
+                      ...(acpNetworkHost ? { networkHost: acpNetworkHost } : {}),
                       ...(paths.length > 0 ? { paths } : {}),
                       ...(rawInput !== undefined ? { toolInput: summarizeToolInputPreview(rawInput, 4_000) } : {}),
                       ...(inWorkspaceEdit ? { inWorkspaceEdit: true } : {}),
