@@ -275,7 +275,7 @@
   font-family: inherit;
   font-size: 13px;
   outline: none;
-  transition: border-color 120ms ease, background-color 120ms ease, box-shadow 120ms ease;
+  transition: border-color 120ms ease, background-color 120ms ease;
 }
 
 .kl-share-input:hover {
@@ -285,7 +285,6 @@
 .kl-share-input:focus {
   border-color: var(--keyline-accent);
   background: var(--keyline-surface-dialog);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--keyline-accent) 14%, transparent);
 }
 
 .kl-share-input-compact {
