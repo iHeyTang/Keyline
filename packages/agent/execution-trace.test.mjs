@@ -9,6 +9,7 @@ import {
   classifyMediaStepOutcome,
   classifyToolExecution,
   extractToolImages,
+  filterToolsForSegmentWindow,
   formatElapsedDuration,
   formatRunElapsedDuration,
   hasMeaningfulExecutionSteps,
@@ -19,6 +20,7 @@ import {
   stripAnsi,
   summarizeExecutionTrace,
 } from "./execution-trace.ts";
+import { buildMatterThreadModel } from "../../src/shared/matter-thread-order.ts";
 import { CliProcessAdapter } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
 
@@ -1680,4 +1682,75 @@ test("async media summary deduplicates jobId, separates queued/failed/delivered,
   const engineSrc = readFileSync(new URL("./engine.ts", import.meta.url), "utf8");
   const updateGuardMatches = engineSrc.match(/const isMetadataUpdate = Boolean\(event\.isUpdate \|\| toolNamesById\.has\(event\.id\)\);/g) ?? [];
   assert.ok(updateGuardMatches.length >= 2, "Both live run and Broker reattach tool_start handlers must preserve partial text on metadata updates");
+
+  // 16) P2-1: Still-running tool started before a mid-turn steer stays in tail segment,
+  //     matching filterToolsForSegmentWindow without inflating the prior segment's traceCount
+  const steerDir = mkdtempSync(join(tmpdir(), "keyline-paged-running-steer-"));
+  const steerStore = new AgentStore(steerDir);
+  try {
+    const matter = steerStore.createBackgroundTask({
+      requestId: "req-paged-running-1",
+      title: "运行中工具插话分段测试",
+      text: "查日志并持续运行",
+      taskKind: "matter",
+      channelId: "channel:general",
+    });
+    const r = steerStore.begin(
+      { requestId: "run-paged-running-1", channelId: "channel:general" },
+      matter.text,
+      matter.id,
+    );
+    // 1 completed tool before steer + 1 still-running tool started before steer
+    steerStore.toolStart(r.id, "t-done-before", "read_file", "读取文件", JSON.stringify({ path: "a.ts" }));
+    steerStore.toolEnd(r.id, "t-done-before", "read_file", undefined, "ok", { status: "completed" });
+    steerStore.toolStart(r.id, "t-still-running", "shell", "运行命令", JSON.stringify({ command: "npm test" }));
+
+    const pagedXray = steerStore.getMatterXray(matter.id, {});
+    const summary = pagedXray.runsByTask?.[matter.id];
+    assert.ok(summary);
+    assert.equal(summary.status, "running");
+    assert.equal(summary.traceCount, 2, "Total traceCount still counts both completed and running tools");
+    assert.equal(summary.traceStepTimes?.length, 1, "traceStepTimes must omit still-running tool timestamp");
+
+    const steerAt = (summary.traceStepTimes?.[0] ?? summary.startedAt) + 50;
+    const adjustedSummary = {
+      ...summary,
+      startedAt: Math.min(summary.startedAt, steerAt - 100),
+      updatedAt: steerAt + 500,
+    };
+    const model = buildMatterThreadModel({
+      matter: {
+        ...pagedXray.matter,
+        task: { ...pagedXray.matter.task, status: "running", updatedAt: steerAt + 500 },
+      },
+      timeline: [
+        {
+          id: "steer-mid-1",
+          kind: "mail",
+          subKind: "boss_instruction",
+          at: steerAt,
+          title: "中途补充要求",
+          body: "把运行中任务的结果也带上",
+          metadata: { deliveryMode: "steer" },
+        },
+      ],
+      rootRunSummary: adjustedSummary,
+      runsByTask: { [matter.id]: adjustedSummary },
+    });
+    const priorSeg = model.entries.find((e) => e.kind === "run_segment");
+    const tailEntry = model.entries.find((e) => e.kind === "root_interim");
+    assert.ok(priorSeg, "Prior segment should exist for the completed pre-steer tool");
+    assert.ok(tailEntry?.runSegment, "Tail segment should exist for the still-running tool");
+    assert.equal(priorSeg.segment.traceCount, 1, "Prior segment paged traceCount must be 1, not 2");
+    assert.equal(tailEntry.runSegment.traceCount, 1, "Tail segment paged traceCount must hold the running tool");
+
+    // Verify exact parity with full-run window filtering
+    const fullRun = steerStore.runTrace(r.id, { taskId: matter.id });
+    assert.ok(fullRun);
+    assert.equal(filterToolsForSegmentWindow(fullRun.tools, priorSeg.segment.window).length, 1);
+    assert.equal(filterToolsForSegmentWindow(fullRun.tools, tailEntry.runSegment.window).length, 1);
+  } finally {
+    steerStore.close();
+    rmSync(steerDir, { recursive: true, force: true });
+  }
 });

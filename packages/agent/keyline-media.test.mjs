@@ -1934,6 +1934,40 @@ test("async video MCP bridge errors & built-in Keyline AI (Pi) trace accurately 
   assert.equal(piInvalid.run.tools[0]?.input, undefined);
   assert.equal(piInvalid.run.tools[0]?.label, "生成视频");
 
+  // P2-3: Gateway keyline_toolset_exec media call rejected by mcp-bridge must NEVER persist rejected inner args,
+  // while a succeeding gateway media call still emits allowlisted input/output at tool_end
+  const gatewaySecret = "gateway-rejected-secret-prompt-xyz111222";
+  const piGatewayInvalid = await runPiTurn("pi-gateway-invalid", "请通过工具包执行生成视频。", [{
+    name: "keyline_toolset_exec",
+    arguments: {
+      tool: "keyline_generate_video",
+      input: { prompt: gatewaySecret, badGatewayExtra: "sk-gateway-leaked-secret-9999" },
+    },
+  }]);
+  const serializedGwInvalidEvents = JSON.stringify(piGatewayInvalid.events);
+  const serializedGwInvalidRun = JSON.stringify(piGatewayInvalid.run.tools);
+  assert.equal(serializedGwInvalidEvents.includes(gatewaySecret), false, "Rejected gateway prompt must never appear in Pi events");
+  assert.equal(serializedGwInvalidEvents.includes("sk-gateway-leaked-secret"), false, "Rejected gateway extra secret must never appear in Pi events");
+  assert.equal(serializedGwInvalidRun.includes(gatewaySecret), false, "Rejected gateway prompt must never be persisted to SQLite");
+  assert.equal(piGatewayInvalid.run.tools[0]?.input, undefined);
+  assert.equal(piGatewayInvalid.run.tools[0]?.label, "生成视频");
+  assert.equal(piGatewayInvalid.run.tools[0]?.output, undefined);
+
+  const piGatewayValid = await runPiTurn("pi-gateway-valid", "请通过工具包执行生成一段 5 秒极光视频。", [{
+    name: "keyline_toolset_exec",
+    arguments: {
+      tool: "keyline_generate_video",
+      input: { prompt: "网关极光延时测试", model: "seedance-2.6", durationSec: 5, waitForCompletion: false },
+    },
+  }]);
+  const gwStartEvents = piGatewayValid.events.filter((e) => e.type === "tool_start");
+  assert.equal(gwStartEvents.length, 1, "Gateway media call must not emit pre-bridge validated tool_start update");
+  assert.equal(gwStartEvents[0]?.label, "生成视频");
+  assert.equal(gwStartEvents[0]?.input, undefined);
+  assert.equal(piGatewayValid.trace.steps[0]?.mediaMeta?.promptText, "网关极光延时测试");
+  assert.equal(piGatewayValid.trace.steps[0]?.mediaMeta?.modelBadge, "Keyline · Seedance 2.6");
+  assert.equal(piGatewayValid.trace.steps[0]?.mediaMeta?.jobStatus, "queued");
+
   // Output redaction redacts sensitive keys by key name and omits subtrees beyond depth 6
   const deepMcpServer = createServer(async (req, res) => {
     const chunks = [];
@@ -2426,4 +2460,488 @@ test("mismatched mediaKind on keyline_get_media_job preserves persisted job and 
   assert.equal(musicCreates, 1, "Same-params music retry must reuse original job instead of creating a duplicate paid job");
   assert.equal(musRecovered.jobId, "mus-bi-1");
   assert.equal(musRecovered.status, "completed");
+});
+
+test("post-discovery logout on keyline_get_media_job returns structured auth_required while keeping tools/list and ineligible grants blocked, and logout during download error body read returns auth_required", async t => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-media-logout-fallback-");
+  const store = new AgentStore(join(dir, "profile"));
+  onCleanup(() => store.close());
+
+  const dualStatus = {
+    supported: true,
+    enabled: false,
+    capability: KEYLINE_MEDIA_CAPABILITY,
+    capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY, KEYLINE_MEDIA_AUDIO_CAPABILITY],
+    model: "seedream",
+    sizes: [],
+    defaultSize: "2048x2048",
+    costTokens: 0,
+    images: { enabled: false, defaultModel: null, models: [] },
+    videos: {
+      enabled: true,
+      defaultModel: "seedance-2.6",
+      models: [{
+        id: "seedance-2.6",
+        aliases: [],
+        displayName: "Seedance 2.6",
+        kind: "video",
+        aspectRatios: ["16:9"],
+        defaultAspectRatio: "16:9",
+        resolutions: ["720p"],
+        defaultResolution: "720p",
+        durationSec: { min: 4, max: 12, default: 5 },
+        maxPromptLength: 4000,
+      }],
+    },
+    music: {
+      enabled: true,
+      defaultModel: "mureka-song",
+      models: [{
+        id: "mureka-song",
+        aliases: [],
+        displayName: "Mureka Song",
+        kind: "music",
+        async: true,
+        supportsLyrics: true,
+        supportsInstrumental: true,
+        maxPromptLength: 4000,
+        maxLyricsLength: 8000,
+        outputFormats: ["audio/mpeg"],
+        defaultOutputFormat: "audio/mpeg",
+      }],
+    },
+    speech: { enabled: false, defaultModel: null, models: [] },
+  };
+
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
+  let savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+  let cloudRef = null;
+  let logoutDuringContentError = false;
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async () => savedLogin,
+      set: async (_, v) => { savedLogin = v; },
+      delete: async () => { savedLogin = null; },
+    },
+    fetchImpl: async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/media/status") return Response.json(dualStatus);
+      if (url.pathname === "/v1/media/videos" && req.method === "POST") {
+        return Response.json({ id: "vid-post-logout-1", model: "seedance-2.6", status: "queued" }, { status: 202 });
+      }
+      if (url.pathname === "/v1/media/music" && req.method === "POST") {
+        return Response.json({ id: "mus-post-logout-1", model: "mureka-song", status: "queued" }, { status: 202 });
+      }
+      if (url.pathname === "/v1/media/videos/vid-err-logout") {
+        return Response.json({ id: "vid-err-logout", model: "seedance-2.6", status: "completed", contentType: "video/mp4" });
+      }
+      if (url.pathname === "/v1/media/music/mus-err-logout") {
+        return Response.json({ id: "mus-err-logout", model: "mureka-song", status: "completed", contentType: "audio/mpeg" });
+      }
+      if (url.pathname === "/v1/media/videos/vid-err-logout/content" || url.pathname === "/v1/media/music/mus-err-logout/content") {
+        const stream = new ReadableStream({
+          async start(controller) {
+            if (logoutDuringContentError && cloudRef) await cloudRef.logout();
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: "media_result_expired" })));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 410, headers: { "content-type": "application/json" } });
+      }
+      if (url.pathname === "/v1/auth/logout") return Response.json({ ok: true });
+      return Response.json({ error: "media_not_found" }, { status: 404 });
+    },
+  });
+  cloudRef = cloud;
+  onCleanup(() => cloud.close());
+  await cloud.getValidAccessToken();
+  cloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY, KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+
+  const bridge = new LocalMcpBridge(store, { mediaCloud: cloud, requestApproval: async () => "approved" });
+  onCleanup(() => bridge.close());
+
+  const agent = store.workspace.upsertAgent({
+    name: "Logout Guard Agent",
+    executionSafetyMode: "workspace_write",
+    mcpPolicy: { artifacts: true },
+  });
+  const issueEndpoint = async (tag, overrides = {}) => {
+    const run = store.begin({
+      requestId: `req-${tag}`, text: tag, channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+      connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+    }, tag);
+    const taskDir = join(dir, tag);
+    mkdirSync(join(taskDir, "outputs"), { recursive: true });
+    return bridge.issueToken({
+      agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run.id, taskId: run.id, rootTaskId: run.id,
+      role: "member", externalTrustScope: "owner", cwd: taskDir, taskDir, outputsDir: join(taskDir, "outputs"),
+      mediaAccountId: cloud.getMediaAccountId(), mediaSource: "codex",
+      ...overrides,
+    });
+  };
+  const rawRpc = async (endpoint, method, params = {}) => {
+    const res = await fetch(endpoint.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + endpoint.token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+    return await res.json();
+  };
+
+  // Part A: Eligible grant submits video & music jobs while signed in; ineligible grants are issued too
+  const eligibleEp = await issueEndpoint("eligible");
+  const guestEp = await issueEndpoint("ineligible-guest", { externalTrustScope: "guest" });
+  const readonlyEp = await issueEndpoint("ineligible-ro", { agent: { ...agent, executionSafetyMode: "readonly" } });
+  const noArtEp = await issueEndpoint("ineligible-noart", { agent: { ...agent, mcpPolicy: { artifacts: false } } });
+
+  const vidRes = await rawRpc(eligibleEp, "tools/call", {
+    name: "keyline_generate_video",
+    arguments: { prompt: "海浪", model: "seedance-2.6", durationSec: 5, waitForCompletion: false },
+  });
+  assert.equal(JSON.parse(vidRes.result.content[0].text).jobId, "vid-post-logout-1");
+  const musRes = await rawRpc(eligibleEp, "tools/call", {
+    name: "keyline_generate_music",
+    arguments: { prompt: "雨声钢琴", model: "mureka-song", instrumental: true, waitForCompletion: false },
+  });
+  assert.equal(JSON.parse(musRes.result.content[0].text).jobId, "mus-post-logout-1");
+
+  // Sign out AFTER discovery & submission
+  await cloud.logout();
+  assert.equal(cloud.getMediaAccountId(), undefined);
+
+  // 1) tools/list must NOT expose keyline_get_media_job after logout
+  const listed = await rawRpc(eligibleEp, "tools/list");
+  assert.equal(listed.result.tools.some((tool) => tool.name === "keyline_get_media_job"), false);
+
+  // 2) Direct & gateway keyline_get_media_job on the eligible grant return structured auth_required (video & music)
+  for (const [jobId, expectedKind] of [["vid-post-logout-1", "video"], ["mus-post-logout-1", "music"]]) {
+    const directPkt = await rawRpc(eligibleEp, "tools/call", {
+      name: "keyline_get_media_job",
+      arguments: { jobId, waitForCompletion: false },
+    });
+    assert.equal(directPkt.error, undefined, `Direct post-logout poll for ${jobId} must return structured MCP error`);
+    assert.equal(directPkt.result.isError, true);
+    const directJson = JSON.parse(directPkt.result.content[0].text);
+    assert.equal(directJson.status, "auth_required");
+    assert.equal(directJson.mediaKind, expectedKind);
+    assert.equal(directJson.errorCode, "auth_required");
+
+    const gwPkt = await rawRpc(eligibleEp, "tools/call", {
+      name: "keyline_toolset_exec",
+      arguments: { tool: "keyline_get_media_job", input: { jobId, waitForCompletion: false } },
+    });
+    assert.equal(gwPkt.error, undefined, `Gateway post-logout poll for ${jobId} must return structured MCP error`);
+    assert.equal(gwPkt.result.isError, true);
+    const gwJson = JSON.parse(gwPkt.result.content[0].text);
+    assert.equal(gwJson.status, "auth_required");
+    assert.equal(gwJson.mediaKind, expectedKind);
+  }
+
+  // 3) Generation tools after logout remain unauthorized (fallback is strictly limited to keyline_get_media_job)
+  const genAfterLogout = await rawRpc(eligibleEp, "tools/call", {
+    name: "keyline_generate_video",
+    arguments: { prompt: "应被拒绝", waitForCompletion: false },
+  });
+  assert.ok(genAfterLogout.error, "keyline_generate_video must remain unauthorized after logout");
+
+  // 4) Ineligible grants remain strictly blocked even on keyline_get_media_job after logout
+  for (const ep of [guestEp, readonlyEp, noArtEp]) {
+    const pkt = await rawRpc(ep, "tools/call", {
+      name: "keyline_get_media_job",
+      arguments: { jobId: "vid-post-logout-1", waitForCompletion: false },
+    });
+    assert.ok(pkt.error, "Ineligible grant must remain blocked on keyline_get_media_job");
+  }
+
+  // Part B: Logout occurring DURING HTTP 410 /content error body read returns auth_required (video & music)
+  for (const [jobId, mediaKind] of [["vid-err-logout", "video"], ["mus-err-logout", "music"]]) {
+    store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
+    savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+    const freshCloud = new KeylineCloudService({
+      store,
+      secrets: {
+        get: async () => savedLogin,
+        set: async (_, v) => { savedLogin = v; },
+        delete: async () => { savedLogin = null; },
+      },
+      fetchImpl: async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url);
+        if (url.pathname === `/v1/media/${mediaKind === "video" ? "videos" : "music"}/${jobId}`) {
+          return Response.json({
+            id: jobId,
+            model: mediaKind === "video" ? "seedance-2.6" : "mureka-song",
+            status: "completed",
+            contentType: mediaKind === "video" ? "video/mp4" : "audio/mpeg",
+          });
+        }
+        if (url.pathname === `/v1/media/${mediaKind === "video" ? "videos" : "music"}/${jobId}/content`) {
+          const stream = new ReadableStream({
+            async start(controller) {
+              await freshCloud.logout();
+              controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: "media_result_expired" })));
+              controller.close();
+            },
+          });
+          return new Response(stream, { status: 410, headers: { "content-type": "application/json" } });
+        }
+        if (url.pathname === "/v1/auth/logout") return Response.json({ ok: true });
+        return Response.json({ error: "media_not_found" }, { status: 404 });
+      },
+    });
+    onCleanup(() => freshCloud.close());
+    await freshCloud.getValidAccessToken();
+    freshCloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY, KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+    const freshBridge = new LocalMcpBridge(store, { mediaCloud: freshCloud, requestApproval: async () => "approved" });
+    onCleanup(() => freshBridge.close());
+    const run = store.begin({
+      requestId: `req-err-logout-${mediaKind}`, text: mediaKind, channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+      connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+    }, mediaKind);
+    const taskDir = join(dir, `err-logout-${mediaKind}`);
+    mkdirSync(join(taskDir, "outputs"), { recursive: true });
+    const ep = await freshBridge.issueToken({
+      agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run.id, taskId: run.id, rootTaskId: run.id,
+      role: "member", externalTrustScope: "owner", cwd: taskDir, taskDir, outputsDir: join(taskDir, "outputs"),
+      mediaAccountId: freshCloud.getMediaAccountId(), mediaSource: "codex",
+    });
+    const pkt = await rawRpc(ep, "tools/call", {
+      name: "keyline_get_media_job",
+      arguments: { jobId, mediaKind, waitForCompletion: false },
+    });
+    assert.equal(pkt.error, undefined);
+    assert.equal(pkt.result.isError, true);
+    const parsed = JSON.parse(pkt.result.content[0].text);
+    assert.equal(parsed.status, "auth_required", `Logout during ${mediaKind} 410 error body read must return auth_required`);
+    assert.equal(parsed.errorCode, "auth_required");
+  }
+});
+
+test("async video and music poll timeouts return retryable poll_unavailable without mutating persisted jobs, while run abort still throws cancellation", async t => {
+  const mp4 = makeMinimalMp4("timeout-video");
+  const mp3 = makeMinimalMp3("timeout-music");
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-media-poll-timeout-");
+  const store = new AgentStore(join(dir, "profile"));
+  onCleanup(() => store.close());
+
+  const dualStatus = {
+    supported: true,
+    enabled: false,
+    capability: KEYLINE_MEDIA_CAPABILITY,
+    capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY, KEYLINE_MEDIA_AUDIO_CAPABILITY],
+    model: "seedream",
+    sizes: [],
+    defaultSize: "2048x2048",
+    costTokens: 0,
+    images: { enabled: false, defaultModel: null, models: [] },
+    videos: {
+      enabled: true,
+      defaultModel: "seedance-2.6",
+      models: [{
+        id: "seedance-2.6",
+        aliases: [],
+        displayName: "Seedance 2.6",
+        kind: "video",
+        aspectRatios: ["16:9"],
+        defaultAspectRatio: "16:9",
+        resolutions: ["720p"],
+        defaultResolution: "720p",
+        durationSec: { min: 4, max: 12, default: 5 },
+        maxPromptLength: 4000,
+      }],
+    },
+    music: {
+      enabled: true,
+      defaultModel: "mureka-song",
+      models: [{
+        id: "mureka-song",
+        aliases: [],
+        displayName: "Mureka Song",
+        kind: "music",
+        async: true,
+        supportsLyrics: true,
+        supportsInstrumental: true,
+        maxPromptLength: 4000,
+        maxLyricsLength: 8000,
+        outputFormats: ["audio/mpeg"],
+        defaultOutputFormat: "audio/mpeg",
+      }],
+    },
+    speech: { enabled: false, defaultModel: null, models: [] },
+  };
+
+  let videoCreates = 0;
+  let musicCreates = 0;
+  let videoMode = "stall_status_body";
+  let musicMode = "stall_status_body";
+
+  const makeStallingStream = (signal) => new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode("{\"id\":\"stalled\""));
+      const onAbort = () => controller.error(signal?.reason ?? new Error("aborted"));
+      if (signal?.aborted) {
+        onAbort();
+      } else {
+        signal?.addEventListener("abort", onAbort, { once: true });
+      }
+    },
+  });
+
+  store.workspace.setWorkspaceSettingJson("keyline_cloud_state_v1", { serverUrl, user });
+  let savedLogin = JSON.stringify({ ...tokens, serverUrl, userId: user.id, deviceId });
+  const cloud = new KeylineCloudService({
+    store,
+    secrets: {
+      get: async () => savedLogin,
+      set: async (_, v) => { savedLogin = v; },
+      delete: async () => { savedLogin = null; },
+    },
+    fetchImpl: async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (url.pathname === "/v1/media/status") return Response.json(dualStatus);
+      if (url.pathname === "/v1/media/videos" && req.method === "POST") {
+        videoCreates += 1;
+        return Response.json({ id: `vid-to-${videoCreates}`, model: "seedance-2.6", status: "queued" }, { status: 202 });
+      }
+      if (url.pathname === "/v1/media/music" && req.method === "POST") {
+        musicCreates += 1;
+        return Response.json({ id: `mus-to-${musicCreates}`, model: "mureka-song", status: "queued" }, { status: 202 });
+      }
+      if (url.pathname === "/v1/media/videos/vid-to-1") {
+        if (videoMode === "stall_status_body") {
+          return new Response(makeStallingStream(init?.signal), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return Response.json({
+          id: "vid-to-1", model: "seedance-2.6", status: "completed",
+          contentType: "video/mp4", sizeBytes: mp4.length, durationSec: 5, aspectRatio: "16:9", resolution: "720p",
+        });
+      }
+      if (url.pathname === "/v1/media/videos/vid-to-1/content") {
+        if (videoMode === "stall_content") {
+          return new Response(makeStallingStream(init?.signal), { status: 200, headers: { "content-type": "video/mp4" } });
+        }
+        return new Response(mp4, { headers: { "content-type": "video/mp4" } });
+      }
+      if (url.pathname === "/v1/media/music/mus-to-1") {
+        if (musicMode === "stall_status_body") {
+          return new Response(makeStallingStream(init?.signal), { status: 200, headers: { "content-type": "application/json" } });
+        }
+        return Response.json({
+          id: "mus-to-1", model: "mureka-song", status: "completed",
+          contentType: "audio/mpeg", sizeBytes: mp3.length, durationSec: 30,
+        });
+      }
+      if (url.pathname === "/v1/media/music/mus-to-1/content") {
+        if (musicMode === "stall_content") {
+          return new Response(makeStallingStream(init?.signal), { status: 200, headers: { "content-type": "audio/mpeg" } });
+        }
+        return new Response(mp3, { headers: { "content-type": "audio/mpeg" } });
+      }
+      return Response.json({ error: "media_not_found" }, { status: 404 });
+    },
+  });
+  onCleanup(() => cloud.close());
+  await cloud.getValidAccessToken();
+  cloud.applyServerCompatibility({ capabilities: [KEYLINE_MEDIA_VIDEO_CAPABILITY, KEYLINE_MEDIA_AUDIO_CAPABILITY] });
+
+  const abortByRun = new Map();
+  const bridge = new LocalMcpBridge(store, {
+    mediaCloud: cloud,
+    mediaPollTimeoutMs: 70,
+    getRunAbortSignal: (runId) => abortByRun.get(runId)?.signal,
+    requestApproval: async () => "approved",
+  });
+  onCleanup(() => bridge.close());
+
+  const agent = store.workspace.upsertAgent({
+    name: "Timeout Media Agent",
+    executionSafetyMode: "workspace_write",
+    mcpPolicy: { artifacts: true },
+  });
+  const sharedTaskId = "matter-poll-timeout";
+  const run = store.begin({
+    requestId: "req-poll-timeout", text: "超时恢复测试", channelId: DEFAULT_CHANNEL_ID, agentId: agent.id,
+    connection: { provider: "compatible", model: "fixture", apiKey: "test-only", baseUrl: serverUrl },
+  }, "超时恢复测试");
+  const taskDir = join(dir, "timeout-run");
+  mkdirSync(join(taskDir, "outputs"), { recursive: true });
+  const endpoint = await bridge.issueToken({
+    agent, agentId: agent.id, channelId: DEFAULT_CHANNEL_ID, runId: run.id, taskId: sharedTaskId, rootTaskId: sharedTaskId,
+    role: "member", externalTrustScope: "owner", cwd: taskDir, taskDir, outputsDir: join(taskDir, "outputs"),
+    mediaAccountId: cloud.getMediaAccountId(), mediaSource: "codex",
+  });
+
+  const rawCall = async (name, toolArgs) => {
+    const res = await fetch(endpoint.url, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + endpoint.token },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: toolArgs } }),
+    });
+    return await res.json();
+  };
+
+  // Submit initial video & music jobs
+  const vSub = JSON.parse((await rawCall("keyline_generate_video", {
+    prompt: "星海延时", model: "seedance-2.6", durationSec: 5, waitForCompletion: false,
+  })).result.content[0].text);
+  assert.equal(vSub.jobId, "vid-to-1");
+  const mSub = JSON.parse((await rawCall("keyline_generate_music", {
+    prompt: "轻盈钢琴", model: "mureka-song", instrumental: true, waitForCompletion: false,
+  })).result.content[0].text);
+  assert.equal(mSub.jobId, "mus-to-1");
+
+  // 1) Status body timeout on video & music -> structured retryable poll_unavailable (errorCode: media_poll_timeout)
+  for (const [jobId, mediaKind] of [["vid-to-1", "video"], ["mus-to-1", "music"]]) {
+    const pkt = await rawCall("keyline_get_media_job", { jobId, waitForCompletion: false });
+    assert.equal(pkt.error, undefined, `${mediaKind} poll timeout must return structured MCP error, not raw AbortError`);
+    assert.equal(pkt.result.isError, true);
+    const parsed = JSON.parse(pkt.result.content[0].text);
+    assert.equal(parsed.status, "poll_unavailable");
+    assert.equal(parsed.retryable, true);
+    assert.equal(parsed.mediaKind, mediaKind);
+    assert.equal(parsed.errorCode, "media_poll_timeout");
+  }
+
+  // 2) Content download timeout on video & music -> structured retryable poll_unavailable
+  videoMode = "stall_content";
+  musicMode = "stall_content";
+  for (const [jobId, mediaKind] of [["vid-to-1", "video"], ["mus-to-1", "music"]]) {
+    const pkt = await rawCall("keyline_get_media_job", { jobId, waitForCompletion: false });
+    assert.equal(pkt.error, undefined, `${mediaKind} download timeout must return structured MCP error`);
+    assert.equal(pkt.result.isError, true);
+    const parsed = JSON.parse(pkt.result.content[0].text);
+    assert.equal(parsed.status, "poll_unavailable");
+    assert.equal(parsed.retryable, true);
+    assert.equal(parsed.mediaKind, mediaKind);
+    assert.equal(parsed.errorCode, "media_poll_timeout");
+  }
+
+  // 3) User/run abort via getRunAbortSignal still surfaces cancellation (not poll_unavailable)
+  videoMode = "stall_status_body";
+  const runAc = new AbortController();
+  abortByRun.set(run.id, runAc);
+  setTimeout(() => runAc.abort(new Error("user_cancelled_run")), 15);
+  const cancelledPkt = await rawCall("keyline_get_media_job", { jobId: "vid-to-1", waitForCompletion: false });
+  assert.ok(cancelledPkt.error, "Run cancellation must still throw abort error rather than poll_unavailable");
+  abortByRun.delete(run.id);
+
+  // 4) Persisted jobs remained intact through all timeouts & cancel; same-params retries recover originals with ZERO duplicate creations
+  videoMode = "ready";
+  musicMode = "ready";
+  const vidDone = JSON.parse((await rawCall("keyline_generate_video", {
+    prompt: "星海延时", model: "seedance-2.6", durationSec: 5, waitForCompletion: true, waitSec: 5,
+  })).result.content[0].text);
+  assert.equal(videoCreates, 1, "Video retry after poll timeout must reuse original job without duplicate creation");
+  assert.equal(vidDone.jobId, "vid-to-1");
+  assert.equal(vidDone.status, "completed");
+
+  const musDone = JSON.parse((await rawCall("keyline_generate_music", {
+    prompt: "轻盈钢琴", model: "mureka-song", instrumental: true, waitForCompletion: true, waitSec: 5,
+  })).result.content[0].text);
+  assert.equal(musicCreates, 1, "Music retry after poll timeout must reuse original job without duplicate creation");
+  assert.equal(musDone.jobId, "mus-to-1");
+  assert.equal(musDone.status, "completed");
 });

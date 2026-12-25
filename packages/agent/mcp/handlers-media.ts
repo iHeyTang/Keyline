@@ -281,6 +281,52 @@ export function canUseMediaJob(ctx: McpToolContext, grant: McpRunGrant): boolean
   return canUseMediaVideo(ctx, grant) || canUseMediaAudio(ctx, grant);
 }
 
+/**
+ * True only when the grant itself retains eligible owner/artifact/non-readonly media scope,
+ * was originally bound to a Keyline media account, and the live cloud session has since signed out
+ * or switched accounts. Used strictly on `tools/call` for `keyline_get_media_job` to surface
+ * structured `auth_required` instead of raw unauthorized errors after mid-run logout.
+ */
+export function isMediaJobSessionExpired(ctx: McpToolContext, grant: McpRunGrant): boolean {
+  const cloud = ctx.callbacks.mediaCloud;
+  if (!cloud || !grant.mediaAccountId) return false;
+  if (grant.mediaAccountId === cloud.getMediaAccountId()) return false;
+  return Boolean(
+    grant.agent.mcpPolicy.artifacts
+    && grant.agent.executionSafetyMode !== "readonly"
+    && !grant.privateChatTaskRouting
+    && (grant.externalTrustScope ?? "owner") === "owner"
+    && !grant.externalLink
+    && !grant.externalInboundMessageId,
+  );
+}
+
+function resolveMediaPollTimeoutMs(ctx: McpToolContext, waitSec: number): number {
+  const custom = ctx.callbacks.mediaPollTimeoutMs;
+  if (typeof custom === "number" && Number.isFinite(custom) && custom > 0) {
+    return custom;
+  }
+  return (waitSec + 120) * 1000;
+}
+
+function pollTimeoutError(
+  jobId: string,
+  mediaKind: "video" | "music",
+  model: string | undefined,
+): McpStructuredToolError {
+  return new McpStructuredToolError(
+    "Keyline 媒体任务状态查询超时，请稍后重试查询原任务，切勿重复提交。",
+    {
+      jobId,
+      mediaKind,
+      ...(model ? { model } : {}),
+      status: "poll_unavailable",
+      retryable: true,
+      errorCode: "media_poll_timeout",
+    },
+  );
+}
+
 function mediaError(response: Response, data?: { error?: string; code?: string } | null) {
   const code = data?.error || data?.code;
   return new Error(code && Object.hasOwn(errors, code) ? errors[code] : `Keyline 媒体生成请求失败（HTTP ${response.status}）。`);
@@ -1023,10 +1069,20 @@ async function pollAndDeliverVideo(
   waitForCompletion: boolean,
   waitSec: number,
   signal: AbortSignal,
+  runSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
 ): Promise<unknown> {
   const cloud = ctx.callbacks.mediaCloud!;
   const assertActive = (currentModel = persisted?.model) =>
     assertPollActive(ctx, grant, cloud, account, jobId, "video", currentModel);
+  const rethrowIfCancelledOrTimedOut = (err: unknown, currentModel = persisted?.model): void => {
+    if (runSignal?.aborted) throw err;
+    if (timeoutSignal.aborted) {
+      assertActive(currentModel);
+      throw pollTimeoutError(jobId, "video", currentModel);
+    }
+    if (signal.aborted) throw err;
+  };
   const deadline = Date.now() + waitSec * 1000;
   const accountScope = accountScopeOf(account);
 
@@ -1036,7 +1092,7 @@ async function pollAndDeliverVideo(
     try {
       res = await cloud.requestMedia(account, signal, { kind: "video_status", id: jobId });
     } catch (err) {
-      if (signal.aborted) throw err;
+      rethrowIfCancelledOrTimedOut(err);
       throw pollTransportFailureError(err, cloud, account, jobId, "video", persisted?.model);
     }
     let data: Record<string, unknown> | null = null;
@@ -1049,7 +1105,7 @@ async function pollAndDeliverVideo(
         bodyDecodeFailed = true;
       }
     } catch (err) {
-      if (signal.aborted) throw err;
+      rethrowIfCancelledOrTimedOut(err);
       bodyDecodeFailed = true;
     }
     assertActive();
@@ -1092,7 +1148,12 @@ async function pollAndDeliverVideo(
         ? data.pollAfterMs
         : 5_000;
       const delay = Math.min(Math.max(rawPollMs, 10), 15_000, remaining);
-      await sleepAbortable(delay, signal);
+      try {
+        await sleepAbortable(delay, signal);
+      } catch (err) {
+        rethrowIfCancelledOrTimedOut(err, model);
+        throw err;
+      }
       continue;
     }
 
@@ -1103,16 +1164,26 @@ async function pollAndDeliverVideo(
       const name = `${prefix}-${jobId}.mp4`;
       const dir = await mkdtemp(join(tmpdir(), "keyline-video-"));
       try {
-        assertActive();
+        assertActive(model);
         let videoRes: Response;
         try {
           videoRes = await cloud.requestMedia(account, signal, { kind: "video_content", id: jobId });
         } catch (err) {
-          if (signal.aborted) throw err;
+          rethrowIfCancelledOrTimedOut(err, model);
           throw pollTransportFailureError(err, cloud, account, jobId, "video", model);
         }
         if (!videoRes.ok) {
-          throw pollHttpFailureError(jobId, "video", model, videoRes, await videoRes.json().catch(() => null), "content");
+          let errData: { error?: string; code?: string } | null = null;
+          try {
+            const parsed = await videoRes.json();
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              errData = parsed as { error?: string; code?: string };
+            }
+          } catch (err) {
+            rethrowIfCancelledOrTimedOut(err, model);
+          }
+          assertActive(model);
+          throw pollHttpFailureError(jobId, "video", model, videoRes, errData, "content");
         }
         if (videoRes.headers.get("content-type")?.split(";")[0]?.trim() !== "video/mp4") {
           await videoRes.body?.cancel();
@@ -1123,12 +1194,14 @@ async function pollAndDeliverVideo(
         try {
           fileSize = await streamToFile(videoRes, path, MAX_VIDEO_BYTES, signal);
         } catch (err) {
-          if (signal.aborted) throw err;
+          rethrowIfCancelledOrTimedOut(err, model);
           assertActive(model);
           throw pollTransportFailureError(err, cloud, account, jobId, "video", model);
         }
         await assertMp4FileHeader(path, fileSize);
         assertActive(model);
+        if (runSignal?.aborted) runSignal.throwIfAborted();
+        if (timeoutSignal.aborted) throw pollTimeoutError(jobId, "video", model);
         signal.throwIfAborted();
         const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
           ?? ctx.store.putArtifactFromFile(grant.runId, name, "video/mp4", path);
@@ -1241,8 +1314,8 @@ async function handleVideoGenerateTool(
     : 180;
 
   const runSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
-  const timeout = AbortSignal.timeout((waitSec + 120) * 1000);
-  const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
+  const timeoutSignal = AbortSignal.timeout(resolveMediaPollTimeoutMs(ctx, waitSec));
+  const signal = runSignal ? AbortSignal.any([runSignal, timeoutSignal]) : timeoutSignal;
 
   const probe = await cloud.requestMedia(account, signal, { kind: "status" });
   const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
@@ -1288,7 +1361,7 @@ async function handleVideoGenerateTool(
     && (job.status === "queued" || job.status === "in_progress"),
   );
   if (existing) {
-    return pollAndDeliverVideo(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal);
+    return pollAndDeliverVideo(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
   }
   const priorTerminalCount = persistedJobs.filter(job =>
     job.accountScope === accountScope
@@ -1346,7 +1419,7 @@ async function handleVideoGenerateTool(
       message: "视频生成任务已提交，可使用 keyline_get_media_job 查询原任务进度与取件。",
     };
   }
-  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, true, waitSec, signal);
+  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, true, waitSec, signal, runSignal, timeoutSignal);
 }
 
 async function downloadAndDeliverMusic(
@@ -1358,9 +1431,19 @@ async function downloadAndDeliverMusic(
   data: Record<string, unknown>,
   persisted: PersistedMediaJob | undefined,
   signal: AbortSignal,
+  runSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
   assertActive: () => void,
 ): Promise<unknown> {
   const cloud = ctx.callbacks.mediaCloud!;
+  const rethrowIfCancelledOrTimedOut = (err: unknown): void => {
+    if (runSignal?.aborted) throw err;
+    if (timeoutSignal.aborted) {
+      assertActive();
+      throw pollTimeoutError(jobId, "music", model);
+    }
+    if (signal.aborted) throw err;
+  };
   const contentType = typeof data.contentType === "string" ? data.contentType : "audio/mpeg";
   if (!VALID_AUDIO_TYPES.has(contentType)) throw new Error("音乐服务返回了不支持的音频格式。");
   const prefix = model.replace(/[^a-zA-Z0-9_-]/g, "-");
@@ -1373,11 +1456,21 @@ async function downloadAndDeliverMusic(
     try {
       audioRes = await cloud.requestMedia(account, signal, { kind: "music_content", id: jobId });
     } catch (err) {
-      if (signal.aborted) throw err;
+      rethrowIfCancelledOrTimedOut(err);
       throw pollTransportFailureError(err, cloud, account, jobId, "music", model);
     }
     if (!audioRes.ok) {
-      throw pollHttpFailureError(jobId, "music", model, audioRes, await audioRes.json().catch(() => null), "content");
+      let errData: { error?: string; code?: string } | null = null;
+      try {
+        const parsed = await audioRes.json();
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          errData = parsed as { error?: string; code?: string };
+        }
+      } catch (err) {
+        rethrowIfCancelledOrTimedOut(err);
+      }
+      assertActive();
+      throw pollHttpFailureError(jobId, "music", model, audioRes, errData, "content");
     }
     if (audioRes.headers.get("content-type")?.split(";")[0]?.trim() !== contentType) {
       await audioRes.body?.cancel();
@@ -1388,12 +1481,14 @@ async function downloadAndDeliverMusic(
     try {
       fileSize = await streamToFile(audioRes, path, MAX_AUDIO_BYTES, signal);
     } catch (err) {
-      if (signal.aborted) throw err;
+      rethrowIfCancelledOrTimedOut(err);
       assertActive();
       throw pollTransportFailureError(err, cloud, account, jobId, "music", model);
     }
     await assertAudioFileHeader(path, fileSize, contentType);
     assertActive();
+    if (runSignal?.aborted) runSignal.throwIfAborted();
+    if (timeoutSignal.aborted) throw pollTimeoutError(jobId, "music", model);
     signal.throwIfAborted();
     const rawArtifact = ctx.store.findMatchingRunOutputArtifactByFile(grant.runId, name, path, fileSize)
       ?? ctx.store.putArtifactFromFile(grant.runId, name, contentType, path);
@@ -1444,10 +1539,20 @@ async function pollAndDeliverMusic(
   waitForCompletion: boolean,
   waitSec: number,
   signal: AbortSignal,
+  runSignal: AbortSignal | undefined,
+  timeoutSignal: AbortSignal,
 ): Promise<unknown> {
   const cloud = ctx.callbacks.mediaCloud!;
   const assertActive = (currentModel = persisted?.model) =>
     assertPollActive(ctx, grant, cloud, account, jobId, "music", currentModel);
+  const rethrowIfCancelledOrTimedOut = (err: unknown, currentModel = persisted?.model): void => {
+    if (runSignal?.aborted) throw err;
+    if (timeoutSignal.aborted) {
+      assertActive(currentModel);
+      throw pollTimeoutError(jobId, "music", currentModel);
+    }
+    if (signal.aborted) throw err;
+  };
   const deadline = Date.now() + waitSec * 1000;
 
   for (;;) {
@@ -1456,7 +1561,7 @@ async function pollAndDeliverMusic(
     try {
       res = await cloud.requestMedia(account, signal, { kind: "music_status", id: jobId });
     } catch (err) {
-      if (signal.aborted) throw err;
+      rethrowIfCancelledOrTimedOut(err);
       throw pollTransportFailureError(err, cloud, account, jobId, "music", persisted?.model);
     }
     let data: Record<string, unknown> | null = null;
@@ -1469,7 +1574,7 @@ async function pollAndDeliverMusic(
         bodyDecodeFailed = true;
       }
     } catch (err) {
-      if (signal.aborted) throw err;
+      rethrowIfCancelledOrTimedOut(err);
       bodyDecodeFailed = true;
     }
     assertActive();
@@ -1512,12 +1617,29 @@ async function pollAndDeliverMusic(
         ? data.pollAfterMs
         : 5_000;
       const delay = Math.min(Math.max(rawPollMs, 10), 15_000, remaining);
-      await sleepAbortable(delay, signal);
+      try {
+        await sleepAbortable(delay, signal);
+      } catch (err) {
+        rethrowIfCancelledOrTimedOut(err, model);
+        throw err;
+      }
       continue;
     }
 
     if (status === "completed") {
-      return downloadAndDeliverMusic(ctx, grant, jobId, account, model, data, persisted, signal, () => assertActive(model));
+      return downloadAndDeliverMusic(
+        ctx,
+        grant,
+        jobId,
+        account,
+        model,
+        data,
+        persisted,
+        signal,
+        runSignal,
+        timeoutSignal,
+        () => assertActive(model),
+      );
     }
 
     if (res.status === 200 && (status === "failed" || status === "expired")) {
@@ -1593,8 +1715,8 @@ async function handleMusicGenerateTool(
     : 180;
 
   const runSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
-  const timeout = AbortSignal.timeout((waitSec + 120) * 1000);
-  const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
+  const timeoutSignal = AbortSignal.timeout(resolveMediaPollTimeoutMs(ctx, waitSec));
+  const signal = runSignal ? AbortSignal.any([runSignal, timeoutSignal]) : timeoutSignal;
 
   const probe = await cloud.requestMedia(account, signal, { kind: "status" });
   const rawStatus = await probe.json().catch(() => null) as Record<string, unknown> | null;
@@ -1660,7 +1782,7 @@ async function handleMusicGenerateTool(
     && (job.status === "queued" || job.status === "in_progress"),
   );
   if (existing) {
-    return pollAndDeliverMusic(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal);
+    return pollAndDeliverMusic(ctx, grant, existing.jobId, account, existing, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
   }
   const priorTerminalCount = persistedJobs.filter(job =>
     job.accountScope === accountScope
@@ -1709,16 +1831,19 @@ async function handleMusicGenerateTool(
   savePersistedJob(ctx, persisted);
 
   if (status === "completed") {
+    const resolvedModel = typeof created?.model === "string" ? created.model : spec.id;
     return downloadAndDeliverMusic(
       ctx,
       grant,
       jobId,
       account,
-      typeof created?.model === "string" ? created.model : spec.id,
+      resolvedModel,
       created ?? {},
       persisted,
       signal,
-      assertActive,
+      runSignal,
+      timeoutSignal,
+      () => assertPollActive(ctx, grant, cloud, account, jobId, "music", resolvedModel),
     );
   }
   if (status === "failed" || status === "expired") {
@@ -1744,7 +1869,7 @@ async function handleMusicGenerateTool(
       message: "音乐生成任务已提交，可使用 keyline_get_media_job 查询原任务进度与取件。",
     };
   }
-  return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, true, waitSec, signal);
+  return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, true, waitSec, signal, runSignal, timeoutSignal);
 }
 
 async function handleSpeechGenerateTool(
@@ -1988,14 +2113,14 @@ async function handleGetMediaJobTool(
     ?? (canUseMediaVideo(ctx, grant) ? "video" : "music");
 
   const runSignal = ctx.callbacks.getRunAbortSignal?.(grant.runId);
-  const timeout = AbortSignal.timeout((waitSec + 120) * 1000);
-  const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
+  const timeoutSignal = AbortSignal.timeout(resolveMediaPollTimeoutMs(ctx, waitSec));
+  const signal = runSignal ? AbortSignal.any([runSignal, timeoutSignal]) : timeoutSignal;
   if (resolvedKind === "music") {
     if (!canUseMediaAudio(ctx, grant)) throw new Error("当前云端暂不支持音乐任务查询。");
-    return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal);
+    return pollAndDeliverMusic(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
   }
   if (!canUseMediaVideo(ctx, grant)) throw new Error("当前云端暂不支持视频任务查询。");
-  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal);
+  return pollAndDeliverVideo(ctx, grant, jobId, account, persisted, waitForCompletion, waitSec, signal, runSignal, timeoutSignal);
 }
 
 export async function handleMediaMcpTool(

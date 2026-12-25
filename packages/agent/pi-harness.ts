@@ -397,7 +397,7 @@ function redactPiTraceValue(value: unknown, endpointToken?: string, depth = 0): 
 function resolvePiMediaToolCall(
   toolName: string,
   rawArgs: unknown,
-): { canonicalName: string; args?: Record<string, unknown> } | undefined {
+): { canonicalName: string; args?: Record<string, unknown>; isGateway: boolean } | undefined {
   const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
     ? rawArgs as Record<string, unknown>
     : undefined;
@@ -411,10 +411,11 @@ function resolvePiMediaToolCall(
       args: args.input && typeof args.input === "object" && !Array.isArray(args.input)
         ? args.input as Record<string, unknown>
         : undefined,
+      isGateway: true,
     };
   }
   if (isMediaToolName(toolName)) {
-    return { canonicalName: toolName, args };
+    return { canonicalName: toolName, args, isGateway: false };
   }
   return undefined;
 }
@@ -424,7 +425,7 @@ function buildValidatedMediaTraceMeta(
   rawArgs: unknown,
   isKnownNative: boolean,
   endpointToken?: string,
-): { label?: string; input?: string; canonicalName?: string; isMedia?: boolean } {
+): { label?: string; input?: string; canonicalName?: string; isMedia?: boolean; isGateway?: boolean } {
   if (!isKnownNative) return {};
   const resolved = resolvePiMediaToolCall(toolName, rawArgs);
   if (!resolved) return {};
@@ -458,6 +459,7 @@ function buildValidatedMediaTraceMeta(
     ...(safeInput ? { input: safeInput } : {}),
     canonicalName: resolved.canonicalName,
     isMedia: true,
+    isGateway: resolved.isGateway,
   };
 }
 
@@ -612,11 +614,17 @@ export async function runPiHarness(
     idleTimeoutMs: request.idleTimeoutMs, minTimeoutMs: request.timeoutMinFloorMs,
   });
   const traceMetaByCallId = new Map<string, { label?: string; input?: string; canonicalName?: string; isMedia?: boolean }>();
-  const validatedMediaMetaByCallId = new Map<string, { label?: string; input?: string; canonicalName?: string; isMedia?: boolean }>();
+  const validatedMediaMetaByCallId = new Map<string, { label?: string; input?: string; canonicalName?: string; isMedia?: boolean; isGateway?: boolean }>();
   const tools = new PiTools(request, signal, timer, (toolCallId, toolName, validatedArgs) => {
     const meta = buildValidatedMediaTraceMeta(toolName, validatedArgs, tools.hasNative(toolName), request.mcpEndpoint?.token);
     if (!meta.isMedia) return;
     validatedMediaMetaByCallId.set(toolCallId, meta);
+    if (meta.isGateway) {
+      // Gateway wrappers (keyline_toolset_exec / keyline_toolset_read) only validate their outer
+      // schema in Pi SDK; inner tool auth and schema validation happen inside mcp-bridge.
+      // Defer recording allowlisted media args/label until tool_execution_end succeeds.
+      return;
+    }
     traceMetaByCallId.set(toolCallId, meta);
     emit({
       type: "tool_start",
@@ -779,6 +787,7 @@ export async function runPiHarness(
           validatedMediaMetaByCallId.delete(event.toolCallId);
           const resolvedName = validatedMediaMeta?.canonicalName ?? meta?.canonicalName ?? event.toolName;
           const executed = event.durationMs !== undefined;
+          const isGatewayMedia = Boolean(validatedMediaMeta?.isGateway);
           let mediaOutput: string | undefined;
           let mediaErrorText: string | undefined;
           if (validatedMediaMeta?.isMedia) {
@@ -807,20 +816,27 @@ export async function runPiHarness(
                 }
               }
               const safePayload = serializedRedacted ?? scrubPiTraceText(rawResultText, request.mcpEndpoint?.token);
-              mediaOutput = boundMediaAwareToolPayload(
-                resolvedName,
-                safePayload,
-                2_400,
-                MEDIA_TOOL_MAX_PAYLOAD_BYTES,
-              );
+              if (!isGatewayMedia || !event.isError || serializedRedacted) {
+                mediaOutput = boundMediaAwareToolPayload(
+                  resolvedName,
+                  safePayload,
+                  2_400,
+                  MEDIA_TOOL_MAX_PAYLOAD_BYTES,
+                );
+              }
               if (event.isError) {
-                mediaErrorText = extractStructuredMediaErrorMessage(mediaOutput)
+                mediaErrorText = (mediaOutput ? extractStructuredMediaErrorMessage(mediaOutput) : undefined)
                   ?? (!safePayload.startsWith("{") ? boundText(safePayload, 400) : undefined);
               }
             }
           }
-          const finalLabel = validatedMediaMeta?.label ?? meta?.label;
-          const finalInput = meta?.isMedia ? validatedMediaMeta?.input : meta?.input;
+          const allowValidatedMediaInput = Boolean(validatedMediaMeta?.isMedia && (!isGatewayMedia || !event.isError));
+          const finalLabel = allowValidatedMediaInput
+            ? (validatedMediaMeta?.label ?? meta?.label)
+            : (meta?.label ?? KNOWN_TRACE_LABELS[resolvedName]);
+          const finalInput = meta?.isMedia
+            ? (allowValidatedMediaInput ? validatedMediaMeta?.input : undefined)
+            : meta?.input;
           emit({
             type: "tool_end",
             id: event.toolCallId,

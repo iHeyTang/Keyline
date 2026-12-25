@@ -6801,10 +6801,10 @@ export class AgentStore {
       return item;
     };
     const scope = JSON.stringify(runIds);
-    const toolRows = this.db.prepare(`SELECT run_id AS runId, id FROM tool_executions
+    const toolRows = this.db.prepare(`SELECT run_id AS runId, id, status FROM tool_executions
       WHERE run_id IN (SELECT value FROM json_each(?)) AND name != 'capability_overview'
       ORDER BY rowid ASC`)
-      .all(scope) as { runId: string; id: string }[];
+      .all(scope) as { runId: string; id: string; status: string }[];
     if (toolRows.length > 0) {
       const runsWithTools = [...new Set(toolRows.map((r) => r.runId))];
       const timingRows = this.db.prepare(`SELECT run_id AS runId, seq, kind, created_at AS createdAt, payload
@@ -6825,6 +6825,9 @@ export class AgentStore {
       for (const row of toolRows) {
         const item = ensure(row.runId);
         item.count += 1;
+        // Still-running tools always stay in the tail segment (matching filterToolsForSegmentWindow),
+        // so omit their timestamps from stepTimes while retaining them in total count.
+        if (row.status === "running") continue;
         const timing = toolTimingByRun.get(row.runId)?.get(row.id);
         const ts = timing?.startedAt ?? timing?.finishedAt;
         if (typeof ts === "number" && Number.isFinite(ts)) {
@@ -6833,7 +6836,7 @@ export class AgentStore {
       }
     }
     // Preserve activity order and model request/finish behavior while avoiding loading trace text.
-    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, e.seq, e.created_at AS createdAt,
+    const thinkingRows = this.db.prepare(`SELECT e.run_id AS runId, r.status AS runStatus, e.seq, e.created_at AS createdAt,
       CASE WHEN e.kind = 'answer_finished' THEN 'model_finished' ELSE e.kind END AS kind,
       json_object('ordinal', json_extract(e.payload, '$.ordinal'), 'detail', CASE
         WHEN e.kind = 'thinking_finished' AND typeof(json_extract(e.payload, '$.detail')) = 'text'
@@ -6844,9 +6847,11 @@ export class AgentStore {
       FROM events e JOIN runs r ON r.id = e.run_id
       WHERE e.run_id IN (SELECT value FROM json_each(?)) AND json_valid(e.payload)
         AND e.kind IN ('model_request', 'model_finished', 'answer_finished', 'thinking_finished')
-      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string })[];
+      ORDER BY e.seq`).all(JSON.stringify([...LEGACY_MODEL_STATUS]), scope) as unknown as (ActivityEvent & { runId: string; runStatus: string })[];
     const byRun = new Map<string, ActivityEvent[]>();
+    const runStatusByRun = new Map<string, string>();
     for (const row of thinkingRows) {
+      runStatusByRun.set(row.runId, row.runStatus);
       const events = byRun.get(row.runId);
       if (events) events.push(row);
       else byRun.set(row.runId, [row]);
@@ -6856,7 +6861,9 @@ export class AgentStore {
       if (!visibleThinking.length) continue;
       const item = ensure(id);
       item.count += visibleThinking.length;
+      const isRunRunning = runStatusByRun.get(id) === "running";
       for (const th of visibleThinking) {
+        if (isRunRunning && th.finishedAt === undefined) continue;
         if (typeof th.startedAt === "number" && Number.isFinite(th.startedAt)) {
           item.stepTimes.push(th.startedAt);
         }

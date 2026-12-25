@@ -1221,17 +1221,26 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
     return () => window.clearInterval(timer);
   }, [running]);
 
+  const isPriorSegment = Boolean(run.segmentWindow && !run.segmentWindow.isTail);
   const trace = useMemo(() => {
     const scopedDeferred = deferredDetail && run.segmentWindow
       ? {
           ...deferredDetail,
           tools: filterToolsForSegmentWindow(deferredDetail.tools ?? [], run.segmentWindow),
           thinking: filterThinkingForSegmentWindow(deferredDetail.thinking ?? [], run.segmentWindow, run.status),
+          ...(run.segmentWindow.isTail ? {} : { cliLogCount: 0 }),
         }
       : deferredDetail;
-    const tracedRun = scopedDeferred ? { ...run, ...scopedDeferred } : run;
-    return buildRunExecutionTrace(tracedRun, cliLogs, finalReplyText, { disableLogStepFallback, approvals, translate: tr });
-  }, [run, deferredDetail, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr]);
+    const tracedRun = scopedDeferred
+      ? { ...run, ...scopedDeferred }
+      : (isPriorSegment && (run.cliLogCount ?? 0) > 0 ? { ...run, cliLogCount: 0 } : run);
+    return buildRunExecutionTrace(
+      tracedRun,
+      isPriorSegment ? undefined : cliLogs,
+      finalReplyText,
+      { disableLogStepFallback, approvals, translate: tr },
+    );
+  }, [run, deferredDetail, isPriorSegment, cliLogs, finalReplyText, disableLogStepFallback, approvals, tr]);
 
   const hasActiveStep = useMemo(
     () => trace.steps.some((step) => step.status === "running"),
@@ -1300,9 +1309,10 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   }, [visibleSteps, pagedMediaSteps]);
 
   const meaningful = hasMeaningfulExecutionSteps(trace, run.status);
-  const canExpand = canLoadTrace || visibleSteps.length > 0 || trace.hasRawLogs;
+  const hasAccessibleRawLogs = !isPriorSegment && trace.hasRawLogs && Boolean(onLoadLogs || (cliLogs !== undefined && cliLogs.length > 0));
+  const canExpand = canLoadTrace || visibleSteps.length > 0 || hasAccessibleRawLogs;
   const showTraceTrigger = showLiveWorking
-    || (canExpand && (showAnsweringPulse || (!running && (canLoadTrace || meaningful || trace.hasRawLogs))));
+    || (canExpand && (showAnsweringPulse || (!running && (canLoadTrace || meaningful || hasAccessibleRawLogs))));
   const usageLabel = useMemo(() => {
     const u = run.usage;
     if (!u) return "";
@@ -1332,9 +1342,9 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
   const handleToggleOpen = () => {
     const next = !open;
     setManualOpen(next);
-    const deferredLogsOnly = run.traceCount === 0 && visibleSteps.length === 0 && trace.hasRawLogs;
+    const deferredLogsOnly = run.traceCount === 0 && visibleSteps.length === 0 && hasAccessibleRawLogs;
     if (next && deferredLogsOnly) setShowRawLogs(true);
-    if (next && (showDiagnostics || deferredLogsOnly) && onLoadLogs && cliLogs === undefined && trace.hasRawLogs) {
+    if (next && (showDiagnostics || deferredLogsOnly) && onLoadLogs && cliLogs === undefined && hasAccessibleRawLogs) {
       requestedLogsRef.current = true;
       onLoadLogs(run.id);
     }
@@ -1380,7 +1390,7 @@ export const RunExecutionTrace = memo(function RunExecutionTrace({
         </ol>
       )}
 
-      {trace.hasRawLogs && (
+      {hasAccessibleRawLogs && (
         <div className="pp-trace-diag">
           <button
             type="button"

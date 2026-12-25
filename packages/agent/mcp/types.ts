@@ -205,6 +205,8 @@ export interface McpBridgeCallbacks {
   readWorkbenchContext?: (grant: McpRunGrant, id: string) => unknown;
   mediaCloud?: Pick<import("../keyline-cloud.ts").KeylineCloudService, "getMediaAccountId" | "requestMedia">
     & Partial<Pick<import("../keyline-cloud.ts").KeylineCloudService, "hasMediaCapability">>;
+  /** Host/test-only override for async media poll timeout (ms). Defaults to `(waitSec + 120) * 1000`. */
+  mediaPollTimeoutMs?: number;
   hostCall: (method: string, args: object) => Promise<unknown>;
   /** Optional heartbeat invoked whenever a run makes an MCP request/tool call to renew inactivity timers. */
   onToolActivity?: (runId: string) => void;

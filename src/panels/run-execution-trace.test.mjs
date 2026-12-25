@@ -502,3 +502,124 @@ test("RunExecutionTrace filters full-run deferred trace by segmentWindow on expa
   assert.match(source, /isPreviewPrompt && loadingDeferred/);
   assert.match(source, /复制摘要/);
 });
+
+test("RunExecutionTrace suppresses inaccessible raw-log button on non-tail prior segments and runs without onLoadLogs", async () => {
+  const { code } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+  const fullRunDetail = {
+    cliLogCount: 14,
+    tools: [
+      {
+        id: "img-before-steer",
+        name: "mcp__keyline__keyline_generate_image",
+        input: JSON.stringify({ prompt: "插话前草图", model: "seedream-5.5" }),
+        output: JSON.stringify({ model: "seedream-5.5", artifact: { id: "art-1", name: "draft.png", mimeType: "image/png", size: 100 } }),
+        status: "completed",
+        startedAt: 2_000,
+        finishedAt: 3_000,
+      },
+      {
+        id: "img-after-steer",
+        name: "mcp__keyline__keyline_generate_image",
+        input: JSON.stringify({ prompt: "插话后终稿", model: "seedream-5.5" }),
+        output: JSON.stringify({ model: "seedream-5.5", artifact: { id: "art-2", name: "final.png", mimeType: "image/png", size: 100 } }),
+        status: "completed",
+        startedAt: 7_000,
+        finishedAt: 8_000,
+      },
+    ],
+    thinking: [],
+  };
+
+  function mount(props) {
+    let cursor;
+    const slots = [];
+    const rendered = [];
+    const element = (type, elProps) => { rendered.push({ type, props: elProps }); };
+    const stubs = {
+      react: {
+        memo: fn => fn, useContext: () => null, useCallback: fn => fn, useMemo: fn => fn(),
+        useRef(value) { return slots[cursor++] ??= { current: value }; },
+        useState(value) {
+          const i = cursor++;
+          if (!(i in slots)) slots[i] = typeof value === "function" ? value() : value;
+          return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+        },
+        useEffect(fn, deps) {
+          const previous = slots[cursor];
+          slots[cursor++] = deps;
+          if (!previous || deps.some((d, i) => d !== previous[i])) fn();
+        },
+      },
+      "react/jsx-runtime": { jsx: element, jsxs: element },
+      "@tauri-apps/api/core": { async invoke() { return fullRunDetail; } },
+      "../../packages/agent/execution-trace.ts": execution,
+      "../shared/i18n": { useI18n: () => ({ tr: text => text }) },
+    };
+    const module = {};
+    runInNewContext(code, { module, require: name => stubs[name] ?? {} });
+    return () => {
+      cursor = 0;
+      rendered.length = 0;
+      module.exports.RunExecutionTrace(props);
+      return [...rendered];
+    };
+  }
+
+  // 1) Non-tail prior segment (isTail: false) without onLoadLogs: expanding loads fullRunDetail (cliLogCount: 14),
+  //    keeps only pre-steer step, and MUST NOT render .pp-trace-diag raw-log button.
+  const priorRun = {
+    id: "run-prior-nologs",
+    channelId: "chat",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 10_000,
+    traceCount: 1,
+    cliLogCount: 0,
+    tools: [],
+    mediaTools: [fullRunDetail.tools[0]],
+    segmentWindow: { untilAt: 5_000, isTail: false },
+    artifacts: [],
+  };
+  const renderPrior = mount({ run: priorRun, matterTaskId: "task-prior" });
+  const priorToggle = renderPrior().find(item => item.props?.className === "pp-trace-trigger");
+  assert.ok(priorToggle);
+  priorToggle.props.onClick();
+  renderPrior();
+  await new Promise(resolve => setImmediate(resolve));
+  const priorExpanded = renderPrior();
+  const priorStepIds = priorExpanded.filter(item => item.props?.step?.id).map(item => item.props.step.id);
+  assert.deepEqual(priorStepIds, ["tool-img-before-steer"]);
+  assert.equal(
+    priorExpanded.some(item => item.props?.className === "pp-trace-diag"),
+    false,
+    "Non-tail prior segment must not render stuck raw-log button",
+  );
+
+  // 2) Full run with cliLogCount > 0: hides raw-log button when neither onLoadLogs nor cliLogs is provided,
+  //    and shows it when onLoadLogs IS provided.
+  const baseRun = {
+    id: "run-full-logs",
+    channelId: "chat",
+    status: "completed",
+    createdAt: 1_000,
+    updatedAt: 5_000,
+    cliLogCount: 14,
+    tools: [fullRunDetail.tools[0]],
+    artifacts: [],
+  };
+  const renderNoLoader = mount({ run: baseRun });
+  renderNoLoader().find(item => item.props?.className === "pp-trace-trigger").props.onClick();
+  assert.equal(
+    renderNoLoader().some(item => item.props?.className === "pp-trace-diag"),
+    false,
+    "Full run without onLoadLogs or cliLogs must not render inaccessible raw-log button",
+  );
+
+  const renderWithLoader = mount({ run: baseRun, onLoadLogs: () => {} });
+  renderWithLoader().find(item => item.props?.className === "pp-trace-trigger").props.onClick();
+  assert.equal(
+    renderWithLoader().some(item => item.props?.className === "pp-trace-diag"),
+    true,
+    "Full run with onLoadLogs must still render raw-log button",
+  );
+});
