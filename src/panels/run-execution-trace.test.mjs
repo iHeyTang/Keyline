@@ -362,50 +362,82 @@ test("MediaStepItem reuses in-flight deferred read when collapsed and re-expande
   const beatEl = rendered.find(item => item.props?.inline === true && typeof item.type === "function");
   assert.ok(beatEl, "Expected MediaStepItem element");
   const MediaStepItemFn = beatEl.type;
-  const mediaProps = beatEl.props;
+  const inlineMediaProps = beatEl.props;
 
-  const renderItem = () => {
+  const renderItem = (propsOverride = inlineMediaProps) => {
     activeSlots = itemSlots;
     activeCleanups = itemCleanups;
     getCur = () => itemCursor;
     setCur = v => { itemCursor = v; };
     itemCursor = 0;
     rendered.length = 0;
-    MediaStepItemFn(mediaProps);
+    MediaStepItemFn(propsOverride);
     return [...rendered];
   };
 
+  // 0) Inline media beat (Option A) is strictly non-expandable (no button, no chevron, no deferred RPC)
+  const inlineRendered = renderItem(inlineMediaProps);
+  assert.equal(
+    inlineRendered.some(e => e.props?.["aria-expanded"] !== undefined),
+    false,
+    "Inline media beat must stay a pure non-expandable 1-line strip",
+  );
+  assert.equal(
+    inlineRendered.some(e => e.props?.className === "pp-trace-chev"),
+    false,
+    "Inline media beat must not render an expand chevron",
+  );
+  assert.equal(invokeCount, 0, "Inline media beat must not fire deferred tool output RPC");
+
+  // Failed inline media beat surfaces a quiet borderless error line directly underneath
+  itemSlots.length = 0;
+  itemCleanups.length = 0;
+  const failedInline = renderItem({
+    ...inlineMediaProps,
+    step: { ...inlineMediaProps.step, status: "failed", error: "当前未启用模型" },
+  });
+  assert.ok(
+    failedInline.some(e => e.props?.className === "pp-media-inline-error" && e.props?.children === "当前未启用模型"),
+    "Failed inline media beat must surface concise plain-text error",
+  );
+
+  // Inside top execution trace rail (inline: false), media step expands borderless details and reuses in-flight RPC
+  itemSlots.length = 0;
+  itemCleanups.length = 0;
+  const railMediaProps = { ...inlineMediaProps, inline: false };
+
   // 1) Expand -> starts deferred RPC
-  const initial = renderItem();
+  const initial = renderItem(railMediaProps);
   const rowBtn1 = initial.find(e => e.props?.["aria-expanded"] === false && typeof e.props?.onClick === "function");
-  assert.ok(rowBtn1, "Expected collapsible media row button");
+  assert.ok(rowBtn1, "Expected collapsible media row button inside execution trace rail");
   rowBtn1.props.onClick();
-  const expanded1 = renderItem();
+  const expanded1 = renderItem(railMediaProps);
   assert.equal(invokeCount, 1);
   assert.equal(expanded1.find(e => e.props?.loadingDeferred !== undefined)?.props.loadingDeferred, true);
 
   // 2) Collapse BEFORE RPC resolves -> cleans up first effect
   expanded1.find(e => typeof e.props?.onClick === "function" && e.props?.["aria-expanded"] === true).props.onClick();
-  renderItem();
+  renderItem(railMediaProps);
 
   // 3) Re-expand BEFORE RPC resolves -> reuses in-flight promise instead of deadlocking
-  const collapsedAgain = renderItem();
+  const collapsedAgain = renderItem(railMediaProps);
   collapsedAgain.find(e => typeof e.props?.onClick === "function" && e.props?.["aria-expanded"] === false).props.onClick();
-  renderItem();
+  renderItem(railMediaProps);
   assert.equal(invokeCount, 1, "Re-expanding before resolution should reuse the in-flight RPC");
 
-  // 4) Resolve RPC -> details hydrate cleanly with full prompt, no stuck loading state
+  // 4) Resolve RPC -> details hydrate cleanly with full prompt, no stuck loading state, zero redundant cards/chips
   resolveRpc({
     input: JSON.stringify({ text: "完整未截断的播客朗读全文", model: "seed-audio-1.5-tts" }),
     output: JSON.stringify({ model: "seed-audio-1.5-tts", durationSec: 12 }),
   });
   await new Promise(resolve => setImmediate(resolve));
-  const hydrated = renderItem();
+  const hydrated = renderItem(railMediaProps);
   const detailsEl = hydrated.find(e => e.props?.loadingDeferred !== undefined);
   assert.ok(detailsEl);
   assert.equal(detailsEl.props.loadingDeferred, false);
   assert.equal(detailsEl.props.isPreviewPrompt, false);
   assert.equal(detailsEl.props.meta.promptText, "完整未截断的播客朗读全文");
+  assert.doesNotMatch(source, /pp-media-meta-chips|pp-media-artifact-btn/, "Option A must remove redundant chip bar and duplicate artifact button");
 });
 
 test("RunExecutionTrace filters full-run deferred trace by segmentWindow on expand and marks preview copy state while deferred", async () => {
@@ -770,4 +802,27 @@ test("running paged traces with zero visible steps do not offer empty drawers, a
     openTwo.rendered.filter(item => item.props?.step?.id).map(item => item.props.step.id),
     ["tool-t1", "tool-t2"],
   );
+
+  // 4) Collapsed mobile inline media beats pass inline=true (non-expandable 1-line strip)
+  mCursor = 0;
+  mSlots.length = 0;
+  mRendered.length = 0;
+  mMod.exports.MobileExecutionTrace({
+    runId: "run-mobile-media-inline",
+    scope: { taskId: "task-mobile-media" },
+    status: "completed",
+    tools: [
+      {
+        id: "m-vid-1",
+        name: "mcp__keyline__keyline_generate_video",
+        input: JSON.stringify({ prompt: "海岸日落", model: "seedance-2.6" }),
+        error: "视频模型未启用",
+        status: "failed",
+        startedAt: 1_000,
+        finishedAt: 3_000,
+      },
+    ],
+  });
+  const mobileInlineRow = mRendered.find(item => item.props?.inline === true && item.props?.step?.kind === "media_gen");
+  assert.ok(mobileInlineRow, "Mobile collapsed media beat must pass inline=true");
 });

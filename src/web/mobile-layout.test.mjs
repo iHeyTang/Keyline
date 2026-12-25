@@ -634,5 +634,8 @@ test("paged matter mid-turn steer buckets mediaTools chronologically without lea
   assert.match(execTraceSrc, /download_expired/);
   assert.match(execTraceSrc, /auth_required/);
   assert.match(execTraceSrc, /not_found/);
+  assert.match(execTraceSrc, /data-inline-glyph="true"/);
+  assert.match(execTraceSrc, /m-media-inline-error/);
+  assert.doesNotMatch(execTraceSrc, /m-media-artifact-btn|m-media-meta-line/);
   assert.match(mobileCssSrc, /\.m-trace-step \.m-pill\.is-warn\s*\{[^}]*#92400e/);
 });

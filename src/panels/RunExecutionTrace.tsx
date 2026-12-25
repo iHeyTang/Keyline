@@ -89,8 +89,8 @@ function MediaCategoryGlyph({ kind }: { kind: MediaStepCategory }) {
     case "image":
       return (
         <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M8.4 2.1 9.65 5.45 13 6.7 9.65 7.95 8.4 11.3 7.15 7.95 3.8 6.7 7.15 5.45 8.4 2.1Z" />
-          <path d="M3.2 11.4 3.7 12.6 4.9 13.1 3.7 13.6 3.2 14.8 2.7 13.6 1.5 13.1 2.7 12.6 3.2 11.4Z" fill="currentColor" stroke="none" />
+          <path d="M8.6 2.3 9.85 5.65 13.2 6.9 9.85 8.15 8.6 11.5 7.35 8.15 4 6.9 7.35 5.65 8.6 2.3Z" />
+          <path d="M3.4 10.6 3.9 11.8 5.1 12.3 3.9 12.8 3.4 14 2.9 12.8 1.7 12.3 2.9 11.8 3.4 10.6Z" fill="currentColor" stroke="none" />
         </svg>
       );
     case "video":
@@ -241,13 +241,6 @@ function stepDurationShort(step: ExecutionStep, nowMs?: number, fallbackStartMs?
   return secs < 60 ? `${secs}s` : `${Math.floor(secs / 60)}m${secs % 60}s`;
 }
 
-function formatCompactFileBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2).replace(/\.?0+$/, "")} MB`;
-}
-
 function tryParseJsonRecordLocal(raw?: string): Record<string, unknown> | undefined {
   if (!raw?.trim()) return undefined;
   const trimmed = raw.trim();
@@ -287,7 +280,6 @@ function MediaGenDetails({
   runId,
   step,
   meta,
-  duration,
   effectiveInput,
   effectiveOutput,
   isPreviewPrompt,
@@ -300,7 +292,6 @@ function MediaGenDetails({
   runId: string;
   step: ExecutionStep;
   meta: MediaStepMetadata;
-  duration?: string;
   effectiveInput?: string;
   effectiveOutput?: string;
   isPreviewPrompt?: boolean;
@@ -338,38 +329,15 @@ function MediaGenDetails({
   };
 
   const hasRawPayload = Boolean(effectiveInput?.trim() || effectiveOutput?.trim());
-  const artifactSize = meta.artifact ? formatCompactFileBytes(meta.artifact.size) : "";
-  const isImageArtifact = Boolean(meta.artifact?.mimeType.startsWith("image/"));
-  const displayImages: ExecutionStepImage[] = step.images && step.images.length > 0
-    ? step.images
-    : (meta.artifact && isImageArtifact
-      ? [{ kind: "artifact", artifactId: meta.artifact.id, name: meta.artifact.name, mimeType: meta.artifact.mimeType }]
-      : []);
+  // Native Keyline artifacts are already presented as first-class preview cards in the final reply;
+  // only keep local non-artifact image paths (e.g. external CLI saved_path) here.
+  const localImages: ExecutionStepImage[] = (step.images ?? []).filter((img) => img.kind !== "artifact");
+  const shortJobId = meta.jobId
+    ? (meta.jobId.length > 20 ? `${meta.jobId.slice(0, 20)}…` : meta.jobId)
+    : undefined;
 
   return (
     <div className="pp-media-details" data-media-kind={meta.kind}>
-      <div className="pp-media-meta-chips">
-        <span className="pp-media-meta-chip pp-media-meta-chip-source">{meta.providerLabel}</span>
-        {meta.specs.map((spec) => (
-          <span key={spec} className="pp-media-meta-chip">{spec}</span>
-        ))}
-        {meta.costLabel && (
-          <span className="pp-media-meta-chip pp-media-meta-chip-cost">{meta.costLabel}</span>
-        )}
-        {duration && (
-          <span className="pp-media-meta-chip">{tr("耗时 {dur}", "Took {dur}", { dur: duration })}</span>
-        )}
-        {meta.jobId && (
-          <span className="pp-media-meta-chip pp-media-meta-chip-mono" title={meta.jobId}>
-            #{meta.jobId.length > 14 ? `${meta.jobId.slice(0, 14)}…` : meta.jobId}
-          </span>
-        )}
-      </div>
-
-      {meta.warning && (
-        <div className="pp-media-warning" role="note">{meta.warning}</div>
-      )}
-
       {meta.promptText && (
         <div className="pp-media-prompt-block">
           <div className="pp-media-prompt-head">
@@ -407,6 +375,10 @@ function MediaGenDetails({
         </div>
       )}
 
+      {meta.warning && (
+        <p className="pp-media-warning" role="note">{meta.warning}</p>
+      )}
+
       {loadingDeferred && (
         <div className="pp-trace-muted" role="status">{tr("正在读取生成详情…", "Loading generation details…")}</div>
       )}
@@ -418,51 +390,46 @@ function MediaGenDetails({
         </div>
       )}
 
-      {displayImages.length > 0 ? (
-        <div className="pp-trace-images" data-count={displayImages.length === 1 ? "1" : "many"}>
-          {displayImages.map((img, idx) => (
+      {localImages.length > 0 && (
+        <div className="pp-trace-images" data-count={localImages.length === 1 ? "1" : "many"}>
+          {localImages.map((img, idx) => (
             <TraceStepImageThumb
               key={`${idx}-${img.artifactId ?? img.path ?? img.name}`}
               runId={runId}
               toolCallId={step.tool?.id}
               image={img}
-              single={displayImages.length === 1}
+              single={localImages.length === 1}
               onOpenArtifact={onOpenArtifact}
               onOpenToolImage={onOpenToolImage}
             />
           ))}
         </div>
-      ) : meta.artifact && !isImageArtifact ? (
-        <button
-          type="button"
-          className="pp-media-artifact-btn"
-          data-media-kind={meta.kind}
-          onClick={() => onOpenArtifact(meta.artifact!)}
-        >
-          <span className="pp-media-artifact-icon" aria-hidden="true">
-            <MediaCategoryGlyph kind={meta.kind} />
-          </span>
-          <span className="pp-media-artifact-name">{meta.artifact.name}</span>
-          {artifactSize && <span className="pp-media-artifact-size">{artifactSize}</span>}
-          <span className="pp-media-artifact-cta">{tr("打开预览", "Preview")} ›</span>
-        </button>
-      ) : null}
-
-      {step.error?.trim() && (
-        <pre className="pp-trace-pre pp-trace-pre-err">{step.error.trim()}</pre>
       )}
 
-      {hasRawPayload && (
+      {step.error?.trim() && (
+        <p className="pp-trace-err-text pp-media-detail-error">{step.error.trim()}</p>
+      )}
+
+      {(hasRawPayload || shortJobId) && (
         <div className="pp-media-raw-wrap">
-          <button
-            type="button"
-            className="pp-trace-more-btn"
-            aria-expanded={showRaw}
-            onClick={() => setShowRaw((prev) => !prev)}
-          >
-            {showRaw ? tr("收起原始参数", "Hide raw parameters") : tr("查看原始参数", "View raw parameters")}
-          </button>
-          {showRaw && (
+          <div className="pp-media-raw-bar">
+            {hasRawPayload && (
+              <button
+                type="button"
+                className="pp-trace-more-btn"
+                aria-expanded={showRaw}
+                onClick={() => setShowRaw((prev) => !prev)}
+              >
+                {showRaw ? tr("收起原始参数", "Hide raw parameters") : tr("查看原始参数", "View raw parameters")}
+              </button>
+            )}
+            {shortJobId && (
+              <span className="pp-media-job-ref" title={meta.jobId}>
+                {hasRawPayload ? "· " : ""}#{shortJobId}
+              </span>
+            )}
+          </div>
+          {showRaw && hasRawPayload && (
             <div className="pp-trace-output">
               {effectiveInput?.trim() && <pre className="pp-trace-pre pp-trace-pre-muted">{formatPrettyJson(effectiveInput)}</pre>}
               {effectiveOutput?.trim() && <pre className="pp-trace-pre">{formatPrettyJson(effectiveOutput)}</pre>}
@@ -514,7 +481,7 @@ function MediaStepItem({
   }, [deferredKey]);
 
   useEffect(() => {
-    if (!expanded || !isDeferredTool || !step.tool || deferredRead) return;
+    if (inline || !expanded || !isDeferredTool || !step.tool || deferredRead) return;
     let active = true;
     const reqKey = deferredKey;
     const toolCallId = step.tool.id;
@@ -543,7 +510,7 @@ function MediaStepItem({
       },
     );
     return () => { active = false; };
-  }, [expanded, isDeferredTool, step.tool, deferredRead, runId, deferredKey, deferredRetryTick]);
+  }, [inline, expanded, isDeferredTool, step.tool, deferredRead, runId, deferredKey, deferredRetryTick]);
 
   const loadedInput = deferredRead && "output" in deferredRead ? deferredRead.input : undefined;
   const loadedOutput = deferredRead && "output" in deferredRead ? deferredRead.output : undefined;
@@ -582,13 +549,14 @@ function MediaStepItem({
       : step.status;
   const duration = stepDurationShort(step, nowMs, fallbackStartMs);
   const compactSpecs = resolvedMeta.specs.slice(0, 3).join(" · ");
-  const hasDetails = Boolean(
+  const hasLocalImages = Boolean(step.images?.some((img) => img.kind !== "artifact"));
+  // Inline media beats stay a pure non-expandable 1-line strip; full prompt & raw params live in the top execution trace.
+  const hasDetails = !inline && Boolean(
     resolvedMeta.promptText
     || resolvedMeta.secondaryText
     || resolvedMeta.warning
-    || resolvedMeta.specs.length > 0
-    || resolvedMeta.artifact
-    || (step.images && step.images.length > 0)
+    || resolvedMeta.jobId
+    || hasLocalImages
     || effectiveInput?.trim()
     || effectiveOutput?.trim()
     || step.error?.trim()
@@ -597,9 +565,13 @@ function MediaStepItem({
   const queuedLabel = resolvedMeta.jobStatus === "in_progress" || resolvedMeta.jobStatus === "processing"
     ? tr("云端生成中", "Processing")
     : tr("排队中", "Queued");
+  const inlineErrorText = inline && outcome === "failed" ? step.error?.trim() : undefined;
 
   const rowContent = (
     <>
+      <span className="pp-trace-glyph pp-media-glyph" data-media-kind={resolvedMeta.kind} aria-hidden="true">
+        <MediaCategoryGlyph kind={resolvedMeta.kind} />
+      </span>
       <span className="pp-media-row-main">
         <span className="pp-media-row-title">{step.title}</span>
         <MediaModelBadge meta={resolvedMeta} />
@@ -648,34 +620,35 @@ function MediaStepItem({
     <li
       className={inline ? "pp-trace-item pp-media-beat" : "pp-trace-item pp-media-trace-item"}
       data-kind="media_gen"
+      data-inline-glyph="true"
       data-media-kind={resolvedMeta.kind}
       data-status={displayStatus}
       data-outcome={outcome}
-      data-open={expanded || undefined}
+      data-open={(!inline && expanded) || undefined}
     >
-      <span className="pp-trace-glyph pp-media-glyph" data-media-kind={resolvedMeta.kind}>
-        <MediaCategoryGlyph kind={resolvedMeta.kind} />
-      </span>
-      <div className="pp-trace-item-body">
-        {hasDetails ? (
-          <button
-            type="button"
-            className="pp-trace-row pp-trace-row-btn pp-media-row"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((prev) => !prev)}
-          >
-            {rowContent}
-          </button>
-        ) : (
-          <div className="pp-trace-row pp-media-row">{rowContent}</div>
-        )}
+      {hasDetails ? (
+        <button
+          type="button"
+          className="pp-trace-row pp-trace-row-btn pp-media-row"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {rowContent}
+        </button>
+      ) : (
+        <div className="pp-trace-row pp-media-row">{rowContent}</div>
+      )}
 
-        {expanded && hasDetails && (
+      {inlineErrorText && (
+        <p className="pp-media-inline-error" role="status">{inlineErrorText}</p>
+      )}
+
+      {!inline && expanded && hasDetails && (
+        <div className="pp-trace-item-sub">
           <MediaGenDetails
             runId={runId}
             step={step}
             meta={resolvedMeta}
-            duration={duration}
             effectiveInput={effectiveInput}
             effectiveOutput={effectiveOutput}
             isPreviewPrompt={Boolean(isDeferredTool && loadedInput === undefined)}
@@ -689,8 +662,8 @@ function MediaStepItem({
             onOpenArtifact={onOpenArtifact}
             onOpenToolImage={onOpenToolImage}
           />
-        )}
-      </div>
+        </div>
+      )}
     </li>
   );
 }
@@ -942,6 +915,9 @@ function TraceStepItem({
     const approvalTone = step.approvalTone ?? (step.approvalStatus === "rejected" ? "error" : step.approvalStatus === "expired" ? "muted" : "ready");
     const approvalRowLabel = (
       <>
+        <span className="pp-trace-glyph" aria-hidden="true">
+          <StepGlyph kind="approval" />
+        </span>
         <span className="pp-trace-row-text">{step.title}</span>
         <span className="pp-trace-row-meta">
           {step.approvalOutcome && (
@@ -959,29 +935,27 @@ function TraceStepItem({
       <li
         className="pp-trace-item"
         data-kind="approval"
+        data-inline-glyph="true"
         data-status={step.status}
         data-approval-tone={approvalTone}
       >
-        <span className="pp-trace-glyph">
-          <StepGlyph kind="approval" />
-        </span>
-        <div className="pp-trace-item-body">
-          {approvalDetail ? (
-            <button
-              type="button"
-              className="pp-trace-row pp-trace-row-btn"
-              aria-expanded={expanded}
-              onClick={() => setExpanded((prev) => !prev)}
-            >
-              {approvalRowLabel}
-            </button>
-          ) : (
-            <div className="pp-trace-row">{approvalRowLabel}</div>
-          )}
-          {expanded && approvalDetail && (
+        {approvalDetail ? (
+          <button
+            type="button"
+            className="pp-trace-row pp-trace-row-btn"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            {approvalRowLabel}
+          </button>
+        ) : (
+          <div className="pp-trace-row">{approvalRowLabel}</div>
+        )}
+        {expanded && approvalDetail && (
+          <div className="pp-trace-item-sub">
             <div className="pp-trace-approval-detail">{approvalDetail}</div>
-          )}
-        </div>
+          </div>
+        )}
       </li>
     );
   }
@@ -1001,6 +975,9 @@ function TraceStepItem({
 
   const rowLabel = (
     <>
+      <span className="pp-trace-glyph" aria-hidden="true">
+        <StepGlyph kind={step.kind} mediaKind={step.mediaMeta?.kind} />
+      </span>
       <span className="pp-trace-row-text" data-mono={step.kind === "command" || undefined}>
         {step.kind === "command" && <span className="pp-trace-dollar" aria-hidden="true">$</span>}
         {step.title}
@@ -1071,57 +1048,62 @@ function TraceStepItem({
     }
   }
 
+  const hasSubContent = Boolean(
+    (step.kind === "file_change" && step.files && step.files.length > 0)
+    || (expanded && step.images && step.images.length > 0)
+    || detailNode,
+  );
+
   return (
-    <li className="pp-trace-item" data-kind={step.kind} data-status={step.status}>
-      <span className="pp-trace-glyph">
-        <StepGlyph kind={step.kind} mediaKind={step.mediaMeta?.kind} />
-      </span>
-      <div className="pp-trace-item-body">
-        {hasDetails ? (
-          <button
-            type="button"
-            className="pp-trace-row pp-trace-row-btn"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((prev) => !prev)}
-          >
-            {rowLabel}
-          </button>
-        ) : (
-          <div className="pp-trace-row">{rowLabel}</div>
-        )}
+    <li className="pp-trace-item" data-kind={step.kind} data-inline-glyph="true" data-status={step.status}>
+      {hasDetails ? (
+        <button
+          type="button"
+          className="pp-trace-row pp-trace-row-btn"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+        >
+          {rowLabel}
+        </button>
+      ) : (
+        <div className="pp-trace-row">{rowLabel}</div>
+      )}
 
-        {step.kind === "file_change" && step.files && step.files.length > 0 && (
-          <div className="pp-trace-files">
-            {step.files.map((f, idx) => {
-              const mark = fileChangeSymbol(f.kind);
-              return (
-                <span key={`${idx}-${f.path}`} className="pp-trace-file">
-                  <span className="pp-trace-file-mark" data-tone={mark.tone}>{mark.symbol}</span>
-                  <span>{f.path}</span>
-                </span>
-              );
-            })}
-          </div>
-        )}
+      {hasSubContent && (
+        <div className="pp-trace-item-sub">
+          {step.kind === "file_change" && step.files && step.files.length > 0 && (
+            <div className="pp-trace-files">
+              {step.files.map((f, idx) => {
+                const mark = fileChangeSymbol(f.kind);
+                return (
+                  <span key={`${idx}-${f.path}`} className="pp-trace-file">
+                    <span className="pp-trace-file-mark" data-tone={mark.tone}>{mark.symbol}</span>
+                    <span>{f.path}</span>
+                  </span>
+                );
+              })}
+            </div>
+          )}
 
-        {expanded && step.images && step.images.length > 0 && (
-          <div className="pp-trace-images" data-count={step.images.length === 1 ? "1" : "many"}>
-            {step.images.map((img, idx) => (
-              <TraceStepImageThumb
-                key={`${idx}-${img.artifactId ?? img.path ?? img.name}`}
-                runId={runId}
-                toolCallId={step.tool?.id}
-                image={img}
-                single={step.images!.length === 1}
-                onOpenArtifact={onOpenArtifact}
-                onOpenToolImage={onOpenToolImage}
-              />
-            ))}
-          </div>
-        )}
+          {expanded && step.images && step.images.length > 0 && (
+            <div className="pp-trace-images" data-count={step.images.length === 1 ? "1" : "many"}>
+              {step.images.map((img, idx) => (
+                <TraceStepImageThumb
+                  key={`${idx}-${img.artifactId ?? img.path ?? img.name}`}
+                  runId={runId}
+                  toolCallId={step.tool?.id}
+                  image={img}
+                  single={step.images!.length === 1}
+                  onOpenArtifact={onOpenArtifact}
+                  onOpenToolImage={onOpenToolImage}
+                />
+              ))}
+            </div>
+          )}
 
-        {detailNode}
-      </div>
+          {detailNode}
+        </div>
+      )}
     </li>
   );
 }
