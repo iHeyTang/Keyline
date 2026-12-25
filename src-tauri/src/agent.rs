@@ -172,6 +172,9 @@ pub(crate) struct SendRequest {
     #[serde(default)]
     mentions: Vec<String>,
     execution_safety_mode: Option<String>,
+    reasoning_effort: Option<String>,
+    auto_tier_override: Option<String>,
+    escalated_from_run_id: Option<String>,
     runtime_provider_id: Option<String>,
 }
 
@@ -2388,6 +2391,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_mark_viewed",
     "matter_set_disposition",
     "matter_retry_with_runtime",
+    "agent_retry_deep",
     "matter_distill_draft",
     "matter_delete",
     "projects_list",
@@ -4197,6 +4201,21 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
         }
         if let Some(execution_safety_mode) = request.execution_safety_mode {
             args["executionSafetyMode"] = json!(execution_safety_mode);
+        }
+        if let Some(reasoning_effort) = request.reasoning_effort {
+            if !reasoning_effort.trim().is_empty() {
+                args["reasoningEffort"] = json!(reasoning_effort);
+            }
+        }
+        if let Some(auto_tier_override) = request.auto_tier_override {
+            if !auto_tier_override.trim().is_empty() {
+                args["autoTierOverride"] = json!(auto_tier_override);
+            }
+        }
+        if let Some(escalated_from_run_id) = request.escalated_from_run_id {
+            if !escalated_from_run_id.trim().is_empty() {
+                args["escalatedFromRunId"] = json!(escalated_from_run_id);
+            }
         }
         if let Some(runtime_provider_id) = request.runtime_provider_id {
             if !runtime_provider_id.trim().is_empty() {

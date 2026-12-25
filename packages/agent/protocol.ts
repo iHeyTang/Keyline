@@ -1279,9 +1279,57 @@ export interface RuntimeEngineFailoverPolicy {
   preferredEngineKey?: string;
 }
 
+export type RuntimeModelMode = "auto" | "default" | "fixed";
+
+export type AutoRoutingTier = "fast" | "standard" | "deep";
+
+export type AutoRoutingBias = "economy" | "balanced" | "quality";
+
+export interface KeylineAiAutoTiers {
+  fast: string;
+  standard: string;
+  deep: string;
+}
+
+export interface RuntimeAutoTierTarget {
+  /** Target model ID on this engine. Omitted means inherit engine default model (modulate reasoning effort only). */
+  model?: string;
+  /** Target reasoning effort for this tier. */
+  reasoningEffort?: ReasoningEffortLevel;
+}
+
+export interface RuntimeEngineAutoPolicy {
+  /** Optional per-tier target overrides on this engine. Missing tiers fall back to engine defaults. */
+  tiers?: Partial<Record<AutoRoutingTier, RuntimeAutoTierTarget>>;
+  /** Optional routing aggressiveness bias (primarily used by Keyline AI). */
+  bias?: AutoRoutingBias;
+}
+
+export type RunRoutingReasonCode =
+  | "quick_mode"
+  | "simple_qa"
+  | "general_task"
+  | "coding_workspace"
+  | "complex_task"
+  | "sticky_carryover"
+  | "manual_deep_retry"
+  | "manual_override";
+
+export interface RunRoutingInfo {
+  mode: "auto" | "fixed" | "default" | "manual_deep";
+  tier?: AutoRoutingTier;
+  reasoningEffort?: ReasoningEffortLevel;
+  effortSource?: "auto" | "manual" | "quick_mode";
+  reasonCode?: RunRoutingReasonCode;
+  reasonLabel?: string;
+  stickyApplied?: boolean;
+  escalatedFromRunId?: string;
+}
+
 export interface RuntimePoolSettings {
   byPreset: Record<string, RuntimePresetPoolPolicy>;
   failoverByEngine?: Record<string, RuntimeEngineFailoverPolicy>;
+  autoByEngine?: Record<string, RuntimeEngineAutoPolicy>;
 }
 
 export interface RuntimePoolSlotRuntimeState {
@@ -1753,6 +1801,7 @@ export interface RuntimeModelOption {
 export interface RuntimeModelCatalog {
   cloudDefault?: string;
   preferredModel?: string;
+  autoTiers?: KeylineAiAutoTiers;
   providerId: string;
   source: "live_cli" | "local_config" | "builtin_catalog" | "preset" | "none";
   configuredDefault?: string;
@@ -2245,6 +2294,7 @@ export interface Run {
   runtimeKind?: RuntimeKind | "builtin_api";
   runtimeProviderId?: string;
   runtimeModel?: string;
+  routing?: RunRoutingInfo;
   externalSessionId?: string;
   workspacePath?: string;
   parentRunId?: string;
@@ -2679,6 +2729,7 @@ export interface MatterRunSummary {
   runtimeKind?: RuntimeKind;
   runtimeProviderId?: string;
   runtimeModel?: string;
+  routing?: RunRoutingInfo;
   usage?: RunUsage;
   startedAt: number;
   updatedAt: number;
@@ -3530,6 +3581,8 @@ export interface Send {
   mentions?: string[];
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
+  autoTierOverride?: AutoRoutingTier;
+  escalatedFromRunId?: string;
   runtimeProviderId?: string;
   externalOrigin?: MessageExternalOrigin;
   /** Internal engine-triggered turns (e.g. async command completion or wakeup watch) use `"system"`. */

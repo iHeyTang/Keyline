@@ -4719,6 +4719,35 @@ export function AgentWorkspaceWindow({
     }
   }, [applyMatterUpdate, dismissPetBubbles, loadBundle, providersById, showDotWhisper, tr]);
 
+  const handleDeepRetryMatter = useCallback(async (rootTaskId: string) => {
+    try {
+      const xray = await workspaceRpc<MatterXray>("matter_retry_with_runtime", {
+        threadPage: {},
+        taskId: rootTaskId,
+        deepRetry: true,
+      });
+      if (xray) {
+        applyMatterUpdate(rootTaskId, xray);
+        dismissPetBubbles({ taskId: rootTaskId });
+      }
+      await loadBundle();
+      showDotWhisper(tr("已启用深度模式重新推进", "Re-running with deep mode"));
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [applyMatterUpdate, dismissPetBubbles, loadBundle, showDotWhisper, tr]);
+
+  const handleDeepRetryDirectRun = useCallback(async (run: Run) => {
+    if (sending || Boolean(runningRun) || restarting) return;
+    try {
+      await workspaceRpc("agent_retry_deep", { runId: run.id });
+      chatScroll.scrollToBottom("instant");
+      await loadBundle(run.channelId ?? currentChannel?.id);
+    } catch (failure) {
+      setError(errorText(failure));
+    }
+  }, [chatScroll, currentChannel?.id, loadBundle, restarting, runningRun, sending]);
+
   const handleCompleteMatters = useCallback(async (rootTaskIds: readonly string[]) => {
     const ids = [...new Set(rootTaskIds.filter(Boolean))];
     if (ids.length === 0) return;
@@ -7653,6 +7682,7 @@ export function AgentWorkspaceWindow({
         }}
         runtimeProviders={bundle?.providers ?? []}
         onRetryWithRuntime={handleRetryMatterWithRuntime}
+        onDeepRetryTask={handleDeepRetryMatter}
         availableSkills={availableComposerSkills}
         playbooks={agentPlaybooks}
         browserSnapshot={browserSnapshot}
@@ -9939,6 +9969,14 @@ export function AgentWorkspaceWindow({
                                 requestId: crypto.randomUUID(),
                               });
                             }}
+                            canDeepRetry={
+                              !sending
+                              && !runningRun
+                              && !restarting
+                              && currentChannelApprovals.length === 0
+                              && run.status !== "running"
+                            }
+                            onDeepRetryRun={handleDeepRetryDirectRun}
                             canEditResend={
                               !sending
                               && !runMatters.some(m => m.task.partnerCreation && !m.task.partnerCreation.replyRunId)
