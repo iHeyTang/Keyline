@@ -186,7 +186,9 @@ test("AgentMarkdown renders minimal horizontal-scroll table with expand action a
     );
 
     assert.match(html, /class="agent-markdown-table"/);
+    assert.match(html, /class="agent-md-table-floating-actions"/);
     assert.match(html, /data-table-expand="true"/);
+    assert.doesNotMatch(html, /class="agent-md-table-toolbar"/);
     assert.doesNotMatch(html, /role="radiogroup"/);
     assert.doesNotMatch(html, /data-mode-option=/);
     assert.doesNotMatch(html, /data-layout-mode=/);
@@ -203,10 +205,17 @@ test("AgentMarkdown renders minimal horizontal-scroll table with expand action a
   const agentCss = stripCssComments(readFileSync(path.join(REPO_ROOT, "src/panels/agent.css"), "utf8"));
 
   assert.match(tableCss, /\.agent-markdown-table\s+:is\(th,\s*td\)\s*\{[^}]*overflow-wrap:\s*break-word;/s);
+  assert.match(tableCss, /\.agent-md-table-floating-actions\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s);
+  assert.match(tableCss, /\.agent-md-table-frame:hover\s+\.agent-md-table-floating-actions,\s*\.agent-md-table-frame:has\(:focus-visible\)\s+\.agent-md-table-floating-actions/);
+  assert.match(tableCss, /\.agent-md-table-meta\s*\{[^}]*color:\s*var\(--md-modal-muted,/s);
+  assert.match(tableCss, /\.agent-markdown-table\[data-resizing="true"\]\s*>\s*\.agent-md-table-frame\s*>\s*\.agent-md-table-floating-actions\s*\{[^}]*opacity:\s*0;[^}]*pointer-events:\s*none;/s);
+  assert.match(tableCss, /@media\s*\(hover:\s*none\),\s*\(pointer:\s*coarse\)/);
+  assert.match(tableCss, /\.kl-share-sel-body\s+\.agent-md-table-floating-actions\s*\{\s*display:\s*none;\s*\}/);
   assert.match(tableCss, /\.agent-md-table-resizers\s*\{[^}]*overflow:\s*hidden;/s);
   assert.match(tableCss, /\.agent-md-table-resizer\s*\{[^}]*cursor:\s*col-resize;/s);
   assert.match(tableCss, /\.kl-share-sel-body\s+\.agent-md-table-resizer\s*\{\s*pointer-events:\s*none;\s*\}/);
   assert.match(tableCss, /\.agent-md-table-modal-dialog\s+\.agent-md-table-modal-body\s+:not\(pre\)\s*>\s*code\s*\{/s);
+  assert.doesNotMatch(tableCss, /\.agent-md-table-toolbar\b/);
   assert.doesNotMatch(tableCss, /data-layout-mode/);
   assert.doesNotMatch(tableCss, /--md-table-bleed-/);
   assert.doesNotMatch(tableCss, /--md-modal-control/);
