@@ -219,7 +219,7 @@ import {
   type SidebarTabFilesState,
   type SidebarTabGroupState,
 } from "./conversation-sidebar-tabs";
-import { resolveActiveSidebarSharedSelection } from "./conversation-files-model";
+import { resolveActiveSidebarSharedSelection, shouldUseFilesSplitView } from "./conversation-files-model";
 import { clearFilePreviewState, pruneFilePreviewStateByTabId } from "./file-preview-scroll-store";
 import { buildPluginSidebarExtensions } from "./sidebar-plugin-extensions";
 import { useWorkspacePluginContributions } from "./WorkspaceBottomDrawer";
@@ -9861,7 +9861,7 @@ export function AgentWorkspaceWindow({
                           : null;
                         const activePartnerSharedSelection = resolveActiveSidebarSharedSelection(
                           activePartnerFilesState,
-                          workspaceSidebarFullscreen,
+                          shouldUseFilesSplitView(workspaceSidebarFullscreen, chatPaneLayout.rightWidth),
                         );
                         const resolvedPartnerActiveDocId = activePartnerFilesState
                           ? activePartnerSharedSelection.docId

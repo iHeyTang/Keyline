@@ -2215,9 +2215,13 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "agents_list",
     "agent_get",
     "agent_workspace_info",
+    "workspace_fs_places",
     "workspace_files_list",
     "workspace_files_search",
     "workspace_file_read",
+    "workspace_file_write",
+    "workspace_fs_create",
+    "workspace_fs_rename",
     "agent_upsert",
     "agent_archive",
     "agents_reorder",
@@ -6371,6 +6375,7 @@ struct WorkspaceStreamQuery {
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 }
 
@@ -6386,6 +6391,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
     let mut org_id = None;
     let mut project_id = None;
     let mut root_key = None;
+    let mut root_path = None;
     let mut relative_path = String::new();
     for (k, v) in parsed.query_pairs() {
         let val = v.into_owned();
@@ -6399,11 +6405,17 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
             "orgId" => org_id = Some(val),
             "projectId" => project_id = Some(val),
             "rootKey" => root_key = Some(val),
+            "rootPath" => root_path = Some(val),
             "path" => relative_path = val,
             _ => {}
         }
     }
-    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project") || relative_path.trim().is_empty() {
+    if !matches!(scope.as_str(), "agent" | "matter" | "org" | "project" | "local")
+        || relative_path.trim().is_empty()
+    {
+        return None;
+    }
+    if scope == "local" && root_path.as_deref().map(str::trim).unwrap_or("").is_empty() {
         return None;
     }
     Some(WorkspaceStreamQuery {
@@ -6413,6 +6425,7 @@ fn parse_workspace_stream_query(uri: &tauri::http::Uri) -> Option<WorkspaceStrea
         org_id,
         project_id,
         root_key,
+        root_path,
         relative_path,
     })
 }
@@ -6425,9 +6438,10 @@ fn resolve_workspace_target_blocking(
     org_id: Option<&str>,
     project_id: Option<&str>,
     root_key: Option<&str>,
+    root_path: Option<&str>,
     relative_path: Option<&str>,
 ) -> Result<(WorkspaceResolvedTarget, PathBuf), String> {
-    if !matches!(scope, "agent" | "matter" | "org" | "project") {
+    if !matches!(scope, "agent" | "matter" | "org" | "project" | "local") {
         return Err(crate::i18n::tr("无效的工作区范围。", "Invalid workspace scope.").into());
     }
     let mut payload = json!({ "scope": scope });
@@ -6445,6 +6459,9 @@ fn resolve_workspace_target_blocking(
     }
     if let Some(key) = root_key.filter(|s| !s.trim().is_empty()) {
         payload["rootKey"] = json!(key.trim());
+    }
+    if let Some(rp) = root_path.filter(|s| !s.trim().is_empty()) {
+        payload["rootPath"] = json!(rp.trim());
     }
     if let Some(rel) = relative_path.filter(|s| !s.trim().is_empty()) {
         payload["relativePath"] = json!(rel.trim());
@@ -6468,7 +6485,7 @@ fn resolve_workspace_target_blocking(
         )
         .to_owned()
     })?;
-    if !canonical_root.is_dir() || !canonical_target.starts_with(&canonical_root) {
+    if !canonical_root.is_dir() || (scope != "local" && !canonical_target.starts_with(&canonical_root)) {
         return Err(crate::i18n::tr(
             "安全校验失败：目标路径超出工作区范围。",
             "Security check failed: target path is outside the workspace.",
@@ -6488,6 +6505,7 @@ pub(crate) async fn agent_workspace_reveal(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: Option<String>,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6500,6 +6518,7 @@ pub(crate) async fn agent_workspace_reveal(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             relative_path.as_deref(),
         )?;
         #[cfg(target_os = "macos")]
@@ -6533,6 +6552,64 @@ pub(crate) async fn agent_workspace_reveal(
 }
 
 #[tauri::command]
+pub(crate) async fn agent_workspace_trash(
+    app: AppHandle,
+    window: WebviewWindow,
+    scope: String,
+    agent_id: Option<String>,
+    task_id: Option<String>,
+    org_id: Option<String>,
+    project_id: Option<String>,
+    root_key: Option<String>,
+    root_path: Option<String>,
+    relative_path: String,
+) -> Result<(), String> {
+    launcher_only(&window)?;
+    if relative_path.trim().is_empty() {
+        return Err(crate::i18n::tr(
+            "不能删除当前根目录本身。",
+            "Cannot delete the active root folder itself.",
+        )
+        .into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_resolved, target) = resolve_workspace_target_blocking(
+            &app,
+            &scope,
+            agent_id.as_deref(),
+            task_id.as_deref(),
+            org_id.as_deref(),
+            project_id.as_deref(),
+            root_key.as_deref(),
+            root_path.as_deref(),
+            Some(&relative_path),
+        )?;
+        // Never allow trashing a filesystem root or user home directory.
+        if target.parent().is_none() {
+            return Err(crate::i18n::tr(
+                "不能删除系统根目录。",
+                "Cannot delete a filesystem root.",
+            )
+            .into());
+        }
+        if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+            if let Ok(canonical_home) = std::fs::canonicalize(PathBuf::from(home)) {
+                if target == canonical_home {
+                    return Err(crate::i18n::tr(
+                        "不能删除用户主目录。",
+                        "Cannot delete the home directory.",
+                    )
+                    .into());
+                }
+            }
+        }
+        crate::platform::trash_path(&target)
+    })
+    .await
+    .map_err(|_| worker_error().to_owned())?
+}
+
+#[tauri::command]
 pub(crate) async fn agent_workspace_open_file(
     app: AppHandle,
     window: WebviewWindow,
@@ -6542,6 +6619,7 @@ pub(crate) async fn agent_workspace_open_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6560,6 +6638,7 @@ pub(crate) async fn agent_workspace_open_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6616,6 +6695,7 @@ pub(crate) async fn agent_workspace_copy_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<(), String> {
     launcher_only(&window)?;
@@ -6635,6 +6715,7 @@ pub(crate) async fn agent_workspace_copy_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6660,6 +6741,7 @@ pub(crate) async fn agent_workspace_preview_html(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<String, String> {
     launcher_only(&window)?;
@@ -6679,6 +6761,7 @@ pub(crate) async fn agent_workspace_preview_html(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )?;
         if resolved.is_dir || !target.is_file() {
@@ -6710,6 +6793,7 @@ pub(crate) async fn agent_workspace_save_file(
     org_id: Option<String>,
     project_id: Option<String>,
     root_key: Option<String>,
+    root_path: Option<String>,
     relative_path: String,
 ) -> Result<bool, String> {
     launcher_only(&window)?;
@@ -6729,6 +6813,7 @@ pub(crate) async fn agent_workspace_save_file(
             org_id.as_deref(),
             project_id.as_deref(),
             root_key.as_deref(),
+            root_path.as_deref(),
             Some(&relative_path),
         )
     })
@@ -6848,6 +6933,7 @@ fn serve_workspace_file_protocol(
         query.org_id.as_deref(),
         query.project_id.as_deref(),
         query.root_key.as_deref(),
+        query.root_path.as_deref(),
         Some(&query.relative_path),
     ) else {
         return empty_protocol_response(StatusCode::NOT_FOUND);
@@ -7064,6 +7150,7 @@ fn serve_workspace_poster_protocol(
         query.org_id.as_deref(),
         query.project_id.as_deref(),
         query.root_key.as_deref(),
+        query.root_path.as_deref(),
         Some(&query.relative_path),
     ) else {
         return empty_protocol_response(StatusCode::NOT_FOUND);
@@ -7565,6 +7652,7 @@ mod tests {
                 org_id: None,
                 project_id: None,
                 root_key: Some("agent".into()),
+                root_path: None,
                 relative_path: "renders/片头.mp4".into(),
             })
         );
@@ -7581,6 +7669,7 @@ mod tests {
                 org_id: None,
                 project_id: Some("proj-1".into()),
                 root_key: Some("wiki".into()),
+                root_path: None,
                 relative_path: "files/spec.pdf".into(),
             })
         );
@@ -7597,9 +7686,32 @@ mod tests {
                 org_id: None,
                 project_id: Some("proj-1".into()),
                 root_key: Some("wiki".into()),
+                root_path: None,
                 relative_path: "files/demo.mp4".into(),
             })
         );
+        let local_uri: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.png?scope=local&rootPath=%2FUsers%2Fdemo%2Fdocs&path=assets%2Fcover.png"
+                .parse()
+                .unwrap();
+        assert_eq!(
+            parse_workspace_stream_query(&local_uri),
+            Some(WorkspaceStreamQuery {
+                scope: "local".into(),
+                agent_id: None,
+                task_id: None,
+                org_id: None,
+                project_id: None,
+                root_key: None,
+                root_path: Some("/Users/demo/docs".into()),
+                relative_path: "assets/cover.png".into(),
+            })
+        );
+        let local_missing_root: tauri::http::Uri =
+            "keyline-artifact://localhost/_ws/file.png?scope=local&path=cover.png"
+                .parse()
+                .unwrap();
+        assert_eq!(parse_workspace_stream_query(&local_missing_root), None);
         let invalid_scope: tauri::http::Uri =
             "keyline-artifact://localhost/_ws/file.mp4?scope=system&path=a.mp4"
                 .parse()

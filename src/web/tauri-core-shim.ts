@@ -419,6 +419,7 @@ export async function invoke<T = unknown>(
     cmd === "agent_open_terminal_dir"
     || cmd === "agent_open_org_dir"
     || cmd === "agent_workspace_reveal"
+    || cmd === "agent_workspace_trash"
     || cmd === "agent_workspace_open_file"
     || cmd === "agent_pick_directory"
     || cmd === "agent_sync_pick_folder"

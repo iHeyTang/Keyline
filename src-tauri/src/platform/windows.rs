@@ -30,7 +30,10 @@ use windows_sys::Win32::{
             GetAsyncKeyState, IsWindowEnabled, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD,
             KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_LBUTTON, VK_V,
         },
-        Shell::ShellExecuteW,
+        Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            FO_DELETE, SHFILEOPSTRUCTW, ShellExecuteW,
+        },
         WindowsAndMessaging::{
             GetCursorPos, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
             SetForegroundWindow, SetWindowPos, SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION,
@@ -361,6 +364,33 @@ pub fn reveal_path(target: &Path) -> Result<(), String> {
                 format!("无法在资源管理器中定位该路径：{error}")
             }
         })
+}
+
+pub fn trash_path(target: &Path) -> Result<(), String> {
+    let simplified = dunce::simplified(target);
+    let mut wide: Vec<u16> = simplified.as_os_str().encode_wide().collect();
+    wide.push(0);
+    wide.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: wide.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && op.fAnyOperationsAborted == 0 {
+        Ok(())
+    } else {
+        Err(crate::i18n::tr(
+            "无法移到回收站，请检查文件权限。",
+            "Unable to move item to Recycle Bin. Please check file permissions.",
+        )
+        .into())
+    }
 }
 
 pub fn open_terminal_dir(target: &Path) -> Result<(), String> {
