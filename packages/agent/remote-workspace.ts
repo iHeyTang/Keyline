@@ -16,7 +16,7 @@ const WORKSPACE_METHODS = new Set([
   "project_bootstrap_task", "project_pin_document", "project_wiki_tree", "project_wiki_read", "project_wiki_write",
   "project_wiki_mkdir", "project_wiki_rename", "project_wiki_delete", "project_wiki_promote_doc",
   "project_wiki_history", "project_wiki_diff", "project_wiki_rollback", "project_wiki_rollback_matter", "project_wiki_rollback_revisions",
-  "project_wiki_audit", "project_wiki_resolve_proposal", "project_wiki_set_protection",
+  "project_wiki_audit", "project_wiki_garden", "project_wiki_resolve_proposal", "project_wiki_set_protection",
   "doc_get", "doc_list", "doc_upsert", "doc_revisions", "doc_set_status", "doc_delete",
   "matter_list", "matters_list", "matter_xray", "matter_usage", "matter_create", "matter_instruct", "matter_mark_viewed", "matter_rename",
   "matter_set_disposition", "matter_set_project", "matter_set_owner", "matter_set_safety_mode", "matter_set_reasoning_effort",
