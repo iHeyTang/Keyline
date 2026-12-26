@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent } from "react";
+import { extractLeadingMentionTokens } from "../../../packages/agent/agent-mention.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import {
@@ -75,7 +76,7 @@ export function MobileNewTaskPage({
     : undefined;
 
   const title = tr("新建任务", "New Task");
-  const ownerLabel = tr("负责伙伴", "Lead Partner");
+  const ownerLabel = tr("执行伙伴", "Executor");
   const projectLabel = tr("所属项目", "Project");
   const autoProjectShortLabel = tr("智能归属", "Auto-assign");
   const autoProjectLabel = tr("智能归属（自动识别）", "Auto-assign Project");
@@ -110,9 +111,11 @@ export function MobileNewTaskPage({
       const targetProjectId = effectiveProjectId === "auto"
         ? (activeProjects.length > 0 ? "auto" : undefined)
         : project?.id;
+      const explicitNonChiefSelected = Boolean(ownerAgentId && ownerAgentId !== chiefAgent?.id);
+      const hasLeadingMention = !explicitNonChiefSelected && extractLeadingMentionTokens(cleanText, activeAgents).length > 0;
       const { taskId } = await store.createMatter({
         text: cleanText,
-        ...(owner ? { ownerAgentId: owner.id } : {}),
+        ...(!hasLeadingMention && owner ? { ownerAgentId: owner.id } : {}),
         ...(targetProjectId ? { projectId: targetProjectId } : {}),
         ...(attachments.length ? { attachments } : {}),
       });

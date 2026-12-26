@@ -634,11 +634,12 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(deskShellCss, /\.pp-sidebar-partners\s*\{/);
   assert.doesNotMatch(deskShellCss, /\.pp-chat-layout\[data-partner-hub\]/);
   assert.match(deskShellCss, /\.pp-chief-crown-wrap\s*\{[^}]*display:\s*flex;/);
-  assert.match(deskShellCss, /\.pp-chief-crown-btn\s*\{[^}]*border:\s*0;/);
+  assert.match(deskShellCss, /\.pp-chief-crown-btn\s*\{[^}]*border:\s*0;[^}]*border-radius:\s*999px;[^}]*background:\s*transparent;/);
   assert.match(deskShellCss, /\.pp-sidebar-specialists\s*\{/);
   assert.match(deskShellCss, /\.pp-sidebar-specialist-strip\s*\{/);
   assert.doesNotMatch(deskShellCss, /\.pp-sidebar-workbench-dock/);
   assert.doesNotMatch(deskShellCss, /--pp-nav-active-surface/);
+  assert.doesNotMatch(workspaceSrc, /MatterOwnerChangeModal|更换负责人/);
 });
 
 test("ChiefCommandPopover renders Chief identity, quick actions, subordinate helpers, offline promote guard, unused-engine hint, and quiet legacy archive flow", async () => {

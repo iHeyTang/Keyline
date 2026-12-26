@@ -1440,7 +1440,6 @@ export function MobileMatterDetail({
   const [renameSheetOpen, setRenameSheetOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
-  const [ownerSheetOpen, setOwnerSheetOpen] = useState(false);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
   const [verifySheetOpen, setVerifySheetOpen] = useState(false);
   const [verifySelection, setVerifySelection] = useState("");
@@ -1554,7 +1553,6 @@ export function MobileMatterDetail({
     setShelveSheetOpen(false);
     setRenameSheetOpen(false);
     setProjectSheetOpen(false);
-    setOwnerSheetOpen(false);
     setDeleteSheetOpen(false);
     setVerifySheetOpen(false);
     setVerifySelection("");
@@ -2192,20 +2190,6 @@ export function MobileMatterDetail({
     }
   };
 
-  const handleSelectOwner = async (nextOwnerId: string) => {
-    setOwnerSheetOpen(false);
-    if (ownerId === nextOwnerId) return;
-    setUpdating(true);
-    try {
-      await store.setMatterOwner(taskId, nextOwnerId);
-      await loadXray(true);
-    } catch (err) {
-      store.showToast(err instanceof Error ? err.message : tr("更换负责人失败", "Failed to change owner"), "error");
-    } finally {
-      setUpdating(false);
-    }
-  };
-
   const handleConfirmDelete = async () => {
     setDeleteSheetOpen(false);
     setUpdating(true);
@@ -2418,7 +2402,6 @@ export function MobileMatterDetail({
     || shelveSheetOpen
     || renameSheetOpen
     || projectSheetOpen
-    || ownerSheetOpen
     || deleteSheetOpen
     || verifySheetOpen
     || Boolean(activeDoc)
@@ -2612,16 +2595,11 @@ export function MobileMatterDetail({
               </div>
               <h2 className="m-task-detail-title">{matter.task.title}</h2>
               <div className="m-overview-meta-chips">
-                {owner && (
-                  <button
-                    type="button"
-                    className="m-overview-meta-btn"
-                    disabled={!store.workstationOnline || activeAgents.length <= 1}
-                    onClick={() => setOwnerSheetOpen(true)}
-                  >
+                {owner && owner.id !== store.secretaryAgentId && (
+                  <span className="m-overview-meta-btn" aria-label={owner.name}>
                     <PartnerAvatar agent={owner} size="xs" />
                     <span>{owner.name}</span>
-                  </button>
+                  </span>
                 )}
                 {(projectName || activeProjects.length > 0) && (
                   <button
@@ -3081,21 +3059,6 @@ export function MobileMatterDetail({
           </button>
         )}
 
-        {activeAgents.length > 1 && (
-          <button
-            type="button"
-            className="m-action-item"
-            disabled={updating}
-            onClick={() => {
-              setMenuOpen(false);
-              setOwnerSheetOpen(true);
-            }}
-          >
-            <span>{tr("更换负责伙伴", "Change Lead Partner")}</span>
-            <span className="m-cell-value">{owner?.name || ""}</span>
-          </button>
-        )}
-
         {summary && (
           <button
             type="button"
@@ -3250,35 +3213,6 @@ export function MobileMatterDetail({
               >
                 <span className="m-cell-body">
                   <span className="m-cell-title">{project.name}</span>
-                </span>
-                {selected && <CheckIcon />}
-              </button>
-            );
-          })}
-        </div>
-      </MobileBottomSheet>
-
-      <MobileBottomSheet
-        open={ownerSheetOpen}
-        title={tr("更换负责伙伴", "Change Lead Partner")}
-        onClose={() => setOwnerSheetOpen(false)}
-      >
-        <div className="m-list-group">
-          {activeAgents.map((agent) => {
-            const selected = ownerId === agent.id;
-            const role = agent.roleTitle || agent.description;
-            return (
-              <button
-                key={agent.id}
-                type="button"
-                className="m-list-cell"
-                aria-pressed={selected}
-                onClick={() => { void handleSelectOwner(agent.id); }}
-              >
-                <PartnerAvatar agent={agent} size="sm" />
-                <span className="m-cell-body">
-                  <span className="m-cell-title">{agent.name}</span>
-                  {role && <span className="m-cell-sub">{role}</span>}
                 </span>
                 {selected && <CheckIcon />}
               </button>

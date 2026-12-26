@@ -249,7 +249,7 @@ import {
   normalizeSystemAssistantSettings,
   resolveSystemAssistantRuntime,
 } from "./system-assistant.ts";
-import { extractMentionTokens, resolveMentionToken } from "./agent-mention.ts";
+import { extractLeadingMentionTokens, extractMentionTokens, resolveMentionToken } from "./agent-mention.ts";
 import { TeamOrchestrator, matterForExecution } from "./orchestrator.ts";
 import { QUICK_ACTION_ROUTE_SPECS } from "./quick-action-routing.ts";
 import {
@@ -6310,7 +6310,7 @@ export class AgentEngine {
         const mentionedCreateIds: string[] = [];
         if (intentText.includes("@")) {
           const activeOrgAgents = agents.filter((a) => !a.archived);
-          for (const token of extractMentionTokens(intentText, activeOrgAgents)) {
+          for (const token of extractLeadingMentionTokens(intentText, activeOrgAgents)) {
             const matched = resolveMentionToken(activeOrgAgents, token);
             if (matched && !mentionedCreateIds.includes(matched.id)) {
               mentionedCreateIds.push(matched.id);
@@ -6525,7 +6525,10 @@ export class AgentEngine {
           deliveryMode,
           workRelations ? { workRelations } : undefined,
           explicitAssigneeAgentId,
-          { threadPage: matterReplyPage(args) },
+          {
+            threadPage: matterReplyPage(args),
+            ...(args.skipMentionFanout === true ? { skipMentionFanout: true } : {}),
+          },
         );
       }
       case "matter_prioritize_followup": {
@@ -14416,7 +14419,7 @@ export class AgentEngine {
       .listAgents(false, rootTask.orgId ?? undefined)
       .filter((a) => !a.archived);
     if (orgAgents.length === 0) return { mentionedIds: [] };
-    const tokens = extractMentionTokens(clean, orgAgents);
+    const tokens = extractLeadingMentionTokens(clean, orgAgents);
     if (tokens.length === 0) return { mentionedIds: [] };
     const matchedIds: string[] = [];
     for (const token of tokens) {

@@ -205,7 +205,6 @@ import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
-import { matterOwnerCandidates } from "./MatterOwnerChangeModal";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { selectMoveTargetProjects } from "./task-project-move-model";
@@ -585,7 +584,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask,
   onCreateTask,
   onChangeProject,
-  onRequestOwnerChange,
   onRenameMatter,
   onShareMatter,
   onCreateProject,
@@ -675,7 +673,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask?: (nextTaskId: string) => void;
   onCreateTask?: () => void;
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
-  onRequestOwnerChange?: (matter: MatterSummary) => void;
   onRenameMatter?: (taskId: string, title: string) => Promise<void> | void;
   onShareMatter?: (
     matter: MatterSummary,
@@ -711,6 +708,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     instruction: string,
     attachments?: AgentDraftAttachment[],
     deliveryMode?: MatterInstructionDeliveryMode,
+    options?: { skipMentionFanout?: boolean },
   ) => Promise<void> | void;
   onPrioritizeFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
   onCancelFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
@@ -979,6 +977,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, []);
 
   const [instructing, setInstructing] = useState(false);
+  const [skipMentionRouting, setSkipMentionRouting] = useState(false);
   const scheduleActions = useContext(ProactiveActions);
   const [scheduleReview,setScheduleReview]=useState<{
     taskId:string; orgId:string; text:string; draft:AgentDraft;
@@ -1279,6 +1278,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     setStoppingTaskId(null);
     setBusyFollowupId(null);
     setActionConfirm(null);
+    setSkipMentionRouting(false);
     setHeaderMoreOpen(false);
     setHeaderProjectPickerOpen(false);
     const transition = resolveSidebarTransitionOnMatterSwitch({
@@ -3218,7 +3218,15 @@ export const MatterXrayView = memo(function MatterXrayView({
         }
       }
       const message = await instructionContext.prepare(composedText);
-      await onInstructMatter(submittedMatterId, message, submission.attachments, deliveryMode);
+      const shouldSkipMentionFanout = skipMentionRouting;
+      await onInstructMatter(
+        submittedMatterId,
+        message,
+        submission.attachments,
+        deliveryMode,
+        shouldSkipMentionFanout ? { skipMentionFanout: true } : undefined,
+      );
+      setSkipMentionRouting(false);
       instructionContext.reset();
       lastAutoSummonTextRef.current = undefined;
       composerDraftCache.clearIfRequestMatches(matterDraftKey(submittedMatterId), submission.requestId);
@@ -5341,24 +5349,18 @@ export const MatterXrayView = memo(function MatterXrayView({
             .slice(0, 2)
             .map((m) => m.agent.name)
             .join(isEn ? ", " : "、");
-          const ownerLabel = owner?.name ?? tr("负责人", "Lead");
+          const ownerLabel = owner?.name ?? tr("首席搭档", "Chief");
           const idlePlaceholder = activePeerNames
             ? tr(
-                "{names} 工作中 · 可随时补充说明，或 @ 其他伙伴…",
-                "{names} working · Add instructions anytime, or @ another partner…",
+                "{names} 工作中 · 可随时补充说明，开头 @ 可直呼其他帮手…",
+                "{names} working · Add instructions anytime, or start with @ to call a helper…",
                 { names: activePeerNames },
               )
-            : groupRoster.members.length > 1
-              ? tr(
-                  "发消息给 {owner}，或 @ 指定伙伴发言…",
-                  "Message {owner}, or @ a partner to reply…",
-                  { owner: ownerLabel },
-                )
-              : tr(
-                  "发消息给 {owner}，或 @ 拉其他伙伴加入…",
-                  "Message {owner}, or @ to invite another partner…",
-                  { owner: ownerLabel },
-                );
+            : tr(
+                "发消息给 {owner}，开头 @ 可直接呼叫帮手，正文 @ 仅作引用…",
+                "Message {owner} — start with @ to call a helper, mid-text @ is reference only…",
+                { owner: ownerLabel },
+              );
           const showComposerShelve = !embedded && !composerStateTone && canShelveMatter(interactionState) && Boolean(onSetDisposition);
           const showComposerComplete = !embedded && !composerStateTone && canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
           const hasComposerLifecycleActions = showComposerShelve || showComposerComplete;
@@ -5372,6 +5374,8 @@ export const MatterXrayView = memo(function MatterXrayView({
               agents={activeMentionAgents}
               ownerId={owner?.id ?? matter.ownerAgentId}
               ownerName={ownerLabel}
+              skipMentionRouting={skipMentionRouting}
+              onToggleSkipMentionRouting={() => setSkipMentionRouting((v) => !v)}
             />
           );
           const automationSource = matter.task.automationSource
@@ -5681,10 +5685,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     </>
   );
 
-  const openOwnerChange = onRequestOwnerChange && matterOwnerCandidates(matter, agents).length > 0
-    ? () => onRequestOwnerChange(matter)
-    : undefined;
-
   if (embedded) {
     const hasTaskSwitcher = Boolean(onSelectSwitcherTask);
     return (
@@ -5965,7 +5965,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             disabled={instructing}
             onMentionPartner={(partner) => handleSummonPartner(partner)}
             onStopTask={(taskId) => { void handleStopTask(taskId); }}
-            onChangeOwner={openOwnerChange}
           />
           {rootRunSummary && (
             <span className="pp-xray-embedded-meta-item pp-mono">
@@ -6298,7 +6297,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   disabled={instructing}
                   onMentionPartner={(partner) => handleSummonPartner(partner)}
                   onStopTask={(taskId) => { void handleStopTask(taskId); }}
-                  onChangeOwner={openOwnerChange}
                 />
               )}
               {headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (() => {

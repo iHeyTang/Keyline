@@ -257,7 +257,7 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(matterDetailSrc, /shelveSheetOpen/);
   assert.match(matterDetailSrc, /renameSheetOpen/);
   assert.match(matterDetailSrc, /projectSheetOpen/);
-  assert.match(matterDetailSrc, /ownerSheetOpen/);
+  assert.doesNotMatch(matterDetailSrc, /ownerSheetOpen|更换负责伙伴/);
   assert.match(matterDetailSrc, /deleteSheetOpen/);
   assert.match(matterDetailSrc, /m-composer-state-strip/);
   assert.match(matterDetailSrc, /m-delivery-mode-bar/);
