@@ -2,11 +2,33 @@
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+export const DEFAULT_OTA_KEY_DIR = join(homedir(), ".config", "keyline");
+export const DEFAULT_OTA_PRIVATE_KEY_FILE = join(DEFAULT_OTA_KEY_DIR, "ota-private.pem");
+export const DEFAULT_OTA_PUBLIC_KEY_FILE = join(DEFAULT_OTA_KEY_DIR, "ota-public.hex");
+
+export function resolvePrivateKeyPem({
+  privateKeyFile,
+  env = process.env,
+  defaultKeyFile = DEFAULT_OTA_PRIVATE_KEY_FILE,
+} = {}) {
+  const file = privateKeyFile || env.KEYLINE_OTA_PRIVATE_KEY_FILE;
+  if (file) {
+    return readFileSync(resolve(file), "utf8");
+  }
+  if (env.KEYLINE_OTA_PRIVATE_KEY_PEM?.trim()) {
+    return env.KEYLINE_OTA_PRIVATE_KEY_PEM;
+  }
+  if (defaultKeyFile && existsSync(defaultKeyFile)) {
+    return readFileSync(defaultKeyFile, "utf8");
+  }
+  return undefined;
+}
 
 export function computeRuntimeHashFromDir(runtimeDir) {
   const runnerPath = join(runtimeDir, "agent-runner.mjs");
@@ -203,6 +225,14 @@ export function buildOtaArtifacts(options) {
   if (privateKeyPem) {
     signature = signManifestBytes(manifestRaw, privateKeyPem);
     publicKeyHex = extractPublicKeyHex(privateKeyPem);
+    if (options.expectedPublicKeyHex) {
+      const expected = String(options.expectedPublicKeyHex).trim().toLowerCase();
+      if (expected !== publicKeyHex.toLowerCase()) {
+        throw new Error(
+          `Private key public hex (${publicKeyHex.slice(0, 12)}...) does not match expected KEYLINE_OTA_PUBLIC_KEY_HEX (${expected.slice(0, 12)}...)`,
+        );
+      }
+    }
     writeFileSync(join(outDir, "ota-manifest.json.sig"), signature + "\n", "utf8");
   }
 
@@ -229,6 +259,8 @@ function main() {
   const { values } = parseArgs({
     options: {
       keygen: { type: "boolean", default: false },
+      "show-public": { type: "boolean", default: false },
+      force: { type: "boolean", default: false },
       "key-out": { type: "string" },
       out: { type: "string", default: join(REPO_ROOT, "dist-ota") },
       version: { type: "string" },
@@ -245,16 +277,36 @@ function main() {
   });
 
   if (values.keygen) {
-    const { privatePem, publicHex } = generateEd25519Keypair();
-    if (values["key-out"]) {
-      const target = resolve(values["key-out"]);
-      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      writeFileSync(target, privatePem, { encoding: "utf8", mode: 0o600 });
-      console.log(`Wrote Ed25519 private key to ${target}`);
-    } else {
-      console.log(privatePem);
+    const target = resolve(values["key-out"] || DEFAULT_OTA_PRIVATE_KEY_FILE);
+    const publicFile = values["key-out"] ? `${target}.pub.hex` : DEFAULT_OTA_PUBLIC_KEY_FILE;
+    if (existsSync(target) && !values.force) {
+      const existingPem = readFileSync(target, "utf8");
+      const existingHex = extractPublicKeyHex(existingPem);
+      console.log(`OTA private key already exists at ${target} (pass --force to rotate).`);
+      console.log(`KEYLINE_OTA_PUBLIC_KEY_HEX=${existingHex}`);
+      console.log(`gh variable set KEYLINE_OTA_PUBLIC_KEY_HEX --body "${existingHex}"`);
+      return;
     }
+    const { privatePem, publicHex } = generateEd25519Keypair();
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    writeFileSync(target, privatePem, { encoding: "utf8", mode: 0o600 });
+    writeFileSync(publicFile, `${publicHex}\n`, { encoding: "utf8", mode: 0o644 });
+    console.log(`Wrote Ed25519 private key (0600) to ${target}`);
+    console.log(`Wrote Ed25519 public hex to ${publicFile}`);
     console.log(`KEYLINE_OTA_PUBLIC_KEY_HEX=${publicHex}`);
+    console.log(`Next (one-time GitHub CI setup):`);
+    console.log(`  gh variable set KEYLINE_OTA_PUBLIC_KEY_HEX --body "${publicHex}"`);
+    return;
+  }
+
+  if (values["show-public"]) {
+    const pem = resolvePrivateKeyPem({ privateKeyFile: values["private-key"] });
+    if (!pem) {
+      throw new Error(`No OTA private key found (checked --private-key, env, and ${DEFAULT_OTA_PRIVATE_KEY_FILE}). Run "npm run ota:keygen" first.`);
+    }
+    const publicHex = extractPublicKeyHex(pem);
+    console.log(`KEYLINE_OTA_PUBLIC_KEY_HEX=${publicHex}`);
+    console.log(`gh variable set KEYLINE_OTA_PUBLIC_KEY_HEX --body "${publicHex}"`);
     return;
   }
 
@@ -265,10 +317,7 @@ function main() {
   const releaseId = values["release-id"] || `${stamp}-${commitSha.slice(0, 8)}`;
   const sequence = Number.parseInt(values.sequence || String(Math.floor(Date.now() / 1000)), 10);
   const minHostApiVersion = Number.parseInt(values["min-host-api"] || "1", 10);
-  const keyFile = values["private-key"] || process.env.KEYLINE_OTA_PRIVATE_KEY_FILE;
-  const privateKeyPem = keyFile
-    ? readFileSync(resolve(keyFile), "utf8")
-    : process.env.KEYLINE_OTA_PRIVATE_KEY_PEM;
+  const privateKeyPem = resolvePrivateKeyPem({ privateKeyFile: values["private-key"] });
 
   const result = buildOtaArtifacts({
     repoRoot: REPO_ROOT,
@@ -285,6 +334,7 @@ function main() {
     uiOnly: values["ui-only"],
     skipBuild: values["skip-build"],
     privateKeyPem,
+    expectedPublicKeyHex: process.env.KEYLINE_OTA_PUBLIC_KEY_HEX,
     keyId: values["key-id"],
   });
 
