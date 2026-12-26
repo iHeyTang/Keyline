@@ -168,11 +168,12 @@ export function ChiefCommandPopover({
 
     if (sideAnchorRight + 8 + popWidth <= vw - VIEWPORT_MARGIN) {
       left = sideAnchorRight + 8;
-      top = rect.top - 4;
+      // Align popover bottom with anchor when docked in the lower half of the sidebar
+      top = rect.top > vh * 0.5 ? rect.bottom - popHeight : rect.top - 4;
       placement = "side";
     } else {
       left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, vw - popWidth - VIEWPORT_MARGIN));
-      top = rect.bottom + 6;
+      top = rect.top > vh * 0.5 ? rect.top - popHeight - 6 : rect.bottom + 6;
       placement = "below";
     }
 

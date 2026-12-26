@@ -3,11 +3,10 @@
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
    ============================================================================ */
 
-/* Sidebar "+ 新建任务" CTA (Sits inline right beside Chief Avatar inside .pp-chief-crown-wrap) */
+/* Sidebar "+ 新建任务" CTA (Clean full-width borderless fill on Apple pearl sidebar) */
 .pp-sidebar-cta-wrap {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 0;
+  flex: none;
+  padding: 2px 10px 10px;
 }
 
 .pp-sidebar-new-task-btn {
