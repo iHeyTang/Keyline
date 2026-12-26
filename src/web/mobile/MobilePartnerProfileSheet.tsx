@@ -480,28 +480,11 @@ export function MobilePartnerProfileSheet({
   onOpenChat?: (target: MobileChatTarget) => void;
 }) {
   const { tr } = useI18n();
-  const [settingChief, setSettingChief] = useState(false);
 
   const pendingByChannel = useMemo(
     () => countPendingChatApprovalsByChannel(store.pendingApprovals ?? []),
     [store.pendingApprovals],
   );
-
-  const handleSetChief = async (agentId: string) => {
-    if (settingChief || !store.workstationOnline || !store.setChiefPartner) return;
-    setSettingChief(true);
-    try {
-      await store.setChiefPartner(agentId);
-      onClose();
-    } catch (err) {
-      store.showToast?.(
-        err instanceof Error ? err.message : tr("设置首席搭档失败，请稍后重试", "Failed to set Chief of Staff"),
-        "error",
-      );
-    } finally {
-      setSettingChief(false);
-    }
-  };
 
   return (
     <MobileBottomSheet
@@ -522,17 +505,6 @@ export function MobilePartnerProfileSheet({
           >
             {tr("用 TA 发起任务", "Start Task with {name}", { name: partner.agent.name })}
           </button>
-          {!partner.isChief && typeof store.setChiefPartner === "function" && (
-            <button
-              type="button"
-              className="m-btn m-btn-secondary m-btn-block"
-              disabled={!store.workstationOnline || settingChief}
-              onClick={() => { void handleSetChief(partner.agent.id); }}
-            >
-              {settingChief && <span className="m-spinner is-sm" />}
-              <span>{tr("设为首席搭档", "Set as Chief of Staff")}</span>
-            </button>
-          )}
         </div>
       ) : undefined}
     >

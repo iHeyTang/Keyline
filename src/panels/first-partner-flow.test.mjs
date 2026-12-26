@@ -569,14 +569,14 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(xraySrc, /<select\b/);
   assert.match(xraySrc, /<CapsuleSelect\b/);
 
-  // Unified Top Command Header sits strictly below workspaceSwitcher and fuses Chief Crown + inline New Task Compose
+  // Unified Flat Top Command Row sits strictly below workspaceSwitcher: Chief Avatar (Left) + "+ New Task" (Right)
   const switcherPos = workspaceSrc.indexOf("{workspaceSwitcher}");
   const crownPos = workspaceSrc.indexOf('className="pp-chief-crown-wrap"');
   const ctaPos = workspaceSrc.indexOf('className="pp-sidebar-cta-wrap"');
   const primaryNavStart = workspaceSrc.indexOf('<div className="pp-sidebar-nav-primary">');
   const sectionsScrollStart = workspaceSrc.indexOf('<div className="pp-sidebar-sections-scroll">');
   const projectsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-projects"');
-  const workbenchDockStart = workspaceSrc.indexOf('<div className="pp-sidebar-workbench-dock"');
+  const specialistsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-specialists"');
   assert.ok(
     switcherPos > 0
       && crownPos > switcherPos
@@ -584,21 +584,22 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
       && primaryNavStart > ctaPos
       && sectionsScrollStart > primaryNavStart
       && projectsSectionStart > sectionsScrollStart
-      && workbenchDockStart > projectsSectionStart,
+      && specialistsSectionStart > projectsSectionStart,
   );
   assert.match(workspaceSrc, /className="pp-chief-crown-btn"\s+data-tour-target="partners"/);
+  assert.doesNotMatch(workspaceSrc, /pp-chief-crown-name/);
   assert.doesNotMatch(workspaceSrc, /pp-chief-crown-legacy-dot/);
   assert.doesNotMatch(workspaceSrc, /pp-chief-crown-role/);
+  assert.doesNotMatch(workspaceSrc, /pp-sidebar-workbench-dock/);
 
-  // Zone 1 Primary Nav holds only Core Work (Tasks, on-demand External Messages, Automations); Workbench Tools live in pinned 3-tile dock
+  // Primary Nav keeps full flat horizontal list grammar (Tasks -> Tools -> Browser -> Automations -> Marketplace -> on-demand External)
   const primaryNavBlock = workspaceSrc.slice(primaryNavStart, sectionsScrollStart);
   assert.doesNotMatch(primaryNavBlock, /tr\("伙伴",\s*"Partners"\)/);
+  assert.match(primaryNavBlock, /data-tour-target="tasks"[\s\S]*?data-tour-target="tools"[\s\S]*?data-tour-target="browser"/);
   assert.match(primaryNavBlock, /allExternalChannels\.length > 0/);
   assert.match(primaryNavBlock, /tr\("外部消息",\s*"External"\)/);
-  const workbenchDockBlock = workspaceSrc.slice(workbenchDockStart, workspaceSrc.indexOf("</nav>", workbenchDockStart));
-  assert.match(workbenchDockBlock, /data-tour-target="tools"/);
-  assert.match(workbenchDockBlock, /data-tour-target="browser"/);
-  assert.match(workbenchDockBlock, /tr\("广场",\s*"Store"\)/);
+  assert.match(workspaceSrc, /className="pp-sidebar-specialist-strip"/);
+  assert.match(workspaceSrc, /className="pp-specialist-avatar-btn"/);
   assert.match(workspaceSrc, /browserOccluded[\s\S]*?chiefPopoverOpen/);
   assert.match(workspaceSrc, /partnerConfigReturnSectionRef/);
   assert.match(workspaceSrc, /const closePartnerConfig = useCallback\(/);
@@ -616,7 +617,8 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(chiefPopoverSrc, /tr\("专精帮手",\s*"Specialists"\)/);
   assert.match(chiefPopoverSrc, /tr\("派活",\s*"Task"\)/);
   assert.match(chiefPopoverSrc, /tr\("配置",\s*"Config"\)/);
-  assert.match(chiefPopoverSrc, /tr\("设为首席搭档",\s*"Set as Chief of Staff"\)/);
+  assert.doesNotMatch(chiefPopoverSrc, /设为首席搭档|Set as Chief of Staff|kl-chief-pop-promote-btn/);
+  assert.doesNotMatch(workspaceSrc, /设为首席搭档|Set as Chief of Staff/);
   assert.match(chiefPopoverSrc, /tr\("\+ 添加专精帮手",\s*"\+ Add Specialist"\)/);
   assert.match(chiefPopoverSrc, /tr\("去广场发现",\s*"Discover"\)/);
   assert.match(chiefPopoverSrc, /tr\(\s*"检测到 \{count\} 条历史私聊"/);
@@ -633,7 +635,10 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(deskShellCss, /\.pp-chat-layout\[data-partner-hub\]/);
   assert.match(deskShellCss, /\.pp-chief-crown-wrap\s*\{[^}]*display:\s*flex;/);
   assert.match(deskShellCss, /\.pp-chief-crown-btn\s*\{[^}]*border:\s*0;/);
-  assert.match(deskShellCss, /\.pp-sidebar-workbench-dock\s*\{[^}]*grid-template-columns:\s*repeat\(3,/);
+  assert.match(deskShellCss, /\.pp-sidebar-specialists\s*\{/);
+  assert.match(deskShellCss, /\.pp-sidebar-specialist-strip\s*\{/);
+  assert.doesNotMatch(deskShellCss, /\.pp-sidebar-workbench-dock/);
+  assert.doesNotMatch(deskShellCss, /--pp-nav-active-surface/);
 });
 
 test("ChiefCommandPopover renders Chief identity, quick actions, subordinate helpers, offline promote guard, unused-engine hint, and quiet legacy archive flow", async () => {
@@ -720,7 +725,6 @@ test("ChiefCommandPopover renders Chief identity, quick actions, subordinate hel
       onOpenChiefMemory: () => events.push(["memory"]),
       onConfigurePartner: (ag, sec) => events.push(["config", ag.id, sec]),
       onDispatchTask: (ag) => events.push(["dispatch", ag.id]),
-      onSetChiefPartner: async (ag) => { events.push(["setChief", ag.id]); },
       onCreatePartner: () => events.push(["create"]),
       onDiscoverMarketplace: () => events.push(["marketplace"]),
       onDismissLegacy: () => events.push(["dismissLegacy"]),
@@ -791,12 +795,7 @@ test("ChiefCommandPopover renders Chief identity, quick actions, subordinate hel
   findBtn((p) => btnText(p) === "派活").onClick();
   findBtn((p) => btnText(p) === "配置").onClick();
 
-  const promoteReady = findBtn((p) => p["aria-label"] === "将 复核官 设为首席搭档");
-  const promoteOffline = findBtn((p) => p["aria-label"] === "将 离线帮手 设为首席搭档");
-  assert.equal(promoteReady.disabled, false);
-  assert.equal(promoteOffline.disabled, true);
-  promoteReady.onClick();
-  await tick();
+  assert.equal(findBtn((p) => p["aria-label"] === "将 复核官 设为首席搭档"), undefined);
 
   findBtn((p) => btnText(p) === "一键归档").onClick();
   assert.match(inst.renderTree().text, /归档中…/);
@@ -813,7 +812,6 @@ test("ChiefCommandPopover renders Chief identity, quick actions, subordinate hel
     ["dispatch", "ag-claude"],
     ["close"],
     ["config", "ag-claude", "general"],
-    ["setChief", "ag-claude"],
     ["migrate"],
   ]);
 

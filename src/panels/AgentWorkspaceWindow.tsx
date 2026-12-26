@@ -330,7 +330,6 @@ import {
 import type { ProjectWikiRevealRequest } from "./ProjectWikiView";
 import {
   findCanonicalDirectChannel,
-  isExpertDirectSelected,
   isExternalChannel,
   isExternalChannelSelected,
   isPartnerExternalListExpanded,
@@ -643,7 +642,6 @@ export function AgentWorkspaceWindow({
   const taskModalCloseTimerRef = useRef<number | null>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
-  const settingDefaultContact = useRef(false);
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
@@ -5775,35 +5773,6 @@ export function AgentWorkspaceWindow({
     }
   };
 
-  const defaultContactTarget = isTauri() && !workstationOffline && activeOrgId &&
-    activeOrg?.id === activeOrgId && !activeOrg.cloudSpaceDetached &&
-    primaryAgent?.orgId === activeOrgId && !primaryAgent.archived &&
-    currentChannel?.orgId === activeOrgId && isExpertDirectSelected(currentChannel, primaryAgent.id)
-    ? primaryAgent : undefined;
-  const isDefaultContact = defaultContactTarget?.id === secretaryAgent?.id;
-  const handleSetDefaultContact = async () => {
-    if (!defaultContactTarget || isDefaultContact || !primaryProvider?.available || settingDefaultContact.current) return;
-    const stillHere = () => workspaceMountedRef.current && continuationOrg.current === activeOrgId &&
-      continuationChannel.current === currentChannel?.id && sectionRef.current === "chat";
-    setChatMenuOpen(false);
-    settingDefaultContact.current = true;
-    try {
-      const saved = await workspaceRpc<AgentProfile>("agent_set_secretary", { agentId: defaultContactTarget.id });
-      if (!stillHere()) return;
-      const next = await loadBundle();
-      if (!stillHere() || !next || next.activeOrgId !== activeOrgId) return;
-      if (next.secretaryAgentId !== saved.id) {
-        setError(tr("首席搭档已变化，请重新确认。", "Chief of Staff changed. Please check again."));
-        return;
-      }
-      showWorkspaceNotice(tr("已将「{name}」设为首席搭档", "{name} is now your Chief of Staff", { name: saved.name }));
-    } catch (failure) {
-      if (stillHere()) setError(errorText(failure));
-    } finally {
-      settingDefaultContact.current = false;
-    }
-  };
-
   const handleArchiveAgent = async (agentId: string) => {
     try {
       await workspaceRpc("agent_archive", { id: agentId, archived: true });
@@ -7267,14 +7236,6 @@ export function AgentWorkspaceWindow({
   }, [setSection]);
   openAutomationsNavRef.current = openAutomationsNav;
 
-  const handleSetChiefPartner = useCallback(async (ag: AgentProfile) => {
-    const saved = await workspaceRpc<AgentProfile>("agent_set_secretary", { agentId: ag.id });
-    await loadBundle();
-    showWorkspaceNotice(
-      tr("已将「{name}」设为首席搭档", "{name} is now your Chief of Staff", { name: saved.name }),
-    );
-  }, [loadBundle, showWorkspaceNotice, tr]);
-
   const handleMigrateLegacyChats = useCallback(async () => {
     const res = await workspaceRpc<{ migratedCount: number; archivedEmptyCount: number }>(
       "workspace_migrate_legacy_chats",
@@ -8213,7 +8174,7 @@ export function AgentWorkspaceWindow({
           </div>
           {workspaceSwitcher}
 
-          {/* Unified Top Command Header: Chief Partner Crown (Left) + Tactile New Task Compose (Right) */}
+          {/* Unified Flat Top Command Row: Chief Avatar (Left) + Calm "+ New Task" Button (Right) */}
           <div className="pp-chief-crown-wrap">
             {!showFirstAgentOnboarding && chiefAgent ? (() => {
               const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
@@ -8254,81 +8215,32 @@ export function AgentWorkspaceWindow({
                     >
                       <PartnerAvatar
                         agent={chiefAgent}
-                        size="xs"
+                        size="sm"
                         animated={chiefLive.isBusy}
                         scene={chiefLive.avatarScene}
                         dotState={chiefDotState}
                       />
-                      <span className="pp-chief-crown-name">{chiefAgent.name}</span>
-                      <svg
-                        className="pp-chief-crown-chev"
-                        width="10.5"
-                        height="10.5"
-                        viewBox="0 0 12 12"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.65"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="m3 4.5 3 3 3-3" />
-                      </svg>
                     </button>
                   )}
                 />
               );
             })() : null}
 
-            <div className="pp-sidebar-cta-wrap" data-inline={Boolean(!showFirstAgentOnboarding && chiefAgent) || undefined}>
-              {!showFirstAgentOnboarding && chiefAgent ? (
-                <Tooltip
-                  content={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建任务", "New Task")}
-                  placement="down"
-                  renderAnchor={(tooltipProps) => (
-                    <button
-                      {...tooltipProps}
-                      type="button"
-                      className="pp-sidebar-new-task-btn"
-                      data-compact="true"
-                      aria-label={tr("新建任务", "New Task")}
-                      disabled={activeAgents.length === 0}
-                      onClick={() => openNewTaskModal()}
-                    >
-                      <svg
-                        width="14"
-                        height="14"
-                        viewBox="0 0 16 16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.5"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        aria-hidden="true"
-                      >
-                        <path d="M8.5 2.75H4.2A1.7 1.7 0 0 0 2.5 4.45v7.35a1.7 1.7 0 0 0 1.7 1.7h7.35a1.7 1.7 0 0 0 1.7-1.7V7.5" />
-                        <path d="M11.65 2.4a1.25 1.25 0 0 1 1.77 1.77L8.1 9.5l-2.3.55.55-2.3 5.3-5.35Z" />
-                      </svg>
-                    </button>
-                  )}
-                />
-              ) : (
-                <button
-                  type="button"
-                  className="pp-sidebar-new-task-btn"
-                  title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
-                  disabled={activeAgents.length === 0}
-                  onClick={() => openNewTaskModal()}
-                >
-                  <span aria-hidden="true">+</span>
-                  <span>{tr("新建任务", "New Task")}</span>
-                </button>
-              )}
+            <div className="pp-sidebar-cta-wrap">
+              <button
+                type="button"
+                className="pp-sidebar-new-task-btn"
+                title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
+                disabled={activeAgents.length === 0}
+                onClick={() => openNewTaskModal()}
+              >
+                <span aria-hidden="true">+</span>
+                <span>{tr("新建任务", "New Task")}</span>
+              </button>
             </div>
           </div>
 
         <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
-          {/* Zone 1: Core Daily Workflow (Tasks, on-demand External Messages, Automations) */}
           <div className="pp-sidebar-nav-primary">
             <button
               type="button"
@@ -8368,6 +8280,80 @@ export function AgentWorkspaceWindow({
                   {tr("{n} 待处理", "{n} pending", { n: tasksNavBadge.total })}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              data-tour-target="tools"
+              title={tr("工具 ({shortcut}2)", "Tools ({shortcut}2)", { shortcut: macShortcut })}
+              aria-current={section === "tools" ? "page" : undefined}
+              onClick={() => {
+                setXrayMatterId(null);
+                setPartnerConfigMode(null);
+                setToolsRailRevealSeq((n) => n + 1);
+                setSection("tools");
+              }}
+            >
+              <NavIcon kind="tools" />
+              <span className="pp-nav-label">{tr("工具", "Tools")}</span>
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              data-tour-target="browser"
+              title={tr("浏览器 ({shortcut}3)", "Browser ({shortcut}3)", { shortcut: macShortcut })}
+              aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
+              onClick={() => openBrowserNav()}
+            >
+              <NavIcon kind="browser" />
+              <span className="pp-nav-label">{tr("浏览器", "Browser")}</span>
+              {browserAwaitingTakeoverCount > 0 && (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {browserAwaitingTakeoverCount}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={automationsNavActivity.tooltipSuffix
+                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
+                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
+              aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
+              disabled={activeAgents.length === 0 && !canReviewSchedules}
+              onClick={() => openAutomationsNav()}
+            >
+              <NavIcon kind="automations" />
+              <span className="pp-nav-label">{tr("自动化", "Automations")}</span>
+              {automationsNavActivity.attentionCount > 0 ? (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {automationsNavActivity.attentionCount}
+                </span>
+              ) : automationsNavActivity.unseenReviewCount > 0 ? (
+                <span className="pp-tab-badge">
+                  {automationsNavActivity.unseenReviewCount}
+                </span>
+              ) : automationsNavActivity.status === "running" ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="running"
+                  aria-label={automationsNavActivity.tooltipSuffix}
+                />
+              ) : null}
+            </button>
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
+              aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
+              onClick={() => openMarketplace()}
+            >
+              <NavIcon kind="marketplace" />
+              <span className="pp-nav-label">{tr("广场", "Marketplace")}</span>
             </button>
 
             {allExternalChannels.length > 0 && (() => {
@@ -8412,35 +8398,6 @@ export function AgentWorkspaceWindow({
                 </button>
               );
             })()}
-
-            <button
-              type="button"
-              className="pp-nav-item"
-              title={automationsNavActivity.tooltipSuffix
-                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
-                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
-              aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
-              disabled={activeAgents.length === 0 && !canReviewSchedules}
-              onClick={() => openAutomationsNav()}
-            >
-              <NavIcon kind="automations" />
-              <span className="pp-nav-label">{tr("自动化", "Automations")}</span>
-              {automationsNavActivity.attentionCount > 0 ? (
-                <span className="pp-tab-badge" data-tone="warn">
-                  {automationsNavActivity.attentionCount}
-                </span>
-              ) : automationsNavActivity.unseenReviewCount > 0 ? (
-                <span className="pp-tab-badge">
-                  {automationsNavActivity.unseenReviewCount}
-                </span>
-              ) : automationsNavActivity.status === "running" ? (
-                <span
-                  className="pp-nav-live-dot"
-                  data-status="running"
-                  aria-label={automationsNavActivity.tooltipSuffix}
-                />
-              ) : null}
-            </button>
           </div>
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
@@ -8632,72 +8589,131 @@ export function AgentWorkspaceWindow({
             </div>
             </div>
           )}
-          {/* Zone 3: Pinned Workbench 3-Tile Dock (Tools · Browser · Store) */}
-          <div className="pp-sidebar-workbench-dock" role="group" aria-label={tr("工作台工具", "Workbench Tools")}>
-            <Tooltip
-              className="pp-workbench-tile-anchor"
-              content={tr("工具 ({shortcut}2)", "Tools ({shortcut}2)", { shortcut: macShortcut })}
-              placement="up"
-              renderAnchor={(anchorProps) => (
-                <button
-                  {...anchorProps}
-                  type="button"
-                  className="pp-workbench-tile"
-                  data-tour-target="tools"
-                  aria-current={section === "tools" ? "page" : undefined}
-                  onClick={() => {
-                    setXrayMatterId(null);
-                    setPartnerConfigMode(null);
-                    setToolsRailRevealSeq((n) => n + 1);
-                    setSection("tools");
-                  }}
-                >
-                  <NavIcon kind="tools" />
-                  <span className="pp-workbench-tile-label">{tr("工具", "Tools")}</span>
-                </button>
-              )}
-            />
-            <Tooltip
-              className="pp-workbench-tile-anchor"
-              content={tr("浏览器 ({shortcut}3)", "Browser ({shortcut}3)", { shortcut: macShortcut })}
-              placement="up"
-              renderAnchor={(anchorProps) => (
-                <button
-                  {...anchorProps}
-                  type="button"
-                  className="pp-workbench-tile"
-                  data-tour-target="browser"
-                  aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
-                  onClick={() => openBrowserNav()}
-                >
-                  <NavIcon kind="browser" />
-                  <span className="pp-workbench-tile-label">{tr("浏览器", "Browser")}</span>
-                  {browserAwaitingTakeoverCount > 0 && (
-                    <span className="pp-workbench-tile-badge" data-tone="warn">
-                      {browserAwaitingTakeoverCount}
-                    </span>
-                  )}
-                </button>
-              )}
-            />
-            <Tooltip
-              className="pp-workbench-tile-anchor"
-              content={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
-              placement="up"
-              renderAnchor={(anchorProps) => (
-                <button
-                  {...anchorProps}
-                  type="button"
-                  className="pp-workbench-tile"
-                  aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
-                  onClick={() => openMarketplace()}
-                >
-                  <NavIcon kind="marketplace" />
-                  <span className="pp-workbench-tile-label">{tr("广场", "Store")}</span>
-                </button>
-              )}
-            />
-          </div>
+
+          {/* Subordinate Specialists Strip: below Projects, above Footer — visible presence without bloating nav */}
+          {!showFirstAgentOnboarding && chiefAgent && (() => {
+            const specialistsWithLive = specialistAgents.map((ag) => {
+              const prov = providersById.get(ag.runtimeProviderId);
+              const exts = externalChannelsByAgentId.get(ag.id) ?? [];
+              let extPending = 0;
+              for (const ch of exts) {
+                extPending += pendingChatApprovalsByChannel.get(ch.id) ?? 0;
+              }
+              const live = resolvePartnerRowLiveStatus({
+                agentId: ag.id,
+                collapsedExternalChannelIds: exts.map((ch) => ch.id),
+                liveRuns: effectiveLiveRuns,
+                activeAsyncCommands: effectiveActiveAsyncCommands,
+                fallbackActiveCount: effectiveActiveRunCounts.byAgent[ag.id] ?? 0,
+                pendingApprovalCount: extPending,
+              });
+              return { ag, prov, live };
+            });
+            // Float busy specialists to the front so live work is glanceable
+            specialistsWithLive.sort((a, b) => Number(b.live.isBusy) - Number(a.live.isBusy));
+            const maxVisible = specialistsWithLive.length > 5 ? 4 : 5;
+            const visibleSpecialists = specialistsWithLive.slice(0, maxVisible);
+            const overflowCount = Math.max(0, specialistsWithLive.length - visibleSpecialists.length);
+
+            return (
+              <div className="pp-sidebar-specialists" aria-label={tr("专精帮手", "Specialists")}>
+                <div className="pp-sidebar-section-head">
+                  <button
+                    type="button"
+                    className="pp-sidebar-section-title-btn"
+                    data-chief-pop-trigger="true"
+                    aria-haspopup="dialog"
+                    aria-expanded={chiefPopoverOpen}
+                    onClick={() => setChiefPopoverOpen((open) => !open)}
+                  >
+                    <span>{tr("帮手", "Helpers")}</span>
+                    {specialistsWithLive.length > 0 && (
+                      <span className="pp-sidebar-section-count">{specialistsWithLive.length}</span>
+                    )}
+                  </button>
+                  <Tooltip content={tr("添加专精帮手", "Add Specialist Helper")} placement="up" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-sidebar-section-add"
+                      aria-label={tr("添加专精帮手", "Add Specialist Helper")}
+                      onClick={() => openCreatePartner()}
+                    >
+                      +
+                    </button>
+                  )} />
+                </div>
+
+                {visibleSpecialists.length > 0 && (
+                  <div className="pp-sidebar-specialist-strip" role="list">
+                    {visibleSpecialists.map(({ ag, prov, live }) => {
+                      const engineName = prov ? providerDisplayLabel(prov) : tr("Keyline AI", "Keyline AI");
+                      const isOffline = prov?.available === false;
+                      const isConfigActive = section === "chat"
+                        && partnerConfigMode?.mode === "edit"
+                        && partnerConfigMode.agentId === ag.id;
+                      const dotState: "busy" | "ready" | "offline" = live.isBusy
+                        ? "busy"
+                        : isOffline
+                          ? "offline"
+                          : "ready";
+                      const tip = live.isBusy
+                        ? `${ag.name} · ${live.badgeLabel || tr("推进中", "Working")}`
+                        : isOffline
+                          ? `${ag.name} · ${engineName} · ${tr("未就绪", "Unavailable")}`
+                          : `${ag.name} · ${engineName}`;
+                      return (
+                        <Tooltip
+                          key={ag.id}
+                          content={tip}
+                          placement="up"
+                          renderAnchor={(anchorProps) => (
+                            <button
+                              {...anchorProps}
+                              type="button"
+                              role="listitem"
+                              className="pp-specialist-avatar-btn"
+                              aria-label={tip}
+                              aria-current={isConfigActive ? "page" : undefined}
+                              onClick={() => openPartnerConfig(ag.id, { initialSection: "general" })}
+                            >
+                              <PartnerAvatar
+                                agent={ag}
+                                size="xs"
+                                animated={live.isBusy}
+                                scene={live.avatarScene}
+                                dotState={dotState}
+                              />
+                            </button>
+                          )}
+                        />
+                      );
+                    })}
+                    {overflowCount > 0 && (
+                      <Tooltip
+                        content={tr("查看全部 {count} 位帮手", "View all {count} helpers", { count: specialistsWithLive.length })}
+                        placement="up"
+                        renderAnchor={(anchorProps) => (
+                          <button
+                            {...anchorProps}
+                            type="button"
+                            className="pp-specialist-more-btn"
+                            data-chief-pop-trigger="true"
+                            aria-haspopup="dialog"
+                            aria-expanded={chiefPopoverOpen}
+                            aria-label={tr("查看全部 {count} 位帮手", "View all {count} helpers", { count: specialistsWithLive.length })}
+                            onClick={() => setChiefPopoverOpen((open) => !open)}
+                          >
+                            +{overflowCount}
+                          </button>
+                        )}
+                      />
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </nav>
 
         {/* Bottom App Controls: Updates + Unified Single-Row Footer (Account + Guide / Settings) */}
@@ -9505,29 +9521,6 @@ export function AgentWorkspaceWindow({
                                 <span className="pp-header-menu-sub">{tr("引擎、形象、技能与外部连接", "Runtime, appearance, skills & connections")}</span>
                               </span>
                             </button>
-                            {defaultContactTarget && (
-                              <button
-                                type="button"
-                                role="menuitem"
-                                className="pp-header-menu-item"
-                                disabled={isDefaultContact || !primaryProvider?.available}
-                                onClick={handleSetDefaultContact}
-                              >
-                                <span className="pp-header-menu-icon" aria-hidden="true">
-                                  <svg width="14" height="14" viewBox="0 0 16 16" fill={isDefaultContact ? "currentColor" : "none"} stroke="currentColor" strokeWidth="1.35" strokeLinejoin="round">
-                                    <path d="m8 1.5 2 4.1 4.5.7-3.25 3.2.75 4.5-4-2.1L4 14l.75-4.5-3.25-3.2 4.5-.7Z" />
-                                  </svg>
-                                </span>
-                                <span className="pp-header-menu-copy">
-                                  <span className="pp-header-menu-title">{isDefaultContact
-                                    ? tr("已是首席搭档", "Current Chief of Staff")
-                                    : tr("设为首席搭档", "Set as Chief of Staff")}</span>
-                                  <span className="pp-header-menu-sub">{!isDefaultContact && !primaryProvider?.available
-                                    ? tr("请先配置可用的引擎", "Set up an available runtime first")
-                                    : tr("新任务未指定伙伴时，默认由 TA 接手", "Handles new tasks by default when no partner is specified")}</span>
-                                </span>
-                              </button>
-                            )}
                             <button
                               type="button"
                               role="menuitem"
@@ -12086,7 +12079,6 @@ export function AgentWorkspaceWindow({
             setSection("tasks");
             openNewTaskModal(ag.id);
           }}
-          onSetChiefPartner={!workstationOffline ? handleSetChiefPartner : undefined}
           onCreatePartner={openCreatePartner}
           onDiscoverMarketplace={() => openMarketplace("partner")}
           onMigrateLegacyChats={!workstationOffline ? handleMigrateLegacyChats : undefined}
