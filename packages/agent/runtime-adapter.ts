@@ -2258,6 +2258,11 @@ export function clearDeliveredSystemContextCache(): void {
   deliveredSystemContextDigest.clear();
 }
 
+export function evictDeliveredSystemContextDigest(providerId: string, sessionId: string): void {
+  if (!providerId || !sessionId) return;
+  deliveredSystemContextDigest.delete(`${providerId}:${sessionId}`);
+}
+
 export function setSystemContextDigestPersistence(
   persistence: {
     read: (providerId: string, sessionId: string) => string | undefined;

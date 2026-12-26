@@ -7,7 +7,8 @@ export const ICE_DIAGNOSTICS_CAPABILITY = "workspace_p2p_ice_diagnostics.v1";
 const methods = new Set([
   "channel_workspace_bundle", "snapshot", "matter_xray", "run_trace", "run_logs", "tool_output",
   "doc_get", "doc_list", "artifact_read", "workspace_file_read", "run_tool_image_read", "send",
-  "matter_create", "matter_instruct", "attachment", "event",
+  "matter_create", "matter_instruct", "matter_independent_verify", "matter_review_action", "matter_set_project",
+  "workspace_migrate_legacy_chats", "memory_undo_learning_receipt", "attachment", "event",
 ]);
 type Counter = { method: string; directBytes: number; relayBytes: number; directRequests: number; relayRequests: number };
 export type PeerFailure = "negotiation" | "signaling" | "timeout" | "channel_closed" | "ice_failed" | "heartbeat";

@@ -18,6 +18,8 @@ interface CloudModel {
   displayName: string;
   supportsImages: boolean;
   supportsReasoning: boolean;
+  contextWindow?: number;
+  maxTokens?: number;
 }
 
 interface ModelPreferences {
@@ -117,8 +119,18 @@ function readStatus(value: AiStatus & { limitRequests?: number; remainingRequest
     prepaid,
     freeAllowance,
     usedRequests,
-    models: models.map(({ id, displayName, supportsImages, supportsReasoning }) =>
-      ({ id, displayName, supportsImages, supportsReasoning })),
+    models: models.map(({ id, displayName, supportsImages, supportsReasoning, contextWindow, maxTokens }) => ({
+      id,
+      displayName,
+      supportsImages,
+      supportsReasoning,
+      ...(typeof contextWindow === "number" && Number.isFinite(contextWindow) && contextWindow >= 4_096
+        ? { contextWindow: Math.floor(contextWindow) }
+        : {}),
+      ...(typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens >= 256
+        ? { maxTokens: Math.floor(maxTokens) }
+        : {}),
+    })),
   };
 }
 

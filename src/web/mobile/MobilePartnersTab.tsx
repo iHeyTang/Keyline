@@ -1,4 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
+import type { Channel, ExternalChannelLink } from "../../../packages/agent/protocol.ts";
+import { findCanonicalDirectChannel } from "../../panels/chat-channel-model.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { formatExternalChannelBadge } from "../../shared/external-message-origin.ts";
@@ -37,11 +39,13 @@ export function MobilePartnersTab({
   store,
   onOpenChat,
   onStartTask,
+  onPromoteExternalToTask,
   leading,
 }: {
   store: MobileWorkspaceStore;
   onOpenChat: (target: MobileChatTarget) => void;
   onStartTask?: (agentId: string) => void;
+  onPromoteExternalToTask?: (channel: Channel, cleanTitle: string) => void;
   leading: ReactNode;
 }) {
   const { tr } = useI18n();
@@ -72,6 +76,8 @@ export function MobilePartnersTab({
         activeRunCountsByAgent: store.activeRunCountsByAgent,
         matters: store.matters ?? [],
         secretaryAgentId: store.secretaryAgentId,
+        providers: store.providers,
+        legacyMigratableChannelIds: store.legacyMigratableChannelIds,
         query,
       }),
     [
@@ -83,6 +89,8 @@ export function MobilePartnersTab({
       store.activeRunCountsByAgent,
       store.matters,
       store.secretaryAgentId,
+      store.providers,
+      store.legacyMigratableChannelIds,
       query,
     ],
   );
@@ -99,8 +107,11 @@ export function MobilePartnersTab({
       return;
     }
     const ag = store.agentsById.get(agentId);
+    const directCh = findCanonicalDirectChannel(store.channels ?? [], agentId);
+    const fallbackChannelId = directCh?.id
+      ?? (agentId.startsWith("agent:") ? `channel:${agentId.slice("agent:".length)}` : `channel:${agentId}`);
     onOpenChat({
-      channelId: `channel:${agentId}`,
+      channelId: fallbackChannelId,
       agentId,
       title: ag?.name || tr("伙伴", "Partner"),
       subtitle: ag?.roleTitle || ag?.description,
@@ -208,7 +219,7 @@ export function MobilePartnersTab({
           {chiefPartner && (
             <section
               className="m-card m-partner-hero"
-              aria-label={tr("总管家伙伴", "Chief-of-Staff Partner")}
+              aria-label={tr("首席搭档", "Chief-of-Staff Partner")}
               data-busy={chiefPartner.liveStatus.isBusy || undefined}
             >
               <div className="m-partner-hero-top">
@@ -222,7 +233,7 @@ export function MobilePartnersTab({
                 <div className="m-partner-hero-info">
                   <div className="m-partner-hero-title-row">
                     <h2 className="m-partner-hero-name">{chiefPartner.agent.name}</h2>
-                    <span className="m-pill is-accent">{tr("总管家", "Chief of Staff")}</span>
+                    <span className="m-pill is-accent">{tr("首席搭档", "Chief of Staff")}</span>
                   </div>
                   <p className="m-partner-hero-desc">
                     {chiefPartner.agent.roleTitle
@@ -324,58 +335,69 @@ export function MobilePartnersTab({
               <div className="m-list-group">
                 {externalChannels.map((ch) => {
                   const ag = ch.primaryAgentId ? store.agentsById.get(ch.primaryAgentId) : undefined;
-                  const badge = formatExternalChannelBadge(ch);
+                  const extLink = (ch as Channel & { externalLink?: ExternalChannelLink }).externalLink;
+                  const badge = formatExternalChannelBadge(ch, extLink);
                   const unread = isMobileChannelUnread(ch);
                   const pendingCount = pendingByChannel.get(ch.id) ?? 0;
                   const title = badge.cleanTitle || ch.title || tr("外部会话", "External Chat");
                   const subtitle = [badge.channelScopeLabel, ag?.name].filter(Boolean).join(" · ");
                   return (
-                    <button
-                      key={ch.id}
-                      type="button"
-                      className="m-list-cell m-ext-channel-row"
-                      data-unread={unread || undefined}
-                      onClick={() =>
-                        onOpenChat({
-                          channelId: ch.id,
-                          agentId: ch.primaryAgentId,
-                          title,
-                          subtitle,
-                        })
-                      }
-                    >
-                      {ag ? (
-                        <PartnerAvatar agent={ag} size="sm" />
-                      ) : (
-                        <span className="m-ext-platform-avatar" aria-hidden="true">
-                          {badge.platformLabel.slice(0, 1)}
-                        </span>
-                      )}
-                      <div className="m-cell-body">
-                        <div className="m-cell-top">
-                          <span className="m-cell-title">{title}</span>
-                          <span className="m-cell-time-group">
-                            {unread && (
-                              <span
-                                className="m-unread-dot"
-                                aria-label={tr("有未读消息", "Unread messages")}
-                              />
-                            )}
-                            <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
+                    <div key={ch.id} className="m-ext-channel-item">
+                      <button
+                        type="button"
+                        className="m-list-cell m-ext-channel-row"
+                        data-unread={unread || undefined}
+                        onClick={() =>
+                          onOpenChat({
+                            channelId: ch.id,
+                            agentId: ch.primaryAgentId,
+                            title,
+                            subtitle,
+                          })
+                        }
+                      >
+                        {ag ? (
+                          <PartnerAvatar agent={ag} size="sm" />
+                        ) : (
+                          <span className="m-ext-platform-avatar" aria-hidden="true">
+                            {badge.platformLabel.slice(0, 1)}
                           </span>
-                        </div>
-                        <div className="m-ext-channel-sub">
-                          <span className="m-pill is-accent m-ext-platform-pill">{badge.channelScopeLabel}</span>
-                          {ag && <span className="m-cell-sub">@{ag.name}</span>}
-                          {pendingCount > 0 && (
-                            <span className="m-pill is-warn">
-                              {tr("{n} 待审批", "{n} pending", { n: pendingCount })}
+                        )}
+                        <div className="m-cell-body">
+                          <div className="m-cell-top">
+                            <span className="m-cell-title">{title}</span>
+                            <span className="m-cell-time-group">
+                              {unread && (
+                                <span
+                                  className="m-unread-dot"
+                                  aria-label={tr("有未读消息", "Unread messages")}
+                                />
+                              )}
+                              <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
                             </span>
-                          )}
+                          </div>
+                          <div className="m-ext-channel-sub">
+                            <span className="m-pill is-accent m-ext-platform-pill">{badge.channelScopeLabel}</span>
+                            {ag && <span className="m-cell-sub">@{ag.name}</span>}
+                            {pendingCount > 0 && (
+                              <span className="m-pill is-warn">
+                                {tr("{n} 待审批", "{n} pending", { n: pendingCount })}
+                              </span>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                      <ChevronRightIcon />
-                    </button>
+                        <ChevronRightIcon />
+                      </button>
+                      {onPromoteExternalToTask && (
+                        <button
+                          type="button"
+                          className="m-btn m-btn-secondary m-btn-sm m-ext-promote-btn"
+                          onClick={() => onPromoteExternalToTask(ch, title)}
+                        >
+                          {tr("转为任务", "To Task")}
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

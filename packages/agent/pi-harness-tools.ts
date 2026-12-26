@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { AgentTool, AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { McpToolDescriptor } from "./mcp/types.ts";
 import { boundText, errorMessage } from "./protocol.ts";
@@ -213,6 +213,33 @@ function safeSpillFileName(toolCallId: string, toolName: string): string {
   return `${cleanId || cleanTool || "tool"}-${hash}.txt`;
 }
 
+const PI_SPILL_TTL_MS = 24 * 60 * 60 * 1000;
+const PI_SPILL_PRUNE_INTERVAL_MS = 10 * 60 * 1000;
+const lastPiSpillPruneAt = new Map<string, number>();
+
+function pruneStaleToolSpills(dir: string): void {
+  const now = Date.now();
+  const last = lastPiSpillPruneAt.get(dir) ?? 0;
+  if (now - last < PI_SPILL_PRUNE_INTERVAL_MS) return;
+  lastPiSpillPruneAt.set(dir, now);
+  try {
+    for (const entry of readdirSync(dir)) {
+      if (!entry.endsWith(".txt")) continue;
+      const full = join(dir, entry);
+      try {
+        const st = statSync(full);
+        if (st.isFile() && now - st.mtimeMs > PI_SPILL_TTL_MS) {
+          unlinkSync(full);
+        }
+      } catch {
+        // Ignore individual file errors
+      }
+    }
+  } catch {
+    // Non-fatal cleanup
+  }
+}
+
 function spillToolOutputToDisk(
   safeText: string,
   toolCallId: string,
@@ -222,18 +249,21 @@ function spillToolOutputToDisk(
   const fileName = safeSpillFileName(toolCallId, toolName);
   const runKey = (request.runId || "default").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 48) || "default";
   const candidateDirs: string[] = [];
+  // Spill strictly into private Keyline runtime/state directories; NEVER write into user `request.cwd`!
   if (typeof request.taskDir === "string" && request.taskDir.trim() && existsSync(request.taskDir)) {
     candidateDirs.push(join(request.taskDir, "tool-outputs"));
-  }
-  if (typeof request.cwd === "string" && request.cwd.trim() && existsSync(request.cwd)) {
-    const cwdOut = join(request.cwd, "tool-outputs");
-    if (!candidateDirs.includes(cwdOut)) candidateDirs.push(cwdOut);
+    const stateRoot = dirname(dirname(request.taskDir));
+    if (stateRoot && existsSync(stateRoot)) {
+      const privateStateOut = join(stateRoot, "tool-outputs", runKey);
+      if (!candidateDirs.includes(privateStateOut)) candidateDirs.push(privateStateOut);
+    }
   }
   candidateDirs.push(join(tmpdir(), "keyline-tool-outputs", runKey));
 
   for (const dir of candidateDirs) {
     try {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
+      pruneStaleToolSpills(dir);
       const filePath = join(dir, fileName);
       writeFileSync(filePath, safeText, { encoding: "utf8", mode: 0o600 });
       return filePath;
@@ -251,8 +281,19 @@ function clampAndSpillToolOutput(
   toolName: string,
   request: RuntimeLaunchRequest,
 ): string {
+  const alreadySpilledByBridge = safeText.includes("[Full output saved to ") || safeText.includes('"_spillPath":');
   const totalBytes = Buffer.byteLength(safeText);
   if (totalBytes <= maxBytes) return safeText;
+  // Avoid double-clamping and double-spilling outputs already spilled by `mcp-bridge`.
+  if (alreadySpilledByBridge) {
+    const existingSpillMatch = /Full output saved to ([^;\]]+)|"_spillPath":"([^"]+)"/.exec(safeText);
+    const existingSpillPath = existingSpillMatch?.[1] ?? existingSpillMatch?.[2];
+    const footer = existingSpillPath
+      ? `\n\n[内容已截短：原始输出共 ${totalBytes} 字节。完整输出已保存至 ${existingSpillPath}，可按需分段读取。]`
+      : `\n\n[内容已截短：原始输出共 ${totalBytes} 字节。完整输出已在桥接层落盘。]`;
+    const bodyBudget = Math.max(256, maxBytes - Buffer.byteLength(footer));
+    return `${boundText(safeText, bodyBudget)}${footer}`;
+  }
   const spillPath = spillToolOutputToDisk(safeText, toolCallId, toolName, request);
   const footer = spillPath
     ? `\n\n[内容已截短：原始输出共 ${totalBytes} 字节。完整输出已保存至 ${spillPath}，可按需分段读取。]`
@@ -370,6 +411,12 @@ export class PiTools {
         if (this.discovered.size >= MAX_DISCOVERED_TOOLS) break;
         this.discovered.set(name, this.wrap(descriptor));
       }
+      if (opts.hasRecentFiles && !baseNames.has("read_document") && !this.discovered.has("read_document")) {
+        const readDoc = this.catalog.get("read_document");
+        if (readDoc && this.discovered.size < MAX_DISCOVERED_TOOLS) {
+          this.discovered.set("read_document", this.wrap(readDoc));
+        }
+      }
       return;
     }
 
@@ -405,6 +452,12 @@ export class PiTools {
       if (size > remaining && score < 50) continue;
       this.discovered.set(tool.name, this.wrap(tool));
       remaining -= size;
+    }
+    if (opts.hasRecentFiles && !baseNames.has("read_document") && !this.discovered.has("read_document")) {
+      const readDoc = this.catalog.get("read_document");
+      if (readDoc && this.discovered.size < MAX_DISCOVERED_TOOLS) {
+        this.discovered.set("read_document", this.wrap(readDoc));
+      }
     }
   }
 

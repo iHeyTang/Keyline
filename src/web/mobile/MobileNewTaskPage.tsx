@@ -185,7 +185,7 @@ export function MobileNewTaskPage({
                         <PartnerAvatar agent={agent} size="xs" />
                         <span>{agent.name}</span>
                         {isChief && (
-                          <span className="m-partner-quick-tag">{tr("总管家", "Chief")}</span>
+                          <span className="m-partner-quick-tag">{tr("首席搭档", "Chief")}</span>
                         )}
                       </button>
                     );
@@ -306,7 +306,7 @@ export function MobileNewTaskPage({
                 <span className="m-cell-body">
                   <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
                     <span className="m-cell-title">{agent.name}</span>
-                    {isChief && <span className="m-pill is-accent">{tr("总管家", "Chief")}</span>}
+                    {isChief && <span className="m-pill is-accent">{tr("首席搭档", "Chief")}</span>}
                   </span>
                   {role && <span className="m-cell-sub">{role}</span>}
                 </span>

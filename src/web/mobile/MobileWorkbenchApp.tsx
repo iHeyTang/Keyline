@@ -25,6 +25,7 @@ import {
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import {
+  isLegacyLocalChannel,
   isMobileChannelUnread,
   mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
@@ -35,7 +36,7 @@ import { cloudBridge } from "../cloud-bridge.ts";
 import { MobileComputerMenu, MobileComputerNotice, MobileComputerStart } from "./MobileComputerMenu.tsx";
 import type { MobileSession } from "./mobile-session.ts";
 import { isServicesLink } from "../services-link.ts";
-import { findCanonicalDirectChannel, isSideChatChannel } from "../../panels/chat-channel-model.ts";
+import { findCanonicalDirectChannel, isExternalChannel, isSideChatChannel } from "../../panels/chat-channel-model.ts";
 import { agentExternalUrl, agentInternalLink } from "../../panels/agent-links.ts";
 import type { MatterNewTaskPrefill } from "../../panels/AgentSnippetCard";
 import { mergePrefillIntoDraft } from "../../shared/composer-prefill.ts";
@@ -88,8 +89,13 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   }, [store.pendingApprovals]);
 
   const partnersHasUnread = useMemo(
-    () => store.channels.some((ch) => !ch.archived && !isSideChatChannel(ch) && isMobileChannelUnread(ch)),
-    [store.channels],
+    () => store.channels.some((ch) => (
+      !ch.archived
+      && !isSideChatChannel(ch)
+      && (isExternalChannel(ch) || isLegacyLocalChannel(ch, store.legacyMigratableChannelIds))
+      && isMobileChannelUnread(ch)
+    )),
+    [store.channels, store.legacyMigratableChannelIds],
   );
 
   const partnersLive = useMemo(() => {
@@ -150,7 +156,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     if (link?.kind === "agent" && link.view === "chat") {
       const agent = store.agents.find(a => !a.archived && (a.id === link.id || a.slug === link.id));
       if (agent) {
-        const channelId = findCanonicalDirectChannel(store.channels, agent.id)?.id || `channel:${agent.id}`;
+        const channelId = findCanonicalDirectChannel(store.channels, agent.id)?.id
+          ?? (agent.id.startsWith("agent:") ? `channel:${agent.id.slice("agent:".length)}` : `channel:${agent.id}`);
         if (link.prefill) {
           const { cache, key } = store.draftSlot("chat", channelId);
           const draft = cache.get(key);
@@ -243,6 +250,12 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               store={store}
               onOpenChat={handleOpenChat}
               onStartTask={(agentId) => navigation.pushPage({ kind: "new-task", ownerAgentId: agentId })}
+              onPromoteExternalToTask={(ch, cleanTitle) => {
+                openCardTask({
+                  agentId: ch.primaryAgentId,
+                  text: tr("跟进外部消息「{title}」：", "Follow up on external chat “{title}”: ", { title: cleanTitle }),
+                });
+              }}
               leading={menu}
             />
           )}

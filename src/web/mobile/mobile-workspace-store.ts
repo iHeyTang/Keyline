@@ -15,7 +15,6 @@ import type {
   MatterSummary,
   MatterWaitingMeta,
   MatterXray,
-  MemoryLearningReceipt,
   Organization,
   ReasoningEffortLevel,
   Snapshot,
@@ -23,6 +22,13 @@ import type {
   TaskProject,
   WikiRevisionRecord,
 } from "../../../packages/agent/protocol.ts";
+import type { CompactProviderLike } from "../../shared/partner-squad.ts";
+import {
+  learningReceiptIdentity,
+  mergeLearningReceipts,
+  normalizeLearningReceipt,
+  type LearningReceiptLike,
+} from "../../shared/matter-review-learning.ts";
 import type { AsyncCommandInspectSnapshot } from "../../shared/async-command-presentation.ts";
 import type { WakeupWatchCheckNowResponse } from "../../shared/wakeup-watch-presentation.ts";
 import { useNotice } from "../../shared/FloatingNotice";
@@ -55,6 +61,9 @@ interface WorkspaceBundlePayload {
   activeRunCounts?: { total: number; byAgent: Record<string, number> };
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  legacyMigratableChannelIds?: string[];
+  legacyChatCount?: number;
+  providers?: CompactProviderLike[];
 }
 
 export function useMobileWorkspace(session: MobileSession, { silentInitialSync = false } = {}) {
@@ -74,7 +83,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   const [liveRuns, setLiveRuns] = useState<LiveRunSummary[]>([]);
   const [activeAsyncCommands, setActiveAsyncCommands] = useState<ActiveAsyncCommandSummary[]>([]);
   const [activeRunCountsByAgent, setActiveRunCountsByAgent] = useState<Record<string, number>>({});
-  const [liveLearningReceipts, setLiveLearningReceipts] = useState<MemoryLearningReceipt[]>([]);
+  const [providers, setProviders] = useState<CompactProviderLike[]>([]);
+  const [legacyMigratableChannelIds, setLegacyMigratableChannelIds] = useState<string[] | undefined>(undefined);
+  const [liveLearningReceipts, setLiveLearningReceipts] = useState<LearningReceiptLike[]>([]);
   const [undoneLearningKeys, setUndoneLearningKeys] = useState<ReadonlySet<string>>(() => new Set());
   const showNotice = useNotice();
 
@@ -109,6 +120,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     setLiveRuns(bundle.liveRuns ?? []);
     setActiveAsyncCommands(bundle.activeAsyncCommands ?? []);
     setActiveRunCountsByAgent(bundle.activeRunCounts?.byAgent ?? {});
+    setProviders(Array.isArray(bundle.providers) ? bundle.providers : []);
+    setLegacyMigratableChannelIds(
+      Array.isArray(bundle.legacyMigratableChannelIds) ? bundle.legacyMigratableChannelIds : undefined,
+    );
   }, []);
 
   const readWorkspace = useCallback(async (silent: boolean) => {
@@ -136,32 +151,32 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   useEffect(() => {
     if (!bridge.session) return;
     return cloudBridge.addEventListener("learning-receipt", (payload: unknown) => {
-      if (!payload || typeof payload !== "object") return;
-      const rec = payload as Partial<MemoryLearningReceipt>;
-      const id = typeof rec.id === "string" ? rec.id.trim() : "";
-      const scope = typeof rec.scope === "string" ? rec.scope.trim() : "";
-      const key = typeof rec.key === "string" ? rec.key.trim() : "";
-      const summary = typeof rec.summary === "string" ? rec.summary.trim() : "";
-      if (!id || !scope || !key || !summary) return;
-      const receipt: MemoryLearningReceipt = {
-        id,
-        scope,
-        scopeLabel: typeof rec.scopeLabel === "string" && rec.scopeLabel.trim()
-          ? rec.scopeLabel.trim()
-          : (scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference")),
-        key,
-        summary,
-        ...(typeof rec.agentId === "string" && rec.agentId ? { agentId: rec.agentId } : {}),
-        ...(typeof rec.projectId === "string" && rec.projectId ? { projectId: rec.projectId } : {}),
-        ...(typeof rec.rootTaskId === "string" && rec.rootTaskId ? { rootTaskId: rec.rootTaskId } : {}),
-        createdAt: typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt) ? rec.createdAt : Date.now(),
+      const normalized = normalizeLearningReceipt(payload);
+      if (!normalized) return;
+      const receipt: LearningReceiptLike = {
+        ...normalized,
+        scopeLabel: normalized.scopeLabel
+          || (normalized.scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference")),
+        createdAt: typeof normalized.createdAt === "number" && Number.isFinite(normalized.createdAt)
+          ? normalized.createdAt
+          : Date.now(),
       };
+      const sig = learningReceiptIdentity(receipt);
+      if (receipt.undone === true) {
+        setUndoneLearningKeys((prev) => {
+          if (prev.has(sig)) return prev;
+          const copy = new Set(prev);
+          copy.add(sig);
+          return copy;
+        });
+        setLiveLearningReceipts((prev) => mergeLearningReceipts(prev, [receipt]).slice(-30));
+        return;
+      }
       setLiveLearningReceipts((prev) => {
-        const next = [receipt, ...prev.filter((item) => item.id !== receipt.id && !(item.scope === receipt.scope && item.key === receipt.key))];
-        return next.slice(0, 30);
+        const filtered = prev.filter((item) => learningReceiptIdentity(item) !== sig && item.id !== receipt.id);
+        return mergeLearningReceipts(filtered, [receipt]).slice(-30);
       });
       setUndoneLearningKeys((prev) => {
-        const sig = `${receipt.scope}::${receipt.key}`;
         if (!prev.has(sig)) return prev;
         const copy = new Set(prev);
         copy.delete(sig);
@@ -568,6 +583,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   const undoLearningReceipt = useCallback(async (params: {
     scope: string;
     key: string;
+    receiptId?: string;
+    previousValue?: string | null;
+    rootTaskId?: string | null;
   }): Promise<{ ok: boolean; removed: boolean; scope: string; key: string }> => {
     const res = await cloudBridge.invokeCloudWorkspaceRpc<{
       ok?: boolean;
@@ -577,14 +595,19 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     }>("memory_undo_learning_receipt", {
       scope: params.scope,
       key: params.key,
+      ...(params.receiptId ? { receiptId: params.receiptId } : {}),
+      ...(params.previousValue !== undefined ? { previousValue: params.previousValue } : {}),
+      ...(params.rootTaskId ? { rootTaskId: params.rootTaskId } : {}),
     });
-    const sig = `${params.scope}::${params.key}`;
+    const sig = learningReceiptIdentity(params);
     setUndoneLearningKeys((prev) => {
       const next = new Set(prev);
       next.add(sig);
       return next;
     });
-    setLiveLearningReceipts((prev) => prev.filter((item) => !(item.scope === params.scope && item.key === params.key)));
+    setLiveLearningReceipts((prev) =>
+      prev.map((item) => (learningReceiptIdentity(item) === sig ? { ...item, undone: true } : item)),
+    );
     showToast(
       res?.removed !== false
         ? tr("已撤销该条自动沉淀记忆", "Undid learned memory")
@@ -754,6 +777,8 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     liveRuns,
     activeAsyncCommands,
     activeRunCountsByAgent,
+    providers,
+    legacyMigratableChannelIds,
     liveLearningReceipts,
     undoneLearningKeys,
     workstations,

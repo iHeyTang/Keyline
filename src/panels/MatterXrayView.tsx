@@ -7,6 +7,7 @@ import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { ProactiveHelp, ProactiveActions } from "./ProactiveHelp";
 import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./ScheduleRevision";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   memo, useCallback, useContext, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
@@ -16,9 +17,15 @@ import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
   MatterLedgerPatchInput, MatterRunSummary, MatterScopeDriftSuggestion, MatterSummary, MatterWaitingMeta, MatterXray,
-  MemoryLearningReceipt, QuickAction, Run, RuntimeProviderRecord, StagedActionRecord, TaskProject, ToolRegistryRecord,
+  QuickAction, Run, RuntimeProviderRecord, StagedActionRecord, TaskProject, ToolRegistryRecord,
   WikiRevisionRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
+import {
+  matchReviewForTimelineItem,
+  mergeLearningReceipts,
+  normalizeLearningReceipt,
+  type LearningReceiptLike,
+} from "../shared/matter-review-learning";
 import {
   IndependentVerifyButton,
   LearningReceiptStrip,
@@ -786,16 +793,54 @@ export const MatterXrayView = memo(function MatterXrayView({
   } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
   const [squadProcessExpanded, setSquadProcessExpanded] = useState(false);
-  const learningReceipts = useMemo<MemoryLearningReceipt[]>(() => {
-    const out: MemoryLearningReceipt[] = [];
+  const [liveLearningReceipts, setLiveLearningReceipts] = useState<LearningReceiptLike[]>([]);
+
+  useEffect(() => {
+    setLiveLearningReceipts([]);
+    setSquadProcessExpanded(false);
+    if (!matterId) return;
+    let mounted = true;
+    let unlisten: (() => void) | null = null;
+    void listen<unknown>("learning-receipt", (event) => {
+      if (!mounted) return;
+      const rec = normalizeLearningReceipt(event.payload);
+      if (!rec || rec.rootTaskId !== matterId) return;
+      setLiveLearningReceipts((prev) => mergeLearningReceipts(prev, [rec]));
+    }).then((fn) => {
+      if (mounted) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, [matterId]);
+
+  const learningReceipts = useMemo<LearningReceiptLike[]>(() => {
+    const persisted: LearningReceiptLike[] = [];
     for (const item of xray?.timeline ?? []) {
-      const rec = item.metadata?.learningReceipt as MemoryLearningReceipt | undefined;
-      if (rec && typeof rec.id === "string" && typeof rec.scope === "string" && typeof rec.key === "string") {
-        out.push(rec);
+      const rec = normalizeLearningReceipt(item.metadata?.learningReceipt);
+      if (rec) persisted.push(rec);
+    }
+    return mergeLearningReceipts(persisted, liveLearningReceipts);
+  }, [xray?.timeline, liveLearningReceipts]);
+
+  const allMatterReviews = useMemo(
+    () => Object.values(xray?.reviewsByTask ?? {}).flat(),
+    [xray?.reviewsByTask],
+  );
+
+  const latestFollowupCreatedAt = useMemo<number | null>(() => {
+    let latest = 0;
+    for (const item of xray?.timeline ?? []) {
+      if (item.kind === "followup" || isBossInstructionItem(item)) {
+        const ts = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
+        if (typeof ts === "number" && ts > latest) latest = ts;
       }
     }
-    return out;
+    return latest > 0 ? latest : null;
   }, [xray?.timeline]);
+
   const handleTriggerIndependentVerify = useCallback(async (params: {
     taskId: string;
     reviewerAgentId?: string;
@@ -819,11 +864,20 @@ export const MatterXrayView = memo(function MatterXrayView({
     });
     onRefresh(params.taskId);
   }, [onRefresh]);
-  const handleUndoLearningReceipt = useCallback(async (receipt: MemoryLearningReceipt) => {
+  const handleUndoLearningReceipt = useCallback(async (receipt: LearningReceiptLike) => {
     await invoke("agent_workspace_rpc", {
       method: "memory_undo_learning_receipt",
-      args: { scope: receipt.scope, key: receipt.key },
+      args: {
+        scope: receipt.scope,
+        key: receipt.key,
+        ...(receipt.id ? { receiptId: receipt.id } : {}),
+        ...(receipt.previousValue !== undefined ? { previousValue: receipt.previousValue } : {}),
+        ...(receipt.rootTaskId ?? matterId ? { rootTaskId: receipt.rootTaskId ?? matterId } : {}),
+      },
     });
+    setLiveLearningReceipts((prev) =>
+      mergeLearningReceipts(prev, [{ ...receipt, undone: true }]),
+    );
     if (matterId) onRefresh(matterId);
   }, [matterId, onRefresh]);
   const [headerProjectPickerAnchor, setHeaderProjectPickerAnchor] = useState<{
@@ -2128,6 +2182,31 @@ export const MatterXrayView = memo(function MatterXrayView({
     }
     return result;
   }, [threadModel, matter, foldedApprovals.approvalsByRunId, rootRunSummary?.runId, runsByTask]);
+
+  const foldableSubtasks = useMemo(() => {
+    const pendingTaskIds = new Set<string>();
+    const pendingRunIds = new Set<string>();
+    for (const ap of pendingDecisions) {
+      if (ap.taskId) pendingTaskIds.add(ap.taskId);
+      if (ap.runId) pendingRunIds.add(ap.runId);
+    }
+    for (const [runId, list] of foldedApprovals.approvalsByRunId) {
+      if (list.some((a) => a.status === "pending")) pendingRunIds.add(runId);
+    }
+    return subtasks.filter((sub) => {
+      if (sub.taskKind !== "subtask") return false;
+      if (sub.status === "failed" || sub.status === "interrupted" || sub.status === "stopped") return false;
+      if (pendingTaskIds.has(sub.id)) return false;
+      const runId = sub.runId ?? runsByTask[sub.id]?.runId;
+      if (runId && pendingRunIds.has(runId)) return false;
+      return true;
+    });
+  }, [subtasks, pendingDecisions, foldedApprovals.approvalsByRunId, runsByTask]);
+  const foldableSubtaskIds = useMemo(
+    () => new Set(foldableSubtasks.map((s) => s.id)),
+    [foldableSubtasks],
+  );
+  const canFoldQuietParallelSquad = foldableSubtasks.length >= 2;
 
   const presentationCtx = useMemo(() => ({
     rootTaskId: matter?.task.id ?? "",
@@ -4658,21 +4737,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             const kindMeta = presentation.badge;
             const isSubtaskOrReviewTurn = ev.kind === "subtask_event";
             const isReviewTurn = presentation.turnKind === "review";
-            // Quiet parallel folding: when 2+ non-review collaborator subtasks exist and the user hasn't
-            // expanded the squad progress card, fold intermediate collaborator noise out of the main stream.
-            const nonReviewSubtaskCount = subtasks.filter((s) => s.taskKind === "subtask").length;
-            if (isSubtaskOrReviewTurn && !isReviewTurn && nonReviewSubtaskCount >= 2 && !squadProcessExpanded) {
-              return null;
-            }
-            const matchingReviewRecord = isReviewTurn
-              ? Object.values(xray?.reviewsByTask ?? {})
-                  .flat()
-                  .filter((r) => (
-                    (linkedRunSummary?.runId && r.reviewRunId === linkedRunSummary.runId)
-                    || (ev.fromAgentId && r.reviewerAgentId === ev.fromAgentId)
-                  ))
-                  .at(-1)
-              : undefined;
             const turnStatus = presentation.taskStatus;
             const isTurnActive = isSubtaskOrReviewTurn && (turnStatus === "queued" || turnStatus === "running");
             const isTurnFailed = isSubtaskOrReviewTurn && turnStatus === "failed";
@@ -4685,6 +4749,29 @@ export const MatterXrayView = memo(function MatterXrayView({
             const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
             const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
             const linkedApprovals = entryApprovalsById.get(entry.id);
+            const hasPendingSubtaskApproval = Boolean(linkedApprovals?.some((a) => a.status === "pending"));
+            // Quiet parallel folding: when 2+ foldable non-review collaborator subtasks exist and the user
+            // hasn't expanded the squad progress card, fold intermediate collaborator noise out of the main
+            // stream, while NEVER hiding failed/interrupted/stopped subtasks or subtasks with pending approvals.
+            const isSubtaskFoldable = !isTurnIncompleteTerminal
+              && !hasPendingSubtaskApproval
+              && (!ev.taskId || foldableSubtaskIds.has(ev.taskId) || !subtasks.some((s) => s.id === ev.taskId));
+            if (isSubtaskOrReviewTurn && !isReviewTurn && canFoldQuietParallelSquad && !squadProcessExpanded && isSubtaskFoldable) {
+              return null;
+            }
+            const metaReviewId = typeof ev.metadata?.reviewId === "string" && ev.metadata.reviewId.trim()
+              ? ev.metadata.reviewId.trim()
+              : (ev.id.startsWith("review:") ? ev.id.slice("review:".length) : undefined);
+            const metaRound = typeof ev.metadata?.round === "number" ? ev.metadata.round : undefined;
+            const matchingReviewRecord = isReviewTurn
+              ? matchReviewForTimelineItem(allMatterReviews, {
+                  reviewId: metaReviewId,
+                  runId: linkedRunSummary?.runId,
+                  taskId: ev.taskId,
+                  reviewerAgentId: ev.fromAgentId,
+                  round: metaRound,
+                })
+              : undefined;
             const linkedDurationLabel = linkedRun ? formatRunElapsedDuration(linkedRun, tr) : undefined;
             const rawTurnBody = (ev.body ?? "").trim();
             const bodyText = isSubtaskOrReviewTurn ? rawTurnBody : (rawTurnBody || ev.title);
@@ -4838,9 +4925,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {renderInlineTurnWikiReceipts(entry.id)}
                 {isReviewTurn && !isTurnActive && matchingReviewRecord && matterId && (
                   <ReviewVerdictActionBar
+                    key={matchingReviewRecord.id}
                     matterId={matterId}
                     review={matchingReviewRecord}
                     reviewer={fromAgent}
+                    latestFollowupCreatedAt={latestFollowupCreatedAt}
                     onAction={handleReviewVerdictAction}
                   />
                 )}
@@ -5052,12 +5141,13 @@ export const MatterXrayView = memo(function MatterXrayView({
               }))}
           />
         )}
-        {subtasks.filter((s) => s.taskKind === "subtask").length >= 1 && (
+        {canFoldQuietParallelSquad && (
           <QuietParallelSquadCard
-            subtasks={subtasks}
+            subtasks={foldableSubtasks}
             agentsById={agentsById}
             providersById={providersById}
             expanded={squadProcessExpanded}
+            showRowsWhenExpanded={false}
             onToggleExpand={() => setSquadProcessExpanded((v) => !v)}
           />
         )}

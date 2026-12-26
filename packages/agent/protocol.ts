@@ -1930,6 +1930,8 @@ export interface MemoryLearningReceipt {
   projectId?: string;
   rootTaskId?: string;
   createdAt: number;
+  previousValue?: string | null;
+  undone?: boolean;
 }
 
 export interface MailboxMessage {
@@ -1974,6 +1976,7 @@ export interface TaskReview {
   issues: string[];
   createdAt: number;
   decidedAt?: number;
+  acknowledgedAction?: "revise" | "accept" | null;
 }
 
 export interface ApprovalRequest {

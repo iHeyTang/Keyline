@@ -128,7 +128,7 @@ export class RemoteSession {
     if (this.closed || !message || message.watchId !== this.watchId
       || message.targetDeviceId !== this.target.targetDeviceId) return;
     if (message.event === "cloud-workspace-updated") this.refresh();
-    if (message.event === "conversation-updated" || message.event === "agent-delta") {
+    if (message.event === "conversation-updated" || message.event === "agent-delta" || message.event === "learning-receipt") {
       void this.emit(message.event, message.payload);
     }
   }
