@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import type { Channel, ExternalChannelLink } from "../../../packages/agent/protocol.ts";
+import type { AgentProfile, Channel, ExternalChannelLink } from "../../../packages/agent/protocol.ts";
 import { findCanonicalDirectChannel } from "../../panels/chat-channel-model.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
@@ -14,7 +14,9 @@ import {
 } from "./mobile-helpers.ts";
 import {
   ChevronRightIcon,
+  MobileBottomSheet,
   MobileNavBar,
+  MoreIcon,
   PartnersTabIcon,
   PlusIcon,
   RefreshIcon,
@@ -35,6 +37,19 @@ function liveStatusToneClass(liveStatus: MobilePartnerRowViewModel["liveStatus"]
   return "is-muted";
 }
 
+function safetyBoundaryLabel(
+  mode: AgentProfile["executionSafetyMode"],
+  tr: (zh: string, en: string) => string,
+): string {
+  switch (mode) {
+    case "readonly": return tr("只读顾问", "Read-only");
+    case "workspace_write": return tr("工作区可写", "Workspace write");
+    case "approve_high_risk": return tr("高风险确认", "Approve high-risk");
+    case "full_auto": return tr("全权工程", "Full auto");
+    default: return tr("日常主力", "Auto-approve");
+  }
+}
+
 export function MobilePartnersTab({
   store,
   onOpenChat,
@@ -51,7 +66,14 @@ export function MobilePartnersTab({
   const { tr } = useI18n();
   const [showSearch, setShowSearch] = useState(false);
   const [query, setQuery] = useState("");
-  const [legacyExpanded, setLegacyExpanded] = useState(false);
+  const [selectedPartnerId, setSelectedPartnerId] = useState<string | null>(null);
+  const [settingChief, setSettingChief] = useState(false);
+  const [actionChannel, setActionChannel] = useState<{
+    channel: Channel;
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  const [legacySheetOpen, setLegacySheetOpen] = useState(false);
   const [migratingLegacy, setMigratingLegacy] = useState(false);
 
   const pendingByChannel = useMemo(
@@ -95,6 +117,14 @@ export function MobilePartnersTab({
     ],
   );
 
+  const selectedPartner = useMemo(() => {
+    if (!selectedPartnerId) return null;
+    if (chiefPartner?.agent.id === selectedPartnerId) return chiefPartner;
+    return specialists.find((row) => row.agent.id === selectedPartnerId)
+      ?? partners.find((row) => row.agent.id === selectedPartnerId)
+      ?? null;
+  }, [selectedPartnerId, chiefPartner, specialists, partners]);
+
   const hasAnyContent =
     Boolean(chiefPartner)
     || specialists.length > 0
@@ -118,12 +148,28 @@ export function MobilePartnersTab({
     });
   };
 
+  const handleSetChief = async (agentId: string) => {
+    if (settingChief || !store.workstationOnline || !store.setChiefPartner) return;
+    setSettingChief(true);
+    try {
+      await store.setChiefPartner(agentId);
+      setSelectedPartnerId(null);
+    } catch (err) {
+      store.showToast?.(
+        err instanceof Error ? err.message : tr("设置首席搭档失败，请稍后重试", "Failed to set Chief of Staff"),
+        "error",
+      );
+    } finally {
+      setSettingChief(false);
+    }
+  };
+
   const handleMigrateLegacy = async () => {
     if (migratingLegacy || !store.workstationOnline || !store.migrateLegacyChats) return;
     setMigratingLegacy(true);
     try {
       await store.migrateLegacyChats();
-      setLegacyExpanded(false);
+      setLegacySheetOpen(false);
     } catch (err) {
       store.showToast?.(
         err instanceof Error ? err.message : tr("归档历史私聊失败，请稍后重试", "Failed to archive legacy chats"),
@@ -135,7 +181,6 @@ export function MobilePartnersTab({
   };
 
   const legacyHasUnread = legacyLocalChannels.some((ch) => isMobileChannelUnread(ch));
-  const showLegacyOpen = legacyExpanded || (Boolean(query.trim()) && partners.length === 0 && externalChannels.length === 0);
 
   return (
     <>
@@ -222,7 +267,13 @@ export function MobilePartnersTab({
               aria-label={tr("首席搭档", "Chief-of-Staff Partner")}
               data-busy={chiefPartner.liveStatus.isBusy || undefined}
             >
-              <div className="m-partner-hero-top">
+              <button
+                type="button"
+                className="m-partner-hero-top m-partner-hero-top-btn"
+                aria-haspopup="dialog"
+                aria-expanded={selectedPartnerId === chiefPartner.agent.id}
+                onClick={() => setSelectedPartnerId(chiefPartner.agent.id)}
+              >
                 <PartnerAvatar
                   agent={chiefPartner.agent}
                   size="lg"
@@ -252,7 +303,8 @@ export function MobilePartnersTab({
                     )}
                   </div>
                 </div>
-              </div>
+                <ChevronRightIcon />
+              </button>
               <div className="m-partner-hero-actions">
                 <button
                   type="button"
@@ -276,10 +328,14 @@ export function MobilePartnersTab({
                   const { agent, liveStatus, activeTaskCount, engineSummary } = row;
                   const roleText = agent.roleTitle || agent.description || tr("专精数字伙伴", "Specialist Partner");
                   return (
-                    <article
+                    <button
                       key={agent.id}
+                      type="button"
                       className="m-card m-specialist-card"
                       data-busy={liveStatus.isBusy || undefined}
+                      aria-haspopup="dialog"
+                      aria-expanded={selectedPartnerId === agent.id}
+                      onClick={() => setSelectedPartnerId(agent.id)}
                     >
                       <div className="m-specialist-head">
                         <PartnerAvatar
@@ -312,15 +368,9 @@ export function MobilePartnersTab({
                             )}
                           </div>
                         </div>
+                        <ChevronRightIcon />
                       </div>
-                      <button
-                        type="button"
-                        className="m-btn m-btn-secondary m-btn-sm m-specialist-cta"
-                        onClick={() => startTaskWithAgent(agent.id)}
-                      >
-                        {tr("用 TA 发起任务", "Start Task with {name}", { name: agent.name })}
-                      </button>
-                    </article>
+                    </button>
                   );
                 })}
               </div>
@@ -386,17 +436,17 @@ export function MobilePartnersTab({
                             )}
                           </div>
                         </div>
-                        <ChevronRightIcon />
                       </button>
-                      {onPromoteExternalToTask && (
-                        <button
-                          type="button"
-                          className="m-btn m-btn-secondary m-btn-sm m-ext-promote-btn"
-                          onClick={() => onPromoteExternalToTask(ch, title)}
-                        >
-                          {tr("转为任务", "To Task")}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="m-ext-more-btn"
+                        aria-label={tr("更多操作：{title}", "More actions for {title}", { title })}
+                        aria-haspopup="dialog"
+                        aria-expanded={actionChannel?.channel.id === ch.id}
+                        onClick={() => setActionChannel({ channel: ch, title, subtitle })}
+                      >
+                        <MoreIcon />
+                      </button>
                     </div>
                   );
                 })}
@@ -409,82 +459,226 @@ export function MobilePartnersTab({
               <button
                 type="button"
                 className="m-legacy-disclosure-trigger"
-                aria-expanded={showLegacyOpen}
-                onClick={() => setLegacyExpanded((prev) => !prev)}
+                aria-haspopup="dialog"
+                aria-expanded={legacySheetOpen}
+                onClick={() => setLegacySheetOpen(true)}
               >
-                <span className="m-sys-notice-chev" data-open={showLegacyOpen || undefined} aria-hidden="true">›</span>
                 <span className="m-legacy-disclosure-title">
                   {tr("历史私聊记录 ({n})", "Legacy Local Chats ({n})", { n: legacyLocalChannels.length })}
                 </span>
                 {legacyHasUnread && (
                   <span className="m-unread-dot" aria-label={tr("有未读历史私聊", "Unread legacy chat")} />
                 )}
+                <ChevronRightIcon />
               </button>
-
-              {showLegacyOpen && (
-                <div className="m-legacy-disclosure-body">
-                  <div className="m-legacy-migrate-bar">
-                    <p className="m-legacy-migrate-note">
-                      {tr(
-                        "旧版伙伴私聊与独立话题可无损归档为历史任务，保留完整记录并保持伙伴列表清爽。",
-                        "Legacy partner chats and topics can be losslessly archived into historical tasks.",
-                      )}
-                    </p>
-                    <button
-                      type="button"
-                      className="m-btn m-btn-secondary m-btn-sm m-legacy-migrate-btn"
-                      disabled={!store.workstationOnline || migratingLegacy || !store.migrateLegacyChats}
-                      onClick={() => { void handleMigrateLegacy(); }}
-                    >
-                      {migratingLegacy && <span className="m-spinner is-sm" />}
-                      <span>{tr("归档历史私聊至任务", "Archive Legacy Chats to Tasks")}</span>
-                    </button>
-                  </div>
-                  <div className="m-list-group">
-                    {legacyLocalChannels.slice(0, 15).map((ch) => {
-                      const ag = ch.primaryAgentId ? store.agentsById.get(ch.primaryAgentId) : undefined;
-                      const unread = isMobileChannelUnread(ch);
-                      return (
-                        <button
-                          key={ch.id}
-                          type="button"
-                          className="m-list-cell"
-                          data-unread={unread || undefined}
-                          onClick={() =>
-                            onOpenChat({
-                              channelId: ch.id,
-                              agentId: ch.primaryAgentId,
-                              title: ch.title || ag?.name || tr("历史私聊", "Legacy Chat"),
-                              subtitle: ag?.name,
-                            })
-                          }
-                        >
-                          <div className="m-cell-body">
-                            <div className="m-cell-top">
-                              <span className="m-cell-title">{ch.title || ag?.name || tr("历史私聊", "Legacy Chat")}</span>
-                              <span className="m-cell-time-group">
-                                {unread && (
-                                  <span
-                                    className="m-unread-dot"
-                                    aria-label={tr("有未读回复", "Unread reply")}
-                                  />
-                                )}
-                                <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
-                              </span>
-                            </div>
-                            {ag && <span className="m-cell-sub">@{ag.name}</span>}
-                          </div>
-                          <ChevronRightIcon />
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </section>
           )}
         </div>
       )}
+
+      {/* Partner Profile Bottom Sheet */}
+      <MobileBottomSheet
+        open={Boolean(selectedPartner)}
+        title={selectedPartner?.agent.name}
+        subtitle={selectedPartner?.isChief ? tr("首席搭档", "Chief of Staff") : tr("专精数字伙伴", "Specialist Partner")}
+        onClose={() => setSelectedPartnerId(null)}
+        footer={selectedPartner ? (
+          <div className="m-partner-profile-footer">
+            <button
+              type="button"
+              className="m-btn m-btn-primary m-btn-block"
+              onClick={() => {
+                const targetId = selectedPartner.agent.id;
+                setSelectedPartnerId(null);
+                startTaskWithAgent(targetId);
+              }}
+            >
+              {tr("用 TA 发起任务", "Start Task with {name}", { name: selectedPartner.agent.name })}
+            </button>
+            {!selectedPartner.isChief && typeof store.setChiefPartner === "function" && (
+              <button
+                type="button"
+                className="m-btn m-btn-secondary m-btn-block"
+                disabled={!store.workstationOnline || settingChief}
+                onClick={() => { void handleSetChief(selectedPartner.agent.id); }}
+              >
+                {settingChief && <span className="m-spinner is-sm" />}
+                <span>{tr("设为首席搭档", "Set as Chief of Staff")}</span>
+              </button>
+            )}
+          </div>
+        ) : undefined}
+      >
+        {selectedPartner && (
+          <div className="m-partner-profile-sheet">
+            <div className="m-partner-profile-hero">
+              <PartnerAvatar
+                agent={selectedPartner.agent}
+                size="lg"
+                animated={selectedPartner.liveStatus.isBusy}
+                scene={selectedPartner.liveStatus.avatarScene}
+                dotState={selectedPartner.liveStatus.isBusy ? "busy" : undefined}
+              />
+              <div className="m-partner-profile-head-copy">
+                <div className="m-partner-hero-title-row">
+                  <strong className="m-partner-profile-name">{selectedPartner.agent.name}</strong>
+                  {selectedPartner.isChief && (
+                    <span className="m-pill is-accent">{tr("首席搭档", "Chief of Staff")}</span>
+                  )}
+                  <span className={`m-pill ${selectedPartner.liveStatus.badgeLabel ? liveStatusToneClass(selectedPartner.liveStatus) : "is-ready"}`}>
+                    {selectedPartner.liveStatus.badgeLabel || tr("随时待命", "Ready")}
+                  </span>
+                </div>
+                {selectedPartner.agent.roleTitle && (
+                  <p className="m-partner-profile-role">{selectedPartner.agent.roleTitle}</p>
+                )}
+              </div>
+            </div>
+
+            {selectedPartner.agent.description && (
+              <p className="m-partner-profile-bio">{selectedPartner.agent.description}</p>
+            )}
+
+            <div className="m-list-group">
+              <div className="m-list-cell is-static">
+                <span className="m-cell-body">
+                  <span className="m-cell-title">{tr("引擎与模型", "Engine & Model")}</span>
+                </span>
+                <span className="m-cell-value">{selectedPartner.engineSummary}</span>
+              </div>
+              <div className="m-list-cell is-static">
+                <span className="m-cell-body">
+                  <span className="m-cell-title">{tr("安全边界", "Safety Boundary")}</span>
+                </span>
+                <span className="m-cell-value">
+                  {safetyBoundaryLabel(selectedPartner.agent.executionSafetyMode, tr)}
+                </span>
+              </div>
+              <div className="m-list-cell is-static">
+                <span className="m-cell-body">
+                  <span className="m-cell-title">{tr("活跃任务", "Active Tasks")}</span>
+                </span>
+                <span className="m-cell-value">
+                  {selectedPartner.activeTaskCount > 0
+                    ? tr("{n} 项推进中", "{n} active", { n: selectedPartner.activeTaskCount })
+                    : tr("当前空闲", "Idle")}
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </MobileBottomSheet>
+
+      {/* External Channel Quick Action Sheet */}
+      <MobileBottomSheet
+        open={Boolean(actionChannel)}
+        title={actionChannel?.title}
+        subtitle={actionChannel?.subtitle}
+        onClose={() => setActionChannel(null)}
+      >
+        {actionChannel && (
+          <>
+            <button
+              type="button"
+              className="m-action-item"
+              onClick={() => {
+                const target = actionChannel;
+                setActionChannel(null);
+                onOpenChat({
+                  channelId: target.channel.id,
+                  agentId: target.channel.primaryAgentId,
+                  title: target.title,
+                  subtitle: target.subtitle,
+                });
+              }}
+            >
+              <span>{tr("打开外部对话", "Open External Chat")}</span>
+              <ChevronRightIcon />
+            </button>
+            {onPromoteExternalToTask && (
+              <button
+                type="button"
+                className="m-action-item"
+                onClick={() => {
+                  const target = actionChannel;
+                  setActionChannel(null);
+                  onPromoteExternalToTask(target.channel, target.title);
+                }}
+              >
+                <span>{tr("转为任务", "Promote to Task")}</span>
+                <ChevronRightIcon />
+              </button>
+            )}
+          </>
+        )}
+      </MobileBottomSheet>
+
+      {/* Legacy Direct Chats Bottom Sheet */}
+      <MobileBottomSheet
+        open={legacySheetOpen && legacyLocalChannels.length > 0}
+        tall
+        title={tr("历史私聊记录", "Legacy Direct Chats")}
+        subtitle={tr("共 {n} 条旧版私聊与独立话题", "{n} legacy direct chats & topics", { n: legacyLocalChannels.length })}
+        onClose={() => setLegacySheetOpen(false)}
+        footer={(
+          <button
+            type="button"
+            className="m-btn m-btn-secondary m-btn-block m-legacy-migrate-btn"
+            disabled={!store.workstationOnline || migratingLegacy || !store.migrateLegacyChats}
+            onClick={() => { void handleMigrateLegacy(); }}
+          >
+            {migratingLegacy && <span className="m-spinner is-sm" />}
+            <span>{tr("归档历史私聊至任务", "Archive Legacy Chats to Tasks")}</span>
+          </button>
+        )}
+      >
+        <p className="m-legacy-migrate-note">
+          {tr(
+            "旧版伙伴私聊与独立话题可无损归档为历史任务，保留完整记录并保持伙伴列表清爽。",
+            "Legacy partner chats and topics can be losslessly archived into historical tasks.",
+          )}
+        </p>
+        <div className="m-list-group">
+          {legacyLocalChannels.map((ch) => {
+            const ag = ch.primaryAgentId ? store.agentsById.get(ch.primaryAgentId) : undefined;
+            const unread = isMobileChannelUnread(ch);
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                className="m-list-cell"
+                data-unread={unread || undefined}
+                onClick={() => {
+                  setLegacySheetOpen(false);
+                  onOpenChat({
+                    channelId: ch.id,
+                    agentId: ch.primaryAgentId,
+                    title: ch.title || ag?.name || tr("历史私聊", "Legacy Chat"),
+                    subtitle: ag?.name,
+                  });
+                }}
+              >
+                <div className="m-cell-body">
+                  <div className="m-cell-top">
+                    <span className="m-cell-title">{ch.title || ag?.name || tr("历史私聊", "Legacy Chat")}</span>
+                    <span className="m-cell-time-group">
+                      {unread && (
+                        <span
+                          className="m-unread-dot"
+                          aria-label={tr("有未读回复", "Unread reply")}
+                        />
+                      )}
+                      <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
+                    </span>
+                  </div>
+                  {ag && <span className="m-cell-sub">@{ag.name}</span>}
+                </div>
+                <ChevronRightIcon />
+              </button>
+            );
+          })}
+        </div>
+      </MobileBottomSheet>
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { useReducer, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MobileDraft, MobileSession } from "./mobile-session.ts";
 
 export interface DraftSlot {
@@ -8,29 +8,52 @@ export interface DraftSlot {
 
 const empty: MobileDraft = { text: "", attachments: [] };
 
+function hasDraftContent(draft: MobileDraft): boolean {
+  return Boolean(draft.text.trim() || draft.attachments.length > 0);
+}
+
 // The composer can unmount while an upload or a send is pending. Each callback
 // keeps its original slot, and a delayed acknowledgement cannot erase newer edits.
+// Empty metadata-only selections (partner/project without text or files) stay local
+// to the mounted screen and are never persisted across navigation.
 export function useMobileDraft(slot: DraftSlot) {
   // A mounted editor keeps its original destination even when going offline
   // temporarily replaces the workspace bundle with an empty one.
   const [{ cache, key }] = useState(slot);
-  const [, redraw] = useReducer((revision: number) => revision + 1, 0);
-  const draft = cache.get(key) ?? empty;
+  const [localDraft, setLocalDraft] = useState<MobileDraft>(() => cache.get(key) ?? empty);
+  const draft = cache.get(key) ?? localDraft;
+  const draftRef = useRef<MobileDraft>(draft);
+  draftRef.current = draft;
+
+  useEffect(() => () => {
+    const saved = cache.get(key);
+    if (saved && !hasDraftContent(saved)) {
+      cache.delete(key);
+    }
+  }, [cache, key]);
+
   const edit = (changes: Partial<MobileDraft>) => {
-    const next = { ...(cache.get(key) ?? empty), ...changes };
+    const base = cache.get(key) ?? draftRef.current;
+    const next: MobileDraft = {
+      ...base,
+      ...changes,
+      ...(changes.text !== undefined && !("lastPrefilledText" in changes) ? { lastPrefilledText: undefined } : {}),
+    };
+    draftRef.current = next;
+    setLocalDraft(next);
     cache.delete(key);
-    if (next.text || next.attachments.length || next.projectId !== undefined || next.ownerAgentId) {
+    if (hasDraftContent(next)) {
       cache.set(key, next);
     }
-    redraw();
   };
   const clearSubmitted = () => {
     if (cache.get(key) !== draft) return;
     cache.delete(key);
-    redraw();
+    draftRef.current = empty;
+    setLocalDraft(empty);
   };
   const setAttachments = (update: (items: MobileDraft["attachments"]) => MobileDraft["attachments"]) => {
-    edit({ attachments: update((cache.get(key) ?? empty).attachments) });
+    edit({ attachments: update((cache.get(key) ?? draftRef.current).attachments) });
   };
   return { draft, edit, setAttachments, clearSubmitted };
 }

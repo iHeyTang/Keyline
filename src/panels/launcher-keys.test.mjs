@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createImeCompositionGuard } from "../shared/ime-guard.ts";
 import { shouldHandleLauncherKey } from "./launcher-keys.ts";
@@ -51,4 +52,15 @@ test("IME confirmation and one trailing Enter are consumed before launcher actio
     assert.equal(handle(key("Enter", { timeStamp: 130 })), true);
   }
   assert.equal(shouldHandleLauncherKey(key("Enter", { metaKey: true }), createImeCompositionGuard(), false, true), true);
+});
+
+test("Quick Launcher dispatches regular prompts via unified matter_create/matter_instruct and opens Tasks on continue", () => {
+  const launcherSrc = readFileSync(new URL("./Launcher.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(launcherSrc, /invoke[^(]*\("agent_send"/, "Launcher must not call legacy agent_send");
+  assert.doesNotMatch(launcherSrc, /ensureDirectChannelForAgent/, "Launcher must not ensure legacy direct channels");
+  assert.match(launcherSrc, /method:\s*"matter_create"/);
+  assert.match(launcherSrc, /method:\s*"matter_instruct"/);
+  assert.match(launcherSrc, /method:\s*"matter_stop_turn"/);
+  assert.match(launcherSrc, /openDesk\(\{\s*section:\s*"tasks",\s*taskId:\s*activeMatterId/);
+  assert.match(launcherSrc, /extractLauncherMatterTurns/);
 });

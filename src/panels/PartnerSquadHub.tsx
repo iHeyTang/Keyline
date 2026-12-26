@@ -178,20 +178,9 @@ export function PartnerSquadHub({
 
   return (
     <div className="kl-squad-hub">
-      <header className="kl-squad-hub-head">
-        <div>
-          <h1>{tr("伙伴与外部通道", "Partners & Channels")}</h1>
-          <p>{tr("首席搭档统一接单统筹；专精伙伴独享引擎、安全边界与跨项目领域品味。所有工作在「任务」台推进交付。", "Your Chief-of-Staff handles daily intake; Specialists bring dedicated engines, sandboxes, and cross-project craft. All work ships in Tasks.")}</p>
-        </div>
-        <div className="kl-squad-hub-actions">
-          <button type="button" className="kl-squad-btn-secondary" onClick={onDiscoverMarketplace}>
-            {tr("去广场发现", "Discover")}
-          </button>
-          <button type="button" className="kl-squad-btn-primary" onClick={onCreatePartner}>
-            {tr("+ 添加专精伙伴", "+ Add Specialist")}
-          </button>
-        </div>
-      </header>
+      <p className="kl-squad-hub-intro">
+        {tr("首席搭档统一接单统筹；专精伙伴独享引擎、安全边界与跨项目领域品味。所有工作在「任务」台推进交付。", "Your Chief-of-Staff handles daily intake; Specialists bring dedicated engines, sandboxes, and cross-project craft. All work ships in Tasks.")}
+      </p>
 
       {(legacyChatCount > 0 || migrateDoneMsg || migrateError) && (
         <div
@@ -343,9 +332,14 @@ export function PartnerSquadHub({
                     "Your Chief-of-Staff handles everything for now. Add specialists whenever you want another engine, sandbox, or external channel bot.",
                   )}
             </p>
-            <button type="button" className="kl-squad-btn-secondary" onClick={onCreatePartner}>
-              {tr("+ 创建第一位专精伙伴", "+ Create First Specialist")}
-            </button>
+            <div className="kl-squad-empty-actions">
+              <button type="button" className="kl-squad-btn-secondary" onClick={onCreatePartner}>
+                {tr("+ 创建第一位专精伙伴", "+ Create First Specialist")}
+              </button>
+              <button type="button" className="kl-squad-btn-ghost" onClick={onDiscoverMarketplace}>
+                {tr("去广场发现", "Discover")}
+              </button>
+            </div>
           </div>
         ) : (
           <div className="kl-squad-grid">

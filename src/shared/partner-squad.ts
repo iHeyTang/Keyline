@@ -46,7 +46,10 @@ export function isChiefOfStaffAgent(
 ): boolean {
   if (!agent) return false;
   if (agent.isSecretary === true) return true;
-  if (secretaryAgentId && agent.id === secretaryAgentId) return true;
+  const explicitSecId = typeof secretaryAgentId === "string" ? secretaryAgentId.trim() : "";
+  if (explicitSecId) {
+    return agent.id === explicitSecId;
+  }
   if (BUILTIN_CHIEF_IDS.has(agent.id)) return true;
   if (agent.slug && agent.slug.toLowerCase() === "assistant") return true;
   return false;
@@ -99,6 +102,32 @@ export interface IndependentReviewerChoice {
   sameAsOwner: boolean;
 }
 
+const BUILTIN_PROVIDER_ALIASES = new Set(["keyline-ai", "keyline_ai", "builtin", "rt:keyline"]);
+
+function isBuiltinKeylineProviderId(rawId?: string | null): boolean {
+  const clean = typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
+  return !clean || BUILTIN_PROVIDER_ALIASES.has(clean);
+}
+
+function sameEngineProviderId(a?: string | null, b?: string | null): boolean {
+  if (isBuiltinKeylineProviderId(a) && isBuiltinKeylineProviderId(b)) return true;
+  return (a ?? "").trim() === (b ?? "").trim();
+}
+
+function isCandidateProviderAvailable(
+  rawProviderId: string | null | undefined,
+  providers?: readonly CompactProviderLike[],
+): boolean {
+  if (!providers || providers.length === 0) return true;
+  const pid = (rawProviderId || "").trim();
+  if (isBuiltinKeylineProviderId(pid)) {
+    const matchedBuiltin = providers.find((p) => isBuiltinKeylineProviderId(p.id));
+    return matchedBuiltin ? matchedBuiltin.available !== false : true;
+  }
+  const matched = providers.find((p) => p.id.trim() === pid);
+  return Boolean(matched && matched.available !== false);
+}
+
 export function selectSuggestedIndependentReviewer(
   agents: readonly SquadAgentLike[],
   ownerAgentId?: string | null,
@@ -108,9 +137,12 @@ export function selectSuggestedIndependentReviewer(
   const owner = ownerAgentId ? active.find((a) => a.id === ownerAgentId) : undefined;
   const ownerProvider = (owner?.runtimeProviderId || "keyline-ai").trim();
 
-  // 1. Prefer an active specialist running on a different engine
+  // 1. Prefer an active specialist running on a different, available engine
   const altEngineAgent = active.find(
-    (a) => a.id !== ownerAgentId && (a.runtimeProviderId || "keyline-ai").trim() !== ownerProvider,
+    (a) =>
+      a.id !== ownerAgentId
+      && !sameEngineProviderId(a.runtimeProviderId, ownerProvider)
+      && isCandidateProviderAvailable(a.runtimeProviderId, providers),
   );
   if (altEngineAgent) {
     return {
@@ -124,7 +156,7 @@ export function selectSuggestedIndependentReviewer(
 
   // 2. Otherwise prefer another available engine provider (owner persona in clean context on alt engine)
   const altProvider = (providers ?? []).find(
-    (p) => p.available !== false && p.id.trim() && p.id.trim() !== ownerProvider,
+    (p) => p.available !== false && p.id.trim() && !sameEngineProviderId(p.id, ownerProvider),
   );
   if (altProvider) {
     return {
@@ -135,8 +167,10 @@ export function selectSuggestedIndependentReviewer(
     };
   }
 
-  // 3. Otherwise another partner (independent context)
-  const peerAgent = active.find((a) => a.id !== ownerAgentId);
+  // 3. Otherwise another partner with an available provider (independent context)
+  const peerAgent = active.find(
+    (a) => a.id !== ownerAgentId && isCandidateProviderAvailable(a.runtimeProviderId, providers),
+  );
   if (peerAgent) {
     return {
       kind: "agent",

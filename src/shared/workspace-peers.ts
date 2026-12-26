@@ -31,7 +31,7 @@ const reads = new Set([
 ]);
 const writes = new Set([
   "send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed", "channel_mark_viewed",
-  "matter_independent_verify", "matter_review_action", "matter_set_project",
+  "matter_independent_verify", "matter_review_action", "matter_set_project", "agent_set_secretary",
   "workspace_migrate_legacy_chats", "memory_undo_learning_receipt", "workspace_review_settings_set",
 ]);
 const liveEvents = new Set([

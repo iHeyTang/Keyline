@@ -736,3 +736,49 @@ test("lazyExternalMcpProxy exposes and executes external_mcp_list/call without p
   assert.equal(approvals.length, 1, "automated lazy proxy must require approval when connecting to external MCP");
   assert.equal(approvals[0].detail.machineInitiated, true);
 });
+
+test("clampMcpToolOutput redacts secrets even <= 16KB and in unclamped outputs, restricts data/mimeType bypass to images, and caps oversized A2UI payloads", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-clamp-sec-");
+  const taskDir = join(dir, "task");
+  mkdirSync(taskDir, { recursive: true });
+  onCleanup(() => {});
+
+  // 1. Short output (<= 16KB) MUST still redact Bearer, sk-, ghp_, api_key, and explicit redactToken!
+  const grantTok = "grant-token-must-never-leak-999";
+  const smallPayload = {
+    ok: true,
+    note: `Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload, key=sk-proj-secret1234567890, gh=ghp_abcdef12345678901234, tok=${grantTok}`,
+    api_key: "super-secret-api-key-value",
+  };
+  const smallOut = clampMcpToolOutput("custom_small_tool", smallPayload, { taskDir, redactToken: grantTok });
+  const smallText = smallOut.content[0].text;
+  assert.doesNotMatch(smallText, /eyJhbGciOiJIUzI1NiJ9|sk-proj-secret1234567890|ghp_abcdef12345678901234|super-secret-api-key-value|grant-token-must-never-leak-999/);
+  assert.match(smallText, /\[redacted\]/);
+
+  // 2. Unclamped tool outputs (e.g. keyline_generate_image & small A2UI) MUST also be redacted
+  const unclampedOut = clampMcpToolOutput(
+    "keyline_generate_image",
+    { status: "completed", debug: `Bearer leakedtoken1234567890 ${grantTok}` },
+    { taskDir, redactToken: grantTok },
+  );
+  assert.doesNotMatch(unclampedOut.content[0].text, /leakedtoken1234567890|grant-token-must-never-leak-999/);
+
+  // 3. { data, mimeType } bypass is restricted strictly to image/*
+  const bigPlainData = { mimeType: "text/plain", data: "T".repeat(25_000) };
+  const clampedPlain = clampMcpToolOutput("generic_fetch", bigPlainData, { taskDir });
+  assert.ok(clampedPlain.content[0].text.length <= MAX_MCP_TEXT_CHARS, "non-image { data, mimeType } must be clamped");
+  assert.match(clampedPlain.content[0].text, /\[Output truncated:/);
+
+  const bigImageData = { mimeType: "image/png", data: "I".repeat(25_000) };
+  const unclampedImage = clampMcpToolOutput("generic_fetch", bigImageData, { taskDir });
+  assert.equal(unclampedImage.content[0].text, JSON.stringify(bigImageData), "image/* { data, mimeType } still bypasses clamping");
+
+  // 4. Oversized A2UI / surfaceId / embedSnippet payload (> 65,536 chars) MUST be clamped & spilled to disk
+  const hugeA2ui = {
+    surfaceId: "surf-huge",
+    a2ui: { components: [{ id: "root", text: "A".repeat(75_000) }] },
+  };
+  const clampedA2ui = clampMcpToolOutput("keyline_run_tool", hugeA2ui, { taskDir });
+  assert.ok(clampedA2ui.content[0].text.length <= MAX_MCP_TEXT_CHARS, "oversized A2UI payload (> 64KB) must be clamped");
+  assert.match(clampedA2ui.content[0].text, /\[Output truncated:/);
+});

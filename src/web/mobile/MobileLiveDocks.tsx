@@ -23,9 +23,10 @@ import {
   supportsWakeupManualCheck,
   type WakeupWatchCheckNowResponse,
 } from "../../shared/wakeup-watch-presentation.ts";
+import { MobileBottomSheet } from "./MobilePrimitives.tsx";
 
 /* ============================================================================
-   1. Mobile Composer Queue Tray (Interactive Follow-up Queue)
+   1. Mobile Composer Queue Tray (1-Line Sticky Bar + Bottom Sheet)
    ============================================================================ */
 
 export const MobileQueueTray = memo(function MobileQueueTray({
@@ -48,12 +49,12 @@ export const MobileQueueTray = memo(function MobileQueueTray({
   onDownloadArtifact?: (art: Artifact) => void;
 }) {
   const { tr } = useI18n();
-  const [collapsed, setCollapsed] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    if (items.length <= 1 && collapsed) setCollapsed(false);
-  }, [items.length, collapsed]);
+    if (items.length === 0) setSheetOpen(false);
+  }, [items.length]);
 
   useEffect(() => {
     setExpandedIds((prev) => {
@@ -73,42 +74,39 @@ export const MobileQueueTray = memo(function MobileQueueTray({
   const isMulti = items.length > 1;
   const allSynthetic = items.every((item) => item.isSynthetic);
   const isAnyBusy = Boolean(busyTaskId);
+  const firstSummary = items[0]?.displaySummary ?? "";
+  const sheetSubtitle = allSynthetic
+    ? tr("本轮结束后自动续跑", "Auto-resumes after current turn")
+    : tr("当前轮次结束后按顺序自动执行", "Runs in order after current turn");
 
   return (
-    <section className="m-queue-dock" aria-label={tr("待发队列", "Queued follow-ups")}>
-      <div className="m-queue-dock-head">
+    <>
+      <section className="m-queue-dock" aria-label={tr("待发队列", "Queued follow-ups")}>
         <button
           type="button"
-          className="m-queue-dock-head-btn"
-          aria-expanded={!collapsed}
-          onClick={() => isMulti && setCollapsed((prev) => !prev)}
-          disabled={!isMulti}
+          className="m-dock-status-bar"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
         >
           <span className="m-queue-dock-title">
             {tr("待发队列 ({n})", "Queued ({n})", { n: items.length })}
           </span>
-          <span className="m-queue-dock-hint">
-            {collapsed
-              ? tr("下一条：{summary}", "Next: {summary}", { summary: items[0]!.displaySummary })
-              : allSynthetic
-                ? tr("本轮结束后自动续跑", "Auto-resumes after turn")
-                : tr("当前轮次结束后自动执行", "Runs after current turn")}
+          {firstSummary && <span className="m-queue-dock-hint">{firstSummary}</span>}
+          <span className="m-dock-bar-action">
+            <span>{tr("管理", "Manage")}</span>
+            <span className="m-sys-notice-chev" aria-hidden="true">›</span>
           </span>
         </button>
-        {isMulti && (
-          <button
-            type="button"
-            className="m-dock-link-btn"
-            aria-expanded={!collapsed}
-            onClick={() => setCollapsed((prev) => !prev)}
-          >
-            {collapsed ? tr("展开", "Expand") : tr("收起", "Collapse")}
-          </button>
-        )}
-      </div>
+      </section>
 
-      {(!isMulti || !collapsed) && (
-        <div className="m-queue-dock-list" role="list">
+      <MobileBottomSheet
+        open={sheetOpen}
+        title={tr("待发队列 ({n})", "Queued Follow-ups ({n})", { n: items.length })}
+        subtitle={sheetSubtitle}
+        onClose={() => setSheetOpen(false)}
+      >
+        <div className="m-queue-dock-list is-sheet" role="list">
           {items.map((item, idx) => {
             const isBusy = busyTaskId === item.taskId;
             const isExpanded = Boolean(expandedIds[item.taskId]);
@@ -186,11 +184,11 @@ export const MobileQueueTray = memo(function MobileQueueTray({
                 )}
 
                 {(onPrioritize || (onEditItem && item.canRestoreToComposer) || onCancel) && (
-                  <div className="m-queue-dock-actions">
+                  <div className="m-queue-dock-actions is-sheet">
                     {onPrioritize && (
                       <button
                         type="button"
-                        className="m-dock-chip-btn is-accent"
+                        className="m-dock-chip-btn is-accent is-sheet"
                         disabled={!workstationOnline || isAnyBusy}
                         onClick={() => { void onPrioritize(item.taskId); }}
                       >
@@ -204,9 +202,12 @@ export const MobileQueueTray = memo(function MobileQueueTray({
                     {onEditItem && item.canRestoreToComposer && (
                       <button
                         type="button"
-                        className="m-dock-chip-btn"
+                        className="m-dock-chip-btn is-sheet"
                         disabled={!workstationOnline || isAnyBusy}
-                        onClick={() => { void onEditItem(item); }}
+                        onClick={() => {
+                          setSheetOpen(false);
+                          void onEditItem(item);
+                        }}
                       >
                         {tr("回填编辑", "Edit")}
                       </button>
@@ -214,7 +215,7 @@ export const MobileQueueTray = memo(function MobileQueueTray({
                     {onCancel && (
                       <button
                         type="button"
-                        className="m-dock-chip-btn is-danger"
+                        className="m-dock-chip-btn is-danger is-sheet"
                         disabled={!workstationOnline || isAnyBusy}
                         onClick={() => { void onCancel(item.taskId); }}
                       >
@@ -227,13 +228,13 @@ export const MobileQueueTray = memo(function MobileQueueTray({
             );
           })}
         </div>
-      )}
-    </section>
+      </MobileBottomSheet>
+    </>
   );
 });
 
 /* ============================================================================
-   2. Mobile Active Async Command Dock
+   2. Mobile Active Async Command Dock (1-Line Sticky Bar + Tall Live-Log Sheet)
    ============================================================================ */
 
 export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
@@ -250,7 +251,7 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
   onCancelCommand?: (jobId: string) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
-  const [expanded, setExpanded] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [cancellingIds, setCancellingIds] = useState<Record<string, boolean>>({});
   const [detailsByJob, setDetailsByJob] = useState<Record<string, AsyncCommandInspectSnapshot>>({});
@@ -263,7 +264,7 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
 
   useEffect(() => {
     if (commands.length === 0) {
-      setExpanded(false);
+      setSheetOpen(false);
       return;
     }
     setNowMs(Date.now());
@@ -301,13 +302,13 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
   }, [commands, onFetchStatus, workstationOnline]);
 
   useEffect(() => {
-    if (!expanded || !workstationOnline || commands.length === 0 || !onFetchStatus) return;
+    if (!sheetOpen || !workstationOnline || commands.length === 0 || !onFetchStatus) return;
     void refreshDetails();
     const timer = window.setInterval(() => {
       void refreshDetails();
     }, 3_000);
     return () => window.clearInterval(timer);
-  }, [expanded, workstationOnline, activeJobIdsKey, commands.length, onFetchStatus, refreshDetails]);
+  }, [sheetOpen, workstationOnline, activeJobIdsKey, commands.length, onFetchStatus, refreshDetails]);
 
   const handleCancel = useCallback(async (jobId: string) => {
     if (!onCancelCommand || cancellingIds[jobId]) return;
@@ -326,56 +327,40 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
   if (commands.length === 0) return null;
 
   const summary = buildAsyncCommandDockSummary(commands, partnerName);
-  const singleCommand = commands.length === 1 ? commands[0] : undefined;
   const elapsedLabel = formatAsyncElapsed(nowMs - summary.oldestStartedAt);
 
   return (
-    <section
-      className="m-live-dock is-async-cmd"
-      data-expanded={expanded || undefined}
-      role="status"
-      aria-label={tr("后台异步命令执行状态", "Background async command status")}
-    >
-      <div className="m-live-dock-bar">
+    <>
+      <section
+        className="m-live-dock is-async-cmd"
+        role="status"
+        aria-label={tr("后台异步命令执行状态", "Background async command status")}
+      >
         <button
           type="button"
-          className="m-live-dock-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((open) => !open)}
+          className="m-dock-status-bar"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
         >
           <span className="m-live-dot is-busy" aria-hidden="true" />
-          <div className="m-live-dock-copy">
-            <span className="m-live-dock-headline">{summary.headline}</span>
-            <span className="m-live-dock-sub">
-              {summary.wakeBadge} · {tr("已运行 {elapsed}", "Running {elapsed}", { elapsed: elapsedLabel })}
-            </span>
-          </div>
+          <span className="m-live-dock-headline">{summary.headline}</span>
+          <span className="m-live-dock-elapsed">{elapsedLabel}</span>
+          <span className="m-dock-bar-action">
+            <span>{tr("查看日志", "Logs")}</span>
+            <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+          </span>
         </button>
+      </section>
 
-        <div className="m-live-dock-bar-actions">
-          <button
-            type="button"
-            className="m-dock-link-btn"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((open) => !open)}
-          >
-            {expanded ? tr("收起", "Hide") : tr("详情", "Details")}
-          </button>
-          {singleCommand && onCancelCommand && (
-            <button
-              type="button"
-              className="m-dock-chip-btn is-danger"
-              disabled={!workstationOnline || Boolean(cancellingIds[singleCommand.jobId])}
-              onClick={() => { void handleCancel(singleCommand.jobId); }}
-            >
-              {cancellingIds[singleCommand.jobId] ? tr("取消中…", "Cancelling…") : tr("取消", "Cancel")}
-            </button>
-          )}
-        </div>
-      </div>
-
-      {expanded && (
-        <div className="m-live-dock-drawer">
+      <MobileBottomSheet
+        open={sheetOpen}
+        tall
+        title={tr("后台命令运行中", "Running Background Commands")}
+        subtitle={`${summary.wakeBadge} · ${tr("已运行 {elapsed}", "Running {elapsed}", { elapsed: elapsedLabel })}`}
+        onClose={() => setSheetOpen(false)}
+      >
+        <div className="m-live-dock-sheet-list">
           {commands.map((cmd) => {
             const detail = detailsByJob[cmd.jobId];
             const itemElapsed = formatAsyncElapsed(nowMs - cmd.startedAt);
@@ -403,46 +388,47 @@ export const MobileAsyncCommandDock = memo(function MobileAsyncCommandDock({
                   <span className="m-live-dock-item-meta">
                     {tr("输出 {size}", "Output {size}", { size: formatAsyncByteSize(outputBytes) })}
                   </span>
-                  <div className="m-live-dock-bar-actions">
-                    {onFetchStatus && (
-                      <button
-                        type="button"
-                        className="m-dock-link-btn"
-                        disabled={!workstationOnline || loadingDetails}
-                        onClick={() => { void refreshDetails(); }}
-                      >
-                        {loadingDetails ? tr("刷新中…", "Refreshing…") : tr("刷新日志", "Refresh log")}
-                      </button>
-                    )}
-                    {commands.length > 1 && onCancelCommand && (
-                      <button
-                        type="button"
-                        className="m-dock-chip-btn is-danger"
-                        disabled={!workstationOnline || isCancelling}
-                        onClick={() => { void handleCancel(cmd.jobId); }}
-                      >
-                        {isCancelling ? tr("取消中…", "Cancelling…") : tr("取消", "Cancel")}
-                      </button>
-                    )}
-                  </div>
                 </div>
 
-                <pre className="m-live-dock-log">
+                <pre className="m-live-dock-log is-sheet">
                   {tailOutput || (loadingDetails
                     ? tr("正在读取实时输出…", "Loading live output…")
                     : tr("暂未产生输出，仍在宿主后台运行…", "No output yet; still running in background…"))}
                 </pre>
+
+                <div className="m-queue-dock-actions is-sheet">
+                  {onFetchStatus && (
+                    <button
+                      type="button"
+                      className="m-dock-chip-btn is-sheet"
+                      disabled={!workstationOnline || loadingDetails}
+                      onClick={() => { void refreshDetails(); }}
+                    >
+                      {loadingDetails ? tr("刷新中…", "Refreshing…") : tr("刷新日志", "Refresh log")}
+                    </button>
+                  )}
+                  {onCancelCommand && (
+                    <button
+                      type="button"
+                      className="m-dock-chip-btn is-danger is-sheet"
+                      disabled={!workstationOnline || isCancelling}
+                      onClick={() => { void handleCancel(cmd.jobId); }}
+                    >
+                      {isCancelling ? tr("取消中…", "Cancelling…") : tr("终止后台命令", "Cancel Command")}
+                    </button>
+                  )}
+                </div>
               </div>
             );
           })}
         </div>
-      )}
-    </section>
+      </MobileBottomSheet>
+    </>
   );
 });
 
 /* ============================================================================
-   3. Mobile Active Wakeup Watch Dock
+   3. Mobile Active Wakeup Watch Dock (1-Line Sticky Bar + Bottom Sheet)
    ============================================================================ */
 
 export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
@@ -465,7 +451,7 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
     () => watches.filter((w) => w.status === "active"),
     [watches],
   );
-  const [expanded, setExpanded] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyCheck, setBusyCheck] = useState<Record<string, boolean>>({});
   const [busyTrigger, setBusyTrigger] = useState<Record<string, boolean>>({});
@@ -474,7 +460,7 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
 
   useEffect(() => {
     if (activeWatches.length === 0) {
-      setExpanded(false);
+      setSheetOpen(false);
       return;
     }
     setNowMs(Date.now());
@@ -530,7 +516,6 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
   if (activeWatches.length === 0) return null;
 
   const summary = buildWakeupWatchDockSummary(activeWatches, partnerName);
-  const singleWatch = activeWatches.length === 1 ? activeWatches[0] : undefined;
   const nextLabel = summary.soonestNextCheckAt
     ? formatWakeupNextCheckLabel(summary.soonestNextCheckAt, nowMs)
     : tr("已等待 {duration}", "Waited {duration}", {
@@ -538,52 +523,36 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
       });
 
   return (
-    <section
-      className="m-live-dock is-wakeup-watch"
-      data-expanded={expanded || undefined}
-      role="status"
-      aria-label={tr("长周期异步唤醒监听状态", "Long-running async wakeup watch status")}
-    >
-      <div className="m-live-dock-bar">
+    <>
+      <section
+        className="m-live-dock is-wakeup-watch"
+        role="status"
+        aria-label={tr("长周期异步唤醒监听状态", "Long-running async wakeup watch status")}
+      >
         <button
           type="button"
-          className="m-live-dock-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((open) => !open)}
+          className="m-dock-status-bar"
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
+          onClick={() => setSheetOpen(true)}
         >
           <span className="m-live-dot is-warn" aria-hidden="true" />
-          <div className="m-live-dock-copy">
-            <span className="m-live-dock-headline">{summary.headline}</span>
-            <span className="m-live-dock-sub">
-              {summary.modeChip} · {nextLabel}
-            </span>
-          </div>
+          <span className="m-live-dock-headline">{summary.headline}</span>
+          <span className="m-live-dock-elapsed">{nextLabel}</span>
+          <span className="m-dock-bar-action">
+            <span>{tr("管理", "Manage")}</span>
+            <span className="m-sys-notice-chev" aria-hidden="true">›</span>
+          </span>
         </button>
+      </section>
 
-        <div className="m-live-dock-bar-actions">
-          {singleWatch && supportsWakeupManualCheck(singleWatch.kind) && onCheckWatchNow && (
-            <button
-              type="button"
-              className="m-dock-chip-btn is-accent"
-              disabled={!workstationOnline || Boolean(busyCheck[singleWatch.watchId])}
-              onClick={() => { void handleCheckNow(singleWatch.watchId); }}
-            >
-              {busyCheck[singleWatch.watchId] ? tr("检测中…", "Checking…") : tr("立即检测", "Check")}
-            </button>
-          )}
-          <button
-            type="button"
-            className="m-dock-link-btn"
-            aria-expanded={expanded}
-            onClick={() => setExpanded((open) => !open)}
-          >
-            {expanded ? tr("收起", "Hide") : tr("详情", "Details")}
-          </button>
-        </div>
-      </div>
-
-      {expanded && (
-        <div className="m-live-dock-drawer">
+      <MobileBottomSheet
+        open={sheetOpen}
+        title={tr("监听等待中", "Active Wakeup Watches")}
+        subtitle={`${summary.modeChip} · ${nextLabel}`}
+        onClose={() => setSheetOpen(false)}
+      >
+        <div className="m-live-dock-sheet-list">
           {activeWatches.map((w) => {
             const kindLabel = formatWakeupKindShortLabel(w.kind);
             const itemNext = formatWakeupNextCheckLabel(w.nextCheckAt, nowMs);
@@ -621,11 +590,11 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                   <pre className="m-live-dock-log">{w.lastOutputPreview}</pre>
                 )}
 
-                <div className="m-queue-dock-actions">
+                <div className="m-queue-dock-actions is-sheet">
                   {canCheck && (
                     <button
                       type="button"
-                      className="m-dock-chip-btn is-accent"
+                      className="m-dock-chip-btn is-accent is-sheet"
                       disabled={!workstationOnline || Boolean(busyCheck[w.watchId])}
                       onClick={() => { void handleCheckNow(w.watchId); }}
                     >
@@ -635,7 +604,7 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                   {onTriggerWatchNow && (
                     <button
                       type="button"
-                      className="m-dock-chip-btn"
+                      className="m-dock-chip-btn is-sheet"
                       disabled={!workstationOnline || Boolean(busyTrigger[w.watchId])}
                       onClick={() => { void handleTriggerNow(w.watchId); }}
                     >
@@ -645,7 +614,7 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
                   {onCancelWatch && (
                     <button
                       type="button"
-                      className="m-dock-chip-btn is-danger"
+                      className="m-dock-chip-btn is-danger is-sheet"
                       disabled={!workstationOnline || Boolean(busyCancel[w.watchId])}
                       onClick={() => { void handleCancel(w.watchId); }}
                     >
@@ -657,7 +626,7 @@ export const MobileWakeupWatchDock = memo(function MobileWakeupWatchDock({
             );
           })}
         </div>
-      )}
-    </section>
+      </MobileBottomSheet>
+    </>
   );
 });

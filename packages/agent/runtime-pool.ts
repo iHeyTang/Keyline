@@ -723,8 +723,14 @@ export class RuntimePoolScheduler {
     const effectivePrimaryModel = params.primaryModel?.trim()
       || (typeof bound?.config?.model === "string" && bound.config.model.trim())
       || undefined;
+    const matchesBoundEngine = (provider: RuntimeProviderRecord): boolean => Boolean(
+      bound && (provider.id === bound.id || (boundKey && runtimeEngineKey(provider) === boundKey)),
+    );
     const primaryHealthGetter = params.getHealth
-      ? (provider: RuntimeProviderRecord) => params.getHealth!(provider, effectivePrimaryModel)
+      ? (provider: RuntimeProviderRecord) => params.getHealth!(
+          provider,
+          matchesBoundEngine(provider) ? effectivePrimaryModel : undefined,
+        )
       : undefined;
     const matchedRule = bound && boundKey
       ? matchFailoverRule(policy, effectivePrimaryModel, boundKey)
@@ -736,7 +742,7 @@ export class RuntimePoolScheduler {
         ...resolved,
         targets: resolved.chain.map((provider) => ({
           provider,
-          ...(effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
+          ...(matchesBoundEngine(provider) && effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
           isBackup: false,
         })),
       };
@@ -826,7 +832,7 @@ export class RuntimePoolScheduler {
       });
       const overrideTargets: RuntimeExecutionTarget[] = overrideResolved.chain.map((provider) => ({
         provider,
-        ...(provider.id === bound.id && effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
+        ...(matchesBoundEngine(provider) && effectivePrimaryModel ? { model: effectivePrimaryModel } : {}),
         isBackup: false,
       }));
       const seen = new Set(overrideTargets.map((t) => `${t.provider.id}::${(t.model ?? "").toLowerCase()}`));

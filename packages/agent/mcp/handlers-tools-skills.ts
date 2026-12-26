@@ -1065,7 +1065,8 @@ export async function handleToolsAndSkillsMcpTool(
       case "skill_list": {
         const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
         const selfSkills = new Set(latestAgent.skillIds);
-        const explicitSkills = new Set(grant.explicitSkillIds ?? []);
+        const isOwnerTrust = (grant.externalTrustScope ?? "owner") === "owner";
+        const explicitSkills = isOwnerTrust ? new Set(grant.explicitSkillIds ?? []) : new Set<string>();
         const isAdmin = Boolean(latestAgent.mcpPolicy.partnerAdmin);
         const isChiefOrAdmin = Boolean(
           latestAgent.isSecretary
@@ -1151,7 +1152,7 @@ export async function handleToolsAndSkillsMcpTool(
             || latestAgent.id === "agent:coordinator"
             || latestAgent.mcpPolicy.partnerAdmin,
           );
-          const explicitlyInvoked = Boolean(grant.explicitSkillIds?.includes(id));
+          const explicitlyInvoked = owner && Boolean(grant.explicitSkillIds?.includes(id));
           if (!isChiefOrAdmin && !latestAgent.skillIds.includes(id) && !explicitlyInvoked) {
             throw new Error(`当前专精伙伴「${latestAgent.name}」未授权使用自定义技能「${id}」。如需调用，请在伙伴配置中绑定该技能或交由首席搭档处理。`);
           }

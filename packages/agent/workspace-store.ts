@@ -2001,12 +2001,14 @@ export class WorkspaceStore {
       ? this.db.prepare(`SELECT * FROM channels
           WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ? AND org_id = ?
             AND parent_task_id IS NULL
+            AND substr(id, 1, 4) != 'ext:'
             AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
             AND substr(id, 1, 9) != 'sidechat:'
           ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id, agent.orgId)
       : this.db.prepare(`SELECT * FROM channels
           WHERE kind = 'direct' AND archived = 0 AND primary_agent_id = ?
             AND parent_task_id IS NULL
+            AND substr(id, 1, 4) != 'ext:'
             AND substr(id, 1, 12) != 'channel:sec:' AND substr(id, 1, 14) != 'channel:topic:'
             AND substr(id, 1, 9) != 'sidechat:'
           ORDER BY last_activity_at DESC LIMIT 1`).get(agent.id)) as ChannelRow | undefined;
@@ -2261,11 +2263,45 @@ export class WorkspaceStore {
     const id = assertId(agentId, "总秘书伙伴标识");
     const target = this.getAgent(id);
     if (target.archived) throw new Error("已归档的伙伴不能设为总秘书。");
-    this.db.prepare(
-      "UPDATE agents SET is_secretary = 0, updated_at = ? WHERE is_secretary = 1 AND id != ? AND COALESCE(org_id, '') = COALESCE(?, '')",
-    ).run(at, id, target.orgId ?? null);
-    this.db.prepare("UPDATE agents SET is_secretary = 1, updated_at = ? WHERE id = ?").run(at, id);
-    this.syncSecretaryChannels(id, at, target.orgId);
+    const targetOrgScope = target.orgId ?? null;
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const prevSecretaries = this.db.prepare(
+        "SELECT id FROM agents WHERE is_secretary = 1 AND id != ? AND COALESCE(org_id, '') = COALESCE(?, '')",
+      ).all(id, targetOrgScope) as Array<{ id: string }>;
+      const prevSecretaryIds = new Set(prevSecretaries.map((r) => r.id));
+
+      this.db.prepare(
+        "UPDATE agents SET is_secretary = 0, updated_at = ? WHERE is_secretary = 1 AND id != ? AND COALESCE(org_id, '') = COALESCE(?, '')",
+      ).run(at, id, targetOrgScope);
+
+      const nextMcpPolicy = normalizeMcpPolicy(
+        {
+          ...target.mcpPolicy,
+          partnerAdmin: true,
+        },
+        true,
+      );
+      this.db.prepare(
+        "UPDATE agents SET is_secretary = 1, mcp_policy_json = ?, updated_at = ? WHERE id = ?",
+      ).run(JSON.stringify(nextMcpPolicy), at, id);
+
+      this.syncSecretaryChannels(id, at, target.orgId);
+
+      const currentRouting = this.getQuickActionRouting(targetOrgScope);
+      if (!currentRouting.defaultAgentId || prevSecretaryIds.has(currentRouting.defaultAgentId)) {
+        this.setQuickActionRouting({ defaultAgentId: id }, targetOrgScope, at);
+      }
+
+      this.db.exec("COMMIT");
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback failure if transaction was already closed
+      }
+      throw error;
+    }
     return this.getAgent(id);
   }
 

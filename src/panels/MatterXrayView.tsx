@@ -12,7 +12,7 @@ import {
   memo, useCallback, useContext, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
@@ -650,6 +650,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   sideChatRevealRequest,
   onConsumeSideChatReveal,
   browserOccluded = false,
+  workstationOffline = false,
   tools = [],
   workspaceOrgId,
   controlledCompanionTool,
@@ -758,6 +759,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   sideChatRevealRequest?: { channelId: string; approvalId?: string; nonce: number } | null;
   onConsumeSideChatReveal?: () => void;
   browserOccluded?: boolean;
+  workstationOffline?: boolean;
   tools?: readonly ToolRegistryRecord[];
   workspaceOrgId?: string;
   controlledCompanionTool?: ConversationSidebarToolHandoff | null;
@@ -2439,17 +2441,46 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const threadRows = useMemo(
-    () => matterTurns && matterId
-      ? matterThreadRows(
-          interleavedThreadItems,
-          matterTurns.presentations,
-          matterId,
-          includeRootTurn,
-          autonomousWork,
-          collapsedAutonomousChainSet,
-        )
-      : [],
-    [interleavedThreadItems, matterTurns, matterId, includeRootTurn, autonomousWork, collapsedAutonomousChainSet],
+    () => {
+      if (!matterTurns || !matterId) return [];
+      const rows = matterThreadRows(
+        interleavedThreadItems,
+        matterTurns.presentations,
+        matterId,
+        includeRootTurn,
+        autonomousWork,
+        collapsedAutonomousChainSet,
+      );
+      if (!canFoldQuietParallelSquad || squadProcessExpanded) return rows;
+      const subtaskIdSet = new Set(subtasks.map((s) => s.id));
+      return rows.filter((row) => {
+        if (row.item.kind !== "entry" || row.item.entry.kind !== "timeline") return true;
+        const entry = row.item.entry;
+        const ev = entry.item;
+        if (ev.kind !== "subtask_event") return true;
+        const presentation = matterTurns.presentations.get(entry.id);
+        if (!presentation || presentation.kind !== "agent_message" || presentation.turnKind === "review") return true;
+        const turnStatus = presentation.taskStatus;
+        if (turnStatus === "failed" || turnStatus === "stopped" || turnStatus === "interrupted") return true;
+        const linkedApprovals = entryApprovalsById.get(entry.id);
+        if (linkedApprovals?.some((a) => a.status === "pending")) return true;
+        const isFoldable = !ev.taskId || foldableSubtaskIds.has(ev.taskId) || !subtaskIdSet.has(ev.taskId);
+        return !isFoldable;
+      });
+    },
+    [
+      interleavedThreadItems,
+      matterTurns,
+      matterId,
+      includeRootTurn,
+      autonomousWork,
+      collapsedAutonomousChainSet,
+      canFoldQuietParallelSquad,
+      squadProcessExpanded,
+      subtasks,
+      entryApprovalsById,
+      foldableSubtaskIds,
+    ],
   );
 
   // In-stream multi-select mode for conversation sharing
@@ -3068,7 +3099,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
   const activeRunningTurnCount = (matter.task.status === "running" ? 1 : 0) + runningFollowupCount + runningSubtaskTurnCount;
   const hasParallelActiveTurns = activeRunningTurnCount >= 2;
-  const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && (
+  const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && pendingDecisions.length === 0 && (
     matter.task.status === "queued"
     || queuedSubtaskTurnCount > 0
     || (xray?.timeline ?? []).some(
@@ -3699,23 +3730,29 @@ export const MatterXrayView = memo(function MatterXrayView({
                         {tr("重试", "Retry")}
                       </Button>
                     )}
-                    {sub.status !== "running" && activePartnerChoices.length > 1 && (
-                      <select
-                        aria-label={tr("改派伙伴", "Reassign partner")}
-                        disabled={subtaskActionBusy === sub.id}
-                        value={sub.assigneeAgentId ?? ""}
-                        style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
-                        onChange={(e) => {
-                          if (e.target.value && e.target.value !== sub.assigneeAgentId) {
-                            void handleReassignSubtask(sub.id, e.target.value);
-                          }
-                        }}
-                      >
-                        {activePartnerChoices.map((ag) => (
-                          <option key={ag.id} value={ag.id}>{tr("改派：{name}", "Reassign: {name}", { name: ag.name })}</option>
-                        ))}
-                      </select>
-                    )}
+                    {sub.status !== "running" && activePartnerChoices.length > 1 && (() => {
+                      const currentAssignee = activePartnerChoices.find((ag) => ag.id === sub.assigneeAgentId);
+                      return (
+                        <CapsuleSelect
+                          variant="compact"
+                          aria-label={tr("改派伙伴", "Reassign partner")}
+                          disabled={subtaskActionBusy === sub.id}
+                          selectedLabel={currentAssignee
+                            ? tr("改派：{name}", "Reassign: {name}", { name: currentAssignee.name })
+                            : tr("改派伙伴", "Reassign partner")}
+                          value={sub.assigneeAgentId ?? ""}
+                          onChange={(e) => {
+                            if (e.target.value && e.target.value !== sub.assigneeAgentId) {
+                              void handleReassignSubtask(sub.id, e.target.value);
+                            }
+                          }}
+                        >
+                          {activePartnerChoices.map((ag) => (
+                            <option key={ag.id} value={ag.id}>{ag.name}</option>
+                          ))}
+                        </CapsuleSelect>
+                      );
+                    })()}
                     {sub.status !== "running" && (
                       <Button
                         variant="text"
@@ -3746,17 +3783,23 @@ export const MatterXrayView = memo(function MatterXrayView({
               onChange={(e) => setNewSubtaskTitle(e.target.value)}
             />
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-              <select
-                aria-label={tr("指派伙伴", "Assign partner")}
-                value={newSubtaskAgentId}
-                style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
-                onChange={(e) => setNewSubtaskAgentId(e.target.value)}
-              >
-                <option value="">{tr("默认由负责人承接", "Default to lead partner")}</option>
-                {activePartnerChoices.map((ag) => (
-                  <option key={ag.id} value={ag.id}>{ag.name}</option>
-                ))}
-              </select>
+              {(() => {
+                const picked = activePartnerChoices.find((ag) => ag.id === newSubtaskAgentId);
+                return (
+                  <CapsuleSelect
+                    variant="compact"
+                    aria-label={tr("指派伙伴", "Assign partner")}
+                    selectedLabel={picked ? picked.name : tr("默认由负责人承接", "Default to lead partner")}
+                    value={newSubtaskAgentId}
+                    onChange={(e) => setNewSubtaskAgentId(e.target.value)}
+                  >
+                    <option value="">{tr("默认由负责人承接", "Default to lead partner")}</option>
+                    {activePartnerChoices.map((ag) => (
+                      <option key={ag.id} value={ag.id}>{ag.name}</option>
+                    ))}
+                  </CapsuleSelect>
+                );
+              })()}
               <div style={{ display: "inline-flex", gap: 6 }}>
                 <Button variant="text" size="small" onClick={() => setAddingSubtask(false)}>{tr("取消", "Cancel")}</Button>
                 <Button
@@ -4749,25 +4792,20 @@ export const MatterXrayView = memo(function MatterXrayView({
             const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
             const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
             const linkedApprovals = entryApprovalsById.get(entry.id);
-            const hasPendingSubtaskApproval = Boolean(linkedApprovals?.some((a) => a.status === "pending"));
-            // Quiet parallel folding: when 2+ foldable non-review collaborator subtasks exist and the user
-            // hasn't expanded the squad progress card, fold intermediate collaborator noise out of the main
-            // stream, while NEVER hiding failed/interrupted/stopped subtasks or subtasks with pending approvals.
-            const isSubtaskFoldable = !isTurnIncompleteTerminal
-              && !hasPendingSubtaskApproval
-              && (!ev.taskId || foldableSubtaskIds.has(ev.taskId) || !subtasks.some((s) => s.id === ev.taskId));
-            if (isSubtaskOrReviewTurn && !isReviewTurn && canFoldQuietParallelSquad && !squadProcessExpanded && isSubtaskFoldable) {
-              return null;
-            }
             const metaReviewId = typeof ev.metadata?.reviewId === "string" && ev.metadata.reviewId.trim()
               ? ev.metadata.reviewId.trim()
               : (ev.id.startsWith("review:") ? ev.id.slice("review:".length) : undefined);
-            const metaRound = typeof ev.metadata?.round === "number" ? ev.metadata.round : undefined;
+            const metaRound = typeof ev.metadata?.reviewRound === "number"
+              ? ev.metadata.reviewRound
+              : (typeof ev.metadata?.round === "number" ? ev.metadata.round : undefined);
+            const metaReviewTaskId = typeof ev.metadata?.parentTaskId === "string" && ev.metadata.parentTaskId.trim()
+              ? ev.metadata.parentTaskId.trim()
+              : ev.taskId;
             const matchingReviewRecord = isReviewTurn
               ? matchReviewForTimelineItem(allMatterReviews, {
                   reviewId: metaReviewId,
                   runId: linkedRunSummary?.runId,
-                  taskId: ev.taskId,
+                  taskId: metaReviewTaskId,
                   reviewerAgentId: ev.fromAgentId,
                   round: metaRound,
                 })
@@ -5147,8 +5185,12 @@ export const MatterXrayView = memo(function MatterXrayView({
             agentsById={agentsById}
             providersById={providersById}
             expanded={squadProcessExpanded}
-            showRowsWhenExpanded={false}
+            showRowsWhenExpanded={true}
             onToggleExpand={() => setSquadProcessExpanded((v) => !v)}
+            onSelectSubtask={(subtaskId) => {
+              setSquadProcessExpanded(true);
+              setHistoryTarget({ matterId: matter.task.id, taskId: subtaskId, kind: "turn" });
+            }}
           />
         )}
         {learningReceipts.length > 0 && (
@@ -6030,7 +6072,12 @@ export const MatterXrayView = memo(function MatterXrayView({
             hasMultiTurnHistory={hasMultiTurnHistory}
             onPatchLedger={handlePatchLedger}
             onReconcileFromHistory={handleReconcileLedger}
-            onJumpToTurn={(taskId) => setHistoryTarget({ matterId: matter.task.id, taskId, kind: "turn" })}
+            onJumpToTurn={(taskId) => {
+              if (foldableSubtaskIds.has(taskId)) {
+                setSquadProcessExpanded(true);
+              }
+              setHistoryTarget({ matterId: matter.task.id, taskId, kind: "turn" });
+            }}
             onContinueItem={handleContinueLedgerItem}
             onSplitItem={onOpenNewTask ? handleSplitLedgerItemToNewTask : undefined}
             onSplitDrift={onOpenNewTask ? handleSplitDriftToNewTask : undefined}
@@ -6424,16 +6471,43 @@ export const MatterXrayView = memo(function MatterXrayView({
               ) : null}
               extraActions={(
                 <>
-                  {matterId && !embedded && (
-                    <IndependentVerifyButton
-                      matterId={matterId}
-                      ownerAgentId={matter.ownerAgentId}
-                      agents={agents}
-                      providers={runtimeProviders}
-                      busy={isActiveMatter}
-                      onTriggerVerify={handleTriggerIndependentVerify}
-                    />
-                  )}
+                  {matterId && !embedded && (() => {
+                    const hasAnyDeliverableOrReply = Boolean(
+                      matter.task.result?.text?.trim()
+                      || matter.task.status === "completed"
+                      || matter.latestDeliverable
+                      || (xray?.artifacts?.length ?? 0) > 0
+                      || matter.artifactCount > 0
+                      || (xray?.documents?.length ?? 0) > 0
+                      || Object.values(runsByTask).some((r) => r.status === "completed")
+                      || subtasks.some((s) => s.status === "completed")
+                      || (xray?.timeline ?? []).some(
+                        (ev) => (ev.kind === "followup" || ev.kind === "subtask_event") && Boolean(ev.body?.trim()),
+                      ),
+                    );
+                    const verifyDisabled = Boolean(workstationOffline)
+                      || interactionState === "awaiting_approval"
+                      || !hasAnyDeliverableOrReply;
+                    const verifyDisabledTitle = workstationOffline
+                      ? tr("工作站离线，暂无法发起独立复核", "Workstation offline — verification unavailable")
+                      : interactionState === "awaiting_approval"
+                        ? tr("请先处理当前待确认事项", "Resolve pending decisions before verifying")
+                        : !hasAnyDeliverableOrReply
+                          ? tr("当前尚无可供复核的产出或回复", "No deliverable or reply to verify yet")
+                          : undefined;
+                    return (
+                      <IndependentVerifyButton
+                        matterId={matterId}
+                        ownerAgentId={matter.ownerAgentId}
+                        agents={agents}
+                        providers={runtimeProviders}
+                        busy={isActiveMatter}
+                        disabled={verifyDisabled}
+                        disabledTitle={verifyDisabledTitle}
+                        onTriggerVerify={handleTriggerIndependentVerify}
+                      />
+                    );
+                  })()}
                   {headerExtraActions}
                 </>
               )}

@@ -26,6 +26,10 @@ import { usesTemporaryMatterSession } from "./matter-relay.ts";
 import { LocalMcpBridge } from "./mcp-bridge.ts";
 import { handleToolsAndSkillsMcpTool } from "./mcp/handlers-tools-skills.ts";
 import { classifyMatterTimelineItem } from "../../src/shared/matter-thread-presentation.ts";
+import { isChiefOfStaffAgent, selectSuggestedIndependentReviewer } from "../../src/shared/partner-squad.ts";
+import { extractApprovalDetailSummary } from "../../src/shared/approval-presentation.ts";
+import { learningReceiptIdentity, mergeLearningReceipts } from "../../src/shared/matter-review-learning.ts";
+import { readFileSync } from "node:fs";
 
 function makeTempStore() {
   const dir = mkdtempSync(join(tmpdir(), "keyline-v2-test-"));
@@ -1005,15 +1009,23 @@ test("migrateLegacyDirectChatsToArchivedMatters protects canonical/running chann
     assert.equal(followups1[0].status, "failed");
     assert.equal(followups1[0].error, "模拟错误");
 
-    // Accrue ONE MORE run on the same canonical channel and migrate again -> runs[0] must NOT be dropped!
+    // Accrue ONE MORE run on the same canonical channel and migrate again -> runs[0] must NOT be dropped and migratedCount increments!
     const r3 = store.begin({ requestId: "leg-3", text: "新增第三轮", channelId: canonicalCh.id, agentId: dev.id }, "新增第三轮");
     store.saveAssistant(r3.id, r3.assistantId, "回复3");
     store.finish(r3.id, "completed");
-    const res2 = store.migrateLegacyDirectChatsToArchivedMatters(Date.now() + 1000);
-    assert.equal(res2.migratedCount, 0);
+    const migratedBefore2 = store.background.task(migratedMatter.id);
+    const res2 = store.migrateLegacyDirectChatsToArchivedMatters(Date.now() + 5000);
+    assert.equal(res2.migratedCount, 1, "incremental re-migration attaching new runs must increment migratedCount");
+    assert.ok(res2.matterIds.includes(migratedMatter.id));
     const followups2 = store.listFollowupsForMatter(migratedMatter.id, true);
     assert.equal(followups2.length, 2, "newly accrued run[0] on already-migrated channel must be attached as followup, never dropped");
     assert.equal(followups2[1].text, "新增第三轮");
+    const migratedAfter2 = store.background.task(migratedMatter.id);
+    assert.ok((migratedAfter2.closedAt ?? 0) >= (migratedBefore2.closedAt ?? 0));
+    assert.match(migratedAfter2.bossSummary ?? "", /共 3 轮记录/);
+    // Pure idempotent re-run with zero new runs returns migratedCount: 0
+    const res3 = store.migrateLegacyDirectChatsToArchivedMatters(Date.now() + 6000);
+    assert.equal(res3.migratedCount, 0);
 
     // Channel with a currently running direct run must be skipped by both listUnmigratedLegacyDirectChannelIds & migrate
     const rRunning = store.begin({ requestId: "leg-running", text: "运行中", channelId: canonicalCh.id, agentId: dev.id }, "运行中");
@@ -1022,6 +1034,598 @@ test("migrateLegacyDirectChatsToArchivedMatters protects canonical/running chann
     assert.equal(store.listFollowupsForMatter(migratedMatter.id, true).length, 2, "running direct run must not be migrated");
     store.finish(rRunning.id, "completed");
   } finally {
+    engine.close();
+    cleanup();
+  }
+});
+
+test("Fix 2: isChiefOfStaffAgent avoids duplicate badges and independent verify matches 4-tier availability-aware recommendation", () => {
+  // 1. isChiefOfStaffAgent: explicit secretaryAgentId suppresses builtin fallback on agent:general
+  const general = { id: "agent:general", name: "通用助手", slug: "assistant", isSecretary: false };
+  const customChief = { id: "agent:custom-chief", name: "新首席搭档", isSecretary: false };
+  assert.equal(isChiefOfStaffAgent(general, customChief.id), false, "explicit secretaryAgentId must prevent duplicate chief badge on agent:general");
+  assert.equal(isChiefOfStaffAgent(customChief, customChief.id), true);
+  assert.equal(isChiefOfStaffAgent(general, undefined), true, "without secretaryAgentId, builtin fallback still works");
+
+  // 2. selectSuggestedIndependentReviewer checks candidate provider availability
+  const owner = { id: "ag-owner", name: "主责", runtimeProviderId: "codex" };
+  const unavailAltPeer = { id: "ag-claude-off", name: "离线Claude", runtimeProviderId: "claude-code" };
+  const availSamePeer = { id: "ag-same-ok", name: "同引擎同伴", runtimeProviderId: "codex" };
+  const keylinePeer = { id: "ag-builtin", name: "内置搭档", runtimeProviderId: "" };
+
+  // Unavailable alt-engine peer skipped -> falls through to available alt provider (Tier 2)
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer(
+      [owner, unavailAltPeer, availSamePeer],
+      owner.id,
+      [
+        { id: "codex", available: true },
+        { id: "claude-code", available: false },
+        { id: "gemini-cli", available: true },
+      ],
+    ),
+    { kind: "provider", providerId: "gemini-cli", crossEngine: true, sameAsOwner: true },
+  );
+  // Unavailable alt-engine peer & no alt provider -> Tier 3 picks available same-engine peer
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer(
+      [owner, unavailAltPeer, availSamePeer],
+      owner.id,
+      [{ id: "codex", available: true }],
+    ),
+    { kind: "agent", agentId: availSamePeer.id, providerId: "codex", crossEngine: false, sameAsOwner: false },
+  );
+  // Builtin keyline-ai / empty is treated as available unless explicitly marked available: false
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer(
+      [owner, keylinePeer],
+      owner.id,
+      [{ id: "codex", available: true }],
+    ),
+    { kind: "agent", agentId: keylinePeer.id, providerId: undefined, crossEngine: true, sameAsOwner: false },
+  );
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer(
+      [owner, keylinePeer],
+      owner.id,
+      [{ id: "codex", available: true }, { id: "keyline-ai", available: false }],
+    ),
+    { kind: "agent", agentId: owner.id, providerId: "codex", crossEngine: false, sameAsOwner: true },
+  );
+
+  // 3. Backend matter_independent_verify validation + stale saved config ignore + 4-tier auto parity
+  const { store, cleanup } = makeTempStore();
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const pCodex = store.workspace.upsertProvider({ id: "prov:codex", name: "Codex", kind: "cli_process", preset: "codex", command: "codex", available: true });
+    const pClaudeOff = store.workspace.upsertProvider({ id: "prov:claude-off", name: "Claude Off", kind: "cli_process", preset: "claude", command: "claude", available: false });
+    const pOpenCode = store.workspace.upsertProvider({ id: "prov:opencode", name: "OpenCode", kind: "cli_process", preset: "opencode", command: "opencode", available: true });
+    const org = engine.handle("organization_upsert", { name: "可用性复核团队", mission: "测试" });
+    const devOwner = engine.handle("agent_upsert", { orgId: org.id, name: "主责", description: "研发", runtimeProviderId: pCodex.id });
+    engine.handle("agent_upsert", { orgId: org.id, name: "离线审校", description: "离线", runtimeProviderId: pClaudeOff.id });
+    const matter = engine.handle("matter_create", { orgId: org.id, title: "验证可用性", text: "交付代码", ownerAgentId: devOwner.id });
+
+    // Explicit unavailable provider MUST throw clear Chinese error
+    assert.throws(
+      () => engine.handle("matter_independent_verify", { taskId: matter.task.id, reviewerProviderId: pClaudeOff.id }),
+      /所选复核引擎当前不可用或未配置/,
+    );
+    assert.throws(
+      () => engine.handle("matter_independent_verify", { taskId: matter.task.id, reviewerProviderId: "prov:nonexistent" }),
+      /所选复核引擎当前不可用或未配置/,
+    );
+
+    // Stale/unavailable savedReviewCfg.reviewerProviderId is ignored; auto skips offline peer and picks Tier 2 (owner on available pOpenCode)
+    engine.handle("workspace_review_settings_set", { reviewerProviderId: pClaudeOff.id });
+    engine.handle("matter_independent_verify", { taskId: matter.task.id });
+    const rev1 = store.listSubtasksForMatter(matter.task.id, true)
+      .filter((s) => s.taskKind === "review")
+      .sort((a, b) => b.createdAt - a.createdAt)[0];
+    assert.equal(rev1?.assigneeAgentId, devOwner.id);
+    assert.equal(rev1?.runtimeProviderId, pOpenCode.id, "auto must skip unavailable peer and select available alt provider (Tier 2)");
+  } finally {
+    engine.close();
+    cleanup();
+  }
+});
+
+test("Fix 3: legacy migration restores multi-turn boss_instruction + attachments, excludes rewound/background_only, scopes by org, and preserves runTrace", () => {
+  const { store, cleanup } = makeTempStore();
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const orgA = engine.handle("organization_upsert", { name: "组织 A", mission: "A" });
+    const orgB = engine.handle("organization_upsert", { name: "组织 B", mission: "B" });
+    const devA = engine.handle("agent_upsert", { orgId: orgA.id, name: "搭档A", description: "A" });
+    const devB = engine.handle("agent_upsert", { orgId: orgB.id, name: "搭档B", description: "B" });
+    const chA = store.workspace.ensureAgentDirectChannel(devA);
+    const chB = store.workspace.ensureAgentDirectChannel(devB);
+
+    // Seed Turn 1 (with attachment) + Turn 2 (with attachment) + rewound Turn 3 + background_only Turn 4 in orgA
+    const r1 = store.begin({
+      requestId: "mig-a-1",
+      text: "第一轮带附件",
+      channelId: chA.id,
+      agentId: devA.id,
+      attachments: [{ name: "spec1.txt", mimeType: "text/plain", base64: Buffer.from("SPEC-1").toString("base64") }],
+    }, "第一轮带附件");
+    store.saveAssistant(r1.id, r1.assistantId, "第一轮回复");
+    store.finish(r1.id, "completed");
+
+    const r2 = store.begin({
+      requestId: "mig-a-2",
+      text: "第二轮追问带附件",
+      channelId: chA.id,
+      agentId: devA.id,
+      attachments: [{ name: "spec2.txt", mimeType: "text/plain", base64: Buffer.from("SPEC-2").toString("base64") }],
+    }, "第二轮追问带附件");
+    store.saveAssistant(r2.id, r2.assistantId, "第二轮回复");
+    store.finish(r2.id, "completed");
+
+    const rRewound = store.begin({ requestId: "mig-a-rewound", text: "被撤回的轮次", channelId: chA.id, agentId: devA.id }, "被撤回的轮次");
+    store.finish(rRewound.id, "completed");
+    store.db.prepare("UPDATE runs SET rewound_at = ? WHERE id = ?").run(Date.now(), rRewound.id);
+
+    const rBgOnly = store.begin({ requestId: "mig-a-bgonly", text: "仅后台轮次", channelId: chA.id, agentId: devA.id }, "仅后台轮次");
+    store.finish(rBgOnly.id, "completed");
+    store.db.prepare("UPDATE runs SET background_only = 1 WHERE id = ?").run(rBgOnly.id);
+
+    // Seed a direct run in orgB (must stay untouched when migrating orgA)
+    const rB = store.begin({ requestId: "mig-b-1", text: "组织B对话", channelId: chB.id, agentId: devB.id }, "组织B对话");
+    store.saveAssistant(rB.id, rB.assistantId, "组织B回复");
+    store.finish(rB.id, "completed");
+
+    // A channel with ONLY rewound/bg_only runs must NOT appear in listUnmigratedLegacyDirectChannelIds
+    const rewoundOnlyCh = store.workspace.createChannel({
+      orgId: orgA.id,
+      kind: "direct",
+      title: "仅撤回频道",
+      primaryAgentId: devA.id,
+    });
+    const rOnlyRewound = store.begin({ requestId: "mig-ro", text: "撤回", channelId: rewoundOnlyCh.id, agentId: devA.id }, "撤回");
+    store.finish(rOnlyRewound.id, "completed");
+    store.db.prepare("UPDATE runs SET rewound_at = ? WHERE id = ?").run(Date.now(), rOnlyRewound.id);
+    assert.equal(store.listUnmigratedLegacyDirectChannelIds(orgA.id).includes(rewoundOnlyCh.id), false);
+
+    // Migrate orgA ONLY
+    const resA = engine.handle("workspace_migrate_legacy_chats", { orgId: orgA.id });
+    assert.equal(resA.migratedCount, 1);
+    assert.equal(store.listUnmigratedLegacyDirectChannelIds(orgB.id).includes(chB.id), true, "orgB channel must stay untouched");
+
+    const matterId = resA.matterIds[0];
+    const xray = store.getMatterXray(matterId);
+    // Root Matter has Turn 1 attachment
+    assert.deepEqual(xray.matter.task.attachmentIds, [r1.artifacts[0].id]);
+    // Exactly 1 followup (Turn 2; rewound & background_only excluded!)
+    const followups = store.listFollowupsForMatter(matterId, true);
+    assert.equal(followups.length, 1);
+    assert.equal(followups[0].text, "第二轮追问带附件");
+    assert.deepEqual(followups[0].attachmentIds, [r2.artifacts[0].id]);
+
+    // Turn 2 boss_instruction mail exists with followupTaskId, migratedFromRunId, and attachment!
+    const bossMails = store.workspace.listMail({ rootTaskId: matterId, limit: 20 })
+      .filter((m) => m.kind === "boss_instruction");
+    assert.equal(bossMails.length, 1);
+    assert.equal(bossMails[0].body, "第二轮追问带附件");
+    assert.deepEqual(bossMails[0].artifactIds, [r2.artifacts[0].id]);
+    assert.equal(bossMails[0].metadata.followupTaskId, followups[0].id);
+    assert.equal(bossMails[0].metadata.migratedFromRunId, r2.id);
+
+    // Xray exposes BOTH user input attachments in inputArtifacts!
+    const inputIds = new Set(xray.inputArtifacts.map((a) => a.id));
+    assert.ok(inputIds.has(r1.artifacts[0].id));
+    assert.ok(inputIds.has(r2.artifacts[0].id));
+
+    // runTrace on protected migrated channel still resolves cleanly by channelId!
+    const trace = store.runTrace(r1.id, { channelId: chA.id });
+    assert.ok(trace);
+    assert.ok(Array.isArray(trace.tools));
+  } finally {
+    engine.close();
+    cleanup();
+  }
+});
+
+test("Fix 4: agent_set_secretary grants partnerAdmin, preserves mcpPolicy, rebinds quickActionRouting, and is in workspace-peers writes", () => {
+  const { store, cleanup } = makeTempStore();
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const org = engine.handle("organization_upsert", { name: "首席切换组织", mission: "测试" });
+    const first = engine.handle("agent_upsert", {
+      orgId: org.id,
+      name: "原首席",
+      description: "首席",
+      isSecretary: true,
+    });
+    const specialist = engine.handle("agent_upsert", {
+      orgId: org.id,
+      name: "专精搭档",
+      description: "研发",
+      mcpPolicy: { memoryWrite: false, artifacts: true, team: true, partnerAdmin: false },
+    });
+    const third = engine.handle("agent_upsert", {
+      orgId: org.id,
+      name: "第三搭档",
+      description: "测试",
+    });
+
+    // Quick-action default points to previous secretary -> should rebind on promotion
+    store.workspace.setQuickActionRouting({ defaultAgentId: first.id }, org.id);
+    const promoted = engine.handle("agent_set_secretary", { agentId: specialist.id });
+    assert.equal(promoted.isSecretary, true);
+    assert.equal(promoted.mcpPolicy.partnerAdmin, true, "new secretary must receive partnerAdmin: true");
+    assert.equal(promoted.mcpPolicy.memoryWrite, false, "other mcpPolicy fields must be preserved");
+    assert.equal(Boolean(store.workspace.getAgent(first.id).isSecretary), false);
+    assert.equal(
+      store.workspace.getQuickActionRouting(org.id).defaultAgentId,
+      specialist.id,
+      "quickActionRouting.defaultAgentId pointing to old secretary must rebind to new secretary",
+    );
+
+    // If quickActionRouting.defaultAgentId points to a non-secretary specialist, preserve user choice!
+    store.workspace.setQuickActionRouting({ defaultAgentId: third.id }, org.id);
+    engine.handle("agent_set_secretary", { agentId: first.id });
+    assert.equal(store.workspace.getQuickActionRouting(org.id).defaultAgentId, third.id);
+
+    // WorkspacePeers writes allowlist includes agent_set_secretary
+    const peersSrc = readFileSync(new URL("../../src/shared/workspace-peers.ts", import.meta.url), "utf8");
+    assert.match(peersSrc, /"agent_set_secretary"/);
+  } finally {
+    engine.close();
+    cleanup();
+  }
+});
+
+test("Fix 5: projectAssignDisambiguation blocks custom/preference pollution, validates note, unblocks via matter_set_project, and guards ext:* channels", () => {
+  const { store, cleanup } = makeTempStore();
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const org = engine.handle("organization_upsert", { name: "消歧加固组织", mission: "测试" });
+    const dirA = mkdtempSync(join(tmpdir(), "keyline-fix5-a-"));
+    const dirB = mkdtempSync(join(tmpdir(), "keyline-fix5-b-"));
+    try {
+      const p1 = engine.handle("project_upsert", {
+        orgId: org.id, name: "AlphaCore", slug: "alpha-core",
+        description: "桌面工作台与多引擎审批", instructions: "审批与多引擎逻辑", defaultCwd: dirA,
+      });
+      const p2 = engine.handle("project_upsert", {
+        orgId: org.id, name: "AlphaCloud", slug: "alpha-cloud",
+        description: "云端同步与多引擎审批", instructions: "审批与多引擎服务", defaultCwd: dirB,
+      });
+      const dev = engine.handle("agent_upsert", { orgId: org.id, name: "研发", description: "研发" });
+      const dev2 = engine.handle("agent_upsert", { orgId: org.id, name: "研发二号", description: "研发二号" });
+
+      const m1 = engine.handle("matter_create", {
+        orgId: org.id, projectId: "auto", title: "优化多引擎与审批逻辑", text: "调整多引擎与审批处理细节", ownerAgentId: dev.id,
+      });
+      const ap1 = store.workspace.listApprovals({ rootTaskId: m1.task.id, status: "pending" })[0];
+      assert.ok(ap1);
+
+      // 1. Presentation disables custom decision & remember preference
+      const pres = extractApprovalDetailSummary(ap1);
+      assert.equal(pres.supportsCustomDecision, false);
+      assert.equal(pres.canRememberPreference, false);
+
+      // 2. Approval resolve with status='approved' + empty or unrecognized note MUST throw and keep approval pending
+      assert.throws(
+        () => engine.handle("approval_resolve", { approvalId: ap1.id, status: "approved", note: "" }),
+        /请选择一个归属项目/,
+      );
+      assert.throws(
+        () => engine.handle("approval_resolve", { approvalId: ap1.id, status: "approved", note: "不存在的胡乱项目名" }),
+        /请选择一个归属项目/,
+      );
+      assert.equal(store.workspace.getApproval(ap1.id).status, "pending");
+
+      // 3. Approval resolve with note matching project slug/name succeeds AND ignores rememberPreference: true!
+      const memCountBefore = store.memory.list().length;
+      engine.handle("approval_resolve", {
+        approvalId: ap1.id,
+        status: "approved",
+        note: "alpha-core",
+        rememberPreference: true,
+        preferenceText: "不应该被写入的偏好",
+      });
+      assert.equal(store.background.task(m1.task.id).projectId, p1.id);
+      assert.equal(store.memory.list().length, memCountBefore, "projectAssignDisambiguation must NEVER write preference memory");
+
+      // 4. matter_set_project resolves pending disambiguation, sets defaultCwd, clears needs_boss/awaiting_approval, and unblocks scheduling!
+      const m2 = engine.handle("matter_create", {
+        orgId: org.id, projectId: "auto", title: "优化多引擎与审批模块", text: "调整多引擎与审批处理流程", ownerAgentId: dev2.id,
+      });
+      const ap2 = store.workspace.listApprovals({ rootTaskId: m2.task.id, status: "pending" })[0];
+      assert.ok(ap2);
+      assert.equal(engine.orchestrator.selectRunnableTasks().some((c) => c.task.id === m2.task.id), false);
+
+      const updatedSummary = engine.handle("matter_set_project", { taskId: m2.task.id, projectId: p2.id });
+      assert.equal(store.workspace.getApproval(ap2.id).status, "approved");
+      assert.equal(updatedSummary.task.projectId, p2.id);
+      assert.equal(updatedSummary.task.workspacePath, dirB);
+      assert.notEqual(updatedSummary.matterPhase, "needs_boss");
+      assert.notEqual(updatedSummary.interactionState, "awaiting_approval");
+      assert.equal(updatedSummary.pendingDecisionCount, 0);
+      assert.equal(
+        engine.orchestrator.selectRunnableTasks().some((c) => c.task.id === m2.task.id),
+        true,
+        "matter_set_project must unblock paused Matter immediately",
+      );
+
+      // 5. Local matter_create ignores stale ext:* channelId and falls back to partner's local direct channel
+      const extCh = store.workspace.createChannel({
+        id: "ext:feishu:oc_stale_123",
+        orgId: org.id,
+        kind: "direct",
+        title: "飞书外部群",
+        primaryAgentId: dev.id,
+      });
+      const localMatter = engine.handle("matter_create", {
+        orgId: org.id,
+        channelId: extCh.id,
+        title: "本地新建事项",
+        text: "不要落进飞书外部频道",
+        ownerAgentId: dev.id,
+      });
+      assert.ok(!localMatter.task.channelId.startsWith("ext:"), "local matter_create must never inherit stale ext:* channelId");
+    } finally {
+      rmSync(dirA, { recursive: true, force: true });
+      rmSync(dirB, { recursive: true, force: true });
+    }
+  } finally {
+    engine.close();
+    cleanup();
+  }
+});
+
+test("Fix 6: followup reviews appear in getMatterXray, non-git review includes 16K deliverable + artifacts manifest, and revise never fans out on @mentions", () => {
+  const { store, cleanup } = makeTempStore();
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  try {
+    const org = engine.handle("organization_upsert", { name: "复核上下文团队", mission: "测试" });
+    const owner = engine.handle("agent_upsert", { orgId: org.id, name: "文案主编", description: "写作" });
+    const peerA = engine.handle("agent_upsert", { orgId: org.id, name: "设计师", description: "设计" });
+    const peerB = engine.handle("agent_upsert", { orgId: org.id, name: "数据分析师", description: "分析" });
+
+    const matter = engine.handle("matter_create", {
+      orgId: org.id, title: "行业白皮书撰写", text: "输出完整白皮书", ownerAgentId: owner.id,
+    });
+
+    // Complete root turn with > 3200 bytes (~12KB UTF-8, below 16KB cap) deliverable + produced PDF artifact
+    const longDeliverable = "第一章节核心观点。".repeat(450) + "UNIQUE_END_MARKER_9876";
+    const rootRun = store.begin({
+      requestId: "r-non-git-root", text: "输出完整白皮书", channelId: matter.task.channelId, agentId: owner.id,
+    }, "输出完整白皮书", matter.task.id);
+    const pdfArt = store.putArtifact(rootRun.id, "whitepaper-v1.pdf", "application/pdf", Buffer.from("%PDF-1.4 demo"));
+    store.saveAssistant(rootRun.id, rootRun.assistantId, longDeliverable);
+    store.finish(rootRun.id, "completed", rootRun.assistantId, longDeliverable);
+
+    // 1. dispatchMatterReview preserves > 3200 char deliverable (up to 16K) AND includes produced artifacts manifest!
+    const dispatched = engine.orchestrator.dispatchMatterReview({
+      rootTaskId: matter.task.id,
+      reviewerAgentId: peerA.id,
+      requestedBy: "boss",
+      readOnly: true,
+      deferTick: true,
+    });
+    assert.match(dispatched.reviewTask.text, /UNIQUE_END_MARKER_9876/, "root deliverable beyond 3200 chars must be preserved up to 16000 chars");
+    assert.match(dispatched.reviewTask.text, /whitepaper-v1\.pdf/);
+    assert.match(dispatched.reviewTask.text, new RegExp(pdfArt.id));
+    assert.match(dispatched.reviewTask.text, /artifact_read/);
+
+    // 2. Followup review appears in getMatterXray.reviewsByTask AND matter_review_action("revise") routes directly to owner without @mention fanout!
+    const followup = store.createBackgroundTask({
+      orgId: org.id,
+      requestId: "f-review-target",
+      title: "补充章节",
+      text: "补充章节",
+      channelId: matter.task.channelId,
+      parentTaskId: matter.task.id,
+      rootTaskId: matter.task.id,
+      assigneeAgentId: owner.id,
+      taskKind: "followup",
+    });
+    const fReview = store.workspace.createReview({ taskId: followup.id, reviewerAgentId: peerA.id });
+    store.workspace.decideReview(
+      fReview.id,
+      "changes_requested",
+      `请核对 @${peerA.name} 和 @${peerB.name} 之前提到的数据口径`,
+      [`@${peerA.name} 的图表与 @${peerB.name} 的数字不一致`],
+    );
+
+    const xray = store.getMatterXray(matter.task.id);
+    assert.equal(xray.reviewsByTask[followup.id]?.length, 1, "getMatterXray must include reviews attached to followup tasks");
+    assert.equal(xray.reviewsByTask[followup.id][0].id, fReview.id);
+
+    const subtasksBefore = store.listSubtasksForMatter(matter.task.id, true).filter((s) => s.taskKind === "subtask").length;
+    engine.handle("matter_review_action", { taskId: matter.task.id, reviewId: fReview.id, action: "revise" });
+    const subtasksAfter = store.listSubtasksForMatter(matter.task.id, true).filter((s) => s.taskKind === "subtask").length;
+    assert.equal(subtasksAfter, subtasksBefore, "revise must NOT fan out into subtasks even when review mentions 2+ @partners");
+    const latestFollowup = store.listFollowupsForMatter(matter.task.id, true).sort((a, b) => b.createdAt - a.createdAt)[0];
+    assert.equal(latestFollowup?.assigneeAgentId, owner.id, "revise must dispatch directly to Matter owner");
+  } finally {
+    engine.close();
+    cleanup();
+  }
+});
+
+test("Fix 7: normalized memory key lookup, clean rollback preserving source/temporality, json_valid guard, and receipt ID identity", () => {
+  // 1. Receipt ID identity allows re-learning the same (scope, key) after undoing an older receipt
+  const oldUndone = { id: "rcpt-1", scope: "global", key: "tone", summary: "concise", createdAt: 100, undone: true };
+  const newLearned = { id: "rcpt-2", scope: "global", key: "tone", summary: "concise v2", createdAt: 200, undone: false };
+  assert.notEqual(learningReceiptIdentity(oldUndone), learningReceiptIdentity(newLearned));
+  const merged = mergeLearningReceipts([oldUndone], [newLearned]);
+  assert.equal(merged.length, 2);
+  assert.equal(merged.find((r) => r.id === "rcpt-1")?.undone, true);
+  assert.equal(merged.find((r) => r.id === "rcpt-2")?.undone, false);
+
+  const { store, cleanup } = makeTempStore();
+  const customEvents = [];
+  const engine = new AgentEngine(store, async () => ({}), () => {}, (ev, payload) => {
+    customEvents.push({ ev, payload });
+  });
+  try {
+    const dev = engine.handle("agent_upsert", { name: "规范研发", description: "研发", memoryMode: "private_only" });
+    const matter = engine.handle("matter_create", { title: "记忆回滚测试", text: "写代码", ownerAgentId: dev.id });
+    const scope = `agent:${dev.id}`;
+
+    // Pre-existing memory stored with uppercase key, source='agent:dev', temporality='ongoing'
+    store.changeMemory({
+      operation: "save",
+      scope,
+      key: "PREF_REPLY_STYLE",
+      value: "旧风格：详细说明每一步",
+      source: "agent:dev",
+      temporality: "ongoing",
+    });
+
+    // Inject a malformed non-JSON metadata_json row in agent_mailbox to verify json_valid() guard never throws!
+    store.db.prepare(`INSERT INTO agent_mailbox (
+      id, channel_id, task_id, root_task_id, kind, subject, body, artifact_ids_json, metadata_json, hop_count, created_at
+    ) VALUES (?, ?, ?, ?, 'status', 'corrupt', 'corrupt', '[]', '{not valid json', 0, ?)`).run(
+      "mail-corrupt-json",
+      matter.task.channelId,
+      matter.task.id,
+      matter.task.id,
+      Date.now(),
+    );
+
+    // Overwrite via approval learning using lowercase normalized key ("pref_reply_style")
+    const ap = engine.orchestrator.createDetachedApproval({
+      channelId: matter.task.channelId,
+      taskId: matter.task.id,
+      rootTaskId: matter.task.id,
+      agentId: dev.id,
+      actionKind: "owner_escalation",
+      title: "确认回复风格",
+      summary: "选择回复风格",
+      options: [{ id: "opt-concise", label: "极简结论" }],
+      detail: { preferenceKey: "pref_reply_style" },
+    });
+    engine.handle("approval_resolve", {
+      approvalId: ap.id,
+      status: "approved",
+      chosenOptionId: "opt-concise",
+      rememberPreference: true,
+      preferenceText: "新风格：极简结论优先",
+    });
+
+    const receiptEvent = customEvents.find((e) => e.ev === "learning-receipt");
+    assert.ok(receiptEvent);
+    assert.equal(
+      receiptEvent.payload.previousValue,
+      "旧风格：详细说明每一步",
+      "normalized key lookup must find previousValue despite key casing mismatch",
+    );
+
+    // findLearningReceipt & undo succeed despite corrupt JSON row in agent_mailbox!
+    const found = store.findLearningReceipt(scope, "pref_reply_style", receiptEvent.payload.id);
+    assert.ok(found);
+    const undoRes = engine.handle("memory_undo_learning_receipt", {
+      scope,
+      key: "pref_reply_style",
+      receiptId: receiptEvent.payload.id,
+    });
+    assert.equal(undoRes.restored, true);
+
+    // Verify clean rollback: undone version marked corrected=1 and restored version keeps original source & temporality!
+    const item = store.memory.item(scope, "pref_reply_style");
+    const versions = store.memory.timeline(item.id);
+    assert.equal(versions[0].value, "旧风格：详细说明每一步");
+    assert.equal(versions[0].source, "agent:dev", "restored version must preserve original source, not stamp 'user'");
+    assert.equal(versions[0].temporality, "ongoing", "restored version must preserve original temporality");
+    assert.equal(versions[1].corrected, 1, "undone learning version must be marked corrected = 1");
+  } finally {
+    engine.close();
+    cleanup();
+  }
+});
+
+test("Fix 8: $skill matches unspaced Chinese prompts, blocks untrusted external unbound access, emits skill_read hint, and restores across broker restart", async () => {
+  const { dir, store, cleanup } = makeTempStore();
+  const engine = new AgentEngine(store, async () => ({}), () => {});
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    requestApproval: async () => "approved",
+    listRunningAgentCounts: () => ({}),
+  });
+  try {
+    store.skills.import([
+      "---",
+      "name: my-skill",
+      "description: Private poster skill",
+      "---",
+      "",
+      "# Private Poster Guide",
+      "Top secret brand instructions.",
+    ].join("\n"), true);
+
+    // 1. Unspaced Chinese prompt matches $my-skill; partial ASCII identifiers do NOT match
+    const skills = [{ id: "my-skill" }];
+    assert.deepEqual(engine.extractExplicitlyInvokedSkillIds(skills, "请用$my-skill生成海报"), ["my-skill"]);
+    assert.deepEqual(engine.extractExplicitlyInvokedSkillIds(skills, "foo$my-skill"), []);
+    assert.deepEqual(engine.extractExplicitlyInvokedSkillIds(skills, "$my-skill-extra"), []);
+
+    // 2. buildExplicitlyInvokedSkillsPrompt emits explicit skill_read(id="...") hint for matched unbound skills
+    const promptBlocks = engine.buildExplicitlyInvokedSkillsPrompt(
+      [],
+      "请用$my-skill生成海报",
+      true,
+      [{ id: "my-skill", name: "my-skill" }],
+    );
+    assert.equal(promptBlocks.length, 1);
+    assert.match(promptBlocks[0], /skill_read\(id="my-skill"\)/);
+
+    // 3. Untrusted external chat CANNOT read private unbound skill even if explicitSkillIds is present on grant
+    const specialist = store.workspace.upsertAgent({
+      name: "外部客服",
+      description: "客服",
+      skillIds: [],
+    });
+    const runExt = store.begin({ requestId: "ext-skill-guard", text: "请用$my-skill", channelId: DEFAULT_CHANNEL_ID, agentId: specialist.id }, "请用$my-skill");
+    const extIssued = await bridge.issueToken({
+      runId: runExt.id,
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: specialist.id,
+      role: "worker",
+      agent: specialist,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "untrusted_external",
+      explicitSkillIds: ["my-skill"],
+    });
+    const callMcp = async (url, token, name, args) => {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      });
+      return res.json();
+    };
+    const extRead = await callMcp(extIssued.url, extIssued.token, "skill_read", { id: "my-skill" });
+    assert.ok(extRead.error, "untrusted external chat must NOT read private unbound skill via $skill");
+    assert.match(extRead.error.message, /未授权/);
+
+    // 4. Broker restoreRunGrant preserves explicitSkillIds on owner grant after daemon restart!
+    const runOwner = store.begin({ requestId: "broker-skill-restore", text: "请用$my-skill生成海报", channelId: DEFAULT_CHANNEL_ID, agentId: specialist.id }, "请用$my-skill生成海报");
+    const restoredToken = "abcdef0123456789abcdef0123456789abcdef0123456789";
+    const restoredUrl = await bridge.restoreRunGrant({
+      token: restoredToken,
+      runId: runOwner.id,
+      channelId: DEFAULT_CHANNEL_ID,
+      agentId: specialist.id,
+      role: "leader",
+      agent: specialist,
+      taskDir: dir,
+      cwd: dir,
+      externalTrustScope: "owner",
+      explicitSkillIds: ["my-skill"],
+    });
+    const restoredRead = await callMcp(restoredUrl, restoredToken, "skill_read", { id: "my-skill" });
+    assert.ok(!restoredRead.error, restoredRead.error?.message);
+    assert.match(JSON.parse(restoredRead.result.content[0].text).content, /Private Poster Guide/);
+  } finally {
+    await bridge.close();
     engine.close();
     cleanup();
   }

@@ -3311,10 +3311,11 @@ export class AgentStore {
     const overviewSubtasks = subtasksById
       ? this.background.listMatterSubtaskMetadata(rootId).map((subtask) => subtasksById.get(subtask.id) ?? subtask)
       : subtasks;
-    const allIds = [rootId, ...subtasks.map((s) => s.id)];
-    const edges = this.workspace.listDependenciesForTasks(overviewSubtasks === subtasks
-      ? allIds
-      : [rootId, ...overviewSubtasks.map(({ id }) => id)]);
+    const allIds = [rootId, ...subtasks.map((s) => s.id), ...followups.map((f) => f.id)];
+    const edgeTaskIds = overviewSubtasks === subtasks
+      ? [rootId, ...subtasks.map((s) => s.id)]
+      : [rootId, ...overviewSubtasks.map(({ id }) => id)];
+    const edges = this.workspace.listDependenciesForTasks(edgeTaskIds);
     const approvals = this.workspace.listApprovals({ rootTaskId: rootId, limit: 50 });
     const pending = page && !threadPage.before
       ? this.workspace.listApprovals({ rootTaskId: rootId, status: "pending", limit: 50 })
@@ -6652,6 +6653,22 @@ export class AgentStore {
     return { record: { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt }, invalidated };
   }
 
+  memoryRestorePrevious(scope: string, key: string, previousValue: string) {
+    return this.transaction(() => {
+      const result = this.memory.rollbackLatestVersion(scope, key, previousValue);
+      const invalidated = result.previous !== undefined && result.status === "updated";
+      const affected = result.previous ?? result.record;
+      if (invalidated && affected) this.invalidateMemory(affected.scope, affected.key, false);
+      const record = result.record;
+      if (!record) throw new Error("未能恢复该记忆的上一版本。");
+      const { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt } = record;
+      return {
+        record: { scope: savedScope, key: savedKey, value: savedValue, source: savedSource, updatedAt },
+        invalidated,
+      };
+    });
+  }
+
   memoryDelete(scope: string, key: string) {
     return this.changeMemory({ operation: "forget", scope, key, source: "user" }).status === "forgotten";
   }
@@ -6749,7 +6766,9 @@ export class AgentStore {
       ? this.db.prepare(`SELECT ${runFields}, NULL AS restartAfter FROM runs r JOIN background_tasks t ON t.id = r.background_task_id
           WHERE r.id = ? AND r.rewound_at IS NULL AND (t.id = ? OR t.root_task_id = ?)`).get(runId, taskId, taskId)
       : this.db.prepare(`SELECT ${runFields}, NULL AS restartAfter FROM runs r
-          WHERE r.id = ? AND r.channel_id = ? AND ${MAIN_DISPLAY_RUN} AND r.background_task_id IS NULL`).get(runId, channelId!)
+          LEFT JOIN background_tasks mt ON mt.id = r.background_task_id
+          WHERE r.id = ? AND r.channel_id = ? AND ${MAIN_DISPLAY_RUN}
+            AND (r.background_task_id IS NULL OR mt.request_id LIKE 'migrated-chat:%')`).get(runId, channelId!)
     ) as RunRow | undefined;
     if (!run) throw new Error("找不到此任务或对话的运行记录。");
     const { tools, thinking, cliLogCount } = this.readRuns([run]).runs[0]!;
@@ -8719,7 +8738,9 @@ export class AgentStore {
     const rows = this.db.prepare(`
       SELECT id, channel_id AS channelId, metadata_json AS metadataJson
       FROM agent_mailbox
-      WHERE json_extract(metadata_json, '$.learningReceipt.scope') = ?
+      WHERE metadata_json IS NOT NULL
+        AND json_valid(metadata_json)
+        AND json_extract(metadata_json, '$.learningReceipt.scope') = ?
         AND json_extract(metadata_json, '$.learningReceipt.key') = ?
       ORDER BY created_at DESC, rowid DESC
       LIMIT 20
@@ -8748,7 +8769,9 @@ export class AgentStore {
     const rows = this.db.prepare(`
       SELECT id, channel_id AS channelId, metadata_json AS metadataJson
       FROM agent_mailbox
-      WHERE json_extract(metadata_json, '$.learningReceipt.scope') = ?
+      WHERE metadata_json IS NOT NULL
+        AND json_valid(metadata_json)
+        AND json_extract(metadata_json, '$.learningReceipt.scope') = ?
         AND json_extract(metadata_json, '$.learningReceipt.key') = ?
       ORDER BY created_at DESC, rowid DESC
     `).all(scope, key) as Array<{ id: string; channelId: string; metadataJson: string }>;
@@ -8796,12 +8819,16 @@ export class AgentStore {
           WHERE r.channel_id = c.id
             AND r.background_task_id IS NULL
             AND r.status != 'running'
+            AND r.rewound_at IS NULL
+            AND r.background_only = 0
         )
         AND NOT EXISTS (
           SELECT 1 FROM runs r2
           WHERE r2.channel_id = c.id
             AND r2.background_task_id IS NULL
             AND r2.status = 'running'
+            AND r2.rewound_at IS NULL
+            AND r2.background_only = 0
         )${orgClause}
       ORDER BY c.last_activity_at DESC
     `).all(...params) as Array<{ id: string }>;
@@ -8819,11 +8846,15 @@ export class AgentStore {
    * referenced by active `background_tasks`, and skips channels with active running runs.
    * Idempotent via `request_id = 'migrated-chat:' || channel_id` and per-run keys.
    */
-  migrateLegacyDirectChatsToArchivedMatters(at = Date.now()): {
+  migrateLegacyDirectChatsToArchivedMatters(at = Date.now(), orgId?: string): {
     migratedCount: number;
     archivedEmptyCount: number;
     matterIds: string[];
   } {
+    const cleanOrgId = orgId?.trim() || undefined;
+    const channelParams: string[] = [];
+    const orgClause = cleanOrgId ? " AND org_id = ?" : "";
+    if (cleanOrgId) channelParams.push(cleanOrgId);
     const channels = this.db.prepare(`SELECT id, org_id AS orgId, title, primary_agent_id AS primaryAgentId,
       last_activity_at AS lastActivityAt, created_at AS createdAt, updated_at AS updatedAt
       FROM channels
@@ -8833,7 +8864,7 @@ export class AgentStore {
         AND id NOT LIKE 'ext:%'
         AND id NOT LIKE 'sidechat:%'
         AND id NOT LIKE 'channel:task:%'
-        AND id NOT LIKE 'channel:matter:%'`).all() as Array<{
+        AND id NOT LIKE 'channel:matter:%'${orgClause}`).all(...channelParams) as Array<{
       id: string;
       orgId: string | null;
       title: string;
@@ -8884,41 +8915,104 @@ export class AgentStore {
 
     const hasRunningDirectRun = this.db.prepare(`SELECT 1 FROM runs
       WHERE channel_id = ? AND background_task_id IS NULL AND status = 'running'
+        AND rewound_at IS NULL AND background_only = 0
       LIMIT 1`);
-    const selectRuns = this.db.prepare(`SELECT id, agent_id AS agentId, status, error, created_at AS createdAt, updated_at AS updatedAt
+    const selectRuns = this.db.prepare(`SELECT id, user_id AS userId, agent_id AS agentId, status, error, created_at AS createdAt, updated_at AS updatedAt
       FROM runs
       WHERE channel_id = ? AND background_task_id IS NULL AND status != 'running'
+        AND rewound_at IS NULL AND background_only = 0
       ORDER BY created_at ASC, rowid ASC`);
-    const selectFirstUserMsg = this.db.prepare(`SELECT text FROM messages
+    const selectUserMsgById = this.db.prepare("SELECT text, attachments FROM messages WHERE id = ? LIMIT 1");
+    const selectFirstUserMsg = this.db.prepare(`SELECT text, attachments FROM messages
       WHERE run_id = ? AND role = 'user'
       ORDER BY created_at ASC, rowid ASC LIMIT 1`);
+    const parseAttachmentIds = (raw: string | null | undefined): string[] => {
+      if (!raw) return [];
+      try {
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        const ids: string[] = [];
+        for (const entry of parsed) {
+          if (typeof entry === "string" && entry.trim()) {
+            ids.push(entry.trim());
+          } else if (entry && typeof entry === "object" && typeof (entry as { id?: unknown }).id === "string") {
+            const id = (entry as { id: string }).id.trim();
+            if (id) ids.push(id);
+          }
+        }
+        return [...new Set(ids)];
+      } catch {
+        return [];
+      }
+    };
+    const readRunUserInput = (run: { id: string; userId: string | null }): { text: string; attachmentIds: string[] } => {
+      const row = (run.userId
+        ? selectUserMsgById.get(run.userId)
+        : undefined) as { text?: string; attachments?: string } | undefined
+        ?? (selectFirstUserMsg.get(run.id) as { text?: string; attachments?: string } | undefined);
+      return {
+        text: (row?.text ?? "").trim(),
+        attachmentIds: parseAttachmentIds(row?.attachments),
+      };
+    };
+
     const findMigrated = this.db.prepare("SELECT id FROM background_tasks WHERE request_id = ? LIMIT 1");
+    const findMigratedBossMail = this.db.prepare(`SELECT 1 FROM agent_mailbox
+      WHERE root_task_id = ? AND kind = 'boss_instruction'
+        AND metadata_json IS NOT NULL AND json_valid(metadata_json)
+        AND (json_extract(metadata_json, '$.migratedFromRunId') = ? OR json_extract(metadata_json, '$.followupTaskId') = ?)
+      LIMIT 1`);
+    const insertBossInstructionMail = this.db.prepare(`INSERT INTO agent_mailbox (
+      id, channel_id, task_id, root_task_id, from_agent_id, to_agent_id,
+      kind, subject, body, artifact_ids_json, metadata_json, hop_count, created_at
+    ) VALUES (?, ?, ?, ?, NULL, ?, 'boss_instruction', ?, ?, ?, ?, 0, ?)`);
     const insertMatter = this.db.prepare(`INSERT INTO background_tasks (
       id, org_id, project_id, request_id, title, title_source, text, attachments, status, error, mode,
       channel_id, run_id, assignee_agent_id, owner_agent_id, collaborator_ids_json,
       task_kind, root_task_id, parent_task_id, matter_phase, disposition,
       last_delivered_at, last_viewed_at, closed_at, progress_done, progress_total,
       boss_summary, created_at, updated_at, finished_at
-    ) VALUES (?, ?, NULL, ?, ?, 'explicit', ?, '[]', ?, ?, NULL, ?, ?, ?, ?, '[]', 'matter', ?, NULL, 'completed', 'closed', ?, ?, ?, 1, 1, ?, ?, ?, ?)`);
+    ) VALUES (?, ?, NULL, ?, ?, 'explicit', ?, ?, ?, ?, NULL, ?, ?, ?, ?, '[]', 'matter', ?, NULL, 'completed', 'closed', ?, ?, ?, 1, 1, ?, ?, ?, ?)`);
     const insertFollowup = this.db.prepare(`INSERT INTO background_tasks (
       id, org_id, project_id, request_id, title, title_source, text, attachments, status, error, mode,
       channel_id, run_id, assignee_agent_id, owner_agent_id, collaborator_ids_json,
       task_kind, root_task_id, parent_task_id, matter_phase, disposition,
       created_at, updated_at, finished_at
-    ) VALUES (?, ?, NULL, ?, ?, 'explicit', ?, '[]', ?, ?, NULL, ?, ?, ?, ?, '[]', 'followup', ?, ?, NULL, NULL, ?, ?, ?)`);
+    ) VALUES (?, ?, NULL, ?, ?, 'explicit', ?, ?, ?, ?, NULL, ?, ?, ?, ?, '[]', 'followup', ?, ?, NULL, NULL, ?, ?, ?)`);
+    const updateMigratedRootMeta = this.db.prepare(`UPDATE background_tasks
+      SET closed_at = MAX(COALESCE(closed_at, 0), ?),
+          updated_at = MAX(updated_at, ?),
+          last_delivered_at = MAX(COALESCE(last_delivered_at, 0), ?),
+          finished_at = MAX(COALESCE(finished_at, 0), ?),
+          boss_summary = ?
+      WHERE id = ?`);
+    const countMatterTurns = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
+      WHERE id = ? OR (root_task_id = ? AND task_kind = 'followup')`);
     const linkRun = this.db.prepare("UPDATE runs SET background_task_id = ? WHERE id = ?");
     const archiveChannel = this.db.prepare("UPDATE channels SET archived = 1, updated_at = ? WHERE id = ?");
     const normalizeTaskStatus = (raw: string): "completed" | "failed" | "stopped" | "interrupted" => (
       raw === "failed" || raw === "stopped" || raw === "interrupted" ? raw : "completed"
     );
 
-    const secretaryId = (() => {
-      try {
-        return this.workspace.getSecretaryAgent().id;
-      } catch {
-        return DEFAULT_AGENT_ID;
-      }
-    })();
+    const secretaryIdByOrg = new Map<string, string>();
+    const resolveSecretaryId = (chOrgId: string | null): string => {
+      const cacheKey = chOrgId ?? "";
+      const cached = secretaryIdByOrg.get(cacheKey);
+      if (cached) return cached;
+      const resolved = (() => {
+        try {
+          return this.workspace.getSecretaryAgent(chOrgId ?? undefined).id;
+        } catch {
+          try {
+            return this.workspace.getSecretaryAgent().id;
+          } catch {
+            return DEFAULT_AGENT_ID;
+          }
+        }
+      })();
+      secretaryIdByOrg.set(cacheKey, resolved);
+      return resolved;
+    };
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -8929,6 +9023,7 @@ export class AgentStore {
         }
         const runs = selectRuns.all(ch.id) as Array<{
           id: string;
+          userId: string | null;
           agentId: string | null;
           status: string;
           error: string | null;
@@ -8950,15 +9045,17 @@ export class AgentStore {
         const existing = findMigrated.get(reqId) as { id: string } | undefined;
         const firstRun = runs[0]!;
         const lastRun = runs[runs.length - 1]!;
-        const ownerId = ch.primaryAgentId || firstRun.agentId || secretaryId;
+        const fallbackSecretaryId = resolveSecretaryId(ch.orgId);
+        const ownerId = ch.primaryAgentId || firstRun.agentId || fallbackSecretaryId;
         const ownerAgent = this.workspace.findAgent(ownerId);
-        const firstUserText = ((selectFirstUserMsg.get(firstRun.id) as { text?: string } | undefined)?.text ?? "").trim();
+        const baseTitle = ch.title?.trim() || ownerAgent?.name || "历史对话";
+        const firstUserInput = readRunUserInput(firstRun);
+        const firstUserText = firstUserInput.text;
 
         let matterId = existing?.id;
         let followupStartIdx = 0;
         if (!matterId) {
           matterId = randomUUID();
-          const baseTitle = ch.title?.trim() || ownerAgent?.name || "历史对话";
           const title = isTopic
             ? boundText(baseTitle, 80)
             : boundText(baseTitle.includes("历史") ? baseTitle : `${baseTitle} · 历史对话`, 80);
@@ -8969,6 +9066,7 @@ export class AgentStore {
             reqId,
             title,
             firstUserText || title,
+            JSON.stringify(firstUserInput.attachmentIds),
             normalizeTaskStatus(firstRun.status),
             firstRun.error ?? null,
             ch.id,
@@ -8990,32 +9088,73 @@ export class AgentStore {
           followupStartIdx = 1;
         }
 
+        let attachedNewFollowups = 0;
+        let latestAttachedAt = 0;
         for (let idx = followupStartIdx; idx < runs.length; idx += 1) {
           const run = runs[idx]!;
           const followReqId = `migrated-chat:${ch.id}:run:${run.id}`;
           if (findMigrated.get(followReqId)) continue;
-          const userText = ((selectFirstUserMsg.get(run.id) as { text?: string } | undefined)?.text ?? "").trim() || "历史跟进";
+          const runUserInput = readRunUserInput(run);
+          const userText = runUserInput.text || "历史跟进";
           const followId = randomUUID();
           const followStatus = normalizeTaskStatus(run.status);
+          const followCreatedAt = run.createdAt || at;
+          const followFinishedAt = run.updatedAt || run.createdAt || at;
+          const targetAgentId = run.agentId || ownerId;
           insertFollowup.run(
             followId,
             ch.orgId ?? null,
             followReqId,
             boundText(userText, 64),
             userText,
+            JSON.stringify(runUserInput.attachmentIds),
             followStatus,
             run.error ?? null,
             ch.id,
             run.id,
-            run.agentId || ownerId,
+            targetAgentId,
             ownerId,
             matterId,
             matterId,
-            run.createdAt || at,
-            run.updatedAt || run.createdAt || at,
-            run.updatedAt || run.createdAt || at,
+            followCreatedAt,
+            followFinishedAt,
+            followFinishedAt,
           );
           linkRun.run(followId, run.id);
+          if (!findMigratedBossMail.get(matterId, run.id, followId)) {
+            const safeToAgentId = this.workspace.findAgent(targetAgentId)
+              ? targetAgentId
+              : (ownerAgent ? ownerId : null);
+            insertBossInstructionMail.run(
+              randomUUID(),
+              ch.id,
+              matterId,
+              matterId,
+              safeToAgentId,
+              boundText(userText, 64),
+              userText,
+              JSON.stringify(runUserInput.attachmentIds),
+              JSON.stringify({ followupTaskId: followId, migratedFromRunId: run.id }),
+              followCreatedAt,
+            );
+          }
+          attachedNewFollowups += 1;
+          if (followFinishedAt > latestAttachedAt) latestAttachedAt = followFinishedAt;
+        }
+
+        if (existing?.id && attachedNewFollowups > 0) {
+          const totalTurns = Number((countMatterTurns.get(matterId, matterId) as { n?: number } | undefined)?.n ?? 1);
+          const nextClosedAt = Math.max(latestAttachedAt, ch.lastActivityAt || 0, at);
+          updateMigratedRootMeta.run(
+            nextClosedAt,
+            nextClosedAt,
+            nextClosedAt,
+            nextClosedAt,
+            `已从「${baseTitle}」无损归档至此（共 ${totalTurns} 轮记录），可查阅或基于此发起新任务`,
+            matterId,
+          );
+          migratedCount += 1;
+          if (!matterIds.includes(matterId)) matterIds.push(matterId);
         }
 
         if (!isProtected) {

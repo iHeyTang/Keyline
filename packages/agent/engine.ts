@@ -15,6 +15,7 @@ import { WorkbenchReferences } from "./workbench-references.ts";
 import { withoutWorkbenchReference, workbenchReferenceIds } from "./workbench-reference.ts";
 import { buildTaskSideChatPromptBlock, isSideChatChannelRef } from "./task-side-chat.ts";
 import { MobileWorkspaceBundleCache } from "../../src/shared/mobile-workspace-bundle.ts";
+import { selectSuggestedIndependentReviewer, type CompactProviderLike } from "../../src/shared/partner-squad.ts";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, watch as watchFs, writeFileSync, type FSWatcher } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -2883,7 +2884,7 @@ export class AgentEngine {
       const escapedId = [skill.id, aliases.get(skill.id)].filter((id): id is string => !!id)
         .map(id => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
       const explicitPattern = new RegExp(
-        `(?:\\(\\s*skillId:\\s*(?:${escapedId})\\s*\\)|(?:^|[\\s(（\\[【,;，；])\\$(?:${escapedId})(?=$|[\\s)）\\]】.,;:!?，。；：！？]))`,
+        `(?:\\(\\s*skillId:\\s*(?:${escapedId})\\s*\\)|(?<![A-Za-z0-9_-])\\$(?:${escapedId})(?![A-Za-z0-9_-]))`,
         "i",
       );
       if (explicitPattern.test(requestText)) matched.push(skill.id);
@@ -2900,10 +2901,12 @@ export class AgentEngine {
     }[],
     requestText: string,
     supportsMcp = true,
+    unlockedUnboundSkills: readonly { id: string; name?: string }[] = [],
   ): string[] {
-    if (!requestText.trim() || syncedSkills.length === 0) return [];
+    if (!requestText.trim() || (syncedSkills.length === 0 && unlockedUnboundSkills.length === 0)) return [];
     const MAX_EXPLICIT_SKILL_CHARS = 24_000;
     let usedChars = 0;
+    const syncedIds = new Set(syncedSkills.map((s) => s.id));
     const explicitIds = new Set(this.extractExplicitlyInvokedSkillIds(syncedSkills, requestText));
     const blocks: string[] = [];
     for (const skill of syncedSkills) {
@@ -2918,6 +2921,15 @@ export class AgentEngine {
       } else {
         blocks.push(
           `【本轮显式唤起技能：${skill.name} (${skill.id})】正文较长，请先读取 \`${skill.path}\` 或调用 \`skill_read(id="${skill.id}")\` 后再执行。`,
+        );
+      }
+    }
+    if (supportsMcp && unlockedUnboundSkills.length > 0) {
+      for (const skill of unlockedUnboundSkills) {
+        if (syncedIds.has(skill.id)) continue;
+        const label = skill.name?.trim() ? `${skill.name.trim()} (${skill.id})` : skill.id;
+        blocks.push(
+          `【本轮显式唤起技能：${label}】用户本轮已临时授权使用该技能，请先调用 \`skill_read(id="${skill.id}")\` 读取正文后再执行。`,
         );
       }
     }
@@ -5597,6 +5609,8 @@ export class AgentEngine {
       }
       case "agent_set_secretary": {
         const saved = this.store.workspace.setSecretaryAgent(validation(args.agentId, "总秘书伙伴标识", 64));
+        this.syncAgentPersistentSkills(saved);
+        this.markWorkspaceSyncDirty();
         this.publish(this.snapshot(undefined, DEFAULT_SECRETARY_CHANNEL_ID));
         return saved;
       }
@@ -5658,7 +5672,44 @@ export class AgentEngine {
         const rawProjectId = args.projectId === null || args.projectId === undefined || args.projectId === ""
           ? null
           : validation(args.projectId, "项目标识", 64);
-        const updated = this.store.setMatterProject(taskId, rawProjectId);
+        const targetBefore = this.store.background.task(taskId);
+        const rootId = targetBefore.taskKind === "matter" ? targetBefore.id : (targetBefore.rootTaskId ?? targetBefore.id);
+        const rootBefore = this.store.background.task(rootId);
+        let updated = this.store.setMatterProject(taskId, rawProjectId);
+
+        const pendingDisambiguations = this.store.workspace.listApprovals({
+          rootTaskId: rootId,
+          status: "pending",
+          limit: 20,
+        }).filter((ap) => ap.detail?.projectAssignDisambiguation === true);
+        if (pendingDisambiguations.length > 0) {
+          const boundProject = rawProjectId ? this.store.workspace.findProject(rawProjectId) : undefined;
+          if (boundProject?.defaultCwd?.trim() && !rootBefore.workspacePath?.trim()) {
+            this.store.background.setMatterWorkspacePath(rootId, boundProject.defaultCwd.trim());
+          }
+          const chosenOptionId = boundProject ? `project:${boundProject.id}` : "project:none";
+          const note = boundProject
+            ? `已通过项目切换归入项目「${boundProject.name}」`
+            : "已通过项目切换确认为独立事项";
+          for (const ap of pendingDisambiguations) {
+            this.orchestrator.resolveDetachedApproval(ap.id, "approved", note, chosenOptionId, "desktop");
+          }
+          if (rootBefore.status === "queued" || rootBefore.matterPhase === "needs_boss") {
+            this.store.updateMatterMeta(rootId, {
+              matterPhase: "planning",
+              disposition: "in_progress",
+              waitingMeta: null,
+              bossSummary: boundProject
+                ? `已归入项目「${boundProject.name}」，准备开始执行`
+                : "已确认为独立事项，准备开始执行",
+            });
+          }
+          updated = this.store.getMatterXray(rootId).matter;
+          this.publish(this.snapshot(undefined, updated.task.channelId));
+          this.tickBackground();
+          return updated;
+        }
+
         if (rawProjectId && updated.task.status === "completed") {
           try {
             this.scheduleProjectWikiSignalForDeliveredMatter(updated.task.id);
@@ -5732,18 +5783,54 @@ export class AgentEngine {
         }>("review.defaultConfig") ?? {};
         const orgAgents = this.store.workspace.listAgents(false, rootMatter.orgId ?? undefined);
         const ownerAgentId = rootMatter.ownerAgentId ?? rootMatter.assigneeAgentId ?? DEFAULT_AGENT_ID;
-        const ownerAgent = orgAgents.find((a) => a.id === ownerAgentId) ?? this.store.workspace.findAgent(ownerAgentId);
+
+        const allProviders = this.listExternalProviders();
+        const builtinRecord = allProviders.find((p) => p.id === KEYLINE_RUNTIME_ID);
+        const availableExternal = allProviders.filter((p) => p.available);
+        const availableProviders: CompactProviderLike[] = [
+          ...(!builtinRecord ? [{ id: "keyline-ai", name: "Keyline AI", available: true }] : []),
+          ...availableExternal.map((p) => ({
+            id: p.id,
+            name: p.name,
+            available: p.available,
+            kind: p.kind,
+          })),
+        ];
+        const availableProviderIds = new Set(availableProviders.map((p) => p.id));
+        const resolveAvailableProviderId = (rawId?: string): string | undefined => {
+          const clean = rawId?.trim();
+          if (!clean) return undefined;
+          if (availableProviderIds.has(clean)) return clean;
+          const lower = clean.toLowerCase();
+          if (lower === "keyline-ai" || lower === "keyline_ai" || lower === "builtin") {
+            if (availableProviderIds.has(KEYLINE_RUNTIME_ID)) return KEYLINE_RUNTIME_ID;
+            if (availableProviderIds.has("keyline-ai")) return "keyline-ai";
+          }
+          return undefined;
+        };
 
         const hasExplicitAgentId = typeof args.reviewerAgentId === "string" && args.reviewerAgentId.trim().length > 0;
         const hasExplicitProviderId = typeof args.reviewerProviderId === "string" && args.reviewerProviderId.trim().length > 0;
+        let validatedExplicitProviderId: string | undefined;
+        if (hasExplicitProviderId) {
+          const rawExplicitProviderId = validation(args.reviewerProviderId, "复核引擎标识", 64).trim();
+          validatedExplicitProviderId = resolveAvailableProviderId(rawExplicitProviderId);
+          if (!validatedExplicitProviderId) {
+            throw new Error("所选复核引擎当前不可用或未配置，请换一个可用引擎。");
+          }
+        }
+        const savedValidProviderId = !hasExplicitAgentId && savedReviewCfg.reviewerProviderId
+          ? resolveAvailableProviderId(savedReviewCfg.reviewerProviderId)
+          : undefined;
+
         let reviewerAgentId = hasExplicitAgentId
           ? validation(args.reviewerAgentId, "复核伙伴标识", 64).trim()
           : (!hasExplicitProviderId && savedReviewCfg.reviewerAgentId && orgAgents.some((a) => a.id === savedReviewCfg.reviewerAgentId)
             ? savedReviewCfg.reviewerAgentId
             : undefined);
-        const explicitProviderId = hasExplicitProviderId
-          ? validation(args.reviewerProviderId, "复核引擎标识", 64).trim()
-          : (!hasExplicitAgentId ? savedReviewCfg.reviewerProviderId : undefined);
+        let explicitProviderId = hasExplicitProviderId
+          ? validatedExplicitProviderId
+          : savedValidProviderId;
         const explicitEffort = parseOptionalReasoningEffort(args.reasoningEffort) ?? savedReviewCfg.reasoningEffort;
 
         if (!reviewerAgentId) {
@@ -5752,12 +5839,18 @@ export class AgentEngine {
             // owner (or default assistant) on that provider instead of borrowing an unrelated specialist persona.
             reviewerAgentId = ownerAgentId;
           } else {
-            // Prefer a specialist on a DIFFERENT engine (cross-engine second opinion!), then the Matter owner
-            // in a fresh isolated read-only context.
-            const altEnginePeer = orgAgents.find(
-              (a) => a.id !== ownerAgentId && ownerAgent && a.runtimeProviderId !== ownerAgent.runtimeProviderId,
-            );
-            reviewerAgentId = altEnginePeer?.id ?? ownerAgentId;
+            // 4-tier recommendation shared 1:1 with Desktop & Mobile:
+            // 1) available alt-engine specialist; 2) owner on available alt-engine provider;
+            // 3) available peer specialist; 4) owner in clean context.
+            const suggested = selectSuggestedIndependentReviewer(orgAgents, ownerAgentId, availableProviders);
+            if (suggested?.kind === "provider" && suggested.providerId) {
+              reviewerAgentId = ownerAgentId;
+              explicitProviderId = resolveAvailableProviderId(suggested.providerId) ?? suggested.providerId;
+            } else if (suggested?.kind === "agent" && suggested.agentId) {
+              reviewerAgentId = suggested.agentId;
+            } else {
+              reviewerAgentId = ownerAgentId;
+            }
           }
         }
         const focusPoints = typeof args.focusPoints === "string" && args.focusPoints.trim()
@@ -5791,7 +5884,12 @@ export class AgentEngine {
         const targetTask = this.store.background.task(taskId);
         const rootId = targetTask.taskKind === "matter" ? targetTask.id : (targetTask.rootTaskId ?? targetTask.id);
         const rootMatter = this.store.background.task(rootId);
-        const review = this.store.workspace.listReviewsForTasks([rootId, ...this.store.listSubtasksForMatter(rootId, true).map((s) => s.id)])
+        const reviewTaskIds = [
+          rootId,
+          ...this.store.listSubtasksForMatter(rootId, true).map((s) => s.id),
+          ...this.store.listFollowupsForMatter(rootId, true).map((f) => f.id),
+        ];
+        const review = this.store.workspace.listReviewsForTasks(reviewTaskIds)
           .find((r) => r.id === reviewId);
         if (!review) throw new Error("找不到对应的独立复核记录。");
         if (action === "revise") {
@@ -5807,7 +5905,7 @@ export class AgentEngine {
             "queue",
             undefined,
             rootMatter.ownerAgentId ?? rootMatter.assigneeAgentId,
-            { threadPage: matterReplyPage(args) },
+            { threadPage: matterReplyPage(args), skipMentionFanout: true },
           );
         }
         // action === "accept": acknowledge and accept deliverable cleanly
@@ -5826,7 +5924,10 @@ export class AgentEngine {
         return this.getMatterXrayWithLiveState(rootId, matterReplyPage(args));
       }
       case "workspace_migrate_legacy_chats": {
-        const result = this.store.migrateLegacyDirectChatsToArchivedMatters();
+        const orgScope = typeof args.orgId === "string" && args.orgId.trim()
+          ? args.orgId.trim()
+          : (this.store.workspace.getActiveOrganizationId() ?? undefined);
+        const result = this.store.migrateLegacyDirectChatsToArchivedMatters(Date.now(), orgScope);
         this.publish(this.snapshot());
         return result;
       }
@@ -5841,7 +5942,7 @@ export class AgentEngine {
         let restored = false;
         let removed = false;
         if (typeof previousValue === "string" && previousValue.length > 0) {
-          const saved = this.store.memoryUpdate(scope, key, previousValue, "user");
+          const saved = this.store.memoryRestorePrevious(scope, key, previousValue);
           if (saved.invalidated) this.invalidateMemory(scope, key);
           restored = true;
         } else {
@@ -6137,9 +6238,16 @@ export class AgentEngine {
         const shouldAutoTitle = wantsAutoTitle && this.readSystemAssistantSettings().autoGenerateTitle;
         const titleSource: MatterTitleSource = shouldAutoTitle ? "auto_pending" : "explicit";
         const explicitOrgId = typeof args.orgId === "string" && args.orgId.trim() ? args.orgId.trim() : undefined;
+        const isExternalInbound = Boolean(args.externalSource || args.externalOrigin);
         const explicitChannelId = typeof args.channelId === "string" && args.channelId.trim() ? args.channelId.trim() : undefined;
-        const explicitChannel = explicitChannelId ? this.store.workspace.getChannel(explicitChannelId) : undefined;
-        const effectiveOrgId = explicitOrgId ?? explicitChannel?.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
+        const ignoreStaleExtChannel = Boolean(explicitChannelId?.startsWith("ext:") && !isExternalInbound);
+        const explicitChannel = explicitChannelId && !ignoreStaleExtChannel
+          ? this.store.workspace.getChannel(explicitChannelId)
+          : undefined;
+        const usableExplicitChannel = explicitChannel && (isExternalInbound || !explicitChannel.id.startsWith("ext:"))
+          ? explicitChannel
+          : undefined;
+        const effectiveOrgId = explicitOrgId ?? usableExplicitChannel?.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
 
         const agents = this.store.workspace.listAgents(false, effectiveOrgId);
         if (agents.length === 0) {
@@ -6150,10 +6258,10 @@ export class AgentEngine {
           throw new Error("当前组织尚未创建伙伴，请先添加至少一位伙伴。");
         }
         const resolveMatterChannelId = (owner: AgentProfile): string => {
-          if (explicitChannel && (!effectiveOrgId || explicitChannel.orgId === effectiveOrgId)) {
-            return explicitChannel.id;
+          if (usableExplicitChannel && (!effectiveOrgId || usableExplicitChannel.orgId === effectiveOrgId)) {
+            return usableExplicitChannel.id;
           }
-          if (effectiveOrgId) {
+          if (effectiveOrgId || owner.orgId) {
             return this.store.workspace.ensureAgentDirectChannel(owner).id;
           }
           return DEFAULT_CHANNEL_ID;
@@ -12779,10 +12887,9 @@ export class AgentEngine {
           );
           if (this.closed || controller.signal.aborted || plan.skip || plan.entries.length === 0) return;
           const channelId = rootMatter.channelId ?? DEFAULT_CHANNEL_ID;
-          const currentMemories = this.store.memory.list();
           for (const entry of plan.entries) {
             const scope = entry.scope === "agent" ? `agent:${agent.id}` : "global";
-            const previousValue = currentMemories.find((m) => m.scope === scope && m.key === entry.key)?.value ?? null;
+            const previousValue = this.readNormalizedCurrentMemoryValue(scope, entry.key);
             const saved = this.store.memoryUpdate(scope, entry.key, entry.value, "agent");
             if (saved.invalidated) this.invalidateMemory(scope, entry.key);
             const receipt = buildMemoryLearningReceipt({
@@ -14324,6 +14431,14 @@ export class AgentEngine {
     };
   }
 
+  private readNormalizedCurrentMemoryValue(scope: string, key: string): string | null {
+    const existingItem = this.store.memory.item(scope, key);
+    if (!existingItem || existingItem.forgotten) return null;
+    const versions = this.store.memory.timeline(existingItem.id);
+    const active = versions.find((v) => !v.corrected) ?? versions[0];
+    return active?.value ?? null;
+  }
+
   private handleMatterInstruct(
     matterTaskId: string,
     rawInstruction: string,
@@ -14331,7 +14446,7 @@ export class AgentEngine {
     deliveryMode: MatterInstructionDeliveryMode = "queue",
     triggerMeta?: Record<string, unknown>,
     explicitAssigneeAgentId?: string,
-    composer?: { threadPage?: { before?: string } },
+    composer?: { threadPage?: { before?: string }; skipMentionFanout?: boolean },
   ): MatterXray | Promise<MatterXray> {
     const target = this.store.background.task(matterTaskId);
     const rootId = target.taskKind === "matter" ? target.id : (target.rootTaskId ?? target.id);
@@ -14376,15 +14491,22 @@ export class AgentEngine {
       source: triggerMeta?.source === "mobile" ? "mobile" : "desktop",
       ...(instructNote ? { note: instructNote } : {}),
     });
-    const { mentionedIds, singleAssigneeId: resolvedAssigneeId } = this.resolveMatterMentionedAgents(
-      matter,
-      intentText,
-      firstPartnerTurn ? matter.assigneeAgentId ?? creation.savedAgentId : explicitAssigneeAgentId,
-    );
+    const { mentionedIds, singleAssigneeId: resolvedAssigneeId } = composer?.skipMentionFanout
+      ? {
+          mentionedIds: [] as string[],
+          singleAssigneeId: firstPartnerTurn ? (matter.assigneeAgentId ?? creation?.savedAgentId) : explicitAssigneeAgentId,
+        }
+      : this.resolveMatterMentionedAgents(
+          matter,
+          intentText,
+          firstPartnerTurn ? matter.assigneeAgentId ?? creation.savedAgentId : explicitAssigneeAgentId,
+        );
 
     // Explicit reviews use one-off sessions. Multiple reviewers still run in
     // parallel with one owner summary, just like other multi-mentions.
-    const reviewCmd = parseMatterReviewInstruction(rawInstruction);
+    const reviewCmd = composer?.skipMentionFanout
+      ? { isReview: false, focusText: "" }
+      : parseMatterReviewInstruction(rawInstruction);
     if (!firstPartnerTurn && reviewCmd.isReview && mentionedIds.length <= 1) {
       const reviewerId = resolvedAssigneeId
         ?? this.selectBestIndependentReviewer(
@@ -16930,8 +17052,9 @@ export class AgentEngine {
       }
     }
     const isSecretInput = pendingBefore?.actionKind === "secret_input";
+    const isProjectAssignDisambiguation = pendingBefore?.detail?.projectAssignDisambiguation === true;
     let rememberedPreference: { scope: string; key: string; value: string } | undefined;
-    if (!isSecretInput && params.rememberPreference && params.status !== "expired") {
+    if (!isSecretInput && !isProjectAssignDisambiguation && params.rememberPreference && params.status !== "expired") {
       const pending = pendingBefore;
       if (pending && pending.status === "pending") {
         const chosenOpt = params.chosenOptionId
@@ -16968,7 +17091,7 @@ export class AgentEngine {
               })
             : { blocked: false };
           if (!projectGuard.blocked) {
-            const previousValue = this.store.memory.list().find((m) => m.scope === scope && m.key === entry.key)?.value ?? null;
+            const previousValue = this.readNormalizedCurrentMemoryValue(scope, entry.key);
             const saved = this.store.memoryUpdate(scope, entry.key, entry.value, "user");
             if (saved.invalidated) this.invalidateMemory(scope, entry.key);
             rememberedPreference = { scope, key: entry.key, value: entry.value };
@@ -17101,13 +17224,47 @@ export class AgentEngine {
       && pendingBefore.status === "pending"
       && pendingBefore.rootTaskId
     ) {
+      const rootBefore = this.store.background.findTask(pendingBefore.rootTaskId);
       const chosen = typeof params.chosenOptionId === "string" ? params.chosenOptionId.trim() : "";
       let nextProjId: string | null = null;
-      if (params.status === "approved" && chosen.startsWith("project:")) {
-        const selectedProj = chosen.slice("project:".length).trim();
-        nextProjId = !selectedProj || selectedProj === "none" ? null : selectedProj;
+      let resolvedChosenOptionId = params.chosenOptionId;
+      if (params.status === "approved") {
+        if (chosen.startsWith("project:")) {
+          const selectedProj = chosen.slice("project:".length).trim();
+          nextProjId = !selectedProj || selectedProj === "none" ? null : selectedProj;
+        } else {
+          const noteClean = typeof safeNote === "string" ? safeNote.trim() : "";
+          const noteLower = noteClean.toLowerCase();
+          const wantsNone = Boolean(noteClean) && (
+            noteLower === "none"
+            || noteLower === "project:none"
+            || /^(?:不归属|不绑定|无项目|独立事项|直接推进)/.test(noteClean)
+          );
+          if (wantsNone) {
+            nextProjId = null;
+            resolvedChosenOptionId = "project:none";
+          } else if (noteClean) {
+            const orgIdForProjects = rootBefore?.orgId ?? this.store.workspace.getActiveOrganizationId() ?? undefined;
+            const orgProjects = this.store.workspace.listProjects(false, orgIdForProjects);
+            const matchedProject = orgProjects.find((p) => {
+              const idLower = p.id.toLowerCase();
+              const slugLower = (p.slug ?? "").toLowerCase();
+              const nameLower = p.name.trim().toLowerCase();
+              return noteLower === idLower
+                || noteLower === `project:${idLower}`
+                || (slugLower && noteLower === slugLower)
+                || noteLower === nameLower;
+            });
+            if (!matchedProject) {
+              throw new Error("请选择一个归属项目，或选择「不归属项目直接推进」。");
+            }
+            nextProjId = matchedProject.id;
+            resolvedChosenOptionId = `project:${matchedProject.id}`;
+          } else {
+            throw new Error("请选择一个归属项目，或选择「不归属项目直接推进」。");
+          }
+        }
       }
-      const rootBefore = this.store.background.findTask(pendingBefore.rootTaskId);
       let boundProjectName: string | undefined;
       try {
         this.store.setMatterProject(pendingBefore.rootTaskId, nextProjId);
@@ -17126,7 +17283,7 @@ export class AgentEngine {
         params.approvalId,
         params.status,
         safeNote,
-        params.chosenOptionId,
+        resolvedChosenOptionId,
         source,
       );
       if (rootBefore && (rootBefore.status === "queued" || rootBefore.matterPhase === "needs_boss")) {
@@ -18494,9 +18651,9 @@ export class AgentEngine {
             readOnly, skills, this.onRunPluginSkillsChanged(active, executionWorkspace.taskDir, supportsMcp),
           ));
         }
-        const allEnabledStoreSkills = this.store.skills.list().filter(
-          (skill) => skill.enabled && !legacy.hidden.has(skill.id),
-        );
+        const allEnabledStoreSkills = owner
+          ? this.store.skills.list().filter((skill) => skill.enabled && !legacy.hidden.has(skill.id))
+          : [];
         const explicitSkillCandidates = [
           ...syncedSkills,
           ...allEnabledStoreSkills.filter((skill) => !syncedSkills.some((sy) => sy.id === skill.id)),
@@ -18627,7 +18784,20 @@ export class AgentEngine {
           currentAgent, syncedSkills, extraMcpServers, runtimeSkillsDir, effectiveTrustScope, legacy, supportsMcp, focusedExternalCoding,
         );
         capabilityGuidance.push(...pluginGuidance);
-        const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(syncedSkills, intentText, supportsMcp);
+        const explicitUnboundSkills = owner
+          ? explicitSkillIds
+              .filter((id) => !syncedSkills.some((sy) => sy.id === id))
+              .map((id) => {
+                const found = allEnabledStoreSkills.find((s) => s.id === id);
+                return { id, name: found?.name };
+              })
+          : [];
+        const explicitSkillBlocks = this.buildExplicitlyInvokedSkillsPrompt(
+          syncedSkills,
+          intentText,
+          supportsMcp,
+          explicitUnboundSkills,
+        );
         const connectorTurnGuidance = !peerChannelDelegationGuidance && owner && supportsMcp
           ? await Promise.all(legacy.guides.map((guide) => guide.turnPrompt(this.store.connectors, currentAgent, intentText)))
           : [];
@@ -18911,6 +19081,7 @@ export class AgentEngine {
                         externalTrustScope: effectiveTrustScope,
                         ...(privateChatTaskRouting ? { privateChatTaskRouting } : {}),
                         ...(unlockedToolsets.length > 0 ? { unlockedToolsets } : {}),
+                        ...(owner && explicitSkillIds.length > 0 ? { explicitSkillIds: [...explicitSkillIds] } : {}),
                       }
                     : undefined;
                   return {
@@ -22744,10 +22915,14 @@ export class AgentEngine {
     }
     if (grant) {
       try {
+        const restoredTrustScope = grant.externalTrustScope ?? "owner";
         await this.mcp.restoreRunGrant({
           ...grant,
           agent,
-          externalTrustScope: grant.externalTrustScope ?? "owner",
+          externalTrustScope: restoredTrustScope,
+          ...(restoredTrustScope === "owner" && grant.explicitSkillIds?.length
+            ? { explicitSkillIds: [...grant.explicitSkillIds] }
+            : { explicitSkillIds: undefined }),
           unlockedToolsets: new Set(grant.unlockedToolsets as McpToolsetId[] | undefined),
         });
       } catch {

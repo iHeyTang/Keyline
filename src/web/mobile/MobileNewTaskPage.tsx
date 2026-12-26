@@ -12,7 +12,6 @@ import {
 import { useMobileDraft } from "./mobile-draft.ts";
 import {
   findChiefOfStaffAgent,
-  isChiefOfStaffAgent,
   mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
 } from "./mobile-helpers.ts";
@@ -171,7 +170,7 @@ export function MobileNewTaskPage({
                 <div className="m-partner-quick-rail" role="radiogroup" aria-label={ownerLabel}>
                   {orderedAgents.map((agent) => {
                     const selected = owner?.id === agent.id;
-                    const isChief = isChiefOfStaffAgent(agent, store.secretaryAgentId) || agent.id === chiefAgent?.id;
+                    const isChief = Boolean(chiefAgent && agent.id === chiefAgent.id);
                     return (
                       <button
                         key={agent.id}
@@ -290,7 +289,7 @@ export function MobileNewTaskPage({
           {orderedAgents.map((agent) => {
             const selected = owner?.id === agent.id;
             const role = agent.roleTitle || agent.description;
-            const isChief = isChiefOfStaffAgent(agent, store.secretaryAgentId) || agent.id === chiefAgent?.id;
+            const isChief = Boolean(chiefAgent && agent.id === chiefAgent.id);
             return (
               <button
                 key={agent.id}

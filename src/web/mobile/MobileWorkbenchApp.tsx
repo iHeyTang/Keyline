@@ -1,4 +1,4 @@
-import { lazy, Suspense, useLayoutEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../shared/i18n.ts";
 import { computeTasksNavBadgeSummary, formatTasksAttentionCounts, selectTaskRailMatters } from "../../shared/matter-disposition.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
@@ -128,16 +128,33 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     if (!hasPushedPage && !rootScrollY) window.scrollTo({ top: restorePosition, behavior: "instant" });
   }, [store.loading, restorePosition, computerId, activeTab, session, hasPushedPage, rootScrollY]);
 
+  const lastNewTaskPushRef = useRef<{ sig: string; at: number } | null>(null);
   const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
   const openCardTask = (prefill: MatterNewTaskPrefill) => {
     const projectId = store.projects.find(p => !p.archived && p.id === prefill.projectId)?.id;
     const ownerAgentId = store.agents.find(a => !a.archived && a.id === prefill.agentId)?.id;
+    const incomingText = prefill.text || prefill.title || "";
+    const pushSig = `${projectId ?? ""}|${ownerAgentId ?? ""}|${incomingText}`;
+    const now = Date.now();
+    const currentTop = pages[pages.length - 1];
+    if (
+      (currentTop?.kind === "new-task" && currentTop.projectId === projectId && currentTop.ownerAgentId === ownerAgentId)
+      || (lastNewTaskPushRef.current?.sig === pushSig && now - lastNewTaskPushRef.current.at < 400)
+    ) {
+      return;
+    }
+    lastNewTaskPushRef.current = { sig: pushSig, at: now };
     const { cache, key } = store.draftSlot("new", mobileNewTaskDraftSlotId(projectId, ownerAgentId));
     const draft = cache.get(key);
-    const merged = mergePrefillIntoDraft(draft?.text ?? "", prefill.text || prefill.title || "");
+    const merged = mergePrefillIntoDraft(draft?.text ?? "", incomingText, draft?.lastPrefilledText);
     cache.set(key, {
-      projectId, ownerAgentId, attachments: [], ...draft, text: merged?.text ?? draft?.text ?? "",
+      projectId,
+      ownerAgentId,
+      attachments: [],
+      ...draft,
+      text: merged?.text ?? draft?.text ?? "",
+      lastPrefilledText: merged ? merged.nextLastPrefilledText : draft?.lastPrefilledText,
     });
     navigation.pushPage({ kind: "new-task", projectId, ownerAgentId });
   };

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import type {
   ApprovalRequest,
   Artifact,
@@ -12,7 +12,7 @@ import type { MatterRunTraceSegment, MatterThreadModel } from "../../shared/matt
 import { hasSubsequentConversationAfter, type SystemNoticeTone } from "../../shared/matter-thread-presentation.ts";
 import { MobileExecutionTrace, type MobileTraceProps } from "./MobileExecutionTrace.tsx";
 import { formatMobileTime, type MobileCollaborationGroup } from "./mobile-helpers.ts";
-import { MobileMarkdown, MobileRecoveryCard } from "./MobilePrimitives.tsx";
+import { MobileBottomSheet, MobileMarkdown, MobileRecoveryCard } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 function noticeTonePillClass(tone: SystemNoticeTone): string {
@@ -36,6 +36,7 @@ export function MobileParallelCollabRow({
   artifactsById,
   entryDocsById,
   entryApprovalsById,
+  pendingDecisions,
   entries,
   workstationOnline,
   executionTrace,
@@ -51,6 +52,7 @@ export function MobileParallelCollabRow({
   artifactsById: ReadonlyMap<string, Artifact>;
   entryDocsById?: ReadonlyMap<string, readonly MatterDocument[]>;
   entryApprovalsById?: ReadonlyMap<string, readonly ApprovalRequest[]>;
+  pendingDecisions?: readonly ApprovalRequest[];
   entries: readonly MatterThreadModel["entries"][number][];
   workstationOnline: boolean;
   executionTrace: (run?: MatterRunSummary, segment?: MatterRunTraceSegment, entryId?: string) => MobileTraceProps;
@@ -60,17 +62,18 @@ export function MobileParallelCollabRow({
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const hasPendingApproval = useMemo(
-    () => group.steps.some((step) => entryApprovalsById?.get(step.entry.id)?.some((ap) => ap.status === "pending")),
-    [group.steps, entryApprovalsById],
+    () => Boolean(
+      pendingDecisions?.some((ap) => (
+        ap.status === "pending"
+        && group.steps.some((step) => Boolean(step.taskId && ap.taskId === step.taskId))
+      ))
+      || group.steps.some((step) => entryApprovalsById?.get(step.entry.id)?.some((ap) => ap.status === "pending")),
+    ),
+    [group.steps, pendingDecisions, entryApprovalsById],
   );
-  const needsAttention = group.phase === "incomplete" || hasPendingApproval;
-  const [expanded, setExpanded] = useState(needsAttention);
-
-  useEffect(() => {
-    if (needsAttention) setExpanded(true);
-  }, [needsAttention]);
 
   const participants = useMemo(
     () => group.participantAgentIds.map((id) => ({ id, agent: agentsById.get(id) })),
@@ -85,6 +88,13 @@ export function MobileParallelCollabRow({
     }
     return set;
   }, [group.subtaskSteps]);
+
+  const incompleteSteps = useMemo(
+    () => group.subtaskSteps.filter(
+      (s) => s.status === "failed" || s.status === "interrupted" || s.status === "stopped",
+    ),
+    [group.subtaskSteps],
+  );
 
   const hoistedDocs = useMemo(() => {
     const seen = new Set<string>();
@@ -160,9 +170,10 @@ export function MobileParallelCollabRow({
         <button
           type="button"
           className="m-autowork-trigger m-collab-trigger"
-          aria-expanded={expanded}
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
           data-running={phase === "running" || undefined}
-          onClick={() => setExpanded((open) => !open)}
+          onClick={() => setSheetOpen(true)}
         >
           {phase === "running" && <span className="m-autowork-dot" aria-hidden="true" />}
           {participants.length > 0 && (
@@ -190,11 +201,61 @@ export function MobileParallelCollabRow({
           ) : phase === "incomplete" ? (
             <span className="m-pill is-warn">{tr("需留意", "Check")}</span>
           ) : null}
-          <span className="m-sys-notice-chev" data-open={expanded || undefined} aria-hidden="true">›</span>
+          <span className="m-sys-notice-chev" aria-hidden="true">›</span>
         </button>
 
-        {expanded && (
-          <ol className="m-autowork-timeline m-collab-timeline" aria-label={tr("并行协作明细", "Parallel collaboration details")}>
+        {phase === "incomplete" && incompleteSteps.length > 0 && (
+          <div className="m-collab-alert-list" role="status">
+            {incompleteSteps.map((step) => {
+              const stepAgent = step.agentId ? agentsById.get(step.agentId) : undefined;
+              const linkedRun = step.taskId ? runsByTask?.[step.taskId] : undefined;
+              const errText = step.error?.trim() || linkedRun?.error?.trim();
+              const statusLabel = step.status === "failed"
+                ? tr("执行失败", "Failed")
+                : step.status === "interrupted"
+                  ? tr("已中断", "Interrupted")
+                  : tr("已停止", "Stopped");
+              return (
+                <div key={step.entry.id} className="m-collab-alert-strip" data-status={step.status}>
+                  <div className="m-collab-alert-copy">
+                    <div className="m-collab-alert-head">
+                      <span className={`m-pill ${step.status === "failed" ? "is-danger" : "is-warn"}`}>{statusLabel}</span>
+                      <strong className="m-collab-alert-actor">
+                        {stepAgent?.name ?? step.agentId ?? tr("协作伙伴", "Collaborator")}
+                      </strong>
+                      {step.title && <span className="m-collab-alert-title">{step.title}</span>}
+                    </div>
+                    {errText && <span className="m-collab-alert-err">{errText}</span>}
+                  </div>
+                  {step.taskId && onRetryTask && (
+                    <button
+                      type="button"
+                      className="m-btn m-btn-secondary m-btn-sm m-collab-alert-retry"
+                      disabled={!workstationOnline}
+                      onClick={() => { void onRetryTask(step.taskId!); }}
+                    >
+                      {tr("重试", "Retry")}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {renderArtifactChips(hoistedArtifacts)}
+        {renderInlineDocs(hoistedDocs)}
+      </div>
+
+      <MobileBottomSheet
+        open={sheetOpen}
+        tall
+        title={tr("协作执行过程", "Parallel Collaboration")}
+        subtitle={secondaryHeadline ? `${primaryHeadline} · ${secondaryHeadline}` : primaryHeadline}
+        onClose={() => setSheetOpen(false)}
+      >
+        {sheetOpen && (
+          <ol className="m-autowork-timeline m-collab-timeline is-sheet" aria-label={tr("并行协作明细", "Parallel collaboration details")}>
             {group.steps.map((step) => {
               const stepAgent = step.agentId ? agentsById.get(step.agentId) : undefined;
               const toAgent = step.toAgentId ? agentsById.get(step.toAgentId) : undefined;
@@ -228,6 +289,7 @@ export function MobileParallelCollabRow({
                     {linkedRun ? (
                       <MobileExecutionTrace
                         key={linkedRun.runId}
+                        presentation="inline"
                         {...executionTrace(linkedRun, step.entry.runSegment, step.entry.id)}
                       >
                         {({ trigger, detail }) => (
@@ -296,10 +358,7 @@ export function MobileParallelCollabRow({
             })}
           </ol>
         )}
-
-        {!expanded && renderArtifactChips(hoistedArtifacts)}
-        {!expanded && renderInlineDocs(hoistedDocs)}
-      </div>
+      </MobileBottomSheet>
     </div>
   );
 }

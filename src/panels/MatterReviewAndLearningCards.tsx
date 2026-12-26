@@ -34,6 +34,8 @@ export function IndependentVerifyButton({
   agents,
   providers,
   busy = false,
+  disabled = false,
+  disabledTitle,
   onTriggerVerify,
 }: {
   matterId: string;
@@ -41,6 +43,8 @@ export function IndependentVerifyButton({
   agents: readonly AgentProfile[];
   providers: readonly RuntimeProviderRecord[];
   busy?: boolean;
+  disabled?: boolean;
+  disabledTitle?: string;
   onTriggerVerify: (params: {
     taskId: string;
     reviewerAgentId?: string;
@@ -54,6 +58,13 @@ export function IndependentVerifyButton({
   const [focusPoints, setFocusPoints] = useState("");
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const popRef = useRef<HTMLDivElement | null>(null);
+  const isDisabled = busy || disabled || submitting;
+
+  useEffect(() => {
+    if ((busy || disabled) && open) {
+      setOpen(false);
+    }
+  }, [busy, disabled, open]);
 
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const owner = useMemo(() => activeAgents.find((a) => a.id === ownerAgentId), [activeAgents, ownerAgentId]);
@@ -96,7 +107,7 @@ export function IndependentVerifyButton({
   }, [open]);
 
   const handleConfirm = async () => {
-    if (submitting || busy) return;
+    if (isDisabled) return;
     setSubmitting(true);
     setVerifyError(null);
     try {
@@ -163,9 +174,11 @@ export function IndependentVerifyButton({
       <button
         type="button"
         className="kl-verify-trigger-btn"
-        disabled={busy || submitting}
+        disabled={isDisabled}
         aria-expanded={open}
-        title={tr("拉起干净只读上下文进行跨引擎独立复核", "Run an isolated read-only cross-engine independent review")}
+        title={isDisabled && disabledTitle
+          ? disabledTitle
+          : tr("拉起干净只读上下文进行跨引擎独立复核", "Run an isolated read-only cross-engine independent review")}
         onClick={() => {
           setVerifyError(null);
           setOpen((v) => !v);
@@ -291,7 +304,7 @@ export function IndependentVerifyButton({
             <button
               type="button"
               className="kl-verify-submit"
-              disabled={submitting || busy}
+              disabled={isDisabled}
               onClick={() => void handleConfirm()}
             >
               {submitting ? tr("发起中…", "Starting…") : tr("发起独立复核", "Start Verification")}
@@ -411,6 +424,7 @@ export function QuietParallelSquadCard({
   expanded,
   showRowsWhenExpanded = false,
   onToggleExpand,
+  onSelectSubtask,
 }: {
   subtasks: readonly BackgroundTask[];
   agentsById: ReadonlyMap<string, AgentProfile>;
@@ -418,6 +432,7 @@ export function QuietParallelSquadCard({
   expanded: boolean;
   showRowsWhenExpanded?: boolean;
   onToggleExpand: () => void;
+  onSelectSubtask?: (subtaskId: string) => void;
 }) {
   const { tr } = useI18n();
   const visible = useMemo(
@@ -485,13 +500,28 @@ export function QuietParallelSquadCard({
                   : sub.status === "failed"
                     ? tr("受阻", "Blocked")
                     : tr("已停止", "Stopped");
-            return (
-              <div key={sub.id} className="kl-quiet-squad-row" data-status={sub.status}>
+            const rowContent = (
+              <>
                 <PartnerAvatar agent={ag} size="xs" animated={isBusy} scene={isBusy ? "tooling" : "idle"} fallbackLabel="AI" />
                 <span className="kl-quiet-squad-actor">{ag?.name ?? tr("专精", "Specialist")}</span>
                 {engineLabel && <span className="kl-quiet-squad-engine">{engineLabel}</span>}
                 <span className="kl-quiet-squad-title">{sub.title}</span>
                 <span className="kl-quiet-squad-status" data-status={sub.status}>{statusText}</span>
+              </>
+            );
+            return onSelectSubtask ? (
+              <button
+                key={sub.id}
+                type="button"
+                className="kl-quiet-squad-row is-clickable"
+                data-status={sub.status}
+                onClick={() => onSelectSubtask(sub.id)}
+              >
+                {rowContent}
+              </button>
+            ) : (
+              <div key={sub.id} className="kl-quiet-squad-row" data-status={sub.status}>
+                {rowContent}
               </div>
             );
           })}

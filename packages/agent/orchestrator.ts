@@ -11,6 +11,7 @@ import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from ".
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
 import {
   buildIndependentVerifyUserPrompt,
+  INDEPENDENT_VERIFY_MAX_DELIVERABLE_CHARS,
   type IndependentVerifyCheckedDoc,
   type IndependentVerifyCheckedPath,
 } from "./independent-verify.ts";
@@ -942,6 +943,7 @@ export class TeamOrchestrator {
   private buildRecentGroupTurnsDigest(
     rootId: string, matter: BackgroundTask,
     relay?: { fromAgentId: string; summary: string; returnedTaskId?: string },
+    maxRootChars = 3_200,
   ): string {
     const followups = this.store.listFollowupsForMatter(rootId, false);
     const subtasksAndReviews = this.store.listSubtasksForMatter(rootId, false);
@@ -986,7 +988,7 @@ export class TeamOrchestrator {
     );
     if (completedTurns.length === 0) {
       const reply = matter.result?.text?.trim();
-      return reply && !redundant(matter, reply) ? boundText(reply, 3_200) : "";
+      return reply && !redundant(matter, reply) ? boundText(reply, maxRootChars) : "";
     }
     const recent = completedTurns.slice(-3).filter(entry => !redundant(entry.task, entry.text));
     return formatRecentGroupReplies(recent);
@@ -1733,9 +1735,22 @@ export class TeamOrchestrator {
 
     let effectiveDeliverable = params.deliverable?.trim() || undefined;
     if (!effectiveDeliverable) {
-      const digest = this.buildRecentGroupTurnsDigest(rootId, matter);
-      if (digest) effectiveDeliverable = boundText(digest, 16_000);
+      const digest = this.buildRecentGroupTurnsDigest(rootId, matter, undefined, INDEPENDENT_VERIFY_MAX_DELIVERABLE_CHARS);
+      if (digest) effectiveDeliverable = boundText(digest, INDEPENDENT_VERIFY_MAX_DELIVERABLE_CHARS);
     }
+
+    const producedArtifacts = (() => {
+      try {
+        return this.store.getMatterXray(rootId).artifacts.slice(0, 16).map((art) => ({
+          id: art.id,
+          name: art.name,
+          mimeType: art.mimeType,
+          sizeBytes: art.size,
+        }));
+      } catch {
+        return [];
+      }
+    })();
 
     const objective = params.objective?.trim() || boundText(matter.text, 4_000) || matter.title;
     const focusPoints = params.focusPoints?.trim() || undefined;
@@ -1744,6 +1759,7 @@ export class TeamOrchestrator {
       deliverable: effectiveDeliverable,
       focusPoints,
       documents: loadedDocs,
+      ...(producedArtifacts.length > 0 ? { artifacts: producedArtifacts } : {}),
       checkedPaths,
     });
     const callerAgent = params.callerAgentId ? this.store.workspace.findAgent(params.callerAgentId) : undefined;

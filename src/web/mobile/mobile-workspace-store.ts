@@ -128,9 +128,18 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
 
   const readWorkspace = useCallback(async (silent: boolean) => {
     if (!cloudBridge.getSnapshot().session) return;
+    const deviceId = cloudBridge.getSnapshot().workstation?.deviceId;
     if (!silent) setRefreshing(true);
     try {
-      const bundle = await reader.load(activeOrgIdRef.current);
+      const bundle = await reader.load(activeOrgIdRef.current, (resolved) => {
+        if (
+          deviceId
+          && cloudBridge.getSnapshot().workstation?.deviceId === deviceId
+          && Array.isArray(resolved.approvals)
+        ) {
+          cloudBridge.reconcileWorkstationApprovals(deviceId, resolved.approvals);
+        }
+      });
       if (bundle) applyBundle(bundle);
     } catch (err) {
       if (!silent) {
@@ -162,11 +171,12 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
           : Date.now(),
       };
       const sig = learningReceiptIdentity(receipt);
+      const undoKey = receipt.id.trim() || sig;
       if (receipt.undone === true) {
         setUndoneLearningKeys((prev) => {
-          if (prev.has(sig)) return prev;
+          if (prev.has(undoKey)) return prev;
           const copy = new Set(prev);
-          copy.add(sig);
+          copy.add(undoKey);
           return copy;
         });
         setLiveLearningReceipts((prev) => mergeLearningReceipts(prev, [receipt]).slice(-30));
@@ -177,8 +187,9 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
         return mergeLearningReceipts(filtered, [receipt]).slice(-30);
       });
       setUndoneLearningKeys((prev) => {
-        if (!prev.has(sig)) return prev;
+        if (!prev.has(undoKey) && !prev.has(sig)) return prev;
         const copy = new Set(prev);
+        copy.delete(undoKey);
         copy.delete(sig);
         return copy;
       });
@@ -580,16 +591,28 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     return { migratedCount, archivedEmptyCount, matterIds };
   }, [refreshWorkspace, showToast, tr]);
 
+  const setChiefPartner = useCallback(async (agentId: string): Promise<AgentProfile | undefined> => {
+    const saved = await cloudBridge.invokeCloudWorkspaceRpc<AgentProfile>("agent_set_secretary", { agentId });
+    const nextId = saved?.id || agentId;
+    setSecretaryAgentId(nextId);
+    setAgents((prev) => prev.map((a) => ({ ...a, isSecretary: a.id === nextId })));
+    const partnerName = saved?.name || agentsById.get(nextId)?.name || tr("该伙伴", "Partner");
+    showToast(tr("已将「{name}」设为首席搭档", "{name} is now your Chief of Staff", { name: partnerName }), "ok");
+    void refreshWorkspace({ silent: true });
+    return saved;
+  }, [agentsById, refreshWorkspace, showToast, tr]);
+
   const undoLearningReceipt = useCallback(async (params: {
     scope: string;
     key: string;
     receiptId?: string;
     previousValue?: string | null;
     rootTaskId?: string | null;
-  }): Promise<{ ok: boolean; removed: boolean; scope: string; key: string }> => {
+  }): Promise<{ ok: boolean; removed: boolean; restored: boolean; scope: string; key: string }> => {
     const res = await cloudBridge.invokeCloudWorkspaceRpc<{
       ok?: boolean;
       removed?: boolean;
+      restored?: boolean;
       scope?: string;
       key?: string;
     }>("memory_undo_learning_receipt", {
@@ -600,24 +623,33 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
       ...(params.rootTaskId ? { rootTaskId: params.rootTaskId } : {}),
     });
     const sig = learningReceiptIdentity(params);
+    const undoKey = params.receiptId?.trim() || sig;
     setUndoneLearningKeys((prev) => {
       const next = new Set(prev);
-      next.add(sig);
+      next.add(undoKey);
       return next;
     });
     setLiveLearningReceipts((prev) =>
-      prev.map((item) => (learningReceiptIdentity(item) === sig ? { ...item, undone: true } : item)),
+      prev.map((item) => {
+        const matches = params.receiptId?.trim()
+          ? item.id === params.receiptId.trim()
+          : learningReceiptIdentity(item) === sig;
+        return matches ? { ...item, undone: true } : item;
+      }),
     );
     showToast(
-      res?.removed !== false
-        ? tr("已撤销该条自动沉淀记忆", "Undid learned memory")
-        : tr("该条记忆已被移除", "Memory already removed"),
+      res?.restored
+        ? tr("已恢复原有记忆", "Restored previous memory")
+        : res?.removed
+          ? tr("已撤销该条经验", "Undid learned memory")
+          : tr("该条记忆已被移除", "Memory already removed"),
       "info",
     );
     void refreshWorkspace({ silent: true });
     return {
       ok: res?.ok !== false,
       removed: Boolean(res?.removed),
+      restored: Boolean(res?.restored),
       scope: res?.scope ?? params.scope,
       key: res?.key ?? params.key,
     };
@@ -816,6 +848,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     requestIndependentVerify,
     handleReviewAction,
     migrateLegacyChats,
+    setChiefPartner,
     undoLearningReceipt,
     markMatterViewed,
     markChannelViewed,

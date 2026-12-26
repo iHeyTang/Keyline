@@ -448,6 +448,7 @@ export function MobileConnectionBanner({
    ============================================================================ */
 
 const MOBILE_SHEET_THEME_TOKEN = Symbol("keyline-mobile-sheet-scrim");
+const mobileSheetStack: symbol[] = [];
 let activeMobileSheetCount = 0;
 let unsubscribeSheetTheme: (() => void) | null = null;
 
@@ -493,6 +494,7 @@ function acquireMobileSheetStatusBarScrim(): () => void {
 export function MobileBottomSheet({
   open,
   title,
+  subtitle,
   tall,
   panelClassName,
   onClose,
@@ -501,6 +503,7 @@ export function MobileBottomSheet({
 }: {
   open: boolean;
   title?: string;
+  subtitle?: ReactNode;
   tall?: boolean;
   panelClassName?: string;
   onClose: () => void;
@@ -510,23 +513,38 @@ export function MobileBottomSheet({
   const { tr } = useI18n();
   const [dragY, setDragY] = useState(0);
   const startYRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     setDragY(0);
+    const sheetToken = Symbol("keyline-mobile-sheet");
+    mobileSheetStack.push(sheetToken);
     const releaseScrim = acquireMobileSheetStatusBarScrim();
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
+      if (ev.key === "Escape" && mobileSheetStack[mobileSheetStack.length - 1] === sheetToken) {
+        ev.preventDefault();
+        onCloseRef.current();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      const idx = mobileSheetStack.lastIndexOf(sheetToken);
+      if (idx >= 0) mobileSheetStack.splice(idx, 1);
       releaseScrim();
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const handleTouchStart = (ev: TouchEvent<HTMLDivElement>) => {
     startYRef.current = ev.touches[0]?.clientY ?? null;
+  };
+
+  const handleHeadTouchStart = (ev: TouchEvent<HTMLDivElement>) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest?.(".m-sheet-close")) return;
+    handleTouchStart(ev);
   };
 
   const handleTouchMove = (ev: TouchEvent<HTMLDivElement>) => {
@@ -560,9 +578,17 @@ export function MobileBottomSheet({
         >
           <span className="m-sheet-handle" />
         </div>
-        {title && (
-          <div className="m-sheet-head">
-            <h2 className="m-sheet-title">{title}</h2>
+        {(title || subtitle) && (
+          <div
+            className="m-sheet-head"
+            onTouchStart={handleHeadTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+          >
+            <div className="m-sheet-head-copy">
+              {title && <h2 className="m-sheet-title">{title}</h2>}
+              {subtitle && <div className="m-sheet-subtitle">{subtitle}</div>}
+            </div>
             <button
               type="button"
               className="m-sheet-close"
