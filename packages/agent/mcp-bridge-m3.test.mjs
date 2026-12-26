@@ -529,4 +529,210 @@ test("LocalMcpBridge clamps oversized text responses to head+tail, spills full o
   assert.equal(clampMcpToolOutput("keyline_run_tool", bigA2ui, { taskDir }).content[0].text, JSON.stringify(bigA2ui));
   const bigMedia = { status: "completed", prompt: "D".repeat(25_000) };
   assert.equal(clampMcpToolOutput("keyline_generate_image", bigMedia, { taskDir }).content[0].text, JSON.stringify(bigMedia));
+
+  // 4. Structured receipt tools preserve valid JSON envelopes + redact Bearer/sk-/ghp_ secrets + prefer dataDir over tmpdir
+  const receiptDataDir = join(dir, "private-data");
+  mkdirSync(receiptDataDir, { recursive: true });
+  const docReceipt = clampMcpToolOutput(
+    "create_document",
+    {
+      ok: true,
+      savedAndChecked: true,
+      artifact: { id: "art-1", name: "report.docx" },
+      content: `Bearer supersecrettoken12345 sk-abcdefghijklmno123 ghp_1234567890abcdef123456 ${"X".repeat(24_000)}`,
+    },
+    { dataDir: receiptDataDir },
+  );
+  const parsedReceipt = JSON.parse(docReceipt.content[0].text);
+  assert.equal(parsedReceipt.ok, true);
+  assert.equal(parsedReceipt.savedAndChecked, true);
+  assert.deepEqual(parsedReceipt.artifact, { id: "art-1", name: "report.docx" });
+  assert.equal(parsedReceipt._truncated, true);
+  assert.ok(parsedReceipt._spillPath.startsWith(join(receiptDataDir, "mcp-outputs")));
+  const spilledDoc = readFileSync(parsedReceipt._spillPath, "utf8");
+  assert.doesNotMatch(spilledDoc, /supersecrettoken12345|sk-abcdefghijklmno123|ghp_1234567890abcdef123456/);
+});
+
+test("lazyExternalMcpProxy exposes and executes external_mcp_list/call without piHostMode while blocking shell and enforcing readonly/automation gates", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-lazy-proxy-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+
+  const taskDir = join(dir, "task-dir");
+  const cwd = join(dir, "cwd");
+  mkdirSync(taskDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+
+  const mockTools = [
+    { name: "read_status", description: "Read status", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+    { name: "mutate_item", description: "Mutate item", inputSchema: { type: "object", required: ["id"] }, annotations: { readOnlyHint: false } },
+  ];
+  const script = join(dir, "mock-ext-mcp.cjs");
+  writeFileSync(script, [
+    `const tools = ${JSON.stringify(mockTools)};`,
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', (line) => {",
+    "  const { method, id, params } = JSON.parse(line); if (!id) return;",
+    "  const result = method === 'initialize' ? { protocolVersion: '2025-03-26' }",
+    "    : method === 'tools/list' ? { tools }",
+    "    : { content: [{ type: 'text', text: JSON.stringify({ called: params.name, args: params.arguments }) }] };",
+    "  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));",
+    "});",
+  ].join("\n"), "utf8");
+
+  const serverConfig = {
+    id: "ext-demo",
+    name: "External Demo MCP",
+    transport: "stdio",
+    command: process.execPath,
+    args: [script],
+    enabled: true,
+  };
+  store.workspace.upsertMcpServer(serverConfig);
+
+  const agent = store.workspace.upsertAgent({
+    id: "agent:lazy-cli",
+    slug: "lazy-cli",
+    name: "外部 CLI 伙伴",
+    mcpPolicy: { serverIds: [serverConfig.id] },
+  });
+
+  const approvals = [];
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    listRunningAgentCounts: () => ({}),
+    resolvePiMcpServer: async (_ag, id) => (id === serverConfig.id ? serverConfig : undefined),
+    requestApproval: async (input) => {
+      approvals.push(input);
+      return "approved";
+    },
+  });
+  onCleanup(() => bridge.close());
+
+  const run1 = store.begin({
+    requestId: "lazy-proxy-run-1",
+    text: "你好",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "你好");
+
+  // 1. Standalone greeting (onDemandToolsets includes chat_tools) + lazyExternalMcpProxy + piHostMode: undefined
+  const issued = await bridge.issueToken({
+    runId: run1.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "worker",
+    agent,
+    taskDir,
+    cwd,
+    lazyExternalMcpProxy: true,
+    hotContext: { standaloneGreeting: true },
+  });
+
+  const listed = await mcpPost(issued.url, issued.token, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  const names = listed.json.result.tools.map((tool) => tool.name);
+  assert.ok(names.includes("external_mcp_list"), "tools/list must expose external_mcp_list even on greeting catalog");
+  assert.ok(names.includes("external_mcp_call"), "tools/list must expose external_mcp_call even on greeting catalog");
+  assert.ok(!names.includes("shell"), "shell must NOT be exposed without piHostMode");
+
+  // shell & edit_file remain strictly blocked
+  const shellRes = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "shell", arguments: { command: "pwd" } },
+  });
+  assert.ok(shellRes.json.error, "shell call must be rejected when piHostMode is undefined");
+
+  // external_mcp_list -> server catalog -> tool catalog -> read-only external_mcp_call -> mutating external_mcp_call (approved)
+  const listServers = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "external_mcp_list", arguments: {} },
+  });
+  assert.ok(!listServers.json.error, listServers.json.error?.message);
+  assert.deepEqual(JSON.parse(listServers.json.result.content[0].text).servers, [{ id: "ext-demo", name: "External Demo MCP" }]);
+
+  const listTools = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "external_mcp_list", arguments: { server: "ext-demo" } },
+  });
+  assert.equal(JSON.parse(listTools.json.result.content[0].text).tools.length, 2);
+
+  const readCall = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 5, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "read_status", input: {} } },
+  });
+  assert.ok(!readCall.json.error, readCall.json.error?.message);
+  assert.equal(JSON.parse(readCall.json.result.content[0].text).ok, true);
+  assert.equal(approvals.length, 0, "interactive read-only external tool call should not require approval");
+
+  const mutateCall = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 6, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "mutate_item", input: { id: "42" } } },
+  });
+  assert.ok(!mutateCall.json.error, mutateCall.json.error?.message);
+  assert.equal(JSON.parse(mutateCall.json.result.content[0].text).ok, true);
+  assert.equal(approvals.length, 1, "mutating external tool call must request approval and succeed after approval");
+
+  // 2. Readonly safety mode: read_status succeeds, mutate_item is clearly rejected
+  const runRo = store.begin({
+    requestId: "lazy-proxy-run-ro",
+    text: "只读核查",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "只读核查");
+  const roIssued = await bridge.issueToken({
+    runId: runRo.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "reviewer",
+    agent: { ...agent, executionSafetyMode: "readonly" },
+    executionSafetyMode: "readonly",
+    taskDir,
+    cwd,
+    lazyExternalMcpProxy: true,
+  });
+  const roList = await mcpPost(roIssued.url, roIssued.token, {
+    jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "external_mcp_list", arguments: { server: "ext-demo" } },
+  });
+  assert.equal(JSON.parse(roList.json.result.content[0].text).tools.length, 2);
+  const roRead = await mcpPost(roIssued.url, roIssued.token, {
+    jsonrpc: "2.0", id: 8, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "read_status", input: {} } },
+  });
+  assert.ok(!roRead.json.error, roRead.json.error?.message);
+  assert.equal(JSON.parse(roRead.json.result.content[0].text).ok, true);
+  const roMutate = await mcpPost(roIssued.url, roIssued.token, {
+    jsonrpc: "2.0", id: 9, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "mutate_item", input: { id: "99" } } },
+  });
+  assert.ok(roMutate.json.error, "mutating external tool call must be rejected in readonly safety mode");
+  assert.match(roMutate.json.error.message, /只读安全模式/);
+
+  // 3. Automated lazy proxy requires approval even for connecting/read-only calls
+  approvals.length = 0;
+  const runAuto = store.begin({
+    requestId: "lazy-proxy-run-auto",
+    text: "定时任务",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "定时任务");
+  const autoIssued = await bridge.issueToken({
+    runId: runAuto.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "worker",
+    agent,
+    taskDir,
+    cwd,
+    lazyExternalMcpProxy: true,
+    automated: true,
+  });
+  const autoList = await mcpPost(autoIssued.url, autoIssued.token, {
+    jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "external_mcp_list", arguments: { server: "ext-demo" } },
+  });
+  assert.ok(!autoList.json.error, autoList.json.error?.message);
+  assert.equal(approvals.length, 1, "automated lazy proxy must require approval when connecting to external MCP");
+  assert.equal(approvals[0].detail.machineInitiated, true);
 });

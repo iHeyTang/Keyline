@@ -1,4 +1,4 @@
-import type { BackgroundTask, MailboxMessage } from "./protocol.ts";
+import type { BackgroundTask, ExecutionSafetyMode, MailboxMessage } from "./protocol.ts";
 
 export type MatterRelayIntent = "collaborate" | "review" | "revision" | "report_back";
 export type MatterContextMode = "clean" | "continue";
@@ -126,7 +126,11 @@ export function isFreshContextRequestId(requestId?: string | null): boolean {
 export function usesTemporaryMatterSession(
   kind: BackgroundTask["taskKind"] | undefined,
   requestId?: string | null,
+  executionSafetyMode?: ExecutionSafetyMode | null,
 ): boolean {
+  // Parallel read-only subtasks MUST use isolated ephemeral/task-scoped sessions so concurrent
+  // exploration subtasks for the same (Matter, Agent) never share or clobber `resumeSessionId`.
+  if (kind === "subtask" && executionSafetyMode === "readonly") return true;
   if (requestId && isDirectMentionFanoutRequestId(requestId)) return /^fanout:[^:]+:fresh:/.test(requestId);
   if (isFreshContextRequestId(requestId)) return true;
   return kind === "review" && !requestId?.startsWith("relay:review:");

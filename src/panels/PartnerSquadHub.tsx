@@ -2,10 +2,15 @@ import { useMemo, useState } from "react";
 import type {
   AgentProfile,
   Channel,
+  ExternalChannelLink,
   LiveRunSummary,
   RuntimeProviderRecord,
 } from "../../packages/agent/protocol.ts";
 import { useI18n } from "../shared/i18n";
+import {
+  findChiefOfStaffAgent,
+  isChiefOfStaffAgent,
+} from "../shared/partner-squad";
 import { ExternalPlatformIcon } from "./workspace-window-helpers";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
@@ -13,11 +18,14 @@ import { readAgentReasoningEffort } from "../../packages/agent/reasoning-effort.
 import { formatExternalChannelBadge } from "../shared/external-message-origin";
 import { resolvePartnerRowLiveStatus } from "./partner-sidebar-status";
 
-export function isChiefPartner(agent: AgentProfile, allActive: readonly AgentProfile[]): boolean {
-  if (agent.isSecretary) return true;
-  if (allActive.some((a) => a.isSecretary)) return false;
-  if (agent.id === "agent:coordinator" || agent.id === "agent:general") return true;
-  return allActive[0]?.id === agent.id;
+export function isChiefPartner(
+  agent: AgentProfile,
+  allActive: readonly AgentProfile[],
+  secretaryAgentId?: string,
+): boolean {
+  const chief = findChiefOfStaffAgent(allActive, secretaryAgentId);
+  if (chief) return chief.id === agent.id;
+  return isChiefOfStaffAgent(agent, secretaryAgentId);
 }
 
 function safetyBadgeLabel(mode: AgentProfile["executionSafetyMode"], tr: (zh: string, en: string) => string): string {
@@ -30,10 +38,22 @@ function safetyBadgeLabel(mode: AgentProfile["executionSafetyMode"], tr: (zh: st
   }
 }
 
+function errorMessageText(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) return err.message.trim();
+  if (typeof err === "string" && err.trim()) return err.trim();
+  if (err && typeof err === "object" && "message" in err && typeof (err as { message?: unknown }).message === "string") {
+    const msg = (err as { message: string }).message.trim();
+    if (msg) return msg;
+  }
+  return fallback;
+}
+
 export function PartnerSquadHub({
   agents,
+  secretaryAgentId,
   providersById,
   externalChannels,
+  externalChannelLinksByChannel,
   liveRuns,
   activeRunCountByAgent,
   pendingApprovalsByChannel,
@@ -41,6 +61,7 @@ export function PartnerSquadHub({
   onStartTaskWithAgent,
   onEditPartner,
   onOpenPartnerMemory,
+  onSetChiefPartner,
   onCreatePartner,
   onDiscoverMarketplace,
   onOpenExternalChannel,
@@ -48,8 +69,10 @@ export function PartnerSquadHub({
   onMigrateLegacyChats,
 }: {
   agents: readonly AgentProfile[];
+  secretaryAgentId?: string;
   providersById: ReadonlyMap<string, RuntimeProviderRecord>;
   externalChannels: readonly Channel[];
+  externalChannelLinksByChannel?: ReadonlyMap<string, ExternalChannelLink>;
   liveRuns: readonly LiveRunSummary[];
   activeRunCountByAgent: Record<string, number>;
   pendingApprovalsByChannel: ReadonlyMap<string, number>;
@@ -57,6 +80,7 @@ export function PartnerSquadHub({
   onStartTaskWithAgent: (agent: AgentProfile) => void;
   onEditPartner: (agent: AgentProfile) => void;
   onOpenPartnerMemory: (agent: AgentProfile) => void;
+  onSetChiefPartner?: (agent: AgentProfile) => Promise<void> | void;
   onCreatePartner: () => void;
   onDiscoverMarketplace: () => void;
   onOpenExternalChannel: (ch: Channel) => void;
@@ -66,11 +90,14 @@ export function PartnerSquadHub({
   const { tr } = useI18n();
   const [migrating, setMigrating] = useState(false);
   const [migrateDoneMsg, setMigrateDoneMsg] = useState<string | null>(null);
+  const [migrateError, setMigrateError] = useState<string | null>(null);
+  const [settingChiefId, setSettingChiefId] = useState<string | null>(null);
+  const [chiefError, setChiefError] = useState<string | null>(null);
 
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
   const chief = useMemo(
-    () => activeAgents.find((a) => isChiefPartner(a, activeAgents)) ?? activeAgents[0],
-    [activeAgents],
+    () => findChiefOfStaffAgent(activeAgents, secretaryAgentId),
+    [activeAgents, secretaryAgentId],
   );
   const specialists = useMemo(
     () => activeAgents.filter((a) => a.id !== chief?.id),
@@ -90,15 +117,62 @@ export function PartnerSquadHub({
   const handleMigrate = async () => {
     if (migrating) return;
     setMigrating(true);
+    setMigrateError(null);
     try {
       const res = await onMigrateLegacyChats();
       if (res) {
-        setMigrateDoneMsg(
-          tr("已无损归档 {n} 条历史对话至任务归档，原消息全部保留。", "Archived {n} legacy chats into task history.", { n: res.migratedCount }),
-        );
+        const { migratedCount = 0, archivedEmptyCount = 0 } = res;
+        if (migratedCount > 0 && archivedEmptyCount > 0) {
+          setMigrateDoneMsg(
+            tr(
+              "已无损归档 {migrated} 条历史对话至任务归档，并清理 {empty} 条空白会话，原消息全部保留。",
+              "Archived {migrated} legacy chats into task history and cleaned up {empty} empty chats.",
+              { migrated: migratedCount, empty: archivedEmptyCount },
+            ),
+          );
+        } else if (migratedCount > 0) {
+          setMigrateDoneMsg(
+            tr(
+              "已无损归档 {n} 条历史对话至任务归档，原消息全部保留。",
+              "Archived {n} legacy chats into task history.",
+              { n: migratedCount },
+            ),
+          );
+        } else if (archivedEmptyCount > 0) {
+          setMigrateDoneMsg(
+            tr(
+              "已清理 {n} 条空白历史会话。",
+              "Cleaned up {n} empty legacy chats.",
+              { n: archivedEmptyCount },
+            ),
+          );
+        } else {
+          setMigrateDoneMsg(
+            tr("没有需要归档的历史对话。", "No legacy chats needed archiving."),
+          );
+        }
       }
+    } catch (err) {
+      setMigrateError(
+        errorMessageText(err, tr("归档历史对话失败，请稍后重试。", "Failed to archive legacy chats. Please try again.")),
+      );
     } finally {
       setMigrating(false);
+    }
+  };
+
+  const handleSetChief = async (agent: AgentProfile) => {
+    if (!onSetChiefPartner || settingChiefId) return;
+    setSettingChiefId(agent.id);
+    setChiefError(null);
+    try {
+      await onSetChiefPartner(agent);
+    } catch (err) {
+      setChiefError(
+        errorMessageText(err, tr("设为首席搭档失败，请稍后重试。", "Failed to set Chief of Staff. Please try again.")),
+      );
+    } finally {
+      setSettingChiefId(null);
     }
   };
 
@@ -119,10 +193,48 @@ export function PartnerSquadHub({
         </div>
       </header>
 
-      {(legacyChatCount > 0 || migrateDoneMsg) && (
-        <div className="kl-squad-migrate-banner">
-          {migrateDoneMsg ? (
-            <span>{migrateDoneMsg}</span>
+      {(legacyChatCount > 0 || migrateDoneMsg || migrateError) && (
+        <div
+          className="kl-squad-migrate-banner"
+          data-tone={migrateError ? "error" : undefined}
+          role={migrateError ? "alert" : "status"}
+        >
+          {migrateError ? (
+            <>
+              <span>{migrateError}</span>
+              <span className="kl-squad-banner-actions">
+                {legacyChatCount > 0 && (
+                  <button
+                    type="button"
+                    className="kl-squad-btn-secondary"
+                    disabled={migrating}
+                    onClick={() => void handleMigrate()}
+                  >
+                    {migrating ? tr("重试中…", "Retrying…") : tr("重试", "Retry")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="kl-squad-migrate-dismiss"
+                  aria-label={tr("关闭提示", "Dismiss")}
+                  onClick={() => setMigrateError(null)}
+                >
+                  ×
+                </button>
+              </span>
+            </>
+          ) : migrateDoneMsg ? (
+            <>
+              <span>{migrateDoneMsg}</span>
+              <button
+                type="button"
+                className="kl-squad-migrate-dismiss"
+                aria-label={tr("关闭提示", "Dismiss")}
+                onClick={() => setMigrateDoneMsg(null)}
+              >
+                ×
+              </button>
+            </>
           ) : (
             <>
               <span>
@@ -137,6 +249,20 @@ export function PartnerSquadHub({
               </button>
             </>
           )}
+        </div>
+      )}
+
+      {chiefError && (
+        <div className="kl-squad-migrate-banner" data-tone="error" role="alert">
+          <span>{chiefError}</span>
+          <button
+            type="button"
+            className="kl-squad-migrate-dismiss"
+            aria-label={tr("关闭提示", "Dismiss")}
+            onClick={() => setChiefError(null)}
+          >
+            ×
+          </button>
         </div>
       )}
 
@@ -234,6 +360,7 @@ export function PartnerSquadHub({
                 pendingApprovalCount: 0,
               });
               const boundExts = externalChannels.filter((c) => c.primaryAgentId === ag.id);
+              const isSettingThis = settingChiefId === ag.id;
               return (
                 <article key={ag.id} className="kl-specialist-card" data-busy={live.isBusy || undefined}>
                   <div className="kl-specialist-card-top">
@@ -276,6 +403,19 @@ export function PartnerSquadHub({
                     <button type="button" className="kl-squad-btn-ghost" onClick={() => onEditPartner(ag)}>
                       {tr("配置", "Settings")}
                     </button>
+                    {onSetChiefPartner && (
+                      <button
+                        type="button"
+                        className="kl-squad-btn-ghost"
+                        disabled={Boolean(settingChiefId) || prov?.available === false}
+                        title={prov?.available === false
+                          ? tr("该伙伴绑定引擎当前不可用", "This partner's runtime engine is currently unavailable")
+                          : tr("设为默认统筹的首席搭档", "Promote as default Chief of Staff")}
+                        onClick={() => void handleSetChief(ag)}
+                      >
+                        {isSettingThis ? tr("设置中…", "Setting…") : tr("设为首席搭档", "Set as Chief")}
+                      </button>
+                    )}
                   </div>
                 </article>
               );
@@ -296,7 +436,8 @@ export function PartnerSquadHub({
         ) : (
           <div className="kl-ext-channel-list">
             {externalChannels.map((ch) => {
-              const info = formatExternalChannelBadge(ch);
+              const link = externalChannelLinksByChannel?.get(ch.id);
+              const info = formatExternalChannelBadge(ch, link);
               const boundAgent = ch.primaryAgentId ? activeAgents.find((a) => a.id === ch.primaryAgentId) : undefined;
               const pending = pendingApprovalsByChannel.get(ch.id) ?? 0;
               return (

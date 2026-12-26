@@ -9,6 +9,7 @@ import {
   clearPersistedPiSessions,
   foldEvictedTurnsIntoSummary,
   loadPersistedPiSession,
+  ROLLING_SUMMARY_HEADER,
   savePersistedPiSession,
   type PersistedPiTurn,
 } from "./pi-session-store.ts";
@@ -215,10 +216,17 @@ function buildSessionMessages(
 ): AgentMessage[] {
   const out: AgentMessage[] = [];
   if (session.summary?.trim()) {
+    const trimmedSummary = session.summary.trim();
+    const hasSummaryHeader = trimmedSummary.startsWith(ROLLING_SUMMARY_HEADER)
+      || trimmedSummary.startsWith("[较早会话摘要")
+      || trimmedSummary.startsWith(ROLLING_SUMMARY_PREFIX);
+    const content = hasSummaryHeader
+      ? trimmedSummary
+      : `${ROLLING_SUMMARY_HEADER}\n${trimmedSummary}`;
     out.push(
       {
         role: "user",
-        content: ROLLING_SUMMARY_PREFIX + session.summary,
+        content,
         timestamp: 0,
       },
       {
@@ -401,10 +409,12 @@ function isToolImageUserMessage(m: ChatMessage | undefined): boolean {
 
 function isRollingSummaryMessage(m: ChatMessage | undefined): boolean {
   if (!m || m.role !== "user") return false;
-  if (typeof m.content === "string") return m.content.startsWith(ROLLING_SUMMARY_PREFIX);
+  const startsWithSummary = (s: string) =>
+    s.startsWith(ROLLING_SUMMARY_HEADER) || s.startsWith("[较早会话摘要") || s.startsWith(ROLLING_SUMMARY_PREFIX);
+  if (typeof m.content === "string") return startsWithSummary(m.content);
   if (Array.isArray(m.content)) {
     const first = m.content[0] as { type?: string; text?: string } | undefined;
-    return first?.type === "text" && typeof first.text === "string" && first.text.startsWith(ROLLING_SUMMARY_PREFIX);
+    return first?.type === "text" && typeof first.text === "string" && startsWithSummary(first.text);
   }
   return false;
 }

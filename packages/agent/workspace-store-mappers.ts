@@ -537,6 +537,7 @@ export type MailboxRow = {
 export type ReviewRow = {
   id: string; task_id: string; round: number; reviewer_agent_id: string; review_run_id: string | null;
   verdict: ReviewVerdict; summary: string; issues_json: string; created_at: number; decided_at: number | null;
+  acknowledged_action?: string | null;
 };
 
 export type ApprovalRow = {
@@ -725,6 +726,9 @@ export function reviewFromRow(row: ReviewRow): TaskReview {
     issues: parseJson<string[]>(row.issues_json, []),
     createdAt: row.created_at,
     ...(row.decided_at !== null ? { decidedAt: row.decided_at } : {}),
+    ...(row.acknowledged_action === "revise" || row.acknowledged_action === "accept"
+      ? { acknowledgedAction: row.acknowledged_action }
+      : {}),
   };
 }
 

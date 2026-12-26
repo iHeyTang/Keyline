@@ -43,6 +43,7 @@ import {
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
+import { PartnerMemoryPanel } from "./PartnerMemoryPanel";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   isExternalRuntimeProvider,
@@ -2834,6 +2835,11 @@ export function PartnerSettingsView({
                       )}
                     </div>
                   </div>
+                  {!creating && selectedAgent && (
+                    <div className="pp-set-card">
+                      <PartnerMemoryPanel agent={selectedAgent} compact />
+                    </div>
+                  )}
                 </div>
                 );
               })()}

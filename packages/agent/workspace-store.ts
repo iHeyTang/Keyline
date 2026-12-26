@@ -13,6 +13,7 @@ import { BUILTIN_TOOL_SYNC_ITEMS } from "./builtin-tools.ts";
 const BUILTIN_TOOL_ORDER = new Map(BUILTIN_TOOL_SYNC_ITEMS.map((item, index) => [item.id, index]));
 import { normalizeOrgNameMentionsToVariable } from "./org-prompt.ts";
 import { normalizeQuickActionRouting, type QuickActionRoutingConfig } from "./quick-action-routing.ts";
+import { evictDeliveredSystemContextDigest } from "./runtime-adapter.ts";
 import { ALL_RUNTIME_PRESETS } from "./runtime-catalog.ts";
 import { slugifyProjectName } from "./project-wiki.ts";
 import {
@@ -479,7 +480,8 @@ export class WorkspaceStore {
         summary TEXT NOT NULL DEFAULT '',
         issues_json TEXT NOT NULL DEFAULT '[]',
         created_at INTEGER NOT NULL,
-        decided_at INTEGER
+        decided_at INTEGER,
+        acknowledged_action TEXT
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS approval_requests (
@@ -706,6 +708,7 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS channels_activity_idx ON channels(archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channels_org_idx ON channels(org_id, archived, pinned DESC, last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS channel_sessions_lookup_idx ON channel_sessions(channel_id, agent_id, task_id, status);
+      CREATE INDEX IF NOT EXISTS idx_channel_sessions_provider_ext ON channel_sessions(runtime_provider_id, external_session_id);
       CREATE INDEX IF NOT EXISTS agent_mailbox_inbox_idx ON agent_mailbox(channel_id, to_agent_id, read_at, created_at);
       CREATE INDEX IF NOT EXISTS agent_mailbox_root_idx ON agent_mailbox(root_task_id, created_at ASC);
       CREATE INDEX IF NOT EXISTS agent_mailbox_task_idx ON agent_mailbox(task_id, created_at ASC);
@@ -2759,17 +2762,35 @@ export class WorkspaceStore {
   }
 
   resetSessionById(sessionId: string, at = Date.now()): void {
+    const sid = assertId(sessionId, "会话标识");
+    const row = this.db.prepare(
+      "SELECT runtime_provider_id AS providerId, external_session_id AS externalSessionId FROM channel_sessions WHERE id = ? AND status = 'active'",
+    ).get(sid) as { providerId: string; externalSessionId: string } | undefined;
     this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE id = ? AND status = 'active'")
-      .run(at, assertId(sessionId, "会话标识"));
+      .run(at, sid);
+    if (row) {
+      evictDeliveredSystemContextDigest(row.providerId, row.externalSessionId);
+    }
   }
 
   resetChannelSessions(channelId: string, agentId?: string, at = Date.now()): { resetCount: number } {
     const cid = assertId(channelId, "频道标识");
-    const result = agentId
+    const aid = agentId ? assertId(agentId, "伙伴标识") : undefined;
+    const rows = (aid
+      ? this.db.prepare(
+          "SELECT runtime_provider_id AS providerId, external_session_id AS externalSessionId FROM channel_sessions WHERE channel_id = ? AND agent_id = ? AND status = 'active'",
+        ).all(cid, aid)
+      : this.db.prepare(
+          "SELECT runtime_provider_id AS providerId, external_session_id AS externalSessionId FROM channel_sessions WHERE channel_id = ? AND status = 'active'",
+        ).all(cid)) as Array<{ providerId: string; externalSessionId: string }>;
+    const result = aid
       ? this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE channel_id = ? AND agent_id = ? AND status = 'active'")
-          .run(at, cid, assertId(agentId, "伙伴标识"))
+          .run(at, cid, aid)
       : this.db.prepare("UPDATE channel_sessions SET status = 'reset', updated_at = ? WHERE channel_id = ? AND status = 'active'")
           .run(at, cid);
+    for (const row of rows) {
+      evictDeliveredSystemContextDigest(row.providerId, row.externalSessionId);
+    }
     return { resetCount: Number(result.changes) };
   }
 
@@ -2967,6 +2988,7 @@ export class WorkspaceStore {
           t.reviewer_agent_id IS NOT NULL
           AND t.reviewer_agent_id != ''
           AND t.reviewer_agent_id != COALESCE(t.assignee_agent_id, '')
+          AND COALESCE(t.error, '') = ''
           AND COALESCE((
             SELECT r.verdict FROM task_reviews r
             WHERE r.task_id = t.id
@@ -3017,6 +3039,24 @@ export class WorkspaceStore {
       .run(effectiveVerdict, cleanSummary, JSON.stringify(cleanIssues), at, existing.id);
     const row = this.db.prepare("SELECT * FROM task_reviews WHERE id = ?").get(existing.id) as ReviewRow;
     return reviewFromRow(row);
+  }
+
+  setReviewAcknowledgedAction(reviewId: string, action: "revise" | "accept"): TaskReview {
+    const id = assertId(reviewId, "审校标识");
+    const existing = this.db.prepare("SELECT * FROM task_reviews WHERE id = ?").get(id) as ReviewRow | undefined;
+    if (!existing) throw new Error("找不到这条审校记录。");
+    this.db.prepare("UPDATE task_reviews SET acknowledged_action = ? WHERE id = ?").run(action, id);
+    const row = this.db.prepare("SELECT * FROM task_reviews WHERE id = ?").get(id) as ReviewRow;
+    return reviewFromRow(row);
+  }
+
+  hasPendingProjectDisambiguation(rootTaskId: string): boolean {
+    if (!rootTaskId) return false;
+    return Boolean(this.db.prepare(`SELECT 1 FROM approval_requests
+      WHERE root_task_id = ?
+        AND status = 'pending'
+        AND json_extract(detail_json, '$.projectAssignDisambiguation') IN (1, 'true')
+      LIMIT 1`).get(rootTaskId));
   }
 
   listReviews(taskId: string): TaskReview[] {

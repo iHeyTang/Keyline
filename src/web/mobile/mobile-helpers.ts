@@ -9,9 +9,19 @@ import type {
   MatterInteractionState,
   MatterSummary,
   MatterTimelineItem,
-  MemoryLearningReceipt,
   TaskProject,
 } from "../../../packages/agent/protocol.ts";
+import {
+  findChiefOfStaffAgent,
+  formatAgentEngineSummary,
+  isChiefOfStaffAgent,
+  type CompactProviderLike,
+} from "../../shared/partner-squad.ts";
+import {
+  isLegacyMigratableChannel,
+  normalizeLearningReceipt,
+  type LearningReceiptLike,
+} from "../../shared/matter-review-learning.ts";
 import type { MatterThreadEntry } from "../../shared/matter-thread-order.ts";
 import type { MatterTimelinePresentation } from "../../shared/matter-thread-presentation.ts";
 import { matterAttention } from "../../shared/matter-attention.ts";
@@ -32,7 +42,6 @@ import {
 import {
   findCanonicalDirectChannel,
   isExternalChannel,
-  isPrimaryDirectChannel,
   isTopicChannel,
   selectExternalChannels,
   selectTopicChannels,
@@ -171,71 +180,31 @@ export function mobileNewTaskDraftSlotId(projectId?: string, ownerAgentId?: stri
   return "";
 }
 
-export function isChiefOfStaffAgent(
-  agent: Pick<AgentProfile, "id" | "isSecretary"> | undefined | null,
-  secretaryAgentId?: string,
-): boolean {
-  if (!agent) return false;
-  if (agent.isSecretary) return true;
-  if (secretaryAgentId && agent.id === secretaryAgentId) return true;
-  return agent.id === "agent:general" || agent.id === "agent:coordinator";
-}
-
-export function findChiefOfStaffAgent<T extends Pick<AgentProfile, "id" | "isSecretary" | "archived">>(
-  agents: readonly T[],
-  secretaryAgentId?: string,
-): T | undefined {
-  const active = agents.filter((a) => !a.archived);
-  if (active.length === 0) return undefined;
-  return active.find((a) => a.isSecretary)
-    ?? (secretaryAgentId ? active.find((a) => a.id === secretaryAgentId) : undefined)
-    ?? active.find((a) => a.id === "agent:general")
-    ?? active.find((a) => a.id === "agent:coordinator")
-    ?? active[0];
-}
-
-const ENGINE_PRESET_LABELS: Record<string, string> = {
-  keyline: "Keyline AI",
-  builtin: "Keyline AI",
-  local: "Keyline AI",
-  pi: "Keyline AI",
-  claude: "Claude Code",
-  "claude-code": "Claude Code",
-  anthropic: "Claude",
-  codex: "Codex",
-  openai: "OpenAI",
-  gemini: "Gemini",
-  codebuddy: "CodeBuddy",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-  copilot: "Copilot",
-  grok: "Grok",
-  kiro: "Kiro",
-  goose: "Goose",
-  cline: "Cline",
-  hermes: "Hermes",
-  openclaw: "OpenClaw",
-};
+export { isChiefOfStaffAgent, findChiefOfStaffAgent };
 
 export function formatMobileAgentEngineSummary(
   agent?: Pick<AgentProfile, "runtimeProviderId" | "runtimeOverride"> | null,
+  providers?: readonly CompactProviderLike[],
 ): string {
-  const rawProvider = (agent?.runtimeProviderId ?? "").trim();
-  const normalized = rawProvider.replace(/^(?:rt|provider):/i, "").trim();
-  const lower = normalized.toLowerCase();
-  const providerLabel = ENGINE_PRESET_LABELS[lower]
-    ?? Object.entries(ENGINE_PRESET_LABELS).find(([k]) => lower.includes(k))?.[1]
-    ?? (normalized || tr("默认引擎", "Default Engine"));
-  const overrideModel = typeof agent?.runtimeOverride?.model === "string"
-    ? agent.runtimeOverride.model.trim()
-    : "";
-  return overrideModel ? `${providerLabel} · ${overrideModel}` : providerLabel;
+  return formatAgentEngineSummary(
+    agent ? { id: "", runtimeProviderId: agent.runtimeProviderId, runtimeOverride: agent.runtimeOverride } : null,
+    providers,
+  );
 }
 
-export function isLegacyLocalChannel(ch: Pick<Channel, "id" | "kind" | "parentTaskId" | "archived" | "lastReplyAt">): boolean {
-  if (ch.archived) return false;
+export function isLegacyLocalChannel(
+  ch: Pick<Channel, "id" | "kind" | "parentTaskId" | "archived" | "lastReplyAt"> & { hasUnmigratedRuns?: boolean },
+  authoritativeIds?: readonly string[] | ReadonlySet<string> | null,
+): boolean {
+  if (authoritativeIds) {
+    return isLegacyMigratableChannel(ch, authoritativeIds);
+  }
+  if (typeof ch.hasUnmigratedRuns === "boolean") {
+    return isLegacyMigratableChannel(ch);
+  }
+  if (ch.archived || isExternalChannel(ch) || ch.parentTaskId) return false;
   if (isTopicChannel(ch)) return true;
-  return isPrimaryDirectChannel(ch) && Boolean(ch.lastReplyAt);
+  return isLegacyMigratableChannel(ch);
 }
 
 export function isMobileChannelUnread(ch?: Pick<Channel, "lastReplyAt" | "lastViewedAt"> | null): boolean {
@@ -388,6 +357,8 @@ export function buildMobilePartnerRows(params: {
   activeRunCountsByAgent?: Record<string, number>;
   matters?: readonly MatterSummary[];
   secretaryAgentId?: string;
+  providers?: readonly CompactProviderLike[];
+  legacyMigratableChannelIds?: readonly string[];
   query?: string;
 }): {
   chiefPartner: MobilePartnerRowViewModel | null;
@@ -406,6 +377,8 @@ export function buildMobilePartnerRows(params: {
     activeRunCountsByAgent = {},
     matters = [],
     secretaryAgentId,
+    providers,
+    legacyMigratableChannelIds,
     query = "",
   } = params;
 
@@ -432,7 +405,7 @@ export function buildMobilePartnerRows(params: {
     const externalChannels = channels
       .filter((ch) => !ch.archived && isExternalChannel(ch) && ch.primaryAgentId === agent.id)
       .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-    const engineSummary = formatMobileAgentEngineSummary(agent);
+    const engineSummary = formatMobileAgentEngineSummary(agent, providers);
 
     if (q) {
       const hay = `${agent.name} ${agent.roleTitle ?? ""} ${agent.description ?? ""} ${engineSummary} ${directChannel?.title ?? ""}`.toLowerCase();
@@ -502,7 +475,7 @@ export function buildMobilePartnerRows(params: {
   const externalChannels = selectExternalChannels(channels, agentsById, query);
   const topicChannels = selectTopicChannels(channels, agentsById, query);
   const legacyLocalChannels = channels
-    .filter((ch) => isLegacyLocalChannel(ch))
+    .filter((ch) => isLegacyLocalChannel(ch, legacyMigratableChannelIds))
     .filter((ch) => {
       if (!q) return true;
       const ag = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
@@ -515,30 +488,24 @@ export function buildMobilePartnerRows(params: {
 
 export function extractLearningReceiptFromTimelineItem(
   item: Pick<MatterTimelineItem, "kind" | "subKind" | "metadata" | "at" | "title" | "body" | "fromAgentId">,
-): MemoryLearningReceipt | null {
+): LearningReceiptLike | null {
   if (item.kind !== "mail") return null;
   const raw = item.metadata?.learningReceipt;
-  if (!raw || typeof raw !== "object") return null;
-  const rec = raw as Partial<MemoryLearningReceipt>;
-  const scope = typeof rec.scope === "string" ? rec.scope.trim() : "";
-  const key = typeof rec.key === "string" ? rec.key.trim() : "";
-  const summary = typeof rec.summary === "string" && rec.summary.trim()
-    ? rec.summary.trim()
-    : (item.body || item.title || "").trim();
-  if (!scope || !key || !summary) return null;
-  const scopeLabel = typeof rec.scopeLabel === "string" && rec.scopeLabel.trim()
-    ? rec.scopeLabel.trim()
-    : (scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference"));
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const fallbackSummary = (item.body || item.title || "").trim();
+  const normalized = normalizeLearningReceipt({
+    ...row,
+    summary: typeof row.summary === "string" && row.summary.trim() ? row.summary.trim() : fallbackSummary,
+    agentId: typeof row.agentId === "string" && row.agentId ? row.agentId : (item.fromAgentId ?? null),
+    createdAt: typeof row.createdAt === "number" && Number.isFinite(row.createdAt) ? row.createdAt : item.at,
+  });
+  if (!normalized) return null;
   return {
-    id: typeof rec.id === "string" && rec.id.trim() ? rec.id.trim() : `${scope}:${key}:${item.at}`,
-    scope,
-    scopeLabel,
-    key,
-    summary,
-    ...(typeof rec.agentId === "string" && rec.agentId ? { agentId: rec.agentId } : item.fromAgentId ? { agentId: item.fromAgentId } : {}),
-    ...(typeof rec.projectId === "string" && rec.projectId ? { projectId: rec.projectId } : {}),
-    ...(typeof rec.rootTaskId === "string" && rec.rootTaskId ? { rootTaskId: rec.rootTaskId } : {}),
-    createdAt: typeof rec.createdAt === "number" && Number.isFinite(rec.createdAt) ? rec.createdAt : item.at,
+    ...normalized,
+    id: typeof row.id === "string" && row.id.trim() ? row.id.trim() : `${normalized.scope}:${normalized.key}:${item.at}`,
+    scopeLabel: normalized.scopeLabel
+      || (normalized.scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference")),
   };
 }
 

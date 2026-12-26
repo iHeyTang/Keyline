@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { bundledConnectorRpc } from "./connectors/plugins/bundled-legacy.ts";
 import { replacePluginExtension } from "./plugins/plugin-extensions.ts";
+import { remoteWorkspaceArgs, remoteWorkspaceUpdate } from "./remote-workspace.ts";
 import { inspectWorkspaceRpcContract } from "./workspace-rpc-contract-fixture.mjs";
 
 test("Rust workspace RPC allowlist covers frontend calls and critical host methods", () => {
@@ -37,10 +38,59 @@ test("Rust workspace RPC allowlist covers frontend calls and critical host metho
     "project_wiki_delete",
     "project_wiki_promote_doc",
     "project_wiki_set_protection",
+    "matter_independent_verify",
+    "matter_review_action",
+    "workspace_review_settings_get",
+    "workspace_review_settings_set",
+    "workspace_migrate_legacy_chats",
+    "memory_undo_learning_receipt",
   ]) {
     assert.ok(rustSet.has(required), `Expected ${required} in WORKSPACE_RPC_METHODS`);
     assert.ok(engineSet.has(required), `Expected ${required} in engine.ts`);
   }
+});
+
+test("remote-workspace allowlist covers v2 review/migration/undo RPCs and forwards learning-receipt events", () => {
+  for (const [method, sampleArgs, expectedKeys] of [
+    ["matter_independent_verify", { taskId: "t1", reviewerProviderId: "codex", reasoningEffort: "high", secret: "drop" }, ["taskId", "reviewerProviderId", "reasoningEffort"]],
+    ["matter_review_action", { taskId: "t1", reviewId: "r1", action: "accept", evil: 1 }, ["taskId", "reviewId", "action"]],
+    ["workspace_review_settings_get", { extra: "drop" }, []],
+    ["workspace_review_settings_set", { reviewerAgentId: "agent:qa", reviewerProviderId: "claude", reasoningEffort: "medium", extra: "drop" }, ["reviewerAgentId", "reviewerProviderId", "reasoningEffort"]],
+    ["workspace_migrate_legacy_chats", { extra: "drop" }, []],
+    ["memory_undo_learning_receipt", { scope: "global", key: "style", receiptId: "rc1", previousValue: "old", extra: "drop" }, ["scope", "key", "receiptId", "previousValue"]],
+  ]) {
+    const filtered = remoteWorkspaceArgs(method, sampleArgs);
+    assert.deepEqual(Object.keys(filtered).sort(), [...expectedKeys].sort(), `remoteWorkspaceArgs(${method}) should preserve only allowlisted keys`);
+  }
+
+  const forwarded = remoteWorkspaceUpdate({
+    type: "rpc:event",
+    event: "learning-receipt",
+    payload: {
+      id: "rc-1",
+      scope: "agent:dev",
+      scopeLabel: "研发 跨项目经验",
+      key: "测试规范",
+      summary: "测试规范：优先测真实路径",
+      rootTaskId: "m-1",
+      previousValue: "旧值",
+      undone: false,
+      secretToken: "must-not-forward",
+    },
+  });
+  assert.deepEqual(forwarded, {
+    event: "learning-receipt",
+    payload: {
+      id: "rc-1",
+      scope: "agent:dev",
+      scopeLabel: "研发 跨项目经验",
+      key: "测试规范",
+      summary: "测试规范：优先测真实路径",
+      rootTaskId: "m-1",
+      previousValue: "旧值",
+      undone: false,
+    },
+  });
 });
 
 test("compatibility RPC resolution follows registered out-of-process v4 plugin declarations", async (t) => {

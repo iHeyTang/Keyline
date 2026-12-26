@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import {
   CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
@@ -57,9 +58,12 @@ export function parseStructuredReviewVerdictFromText(rawText: string): {
   const lower = text.toLowerCase();
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const issues: string[] = [];
+  const negatedFindingRe =
+    /(?:(?:^|[\s，,；;：:（(])(?:无|没有|未发现|不存在|未见|暂无|不涉及|无需)[^，,。；;\n]{0,18}(?:风险|问题|缺陷|漏洞|遗漏|错误|不一致|缺失|隐患|修改)|\b(?:no|zero|without)\s+(?:significant\s+|major\s+|critical\s+|blocking\s+|known\s+)?(?:risk|issue|bug|defect|problem|error|regression|missing)s?\b)/i;
   for (const line of lines) {
     const bulletMatch = line.match(/^(?:[-*•]|\d+[.)、])\s+(?:\*\*|\[)?(.+)$/);
     if (!bulletMatch) continue;
+    if (negatedFindingRe.test(line)) continue;
     const item = bulletMatch[1]!.replace(/^\s*(?:高风险|中风险|风险|问题|缺陷|blocker|major|critical|bug|issue|warning)[:：\]\*\s-]*/i, (m) => m.trim() ? `${m.trim()} ` : "").trim();
     if (
       item.length >= 4
@@ -70,18 +74,23 @@ export function parseStructuredReviewVerdictFromText(rawText: string): {
       if (issues.length >= 8) break;
     }
   }
-  const explicitNeedsChanges = /(?:结论|裁决|verdict|结论总结)[^。\n]{0,20}(?:不通过|未通过|打回|需修改|需要修改|存在风险|有风险|changes_requested|reject|needs?\s+revision)/i.test(text)
+  const explicitEscalated = /(?:需老板拍板|升级裁决|升级人工|escalated|重大分歧)/i.test(lower);
+  const explicitNeedsChanges = /(?:结论|裁决|verdict|结论总结)[^。\n]{0,24}(?:不予通过|暂不通过|无法通过|不能通过|尚未通过|不通过|未通过|打回|需修改|需要修改|存在风险|有风险|changes_requested|reject|needs?\s+revision|not\s+approved|not\s+pass)/i.test(text)
     || /(?:发现\s*[1-9]\d*\s*(?:个|处|项)(?:高风险|严重|阻断|关键)?(?:问题|风险|缺陷|漏洞))/i.test(text);
-  const explicitApproved = /(?:结论|裁决|verdict|结论总结)[^。\n]{0,20}(?:通过|无明显风险|未发现(?:严重|阻断|高)?风险|可以直接采用|approved|lgtm|pass)/i.test(text);
+  const explicitApproved = !explicitNeedsChanges && /(?:结论|裁决|verdict|结论总结)[^。\n]{0,24}(?:(?<![不未无暂能予])通过|无明显风险|未发现(?:严重|阻断|高|明显)?(?:风险|问题)|可以直接采用|(?<!not\s)approved|\blgtm\b|(?<!not\s)pass(?:ed)?)/i.test(text);
 
   let verdict: Exclude<ReviewVerdict, "pending"> = "approved";
-  if (explicitNeedsChanges || (!explicitApproved && issues.length > 0)) {
-    verdict = "changes_requested";
-  } else if (/(?:需老板拍板|升级裁决|escalated|重大分歧)/i.test(lower)) {
+  if (explicitEscalated) {
     verdict = "escalated";
+  } else if (explicitNeedsChanges || (!explicitApproved && issues.length > 0)) {
+    verdict = "changes_requested";
   }
   const summary = extractReadableSummary(text, 220)
-    || (verdict === "approved" ? "独立复核通过，未发现阻断性问题。" : `发现 ${Math.max(1, issues.length)} 项需关注的问题或风险。`);
+    || (verdict === "approved"
+      ? "独立复核通过，未发现阻断性问题。"
+      : verdict === "escalated"
+        ? "独立复核存在需老板拍板的分歧或风险。"
+        : `发现 ${Math.max(1, issues.length)} 项需关注的问题或风险。`);
   return { verdict, summary, issues };
 }
 
@@ -380,6 +389,44 @@ export class TeamOrchestrator {
 
   requestApproval(input: ApprovalRequestInput, signal?: AbortSignal): Promise<"approved" | "rejected"> {
     return this.requestApprovalDecision(input, signal).then((decision) => decision.status);
+  }
+
+  /**
+   * Persists a non-blocking pending approval card (e.g. project disambiguation on `matter_create`)
+   * without leaving an orphaned unawaited Promise waiter in `pendingApprovals`.
+   */
+  createDetachedApproval(input: ApprovalRequestInput): ApprovalRequest {
+    const approval = this.store.workspace.createApproval(input);
+    if (approval.rootTaskId) {
+      this.store.updateMatterMeta(approval.rootTaskId, {
+        matterPhase: "needs_boss",
+        disposition: "needs_action",
+        lastDeliveredAt: Date.now(),
+        waitingMeta: null,
+        bossSummary: `待你拍板：${boundText(approval.title, 120)}`,
+      });
+    }
+    this.callbacks.onStateChange(input.channelId);
+    this.callbacks.onApprovalCreated?.(approval);
+    return approval;
+  }
+
+  /**
+   * Resolves a detached pre-execution approval (such as `projectAssignDisambiguation`) cleanly
+   * without invoking `handleMatterDecisionResolved` or spawning duplicate continuation followups.
+   */
+  resolveDetachedApproval(
+    approvalId: string,
+    status: Exclude<ApprovalStatus, "pending">,
+    note?: string,
+    chosenOptionId?: string,
+    source: "desktop" | "mobile" = "desktop",
+  ): ApprovalRequest {
+    const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
+    this.pendingApprovals.delete(resolved.id);
+    this.callbacks.onStateChange(resolved.channelId);
+    this.callbacks.onApprovalResolved?.(resolved, { source, resumedLiveRun: false });
+    return resolved;
   }
 
   resolveApproval(
@@ -2599,6 +2646,7 @@ export class TeamOrchestrator {
     const chosenMatterRoots = new Set<string>();
     const chosenMatterAgents = new Set<string>();
     const chosenReadOnlyCounts = new Map<string, number>();
+    const activeMutatingDirs = new Set(this.store.background.listAllRunningMutatingWorkspacePaths());
     const chosenMutatingDirs = new Set<string>();
     const MAX_PARALLEL_READONLY_SUBTASKS_PER_AGENT = 4;
 
@@ -2607,13 +2655,19 @@ export class TeamOrchestrator {
       // Enforce strict single-flight execution for lead-owner turns (matter / followup / recovery)
       // within the same Matter, AND single-flight per (Matter, Agent) for mutating turns.
       // Read-only independent exploration/research subtasks may run concurrently (up to cap)
-      // even for the same specialist, while mutating subtasks sharing the same workspacePath
-      // are guarded by a lightweight per-directory write lock (no forced git worktree!).
+      // even for the same specialist, while mutating tasks sharing the same physical workspace
+      // directory are guarded by a global per-directory write lock across all running tasks.
       const kind = candidate.task.taskKind ?? "matter";
       const isLeadTurn = kind === "matter" || kind === "followup" || kind === "recovery";
       const isParallelReadOnlySubtask = kind === "subtask"
         && candidate.task.executionSafetyMode === "readonly";
       const rootKey = kind === "matter" ? candidate.task.id : (candidate.task.rootTaskId ?? candidate.task.id);
+      if (rootKey && this.store.workspace.hasPendingProjectDisambiguation(rootKey)) {
+        continue;
+      }
+      const rootTask = rootKey && rootKey !== candidate.task.id
+        ? this.store.background.findTask(rootKey)
+        : candidate.task;
       const channelId = candidate.task.channelId ?? "channel:general";
       let fallbackPrimaryAgentId: string | undefined;
       if (!candidate.task.assigneeAgentId && !candidate.task.ownerAgentId) {
@@ -2628,19 +2682,25 @@ export class TeamOrchestrator {
         ?? fallbackPrimaryAgentId
         ?? "agent:general";
       const matterAgentKey = rootKey && effectiveAgentId ? `${rootKey}::${effectiveAgentId}` : "";
+      const projectId = candidate.task.projectId ?? rootTask?.projectId;
+      const project = projectId ? this.store.workspace.findProject(projectId) : undefined;
+      const rawEffectiveDir = candidate.task.workspacePath?.trim()
+        || rootTask?.workspacePath?.trim()
+        || project?.defaultCwd?.trim()
+        || "";
+      const effectiveSafety = candidate.task.executionSafetyMode ?? rootTask?.executionSafetyMode;
       const mutatingWorkspacePath = !isParallelReadOnlySubtask
-        && candidate.task.executionSafetyMode !== "readonly"
-        && candidate.task.workspacePath?.trim()
-        ? `${rootKey}::${candidate.task.workspacePath.trim()}`
+        && effectiveSafety !== "readonly"
+        && rawEffectiveDir
+        ? resolve(rawEffectiveDir)
         : "";
       if (isLeadTurn && rootKey) {
         if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
       }
-      if (mutatingWorkspacePath && rootKey) {
-        const activePaths = this.store.background.listRunningWorkspacePaths(rootKey);
+      if (mutatingWorkspacePath) {
         if (
           chosenMutatingDirs.has(mutatingWorkspacePath)
-          || activePaths.includes(candidate.task.workspacePath!.trim())
+          || activeMutatingDirs.has(mutatingWorkspacePath)
         ) {
           continue;
         }

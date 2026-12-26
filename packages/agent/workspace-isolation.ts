@@ -138,6 +138,8 @@ export interface PreparedWorkspace {
   sharedDir?: string;
   mcpConfigPath: string;
   usedWorktree: boolean;
+  /** Base commit SHA recorded when a fresh detached worktree was created. */
+  worktreeBaseHead?: string;
   /** True when an existing task-scoped worktree or isolated scratch directory was reused across turns/restarts. */
   reusedExistingWorktree?: boolean;
   /** True when running inside a user-bound or plugin-resolved persistent workspace that core must never auto-delete on turn completion. */
@@ -833,6 +835,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     : options.runId;
   let cwd = join(effectiveWorkspaceDir, "scratch", stableIsolationDirKey);
   let usedWorktree = false;
+  let worktreeBaseHead: string | undefined;
   let reusedExistingWorktree = false;
   let persistentWorkspace = false;
   let isolationWarning: string | undefined;
@@ -899,7 +902,8 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
       cwd = worktreePath;
       usedWorktree = true;
       reusedExistingWorktree = true;
-      cleanup = cleanupWorktree;
+      // Reused worktrees belong to prior/sibling turns and MUST NEVER be auto-deleted by this run's cleanup.
+      cleanup = async () => {};
     } else {
       if (existsSync(worktreePath)) {
         // Stale non-git leftover at the deterministic path: prune before creating a fresh worktree.
@@ -911,6 +915,13 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
         });
         cwd = worktreePath;
         usedWorktree = true;
+        try {
+          const { stdout: headOut } = await execFileAsync("git", ["-C", worktreePath, "rev-parse", "HEAD"], {
+            timeout: 4_000,
+            encoding: "utf8",
+          });
+          if (headOut.trim()) worktreeBaseHead = headOut.trim();
+        } catch { /* non-fatal */ }
         cleanup = cleanupWorktree;
       } catch {
         mkdirSync(cwd, { recursive: true, mode: 0o700 });
@@ -1053,6 +1064,7 @@ function trySnapshotNonGitDirectory(sourceDir: string, destDir: string): { ok: t
     ...(sharedDir ? { sharedDir } : {}),
     mcpConfigPath,
     usedWorktree,
+    ...(worktreeBaseHead ? { worktreeBaseHead } : {}),
     ...(reusedExistingWorktree ? { reusedExistingWorktree: true } : {}),
     ...(persistentWorkspace ? { persistentWorkspace: true } : {}),
     ...(Object.keys(pluginContext).length > 0 ? { pluginContext } : {}),

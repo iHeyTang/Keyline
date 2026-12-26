@@ -788,6 +788,9 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "matter_workspace_ci_checks"
         | "matter_workspace_undo_list"
         | "matter_workspace_undo_restore"
+        | "matter_independent_verify"
+        | "matter_review_action"
+        | "workspace_migrate_legacy_chats"
         | "channel_rewind_to_run"
         | "workspace_files_search"
         | "workspace_backup_export"
@@ -1670,6 +1673,7 @@ impl Client {
             Some("cloud-state-update") => Some("cloud-state-update"),
             Some("plugin-event") => Some("plugin-event"),
             Some("plugin-capabilities-changed") => Some("plugin-capabilities-changed"),
+            Some("learning-receipt") => Some("learning-receipt"),
             _ => None,
         };
         if let Some(event_name) = update_event_name {
@@ -2393,6 +2397,11 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "matter_mark_viewed",
     "matter_set_disposition",
     "matter_retry_with_runtime",
+    "matter_independent_verify",
+    "matter_review_action",
+    "workspace_review_settings_get",
+    "workspace_review_settings_set",
+    "workspace_migrate_legacy_chats",
     "matter_distill_draft",
     "matter_delete",
     "projects_list",
@@ -2467,6 +2476,7 @@ const WORKSPACE_RPC_METHODS: &[&str] = &[
     "memory_list",
     "memory_update",
     "memory_delete",
+    "memory_undo_learning_receipt",
     "partner_architect_draft",
     "partner_creation_start",
     "partner_creation_action",
@@ -8077,9 +8087,22 @@ mod tests {
         assert_eq!(rpc_timeout_for_method("matter_create"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("matter_workspace_diff"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("runtime_probe"), IO_RPC_TIMEOUT);
-        for method in ["runtime_setup_path", "runtime_install_start"] {
+        for method in [
+            "runtime_setup_path",
+            "runtime_install_start",
+            "workspace_migrate_legacy_chats",
+            "matter_independent_verify",
+            "matter_review_action",
+        ] {
             assert!(WORKSPACE_RPC_METHODS.contains(&method));
             assert_eq!(rpc_timeout_for_method(method), IO_RPC_TIMEOUT);
+        }
+        for method in [
+            "workspace_review_settings_get",
+            "workspace_review_settings_set",
+            "memory_undo_learning_receipt",
+        ] {
+            assert!(WORKSPACE_RPC_METHODS.contains(&method));
         }
         assert_eq!(rpc_timeout_for_method("context_quick_run"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("partner_sandbox_test"), LONG_RPC_TIMEOUT);

@@ -393,4 +393,16 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 30,
+    name: "0030_v2_polish_schema",
+    mode: "transactional",
+    up({ db }) {
+      db.exec("CREATE INDEX IF NOT EXISTS idx_channel_sessions_provider_ext ON channel_sessions(runtime_provider_id, external_session_id)");
+      const reviewCols = db.prepare("PRAGMA table_info(task_reviews)").all();
+      if (!reviewCols.some((c) => c.name === "acknowledged_action")) {
+        db.exec("ALTER TABLE task_reviews ADD COLUMN acknowledged_action TEXT");
+      }
+    },
+  },
 ];

@@ -9,7 +9,9 @@ import {
 import { stripAgentDirectives } from "./text-sanitize.ts";
 
 export interface SpecialistMemoryCuratorContext {
-  agent: Pick<AgentProfile, "id" | "name" | "roleTitle" | "description" | "isSecretary" | "memoryMode">;
+  agent: Pick<AgentProfile, "id" | "name" | "roleTitle" | "description" | "isSecretary" | "memoryMode"> & {
+    mcpPolicy?: { memoryWrite?: boolean };
+  };
   matterId: string;
   matterTitle: string;
   projectName?: string;
@@ -103,6 +105,9 @@ export function parseSpecialistMemoryPlan(
   raw: string | null | undefined,
   ctx: Pick<SpecialistMemoryCuratorContext, "agent" | "projectName" | "projectSlug" | "projectCwd">,
 ): ParsedSpecialistMemoryPlan {
+  if (ctx.agent.mcpPolicy?.memoryWrite === false) {
+    return { skip: true, reason: "当前伙伴已关闭记忆写入权限", entries: [] };
+  }
   if (!raw?.trim()) return { skip: true, entries: [] };
   const jsonText = extractBalancedJsonObject(raw);
   if (!jsonText) return { skip: true, entries: [] };
@@ -147,9 +152,12 @@ export function parseSpecialistMemoryPlan(
     }
 
     const rawScope = rec.scope === "global" ? "global" : "agent";
-    const effectiveScope: "agent" | "global" = rawScope === "agent" && !isSpecialist && ctx.agent.memoryMode === "shared_global"
-      ? "global"
-      : rawScope;
+    // Enforce `private_only`: never allow writing to global memory!
+    const effectiveScope: "agent" | "global" = ctx.agent.memoryMode === "private_only"
+      ? "agent"
+      : (rawScope === "agent" && !isSpecialist && ctx.agent.memoryMode === "shared_global"
+        ? "global"
+        : rawScope);
     valid.push({
       scope: effectiveScope,
       key,
@@ -170,6 +178,9 @@ export async function curateSpecialistMemory(
   complete: SpecialistMemoryCompleter,
   signal?: AbortSignal,
 ): Promise<ParsedSpecialistMemoryPlan> {
+  if (ctx.agent.mcpPolicy?.memoryWrite === false) {
+    return { skip: true, reason: "当前伙伴已关闭记忆写入权限", entries: [] };
+  }
   if (!detectHighSignalCraftSignal(ctx.userText, ctx.triggerKind)) {
     return { skip: true, reason: "未命中高信号可复用经验条件", entries: [] };
   }
@@ -187,6 +198,8 @@ export function buildMemoryLearningReceipt(params: {
   rootTaskId?: string;
   key: string;
   value: string;
+  previousValue?: string | null;
+  undone?: boolean;
   at?: number;
 }): MemoryLearningReceipt {
   const isAgentScope = params.scope.startsWith("agent:");
@@ -202,6 +215,8 @@ export function buildMemoryLearningReceipt(params: {
     ...(params.agentId ? { agentId: params.agentId } : {}),
     ...(params.projectId ? { projectId: params.projectId } : {}),
     ...(params.rootTaskId ? { rootTaskId: params.rootTaskId } : {}),
+    ...(params.previousValue !== undefined ? { previousValue: params.previousValue } : {}),
+    ...(params.undone !== undefined ? { undone: params.undone } : {}),
     createdAt: params.at ?? Date.now(),
   };
 }

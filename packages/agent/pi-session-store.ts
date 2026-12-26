@@ -45,7 +45,7 @@ interface PersistedSessionFile {
 const MAX_DISK_SESSIONS = 32;
 const MAX_DISK_FILE_BYTES = 256 * 1024;
 export const MAX_SESSION_SUMMARY_BYTES = 6_000;
-const ROLLING_SUMMARY_HEADER = "[较早会话摘要（已自动折叠更早轮次，保留关键意图、结论与操作线索）]";
+export const ROLLING_SUMMARY_HEADER = "[较早对话摘要（已自动折叠更早轮次，保留关键意图、结论与操作线索）]";
 const FILE_PATH_RE = /(?:^|[\s`'("“‘])((?:[\w@.-]+\/)+[\w.-]+\.[a-zA-Z0-9]{1,8})\b/g;
 
 function sessionFileName(sessionId: string): string {

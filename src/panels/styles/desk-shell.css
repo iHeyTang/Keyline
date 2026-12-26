@@ -2315,6 +2315,10 @@ button.pp-list-row[aria-selected="true"],
   grid-template-columns: var(--pp-chat-rail-width) minmax(0, 1fr);
 }
 
+.pp-chat-layout[data-partner-hub] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 /* ============================================================================
    Unified Collapsible & Resizable Secondary List Sidebar (Partners + Inbox)
    ============================================================================ */
