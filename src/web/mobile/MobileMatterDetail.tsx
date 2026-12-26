@@ -2594,14 +2594,8 @@ export function MobileMatterDetail({
                 </span>
               </div>
               <h2 className="m-task-detail-title">{matter.task.title}</h2>
-              <div className="m-overview-meta-chips">
-                {owner && owner.id !== store.secretaryAgentId && (
-                  <span className="m-overview-meta-btn" aria-label={owner.name}>
-                    <PartnerAvatar agent={owner} size="xs" />
-                    <span>{owner.name}</span>
-                  </span>
-                )}
-                {(projectName || activeProjects.length > 0) && (
+              {(projectName || activeProjects.length > 0) && (
+                <div className="m-overview-meta-chips">
                   <button
                     type="button"
                     className="m-overview-meta-btn"
@@ -2610,8 +2604,8 @@ export function MobileMatterDetail({
                   >
                     <span>{projectName || tr("未归属项目", "No Project")}</span>
                   </button>
-                )}
-              </div>
+                </div>
+              )}
               {interactionState === "waiting" && waitingSummaryText && (
                 <p className="m-ledger-row-summary">{waitingSummaryText}</p>
               )}

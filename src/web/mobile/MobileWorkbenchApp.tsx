@@ -25,6 +25,7 @@ import {
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import {
+  findChiefOfStaffAgent,
   mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
 } from "./mobile-helpers.ts";
@@ -104,32 +105,51 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
   const handleOpenExternalChannels = () => navigation.pushPage({ kind: "external-channels" });
+  const openNewTask = (projectId?: string, agentId?: string) => {
+    const normalizedProjectId = normalizeMobileNewTaskProjectId(projectId);
+    const activeAgents = store.agents.filter(a => !a.archived);
+    const chief = findChiefOfStaffAgent(activeAgents, store.secretaryAgentId);
+    const targetAgent = agentId ? activeAgents.find(a => a.id === agentId) : undefined;
+    if (targetAgent && targetAgent.id !== chief?.id) {
+      openCardTask({ projectId: normalizedProjectId, agentId: targetAgent.id });
+      return;
+    }
+    navigation.pushPage({
+      kind: "new-task",
+      projectId: normalizedProjectId,
+    });
+  };
   const openCardTask = (prefill: MatterNewTaskPrefill) => {
     const projectId = store.projects.find(p => !p.archived && p.id === prefill.projectId)?.id;
-    const ownerAgentId = store.agents.find(a => !a.archived && a.id === prefill.agentId)?.id;
-    const incomingText = prefill.text || prefill.title || "";
-    const pushSig = `${projectId ?? ""}|${ownerAgentId ?? ""}|${incomingText}`;
+    const activeAgents = store.agents.filter(a => !a.archived);
+    const chief = findChiefOfStaffAgent(activeAgents, store.secretaryAgentId);
+    const targetAgent = activeAgents.find(a => a.id === prefill.agentId);
+    const mentionPrefix = targetAgent && targetAgent.id !== chief?.id ? `@${targetAgent.name} ` : "";
+    const rawIncomingText = prefill.text || prefill.title || "";
+    const incomingText = mentionPrefix && !rawIncomingText.trimStart().startsWith(mentionPrefix.trim())
+      ? `${mentionPrefix}${rawIncomingText.trimStart()}`
+      : rawIncomingText;
+    const pushSig = `${projectId ?? ""}|${targetAgent?.id ?? ""}|${incomingText}`;
     const now = Date.now();
     const currentTop = pages[pages.length - 1];
     if (
-      (currentTop?.kind === "new-task" && currentTop.projectId === projectId && currentTop.ownerAgentId === ownerAgentId)
+      (currentTop?.kind === "new-task" && currentTop.projectId === projectId && !incomingText)
       || (lastNewTaskPushRef.current?.sig === pushSig && now - lastNewTaskPushRef.current.at < 400)
     ) {
       return;
     }
     lastNewTaskPushRef.current = { sig: pushSig, at: now };
-    const { cache, key } = store.draftSlot("new", mobileNewTaskDraftSlotId(projectId, ownerAgentId));
+    const { cache, key } = store.draftSlot("new", mobileNewTaskDraftSlotId(projectId));
     const draft = cache.get(key);
     const merged = mergePrefillIntoDraft(draft?.text ?? "", incomingText, draft?.lastPrefilledText);
     cache.set(key, {
       projectId,
-      ownerAgentId,
       attachments: [],
       ...draft,
       text: merged?.text ?? draft?.text ?? "",
       lastPrefilledText: merged ? merged.nextLastPrefilledText : draft?.lastPrefilledText,
     });
-    navigation.pushPage({ kind: "new-task", projectId, ownerAgentId });
+    navigation.pushPage({ kind: "new-task", projectId });
   };
   const openCardLink = (href: string) => {
     const link = agentInternalLink(href);
@@ -235,13 +255,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               store={store}
               attentionCounts={formatTasksAttentionCounts(tasksBadge, true)}
               onOpenMatter={handleOpenMatter}
-              onOpenNewTask={(projectId, ownerAgentId) =>
-                navigation.pushPage({
-                  kind: "new-task",
-                  projectId: normalizeMobileNewTaskProjectId(projectId),
-                  ...(ownerAgentId ? { ownerAgentId } : {}),
-                })
-              }
+              onOpenNewTask={openNewTask}
               onOpenChat={handleOpenChat}
               onOpenExternalChannels={handleOpenExternalChannels}
               leading={menu}
@@ -262,6 +276,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               teamCount={directory.teams.length}
               installGuide={installGuide}
               onOpenPage={handleOpenMePage}
+              onOpenNewTask={openNewTask}
+              onOpenChat={handleOpenChat}
             />
           )}
         </div>

@@ -639,7 +639,13 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(deskShellCss, /\.pp-partner-dock-count|\.pp-sidebar-specialist-strip|\.pp-chief-dock-solo-btn|\.pp-specialist-strip-sep/);
   assert.doesNotMatch(deskShellCss, /\.pp-sidebar-workbench-dock/);
   assert.doesNotMatch(deskShellCss, /--pp-nav-active-surface/);
-  assert.doesNotMatch(workspaceSrc, /MatterOwnerChangeModal|更换负责人/);
+  assert.doesNotMatch(workspaceSrc, /MatterOwnerChangeModal|更换负责人|id="task-assignee"/);
+  assert.equal(existsSync(new URL("./MatterOwnerChangeModal.tsx", import.meta.url)), false);
+  const membersBtnSrc = readFileSync(new URL("./MatterGroupMembersButton.tsx", import.meta.url), "utf8");
+  const partnerTasksSrc = readFileSync(new URL("./PartnerTasksExtension.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(membersBtnSrc, /pp-matter-member-role|负责人/);
+  assert.doesNotMatch(partnerTasksSrc, /pp-ws-role-badge|负责人：|由 \{name\} 负责/);
+  assert.doesNotMatch(xraySrc, /pp-ws-role-badge|由 \{name\} 负责/);
 });
 
 test("ChiefCommandPopover renders Chief identity, quick actions, subordinate helpers, offline promote guard, unused-engine hint, and quiet legacy archive flow", async () => {
