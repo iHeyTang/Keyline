@@ -8519,21 +8519,9 @@ export function AgentWorkspaceWindow({
             </div>
           )}
 
-          {/* Bottom Partner Dock: Chief Partner trigger + Subordinate Specialist Helpers (below Projects, above Footer) */}
+          {/* Bottom Partner Dock: Single-row stacked Mofli trigger (below Projects, above Footer) */}
           {!showFirstAgentOnboarding && chiefAgent && (() => {
             const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
-            const chiefDetailSummary = chiefLive.isBusy
-              ? (chiefLive.badgeLabel || tr("推进中", "Working"))
-              : specialistAgents.length > 0
-                ? tr("{engine} · {count} 位帮手", "{engine} · {count} helpers", {
-                    engine: chiefEngineName,
-                    count: specialistAgents.length,
-                  })
-                : tr("{engine} · 就绪", "{engine} · Ready", { engine: chiefEngineName });
-            const chiefTooltipText = tr("{name} · 首席搭档 · {detail}", "{name} · Chief · {detail}", {
-              name: chiefAgent.name,
-              detail: chiefDetailSummary,
-            });
             const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
               ? "busy"
               : chiefProvider?.available === false
@@ -8555,158 +8543,85 @@ export function AgentWorkspaceWindow({
                 fallbackActiveCount: effectiveActiveRunCounts.byAgent[ag.id] ?? 0,
                 pendingApprovalCount: extPending,
               });
-              return { ag, prov, live };
+              const dotState: "busy" | "ready" | "offline" = live.isBusy
+                ? "busy"
+                : prov?.available === false
+                  ? "offline"
+                  : "ready";
+              return { ag, live, dotState };
             });
-            // Float busy specialists to the front so live work is glanceable
+            // Float busy specialists to the front so live work is immediately glanceable in the 3-avatar stack
             specialistsWithLive.sort((a, b) => Number(b.live.isBusy) - Number(a.live.isBusy));
-            const maxVisible = specialistsWithLive.length > 4 ? 3 : 4;
-            const visibleSpecialists = specialistsWithLive.slice(0, maxVisible);
-            const overflowCount = Math.max(0, specialistsWithLive.length - visibleSpecialists.length);
+
+            const stackedPartners = [
+              { ag: chiefAgent, live: chiefLive, dotState: chiefDotState },
+              ...specialistsWithLive.slice(0, 2),
+            ];
             const totalPartnerCount = 1 + specialistsWithLive.length;
+            const overflowCount = Math.max(0, totalPartnerCount - stackedPartners.length);
+            const busyCount = (chiefLive.isBusy ? 1 : 0) + specialistsWithLive.filter((item) => item.live.isBusy).length;
+            const isPartnerConfigView = section === "chat" && partnerConfigMode !== null;
+
+            const partnerDockTooltip = busyCount > 0
+              ? (totalPartnerCount === 1
+                ? tr("{name} · {status}", "{name} · {status}", {
+                    name: chiefAgent.name,
+                    status: chiefLive.badgeLabel || tr("推进中", "Working"),
+                  })
+                : tr("伙伴 · {busy} 位推进中 · 共 {total} 位", "Partners · {busy} active · {total} total", {
+                    busy: busyCount,
+                    total: totalPartnerCount,
+                  }))
+              : specialistsWithLive.length > 0
+                ? tr("伙伴 · {chief} 与 {count} 位专精帮手", "Partners · {chief} & {count} specialists", {
+                    chief: chiefAgent.name,
+                    count: specialistsWithLive.length,
+                  })
+                : tr("{name} · 首席搭档 · {engine}", "{name} · Chief · {engine}", {
+                    name: chiefAgent.name,
+                    engine: chiefEngineName,
+                  });
 
             return (
               <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={tr("伙伴", "Partners")}>
-                <div className="pp-sidebar-section-head">
-                  <button
-                    type="button"
-                    className="pp-sidebar-section-title-btn"
-                    data-chief-pop-trigger="true"
-                    aria-haspopup="dialog"
-                    aria-expanded={chiefPopoverOpen}
-                    onClick={() => setChiefPopoverOpen((open) => !open)}
-                  >
-                    <span>{tr("伙伴", "Partners")}</span>
-                    {totalPartnerCount > 1 && (
-                      <span className="pp-sidebar-section-count">{totalPartnerCount}</span>
-                    )}
-                  </button>
-                  <Tooltip content={tr("添加专精帮手", "Add Specialist Helper")} placement="up" renderAnchor={(props) => (
-                    <button
-                      {...props}
-                      type="button"
-                      className="pp-sidebar-section-add"
-                      aria-label={tr("添加专精帮手", "Add Specialist Helper")}
-                      onClick={() => openCreatePartner()}
-                    >
-                      +
-                    </button>
-                  )} />
-                </div>
-
-                {specialistsWithLive.length === 0 ? (
-                  <button
-                    ref={chiefCrownAnchorRef}
-                    type="button"
-                    className="pp-chief-dock-solo-btn"
-                    aria-haspopup="dialog"
-                    aria-expanded={chiefPopoverOpen}
-                    aria-label={chiefTooltipText}
-                    data-open={chiefPopoverOpen || undefined}
-                    onClick={() => setChiefPopoverOpen((open) => !open)}
-                  >
-                    <PartnerAvatar
-                      agent={chiefAgent}
-                      size="xs"
-                      animated={chiefLive.isBusy}
-                      scene={chiefLive.avatarScene}
-                      dotState={chiefDotState}
-                    />
-                    <span className="pp-chief-dock-solo-name">{chiefAgent.name}</span>
-                  </button>
-                ) : (
-                  <div className="pp-sidebar-specialist-strip" role="list">
-                    <Tooltip
-                      content={chiefTooltipText}
-                      placement="up"
-                      renderAnchor={(anchorProps) => (
-                        <button
-                          {...anchorProps}
-                          ref={chiefCrownAnchorRef}
-                          type="button"
-                          role="listitem"
-                          className="pp-specialist-avatar-btn pp-chief-dock-avatar-btn"
-                          aria-haspopup="dialog"
-                          aria-expanded={chiefPopoverOpen}
-                          aria-label={chiefTooltipText}
-                          data-open={chiefPopoverOpen || undefined}
-                          onClick={() => setChiefPopoverOpen((open) => !open)}
+                <button
+                  ref={chiefCrownAnchorRef}
+                  type="button"
+                  className="pp-partner-dock-btn"
+                  data-chief-pop-trigger="true"
+                  aria-haspopup="dialog"
+                  aria-expanded={chiefPopoverOpen}
+                  aria-current={isPartnerConfigView ? "page" : undefined}
+                  aria-label={partnerDockTooltip}
+                  title={chiefPopoverOpen ? undefined : partnerDockTooltip}
+                  data-open={chiefPopoverOpen || undefined}
+                  data-busy={busyCount > 0 || undefined}
+                  onClick={() => setChiefPopoverOpen((open) => !open)}
+                >
+                  <span className="pp-partner-dock-label">{tr("伙伴", "Partners")}</span>
+                  <span className="pp-partner-dock-meta">
+                    <span className="pp-partner-dock-stack" aria-hidden="true">
+                      {stackedPartners.map(({ ag, live, dotState }, idx) => (
+                        <span
+                          key={ag.id}
+                          className="pp-partner-dock-avatar"
+                          style={{ zIndex: stackedPartners.length - idx }}
                         >
                           <PartnerAvatar
-                            agent={chiefAgent}
+                            agent={ag}
                             size="xs"
-                            animated={chiefLive.isBusy}
-                            scene={chiefLive.avatarScene}
-                            dotState={chiefDotState}
+                            animated={live.isBusy}
+                            scene={live.avatarScene}
+                            dotState={dotState}
                           />
-                        </button>
-                      )}
-                    />
-                    <span className="pp-specialist-strip-sep" aria-hidden="true" />
-                    {visibleSpecialists.map(({ ag, prov, live }) => {
-                      const engineName = prov ? providerDisplayLabel(prov) : tr("Keyline AI", "Keyline AI");
-                      const isOffline = prov?.available === false;
-                      const isConfigActive = section === "chat"
-                        && partnerConfigMode?.mode === "edit"
-                        && partnerConfigMode.agentId === ag.id;
-                      const dotState: "busy" | "ready" | "offline" = live.isBusy
-                        ? "busy"
-                        : isOffline
-                          ? "offline"
-                          : "ready";
-                      const tip = live.isBusy
-                        ? `${ag.name} · ${live.badgeLabel || tr("推进中", "Working")}`
-                        : isOffline
-                          ? `${ag.name} · ${engineName} · ${tr("未就绪", "Unavailable")}`
-                          : `${ag.name} · ${engineName}`;
-                      return (
-                        <Tooltip
-                          key={ag.id}
-                          content={tip}
-                          placement="up"
-                          renderAnchor={(anchorProps) => (
-                            <button
-                              {...anchorProps}
-                              type="button"
-                              role="listitem"
-                              className="pp-specialist-avatar-btn"
-                              aria-label={tip}
-                              aria-current={isConfigActive ? "page" : undefined}
-                              onClick={() => openPartnerConfig(ag.id, { initialSection: "general" })}
-                            >
-                              <PartnerAvatar
-                                agent={ag}
-                                size="xs"
-                                animated={live.isBusy}
-                                scene={live.avatarScene}
-                                dotState={dotState}
-                              />
-                            </button>
-                          )}
-                        />
-                      );
-                    })}
+                        </span>
+                      ))}
+                    </span>
                     {overflowCount > 0 && (
-                      <Tooltip
-                        content={tr("查看全部 {count} 位伙伴", "View all {count} partners", { count: totalPartnerCount })}
-                        placement="up"
-                        renderAnchor={(anchorProps) => (
-                          <button
-                            {...anchorProps}
-                            type="button"
-                            className="pp-specialist-more-btn"
-                            data-chief-pop-trigger="true"
-                            aria-haspopup="dialog"
-                            aria-expanded={chiefPopoverOpen}
-                            aria-label={tr("查看全部 {count} 位伙伴", "View all {count} partners", { count: totalPartnerCount })}
-                            onClick={() => setChiefPopoverOpen((open) => !open)}
-                          >
-                            +{overflowCount}
-                          </button>
-                        )}
-                      />
+                      <span className="pp-partner-dock-count">+{overflowCount}</span>
                     )}
-                  </div>
-                )}
+                  </span>
+                </button>
               </div>
             );
           })()}
