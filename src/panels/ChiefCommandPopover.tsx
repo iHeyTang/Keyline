@@ -159,6 +159,8 @@ export function ChiefCommandPopover({
     const anchor = anchorRef.current;
     if (!anchor || typeof window === "undefined") return;
     const rect = anchor.getBoundingClientRect();
+    const sidebarRect = anchor.closest(".pp-sidebar")?.getBoundingClientRect();
+    const sideAnchorRight = sidebarRect ? Math.max(rect.right, sidebarRect.right) : rect.right;
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const popWidth = Math.min(POPOVER_WIDTH, Math.max(240, vw - VIEWPORT_MARGIN * 2));
@@ -168,8 +170,8 @@ export function ChiefCommandPopover({
     let top: number;
     let placement: "side" | "below" = "side";
 
-    if (rect.right + 10 + popWidth <= vw - VIEWPORT_MARGIN) {
-      left = rect.right + 10;
+    if (sideAnchorRight + 8 + popWidth <= vw - VIEWPORT_MARGIN) {
+      left = sideAnchorRight + 8;
       top = rect.top - 4;
       placement = "side";
     } else {

@@ -8213,87 +8213,122 @@ export function AgentWorkspaceWindow({
           </div>
           {workspaceSwitcher}
 
-          {/* Level 1 Top Crown: Chief of Staff Partner commanding the entire workspace */}
-          {!showFirstAgentOnboarding && chiefAgent && (() => {
-            const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
-            const chiefSubText = chiefLive.isBusy
-              ? (chiefLive.badgeLabel || tr("推进中", "Working"))
-              : specialistAgents.length > 0
-                ? tr("{engine} · {count} 位帮手", "{engine} · {count} helpers", {
-                    engine: chiefEngineName,
-                    count: specialistAgents.length,
-                  })
-                : tr("{engine} · 就绪", "{engine} · Ready", { engine: chiefEngineName });
-            const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
-              ? "busy"
-              : chiefProvider?.available === false
-                ? "offline"
-                : "ready";
-            const hasPendingLegacy = effectiveLegacyChatCount > 0 && !legacyNoticeDismissed;
-            return (
-              <div className="pp-chief-crown-wrap" data-tour-target="partners">
-                <button
-                  ref={chiefCrownAnchorRef}
-                  type="button"
-                  className="pp-chief-crown-btn"
-                  aria-haspopup="dialog"
-                  aria-expanded={chiefPopoverOpen}
-                  data-open={chiefPopoverOpen || undefined}
-                  title={chiefAgent.description || chiefAgent.roleTitle || chiefAgent.name}
-                  onClick={() => setChiefPopoverOpen((open) => !open)}
-                >
-                  <PartnerAvatar
-                    agent={chiefAgent}
-                    size="sm"
-                    animated={chiefLive.isBusy}
-                    scene={chiefLive.avatarScene}
-                    dotState={chiefDotState}
-                  />
-                  <span className="pp-chief-crown-copy">
-                    <span className="pp-chief-crown-name-row">
-                      <span className="pp-chief-crown-name">{chiefAgent.name}</span>
-                      <span className="pp-chief-crown-role">{tr("首席", "Chief")}</span>
-                    </span>
-                    <span className="pp-chief-crown-sub" data-busy={chiefLive.isBusy || undefined}>
-                      {chiefSubText}
-                    </span>
-                  </span>
-                  <span className="pp-chief-crown-trail" aria-hidden="true">
-                    {hasPendingLegacy && <span className="pp-chief-crown-legacy-dot" />}
-                    <svg
-                      className="pp-chief-crown-chev"
-                      width="11"
-                      height="11"
-                      viewBox="0 0 12 12"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.6"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+          {/* Unified Top Command Header: Chief Partner Crown (Left) + Tactile New Task Compose (Right) */}
+          <div className="pp-chief-crown-wrap">
+            {!showFirstAgentOnboarding && chiefAgent ? (() => {
+              const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
+              const chiefDetailSummary = chiefLive.isBusy
+                ? (chiefLive.badgeLabel || tr("推进中", "Working"))
+                : specialistAgents.length > 0
+                  ? tr("{engine} · {count} 位帮手", "{engine} · {count} helpers", {
+                      engine: chiefEngineName,
+                      count: specialistAgents.length,
+                    })
+                  : tr("{engine} · 就绪", "{engine} · Ready", { engine: chiefEngineName });
+              const chiefTooltipText = tr("{name} · 首席搭档 · {detail}", "{name} · Chief · {detail}", {
+                name: chiefAgent.name,
+                detail: chiefDetailSummary,
+              });
+              const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
+                ? "busy"
+                : chiefProvider?.available === false
+                  ? "offline"
+                  : "ready";
+              return (
+                <Tooltip
+                  className="pp-chief-crown-anchor"
+                  content={chiefTooltipText}
+                  placement="right"
+                  renderAnchor={(tooltipProps) => (
+                    <button
+                      {...tooltipProps}
+                      ref={chiefCrownAnchorRef}
+                      type="button"
+                      className="pp-chief-crown-btn"
+                      data-tour-target="partners"
+                      aria-haspopup="dialog"
+                      aria-expanded={chiefPopoverOpen}
+                      aria-label={chiefTooltipText}
+                      data-open={chiefPopoverOpen || undefined}
+                      onClick={() => setChiefPopoverOpen((open) => !open)}
                     >
-                      <path d="m3 4.5 3 3 3-3" />
-                    </svg>
-                  </span>
-                </button>
-              </div>
-            );
-          })()}
+                      <PartnerAvatar
+                        agent={chiefAgent}
+                        size="xs"
+                        animated={chiefLive.isBusy}
+                        scene={chiefLive.avatarScene}
+                        dotState={chiefDotState}
+                      />
+                      <span className="pp-chief-crown-name">{chiefAgent.name}</span>
+                      <svg
+                        className="pp-chief-crown-chev"
+                        width="10.5"
+                        height="10.5"
+                        viewBox="0 0 12 12"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.65"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="m3 4.5 3 3 3-3" />
+                      </svg>
+                    </button>
+                  )}
+                />
+              );
+            })() : null}
 
-          {/* Level 2 Primary Command CTA (+ New Task) */}
-        <div className="pp-sidebar-cta-wrap">
-          <button
-            type="button"
-            className="pp-sidebar-new-task-btn"
-            title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
-            disabled={activeAgents.length === 0}
-            onClick={() => openNewTaskModal()}
-          >
-            <span aria-hidden="true">+</span>
-            <span>{tr("新建任务", "New Task")}</span>
-          </button>
-        </div>
+            <div className="pp-sidebar-cta-wrap" data-inline={Boolean(!showFirstAgentOnboarding && chiefAgent) || undefined}>
+              {!showFirstAgentOnboarding && chiefAgent ? (
+                <Tooltip
+                  content={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建任务", "New Task")}
+                  placement="down"
+                  renderAnchor={(tooltipProps) => (
+                    <button
+                      {...tooltipProps}
+                      type="button"
+                      className="pp-sidebar-new-task-btn"
+                      data-compact="true"
+                      aria-label={tr("新建任务", "New Task")}
+                      disabled={activeAgents.length === 0}
+                      onClick={() => openNewTaskModal()}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M8.5 2.75H4.2A1.7 1.7 0 0 0 2.5 4.45v7.35a1.7 1.7 0 0 0 1.7 1.7h7.35a1.7 1.7 0 0 0 1.7-1.7V7.5" />
+                        <path d="M11.65 2.4a1.25 1.25 0 0 1 1.77 1.77L8.1 9.5l-2.3.55.55-2.3 5.3-5.35Z" />
+                      </svg>
+                    </button>
+                  )}
+                />
+              ) : (
+                <button
+                  type="button"
+                  className="pp-sidebar-new-task-btn"
+                  title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
+                  disabled={activeAgents.length === 0}
+                  onClick={() => openNewTaskModal()}
+                >
+                  <span aria-hidden="true">+</span>
+                  <span>{tr("新建任务", "New Task")}</span>
+                </button>
+              )}
+            </div>
+          </div>
 
         <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
+          {/* Zone 1: Core Daily Workflow (Tasks, on-demand External Messages, Automations) */}
           <div className="pp-sidebar-nav-primary">
             <button
               type="button"
@@ -8333,80 +8368,6 @@ export function AgentWorkspaceWindow({
                   {tr("{n} 待处理", "{n} pending", { n: tasksNavBadge.total })}
                 </span>
               )}
-            </button>
-
-            <button
-              type="button"
-              className="pp-nav-item"
-              data-tour-target="tools"
-              title={tr("工具 ({shortcut}2)", "Tools ({shortcut}2)", { shortcut: macShortcut })}
-              aria-current={section === "tools" ? "page" : undefined}
-              onClick={() => {
-                setXrayMatterId(null);
-                setPartnerConfigMode(null);
-                setToolsRailRevealSeq((n) => n + 1);
-                setSection("tools");
-              }}
-            >
-              <NavIcon kind="tools" />
-              <span className="pp-nav-label">{tr("工具", "Tools")}</span>
-            </button>
-
-            <button
-              type="button"
-              className="pp-nav-item"
-              data-tour-target="browser"
-              title={tr("浏览器 ({shortcut}3)", "Browser ({shortcut}3)", { shortcut: macShortcut })}
-              aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
-              onClick={() => openBrowserNav()}
-            >
-              <NavIcon kind="browser" />
-              <span className="pp-nav-label">{tr("浏览器", "Browser")}</span>
-              {browserAwaitingTakeoverCount > 0 && (
-                <span className="pp-tab-badge" data-tone="warn">
-                  {browserAwaitingTakeoverCount}
-                </span>
-              )}
-            </button>
-
-            <button
-              type="button"
-              className="pp-nav-item"
-              title={automationsNavActivity.tooltipSuffix
-                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
-                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
-              aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
-              disabled={activeAgents.length === 0 && !canReviewSchedules}
-              onClick={() => openAutomationsNav()}
-            >
-              <NavIcon kind="automations" />
-              <span className="pp-nav-label">{tr("自动化", "Automations")}</span>
-              {automationsNavActivity.attentionCount > 0 ? (
-                <span className="pp-tab-badge" data-tone="warn">
-                  {automationsNavActivity.attentionCount}
-                </span>
-              ) : automationsNavActivity.unseenReviewCount > 0 ? (
-                <span className="pp-tab-badge">
-                  {automationsNavActivity.unseenReviewCount}
-                </span>
-              ) : automationsNavActivity.status === "running" ? (
-                <span
-                  className="pp-nav-live-dot"
-                  data-status="running"
-                  aria-label={automationsNavActivity.tooltipSuffix}
-                />
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              className="pp-nav-item"
-              title={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
-              aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
-              onClick={() => openMarketplace()}
-            >
-              <NavIcon kind="marketplace" />
-              <span className="pp-nav-label">{tr("广场", "Marketplace")}</span>
             </button>
 
             {allExternalChannels.length > 0 && (() => {
@@ -8451,6 +8412,35 @@ export function AgentWorkspaceWindow({
                 </button>
               );
             })()}
+
+            <button
+              type="button"
+              className="pp-nav-item"
+              title={automationsNavActivity.tooltipSuffix
+                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
+                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
+              aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
+              disabled={activeAgents.length === 0 && !canReviewSchedules}
+              onClick={() => openAutomationsNav()}
+            >
+              <NavIcon kind="automations" />
+              <span className="pp-nav-label">{tr("自动化", "Automations")}</span>
+              {automationsNavActivity.attentionCount > 0 ? (
+                <span className="pp-tab-badge" data-tone="warn">
+                  {automationsNavActivity.attentionCount}
+                </span>
+              ) : automationsNavActivity.unseenReviewCount > 0 ? (
+                <span className="pp-tab-badge">
+                  {automationsNavActivity.unseenReviewCount}
+                </span>
+              ) : automationsNavActivity.status === "running" ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="running"
+                  aria-label={automationsNavActivity.tooltipSuffix}
+                />
+              ) : null}
+            </button>
           </div>
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
@@ -8642,9 +8632,75 @@ export function AgentWorkspaceWindow({
             </div>
             </div>
           )}
+          {/* Zone 3: Pinned Workbench 3-Tile Dock (Tools · Browser · Store) */}
+          <div className="pp-sidebar-workbench-dock" role="group" aria-label={tr("工作台工具", "Workbench Tools")}>
+            <Tooltip
+              className="pp-workbench-tile-anchor"
+              content={tr("工具 ({shortcut}2)", "Tools ({shortcut}2)", { shortcut: macShortcut })}
+              placement="up"
+              renderAnchor={(anchorProps) => (
+                <button
+                  {...anchorProps}
+                  type="button"
+                  className="pp-workbench-tile"
+                  data-tour-target="tools"
+                  aria-current={section === "tools" ? "page" : undefined}
+                  onClick={() => {
+                    setXrayMatterId(null);
+                    setPartnerConfigMode(null);
+                    setToolsRailRevealSeq((n) => n + 1);
+                    setSection("tools");
+                  }}
+                >
+                  <NavIcon kind="tools" />
+                  <span className="pp-workbench-tile-label">{tr("工具", "Tools")}</span>
+                </button>
+              )}
+            />
+            <Tooltip
+              className="pp-workbench-tile-anchor"
+              content={tr("浏览器 ({shortcut}3)", "Browser ({shortcut}3)", { shortcut: macShortcut })}
+              placement="up"
+              renderAnchor={(anchorProps) => (
+                <button
+                  {...anchorProps}
+                  type="button"
+                  className="pp-workbench-tile"
+                  data-tour-target="browser"
+                  aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
+                  onClick={() => openBrowserNav()}
+                >
+                  <NavIcon kind="browser" />
+                  <span className="pp-workbench-tile-label">{tr("浏览器", "Browser")}</span>
+                  {browserAwaitingTakeoverCount > 0 && (
+                    <span className="pp-workbench-tile-badge" data-tone="warn">
+                      {browserAwaitingTakeoverCount}
+                    </span>
+                  )}
+                </button>
+              )}
+            />
+            <Tooltip
+              className="pp-workbench-tile-anchor"
+              content={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
+              placement="up"
+              renderAnchor={(anchorProps) => (
+                <button
+                  {...anchorProps}
+                  type="button"
+                  className="pp-workbench-tile"
+                  aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
+                  onClick={() => openMarketplace()}
+                >
+                  <NavIcon kind="marketplace" />
+                  <span className="pp-workbench-tile-label">{tr("广场", "Store")}</span>
+                </button>
+              )}
+            />
+          </div>
         </nav>
 
-        {/* Bottom App Controls: Updates + Compact Utility Bar (Guide / Settings) + Account Profile Dock */}
+        {/* Bottom App Controls: Updates + Unified Single-Row Footer (Account + Guide / Settings) */}
         <div className="pp-sidebar-foot">
           <RuntimeBackgroundUpdateCard />
           <StagedUpdateBanner
@@ -8662,81 +8718,95 @@ export function AgentWorkspaceWindow({
               onDismiss={() => updateWorkspaceExploreState((prev) => dismissWorkspaceExploreStrip(prev))}
             />
           )}
-          <div className="pp-sidebar-foot-utilities" role="group" aria-label={tr("帮助与设置", "Help & Settings")}>
-            <Tooltip
-              content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
-              placement="up"
-              renderAnchor={(anchorProps) => (
-                <button
-                  {...anchorProps}
-                  type="button"
-                  className="pp-foot-util-btn"
-                  data-tour-target="guide"
-                  onClick={() => {
-                    setGuideInitialStep("flash_launcher");
-                    setGuideModalTab(!exploreProgress.allDone ? "concepts" : !quickStartState.dismissed && !quickStartProgress.allDone ? "quickstart" : "shortcuts");
+          <div className="pp-sidebar-foot-bar" data-has-account={showSidebarAccountDock || undefined}>
+            {showSidebarAccountDock && (
+              <div className="pp-sidebar-account-slot">
+                <SidebarAccountDock
+                  compact
+                  onOpenServices={() => { setSettingsPage("services"); setSection("settings"); }}
+                  onOpenResources={() => { setSettingsPage("services", "personal-files"); setSection("settings"); }}
+                  onOpenTeams={openTeams}
+                  cloudStatus={cloudStatus}
+                  isAccountSettingsActive={section === "settings" && settingsPage === "account"}
+                  onCloudStatusChange={setCloudStatus}
+                  onOpenAccountSettings={() => {
+                    setSettingsPage("account");
+                    setSection("settings");
                   }}
-                >
-                  <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M2.5 3.6A1.6 1.6 0 0 1 4.1 2H8v11.5H4.1a1.6 1.6 0 0 0-1.6 1.2V3.6Z" />
-                    <path d="M13.5 3.6A1.6 1.6 0 0 0 11.9 2H8v11.5h3.9a1.6 1.6 0 0 1 1.6 1.2V3.6Z" />
-                  </svg>
-                  <span className="pp-foot-util-label">
-                    <span>{tr("指南", "Guide")}</span>
+                  onOpenBackupSettings={() => {
+                    setSettingsPage("backup");
+                    setSection("settings");
+                  }}
+                />
+              </div>
+            )}
+            <div
+              className="pp-sidebar-foot-utilities"
+              data-compact={showSidebarAccountDock || undefined}
+              role="group"
+              aria-label={tr("帮助与设置", "Help & Settings")}
+            >
+              <Tooltip
+                content={tr("使用指南与快捷键 ({shortcut}/)", "Guide & Keyboard Shortcuts ({shortcut}/)", { shortcut: macShortcut })}
+                placement="up"
+                renderAnchor={(anchorProps) => (
+                  <button
+                    {...anchorProps}
+                    type="button"
+                    className="pp-foot-util-btn"
+                    data-tour-target="guide"
+                    aria-label={tr("使用指南与快捷键", "Guide & Keyboard Shortcuts")}
+                    onClick={() => {
+                      setGuideInitialStep("flash_launcher");
+                      setGuideModalTab(!exploreProgress.allDone ? "concepts" : !quickStartState.dismissed && !quickStartProgress.allDone ? "quickstart" : "shortcuts");
+                    }}
+                  >
+                    <svg width="13.5" height="13.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M2.5 3.6A1.6 1.6 0 0 1 4.1 2H8v11.5H4.1a1.6 1.6 0 0 0-1.6 1.2V3.6Z" />
+                      <path d="M13.5 3.6A1.6 1.6 0 0 0 11.9 2H8v11.5h3.9a1.6 1.6 0 0 1 1.6 1.2V3.6Z" />
+                    </svg>
+                    {!showSidebarAccountDock && (
+                      <span className="pp-foot-util-label">
+                        <span>{tr("指南", "Guide")}</span>
+                      </span>
+                    )}
                     {!showFirstAgentOnboarding && activeAgents.length > 0 && workspaceExploreState.stripDismissed && !exploreProgress.allDone && (
                       <span className="qs-sidebar-dot" aria-label={tr("上手探索 {done}/{total}", "Getting started {done}/{total}", { done: exploreProgress.done, total: exploreProgress.total })} />
                     )}
-                  </span>
-                </button>
-              )}
-            />
-            <Tooltip
-              content={tr("系统设置 ({shortcut},)", "Settings ({shortcut},)", { shortcut: macShortcut })}
-              placement="up"
-              renderAnchor={(anchorProps) => (
-                <button
-                  {...anchorProps}
-                  type="button"
-                  className="pp-foot-util-btn"
-                  aria-current={settingsActive ? "page" : undefined}
-                  onClick={() => {
-                    if (settingsActive) {
-                      setSection("tasks");
-                    } else {
-                      setSettingsPage("general");
-                      setSection("settings");
-                    }
-                  }}
-                >
-                  <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                  <span className="pp-foot-util-label">{tr("设置", "Settings")}</span>
-                </button>
-              )}
-            />
-          </div>
-          {showSidebarAccountDock && (
-            <div className="pp-sidebar-account-slot">
-              <SidebarAccountDock
-                onOpenServices={() => { setSettingsPage("services"); setSection("settings"); }}
-                onOpenResources={() => { setSettingsPage("services", "personal-files"); setSection("settings"); }}
-                onOpenTeams={openTeams}
-                cloudStatus={cloudStatus}
-                isAccountSettingsActive={section === "settings" && settingsPage === "account"}
-                onCloudStatusChange={setCloudStatus}
-                onOpenAccountSettings={() => {
-                  setSettingsPage("account");
-                  setSection("settings");
-                }}
-                onOpenBackupSettings={() => {
-                  setSettingsPage("backup");
-                  setSection("settings");
-                }}
+                  </button>
+                )}
+              />
+              <Tooltip
+                content={tr("系统设置 ({shortcut},)", "Settings ({shortcut},)", { shortcut: macShortcut })}
+                placement="up"
+                renderAnchor={(anchorProps) => (
+                  <button
+                    {...anchorProps}
+                    type="button"
+                    className="pp-foot-util-btn"
+                    aria-label={tr("系统设置", "Settings")}
+                    aria-current={settingsActive ? "page" : undefined}
+                    onClick={() => {
+                      if (settingsActive) {
+                        setSection("tasks");
+                      } else {
+                        setSettingsPage("general");
+                        setSection("settings");
+                      }
+                    }}
+                  >
+                    <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.05" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                    {!showSidebarAccountDock && (
+                      <span className="pp-foot-util-label">{tr("设置", "Settings")}</span>
+                    )}
+                  </button>
+                )}
               />
             </div>
-          )}
+          </div>
         </div>
       </aside>
       )}
