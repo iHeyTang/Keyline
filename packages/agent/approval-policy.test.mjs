@@ -18,6 +18,7 @@ import {
   synthesizeDeterministicProposalsFromEvidence,
 } from "./approval-policy.ts";
 import { AgentEngine } from "./engine.ts";
+import { isCallerRoleAllowedForWorkspaceRpc } from "./rpc-acl.ts";
 import { BUILTIN_CLI_PRESETS, clearCliInteractiveProtocolCache } from "./runtime-adapter.ts";
 import { AgentStore } from "./store.ts";
 import { writeMockRuntime } from "./test-runtime-fixture.mjs";
@@ -497,8 +498,7 @@ if (!args.includes("acp")) {
   });
   assert.equal(rejectedRes.state.rules.find((r) => r.id === gradlewRule.id)?.status, "paused");
 
-  // 8. Wiring check: Tauri RPC allowlist and SecurityAuditSettings UI both expose all 7 adaptive policy RPCs
-  const agentRs = readFileSync(join(process.cwd(), "src-tauri/src/agent.rs"), "utf8");
+  // 8. Wiring check: L2 RPC ACL and SecurityAuditSettings UI both expose all 7 adaptive policy RPCs
   const secUi = readFileSync(join(process.cwd(), "src/settings/SecurityAuditSettings.tsx"), "utf8");
   for (const rpc of [
     "adaptive_approval_policy_get",
@@ -509,7 +509,8 @@ if (!args.includes("acp")) {
     "adaptive_approval_tighten_from_audit",
     "adaptive_approval_policy_curate_now",
   ]) {
-    assert.ok(agentRs.includes(`"${rpc}"`), `missing RPC in src-tauri/src/agent.rs: ${rpc}`);
+    assert.ok(isCallerRoleAllowedForWorkspaceRpc("settings", rpc), `missing settings ACL for RPC: ${rpc}`);
+    assert.ok(isCallerRoleAllowedForWorkspaceRpc("workspace", rpc), `missing workspace ACL for RPC: ${rpc}`);
     assert.ok(secUi.includes(`"${rpc}"`), `missing RPC in SecurityAuditSettings.tsx: ${rpc}`);
   }
 });

@@ -8,7 +8,7 @@ export function mobileBundleReader<T extends Summary>(request: Request) {
   let current: T | undefined;
   let revision = 0;
 
-  async function load(orgId: string | null) {
+  async function load(orgId: string | null, onAuthoritative?: (bundle: T) => void) {
     const ticket = ++revision;
     const base = current?.activeOrgId === orgId ? current : undefined;
     const args = { includeSnapshot: false, conversationPage: true, ...(orgId ? { orgId } : {}) };
@@ -31,9 +31,13 @@ export function mobileBundleReader<T extends Summary>(request: Request) {
       next = mergeMobileWorkspaceBundle(undefined, wire);
       if (!next) throw new Error("Invalid workspace update");
     }
-    if (next === base) return;
+    if (next === base) {
+      if (base) onAuthoritative?.(base);
+      return;
+    }
     // Old hosts can return their full desktop payload. Keep only mobile fields in memory.
     current = (next.mobileVersion ? next : compactMobileBundle(next)) as T;
+    onAuthoritative?.(current);
     return current;
   }
   return { load, clear() { revision++; current = undefined; } };

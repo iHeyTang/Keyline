@@ -14,9 +14,16 @@ import type {
   MatterSummary,
   MatterWaitingMeta,
   MatterXray,
+  ReviewVerdict,
   StagedActionRecord,
+  TaskReview,
   WikiRevisionRecord,
 } from "../../../packages/agent/protocol.ts";
+import {
+  learningReceiptIdentity,
+  matchReviewForTimelineItem,
+  type LearningReceiptLike,
+} from "../../shared/matter-review-learning.ts";
 import { MobileCardInteraction, MobileCardWorkspace } from "./mobile-card-context.ts";
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { agentInternalLink } from "../../panels/agent-links.ts";
@@ -49,6 +56,8 @@ import {
 } from "../../shared/matter-queue-dock.ts";
 import {
   buildMatterThreadModel,
+  isActiveMatterPhase,
+  isBossInstructionItem,
   resolveMatterRootTurnAgentId,
   type MatterRunTraceSegment,
   type MatterThreadModel,
@@ -83,7 +92,10 @@ import {
   type MobileToolImageTarget,
 } from "./MobileArtifactPreview.tsx";
 import { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./MobileLiveDocks.tsx";
+import { MobileLearningReceiptRow } from "./MobileLearningReceiptRow.tsx";
 import { MobileMatterOverviewLedger } from "./MobileMatterOverview.tsx";
+import { MobileIndependentVerifySheet, MobileReviewVerdictBox } from "./MobileMatterReviewControls.tsx";
+import { MobileParallelCollabRow } from "./MobileParallelCollabRow.tsx";
 import {
   getMobileDocStatusMeta,
   MobileDocumentSheet,
@@ -93,6 +105,8 @@ import {
 } from "./MobileThreadExtras.tsx";
 import { MobileUserBubbleRow } from "./MobileUserMessage.tsx";
 import {
+  buildMobileCollaborationGroups,
+  extractLearningReceiptFromTimelineItem,
   findProjectName,
   formatMobileBytes,
   formatMobileTime,
@@ -111,6 +125,7 @@ import {
   MobileNavBar,
   MobileRecoveryCard,
   MoreIcon,
+  VerifyShieldIcon,
   type MobileUploadedAttachment,
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
@@ -225,7 +240,7 @@ function MobileAutonomousWorkRow({
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
-  const [timelineExpanded, setTimelineExpanded] = useState(true);
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const tail = group.rounds[group.rounds.length - 1]!;
   const isRunningPhase = group.phase === "running";
@@ -292,6 +307,20 @@ function MobileAutonomousWorkRow({
           : { label: tr("失败前输出", "Before failure"), tone: "is-danger" })
     : null;
 
+  const liveRoundSummary = useMemo(() => {
+    if (!isInProgress || showMainBody) return "";
+    const fromTail = mobileCardSummary(tail.body ?? "");
+    if (fromTail) return fromTail;
+    if (isWaitingPhase) {
+      return group.activeCommands.length > 0
+        ? tr("后台命令运行中，完成后自动续跑…", "Background command running; will resume automatically…")
+        : tr("异步监听等待中，触发后自动续跑…", "Waiting for trigger to resume automatically…");
+    }
+    return tail.status === "queued"
+      ? tr("排队等待开始推进…", "Queued to continue…")
+      : tr("正在自主推进中…", "Working autonomously…");
+  }, [isInProgress, showMainBody, tail.body, tail.status, isWaitingPhase, group.activeCommands.length, tr]);
+
   return (
     <div className="m-msg-row is-assistant m-autowork-row" data-autonomous-phase={group.phase}>
       <div className="m-msg-meta">
@@ -304,89 +333,24 @@ function MobileAutonomousWorkRow({
         <button
           type="button"
           className="m-autowork-trigger"
-          aria-expanded={timelineExpanded}
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
           data-running={isInProgress || undefined}
-          onClick={() => setTimelineExpanded((open) => !open)}
+          onClick={() => setSheetOpen(true)}
         >
           {isInProgress && <span className="m-autowork-dot" aria-hidden="true" />}
           <span className="m-autowork-headline">
             <span className="m-autowork-primary">{headline.primary}</span>
             {headline.secondary && <span className="m-autowork-secondary"> · {headline.secondary}</span>}
           </span>
-          <span className="m-sys-notice-chev" data-open={timelineExpanded || undefined} aria-hidden="true">›</span>
+          <span className="m-sys-notice-chev" aria-hidden="true">›</span>
         </button>
 
-        {timelineExpanded && (
-          <ol className="m-autowork-timeline" aria-label={tr("自主推进时间轴", "Autonomous work timeline")}>
-            {group.rounds.map((round) => {
-              const isTailRound = round === tail;
-              const isLive = isTailRound && isInProgress;
-              const isWarn = round.status === "failed"
-                || round.outcomeTrigger?.tone === "warn"
-                || round.outcomeTrigger?.tone === "error";
-              const roundTime = formatAutonomousRoundTime(round);
-              const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
-              const roundDur = formatAutonomousDurationLabel(round.durationMs);
-              const metaTag = isTailRound && isWaitingPhase
-                ? (group.activeCommands.length > 0 ? tr("后台运行中", "Running in bg") : tr("监听等待中", "Watching"))
-                : isTailRound && isRunningPhase
-                  ? (round.status === "queued" ? tr("排队中", "Queued") : tr("执行中", "Running"))
-                  : round.outcomeTrigger?.shortLabel;
-              const suppressBody = isTailRound && showMainBody;
-              return (
-                <li key={round.entry.id} className="m-autowork-tl-step" data-live={isLive || undefined}>
-                  <span
-                    className="m-autowork-glyph"
-                    data-state={isLive ? "live" : isWarn ? "warn" : "done"}
-                    aria-hidden="true"
-                  >
-                    {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
-                  </span>
-                  <div className="m-autowork-step-content">
-                    {round.runSummary ? (
-                      <MobileExecutionTrace
-                        key={round.runSummary.runId}
-                        {...executionTrace(round.runSummary, round.entry.runSegment, round.entry.id)}
-                      >
-                        {({ trigger, detail }) => (
-                          <>
-                            <div className="m-autowork-step-head">
-                              {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
-                              {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
-                              {trigger}
-                              {(roundDur || roundTok) && !trigger && (
-                                <span className="m-autowork-round-stats">
-                                  {roundDur ?? ""}
-                                  {roundDur && roundTok ? " · " : ""}
-                                  {roundTok ?? ""}
-                                </span>
-                              )}
-                            </div>
-                            {detail}
-                          </>
-                        )}
-                      </MobileExecutionTrace>
-                    ) : (
-                      <div className="m-autowork-step-head">
-                        {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
-                        {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
-                      </div>
-                    )}
-                    {round.body && !suppressBody && (
-                      <div className="m-autowork-step-body">
-                        <MobileMarkdown
-                          text={round.body}
-                          streaming={round.status === "running"}
-                          superseded={!isTailRound || hasSubsequent}
-                          onOpenLink={onOpenLink}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
+        {isInProgress && !showMainBody && liveRoundSummary && (
+          <div className="m-autowork-live-line" role="status">
+            <span className="m-spinner is-sm" />
+            <span className="m-autowork-live-text">{liveRoundSummary}</span>
+          </div>
         )}
 
         {showMainBody && (
@@ -444,6 +408,88 @@ function MobileAutonomousWorkRow({
         {renderArtifactChips(chainArtifacts)}
         {renderInlineDocs(chainDocs)}
       </div>
+
+      <MobileBottomSheet
+        open={sheetOpen}
+        tall
+        title={tr("自主推进过程", "Autonomous Work")}
+        subtitle={headline.secondary ? `${headline.primary} · ${headline.secondary}` : headline.primary}
+        onClose={() => setSheetOpen(false)}
+      >
+        {sheetOpen && (
+          <ol className="m-autowork-timeline is-sheet" aria-label={tr("自主推进时间轴", "Autonomous work timeline")}>
+            {group.rounds.map((round) => {
+              const isTailRound = round === tail;
+              const isLive = isTailRound && isInProgress;
+              const isWarn = round.status === "failed"
+                || round.outcomeTrigger?.tone === "warn"
+                || round.outcomeTrigger?.tone === "error";
+              const roundTime = formatAutonomousRoundTime(round);
+              const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
+              const roundDur = formatAutonomousDurationLabel(round.durationMs);
+              const metaTag = isTailRound && isWaitingPhase
+                ? (group.activeCommands.length > 0 ? tr("后台运行中", "Running in bg") : tr("监听等待中", "Watching"))
+                : isTailRound && isRunningPhase
+                  ? (round.status === "queued" ? tr("排队中", "Queued") : tr("执行中", "Running"))
+                  : round.outcomeTrigger?.shortLabel;
+              const suppressBody = isTailRound && showMainBody;
+              return (
+                <li key={round.entry.id} className="m-autowork-tl-step" data-live={isLive || undefined}>
+                  <span
+                    className="m-autowork-glyph"
+                    data-state={isLive ? "live" : isWarn ? "warn" : "done"}
+                    aria-hidden="true"
+                  >
+                    {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
+                  </span>
+                  <div className="m-autowork-step-content">
+                    {round.runSummary ? (
+                      <MobileExecutionTrace
+                        key={round.runSummary.runId}
+                        presentation="inline"
+                        {...executionTrace(round.runSummary, round.entry.runSegment, round.entry.id)}
+                      >
+                        {({ trigger, detail }) => (
+                          <>
+                            <div className="m-autowork-step-head">
+                              {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                              {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                              {trigger}
+                              {(roundDur || roundTok) && !trigger && (
+                                <span className="m-autowork-round-stats">
+                                  {roundDur ?? ""}
+                                  {roundDur && roundTok ? " · " : ""}
+                                  {roundTok ?? ""}
+                                </span>
+                              )}
+                            </div>
+                            {detail}
+                          </>
+                        )}
+                      </MobileExecutionTrace>
+                    ) : (
+                      <div className="m-autowork-step-head">
+                        {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                        {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                      </div>
+                    )}
+                    {round.body && !suppressBody && (
+                      <div className="m-autowork-step-body">
+                        <MobileMarkdown
+                          text={round.body}
+                          streaming={round.status === "running"}
+                          superseded={!isTailRound || hasSubsequent}
+                          onOpenLink={onOpenLink}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </MobileBottomSheet>
     </div>
   );
 }
@@ -477,7 +523,12 @@ export function MobileMatterThread({
   onRollbackWiki,
   onReceiptsChanged,
   onRetryTask,
+  onRetryWithProvider,
   onApprovalResolved,
+  onReviewAction,
+  onUndoLearningReceipt,
+  actedReviews,
+  busyReview,
 }: {
   taskId: string;
   matter: MatterSummary | null;
@@ -512,7 +563,12 @@ export function MobileMatterThread({
   onRollbackWiki?: (projectId: string, matterId: string, force: boolean) => Promise<MobileWikiRollbackResult>;
   onReceiptsChanged?: () => void;
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
+  onRetryWithProvider?: (providerId: string) => Promise<void> | void;
   onApprovalResolved?: (approvalId: string) => void;
+  onReviewAction?: (reviewId: string, action: "revise" | "accept") => Promise<void> | void;
+  onUndoLearningReceipt?: (receipt: LearningReceiptLike) => Promise<void> | void;
+  actedReviews?: Readonly<Record<string, "revise" | "accept">>;
+  busyReview?: { reviewId: string; action: "revise" | "accept" } | null;
 }) {
   const { tr } = useI18n();
   const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
@@ -669,6 +725,73 @@ export function MobileMatterThread({
     matter?.activeWakeupWatches,
   ]);
 
+  const collabWork = useMemo(() => {
+    const excluded = new Set<string>(autonomousWork.foldedEntryIds);
+    for (const id of autonomousWork.groupByAnchorEntryId.keys()) excluded.add(id);
+    return buildMobileCollaborationGroups({
+      entries: allEntries,
+      presentations: entryPresentations,
+      excludedEntryIds: excluded,
+    });
+  }, [allEntries, entryPresentations, autonomousWork.foldedEntryIds, autonomousWork.groupByAnchorEntryId]);
+
+  const reviewList = useMemo(() => {
+    const seen = new Set<string>();
+    const list: TaskReview[] = [];
+    for (const group of Object.values(xray?.reviewsByTask ?? {})) {
+      for (const rev of group ?? []) {
+        if (!rev?.id || seen.has(rev.id)) continue;
+        seen.add(rev.id);
+        list.push(rev);
+      }
+    }
+    return list;
+  }, [xray?.reviewsByTask]);
+
+  const latestFollowupCreatedAt = useMemo<number | null>(() => {
+    let latest = 0;
+    for (const item of xray?.timeline ?? []) {
+      if (item.kind === "followup" || isBossInstructionItem(item)) {
+        const ts = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
+        if (typeof ts === "number" && ts > latest) latest = ts;
+      }
+    }
+    return latest > 0 ? latest : null;
+  }, [xray?.timeline]);
+
+  const persistedLearningKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const entry of allEntries) {
+      if (entry.kind !== "timeline") continue;
+      const receipt = extractLearningReceiptFromTimelineItem(entry.item);
+      if (receipt) keys.add(learningReceiptIdentity(receipt));
+    }
+    return keys;
+  }, [allEntries]);
+
+  const extraLiveLearningReceipts = useMemo(
+    () => (store.liveLearningReceipts ?? []).filter(
+      (rec) => rec.rootTaskId === taskId && !persistedLearningKeys.has(learningReceiptIdentity(rec)),
+    ),
+    [store.liveLearningReceipts, taskId, persistedLearningKeys],
+  );
+
+  const effectiveUndoLearning = onUndoLearningReceipt
+    ?? (store.undoLearningReceipt
+      ? (receipt: LearningReceiptLike) => store.undoLearningReceipt({
+          scope: receipt.scope,
+          key: receipt.key,
+          receiptId: receipt.id,
+          previousValue: receipt.previousValue,
+          rootTaskId: receipt.rootTaskId ?? taskId,
+        }).then(() => {})
+      : undefined);
+
+  const effectiveReviewAction = onReviewAction
+    ?? (store.handleReviewAction
+      ? (reviewId: string, action: "revise" | "accept") => store.handleReviewAction({ taskId, reviewId, action }).then(() => {})
+      : undefined);
+
   return (
     <>
       {historyControl}
@@ -706,8 +829,31 @@ export function MobileMatterThread({
         const { entry, entryIndex } = threadItem;
         const entries = allEntries;
 
-        if (autonomousWork.foldedEntryIds.has(entry.id)) {
+        if (autonomousWork.foldedEntryIds.has(entry.id) || collabWork.foldedEntryIds.has(entry.id)) {
           return null;
+        }
+        const collabGroup = collabWork.groupByAnchorEntryId.get(entry.id);
+        if (collabGroup) {
+          return (
+            <MobileParallelCollabRow
+              key={collabGroup.id}
+              group={collabGroup}
+              agentsById={store.agentsById}
+              runsByTask={xray?.runsByTask}
+              matterDocs={matterDocs}
+              artifactsById={artifactsById}
+              entryDocsById={entryDocsById}
+              entryApprovalsById={entryApprovalsById}
+              pendingDecisions={pendingDecisions}
+              entries={entries}
+              workstationOnline={store.workstationOnline}
+              executionTrace={executionTrace}
+              renderArtifactChips={renderArtifactChips}
+              renderInlineDocs={renderInlineDocs}
+              onOpenLink={onOpenLink}
+              onRetryTask={onRetryTask}
+            />
+          );
         }
         const autonomousGroup = autonomousWork.groupByAnchorEntryId.get(entry.id);
         if (autonomousGroup) {
@@ -779,6 +925,9 @@ export function MobileMatterThread({
                     error={matter.task.error}
                     canRetry={store.workstationOnline && Boolean(onRetryTask)}
                     onRetry={onRetryTask ? () => onRetryTask(matter.task.id) : undefined}
+                    availableProviders={store.providers}
+                    currentProviderId={rootActor?.runtimeProviderId}
+                    onRetryWithProvider={onRetryWithProvider}
                   />
                 </div>
               ) : isRootIncompleteTerminal ? (
@@ -865,6 +1014,9 @@ export function MobileMatterThread({
                 error={matter?.task.error}
                 canRetry={canRetryRoot}
                 onRetry={onRetryTask && matter ? () => onRetryTask(matter.task.id) : undefined}
+                availableProviders={store.providers}
+                currentProviderId={rootActor?.runtimeProviderId}
+                onRetryWithProvider={onRetryWithProvider}
               />
               {renderInlineDocs(entryDocsById?.get(entry.id))}
             </MobileAssistantMessage>
@@ -881,6 +1033,22 @@ export function MobileMatterThread({
 
         if (entry.kind === "timeline") {
           const item = entry.item;
+          const learningReceipt = extractLearningReceiptFromTimelineItem(item);
+          if (learningReceipt) {
+            const undone = learningReceipt.undone === true
+              || (store.undoneLearningKeys?.has(learningReceipt.id) ?? false)
+              || (store.undoneLearningKeys?.has(learningReceiptIdentity(learningReceipt)) ?? false);
+            return (
+              <MobileLearningReceiptRow
+                key={entry.id}
+                receipt={learningReceipt}
+                workstationOnline={store.workstationOnline}
+                undone={undone}
+                onUndo={effectiveUndoLearning}
+              />
+            );
+          }
+
           const presentation = classifyMatterTimelineItem(item, presentationCtx);
 
           if (presentation.kind === "hidden") {
@@ -997,6 +1165,9 @@ export function MobileMatterThread({
                           error={followupError}
                           canRetry={store.workstationOnline && Boolean(onRetryTask)}
                           onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                          availableProviders={store.providers}
+                          currentProviderId={owner?.runtimeProviderId}
+                          onRetryWithProvider={onRetryWithProvider}
                         />
                       </div>
                     ) : isFollowupIncompleteTerminal ? (
@@ -1028,6 +1199,9 @@ export function MobileMatterThread({
                     error={followupError}
                     canRetry={store.workstationOnline && Boolean(onRetryTask)}
                     onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                    availableProviders={store.providers}
+                    currentProviderId={owner?.runtimeProviderId}
+                    onRetryWithProvider={onRetryWithProvider}
                   />
                 ) : isFollowupIncompleteTerminal ? (
                   <p className="m-terminal-note" role="status">
@@ -1081,6 +1255,55 @@ export function MobileMatterThread({
             { replyText: bodyText || item.title, matterDocs },
           );
           const entryDocs = entryDocsById?.get(entry.id);
+          const metaReviewId = typeof item.metadata?.reviewId === "string" && item.metadata.reviewId.trim()
+            ? item.metadata.reviewId.trim()
+            : item.id.startsWith("review:")
+              ? item.id.slice("review:".length)
+              : undefined;
+          const metaRound = typeof item.metadata?.reviewRound === "number"
+            ? item.metadata.reviewRound
+            : typeof item.metadata?.round === "number"
+              ? item.metadata.round
+              : undefined;
+          const metaReviewTaskId = typeof item.metadata?.parentTaskId === "string" && item.metadata.parentTaskId.trim()
+            ? item.metadata.parentTaskId.trim()
+            : item.taskId;
+          const matchedReview: TaskReview | undefined = isReviewTurn
+            ? matchReviewForTimelineItem(reviewList, {
+                reviewId: metaReviewId,
+                runId: linkedRun?.runId,
+                taskId: metaReviewTaskId,
+                reviewerAgentId: item.fromAgentId,
+                round: metaRound,
+              })
+            : undefined;
+          const reviewId = matchedReview?.id ?? metaReviewId;
+          const reviewVerdict: ReviewVerdict | undefined = matchedReview?.verdict
+            ?? (typeof item.metadata?.reviewVerdict === "string"
+              ? (item.metadata.reviewVerdict as ReviewVerdict)
+              : item.kind === "review"
+                ? (item.subKind as ReviewVerdict)
+                : undefined);
+          const reviewIssues: string[] = matchedReview?.issues?.length
+            ? matchedReview.issues
+            : Array.isArray(item.metadata?.reviewIssues)
+              ? item.metadata.reviewIssues.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+              : Array.isArray(item.metadata?.issues)
+                ? item.metadata.issues.filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+                : [];
+          const reviewActed = reviewId ? actedReviews?.[reviewId] : undefined;
+          const reviewHeaderBadge = isReviewTurn && !presentation.badge
+            ? (reviewVerdict === "changes_requested"
+              ? { label: tr("发现需修订项", "Changes Requested"), tone: "warn" as SystemNoticeTone }
+              : reviewVerdict === "escalated"
+                ? { label: tr("需拍板确认", "Needs Decision"), tone: "warn" as SystemNoticeTone }
+                : reviewVerdict === "approved"
+                  ? { label: tr("独立复核通过", "Verified"), tone: "ready" as SystemNoticeTone }
+                  : presentation.isIndependentReview
+                    ? { label: tr("独立复核", "Independent Verify"), tone: "purple" as SystemNoticeTone }
+                    : undefined)
+            : presentation.badge;
+          const reviewBusyAction = reviewId && busyReview?.reviewId === reviewId ? busyReview.action : null;
           if (!bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun && !entryDocs?.length) {
             return null;
           }
@@ -1092,9 +1315,9 @@ export function MobileMatterThread({
                   <PartnerAvatar agent={fromAgent} size="xs" />
                   <strong>{fromAgent?.name ?? item.fromAgentId ?? tr("伙伴", "Partner")}</strong>
                   {toAgent && <span className="m-thread-to-chip">→ {toAgent.name}</span>}
-                  {presentation.badge && (
-                    <span className={`m-pill ${noticeTonePillClass(presentation.badge.tone)}`}>
-                      {presentation.badge.label}
+                  {reviewHeaderBadge && (
+                    <span className={`m-pill ${noticeTonePillClass(reviewHeaderBadge.tone)}`}>
+                      {reviewHeaderBadge.label}
                     </span>
                   )}
                 </>
@@ -1140,6 +1363,20 @@ export function MobileMatterThread({
                   onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
                 />
               ) : null}
+              {isReviewTurn && !isTurnActive && (
+                <MobileReviewVerdictBox
+                  review={matchedReview}
+                  reviewId={reviewId}
+                  verdict={reviewVerdict}
+                  reviewerName={fromAgent?.name}
+                  issues={reviewIssues}
+                  latestFollowupCreatedAt={latestFollowupCreatedAt}
+                  actedAction={reviewActed}
+                  busyAction={reviewBusyAction}
+                  workstationOnline={store.workstationOnline}
+                  onAction={effectiveReviewAction}
+                />
+              )}
               {renderArtifactChips(attachedArts)}
               {renderInlineDocs(entryDocs)}
             </MobileAssistantMessage>
@@ -1148,6 +1385,20 @@ export function MobileMatterThread({
 
         return null;
       })}
+
+      {extraLiveLearningReceipts.map((receipt) => (
+        <MobileLearningReceiptRow
+          key={`live-learning:${receipt.id}`}
+          receipt={receipt}
+          workstationOnline={store.workstationOnline}
+          undone={
+            receipt.undone === true
+            || (store.undoneLearningKeys?.has(receipt.id) ?? false)
+            || (store.undoneLearningKeys?.has(learningReceiptIdentity(receipt)) ?? false)
+          }
+          onUndo={effectiveUndoLearning}
+        />
+      ))}
 
       <MobileApprovalDeck
         approvals={pendingDecisions}
@@ -1189,8 +1440,13 @@ export function MobileMatterDetail({
   const [renameSheetOpen, setRenameSheetOpen] = useState(false);
   const [renameValue, setRenameValue] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
-  const [ownerSheetOpen, setOwnerSheetOpen] = useState(false);
   const [deleteSheetOpen, setDeleteSheetOpen] = useState(false);
+  const [verifySheetOpen, setVerifySheetOpen] = useState(false);
+  const [verifySelection, setVerifySelection] = useState("");
+  const [verifyFocus, setVerifyFocus] = useState("");
+  const [verifySubmitting, setVerifySubmitting] = useState(false);
+  const [actedReviews, setActedReviews] = useState<Record<string, "revise" | "accept">>({});
+  const [busyReview, setBusyReview] = useState<{ reviewId: string; action: "revise" | "accept" } | null>(null);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
   const [docLoadFailed, setDocLoadFailed] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
@@ -1297,8 +1553,13 @@ export function MobileMatterDetail({
     setShelveSheetOpen(false);
     setRenameSheetOpen(false);
     setProjectSheetOpen(false);
-    setOwnerSheetOpen(false);
     setDeleteSheetOpen(false);
+    setVerifySheetOpen(false);
+    setVerifySelection("");
+    setVerifyFocus("");
+    setVerifySubmitting(false);
+    setActedReviews({});
+    setBusyReview(null);
     setPreviewArtifact(null);
     setPreviewToolImage(null);
     setReceiptsData({ matterId: "", revisions: [], executedActions: [] });
@@ -1613,6 +1874,25 @@ export function MobileMatterDetail({
     }
   }, [store, loadXray, tr]);
 
+  const handleRetryWithProvider = useCallback(async (providerId: string) => {
+    setUpdating(true);
+    try {
+      const nextXray = await store.retryMatterWithProvider(taskId, providerId);
+      if (mountedRef.current && taskIdRef.current === taskId && nextXray?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, nextXray) : nextXray));
+      } else {
+        await loadXray(true);
+      }
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("切换引擎重试失败，请稍后重试", "Failed to retry with selected runtime"),
+        "error",
+      );
+    } finally {
+      setUpdating(false);
+    }
+  }, [store, taskId, loadXray, tr]);
+
   const handlePrioritizeFollowup = useCallback(async (followupTaskId: string) => {
     if (busyFollowupId) return;
     setBusyFollowupId(followupTaskId);
@@ -1910,20 +2190,6 @@ export function MobileMatterDetail({
     }
   };
 
-  const handleSelectOwner = async (nextOwnerId: string) => {
-    setOwnerSheetOpen(false);
-    if (ownerId === nextOwnerId) return;
-    setUpdating(true);
-    try {
-      await store.setMatterOwner(taskId, nextOwnerId);
-      await loadXray(true);
-    } catch (err) {
-      store.showToast(err instanceof Error ? err.message : tr("更换负责人失败", "Failed to change owner"), "error");
-    } finally {
-      setUpdating(false);
-    }
-  };
-
   const handleConfirmDelete = async () => {
     setDeleteSheetOpen(false);
     setUpdating(true);
@@ -1935,6 +2201,100 @@ export function MobileMatterDetail({
       setUpdating(false);
     }
   };
+
+  const isActiveMatter = Boolean(matter && isActiveMatterPhase(matter.matterPhase)) || isRunning || queued;
+  const verifyDisabled = !store.workstationOnline || isActiveMatter || verifySubmitting;
+
+  const openVerifySheet = useCallback(() => {
+    if (verifyDisabled) return;
+    setMenuOpen(false);
+    setVerifySelection("");
+    setVerifyFocus("");
+    setVerifySheetOpen(true);
+  }, [verifyDisabled]);
+
+  const handleConfirmIndependentVerify = useCallback(async () => {
+    if (verifySubmitting || !store.workstationOnline || isActiveMatter) return;
+    setVerifySubmitting(true);
+    try {
+      const reviewerAgentId = verifySelection.startsWith("agent:")
+        ? verifySelection.slice("agent:".length)
+        : undefined;
+      const reviewerProviderId = verifySelection.startsWith("provider:")
+        ? verifySelection.slice("provider:".length)
+        : undefined;
+      const res = await store.requestIndependentVerify({
+        taskId,
+        ...(reviewerAgentId ? { reviewerAgentId } : {}),
+        ...(reviewerProviderId ? { reviewerProviderId } : {}),
+        ...(verifyFocus.trim() ? { focusPoints: verifyFocus.trim() } : {}),
+        readOnly: true,
+      });
+      setVerifySheetOpen(false);
+      setVerifyFocus("");
+      if (tab !== "thread") setTab("thread");
+      if (mountedRef.current && taskIdRef.current === taskId && res?.xray?.matter?.task?.id === taskId) {
+        const nextXray = res.xray;
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, nextXray) : nextXray));
+      } else {
+        await loadXray(true);
+      }
+      window.requestAnimationFrame(() => {
+        threadScroll.scrollToBottom("smooth");
+      });
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("发起独立复核失败，请稍后重试", "Failed to start independent verify"),
+        "error",
+      );
+    } finally {
+      if (mountedRef.current) setVerifySubmitting(false);
+    }
+  }, [verifySubmitting, store, isActiveMatter, verifySelection, taskId, verifyFocus, tab, loadXray, threadScroll, tr]);
+
+  const handleThreadReviewAction = useCallback(async (reviewId: string, action: "revise" | "accept") => {
+    if (busyReview || !store.workstationOnline) return;
+    setBusyReview({ reviewId, action });
+    try {
+      const res = await store.handleReviewAction({ taskId, reviewId, action });
+      if (!mountedRef.current || taskIdRef.current !== taskId) return;
+      setActedReviews((prev) => ({ ...prev, [reviewId]: action }));
+      const nextXray = res && typeof res === "object" && "matter" in res
+        ? (res as MatterXray)
+        : undefined;
+      if (nextXray?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, nextXray) : nextXray));
+      } else {
+        await loadXray(true);
+      }
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("处理复核意见失败，请稍后重试", "Failed to process review action"),
+        "error",
+      );
+    } finally {
+      setBusyReview((curr) => (curr?.reviewId === reviewId ? null : curr));
+    }
+  }, [busyReview, store, taskId, loadXray, tr]);
+
+  const handleThreadUndoLearningReceipt = useCallback(async (receipt: LearningReceiptLike) => {
+    if (!store.workstationOnline) return;
+    try {
+      await store.undoLearningReceipt({
+        scope: receipt.scope,
+        key: receipt.key,
+        receiptId: receipt.id,
+        previousValue: receipt.previousValue,
+        rootTaskId: receipt.rootTaskId ?? taskId,
+      });
+      await loadXray(true);
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("撤销记忆失败，请稍后重试", "Failed to undo learned memory"),
+        "error",
+      );
+    }
+  }, [store, taskId, loadXray, tr]);
 
   const cardBusy = !current || !store.workstationOnline || xray?.matter.task.id !== taskId
     || loading || !!error || updating || queued || isRunning || interactionState === "awaiting_approval";
@@ -2038,6 +2398,16 @@ export function MobileMatterDetail({
         ? tr("任务已闭环，输入并发送将自动重新打开…", "Completed — send a message to reopen and continue…")
         : tr("补充要求、追问或继续推进…", "Reply with follow-up instructions…");
 
+  const anySheetOpen = (menuOpen && store.workstationOnline)
+    || shelveSheetOpen
+    || renameSheetOpen
+    || projectSheetOpen
+    || deleteSheetOpen
+    || verifySheetOpen
+    || Boolean(activeDoc)
+    || Boolean(previewArtifact)
+    || Boolean(previewToolImage);
+
   return (
     <section className="m-pushed-page" aria-label={tr("任务详情", "Task Details")}>
       <MobileNavBar
@@ -2075,7 +2445,7 @@ export function MobileMatterDetail({
         }
       />
 
-      <div className="m-segmented-wrap">
+      <div className="m-segmented-wrap" inert={anySheetOpen}>
         <div className="m-segmented" role="tablist">
           <button
             type="button"
@@ -2123,7 +2493,7 @@ export function MobileMatterDetail({
       )}
 
       {tab === "thread" && (
-        <div className="m-chat-stream-stage">
+        <div className="m-chat-stream-stage" inert={anySheetOpen}>
           <div
             ref={history.setStream}
             className="m-chat-stream"
@@ -2178,11 +2548,16 @@ export function MobileMatterDetail({
                         void loadXray(true);
                       }}
                       onRetryTask={handleRetryTask}
+                      onRetryWithProvider={handleRetryWithProvider}
                       onApprovalResolved={(approvalId) => {
                         // The live list may update before the cached detail. Never offer an acknowledged action twice.
                         setResolvedHere((prev) => [...prev, approvalId]);
                         void loadXray(true);
                       }}
+                      onReviewAction={handleThreadReviewAction}
+                      onUndoLearningReceipt={handleThreadUndoLearningReceipt}
+                      actedReviews={actedReviews}
+                      busyReview={busyReview}
                     />
                   </MobileCardInteraction.Provider>
                 </MobileCardWorkspace.Provider>
@@ -2202,7 +2577,7 @@ export function MobileMatterDetail({
       )}
 
       {tab === "overview" && matter && (
-        <div className="m-scroll">
+        <div className="m-scroll" inert={anySheetOpen}>
           <div className="m-scroll-pad">
             <div className="m-card m-card-pad" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -2220,16 +2595,11 @@ export function MobileMatterDetail({
               </div>
               <h2 className="m-task-detail-title">{matter.task.title}</h2>
               <div className="m-overview-meta-chips">
-                {owner && (
-                  <button
-                    type="button"
-                    className="m-overview-meta-btn"
-                    disabled={!store.workstationOnline || activeAgents.length <= 1}
-                    onClick={() => setOwnerSheetOpen(true)}
-                  >
+                {owner && owner.id !== store.secretaryAgentId && (
+                  <span className="m-overview-meta-btn" aria-label={owner.name}>
                     <PartnerAvatar agent={owner} size="xs" />
                     <span>{owner.name}</span>
-                  </button>
+                  </span>
                 )}
                 {(projectName || activeProjects.length > 0) && (
                   <button
@@ -2376,8 +2746,24 @@ export function MobileMatterDetail({
       )}
 
       {tab === "deliverables" && (
-        <div className="m-scroll">
+        <div className="m-scroll" inert={anySheetOpen}>
           <div className="m-scroll-pad">
+            {!queued && (
+              <div className="m-deliverables-action-bar">
+                <span className="m-deliverables-action-hint">
+                  {tr("可一键跨引擎只读独立检验当前交付", "Run a clean cross-engine read-only check on deliverables")}
+                </span>
+                <button
+                  type="button"
+                  className="m-btn m-btn-secondary m-btn-sm"
+                  disabled={verifyDisabled}
+                  onClick={openVerifySheet}
+                >
+                  <VerifyShieldIcon />
+                  <span>{tr("独立复核", "Independent Verify")}</span>
+                </button>
+              </div>
+            )}
             {(xray?.documents?.length ?? 0) > 0 && (
               <>
                 <div className="m-section-head">
@@ -2469,7 +2855,7 @@ export function MobileMatterDetail({
       )}
 
       {tab === "thread" && (
-        <>
+        <div className="m-thread-footer-wrap" inert={anySheetOpen}>
           {(activeAsyncCommands.length > 0 || activeWakeupWatches.length > 0 || queueDock.queuedItems.length > 0) && (
             <div className="m-composer-docks">
               <MobileAsyncCommandDock
@@ -2558,7 +2944,7 @@ export function MobileMatterDetail({
             onStop={isRunning ? () => { void store.stopMatter(taskId); } : undefined}
             onUploadFiles={store.uploadFiles}
           />
-        </>
+        </div>
       )}
 
       <MobileBottomSheet
@@ -2566,6 +2952,18 @@ export function MobileMatterDetail({
         title={tr("任务操作", "Task Actions")}
         onClose={() => setMenuOpen(false)}
       >
+        <button
+          type="button"
+          className="m-action-item"
+          disabled={verifyDisabled}
+          onClick={openVerifySheet}
+        >
+          <span>{tr("独立复核", "Independent Verify")}</span>
+          <span className="m-cell-value">
+            {isActiveMatter ? tr("运行中暂不可用", "Wait until idle") : tr("干净上下文", "Fresh context")}
+          </span>
+        </button>
+
         <button
           type="button"
           className="m-action-item"
@@ -2658,21 +3056,6 @@ export function MobileMatterDetail({
           >
             <span>{tr("修改归属项目", "Change Project")}</span>
             <span className="m-cell-value">{projectName || tr("未归属", "None")}</span>
-          </button>
-        )}
-
-        {activeAgents.length > 1 && (
-          <button
-            type="button"
-            className="m-action-item"
-            disabled={updating}
-            onClick={() => {
-              setMenuOpen(false);
-              setOwnerSheetOpen(true);
-            }}
-          >
-            <span>{tr("更换负责伙伴", "Change Lead Partner")}</span>
-            <span className="m-cell-value">{owner?.name || ""}</span>
           </button>
         )}
 
@@ -2839,35 +3222,6 @@ export function MobileMatterDetail({
       </MobileBottomSheet>
 
       <MobileBottomSheet
-        open={ownerSheetOpen}
-        title={tr("更换负责伙伴", "Change Lead Partner")}
-        onClose={() => setOwnerSheetOpen(false)}
-      >
-        <div className="m-list-group">
-          {activeAgents.map((agent) => {
-            const selected = ownerId === agent.id;
-            const role = agent.roleTitle || agent.description;
-            return (
-              <button
-                key={agent.id}
-                type="button"
-                className="m-list-cell"
-                aria-pressed={selected}
-                onClick={() => { void handleSelectOwner(agent.id); }}
-              >
-                <PartnerAvatar agent={agent} size="sm" />
-                <span className="m-cell-body">
-                  <span className="m-cell-title">{agent.name}</span>
-                  {role && <span className="m-cell-sub">{role}</span>}
-                </span>
-                {selected && <CheckIcon />}
-              </button>
-            );
-          })}
-        </div>
-      </MobileBottomSheet>
-
-      <MobileBottomSheet
         open={deleteSheetOpen}
         title={tr("删除任务", "Delete Task")}
         onClose={() => setDeleteSheetOpen(false)}
@@ -2895,6 +3249,21 @@ export function MobileMatterDetail({
           )}
         </p>
       </MobileBottomSheet>
+
+      <MobileIndependentVerifySheet
+        open={verifySheetOpen}
+        submitting={verifySubmitting}
+        workstationOnline={store.workstationOnline}
+        owner={owner}
+        agents={activeAgents}
+        providers={store.providers ?? []}
+        selection={verifySelection}
+        focusPoints={verifyFocus}
+        onSelectionChange={setVerifySelection}
+        onFocusPointsChange={setVerifyFocus}
+        onClose={() => setVerifySheetOpen(false)}
+        onConfirm={handleConfirmIndependentVerify}
+      />
 
       <MobileDocumentSheet
         doc={activeDoc}

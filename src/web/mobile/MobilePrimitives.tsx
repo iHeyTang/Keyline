@@ -48,6 +48,9 @@ import {
   setMetaThemeColorOverride,
   subscribeThemeRuntime,
 } from "../../shared/theme-runtime.ts";
+import type { ConnectorPlatform } from "../../../packages/agent/protocol.ts";
+import { provider } from "../../plugins/provider-ui.ts";
+import type { ExternalOriginScopeKind } from "../../shared/external-message-origin.ts";
 import type { BridgeWsStatus } from "../cloud-bridge.ts";
 import {
   computeMobileSheetStatusBarColor,
@@ -270,6 +273,132 @@ export function ChevronDownIcon() {
   );
 }
 
+export function VerifyShieldIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M10 2.6 4.2 5.1v4.4c0 3.7 2.5 6.8 5.8 7.9 3.3-1.1 5.8-4.2 5.8-7.9V5.1L10 2.6Z" />
+      <path d="m7.4 10.1 1.8 1.8 3.6-3.7" />
+    </svg>
+  );
+}
+
+export function ExternalMessagesIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3.5 5.4A2.4 2.4 0 0 1 5.9 3h8.2a2.4 2.4 0 0 1 2.4 2.4v6.2a2.4 2.4 0 0 1-2.4 2.4H8.6l-3.7 2.8v-2.8H5.9a2.4 2.4 0 0 1-2.4-2.4V5.4Z" />
+      <path d="M7.2 7.6h5.6M7.2 10.4h3.6" />
+    </svg>
+  );
+}
+
+export function ExternalPlatformIcon({
+  platformKey,
+  scopeKind,
+  platformLabel,
+  size = 28,
+  iconUrl,
+}: {
+  platformKey: ConnectorPlatform | "external";
+  scopeKind: ExternalOriginScopeKind;
+  platformLabel?: string;
+  size?: number;
+  iconUrl?: string;
+}) {
+  const registeredLogo = platformKey !== "external" ? provider(platformKey)?.iconDataUrl : undefined;
+  const logoSrc = iconUrl || registeredLogo;
+  if (logoSrc) {
+    return (
+      <img
+        src={logoSrc}
+        alt=""
+        width={size}
+        height={size}
+        className="m-ext-platform-logo"
+        draggable={false}
+        aria-hidden="true"
+      />
+    );
+  }
+
+  const normalizedKey = String(platformKey || "external")
+    .replace(/^ext:/, "")
+    .replace(/^keyline-(?:connector-|provider-)?/, "")
+    .toLowerCase();
+  const iconSize = Math.max(13, Math.round(size * 0.56));
+
+  let inner: ReactNode;
+  if (normalizedKey === "feishu" || normalizedKey === "lark") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <path d="M4.2 3.4 15.8 7.8c.5.2.5.9 0 1.1l-4.2 1.7 3.8 5.2c.3.4 0 1-.5.9l-5.9-1.2-3.2 1.9c-.4.2-1-.1-.9-.6l.7-4.8-2.2-7.8c-.1-.5.3-.9.8-.8Z" />
+      </svg>
+    );
+  } else if (normalizedKey === "wechat") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M8.4 4.2c-3.1 0-5.4 2-5.4 4.5 0 1.3.7 2.5 1.8 3.3l-.5 1.9 2-.9c.7.2 1.4.3 2.1.3 3.1 0 5.4-2 5.4-4.6 0-2.5-2.3-4.5-5.4-4.5Z" />
+        <path d="M13.5 9.1c2.1.3 3.6 1.7 3.6 3.5 0 1-.5 1.9-1.4 2.6l.4 1.5-1.6-.7c-.6.2-1.2.2-1.8.2-1.8 0-3.3-.8-4.1-2" />
+      </svg>
+    );
+  } else if (normalizedKey === "wecom") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <rect x="3" y="3.8" width="14" height="10.4" rx="3" />
+        <path d="m7.2 14.2-2.6 2.4v-2.4" />
+        <path d="M6.8 9h6.4M10 6.6v4.8" />
+      </svg>
+    );
+  } else if (normalizedKey === "dingtalk") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+        <path d="M15.4 4.6c-2.6.2-6.1-.8-9.2-1.8-.6-.2-1.1.4-.9 1 .6 1.7 1.8 3.2 3.3 4.1-1.1.2-2.2.1-3.2-.1-.5-.1-.9.4-.7.9.8 1.9 2.7 3.2 4.9 3.4l-1.5 4.2c-.2.5.4.9.8.6l6.7-5.6c.4-.3.2-1-.3-1h-2.1l2.8-4.6c.3-.5-.1-1.1-.6-1.1Z" />
+      </svg>
+    );
+  } else if (platformKey !== "external" && (platformLabel || normalizedKey)) {
+    const glyph = (platformLabel || normalizedKey).trim().slice(0, 1).toUpperCase();
+    inner = <span className="m-ext-platform-glyph">{glyph}</span>;
+  } else if (scopeKind === "group") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <circle cx="6" cy="5.5" r="2.2" />
+        <path d="M2.2 13c.4-2.1 1.9-3.3 3.8-3.3s3.4 1.2 3.8 3.3" />
+        <circle cx="11.2" cy="6.2" r="1.7" />
+        <path d="M10.8 10c1.4.2 2.5 1.1 2.9 2.7" />
+      </svg>
+    );
+  } else if (scopeKind === "forum") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M6.2 2.8 4.8 13.2M11.2 2.8 9.8 13.2M3 6.2h10.2M2.4 10h10.2" />
+      </svg>
+    );
+  } else if (scopeKind === "relay") {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M2.5 8h9.5M8.8 4.8 12 8l-3.2 3.2" />
+      </svg>
+    );
+  } else {
+    inner = (
+      <svg width={iconSize} height={iconSize} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3 4.2a1.7 1.7 0 0 1 1.7-1.7h6.6A1.7 1.7 0 0 1 13 4.2v4.9a1.7 1.7 0 0 1-1.7 1.7H7.2L4.2 13.3v-2.5H4.7A1.7 1.7 0 0 1 3 9.1V4.2Z" />
+      </svg>
+    );
+  }
+
+  return (
+    <span
+      className="m-ext-platform-icon"
+      data-platform={normalizedKey}
+      data-scope={scopeKind}
+      style={{ width: size, height: size }}
+      aria-hidden="true"
+    >
+      {inner}
+    </span>
+  );
+}
+
 /* ============================================================================
    Navigation Bar & Bottom Tab Bar (100% Solid Opaque Keyline Surfaces)
    ============================================================================ */
@@ -301,16 +430,12 @@ export function MobileTabBar({
   activeTab,
   onSelectTab,
   tasksBadge,
-  partnersLive,
-  partnersApprovalBadge,
   approvalsBadge,
   meAlertDot,
 }: {
   activeTab: MobileRootTab;
   onSelectTab: (tab: MobileRootTab) => void;
   tasksBadge: number;
-  partnersLive: boolean;
-  partnersApprovalBadge: number;
   approvalsBadge: number;
   meAlertDot: boolean;
 }) {
@@ -329,14 +454,6 @@ export function MobileTabBar({
       icon: (a) => <TasksTabIcon active={a} />,
       badge: tasksBadge > 0 ? tasksBadge : undefined,
       badgeTone: "warn",
-    },
-    {
-      id: "partners",
-      label: tr("伙伴", "Partners"),
-      icon: (a) => <PartnersTabIcon active={a} />,
-      badge: partnersApprovalBadge > 0 ? partnersApprovalBadge : undefined,
-      badgeTone: "warn",
-      dot: partnersApprovalBadge === 0 && partnersLive ? "live" : undefined,
     },
     {
       id: "approvals",
@@ -439,6 +556,7 @@ export function MobileConnectionBanner({
    ============================================================================ */
 
 const MOBILE_SHEET_THEME_TOKEN = Symbol("keyline-mobile-sheet-scrim");
+const mobileSheetStack: symbol[] = [];
 let activeMobileSheetCount = 0;
 let unsubscribeSheetTheme: (() => void) | null = null;
 
@@ -484,6 +602,7 @@ function acquireMobileSheetStatusBarScrim(): () => void {
 export function MobileBottomSheet({
   open,
   title,
+  subtitle,
   tall,
   panelClassName,
   onClose,
@@ -492,6 +611,7 @@ export function MobileBottomSheet({
 }: {
   open: boolean;
   title?: string;
+  subtitle?: ReactNode;
   tall?: boolean;
   panelClassName?: string;
   onClose: () => void;
@@ -501,23 +621,38 @@ export function MobileBottomSheet({
   const { tr } = useI18n();
   const [dragY, setDragY] = useState(0);
   const startYRef = useRef<number | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) return;
     setDragY(0);
+    const sheetToken = Symbol("keyline-mobile-sheet");
+    mobileSheetStack.push(sheetToken);
     const releaseScrim = acquireMobileSheetStatusBarScrim();
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
+      if (ev.key === "Escape" && mobileSheetStack[mobileSheetStack.length - 1] === sheetToken) {
+        ev.preventDefault();
+        onCloseRef.current();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => {
+      const idx = mobileSheetStack.lastIndexOf(sheetToken);
+      if (idx >= 0) mobileSheetStack.splice(idx, 1);
       releaseScrim();
       window.removeEventListener("keydown", onKey);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   const handleTouchStart = (ev: TouchEvent<HTMLDivElement>) => {
     startYRef.current = ev.touches[0]?.clientY ?? null;
+  };
+
+  const handleHeadTouchStart = (ev: TouchEvent<HTMLDivElement>) => {
+    const target = ev.target as HTMLElement | null;
+    if (target?.closest?.(".m-sheet-close")) return;
+    handleTouchStart(ev);
   };
 
   const handleTouchMove = (ev: TouchEvent<HTMLDivElement>) => {
@@ -551,9 +686,17 @@ export function MobileBottomSheet({
         >
           <span className="m-sheet-handle" />
         </div>
-        {title && (
-          <div className="m-sheet-head">
-            <h2 className="m-sheet-title">{title}</h2>
+        {(title || subtitle) && (
+          <div
+            className="m-sheet-head"
+            onTouchStart={handleHeadTouchStart}
+            onTouchMove={handleTouchMove}
+            onTouchEnd={handleTouchEnd}
+          >
+            <div className="m-sheet-head-copy">
+              {title && <h2 className="m-sheet-title">{title}</h2>}
+              {subtitle && <div className="m-sheet-subtitle">{subtitle}</div>}
+            </div>
             <button
               type="button"
               className="m-sheet-close"
@@ -1105,20 +1248,39 @@ export function MobileRecoveryCard({
   busy = false,
   canRetry = false,
   onRetry,
+  availableProviders = [],
+  currentProviderId,
+  onRetryWithProvider,
 }: {
   status: "failed" | "interrupted" | "stopped";
   error?: string | null;
   busy?: boolean;
   canRetry?: boolean;
   onRetry?: () => Promise<void> | void;
+  availableProviders?: ReadonlyArray<{ id: string; name?: string; available?: boolean }>;
+  currentProviderId?: string;
+  onRetryWithProvider?: (providerId: string) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
   const [retrying, setRetrying] = useState(false);
+  const [engineSheetOpen, setEngineSheetOpen] = useState(false);
 
   const handleRetry = () => {
     if (!onRetry || busy || retrying) return;
     setRetrying(true);
     void Promise.resolve(onRetry()).finally(() => setRetrying(false));
+  };
+
+  const alternateProviders = availableProviders.filter(
+    (p) => p.available !== false && p.id && p.id !== currentProviderId,
+  );
+  const canSwitchEngine = Boolean(canRetry && onRetryWithProvider && alternateProviders.length > 0);
+
+  const handleSwitchProvider = (providerId: string) => {
+    if (!onRetryWithProvider || busy || retrying) return;
+    setEngineSheetOpen(false);
+    setRetrying(true);
+    void Promise.resolve(onRetryWithProvider(providerId)).finally(() => setRetrying(false));
   };
 
   if (status === "stopped") {
@@ -1176,7 +1338,41 @@ export function MobileRecoveryCard({
           >
             {retrying ? tr("恢复中…", "Resuming…") : info.primaryLabel}
           </button>
+          {canSwitchEngine && (
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              disabled={busy || retrying}
+              aria-haspopup="dialog"
+              onClick={() => setEngineSheetOpen(true)}
+            >
+              {tr("换引擎重试", "Switch Engine")}
+            </button>
+          )}
         </div>
+      )}
+      {canSwitchEngine && (
+        <MobileBottomSheet
+          open={engineSheetOpen}
+          title={tr("选择引擎重试", "Retry With Another Engine")}
+          subtitle={tr("保留已有上下文，切到其他可用引擎继续执行", "Keep context and retry on another available engine")}
+          onClose={() => setEngineSheetOpen(false)}
+        >
+          <div className="m-sheet-actions">
+            {alternateProviders.map((prov) => (
+              <button
+                key={prov.id}
+                type="button"
+                className="m-sheet-action-btn"
+                disabled={busy || retrying}
+                onClick={() => handleSwitchProvider(prov.id)}
+              >
+                <span>{prov.name?.trim() || prov.id}</span>
+                <ChevronRightIcon />
+              </button>
+            ))}
+          </div>
+        </MobileBottomSheet>
       )}
     </section>
   );

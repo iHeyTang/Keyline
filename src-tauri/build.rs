@@ -1,4 +1,16 @@
 fn main() {
+    println!("cargo:rerun-if-env-changed=KEYLINE_OTA_PUBLIC_KEY_HEX");
+    println!("cargo:rerun-if-env-changed=KEYLINE_OTA_KEY_ID");
+    if let Ok(raw_hex) = std::env::var("KEYLINE_OTA_PUBLIC_KEY_HEX") {
+        let trimmed = raw_hex.trim();
+        if !trimmed.is_empty()
+            && (trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            panic!(
+                "Invalid KEYLINE_OTA_PUBLIC_KEY_HEX: expected 64 hex characters (32-byte Ed25519 public key)"
+            );
+        }
+    }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/context/pointer_color.m");
         println!("cargo:rerun-if-changed=src/context/menu_cursor.m");

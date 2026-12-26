@@ -43,6 +43,7 @@ import {
 } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
 import { PartnerConnectorsSection } from "./PartnerConnectorsSection";
+import { PartnerMemoryPanel, type MemoryScopeFilter } from "./PartnerMemoryPanel";
 import type { PartnerArchitectDraft } from "../../packages/agent/partner-architect.ts";
 import {
   isExternalRuntimeProvider,
@@ -403,7 +404,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
   );
 }
 
-type PartnerSettingSectionId =
+export type PartnerSettingSectionId =
   | "general"
   | "appearance"
   | "prompt"
@@ -632,9 +633,14 @@ export interface PartnerSettingsViewProps {
   matterCountByAgent: Record<string, number>;
   probingCli: boolean;
   embedded?: boolean;
+  hideTopHeader?: boolean;
+  hideBackButton?: boolean;
   onSectionSelected?: () => void;
   targetAgentId?: string;
   initialSection?: PartnerSettingSectionId;
+  sectionRequestSeq?: number;
+  focusTarget?: "memory";
+  initialMemoryFilter?: MemoryScopeFilter;
   startInCreateMode?: boolean;
   initialArchitectDraft?: PartnerArchitectDraft | null;
   initialProviderId?: string;
@@ -663,9 +669,14 @@ export function PartnerSettingsView({
   matterCountByAgent,
   probingCli,
   embedded = false,
+  hideTopHeader = false,
+  hideBackButton = false,
   onSectionSelected,
   targetAgentId,
   initialSection = "general",
+  sectionRequestSeq,
+  focusTarget,
+  initialMemoryFilter,
   startInCreateMode,
   initialArchitectDraft,
   initialProviderId,
@@ -718,11 +729,40 @@ export function PartnerSettingsView({
   ));
   const [advancedRulesOpen, setAdvancedRulesOpen] = useState(false);
   const [advancedNavOpen, setAdvancedNavOpen] = useState(() => ADVANCED_SECTION_IDS.has(initialSection));
+  const memorySectionRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (ADVANCED_SECTION_IDS.has(activeSection)) {
       setAdvancedNavOpen(true);
     }
   }, [activeSection]);
+  useEffect(() => {
+    if (!startInCreateMode && targetAgentId && agents.some((a) => a.id === targetAgentId)) {
+      setCreating(false);
+      setSelectedId(targetAgentId);
+    }
+  }, [targetAgentId, startInCreateMode, agents]);
+  useEffect(() => {
+    if (initialSection) {
+      setActiveSection(initialSection);
+      if (ADVANCED_SECTION_IDS.has(initialSection)) {
+        setAdvancedNavOpen(true);
+      }
+    }
+  }, [initialSection, sectionRequestSeq]);
+  useEffect(() => {
+    if (focusTarget !== "memory" || activeSection !== "workspace" || creating || !selectedId) return;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        memorySectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [focusTarget, activeSection, creating, selectedId]);
   const [revisionBusy, setRevisionBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedToast, setSavedToast] = useState(false);
@@ -2527,11 +2567,11 @@ export function PartnerSettingsView({
                     <div className="pp-set-row">
                       <div className="pp-set-label-wrap">
                         <label className="pp-set-label" htmlFor="partner-readonly-only">{tr("严格只读限制", "Strict Read-Only Restriction")}</label>
-                        <SettingsInfoTip content={tr("伙伴私聊始终以只读顾问方式沟通，处理实际事务时通过开任务推进（新建任务默认「帮我批准」，可在任务内随时切换）。开启此项后，该伙伴在任务与外部群中也仅限只读分析。", "Partner direct chats always run as a read-only advisor; real work is handled via tasks (defaulting to Auto Review, switchable per task). When enabled, this Partner stays strictly read-only even inside tasks and external groups.")} />
+                        <SettingsInfoTip content={tr("开启后，该伙伴在所有任务与外部消息通道中均仅限只读分析，禁止写文件与执行写命令（未开启时默认采用「帮我批准」，可在单个任务中按需切换）。", "When enabled, this Partner stays strictly read-only across all tasks and external channels, blocking file writes and write commands (otherwise defaults to Auto Review, switchable per task).")} />
                         <span className="pp-set-hint">
                           {draft.executionSafetyMode === "readonly"
-                            ? tr("已锁定只读：在任务与外部群中也禁止写文件与执行写命令", "Locked read-only: blocks file writes and write commands even in tasks and external groups")
-                            : tr("私聊只读顾问 · 实际执行通过任务推进（新建任务默认「帮我批准」）", "Read-only advisor in chat · Executes via tasks (default: Auto Review)")}
+                            ? tr("已锁定只读：在任务与外部通道中也禁止写文件与执行写命令", "Locked read-only: blocks file writes and write commands across tasks and external channels")
+                            : tr("默认采用「帮我批准」推进任务，可在单个任务内按需切换安全级别", "Runs tasks with Auto Review by default; switchable per task")}
                         </span>
                       </div>
                       <div className="pp-set-control">
@@ -2834,6 +2874,15 @@ export function PartnerSettingsView({
                       )}
                     </div>
                   </div>
+                  {!creating && selectedAgent && (
+                    <div ref={memorySectionRef} className="pp-set-card">
+                      <PartnerMemoryPanel
+                        agent={selectedAgent}
+                        compact
+                        initialFilter={initialMemoryFilter}
+                      />
+                    </div>
+                  )}
                 </div>
                 );
               })()}
@@ -3182,25 +3231,27 @@ export function PartnerSettingsView({
 
   return (
     <div className="pp-view-shell">
-      <DeskHeader
-        leading={selectedAgent ? (
-          <Button variant="glass" onClick={() => onOpenAgentChat(selectedAgent.id)}>
-            {tr("← 返回对话", "← Back to Chat")}
-          </Button>
-        ) : undefined}
-        title={creating
-          ? tr("新建伙伴", "New Partner")
-          : tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("伙伴", "Partner") })}
-        actions={(
-          <Button
-            variant="glass"
-            disabled={creating}
-            onClick={handleStartCreate}
-          >
-            {tr("+ 新建伙伴", "+ New Partner")}
-          </Button>
-        )}
-      />
+      {!hideTopHeader && (
+        <DeskHeader
+          leading={!hideBackButton && selectedAgent ? (
+            <Button variant="glass" onClick={() => onOpenAgentChat(selectedAgent.id)}>
+              {tr("← 返回伙伴", "← Back to Partners")}
+            </Button>
+          ) : undefined}
+          title={creating
+            ? tr("新建伙伴", "New Partner")
+            : tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("伙伴", "Partner") })}
+          actions={(
+            <Button
+              variant="glass"
+              disabled={creating}
+              onClick={handleStartCreate}
+            >
+              {tr("+ 新建伙伴", "+ New Partner")}
+            </Button>
+          )}
+        />
+      )}
 
       <div className="pp-partner-layout">
         {settingsNavRail}

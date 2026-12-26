@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import type { HostRuntimeInfo } from "../../packages/agent/protocol";
 import { subscribeLocale, tr } from "../shared/i18n";
 
 interface WindowErrorBoundaryProps {
@@ -35,6 +36,18 @@ export class WindowErrorBoundary extends Component<WindowErrorBoundaryProps, Win
     if (this.props.windowLabel === "screenshot" && isTauri()) {
       // Never trap the user behind a crashed full-screen overlay.
       void invoke("screenshot_overlay_dismiss", { restoreFocus: true }).catch(() => {});
+    }
+    if (isTauri() && (this.props.windowLabel === "agent-workspace" || this.props.windowLabel === "launcher" || this.props.windowLabel === "settings")) {
+      void invoke<HostRuntimeInfo>("host_runtime_info")
+        .then((hostInfo) => {
+          if (hostInfo?.activeUiTrial && hostInfo.activeUiVersion) {
+            return invoke("ota_report_ui_boot_failure", {
+              version: hostInfo.activeUiVersion,
+              reason: error.message || String(error),
+            });
+          }
+        })
+        .catch(() => {});
     }
   }
 

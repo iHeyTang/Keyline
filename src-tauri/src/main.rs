@@ -12,6 +12,7 @@ mod file_dialogs;
 mod html_preview;
 mod i18n;
 mod launcher;
+mod ota;
 mod permissions;
 mod platform;
 mod qr_decode;

@@ -1,15 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import {
   CROSS_TURN_RESUMABLE_APPROVAL_KINDS, DEFAULT_CHANNEL_ID, boundText, isCustomDecisionOptionId,
   type ApprovalDecisionResult, type ApprovalRequest, type ApprovalRequestInput, type ApprovalStatus,
   type AgentProfile, type BackgroundTask, type DecisionOption, type DecisionQuestionKind, type DecisionReversibility,
   type MatterInstructionDeliveryMode, type MatterPhase,
-  type MatterSummary, type MatterXray, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
+  type MatterSummary, type MatterXray, type ReasoningEffortLevel, type ReviewVerdict, type SecretFulfilledMeta, type Send, type TaskReview,
 } from "./protocol.ts";
 import { inferDecisionQuestionKind, normalizeStructuredDecisionOptions } from "./autonomy-protocol.ts";
 import { parseMatterReviewInstruction } from "./composer-commands.ts";
 import {
   buildIndependentVerifyUserPrompt,
+  INDEPENDENT_VERIFY_MAX_DELIVERABLE_CHARS,
   type IndependentVerifyCheckedDoc,
   type IndependentVerifyCheckedPath,
 } from "./independent-verify.ts";
@@ -45,6 +47,54 @@ function handoffSection(subject: string, summary: string) {
   return `## 交接主题与内容\n主题：${subject}\n\n${summary}`;
 }
 
+export function parseStructuredReviewVerdictFromText(rawText: string): {
+  verdict: Exclude<ReviewVerdict, "pending">;
+  summary: string;
+  issues: string[];
+} {
+  const text = (rawText ?? "").trim();
+  if (!text) {
+    return { verdict: "approved", summary: "独立复核已完成", issues: [] };
+  }
+  const lower = text.toLowerCase();
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const issues: string[] = [];
+  const negatedFindingRe =
+    /(?:(?:^|[\s，,；;：:（(])(?:无|没有|未发现|不存在|未见|暂无|不涉及|无需)[^，,。；;\n]{0,18}(?:风险|问题|缺陷|漏洞|遗漏|错误|不一致|缺失|隐患|修改)|\b(?:no|zero|without)\s+(?:significant\s+|major\s+|critical\s+|blocking\s+|known\s+)?(?:risk|issue|bug|defect|problem|error|regression|missing)s?\b)/i;
+  for (const line of lines) {
+    const bulletMatch = line.match(/^(?:[-*•]|\d+[.)、])\s+(?:\*\*|\[)?(.+)$/);
+    if (!bulletMatch) continue;
+    if (negatedFindingRe.test(line)) continue;
+    const item = bulletMatch[1]!.replace(/^\s*(?:高风险|中风险|风险|问题|缺陷|blocker|major|critical|bug|issue|warning)[:：\]\*\s-]*/i, (m) => m.trim() ? `${m.trim()} ` : "").trim();
+    if (
+      item.length >= 4
+      && /(?:风险|问题|缺陷|漏洞|遗漏|错误|未通过|需修改|建议修改|不一致|缺失|blocker|critical|major|bug|issue|risk|missing|fail|broken|wrong)/i.test(line)
+    ) {
+      const cleaned = boundText(line.replace(/^(?:[-*•]|\d+[.)、])\s+/, ""), 220);
+      if (!issues.includes(cleaned)) issues.push(cleaned);
+      if (issues.length >= 8) break;
+    }
+  }
+  const explicitEscalated = /(?:需老板拍板|升级裁决|升级人工|escalated|重大分歧)/i.test(lower);
+  const explicitNeedsChanges = /(?:结论|裁决|verdict|结论总结)[^。\n]{0,24}(?:不予通过|暂不通过|无法通过|不能通过|尚未通过|不通过|未通过|打回|需修改|需要修改|存在风险|有风险|changes_requested|reject|needs?\s+revision|not\s+approved|not\s+pass)/i.test(text)
+    || /(?:发现\s*[1-9]\d*\s*(?:个|处|项)(?:高风险|严重|阻断|关键)?(?:问题|风险|缺陷|漏洞))/i.test(text);
+  const explicitApproved = !explicitNeedsChanges && /(?:结论|裁决|verdict|结论总结)[^。\n]{0,24}(?:(?<![不未无暂能予])通过|无明显风险|未发现(?:严重|阻断|高|明显)?(?:风险|问题)|可以直接采用|(?<!not\s)approved|\blgtm\b|(?<!not\s)pass(?:ed)?)/i.test(text);
+
+  let verdict: Exclude<ReviewVerdict, "pending"> = "approved";
+  if (explicitEscalated) {
+    verdict = "escalated";
+  } else if (explicitNeedsChanges || (!explicitApproved && issues.length > 0)) {
+    verdict = "changes_requested";
+  }
+  const summary = extractReadableSummary(text, 220)
+    || (verdict === "approved"
+      ? "独立复核通过，未发现阻断性问题。"
+      : verdict === "escalated"
+        ? "独立复核存在需老板拍板的分歧或风险。"
+        : `发现 ${Math.max(1, issues.length)} 项需关注的问题或风险。`);
+  return { verdict, summary, issues };
+}
+
 /** Preserve the original brief on the receipt, but never pass setup instructions to the new partner. */
 export function matterForExecution(task: BackgroundTask): BackgroundTask {
   if (task.partnerCreation?.phase !== "saved" || task.partnerCreation.replyRunId) return task;
@@ -71,11 +121,20 @@ export interface OrchestratorCallbacks {
 }
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
-  { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary", recommended: true },
-  { id: "reassign", label: "更换伙伴重做", description: "由牵头负责人或备用伙伴接手该步骤", tone: "default" },
-  { id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项并放行下游依赖任务", tone: "default" },
-  { id: "cancel", label: "终止此事项", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
+  { id: "retry", label: "重试该步骤", description: "保留当前负责人，重新执行这一步", tone: "primary", recommended: true },
+  { id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项，继续推进后续步骤", tone: "default" },
+  { id: "cancel", label: "结束此任务", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
 ];
+
+function buildBlockedSubtaskOptions(hasDownstreamDependents: boolean): DecisionOption[] {
+  return [
+    { id: "retry", label: "重试该步骤", description: "保留当前负责人，重新执行这一步", tone: "primary", recommended: true },
+    ...(hasDownstreamDependents
+      ? [{ id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项，继续推进后续步骤", tone: "default" as const }]
+      : []),
+    { id: "cancel", label: "结束此任务", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
+  ];
+}
 
 export class TeamOrchestrator {
   private readonly store: AgentStore;
@@ -340,6 +399,44 @@ export class TeamOrchestrator {
 
   requestApproval(input: ApprovalRequestInput, signal?: AbortSignal): Promise<"approved" | "rejected"> {
     return this.requestApprovalDecision(input, signal).then((decision) => decision.status);
+  }
+
+  /**
+   * Persists a non-blocking pending approval card (e.g. project disambiguation on `matter_create`)
+   * without leaving an orphaned unawaited Promise waiter in `pendingApprovals`.
+   */
+  createDetachedApproval(input: ApprovalRequestInput): ApprovalRequest {
+    const approval = this.store.workspace.createApproval(input);
+    if (approval.rootTaskId) {
+      this.store.updateMatterMeta(approval.rootTaskId, {
+        matterPhase: "needs_boss",
+        disposition: "needs_action",
+        lastDeliveredAt: Date.now(),
+        waitingMeta: null,
+        bossSummary: `待你拍板：${boundText(approval.title, 120)}`,
+      });
+    }
+    this.callbacks.onStateChange(input.channelId);
+    this.callbacks.onApprovalCreated?.(approval);
+    return approval;
+  }
+
+  /**
+   * Resolves a detached pre-execution approval (such as `projectAssignDisambiguation`) cleanly
+   * without invoking `handleMatterDecisionResolved` or spawning duplicate continuation followups.
+   */
+  resolveDetachedApproval(
+    approvalId: string,
+    status: Exclude<ApprovalStatus, "pending">,
+    note?: string,
+    chosenOptionId?: string,
+    source: "desktop" | "mobile" = "desktop",
+  ): ApprovalRequest {
+    const resolved = this.store.workspace.resolveApproval(approvalId, status, note, Date.now(), chosenOptionId);
+    this.pendingApprovals.delete(resolved.id);
+    this.callbacks.onStateChange(resolved.channelId);
+    this.callbacks.onApprovalResolved?.(resolved, { source, resumedLiveRun: false });
+    return resolved;
   }
 
   resolveApproval(
@@ -855,6 +952,7 @@ export class TeamOrchestrator {
   private buildRecentGroupTurnsDigest(
     rootId: string, matter: BackgroundTask,
     relay?: { fromAgentId: string; summary: string; returnedTaskId?: string },
+    maxRootChars = 3_200,
   ): string {
     const followups = this.store.listFollowupsForMatter(rootId, false);
     const subtasksAndReviews = this.store.listSubtasksForMatter(rootId, false);
@@ -899,7 +997,7 @@ export class TeamOrchestrator {
     );
     if (completedTurns.length === 0) {
       const reply = matter.result?.text?.trim();
-      return reply && !redundant(matter, reply) ? boundText(reply, 3_200) : "";
+      return reply && !redundant(matter, reply) ? boundText(reply, maxRootChars) : "";
     }
     const recent = completedTurns.slice(-3).filter(entry => !redundant(entry.task, entry.text));
     return formatRecentGroupReplies(recent);
@@ -1588,6 +1686,7 @@ export class TeamOrchestrator {
     sourceTaskId?: string;
     reviewerAgentId: string;
     reviewerProviderId?: string;
+    reasoningEffort?: ReasoningEffortLevel;
     requestedBy: "boss" | "agent";
     callerAgentId?: string;
     returnToAgentId?: string;
@@ -1645,9 +1744,22 @@ export class TeamOrchestrator {
 
     let effectiveDeliverable = params.deliverable?.trim() || undefined;
     if (!effectiveDeliverable) {
-      const digest = this.buildRecentGroupTurnsDigest(rootId, matter);
-      if (digest) effectiveDeliverable = boundText(digest, 16_000);
+      const digest = this.buildRecentGroupTurnsDigest(rootId, matter, undefined, INDEPENDENT_VERIFY_MAX_DELIVERABLE_CHARS);
+      if (digest) effectiveDeliverable = boundText(digest, INDEPENDENT_VERIFY_MAX_DELIVERABLE_CHARS);
     }
+
+    const producedArtifacts = (() => {
+      try {
+        return this.store.getMatterXray(rootId).artifacts.slice(0, 16).map((art) => ({
+          id: art.id,
+          name: art.name,
+          mimeType: art.mimeType,
+          sizeBytes: art.size,
+        }));
+      } catch {
+        return [];
+      }
+    })();
 
     const objective = params.objective?.trim() || boundText(matter.text, 4_000) || matter.title;
     const focusPoints = params.focusPoints?.trim() || undefined;
@@ -1656,6 +1768,7 @@ export class TeamOrchestrator {
       deliverable: effectiveDeliverable,
       focusPoints,
       documents: loadedDocs,
+      ...(producedArtifacts.length > 0 ? { artifacts: producedArtifacts } : {}),
       checkedPaths,
     });
     const callerAgent = params.callerAgentId ? this.store.workspace.findAgent(params.callerAgentId) : undefined;
@@ -1697,6 +1810,7 @@ export class TeamOrchestrator {
       ...(matter.workspacePath ? { workspacePath: matter.workspacePath } : {}),
       ...(params.readOnly === true ? { executionSafetyMode: "readonly" as const } : {}),
       ...(params.reviewerProviderId?.trim() ? { runtimeProviderId: params.reviewerProviderId.trim() } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
       priority: (matter.priority ?? 0) + 5,
     });
 
@@ -2000,6 +2114,19 @@ export class TeamOrchestrator {
     });
 
     if (exceeded) {
+      const blocked = this.store.hasBlockedQueuedSubtask(matter.id);
+      const hasOtherActiveWork = this.store.hasActiveMatterWork(matter.id, latestFailed.id);
+      const hasDownstreamDependents = blocked.blocked;
+      if (!hasDownstreamDependents && !hasOtherActiveWork) {
+        // Standalone subtask with no blocked downstream steps: surface the lightweight recovery card
+        // instead of emitting a heavy approval card into the Boss approval queue.
+        this.markMatterInterrupted(
+          matter.id,
+          boundText(reason || "子步骤未能顺利完成，可直接重试或切换引擎。", 280),
+        );
+        this.callbacks.onStateChange(channelId);
+        return;
+      }
       const failedSubtaskTitle = latestFailed.id !== matter.id
         && latestFailed.title.trim()
         && latestFailed.title.trim() !== matter.title.trim()
@@ -2010,9 +2137,11 @@ export class TeamOrchestrator {
         taskId: latestFailed.id,
         ownerAgentId,
         title: failedSubtaskTitle
-          ? `子步骤「${failedSubtaskTitle}」执行受阻，待你拍板`
-          : "执行受阻，待你拍板",
-        summary: `负责人已完成 ${maxAttempts} 次排查恢复仍未能自动解决。最后一次失败原因：${boundText(reason, 280)}`,
+          ? `子步骤「${failedSubtaskTitle}」受阻，待你确认`
+          : "子步骤受阻，待你确认",
+        summary: `已自动排查 ${maxAttempts} 次仍未恢复。最近一次失败原因：${boundText(reason, 280)}`,
+        options: buildBlockedSubtaskOptions(hasDownstreamDependents),
+        detail: { recoveryEscalation: true },
       });
       return;
     }
@@ -2556,16 +2685,29 @@ export class TeamOrchestrator {
     const chosen: { task: BackgroundTask; attachments: string[] }[] = [];
     const chosenMatterRoots = new Set<string>();
     const chosenMatterAgents = new Set<string>();
+    const chosenReadOnlyCounts = new Map<string, number>();
+    const activeMutatingDirs = new Set(this.store.background.listAllRunningMutatingWorkspacePaths());
+    const chosenMutatingDirs = new Set<string>();
+    const MAX_PARALLEL_READONLY_SUBTASKS_PER_AGENT = 4;
 
     for (const candidate of candidates) {
       if (!this.store.workspace.areDependenciesMet(candidate.task.id)) continue;
       // Enforce strict single-flight execution for lead-owner turns (matter / followup / recovery)
-      // within the same Matter, AND strict single-flight per (Matter, Agent) across ALL task kinds
-      // (including relay subtasks and reviews) so the same partner never runs two concurrent turns
-      // on the same worktree or ACP session, while cross-Matter and cross-Agent parallelism stay uncapped.
+      // within the same Matter, AND single-flight per (Matter, Agent) for mutating turns.
+      // Read-only independent exploration/research subtasks may run concurrently (up to cap)
+      // even for the same specialist, while mutating tasks sharing the same physical workspace
+      // directory are guarded by a global per-directory write lock across all running tasks.
       const kind = candidate.task.taskKind ?? "matter";
       const isLeadTurn = kind === "matter" || kind === "followup" || kind === "recovery";
+      const isParallelReadOnlySubtask = kind === "subtask"
+        && candidate.task.executionSafetyMode === "readonly";
       const rootKey = kind === "matter" ? candidate.task.id : (candidate.task.rootTaskId ?? candidate.task.id);
+      if (rootKey && this.store.workspace.hasPendingProjectDisambiguation(rootKey)) {
+        continue;
+      }
+      const rootTask = rootKey && rootKey !== candidate.task.id
+        ? this.store.background.findTask(rootKey)
+        : candidate.task;
       const channelId = candidate.task.channelId ?? "channel:general";
       let fallbackPrimaryAgentId: string | undefined;
       if (!candidate.task.assigneeAgentId && !candidate.task.ownerAgentId) {
@@ -2580,22 +2722,57 @@ export class TeamOrchestrator {
         ?? fallbackPrimaryAgentId
         ?? "agent:general";
       const matterAgentKey = rootKey && effectiveAgentId ? `${rootKey}::${effectiveAgentId}` : "";
+      const projectId = candidate.task.projectId ?? rootTask?.projectId;
+      const project = projectId ? this.store.workspace.findProject(projectId) : undefined;
+      const rawEffectiveDir = candidate.task.workspacePath?.trim()
+        || rootTask?.workspacePath?.trim()
+        || project?.defaultCwd?.trim()
+        || "";
+      const effectiveSafety = candidate.task.executionSafetyMode ?? rootTask?.executionSafetyMode;
+      const mutatingWorkspacePath = !isParallelReadOnlySubtask
+        && effectiveSafety !== "readonly"
+        && rawEffectiveDir
+        ? resolve(rawEffectiveDir)
+        : "";
       if (isLeadTurn && rootKey) {
         if (chosenMatterRoots.has(rootKey) || this.store.hasActiveMatterTurn(rootKey)) continue;
       }
-      if (matterAgentKey) {
+      if (mutatingWorkspacePath) {
         if (
-          chosenMatterAgents.has(matterAgentKey)
-          || this.store.hasActiveMatterAgentTurn(rootKey, effectiveAgentId)
+          chosenMutatingDirs.has(mutatingWorkspacePath)
+          || activeMutatingDirs.has(mutatingWorkspacePath)
         ) {
           continue;
+        }
+      }
+      if (matterAgentKey) {
+        if (isParallelReadOnlySubtask) {
+          const activeRo = this.store.background.countRunningReadOnlySubtasks(rootKey, effectiveAgentId);
+          const plannedRo = chosenReadOnlyCounts.get(matterAgentKey) ?? 0;
+          if (
+            chosenMatterAgents.has(matterAgentKey)
+            || this.store.background.hasActiveMutatingMatterAgentTurn(rootKey, effectiveAgentId)
+            || activeRo + plannedRo >= MAX_PARALLEL_READONLY_SUBTASKS_PER_AGENT
+          ) {
+            continue;
+          }
+          chosenReadOnlyCounts.set(matterAgentKey, plannedRo + 1);
+        } else {
+          if (
+            chosenMatterAgents.has(matterAgentKey)
+            || (chosenReadOnlyCounts.get(matterAgentKey) ?? 0) > 0
+            || this.store.hasActiveMatterAgentTurn(rootKey, effectiveAgentId)
+          ) {
+            continue;
+          }
+          chosenMatterAgents.add(matterAgentKey);
         }
       }
       if (isLeadTurn && rootKey) {
         chosenMatterRoots.add(rootKey);
       }
-      if (matterAgentKey) {
-        chosenMatterAgents.add(matterAgentKey);
+      if (mutatingWorkspacePath) {
+        chosenMutatingDirs.add(mutatingWorkspacePath);
       }
       chosen.push(candidate);
     }
@@ -2808,15 +2985,13 @@ export class TeamOrchestrator {
                 disposition: "needs_action",
               });
             } else {
-              this.escalateMatterToBoss({
-                rootTaskId: rootId,
-                taskId: task.id,
-                ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-                title: "跟进执行受阻，待你拍板",
-                summary: task.error || `跟进响应未能顺利完成（${status}）`,
-              });
-              this.callbacks.scheduleTick();
-              return;
+              // Follow-up execution failure uses the lightweight RuntimeRecoveryCard / MobileRecoveryCard
+              // (Retry / Switch Engine / direct reply in composer) without polluting Approvals.
+              this.markMatterInterrupted(
+                rootId,
+                task.error || `跟进未能顺利完成（${status}），可直接重试或切换引擎`,
+                resultText || task.result?.text,
+              );
             }
           }
         }
@@ -2848,13 +3023,24 @@ export class TeamOrchestrator {
           return;
         }
         if (matter && ((matter.recoveryAttempts ?? 0) >= (matter.maxRecoveryAttempts ?? 3) || !hasLiveWork)) {
-          this.escalateMatterToBoss({
-            rootTaskId: rootId,
-            taskId: task.id,
-            ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-            title: "负责人排查失败，待你拍板",
-            summary: task.error || "牵头负责人在排查恢复时执行受阻，请确认下一步方案。",
-          });
+          const blocked = this.store.hasBlockedQueuedSubtask(rootId);
+          if (blocked.blocked) {
+            this.escalateMatterToBoss({
+              rootTaskId: rootId,
+              taskId: task.id,
+              ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
+              title: "子步骤受阻，待你确认",
+              summary: task.error || "自动排查未能解除后续步骤阻塞，请确认重试或跳过。",
+              options: buildBlockedSubtaskOptions(true),
+              detail: { recoveryEscalation: true },
+            });
+          } else {
+            this.markMatterInterrupted(
+              rootId,
+              task.error || "自动排查未能完成，可直接重试或继续补充指示",
+            );
+            this.callbacks.onStateChange(channelId);
+          }
         } else {
           this.callbacks.onStateChange(channelId);
         }
@@ -2904,14 +3090,13 @@ export class TeamOrchestrator {
               disposition: "needs_action",
             });
           } else {
-            this.escalateMatterToBoss({
-              rootTaskId: task.id,
-              taskId: task.id,
-              ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-              title: "执行受阻，待你拍板",
-              summary: task.error || `执行未能顺利完成（${status}）`,
-            });
-            return;
+            // Root matter execution failure surfaces the lightweight RuntimeRecoveryCard / MobileRecoveryCard
+            // (Retry / Switch Engine / direct reply in composer) without creating an approval card.
+            this.markMatterInterrupted(
+              task.id,
+              task.error || `执行未能顺利完成（${status}），可直接重试或切换引擎`,
+              resultText || task.result?.text,
+            );
           }
         }
         this.callbacks.onStateChange(channelId);
@@ -3043,6 +3228,72 @@ export class TeamOrchestrator {
         });
       }
     } else if (isReview) {
+      const reviewTargetTaskId = task.parentTaskId ?? rootId;
+      const existingReviews = this.store.workspace.listReviews(reviewTargetTaskId);
+      const pendingReview = [...existingReviews]
+        .reverse()
+        .find((r) => r.verdict === "pending" && (!task.assigneeAgentId || r.reviewerAgentId === task.assigneeAgentId));
+
+      if (pendingReview) {
+        // Bug #3 fix: a formal review finished without calling `team_submit_review`.
+        // Never silently close the Matter as `completed` while a formal review verdict is missing!
+        const reviewerName = task.assigneeAgentId
+          ? (this.store.workspace.findAgent(task.assigneeAgentId)?.name ?? task.assigneeAgentId)
+          : "复核伙伴";
+        const parsed = parseStructuredReviewVerdictFromText(resultText);
+        const summary = parsed.summary
+          || `「${reviewerName}」已完成审校分析，但未调用 team_submit_review 提交正式裁决，请确认意见。`;
+        this.store.workspace.decideReview(
+          pendingReview.id,
+          "escalated",
+          summary,
+          parsed.issues.length > 0 ? parsed.issues : ["审校伙伴未提交正式裁决，需老板拍板确认"],
+        );
+        this.escalateMatterToBoss({
+          rootTaskId: rootId,
+          taskId: reviewTargetTaskId,
+          ownerAgentId: task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
+          title: `审校未正式落槌，待你确认（${reviewerName}）`,
+          summary,
+          options: [
+            { id: "retry", label: "重新审校", description: "让审校伙伴按规范提交正式结论", tone: "primary", recommended: true },
+            { id: "skip", label: "跳过审校继续", description: "直接放行当前交付成果", tone: "default" },
+            { id: "cancel", label: "结束此任务", description: "停止推进并保留已完成成果", tone: "destructive" },
+          ],
+          detail: { recoveryEscalation: true },
+        });
+        this.callbacks.onStateChange(channelId);
+        this.callbacks.scheduleTick();
+        return;
+      }
+
+      // For ad-hoc / Boss-triggered independent verify turns that don't have a formal task_reviews row yet,
+      // persist a structured verdict card onto `task_reviews` so Desktop, Cloud PC, and Mobile can render
+      // one-click 「按意见修订 / 忽略采用」 actions cleanly.
+      const reqId = this.store.background.getTaskRequestId(task.id) ?? "";
+      const isAdHocVerify = reqId.startsWith("boss-review:") || reqId.startsWith("independent-review:");
+      if (isAdHocVerify && task.assigneeAgentId) {
+        const alreadyRecorded = existingReviews.some((r) => r.reviewRunId && task.runId && r.reviewRunId === task.runId);
+        if (!alreadyRecorded) {
+          try {
+            const parsed = parseStructuredReviewVerdictFromText(resultText);
+            const created = this.store.workspace.createReview({
+              taskId: reviewTargetTaskId,
+              reviewerAgentId: task.assigneeAgentId,
+              ...(task.runId ? { reviewRunId: task.runId } : {}),
+            });
+            this.store.workspace.decideReview(
+              created.id,
+              parsed.verdict,
+              parsed.summary || extractReadableSummary(resultText, 240) || "独立复核已完成",
+              parsed.issues,
+            );
+          } catch {
+            // Non-fatal: keep normal review turn display even if structured record fails
+          }
+        }
+      }
+
       this.maybeHandleRelayTurnCompletion(rootId, task, resultText, { treatAsReview: true });
     } else if (isFollowup && !this.maybeHandleRelayTurnCompletion(rootId, task, resultText)) {
       const matter = this.store.background.findTask(rootId);
@@ -3142,8 +3393,10 @@ export class TeamOrchestrator {
               rootTaskId: rootId,
               taskId: task.id,
               ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-              title: "排查后仍有步骤被前置异常阻塞，待你拍板",
+              title: "仍有后续步骤被阻塞，待你确认",
               summary: summaryLine,
+              options: buildBlockedSubtaskOptions(true),
+              detail: { recoveryEscalation: true },
             });
           } else {
             this.finalizeMatterDelivery(rootId, {

@@ -323,6 +323,59 @@ export class MemoryStore {
     return { status: previous ? "updated" : "saved", previous, record };
   }
 
+  /**
+   * Cleanly undoes an overwritten memory version: marks the undone latest version `corrected = 1`
+   * and restores the previous value while preserving its original `source`, `temporality`,
+   * `timeExpression`, `validFrom`, and `validUntil` metadata instead of stamping `source = "user"`.
+   */
+  rollbackLatestVersion(scope: string, key: string, previousValue: string, now = Date.now()) {
+    const item = this.item(scope, key);
+    if (!item || item.forgotten) {
+      return this.write({ operation: "save", scope, key, value: previousValue, source: "rollback" }, now);
+    }
+    const versions = this.timeline(item.id);
+    const latest = versions[0];
+    if (!latest) {
+      return this.write({ operation: "save", scope, key, value: previousValue, source: "rollback" }, now);
+    }
+    if (!latest.corrected && latest.value === previousValue) {
+      return { status: "unchanged" as const, previous: latest, record: latest };
+    }
+    const prior = versions.slice(1).find((v) => !v.corrected && v.value === previousValue)
+      ?? versions.slice(1).find((v) => !v.corrected);
+    if (!latest.corrected) {
+      this.db.prepare("UPDATE memory_versions SET corrected = 1, revised_at = ?, revised_by = NULL WHERE version = ?")
+        .run(now, latest.version);
+    }
+    const restoredValidFrom = prior?.validFrom ?? latest.validFrom ?? now;
+    const restoredValidUntil = latest.validUntil !== null && latest.validUntil > now ? latest.validUntil : null;
+    const restoredSource = prior?.source ?? "rollback";
+    const restoredTemporality = prior?.temporality ?? latest.temporality ?? "unspecified";
+    const restoredTimeExpr = prior?.timeExpression ?? null;
+    const result = this.db.prepare(`INSERT INTO memory_versions
+      (item_id, value, source, valid_from, valid_until, recorded_at, message_id, quote, temporality, time_expression)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        item.id,
+        previousValue,
+        restoredSource,
+        restoredValidFrom,
+        restoredValidUntil,
+        now,
+        prior?.messageId ?? null,
+        prior?.quote ?? null,
+        restoredTemporality,
+        restoredTimeExpr,
+      );
+    if (prior) {
+      this.db.prepare(`INSERT OR IGNORE INTO memory_relations
+        SELECT ?, target_version, kind FROM memory_relations WHERE version = ?`)
+        .run(result.lastInsertRowid, prior.version);
+    }
+    const record = this.timeline(item.id)[0]!;
+    return { status: "updated" as const, previous: latest, record };
+  }
+
   scopes(afterRowId = 0) {
     return this.db.prepare(`SELECT scope FROM memory_items WHERE forgotten = 0 AND scope_id NOT LIKE 'task:%'
       UNION SELECT t.scope FROM memory_tasks t WHERE t.scope != 'global' AND ${TASK_IN_SEGMENT}`)

@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, wri
 import * as net from "node:net";
 import { dirname, join } from "node:path";
 import { type DaemonManifest, errorMessage } from "./protocol.ts";
+import { type DaemonEventRoute, normalizeCallerRole, type RpcCallerMeta } from "./rpc-acl.ts";
 
 export const DAEMON_MANIFEST_FILENAME = "agent-daemon.json";
 export const DAEMON_SOCKET_FILENAME = "agent-daemon.sock";
@@ -18,8 +19,16 @@ export interface AgentDaemonServerOptions {
   runtimeHash: string;
   version: string;
   hostReconnectGraceMs?: number;
-  handleRpc: (method: string, args: Record<string, unknown>) => Promise<unknown> | unknown;
-  onHostConnected?: (info: { reattached: boolean; reconnectCount: number }) => void;
+  handleRpc: (
+    method: string,
+    args: Record<string, unknown>,
+    meta?: RpcCallerMeta,
+  ) => Promise<unknown> | unknown;
+  onHostConnected?: (info: {
+    reattached: boolean;
+    reconnectCount: number;
+    hostInfo?: Record<string, unknown>;
+  }) => void;
   onHostDisconnected?: () => void;
   onShutdownRequested?: (opts: { preserveAsyncCommands: boolean; reason: string }) => Promise<void> | void;
 }
@@ -95,7 +104,9 @@ function writeFileAtomicPrivate(targetPath: string, content: string): void {
  */
 export class AgentDaemonServer {
   private readonly options: AgentDaemonServerOptions;
-  private readonly socketPath: string;
+  private socketPath: string;
+  private listenPort?: number;
+  private readonly tcpMode: boolean;
   private readonly manifestPath: string;
   private readonly token: string;
   private readonly hostReconnectGraceMs: number;
@@ -104,13 +115,18 @@ export class AgentDaemonServer {
   private closed = false;
   private shuttingDown = false;
   private activeHost: ConnectedClient | null = null;
+  private hostInfo: Record<string, unknown> | null = null;
   private hostConnectCount = 0;
   private readonly clients = new Set<ConnectedClient>();
   private readonly pendingHostCalls = new Map<string, PendingHostCall>();
 
   constructor(options: AgentDaemonServerOptions) {
     this.options = options;
-    this.socketPath = options.socketPath ?? join(options.dataDir, DAEMON_SOCKET_FILENAME);
+    this.tcpMode = options.socketPath === "tcp"
+      || (!options.socketPath && process.platform === "win32");
+    this.socketPath = this.tcpMode
+      ? "tcp://127.0.0.1:0"
+      : (options.socketPath ?? join(options.dataDir, DAEMON_SOCKET_FILENAME));
     this.manifestPath = join(options.dataDir, DAEMON_MANIFEST_FILENAME);
     this.token = randomBytes(32).toString("hex");
     this.hostReconnectGraceMs = Math.max(
@@ -166,20 +182,39 @@ export class AgentDaemonServer {
         reject(err);
       };
       server.once("error", onErr);
-      server.listen(this.socketPath, () => {
-        server.off("error", onErr);
-        try {
-          chmodSync(this.socketPath, 0o600);
-        } catch { /* best-effort */ }
-        this.server = server;
-        this.startedAt = Date.now();
-        resolve();
-      });
+      if (this.tcpMode) {
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", onErr);
+          const addr = server.address();
+          const port = addr && typeof addr === "object" ? addr.port : 0;
+          if (!port) {
+            server.close();
+            reject(new Error("无法绑定本地回环端口。"));
+            return;
+          }
+          this.listenPort = port;
+          this.socketPath = `tcp://127.0.0.1:${port}`;
+          this.server = server;
+          this.startedAt = Date.now();
+          resolve();
+        });
+      } else {
+        server.listen(this.socketPath, () => {
+          server.off("error", onErr);
+          try {
+            chmodSync(this.socketPath, 0o600);
+          } catch { /* best-effort */ }
+          this.server = server;
+          this.startedAt = Date.now();
+          resolve();
+        });
+      }
     });
 
     const manifest: DaemonManifest = {
       pid: process.pid,
       socketPath: this.socketPath,
+      ...(this.listenPort ? { port: this.listenPort } : {}),
       token: this.token,
       runtimeHash: this.options.runtimeHash,
       version: this.options.version,
@@ -202,16 +237,22 @@ export class AgentDaemonServer {
         // Malformed manifest: safe to overwrite.
       }
     }
-    try {
-      if (existsSync(this.socketPath)) rmSync(this.socketPath, { force: true });
-    } catch { /* ignore */ }
+    if (!this.tcpMode) {
+      try {
+        if (existsSync(this.socketPath)) rmSync(this.socketPath, { force: true });
+      } catch { /* ignore */ }
+    }
   }
 
-  emitEvent(event: string, payload: unknown): void {
+  getHostInfo(): Record<string, unknown> | null {
+    return this.hostInfo;
+  }
+
+  emitEvent(event: string, payload: unknown, route?: DaemonEventRoute): void {
     if (this.closed) return;
     const host = this.activeHost;
     if (!host || host.socket.destroyed) return;
-    this.writePacket(host.socket, { event, payload });
+    this.writePacket(host.socket, route ? { event, payload, route } : { event, payload });
   }
 
   callHost(method: string, args: object): Promise<unknown> {
@@ -373,6 +414,9 @@ export class AgentDaemonServer {
           previousHost.socket.end();
         }
         this.activeHost = client;
+        if (packet.hostInfo && typeof packet.hostInfo === "object" && !Array.isArray(packet.hostInfo)) {
+          this.hostInfo = packet.hostInfo as Record<string, unknown>;
+        }
         this.hostConnectCount += 1;
         reattached = this.hostConnectCount > 1;
       }
@@ -390,7 +434,11 @@ export class AgentDaemonServer {
       if (client.role === "host") {
         this.flushQueuedHostCalls();
         try {
-          this.options.onHostConnected?.({ reattached, reconnectCount: this.hostConnectCount });
+          this.options.onHostConnected?.({
+            reattached,
+            reconnectCount: this.hostConnectCount,
+            ...(this.hostInfo ? { hostInfo: this.hostInfo } : {}),
+          });
         } catch { /* non-fatal */ }
       }
       return;
@@ -414,6 +462,26 @@ export class AgentDaemonServer {
     const args = packet.args && typeof packet.args === "object" && !Array.isArray(packet.args)
       ? (packet.args as Record<string, unknown>)
       : {};
+    const rawMeta = packet.meta && typeof packet.meta === "object" && !Array.isArray(packet.meta)
+      ? (packet.meta as Record<string, unknown>)
+      : undefined;
+    const callerMeta: RpcCallerMeta | undefined = rawMeta
+      ? {
+        ...(rawMeta.callerRole !== undefined ? { callerRole: normalizeCallerRole(rawMeta.callerRole) } : {}),
+        ...(typeof rawMeta.callerWindow === "string" ? { callerWindow: rawMeta.callerWindow } : {}),
+      }
+      : undefined;
+
+    if (method === "daemon_ping" || method === "daemon_shutdown") {
+      if (callerMeta?.callerRole && callerMeta.callerRole !== "host") {
+        this.writePacket(client.socket, {
+          id,
+          ok: false,
+          error: `当前窗口（${callerMeta.callerRole}）无权调用内部守护进程接口（${method}）。`,
+        });
+        return;
+      }
+    }
 
     if (method === "daemon_ping") {
       this.writePacket(client.socket, {
@@ -438,7 +506,7 @@ export class AgentDaemonServer {
 
     const startedAt = Date.now();
     try {
-      const result = this.options.handleRpc(method, args);
+      const result = this.options.handleRpc(method, args, callerMeta);
       if (result && typeof (result as PromiseLike<unknown>).then === "function") {
         void (result as Promise<unknown>).then(
           (resolved) => {
@@ -560,9 +628,9 @@ export class AgentDaemonServer {
         const parsed = JSON.parse(readFileSync(this.manifestPath, "utf8")) as { pid?: number };
         if (parsed.pid === process.pid) {
           rmSync(this.manifestPath, { force: true });
-          if (existsSync(this.socketPath)) rmSync(this.socketPath, { force: true });
+          if (!this.tcpMode && existsSync(this.socketPath)) rmSync(this.socketPath, { force: true });
         }
-      } else if (existsSync(this.socketPath)) {
+      } else if (!this.tcpMode && existsSync(this.socketPath)) {
         rmSync(this.socketPath, { force: true });
       }
     } catch { /* ignore */ }

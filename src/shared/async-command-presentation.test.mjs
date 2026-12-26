@@ -4,6 +4,7 @@ import path from "node:path";
 import test from "node:test";
 import { describeStagedUpdateBanner } from "../panels/staged-update-presentation.ts";
 import { fileURLToPath } from "node:url";
+import { isCallerRoleAllowedForWorkspaceRpc } from "../../packages/agent/rpc-acl.ts";
 import {
   buildAsyncCommandDockSummary,
   formatAsyncByteSize,
@@ -60,12 +61,11 @@ test("ActiveAsyncCommandDock and Tauri RPC allowlist are wired across Matter, Di
   const repoRoot = path.resolve(here, "../..");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
   const wsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
-  const rustSrc = fs.readFileSync(path.join(repoRoot, "src-tauri/src/agent.rs"), "utf8");
 
   assert.match(xraySrc, /<ActiveAsyncCommandDock/);
   assert.match(wsSrc, /<ActiveAsyncCommandDock/);
-  assert.match(rustSrc, /"async_command_status"/);
-  assert.match(rustSrc, /"async_command_cancel"/);
+  assert.equal(isCallerRoleAllowedForWorkspaceRpc("workspace", "async_command_status"), true);
+  assert.equal(isCallerRoleAllowedForWorkspaceRpc("workspace", "async_command_cancel"), true);
 });
 
 test("Updates warn about unprotected Windows commands, while UI-only swaps and protected commands keep their original behavior", () => {

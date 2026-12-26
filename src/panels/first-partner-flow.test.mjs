@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { transformSync } from "esbuild";
@@ -209,8 +209,8 @@ test("a new account can switch from built-in AI to a CLI without losing edits or
 test("the welcome shows the selected appearance before confirmation and works without editing", async () => {
   const { click, find, saved } = mount();
   await click("登录 Keyline");
-  assert.ok(find("先跟它聊聊吧"));
-  assert.ok(find("以后有事就先找它。这里填的都能改，想换个伙伴也行。"));
+  assert.ok(find("先认识你的首席搭档"));
+  assert.ok(find("以后有事直接找它；需要异构引擎、独立复核或飞书值守时，随时给它添专精帮手。"));
   assert.equal(find("first-partner-name").value, "大管家");
   assert.ok(find(p => Array.isArray(p.children) && p.children.includes("个人 AI 额度剩余 50%")));
   assert.equal(find("猫咪团子")["aria-pressed"], true);
@@ -496,4 +496,329 @@ test("leaving the wizard cancels even a late install receipt and cannot launch a
   assert.equal(calls.find(c => c.method === "runtime_install_cancel")?.args.jobId, "late");
   assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
   assert.ok(find("选择 AI 工具"));
+});
+
+test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contracts hold across workspace, chief popover, xray, settings, and island", () => {
+  const workspaceSrc = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
+  const chiefPopoverSrc = readFileSync(new URL("./ChiefCommandPopover.tsx", import.meta.url), "utf8");
+  const settingsSrc = readFileSync(new URL("./PartnerSettingsView.tsx", import.meta.url), "utf8");
+  const memorySrc = readFileSync(new URL("./PartnerMemoryPanel.tsx", import.meta.url), "utf8");
+  const xraySrc = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
+  const cardsSrc = readFileSync(new URL("./MatterReviewAndLearningCards.tsx", import.meta.url), "utf8");
+  const islandSrc = readFileSync(new URL("./DynamicIslandWindow.tsx", import.meta.url), "utf8");
+  const cssSrc = readFileSync(new URL("./styles/unified-workstation-v2.css", import.meta.url), "utf8");
+  const deskShellCss = readFileSync(new URL("./styles/desk-shell.css", import.meta.url), "utf8");
+
+  // PartnerSquadHub is retired completely
+  assert.equal(existsSync(new URL("./PartnerSquadHub.tsx", import.meta.url)), false);
+  assert.doesNotMatch(workspaceSrc, /PartnerSquadHub/);
+  assert.doesNotMatch(workspaceSrc, /openPartnerStudio/);
+  assert.doesNotMatch(workspaceSrc, /data-partner-hub/);
+  assert.doesNotMatch(workspaceSrc, /pp-sidebar-partners/);
+
+  // P0: Global new task submission never leaks stale currentChannel.id (ext:*) into matter_create
+  const submitIdx = workspaceSrc.indexOf("const created = await workspaceRpc<MatterSummary>(\"matter_create\", {");
+  assert.ok(submitIdx > 0);
+  const submitBlock = workspaceSrc.slice(submitIdx, submitIdx + 700);
+  assert.doesNotMatch(submitBlock, /currentChannel\?\.id/);
+
+  // P1: Onboarding lands on Unified Tasks (⌘1) + opens new-task intake modal
+  const onReadyIdx = workspaceSrc.indexOf("onReady={async ({ orgId, agentId }) => {");
+  assert.ok(onReadyIdx > 0);
+  const onReadyBlock = workspaceSrc.slice(onReadyIdx, onReadyIdx + 950);
+  assert.match(onReadyBlock, /setSection\("tasks"\)/);
+  assert.match(onReadyBlock, /openNewTaskModal\(/);
+
+  // P1: External channel sidebar isolation & CommandPalette routing without legacy direct chat
+  assert.doesNotMatch(workspaceSrc, /Keyline 本地主对话/);
+  assert.doesNotMatch(workspaceSrc, /回到本地主对话/);
+  assert.doesNotMatch(workspaceSrc, /历史独立对话/);
+  assert.match(workspaceSrc, /nextSection === "chat" && !target\.channelId && !target\.agentId/);
+  const paletteIdx = workspaceSrc.indexOf("onSelectAgent={(agentId) => {");
+  assert.ok(paletteIdx > 0);
+  const paletteBlock = workspaceSrc.slice(paletteIdx, paletteIdx + 240);
+  assert.doesNotMatch(paletteBlock, /ensureDirectChannel/);
+  assert.match(paletteBlock, /openNewTaskModal\(target\.id\)/);
+  assert.match(workspaceSrc, /onSelectMemory=\{\(hit\) => \{[\s\S]*?openPartnerConfig\(targetAgent\.id,\s*\{[\s\S]*?focusTarget:\s*"memory"/);
+
+  // P1: Dynamic Island shows up to 3 options for project disambiguation / 3-option approvals and never clips project:none
+  assert.match(islandSrc, /projectAssignDisambiguation/);
+  assert.match(islandSrc, /project:none/);
+  assert.match(islandSrc, /hasOverflowOpts/);
+
+  // P1: QuietParallelSquadCard filters folded rows BEFORE VirtualThread, shows rows when expanded, and jumps on click
+  assert.doesNotMatch(xraySrc, /if \(isSubtaskOrReviewTurn && !isReviewTurn && canFoldQuietParallelSquad && !squadProcessExpanded && isSubtaskFoldable\)/);
+  assert.match(xraySrc, /showRowsWhenExpanded=\{true\}/);
+  assert.match(xraySrc, /onSelectSubtask=\{\(subtaskId\)/);
+  assert.match(cardsSrc, /onSelectSubtask\?: \(subtaskId: string\) => void/);
+
+  // P1: PartnerSettingsView embedded support, memory deep-link pre-filtering, and studioInline cleanup
+  assert.match(settingsSrc, /memorySectionRef\.current\?\.scrollIntoView/);
+  assert.match(settingsSrc, /initialFilter=\{initialMemoryFilter\}/);
+  assert.doesNotMatch(settingsSrc, /const studioInline =/);
+  assert.match(memorySrc, /initialFilter\?: MemoryScopeFilter/);
+  assert.doesNotMatch(settingsSrc, /伙伴私聊始终以只读顾问方式沟通/);
+  assert.doesNotMatch(settingsSrc, /← 返回对话/);
+
+  // P1 + P2: MatterXrayView paused-matter Stop guard, Verify offline/empty guard, review metadata keys, CapsuleSelect replacement
+  assert.match(xraySrc, /const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && pendingDecisions\.length === 0/);
+  assert.match(xraySrc, /workstationOffline/);
+  assert.match(xraySrc, /interactionState === "awaiting_approval"\s+\|\| !hasAnyDeliverableOrReply/);
+  assert.match(xraySrc, /ev\.metadata\?\.reviewRound/);
+  assert.match(xraySrc, /ev\.metadata\?\.parentTaskId/);
+  assert.doesNotMatch(xraySrc, /<select\b/);
+  assert.match(xraySrc, /<CapsuleSelect\b/);
+
+  // Clean Top CTA (+ New Task) sits below workspaceSwitcher; Partner Dock (Chief + Helpers) sits below Projects above Footer
+  const switcherPos = workspaceSrc.indexOf("{workspaceSwitcher}");
+  const ctaPos = workspaceSrc.indexOf('className="pp-sidebar-cta-wrap"');
+  const primaryNavStart = workspaceSrc.indexOf('<div className="pp-sidebar-nav-primary">');
+  const sectionsScrollStart = workspaceSrc.indexOf('<div className="pp-sidebar-sections-scroll">');
+  const projectsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-projects"');
+  const specialistsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-specialists"');
+  assert.ok(
+    switcherPos > 0
+      && ctaPos > switcherPos
+      && primaryNavStart > ctaPos
+      && sectionsScrollStart > primaryNavStart
+      && projectsSectionStart > sectionsScrollStart
+      && specialistsSectionStart > projectsSectionStart,
+  );
+  assert.doesNotMatch(workspaceSrc, /pp-chief-crown-wrap|pp-chief-crown-btn|pp-chief-crown-name|pp-chief-crown-legacy-dot|pp-chief-crown-role/);
+  assert.doesNotMatch(workspaceSrc, /pp-sidebar-workbench-dock/);
+  assert.match(workspaceSrc, /className="pp-sidebar-specialists" data-tour-target="partners"/);
+
+  // Primary Nav keeps full flat horizontal list grammar (Tasks -> Tools -> Browser -> Automations -> Marketplace -> on-demand External)
+  const primaryNavBlock = workspaceSrc.slice(primaryNavStart, sectionsScrollStart);
+  assert.doesNotMatch(primaryNavBlock, /tr\("伙伴",\s*"Partners"\)/);
+  assert.match(primaryNavBlock, /data-tour-target="tasks"[\s\S]*?data-tour-target="tools"[\s\S]*?data-tour-target="browser"/);
+  assert.match(primaryNavBlock, /allExternalChannels\.length > 0/);
+  assert.match(primaryNavBlock, /tr\("外部消息",\s*"External"\)/);
+  assert.match(workspaceSrc, /className="pp-partner-dock-btn"/);
+  assert.match(workspaceSrc, /className="pp-partner-dock-stack"/);
+  assert.match(workspaceSrc, /specialistAgents\.slice\(0,\s*2\)/);
+  assert.doesNotMatch(workspaceSrc, /pp-partner-dock-count|pp-sidebar-specialist-strip|pp-chief-dock-solo-btn|pp-specialist-strip-sep/);
+  assert.match(workspaceSrc, /browserOccluded[\s\S]*?chiefPopoverOpen/);
+  assert.match(workspaceSrc, /partnerConfigReturnSectionRef/);
+  assert.match(workspaceSrc, /const closePartnerConfig = useCallback\(/);
+  assert.match(workspaceSrc, /if \(allExternalChannels\.length === 0\) \{\s*setSection\("tasks"\);/);
+  assert.match(workspaceSrc, /preserveExistingDraft:\s*true/);
+  assert.doesNotMatch(workspaceSrc, /默认对接人/);
+  assert.doesNotMatch(workspaceSrc, /浮窗聊天未指定伙伴时/);
+
+  // Level 3 ChiefCommandPopover: portaled macOS floating command panel with interactive Mofli + subordinate helpers + quiet legacy strip
+  assert.match(chiefPopoverSrc, /createPortal\(/);
+  assert.match(chiefPopoverSrc, /role="dialog"/);
+  assert.match(chiefPopoverSrc, /<PartnerAvatar[\s\S]*?size="lg"[\s\S]*?interactive[\s\S]*?gazeContainerRef=\{popoverRef\}/);
+  assert.match(chiefPopoverSrc, /tr\("全局记忆",\s*"Global Memory"\)/);
+  assert.match(chiefPopoverSrc, /tr\("配置首席",\s*"Configure Chief"\)/);
+  assert.match(chiefPopoverSrc, /tr\("专精帮手",\s*"Specialists"\)/);
+  assert.match(chiefPopoverSrc, /tr\("派活",\s*"Task"\)/);
+  assert.match(chiefPopoverSrc, /tr\("配置",\s*"Config"\)/);
+  assert.doesNotMatch(chiefPopoverSrc, /设为首席搭档|Set as Chief of Staff|kl-chief-pop-promote-btn/);
+  assert.doesNotMatch(workspaceSrc, /设为首席搭档|Set as Chief of Staff/);
+  assert.match(chiefPopoverSrc, /tr\("\+ 添加专精帮手",\s*"\+ Add Specialist"\)/);
+  assert.match(chiefPopoverSrc, /tr\("去广场发现",\s*"Discover"\)/);
+  assert.match(chiefPopoverSrc, /tr\(\s*"检测到 \{count\} 条历史私聊"/);
+  assert.match(chiefPopoverSrc, /tr\("一键归档",\s*"Archive"\)/);
+
+  // CSS hygiene: dead .kl-studio-* / .kl-squad-* / .pp-sidebar-partners rules stripped; crisp .pp-chief-crown-* & .kl-chief-pop-* present
+  assert.doesNotMatch(cssSrc, /\.kl-studio-/);
+  assert.doesNotMatch(cssSrc, /\.kl-squad-/);
+  assert.doesNotMatch(cssSrc, /\.pp-chat-layout\[data-partner-hub\]/);
+  assert.match(cssSrc, /\.kl-chief-pop\s*\{[^}]*z-index:\s*1200;[^}]*border:\s*0;[^}]*-webkit-app-region:\s*no-drag;/);
+  assert.match(cssSrc, /\.kl-chief-pop-helper-list\s*\{[^}]*border:\s*0;/);
+  assert.match(cssSrc, /data-keyline-appearance="dark"\]\s*\.kl-chief-pop\s*\{/);
+  assert.doesNotMatch(deskShellCss, /\.pp-sidebar-partners\s*\{/);
+  assert.doesNotMatch(deskShellCss, /\.pp-chat-layout\[data-partner-hub\]/);
+  assert.doesNotMatch(deskShellCss, /\.pp-chief-crown-wrap/);
+  assert.match(deskShellCss, /\.pp-sidebar-specialists\s*\{/);
+  assert.match(deskShellCss, /\.pp-partner-dock-btn\s*\{/);
+  assert.match(deskShellCss, /\.pp-partner-dock-stack\s*\{/);
+  assert.match(deskShellCss, /\.pp-partner-dock-avatar\s*\{/);
+  assert.doesNotMatch(deskShellCss, /\.pp-partner-dock-count|\.pp-sidebar-specialist-strip|\.pp-chief-dock-solo-btn|\.pp-specialist-strip-sep/);
+  assert.doesNotMatch(deskShellCss, /\.pp-sidebar-workbench-dock/);
+  assert.doesNotMatch(deskShellCss, /--pp-nav-active-surface/);
+  assert.doesNotMatch(workspaceSrc, /MatterOwnerChangeModal|更换负责人/);
+});
+
+test("ChiefCommandPopover renders Chief identity, quick actions, subordinate helpers, offline promote guard, unused-engine hint, and quiet legacy archive flow", async () => {
+  const reasoningEffort = await import("../../packages/agent/reasoning-effort.ts");
+  const partnerStatus = await import("./partner-sidebar-status.ts");
+
+  function mountPopover(overrideProps = {}) {
+    let cursor = 0;
+    const slots = [];
+    const events = [];
+    const hooks = {
+      useRef(value) { return slots[cursor++] ??= { current: value }; },
+      useState(value) {
+        const i = cursor++;
+        if (!(i in slots)) slots[i] = typeof value === "function" ? value() : value;
+        return [slots[i], next => { slots[i] = typeof next === "function" ? next(slots[i]) : next; }];
+      },
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+      useEffect() { cursor++; },
+      useLayoutEffect() { cursor++; },
+    };
+    const stubs = {
+      react: hooks,
+      "react/jsx-runtime": jsx,
+      "react-dom": { createPortal: (node) => node },
+      "../../packages/agent/reasoning-effort.ts": reasoningEffort,
+      "../shared/i18n": { useI18n: () => ({ locale: "zh-CN", tr: trFor.bind(null, "zh-CN") }) },
+      "./PartnerAvatar": { PartnerAvatar: "avatar" },
+      "./RuntimeEngineIcon": { RuntimeEngineIcon: "icon" },
+      "./partner-sidebar-status": partnerStatus,
+      "./runtime-provider-picker": picker,
+    };
+    const source = readFileSync(new URL("./ChiefCommandPopover.tsx", import.meta.url), "utf8");
+    const { code } = transformSync(source, { loader: "tsx", jsx: "automatic", format: "cjs" });
+    const module = {};
+    runInNewContext(code, {
+      module,
+      document: { body: {} },
+      window: { innerWidth: 1280, innerHeight: 800 },
+      require: id => stubs[id],
+    });
+    const { ChiefCommandPopover } = module.exports;
+
+    const codex = { id: "rt:codex", kind: "cli_process", name: "Codex CLI", preset: "codex", available: true };
+    const claude = { id: "rt:claude", kind: "cli_process", name: "Claude Code CLI", preset: "claude", available: true };
+    const offline = { id: "rt:offline", kind: "cli_process", name: "Offline CLI", preset: "custom", available: false };
+    const chief = {
+      id: "ag-chief",
+      name: "大管家",
+      runtimeProviderId: codex.id,
+      reasoningEffort: "high",
+      executionSafetyMode: "auto_approve",
+      description: "统筹全局任务与日常节奏",
+    };
+    const helperReady = {
+      id: "ag-claude",
+      name: "复核官",
+      runtimeProviderId: claude.id,
+    };
+    const helperOffline = {
+      id: "ag-off",
+      name: "离线帮手",
+      runtimeProviderId: offline.id,
+    };
+
+    const props = {
+      open: true,
+      anchorRef: { current: null },
+      chief,
+      specialists: [helperReady, helperOffline],
+      providersById: new Map([
+        [codex.id, codex],
+        [claude.id, claude],
+        [offline.id, offline],
+      ]),
+      externalChannelsByAgentId: new Map(),
+      liveRuns: [],
+      activeAsyncCommands: [],
+      activeRunCountByAgent: {},
+      pendingApprovalsByChannel: new Map(),
+      legacyChatCount: 2,
+      onClose: () => events.push(["close"]),
+      onOpenChiefMemory: () => events.push(["memory"]),
+      onConfigurePartner: (ag, sec) => events.push(["config", ag.id, sec]),
+      onDispatchTask: (ag) => events.push(["dispatch", ag.id]),
+      onCreatePartner: () => events.push(["create"]),
+      onDiscoverMarketplace: () => events.push(["marketplace"]),
+      onDismissLegacy: () => events.push(["dismissLegacy"]),
+      onMigrateLegacyChats: async () => {
+        events.push(["migrate"]);
+        return { migratedCount: 2, archivedEmptyCount: 0 };
+      },
+      ...overrideProps,
+    };
+
+    function renderTree() {
+      cursor = 0;
+      const tree = ChiefCommandPopover(props);
+      const nodes = [];
+      const texts = [];
+      function visit(node) {
+        if (node == null || typeof node === "boolean") return;
+        if (typeof node === "string" || typeof node === "number") {
+          texts.push(String(node));
+          return;
+        }
+        if (Array.isArray(node)) {
+          node.forEach(visit);
+          return;
+        }
+        if (node.props) {
+          nodes.push(node);
+          visit(node.props.children);
+        }
+      }
+      visit(tree);
+      return { tree, nodes, text: texts.join(" ") };
+    }
+
+    return { renderTree, events, props };
+  }
+
+  // 1. Closed state renders nothing
+  assert.equal(mountPopover({ open: false }).renderTree().tree, null);
+
+  // 2. Open state renders Chief identity, quick actions, helpers, offline promote guard, and legacy strip
+  const inst = mountPopover();
+  const { nodes, text } = inst.renderTree();
+  assert.match(text, /大管家/);
+  assert.match(text, /首席搭档/);
+  assert.match(text, /Codex · High · 日常主力/);
+  assert.match(text, /复核官/);
+  assert.match(text, /离线帮手/);
+  assert.match(text, /检测到 2 条历史私聊/);
+
+  const chiefAvatar = nodes.find((n) => n.type === "avatar" && n.props.size === "lg");
+  assert.ok(chiefAvatar?.props.interactive);
+
+  const findBtn = (pred) => nodes.find((n) => n.type === "button" && pred(n.props))?.props;
+  const btnText = (p) => {
+    const out = [];
+    const walk = (c) => {
+      if (typeof c === "string" || typeof c === "number") out.push(String(c));
+      else if (Array.isArray(c)) c.forEach(walk);
+      else if (c?.props?.children) walk(c.props.children);
+    };
+    walk(p.children);
+    return out.join("");
+  };
+
+  findBtn((p) => btnText(p) === "全局记忆").onClick();
+  findBtn((p) => btnText(p) === "配置首席").onClick();
+  findBtn((p) => btnText(p) === "派活").onClick();
+  findBtn((p) => btnText(p) === "配置").onClick();
+
+  assert.equal(findBtn((p) => p["aria-label"] === "将 复核官 设为首席搭档"), undefined);
+
+  findBtn((p) => btnText(p) === "一键归档").onClick();
+  assert.match(inst.renderTree().text, /归档中…/);
+  await tick();
+  const afterMigrateText = inst.renderTree().text;
+  assert.match(afterMigrateText, /已无损归档 2 条历史私聊至任务记录/);
+
+  assert.deepEqual(inst.events, [
+    ["close"],
+    ["memory"],
+    ["close"],
+    ["config", "ag-chief", "general"],
+    ["close"],
+    ["dispatch", "ag-claude"],
+    ["close"],
+    ["config", "ag-claude", "general"],
+    ["migrate"],
+  ]);
+
+  // 3. Zero specialists with an unused available local engine shows cross-engine review hint
+  const solo = mountPopover({ specialists: [], legacyChatCount: 0 });
+  const soloText = solo.renderTree().text;
+  assert.match(soloText, /本机已就绪「Claude Code」，可添帮手做跨引擎复核/);
+  assert.doesNotMatch(soloText, /历史私聊/);
 });

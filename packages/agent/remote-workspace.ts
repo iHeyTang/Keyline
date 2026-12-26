@@ -21,6 +21,8 @@ const WORKSPACE_METHODS = new Set([
   "matter_list", "matters_list", "matter_xray", "matter_usage", "matter_create", "matter_instruct", "matter_mark_viewed", "matter_rename",
   "matter_set_disposition", "matter_set_project", "matter_set_owner", "matter_set_safety_mode", "matter_set_reasoning_effort",
   "matter_ledger_patch", "matter_ledger_reconcile", "matter_stop_turn", "matter_retry_with_runtime",
+  "matter_independent_verify", "matter_review_action", "workspace_review_settings_get", "workspace_review_settings_set",
+  "workspace_migrate_legacy_chats",
   "matter_prioritize_followup", "matter_cancel_followup", "matter_delete", "matter_distill_draft",
   "matter_workspace_diff", "matter_workspace_delivery_profile", "matter_workspace_undo_list",
   "subtask_add", "subtask_reassign", "subtask_skip", "all_tasks_list", "background_snapshot", "background_detail",
@@ -32,7 +34,7 @@ const WORKSPACE_METHODS = new Set([
   "workbench_reference_create",
   "artifact_get", "artifact_read", "run_tool_image_read", "run_tool_image_resolve",
   "skills_list", "tools_list", "plugins_list", "runtime_providers_list", "runtime_models", "usage_summary",
-  "memory_list", "memory_graph", "memory_graph_versions", "memory_update", "memory_delete",
+  "memory_list", "memory_graph", "memory_graph_versions", "memory_update", "memory_delete", "memory_undo_learning_receipt",
   "quick_actions_list", "quick_action_routing_get", "quick_action_upsert", "quick_action_set_project", "quick_action_delete",
   "schedule_history", "schedule_run_now", "schedule_create", "schedule_update", "schedule_set_enabled", "schedule_delete",
   "staged_actions_list", "automation_tasks_list", "automation_delivery_get", "automation_draft_from_text", "automation_apply_draft",
@@ -56,6 +58,12 @@ const fields = new Map<string, string[]>([
   ["matter_instruct", ["requestId", "orgId", "taskId", "threadPage", "instruction", "draftRevision", "deliveryMode", "assigneeAgentId",
     "workRelations", "executionSafetyMode", "reasoningEffort", "attachments"]],
   ["matter_retry_with_runtime", ["taskId", "threadPage", "runtimeProviderId", "agentId", "instruction", "reasoningEffort"]],
+  ["matter_independent_verify", ["taskId", "reviewerAgentId", "reviewerProviderId", "reasoningEffort", "readOnly", "focusPoints", "documentIds", "threadPage"]],
+  ["matter_review_action", ["taskId", "reviewId", "action", "threadPage"]],
+  ["workspace_review_settings_get", []],
+  ["workspace_review_settings_set", ["reviewerAgentId", "reviewerProviderId", "reasoningEffort"]],
+  ["workspace_migrate_legacy_chats", []],
+  ["memory_undo_learning_receipt", ["scope", "key", "receiptId", "previousValue"]],
   ["approval_resolve", approvalFields],
   ["cloud_approval_resolve", approvalFields],
 ]);
@@ -142,5 +150,21 @@ export function remoteWorkspaceUpdate(frame: Record<string, unknown>) {
   if (frame.event === "agent-delta" && typeof channelId === "string" && typeof runId === "string"
       && typeof assistantId === "string" && typeof text === "string" && Buffer.byteLength(text) <= 96_000) {
     return { event: "agent-delta", payload: { channelId, runId, assistantId, text } };
+  }
+  if (frame.event === "learning-receipt" && typeof data.scope === "string" && typeof data.key === "string") {
+    const receipt: Record<string, unknown> = {
+      ...(typeof data.id === "string" ? { id: data.id } : {}),
+      scope: data.scope,
+      ...(typeof data.scopeLabel === "string" ? { scopeLabel: data.scopeLabel } : {}),
+      key: data.key,
+      ...(typeof data.summary === "string" ? { summary: data.summary } : {}),
+      ...(typeof data.agentId === "string" || data.agentId === null ? { agentId: data.agentId } : {}),
+      ...(typeof data.projectId === "string" || data.projectId === null ? { projectId: data.projectId } : {}),
+      ...(typeof data.rootTaskId === "string" || data.rootTaskId === null ? { rootTaskId: data.rootTaskId } : {}),
+      ...(typeof data.createdAt === "number" ? { createdAt: data.createdAt } : {}),
+      ...(typeof data.previousValue === "string" || data.previousValue === null ? { previousValue: data.previousValue } : {}),
+      ...(typeof data.undone === "boolean" ? { undone: data.undone } : {}),
+    };
+    return { event: "learning-receipt", payload: receipt };
   }
 }

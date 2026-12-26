@@ -850,3 +850,145 @@ test("v27 upgrade backfills missing reasoning_effort column on background_tasks"
     unregisterUpgradedCleanup();
   }
 });
+
+test("v31 upgrade cleans up persisted legacy root-failure escalation approvals into lightweight recovery state while preserving blocked DAG cards", (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-migrations-gate-");
+  const before = new AgentStore(dir);
+  const unregisterBeforeCleanup = onCleanup(() => before.close());
+  const org = before.workspace.upsertOrganization({ name: "v30 工作区", activate: true });
+  const agent = before.workspace.upsertAgent({ orgId: org.id, name: "superun 产品经理" });
+  const direct = before.workspace.ensureAgentDirectChannel(agent);
+
+  // 1. Standalone failed root Matter with a legacy pending 4-option escalation approval
+  const rootFailed = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-root-fail",
+    title: "调研方案",
+    text: "梳理调研方案",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+  });
+  before.failQueuedBackgroundTask(rootFailed.id, "本地 CLI 执行失败: workspace routing discovery timed out");
+  before.updateMatterMeta(rootFailed.id, {
+    matterPhase: "needs_boss",
+    disposition: "needs_action",
+    bossSummary: "待你拍板：本地 CLI 执行失败: workspace routing discovery timed out",
+  });
+  const legacyApproval = before.workspace.createApproval({
+    channelId: direct.id,
+    taskId: rootFailed.id,
+    rootTaskId: rootFailed.id,
+    agentId: agent.id,
+    actionKind: "owner_escalation",
+    title: "执行受阻，待你拍板",
+    summary: "本地 CLI 执行失败: workspace routing discovery timed out",
+    options: [
+      { id: "retry", label: "补充要求后重试", tone: "primary", recommended: true },
+      { id: "reassign", label: "更换伙伴重做", tone: "default" },
+      { id: "skip", label: "跳过此步骤继续", tone: "default" },
+      { id: "cancel", label: "终止此事项", tone: "destructive" },
+    ],
+    detail: { rootTaskId: rootFailed.id, failedTaskId: rootFailed.id, questionKind: "choice" },
+  });
+  before.workspace.sendMail({
+    channelId: direct.id,
+    taskId: rootFailed.id,
+    rootTaskId: rootFailed.id,
+    fromAgentId: agent.id,
+    kind: "escalation",
+    subject: "呈报老板拍板：执行受阻，待你拍板",
+    body: "本地 CLI 执行失败",
+    metadata: { approvalId: legacyApproval.id },
+  });
+
+  // 2. Multi-step DAG Matter with a queued downstream subtask MUST keep its pending approval
+  const dagMatter = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-dag-fail",
+    title: "发版流水线",
+    text: "跑测试并发布",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+  });
+  const step1 = before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-dag-step1",
+    title: "联调测试",
+    text: "跑联调",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    parentTaskId: dagMatter.id,
+    rootTaskId: dagMatter.id,
+    taskKind: "subtask",
+  });
+  before.failQueuedBackgroundTask(step1.id, "连接测试库超时");
+  before.createBackgroundTask({
+    orgId: org.id,
+    requestId: "req-v30-dag-step2",
+    title: "打包发布",
+    text: "发版",
+    channelId: direct.id,
+    assigneeAgentId: agent.id,
+    ownerAgentId: agent.id,
+    parentTaskId: dagMatter.id,
+    rootTaskId: dagMatter.id,
+    taskKind: "subtask",
+  });
+  before.updateMatterMeta(dagMatter.id, { matterPhase: "needs_boss", disposition: "needs_action" });
+  const dagApproval = before.workspace.createApproval({
+    channelId: direct.id,
+    taskId: step1.id,
+    rootTaskId: dagMatter.id,
+    agentId: agent.id,
+    actionKind: "owner_escalation",
+    title: "子步骤「联调测试」执行受阻，待你拍板",
+    summary: "多次失败",
+    options: [
+      { id: "retry", label: "补充要求后重试", tone: "primary", recommended: true },
+      { id: "skip", label: "跳过此步骤继续", tone: "default" },
+    ],
+    detail: { rootTaskId: dagMatter.id, failedTaskId: step1.id, questionKind: "choice" },
+  });
+
+  // Roll DB schema_version back to 30 and reopen to trigger v31
+  before.db.exec(`
+    DELETE FROM schema_migrations WHERE version > 30;
+    UPDATE schema_meta SET value = '30' WHERE key = 'schema_version';
+    PRAGMA user_version = 30;
+  `);
+  before.close();
+  unregisterBeforeCleanup();
+
+  const upgraded = new AgentStore(dir);
+  const unregisterUpgradedCleanup = onCleanup(() => upgraded.close());
+  try {
+    assert.ok(upgraded.migrationReport.appliedVersions.includes(31));
+    // Standalone root failure approval & escalation echo mail are cleaned up; matter moves to interrupted/needs_action
+    assert.equal(upgraded.workspace.listApprovals({ rootTaskId: rootFailed.id }).length, 0);
+    assert.equal(
+      upgraded.workspace.listMail({ rootTaskId: rootFailed.id }).filter((m) => m.kind === "escalation").length,
+      0,
+    );
+    const rootAfter = upgraded.background.task(rootFailed.id);
+    assert.equal(rootAfter.matterPhase, "interrupted");
+    assert.equal(rootAfter.disposition, "needs_action");
+    assert.equal(rootAfter.bossSummary, "本地 CLI 执行失败: workspace routing discovery timed out");
+    const rootXray = upgraded.getMatterXray(rootFailed.id);
+    assert.equal(rootXray.matter.interactionState, "needs_review");
+    assert.equal(rootXray.matter.pendingDecisionCount, 0);
+    assert.equal(rootXray.decisions.length, 0);
+
+    // Multi-step DAG blockage approval is preserved untouched
+    const dagPending = upgraded.workspace.listApprovals({ rootTaskId: dagMatter.id, status: "pending" });
+    assert.equal(dagPending.length, 1);
+    assert.equal(dagPending[0].id, dagApproval.id);
+    assert.equal(upgraded.background.task(dagMatter.id).matterPhase, "needs_boss");
+    assert.deepEqual(upgraded.db.prepare("PRAGMA foreign_key_check").all(), []);
+  } finally {
+    upgraded.close();
+    unregisterUpgradedCleanup();
+  }
+});

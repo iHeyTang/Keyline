@@ -12,17 +12,37 @@ import {
 } from "../shared/mobile-web.ts";
 import { buildMatterThreadModel, filterToolsForSegmentWindow } from "../shared/matter-thread-order.ts";
 import {
+  formatAgentEngineSummary,
+  normalizeEngineProviderLabel,
+  selectSuggestedIndependentReviewer,
+} from "../shared/partner-squad.ts";
+import {
+  canActOnReviewVerdict,
+  isLegacyMigratableChannel,
+  matchReviewForTimelineItem,
+  mergeLearningReceipts,
+  normalizeLearningReceipt,
+} from "../shared/matter-review-learning.ts";
+import {
+  buildMobileCollaborationGroups,
   buildMobilePartnerRows,
   computeMobileSheetStatusBarColor,
   describeMobileMatterStatus,
   detectMobileInstallEnvironment,
   extractHandoffCodeFromText,
+  extractLearningReceiptFromTimelineItem,
   filterMobileMatters,
+  findChiefOfStaffAgent,
+  formatMobileAgentEngineSummary,
   formatMobileBytes,
   formatMobileTime,
+  isChiefOfStaffAgent,
+  isLegacyLocalChannel,
   isMobileChannelUnread,
   mergePendingApprovals,
+  mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
+  normalizeMobileRootTab,
   resolveAgentAvatarEmoji,
   sanitizeExternalHref,
 } from "./mobile/mobile-helpers.ts";
@@ -67,6 +87,31 @@ test("mobile Me keeps personal sharing and usage accessible and restores old tea
       renderToStaticMarkup(createElement(Page));
       assert.deepEqual(navigation.location.pages, [{ kind: "teams", teamId: "lab", key: "saved" }]);
     }
+    // Option A 3-tab navigation: legacy restored tab === "partners" normalizes cleanly to "tasks"
+    // and supports pushing the dedicated external-channels page.
+    assert.equal(normalizeMobileRootTab("partners"), "tasks");
+    assert.equal(normalizeMobileRootTab("approvals"), "approvals");
+    assert.equal(normalizeMobileRootTab("me"), "me");
+    assert.equal(normalizeMobileRootTab("unknown", "tasks"), "tasks");
+    history.state = {
+      keylineMobile: {
+        accountId: "alice",
+        tab: "partners",
+        pages: [{ kind: "chat", target: { channelId: "ext:feishu:g1", title: "群" }, key: "c1" }],
+        picker: null,
+        rootScrollY: 12,
+      },
+    };
+    renderToStaticMarkup(createElement(Page));
+    assert.equal(navigation.location.tab, "tasks");
+    assert.equal(navigation.location.pages[0]?.kind, "chat");
+
+    history.state = { keylineMobile: { accountId: "alice", tab: "tasks", pages: [], picker: null, rootScrollY: 0 } };
+    renderToStaticMarkup(createElement(Page));
+    navigation.pushPage({ kind: "external-channels" });
+    renderToStaticMarkup(createElement(Page));
+    assert.equal(navigation.location.tab, "tasks");
+    assert.equal(navigation.location.pages[0]?.kind, "external-channels");
   } finally {
     if (saved === undefined) delete globalThis.window;
     else globalThis.window = saved;
@@ -212,12 +257,12 @@ test("mobile task detail and partner chat auto-scroll to the bottom on open and 
   assert.match(matterDetailSrc, /shelveSheetOpen/);
   assert.match(matterDetailSrc, /renameSheetOpen/);
   assert.match(matterDetailSrc, /projectSheetOpen/);
-  assert.match(matterDetailSrc, /ownerSheetOpen/);
+  assert.doesNotMatch(matterDetailSrc, /ownerSheetOpen|更换负责伙伴/);
   assert.match(matterDetailSrc, /deleteSheetOpen/);
   assert.match(matterDetailSrc, /m-composer-state-strip/);
   assert.match(matterDetailSrc, /m-delivery-mode-bar/);
   assert.match(matterDetailSrc, /runningSendModeToDeliveryMode/);
-  assert.match(matterDetailSrc, /\{tab === "thread" && \(\s*<>[\s\S]*<MobileComposer/);
+  assert.match(matterDetailSrc, /\{tab === "thread" && \(\s*(?:<>|<div[^>]*inert=\{anySheetOpen\}[^>]*>)[\s\S]*<MobileComposer/);
 
   // P2-3 & P2-7: New-task draft slot normalization & unread partner indicator
   const newTaskSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileNewTaskPage.tsx"), "utf8");
@@ -643,4 +688,302 @@ test("paged matter mid-turn steer buckets mediaTools chronologically without lea
   assert.match(mobileCssSrc, /\.m-trace-step \.m-pill\.is-warn\s*\{[^}]*#92400e/);
   assert.match(mobileCssSrc, /\.m-media-beats \.m-trace-step\[data-kind="media_gen"\] \.m-trace-tool-main\s*\{\s*flex-wrap:\s*nowrap;/);
   assert.match(mobileCssSrc, /--m-media-accent:/);
+});
+
+test("unified workstation v2 mobile helpers partition Chief, specialists, external messages, legacy chats, and parallel collaboration", () => {
+  const chief = { id: "agent:coordinator", slug: "chief", name: "总管家", isSecretary: true, runtimeProviderId: "rt:claude", runtimeOverride: { model: "sonnet-4" }, archived: false, updatedAt: 100 };
+  const coder = { id: "ag_code", slug: "coder", name: "研发专家", isSecretary: false, runtimeProviderId: "rt:codex", archived: false, updatedAt: 90 };
+  const archived = { id: "ag_old", slug: "old", name: "归档", isSecretary: false, runtimeProviderId: "rt:pi", archived: true, updatedAt: 50 };
+
+  assert.equal(isChiefOfStaffAgent(chief), true);
+  assert.equal(isChiefOfStaffAgent({ id: "agent:general", isSecretary: false }), true);
+  assert.equal(isChiefOfStaffAgent(coder), false);
+  assert.equal(findChiefOfStaffAgent([coder, archived, chief])?.id, chief.id);
+  assert.equal(findChiefOfStaffAgent([coder])?.id, coder.id);
+  assert.equal(formatMobileAgentEngineSummary(chief), "Claude Code · sonnet-4");
+  assert.equal(formatMobileAgentEngineSummary(coder), "Codex");
+  assert.equal(mobileNewTaskDraftSlotId("proj-1", "ag_code"), "proj-1:ag_code");
+  assert.equal(mobileNewTaskDraftSlotId("all", "ag_code"), "agent:ag_code");
+  assert.equal(mobileNewTaskDraftSlotId("all", undefined), "");
+
+  const channels = [
+    { id: "channel:general", kind: "direct", title: "总管家", primaryAgentId: chief.id, archived: false, lastActivityAt: 100 },
+    { id: "channel:ag_code", kind: "direct", title: "研发专家", primaryAgentId: coder.id, archived: false, lastActivityAt: 200, lastReplyAt: 200 },
+    { id: "channel:topic:t1", kind: "direct", title: "旧话题", primaryAgentId: chief.id, archived: false, lastActivityAt: 300 },
+    { id: "ext:feishu:g1", kind: "direct", title: "[飞书] 研发群", primaryAgentId: chief.id, archived: false, lastActivityAt: 400 },
+    { id: "sidechat:m1", kind: "direct", title: "边聊", parentTaskId: "m1", archived: false, lastActivityAt: 500 },
+  ];
+
+  assert.equal(isLegacyLocalChannel(channels[0]), false, "empty core direct channel is not flagged as legacy chat");
+  assert.equal(isLegacyLocalChannel(channels[1]), true, "non-empty direct channel is flagged as legacy chat");
+  assert.equal(isLegacyLocalChannel(channels[2]), true, "topic channel is flagged as legacy chat");
+  assert.equal(isLegacyLocalChannel(channels[3]), false, "ext:* channel is external, never legacy");
+  assert.equal(isLegacyLocalChannel(channels[4]), false, "sidechat is never legacy");
+
+  const rows = buildMobilePartnerRows({
+    agents: [coder, archived, chief],
+    channels,
+    approvals: [],
+    liveRuns: [],
+    activeAsyncCommands: [],
+    matters: [
+      {
+        task: { id: "m1", title: "开发任务", text: "", status: "running", ownerAgentId: coder.id, createdAt: 10, updatedAt: 20 },
+        ownerAgentId: coder.id,
+        collaboratorIds: [],
+        matterPhase: "running",
+        disposition: "in_progress",
+        pendingDecisionCount: 0,
+      },
+    ],
+  });
+  assert.equal(rows.chiefPartner?.agent.id, chief.id);
+  assert.deepEqual(rows.specialists.map((s) => s.agent.id), [coder.id]);
+  assert.equal(rows.specialists[0].activeTaskCount, 1);
+  assert.deepEqual(rows.externalChannels.map((c) => c.id), ["ext:feishu:g1"]);
+  assert.deepEqual(rows.legacyLocalChannels.map((c) => c.id), ["channel:topic:t1", "channel:ag_code"]);
+
+  const receipt = extractLearningReceiptFromTimelineItem({
+    kind: "mail",
+    subKind: "status",
+    at: 1000,
+    title: "已沉淀全局偏好：输出",
+    body: "输出：保持精简",
+    metadata: {
+      learningReceipt: { id: "r1", scope: "global", scopeLabel: "全局偏好", key: "输出", summary: "输出：保持精简", createdAt: 1000 },
+    },
+  });
+  assert.equal(receipt?.scope, "global");
+  assert.equal(receipt?.key, "输出");
+
+  const entries = [
+    { kind: "timeline", id: "e-del", at: 100, item: { id: "i-del", kind: "mail", subKind: "delegate", taskId: "s1", title: "分工", body: "", at: 100, toAgentId: coder.id } },
+    { kind: "timeline", id: "e-s1", at: 200, item: { id: "i-s1", kind: "subtask_event", subKind: "completed", taskId: "s1", fromAgentId: coder.id, title: "子步骤 1", body: "完成", at: 200, metadata: { taskKind: "subtask", status: "completed" } } },
+    { kind: "timeline", id: "e-rev", at: 300, item: { id: "i-rev", kind: "subtask_event", subKind: "review_completed", taskId: "r1", fromAgentId: chief.id, title: "独立复核", body: "建议修正", at: 300, metadata: { taskKind: "review", status: "completed" } } },
+  ];
+  const presentations = new Map([
+    ["i-del", { kind: "system_notice", icon: "branch", tone: "accent", label: "指派子步骤", displayAt: 100 }],
+    ["i-s1", { kind: "agent_message", turnKind: "subtask", taskStatus: "completed" }],
+    ["i-rev", { kind: "agent_message", turnKind: "review", taskStatus: "completed" }],
+  ]);
+  const collab = buildMobileCollaborationGroups({ entries, presentations });
+  assert.equal(collab.groups.length, 1);
+  assert.equal(collab.groups[0].anchorEntryId, "e-del");
+  assert.equal(collab.foldedEntryIds.has("e-s1"), true);
+  assert.equal(collab.foldedEntryIds.has("e-rev"), false, "review turns must never be folded into collaboration card");
+});
+
+test("unified workstation v2 mobile RPCs, UI views, decomposed components, shared helpers, and design tokens are cleanly wired", () => {
+  const storeSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-workspace-store.ts"), "utf8");
+  const partnersSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnersTab.tsx"), "utf8");
+  const detailSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterDetail.tsx"), "utf8");
+  const reviewCtrlSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterReviewControls.tsx"), "utf8");
+  const receiptRowSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileLearningReceiptRow.tsx"), "utf8");
+  const collabRowSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileParallelCollabRow.tsx"), "utf8");
+  const newTaskSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileNewTaskPage.tsx"), "utf8");
+  const mobileAppSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileWorkbenchApp.tsx"), "utf8");
+  const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
+  const v2Css = fs.readFileSync(path.join(repoRoot, "src/panels/styles/unified-workstation-v2.css"), "utf8");
+  const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
+  const reviewCardsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterReviewAndLearningCards.tsx"), "utf8");
+
+  assert.match(storeSrc, /"matter_independent_verify"/);
+  assert.match(storeSrc, /"matter_review_action"/);
+  assert.match(storeSrc, /"workspace_migrate_legacy_chats"/);
+  assert.match(storeSrc, /"memory_undo_learning_receipt"/);
+  assert.match(storeSrc, /"agent_set_secretary"/);
+  assert.match(storeSrc, /reconcileWorkstationApprovals/);
+  assert.match(storeSrc, /已恢复原有记忆/);
+  assert.match(storeSrc, /已撤销该条经验/);
+  assert.match(storeSrc, /addEventListener\("learning-receipt"/);
+  assert.match(storeSrc, /previousValue/);
+  assert.match(storeSrc, /legacyMigratableChannelIds/);
+
+  const primitivesSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePrimitives.tsx"), "utf8");
+  const execTraceSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExecutionTrace.tsx"), "utf8");
+  const liveDocksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileLiveDocks.tsx"), "utf8");
+  const overviewSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterOverview.tsx"), "utf8");
+  const tasksTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
+  const profileSheetSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnerProfileSheet.tsx"), "utf8");
+  const externalPageSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExternalChannelsPage.tsx"), "utf8");
+  const draftSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-draft.ts"), "utf8");
+  assert.match(primitivesSrc, /mobileSheetStack/);
+  assert.match(primitivesSrc, /m-sheet-subtitle/);
+  assert.match(primitivesSrc, /handleHeadTouchStart/);
+  assert.match(primitivesSrc, /ExternalPlatformIcon/);
+  assert.doesNotMatch(primitivesSrc, /id:\s*"partners"/, "MobileTabBar must be 3 tabs (tasks · approvals · me) without a partners root tab");
+  assert.match(execTraceSrc, /presentation = "sheet"/);
+  assert.match(execTraceSrc, /MobileBottomSheet/);
+  assert.match(liveDocksSrc, /MobileBottomSheet/);
+  assert.match(overviewSrc, /MobileBottomSheet/);
+  assert.match(tasksTabSrc, /automatedSheetOpen/);
+  assert.doesNotMatch(tasksTabSrc, /m-squad-strip|m-squad-avatar-chip/, "Tasks tab must not render the horizontal multi-partner squad wall");
+  assert.match(tasksTabSrc, /m-nav-chief-btn/);
+  assert.match(tasksTabSrc, /m-ext-inbox-chip/);
+  assert.match(tasksTabSrc, /inert=\{anySheetOpen\}/);
+  assert.match(tasksTabSrc, /MobileChiefCommandSheet/);
+  assert.match(tasksTabSrc, /MobilePartnerProfileSheet/);
+  assert.match(tasksTabSrc, /MobileLegacyChatsSheet/);
+  assert.match(profileSheetSrc, /MobileChiefCommandSheet/);
+  assert.match(profileSheetSrc, /MobileChiefCommandContent/);
+  assert.match(profileSheetSrc, /向首席发起任务/);
+  assert.match(profileSheetSrc, /专精帮手/);
+  assert.match(profileSheetSrc, /派活/);
+  assert.match(profileSheetSrc, /当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。/);
+  assert.match(profileSheetSrc, /归档历史私聊至任务/);
+  assert.doesNotMatch(profileSheetSrc, /设为首席搭档|Set as Chief of Staff/);
+  assert.match(profileSheetSrc, /用 TA 发起任务/);
+  assert.match(profileSheetSrc, /已绑定外部消息/);
+  assert.match(profileSheetSrc, /ExternalPlatformIcon/);
+  assert.match(externalPageSrc, /ExternalPlatformIcon/);
+  assert.match(externalPageSrc, /formatExternalChannelBadge/);
+  assert.match(externalPageSrc, /打开外部对话/);
+  assert.match(externalPageSrc, /转为任务/);
+  assert.match(externalPageSrc, /allExternalChannels\.length > 5/);
+  assert.match(externalPageSrc, /inert=\{anySheetOpen\}/);
+  assert.match(detailSrc, /presentation="inline"/);
+  assert.match(collabRowSrc, /presentation="inline"/);
+  assert.match(collabRowSrc, /pendingDecisions/);
+  assert.match(reviewCtrlSrc, /busyAction/);
+  assert.match(draftSrc, /hasDraftContent/);
+  assert.match(mobileAppSrc, /lastPrefilledText/);
+  assert.match(mobileAppSrc, /kind:\s*"external-channels"/);
+  assert.match(mobileAppSrc, /MobileExternalChannelsPage/);
+  assert.match(mobileAppSrc, /onOpenExternalChannels=\{handleOpenExternalChannels\}/);
+  assert.doesNotMatch(mobileAppSrc, /activeTab === "partners"/, "MobileWorkbenchApp must remove the partners root tab view");
+  assert.doesNotMatch(mobileCss, /@container m-trace-header/, "execution trace summary label must never vanish via narrow container query");
+
+  assert.match(partnersSrc, /m-partner-hero/);
+  assert.match(partnersSrc, /m-specialist-grid/);
+  assert.match(partnersSrc, /外部消息/);
+  assert.match(partnersSrc, /首席搭档/);
+  assert.match(partnersSrc, /转为任务/);
+  assert.doesNotMatch(partnersSrc, /总管家/);
+  assert.doesNotMatch(partnersSrc, /独立对话 \(/);
+  assert.doesNotMatch(newTaskSrc, /总管家/);
+
+  // MobileMatterDetail decomposition + inert + 2 intentional verify entry points + active-matter guard
+  assert.match(detailSrc, /verifySheetOpen/);
+  assert.match(detailSrc, /requestIndependentVerify/);
+  assert.match(detailSrc, /handleReviewAction/);
+  assert.match(detailSrc, /undoLearningReceipt/);
+  assert.match(detailSrc, /MobileParallelCollabRow/);
+  assert.match(detailSrc, /MobileLearningReceiptRow/);
+  assert.match(detailSrc, /MobileReviewVerdictBox/);
+  assert.match(detailSrc, /MobileIndependentVerifySheet/);
+  assert.match(detailSrc, /inert=\{anySheetOpen\}/);
+  assert.match(detailSrc, /const verifyDisabled = !store\.workstationOnline \|\| isActiveMatter \|\| verifySubmitting/);
+  assert.equal((detailSrc.match(/onClick=\{openVerifySheet\}/g) ?? []).length, 2, "mobile matter detail should have exactly 2 verify entry points (Deliverables bar + More menu)");
+  assert.match(reviewCtrlSrc, /按意见修订/);
+  assert.match(reviewCtrlSrc, /忽略，直接采用/);
+  assert.match(reviewCtrlSrc, /canActOnReviewVerdict/);
+  assert.doesNotMatch(reviewCtrlSrc, /老板已确认/);
+  assert.match(receiptRowSrc, /receipt\.undone/);
+  assert.match(collabRowSrc, /hoistedArtifacts/);
+
+  assert.match(newTaskSrc, /"auto"/);
+  assert.match(newTaskSrc, /findChiefOfStaffAgent/);
+  assert.match(newTaskSrc, /m-partner-quick-rail/);
+
+  // Mobile CSS opaque & >= 44px touch targets + 3-tab grid + Chief Partner Crown navbar entry & command sheet
+  assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.doesNotMatch(mobileCss, /\.m-squad-strip\b/, "unused multi-partner squad wall CSS must be removed");
+  assert.match(mobileCss, /\.m-nav-chief-btn\s*\{[^}]*min-width:\s*var\(--m-navbar-h\);[^}]*height:\s*var\(--m-navbar-h\)/);
+  assert.match(mobileCss, /\.m-ext-inbox-chip\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-chief-cmd-sheet\s*\{/);
+  assert.match(mobileCss, /\.m-chief-cmd-specialist-row\s*\{[^}]*min-height:\s*54px/);
+  assert.match(mobileCss, /\.m-chief-cmd-dispatch-btn\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-chief-cmd-legacy-row\s*\{[^}]*min-height:\s*48px/);
+  assert.match(mobileCss, /\.m-ext-platform-icon\s*\{/);
+  assert.match(mobileCss, /\.m-partner-hero\s*\{/);
+  assert.match(mobileCss, /\.m-specialist-grid\s*\{/);
+  assert.match(mobileCss, /\.m-review-verdict-box\s*\{/);
+  assert.match(mobileCss, /\.m-learning-receipt\s*\{/);
+  assert.match(mobileCss, /\.m-collab-card\s*\{/);
+  assert.match(mobileCss, /\.m-partner-quick-rail\s*\{/);
+  assert.match(mobileCss, /\.m-legacy-disclosure-trigger\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-partner-quick-chip\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-learning-undo-btn\s*\{[^}]*min-height:\s*44px/);
+  assert.doesNotMatch(mobileCss, /backdrop-filter\s*:/);
+
+  // Desktop CSS uses real Keyline tokens (zero invented vars), no-drag, and dark mode support
+  assert.doesNotMatch(v2Css, /var\(--(?:surface|surface-elevated|surface-soft|text|muted|border-subtle|border-strong|accent)\b/);
+  assert.match(v2Css, /var\(--pp-paper-bg/);
+  assert.match(v2Css, /var\(--keyline-text-primary/);
+  assert.match(v2Css, /var\(--pp-primary-bg/);
+  assert.match(v2Css, /-webkit-app-region:\s*no-drag/);
+  assert.match(v2Css, /\[data-keyline-appearance="dark"\]/);
+
+  // Desktop P0-1 TDZ fix, P0-2 live learning-receipt, P1-1 folding guard & review verdict controls
+  const linkedRunIdx = xraySrc.indexOf("const linkedRunSummary = isSubtaskOrReviewTurn");
+  const matchReviewIdx = xraySrc.indexOf("const matchingReviewRecord = isReviewTurn");
+  assert.ok(linkedRunIdx !== -1 && matchReviewIdx > linkedRunIdx, "linkedRunSummary must be initialized BEFORE matchingReviewRecord (no TDZ)");
+  assert.match(xraySrc, /listen<unknown>\("learning-receipt"/);
+  assert.match(xraySrc, /matchReviewForTimelineItem\(/);
+  assert.match(xraySrc, /foldableSubtasks\.length >= 2/);
+  assert.match(reviewCardsSrc, /role="radio"/);
+  assert.match(reviewCardsSrc, /aria-checked=/);
+  assert.match(reviewCardsSrc, /canActOnReviewVerdict/);
+});
+
+test("shared partner-squad & matter-review-learning helpers handle priority tiers, review matching, verdict guards, receipts, and legacy channels", () => {
+  const providers = [
+    { id: "claude-code", name: "Claude Code", available: true },
+    { id: "codex", name: "Codex", available: true },
+  ];
+  const chief = { id: "ag-chief", name: "首席搭档", isSecretary: true, runtimeProviderId: "claude-code", runtimeOverride: { model: "sonnet-4" } };
+  const sameEnginePeer = { id: "ag-peer", name: "写作专家", runtimeProviderId: "claude-code" };
+  const altEnginePeer = { id: "ag-codex", name: "工程专家", runtimeProviderId: "codex" };
+
+  assert.equal(normalizeEngineProviderLabel("rt:claude-code"), "Claude Code");
+  assert.equal(normalizeEngineProviderLabel("codex", providers), "Codex");
+  assert.equal(formatAgentEngineSummary(chief, providers), "Claude Code · sonnet-4");
+
+  // Reviewer suggestion priority: 1) alt-engine peer, 2) alt provider, 3) same-engine peer, 4) clean-context owner
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer([chief, sameEnginePeer, altEnginePeer], chief.id, providers),
+    { kind: "agent", agentId: altEnginePeer.id, providerId: "codex", crossEngine: true, sameAsOwner: false },
+  );
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer([chief, sameEnginePeer], chief.id, providers),
+    { kind: "provider", providerId: "codex", crossEngine: true, sameAsOwner: true },
+  );
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer([chief, sameEnginePeer], chief.id, [providers[0]]),
+    { kind: "agent", agentId: sameEnginePeer.id, providerId: "claude-code", crossEngine: false, sameAsOwner: false },
+  );
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer([chief], chief.id, [providers[0]]),
+    { kind: "agent", agentId: chief.id, providerId: "claude-code", crossEngine: false, sameAsOwner: true },
+  );
+
+  // Review matching priority & ambiguity guard
+  const reviews = [
+    { id: "r1", taskId: "t1", reviewerAgentId: "ag-codex", reviewRunId: "run-1", round: 1, verdict: "changes_requested", decidedAt: 1000 },
+    { id: "r2", taskId: "t1", reviewerAgentId: "ag-codex", reviewRunId: "run-2", round: 2, verdict: "approved", decidedAt: 2000 },
+  ];
+  assert.equal(matchReviewForTimelineItem(reviews, { reviewId: "r1" })?.id, "r1");
+  assert.equal(matchReviewForTimelineItem(reviews, { runId: "run-2" })?.id, "r2");
+  assert.equal(matchReviewForTimelineItem(reviews, { taskId: "t1", round: 1 })?.id, "r1");
+  assert.equal(matchReviewForTimelineItem(reviews, { taskId: "t1", reviewerAgentId: "ag-codex" }), undefined, "ambiguous multi-round match must not blindly guess last review");
+
+  // Verdict actionability
+  assert.equal(canActOnReviewVerdict(reviews[0]), true);
+  assert.equal(canActOnReviewVerdict(reviews[1]), false, "approved verdict is never actionable");
+  assert.equal(canActOnReviewVerdict({ ...reviews[0], acknowledgedAction: "accept" }), false);
+  assert.equal(canActOnReviewVerdict({ ...reviews[0], superseded: true }), false);
+  assert.equal(canActOnReviewVerdict(reviews[0], { latestFollowupCreatedAt: 1500 }), false);
+
+  // Learning receipt normalization & merge preserving undone: true
+  const rPersisted = normalizeLearningReceipt({ id: "lr1", scope: "global", key: "style", summary: "concise", createdAt: 100, previousValue: "verbose", undone: false });
+  const rLiveUndo = normalizeLearningReceipt({ id: "lr1", scope: "global", key: "style", summary: "concise", createdAt: 100, previousValue: "verbose", undone: true });
+  assert.equal(rPersisted?.previousValue, "verbose");
+  const merged = mergeLearningReceipts([rPersisted], [rLiveUndo]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].undone, true);
+
+  // Legacy migratable channel detection with authoritative IDs
+  assert.equal(isLegacyMigratableChannel({ id: "channel:general", kind: "direct", lastReplyAt: 999 }, []), false);
+  assert.equal(isLegacyMigratableChannel({ id: "channel:old", kind: "direct", lastReplyAt: 999 }, ["channel:old"]), true);
+  assert.equal(isLegacyMigratableChannel({ id: "ext:feishu:1", kind: "direct", lastReplyAt: 999 }, ["ext:feishu:1"]), false);
 });

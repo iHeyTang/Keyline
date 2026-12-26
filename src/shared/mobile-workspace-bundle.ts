@@ -5,6 +5,17 @@ type Version = { mobileVersion?: string };
 const collections = ["organizations", "projects", "agents", "channels", "matters", "approvals", "liveRuns", "activeAsyncCommands"] as const;
 type Collection = (typeof collections)[number];
 
+const metadataKeys = [
+  "activeOrgId",
+  "secretaryAgentId",
+  "activeRunCounts",
+  "workspaceOffline",
+  "lastRecordAt",
+  "legacyMigratableChannelIds",
+  "legacyChatCount",
+  "providers",
+];
+
 function isRow(value: unknown): value is Row {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
@@ -20,6 +31,17 @@ function command(row: Row) {
   return pick(row, ["jobId", "label", "agentId", "channelId", "taskId", "rootTaskId", "startedAt", "wakeOnComplete"]);
 }
 
+function externalChannelLink(row: Row) {
+  return pick(row, [
+    "id", "channelId", "agentId", "endpointId", "platform",
+    "externalChatId", "externalThreadId", "sourceKind", "trustScope", "externalTitle", "lastMessageAt",
+  ]);
+}
+
+function compactProvider(row: Row) {
+  return pick(row, ["id", "name", "available", "kind", "defaultModel"]);
+}
+
 function matter(row: Row) {
   const task = isRow(row.task) ? row.task : {};
   const summary = pick(row, [
@@ -33,7 +55,7 @@ function matter(row: Row) {
   summary.task = pick(task, [
     "id", "orgId", "projectId", "title", "text", "status", "createdAt", "updatedAt", "finishedAt",
     "channelId", "sourceRunId", "ownerAgentId", "assigneeAgentId", "partnerCreation", "cloudQueued",
-    "scheduleId", "scheduleListMode", "scheduledAt", "automationSource",
+    "scheduleId", "scheduleListMode", "scheduledAt", "automationSource", "executionSafetyMode",
   ]);
   if (Array.isArray(row.activeAsyncCommands)) summary.activeAsyncCommands = rows(row.activeAsyncCommands).map(command);
   if (Array.isArray(row.activeWakeupWatches)) {
@@ -47,24 +69,59 @@ function matter(row: Row) {
 
 export function compactMobileBundle(raw: object): Row {
   const data = raw as Row;
-  return {
-    ...pick(data, ["secretaryAgentId", "workspaceOffline", "lastRecordAt"]),
+  const externalLinksByChannelId = new Map<string, Row>();
+  for (const link of rows(data.externalChannelLinks)) {
+    if (typeof link.channelId === "string" && link.channelId.trim() && !externalLinksByChannelId.has(link.channelId)) {
+      externalLinksByChannelId.set(link.channelId, externalChannelLink(link));
+    }
+  }
+  const out: Row = {
+    ...pick(data, ["secretaryAgentId", "workspaceOffline", "lastRecordAt", "legacyChatCount"]),
     activeOrgId: data.activeOrgId ?? null,
     activeRunCounts: data.activeRunCounts ?? { total: 0, byAgent: {} },
     organizations: rows(data.organizations).map(org => pick(org, ["id", "name", "archived", "color"])),
     projects: rows(data.projects).map(project => pick(project, ["id", "name", "archived", "color"])),
-    agents: rows(data.agents).map(agent => pick(agent, [
-      "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description", "updatedAt", "archived",
-    ])),
-    channels: rows(data.channels).map(channel => pick(channel, [
-      "id", "orgId", "primaryAgentId", "title", "kind", "archived", "lastActivityAt", "lastReplyAt", "lastViewedAt", "description",
-    ])),
+    agents: rows(data.agents).map(agent => {
+      const compacted = pick(agent, [
+        "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description",
+        "runtimeProviderId", "executionSafetyMode", "updatedAt", "archived",
+      ]);
+      // Only expose the display model id from runtimeOverride; never leak endpoints, headers, or keys.
+      if (isRow(agent.runtimeOverride) && typeof agent.runtimeOverride.model === "string" && agent.runtimeOverride.model.trim()) {
+        compacted.runtimeOverride = { model: agent.runtimeOverride.model.trim() };
+      }
+      return compacted;
+    }),
+    channels: rows(data.channels).map(channel => {
+      const compacted = pick(channel, [
+        "id", "orgId", "parentTaskId", "primaryAgentId", "title", "kind", "pinned", "archived",
+        "lastActivityAt", "lastReplyAt", "lastViewedAt", "description", "hasUnmigratedRuns",
+        "platform", "sourceKind", "trustScope", "externalPlatform", "externalChatId",
+        "externalThreadId", "externalTitle", "externalSourceKind",
+      ]);
+      if (isRow(channel.externalLink)) {
+        compacted.externalLink = externalChannelLink(channel.externalLink);
+      } else if (typeof channel.id === "string" && channel.id.startsWith("ext:")) {
+        const matchedLink = externalLinksByChannelId.get(channel.id);
+        if (matchedLink) compacted.externalLink = matchedLink;
+      }
+      return compacted;
+    }),
     matters: rows(data.matters).map(matter),
     // The approval prompt and its choices must be shown exactly as issued.
     approvals: rows(data.approvals),
     liveRuns: rows(data.liveRuns),
     activeAsyncCommands: rows(data.activeAsyncCommands).map(command),
   };
+  if (Array.isArray(data.legacyMigratableChannelIds)) {
+    out.legacyMigratableChannelIds = data.legacyMigratableChannelIds.filter(
+      (id): id is string => typeof id === "string" && id.trim().length > 0,
+    );
+  }
+  if (Array.isArray(data.providers)) {
+    out.providers = rows(data.providers).map(compactProvider);
+  }
+  return out;
 }
 
 type Index = {
@@ -86,7 +143,7 @@ export class MobileWorkspaceBundleCache {
     const scope = this.digest(JSON.stringify([source, bundle.activeOrgId, bundle.workspaceOffline === true]));
     const base = typeof requested === "string" ? this.versions.get(requested) : undefined;
     const previous = base?.scope === scope ? base : undefined;
-    const metadata = pick(bundle, ["activeOrgId", "secretaryAgentId", "activeRunCounts", "workspaceOffline", "lastRecordAt"]);
+    const metadata = pick(bundle, metadataKeys);
     const current: Index = { scope, metadata: this.digest(JSON.stringify(metadata)), rows: new Map() };
     const mobileRows: Partial<Record<Collection, (number | Row)[]>> = {};
     let rowCount = 0;
@@ -129,7 +186,7 @@ export function mergeMobileWorkspaceBundle<T extends object>(
   if (mobileBase === mobileVersion) return wire.mobileRows === undefined ? previous : undefined;
   const prior = previous as Row;
   if (!isRow(wire.mobileRows) || wire.activeOrgId !== prior.activeOrgId) return;
-  const merged = pick(wire, ["mobileVersion", "activeOrgId", "secretaryAgentId", "activeRunCounts", "workspaceOffline", "lastRecordAt"]);
+  const merged = pick(wire, ["mobileVersion", ...metadataKeys]);
   for (const field of collections) {
     const oldRows = prior[field];
     const patch = wire.mobileRows[field];

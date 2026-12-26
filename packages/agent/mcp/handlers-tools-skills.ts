@@ -139,11 +139,20 @@ export async function handleToolsAndSkillsMcpTool(
         const isOwner = (grant.externalTrustScope ?? "owner") === "owner";
         const sourcesRootDir = isOwner ? ensureToolSourcesRoot(ctx.store.dataDir) : undefined;
         const dataRootDir = isOwner ? join(ctx.store.dataDir, MICRO_TOOL_DATA_DIR_NAME) : undefined;
+        const currentProjectId = grant.rootTaskId
+          ? ctx.store.background.findTask(grant.rootTaskId)?.projectId
+          : (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
         const tools = ws.listTools({
           enabledOnly: !includeDisabled,
           ...(sourceKind ? { sourceKind } : {}),
           ...(typeof args.query === "string" && args.query.trim() ? { query: args.query.trim() } : {}),
-        }).filter((tool) => allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug));
+        }).filter((tool) => {
+          if (!(allowAll || allowedSet.has(tool.id) || allowedSet.has(tool.slug))) return false;
+          // Project isolation: global tools (!tool.projectId) are visible everywhere;
+          // project-scoped tools are only visible inside their matching project.
+          if (tool.projectId && tool.projectId !== currentProjectId) return false;
+          return true;
+        });
         return {
           ...(sourcesRootDir ? { sourcesRootDir } : {}),
           ...(dataRootDir ? { dataRootDir } : {}),
@@ -193,6 +202,12 @@ export async function handleToolsAndSkillsMcpTool(
         }
         if (!tool.enabled) {
           throw new Error(`小工具「${tool.title}」当前已停用。`);
+        }
+        const renderProjectId = grant.rootTaskId
+          ? ctx.store.background.findTask(grant.rootTaskId)?.projectId
+          : (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+        if (tool.projectId && tool.projectId !== renderProjectId) {
+          throw new Error(`小工具「${tool.title}」属于其他项目专属工具，当前任务无权调用。`);
         }
 
         const isBuiltin = tool.sourceKind === "builtin" && Boolean(findBuiltinTool(tool.id));
@@ -275,6 +290,12 @@ export async function handleToolsAndSkillsMcpTool(
         if (!toolId) throw new Error("请提供小工具标识（toolId 或 slug）。");
         const tool = ws.getTool(toolId);
         if (!tool.enabled) throw new Error(`小工具「${tool.title}」当前已停用。`);
+        const currentProjectId = grant.rootTaskId
+          ? ctx.store.background.findTask(grant.rootTaskId)?.projectId
+          : (grant.taskId ? ctx.store.background.findTask(grant.taskId)?.projectId : undefined);
+        if (tool.projectId && tool.projectId !== currentProjectId) {
+          throw new Error(`小工具「${tool.title}」属于其他项目专属工具，当前任务无权调用。`);
+        }
         const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
         const allowAll = latestAgent.extensionIds.includes("*");
         if (!allowAll && !latestAgent.extensionIds.includes(tool.id) && !latestAgent.extensionIds.includes(tool.slug)) {
@@ -1044,13 +1065,32 @@ export async function handleToolsAndSkillsMcpTool(
       case "skill_list": {
         const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
         const selfSkills = new Set(latestAgent.skillIds);
+        const isOwnerTrust = (grant.externalTrustScope ?? "owner") === "owner";
+        const explicitSkills = isOwnerTrust ? new Set(grant.explicitSkillIds ?? []) : new Set<string>();
         const isAdmin = Boolean(latestAgent.mcpPolicy.partnerAdmin);
+        const isChiefOrAdmin = Boolean(
+          latestAgent.isSecretary
+          || latestAgent.id === "agent:general"
+          || latestAgent.id === "agent:coordinator"
+          || isAdmin,
+        );
         const hidden = (grant.externalTrustScope ?? "owner") === "owner"
           ? ctx.callbacks.hiddenBuiltinSkills?.(grant) : undefined;
+        const inferCategory = (s: { id: string; name: string; description?: string; source: string }): string => {
+          if (s.source === "builtin") return "platform";
+          const text = `${s.id} ${s.name} ${s.description ?? ""}`.toLowerCase();
+          if (/(?:\b(?:code|git|test|debug|build|refactor|rust|ts|typescript|sql|api|cli|sdk)\b|研发|代码|测试|架构)/.test(text)) return "engineering";
+          if (/(?:\b(?:review|audit|verify|qa)\b|审校|复核|检查)/.test(text)) return "review";
+          if (/(?:\b(?:write|doc|copy|prd|deck|slide)\b|文案|写作|方案|汇报|文档|思考)/.test(text)) return "writing_strategy";
+          if (/(?:\b(?:research|search|market)\b|竞品|调研|分析|数据)/.test(text)) return "research";
+          if (/(?:\b(?:feishu|wechat|wecom|slack|mail|calendar)\b|飞书|微信|企微|邮件|日程|自动化)/.test(text)) return "channels_ops";
+          return "general";
+        };
         const skills = ctx.store.skills.list().filter(s => !hidden?.has(s.id)).map((s) => ({
           id: s.id,
           name: s.name,
           description: s.description,
+          category: inferCategory(s),
           enabled: s.enabled,
           source: s.source,
           fileCount: s.fileCount,
@@ -1058,6 +1098,10 @@ export async function handleToolsAndSkillsMcpTool(
           files: s.files.map((f) => f.relativePath),
           boundToSelf: selfSkills.has(s.id)
             || (s.source === "builtin" && (!isBuiltinAdminOnlySkill(s.id) || isAdmin)),
+          readable: Boolean(
+            s.enabled
+            && (s.source === "builtin" || isChiefOrAdmin || selfSkills.has(s.id) || explicitSkills.has(s.id)),
+          ),
           ...(s.upstream ? {
             upstream: {
               kind: s.upstream.kind,
@@ -1074,7 +1118,7 @@ export async function handleToolsAndSkillsMcpTool(
           ? ctx.callbacks.listPluginSkills?.(grant) ?? [] : [];
         return {
           skills:[...skills,...pluginSkills.map(({instructions,packageDir,files,...s})=>
-            ({...s,boundToSelf:true,files:files.map(f=>f.relativePath)}))],
+            ({...s,boundToSelf:true,readable:true,files:files.map(f=>f.relativePath)}))],
           ...(includeLocal ? {
             localSkills: discoverLocalFilesystemSkills().map((item) => ({
               id: item.id,
@@ -1099,6 +1143,19 @@ export async function handleToolsAndSkillsMcpTool(
           : ctx.store.skills.get(id);
         if (!skill || !skill.enabled || (owner && skill.source === "builtin" && ctx.callbacks.hiddenBuiltinSkills?.(grant).has(id))) {
           throw new Error(`技能「${id}」不存在或已停用。`);
+        }
+        if (skill.source !== "builtin" && skill.source !== "plugin") {
+          const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
+          const isChiefOrAdmin = Boolean(
+            latestAgent.isSecretary
+            || latestAgent.id === "agent:general"
+            || latestAgent.id === "agent:coordinator"
+            || latestAgent.mcpPolicy.partnerAdmin,
+          );
+          const explicitlyInvoked = owner && Boolean(grant.explicitSkillIds?.includes(id));
+          if (!isChiefOrAdmin && !latestAgent.skillIds.includes(id) && !explicitlyInvoked) {
+            throw new Error(`当前专精伙伴「${latestAgent.name}」未授权使用自定义技能「${id}」。如需调用，请在伙伴配置中绑定该技能或交由首席搭档处理。`);
+          }
         }
         const filePath = typeof args.filePath === "string" && args.filePath.trim()
           ? args.filePath.trim()

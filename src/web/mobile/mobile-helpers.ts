@@ -3,12 +3,27 @@ import type {
   ActiveAsyncCommandSummary,
   AgentProfile,
   ApprovalRequest,
+  BackgroundTask,
   Channel,
   LiveRunSummary,
   MatterInteractionState,
   MatterSummary,
+  MatterTimelineItem,
   TaskProject,
 } from "../../../packages/agent/protocol.ts";
+import {
+  findChiefOfStaffAgent,
+  formatAgentEngineSummary,
+  isChiefOfStaffAgent,
+  type CompactProviderLike,
+} from "../../shared/partner-squad.ts";
+import {
+  isLegacyMigratableChannel,
+  normalizeLearningReceipt,
+  type LearningReceiptLike,
+} from "../../shared/matter-review-learning.ts";
+import type { MatterThreadEntry } from "../../shared/matter-thread-order.ts";
+import type { MatterTimelinePresentation } from "../../shared/matter-thread-presentation.ts";
 import { matterAttention } from "../../shared/matter-attention.ts";
 import {
   countPendingChatApprovalsByChannel,
@@ -27,6 +42,8 @@ import {
 import {
   findCanonicalDirectChannel,
   isExternalChannel,
+  isTopicChannel,
+  selectExternalChannels,
   selectTopicChannels,
 } from "../../panels/chat-channel-model.ts";
 import {
@@ -34,7 +51,13 @@ import {
   type PartnerRowLiveStatus,
 } from "../../panels/partner-sidebar-status.ts";
 
-export type MobileRootTab = "tasks" | "partners" | "approvals" | "me";
+export type MobileRootTab = "tasks" | "approvals" | "me";
+
+export function normalizeMobileRootTab(tab: unknown, fallback: MobileRootTab = "tasks"): MobileRootTab {
+  if (tab === "tasks" || tab === "approvals" || tab === "me") return tab;
+  if (tab === "partners") return "tasks";
+  return fallback;
+}
 
 export type MobileTaskFilter = "my_turn" | "in_progress" | "waiting" | "closed" | "all";
 
@@ -152,6 +175,42 @@ export function normalizeMobileNewTaskProjectId(projectId?: string | null): stri
   const clean = (projectId ?? "").trim();
   if (!clean || clean === "all" || clean === "unassigned") return undefined;
   return clean;
+}
+
+export function mobileNewTaskDraftSlotId(projectId?: string, ownerAgentId?: string): string {
+  const cleanProject = normalizeMobileNewTaskProjectId(projectId);
+  const cleanOwner = (ownerAgentId ?? "").trim();
+  if (cleanProject && cleanOwner) return `${cleanProject}:${cleanOwner}`;
+  if (cleanProject) return cleanProject;
+  if (cleanOwner) return `agent:${cleanOwner}`;
+  return "";
+}
+
+export { isChiefOfStaffAgent, findChiefOfStaffAgent };
+
+export function formatMobileAgentEngineSummary(
+  agent?: Pick<AgentProfile, "runtimeProviderId" | "runtimeOverride"> | null,
+  providers?: readonly CompactProviderLike[],
+): string {
+  return formatAgentEngineSummary(
+    agent ? { id: "", runtimeProviderId: agent.runtimeProviderId, runtimeOverride: agent.runtimeOverride } : null,
+    providers,
+  );
+}
+
+export function isLegacyLocalChannel(
+  ch: Pick<Channel, "id" | "kind" | "parentTaskId" | "archived" | "lastReplyAt"> & { hasUnmigratedRuns?: boolean },
+  authoritativeIds?: readonly string[] | ReadonlySet<string> | null,
+): boolean {
+  if (authoritativeIds) {
+    return isLegacyMigratableChannel(ch, authoritativeIds);
+  }
+  if (typeof ch.hasUnmigratedRuns === "boolean") {
+    return isLegacyMigratableChannel(ch);
+  }
+  if (ch.archived || isExternalChannel(ch) || ch.parentTaskId) return false;
+  if (isTopicChannel(ch)) return true;
+  return isLegacyMigratableChannel(ch);
 }
 
 export function isMobileChannelUnread(ch?: Pick<Channel, "lastReplyAt" | "lastViewedAt"> | null): boolean {
@@ -288,6 +347,9 @@ export interface MobilePartnerRowViewModel {
   externalChannels: Channel[];
   lastActivityAt: number;
   pendingApprovalCount: number;
+  activeTaskCount: number;
+  engineSummary: string;
+  isChief: boolean;
   hasUnread: boolean;
   liveStatus: PartnerRowLiveStatus;
 }
@@ -299,9 +361,17 @@ export function buildMobilePartnerRows(params: {
   liveRuns: readonly LiveRunSummary[];
   activeAsyncCommands: readonly ActiveAsyncCommandSummary[];
   activeRunCountsByAgent?: Record<string, number>;
+  matters?: readonly MatterSummary[];
+  secretaryAgentId?: string;
+  providers?: readonly CompactProviderLike[];
+  legacyMigratableChannelIds?: readonly string[];
   query?: string;
 }): {
+  chiefPartner: MobilePartnerRowViewModel | null;
+  specialists: MobilePartnerRowViewModel[];
   partners: MobilePartnerRowViewModel[];
+  externalChannels: Channel[];
+  legacyLocalChannels: Channel[];
   topicChannels: Channel[];
 } {
   const {
@@ -311,13 +381,29 @@ export function buildMobilePartnerRows(params: {
     liveRuns,
     activeAsyncCommands,
     activeRunCountsByAgent = {},
+    matters = [],
+    secretaryAgentId,
+    providers,
+    legacyMigratableChannelIds,
     query = "",
   } = params;
 
   const activeAgents = agents.filter((a) => !a.archived);
   const agentsById = new Map(activeAgents.map((a) => [a.id, a]));
+  const chiefAgent = findChiefOfStaffAgent(activeAgents, secretaryAgentId);
+  const chiefId = chiefAgent?.id;
   const pendingByChannel = countPendingChatApprovalsByChannel(approvals);
   const q = query.trim().toLowerCase();
+
+  const activeMatterCountsByAgent = new Map<string, number>();
+  for (const m of matters) {
+    const state = resolveMatterInteractionState(m);
+    if (state !== "in_progress" && state !== "awaiting_approval") continue;
+    const ownerId = m.ownerAgentId || m.task.ownerAgentId;
+    if (ownerId) {
+      activeMatterCountsByAgent.set(ownerId, (activeMatterCountsByAgent.get(ownerId) ?? 0) + 1);
+    }
+  }
 
   const partners: MobilePartnerRowViewModel[] = [];
   for (const agent of activeAgents) {
@@ -325,9 +411,10 @@ export function buildMobilePartnerRows(params: {
     const externalChannels = channels
       .filter((ch) => !ch.archived && isExternalChannel(ch) && ch.primaryAgentId === agent.id)
       .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+    const engineSummary = formatMobileAgentEngineSummary(agent, providers);
 
     if (q) {
-      const hay = `${agent.name} ${agent.roleTitle ?? ""} ${agent.description ?? ""} ${directChannel?.title ?? ""}`.toLowerCase();
+      const hay = `${agent.name} ${agent.roleTitle ?? ""} ${agent.description ?? ""} ${engineSummary} ${directChannel?.title ?? ""}`.toLowerCase();
       if (!hay.includes(q)) continue;
     }
 
@@ -354,12 +441,20 @@ export function buildMobilePartnerRows(params: {
     const hasUnread = isMobileChannelUnread(directChannel)
       || externalChannels.some((ch) => isMobileChannelUnread(ch));
 
+    const activeTaskCount = Math.max(
+      activeMatterCountsByAgent.get(agent.id) ?? 0,
+      activeRunCountsByAgent[agent.id] ?? 0,
+    );
+
     partners.push({
       agent,
       ...(directChannel ? { directChannel } : {}),
       externalChannels,
       lastActivityAt,
       pendingApprovalCount,
+      activeTaskCount,
+      engineSummary,
+      isChief: Boolean(chiefId && agent.id === chiefId),
       hasUnread,
       liveStatus,
     });
@@ -378,8 +473,251 @@ export function buildMobilePartnerRows(params: {
     return b.lastActivityAt - a.lastActivityAt;
   });
 
+  const chiefPartner = partners.find((p) => p.isChief) ?? null;
+  const specialists = chiefPartner
+    ? partners.filter((p) => p.agent.id !== chiefPartner.agent.id)
+    : [...partners];
+
+  const externalChannels = selectExternalChannels(channels, agentsById, query);
   const topicChannels = selectTopicChannels(channels, agentsById, query);
-  return { partners, topicChannels };
+  const legacyLocalChannels = channels
+    .filter((ch) => isLegacyLocalChannel(ch, legacyMigratableChannelIds))
+    .filter((ch) => {
+      if (!q) return true;
+      const ag = ch.primaryAgentId ? agentsById.get(ch.primaryAgentId) : undefined;
+      return `${ch.title} ${ch.description ?? ""} ${ag?.name ?? ""}`.toLowerCase().includes(q);
+    })
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+
+  return { chiefPartner, specialists, partners, externalChannels, legacyLocalChannels, topicChannels };
+}
+
+export function extractLearningReceiptFromTimelineItem(
+  item: Pick<MatterTimelineItem, "kind" | "subKind" | "metadata" | "at" | "title" | "body" | "fromAgentId">,
+): LearningReceiptLike | null {
+  if (item.kind !== "mail") return null;
+  const raw = item.metadata?.learningReceipt;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const row = raw as Record<string, unknown>;
+  const fallbackSummary = (item.body || item.title || "").trim();
+  const normalized = normalizeLearningReceipt({
+    ...row,
+    summary: typeof row.summary === "string" && row.summary.trim() ? row.summary.trim() : fallbackSummary,
+    agentId: typeof row.agentId === "string" && row.agentId ? row.agentId : (item.fromAgentId ?? null),
+    createdAt: typeof row.createdAt === "number" && Number.isFinite(row.createdAt) ? row.createdAt : item.at,
+  });
+  if (!normalized) return null;
+  return {
+    ...normalized,
+    id: typeof row.id === "string" && row.id.trim() ? row.id.trim() : `${normalized.scope}:${normalized.key}:${item.at}`,
+    scopeLabel: normalized.scopeLabel
+      || (normalized.scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference")),
+  };
+}
+
+export interface MobileCollaborationStep {
+  entry: Extract<MatterThreadEntry, { kind: "timeline" }>;
+  entryIndex: number;
+  kind: "subtask" | "notice" | "qa";
+  taskId?: string;
+  agentId?: string;
+  toAgentId?: string;
+  title: string;
+  body: string;
+  status?: BackgroundTask["status"];
+  at: number;
+  artifactIds: string[];
+  error?: string;
+  presentation: MatterTimelinePresentation;
+}
+
+export interface MobileCollaborationGroup {
+  id: string;
+  anchorEntryId: string;
+  foldedEntryIds: Set<string>;
+  steps: MobileCollaborationStep[];
+  subtaskSteps: MobileCollaborationStep[];
+  participantAgentIds: string[];
+  phase: "running" | "incomplete" | "completed";
+  counts: {
+    total: number;
+    running: number;
+    queued: number;
+    completed: number;
+    failed: number;
+    stopped: number;
+    interrupted: number;
+  };
+}
+
+function isCollaboratorFoldCandidate(
+  entry: MatterThreadEntry,
+  presentation: MatterTimelinePresentation | undefined,
+): MobileCollaborationStep["kind"] | null {
+  if (entry.kind !== "timeline" || !presentation || presentation.kind === "hidden") return null;
+  const item = entry.item;
+  // Never absorb learning receipts or review turns (independent verify / QA verdicts stay prominent!)
+  if (extractLearningReceiptFromTimelineItem(item)) return null;
+  if (item.kind === "subtask_event") {
+    if (presentation.kind === "agent_message" && presentation.turnKind === "subtask") {
+      return "subtask";
+    }
+    return null;
+  }
+  if (item.kind === "mail") {
+    if (item.subKind === "delegate") {
+      // Root matter dispatch ("X assigned this task to Y") stays a standalone notice unless adjacent to subtasks.
+      return "notice";
+    }
+    if (item.subKind === "handoff" && presentation.kind === "system_notice") {
+      return "notice";
+    }
+    if (
+      item.subKind === "status"
+      && (item.metadata?.systemNotice === "finalizing" || item.title.startsWith("进入最终汇总："))
+    ) {
+      return "notice";
+    }
+    if (item.subKind === "question" || item.subKind === "answer") {
+      return "qa";
+    }
+  }
+  return null;
+}
+
+/**
+ * Folds consecutive collaborator / delegate / parallel subtask turns into a single
+ * expandable quiet collaboration card showing participating specialist avatars and
+ * concise status counts, while leaving review verdicts and lead replies prominent.
+ */
+export function buildMobileCollaborationGroups(params: {
+  entries: readonly MatterThreadEntry[];
+  presentations: ReadonlyMap<string, MatterTimelinePresentation>;
+  excludedEntryIds?: ReadonlySet<string>;
+}): {
+  groups: MobileCollaborationGroup[];
+  groupByAnchorEntryId: Map<string, MobileCollaborationGroup>;
+  foldedEntryIds: Set<string>;
+} {
+  const { entries, presentations, excludedEntryIds } = params;
+  const groups: MobileCollaborationGroup[] = [];
+  const groupByAnchorEntryId = new Map<string, MobileCollaborationGroup>();
+  const foldedEntryIds = new Set<string>();
+
+  let currentSteps: MobileCollaborationStep[] = [];
+
+  const flush = () => {
+    if (currentSteps.length === 0) return;
+    const steps = currentSteps;
+    currentSteps = [];
+
+    const subtaskSteps = steps.filter((s) => s.kind === "subtask");
+    const qaSteps = steps.filter((s) => s.kind === "qa");
+    // Only form a collaboration fold card when at least one collaborator subtask or 2+ Q&A/delegate entries exist
+    if (subtaskSteps.length === 0 && (qaSteps.length === 0 || steps.length < 2)) {
+      return;
+    }
+
+    const participantAgentIds: string[] = [];
+    const seenAgents = new Set<string>();
+    const addAgent = (id?: string) => {
+      if (!id || seenAgents.has(id)) return;
+      seenAgents.add(id);
+      participantAgentIds.push(id);
+    };
+    for (const s of subtaskSteps) addAgent(s.agentId);
+    for (const s of steps) {
+      addAgent(s.agentId);
+      addAgent(s.toAgentId);
+    }
+
+    const counts = {
+      total: subtaskSteps.length,
+      running: 0,
+      queued: 0,
+      completed: 0,
+      failed: 0,
+      stopped: 0,
+      interrupted: 0,
+    };
+    for (const s of subtaskSteps) {
+      switch (s.status) {
+        case "running": counts.running += 1; break;
+        case "queued": counts.queued += 1; break;
+        case "failed": counts.failed += 1; break;
+        case "stopped": counts.stopped += 1; break;
+        case "interrupted": counts.interrupted += 1; break;
+        case "completed":
+        default:
+          counts.completed += 1;
+          break;
+      }
+    }
+
+    const phase: MobileCollaborationGroup["phase"] = (counts.running > 0 || counts.queued > 0)
+      ? "running"
+      : (counts.failed > 0 || counts.interrupted > 0 || counts.stopped > 0)
+        ? "incomplete"
+        : "completed";
+
+    const anchor = steps[0]!;
+    const groupFolded = new Set<string>();
+    for (let i = 1; i < steps.length; i += 1) {
+      groupFolded.add(steps[i]!.entry.id);
+      foldedEntryIds.add(steps[i]!.entry.id);
+    }
+    const stableId = `collab:${subtaskSteps[0]?.taskId ?? anchor.entry.id}`;
+    const group: MobileCollaborationGroup = {
+      id: stableId,
+      anchorEntryId: anchor.entry.id,
+      foldedEntryIds: groupFolded,
+      steps,
+      subtaskSteps,
+      participantAgentIds,
+      phase,
+      counts,
+    };
+    groups.push(group);
+    groupByAnchorEntryId.set(group.anchorEntryId, group);
+  };
+
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    if (excludedEntryIds?.has(entry.id)) {
+      flush();
+      continue;
+    }
+    if (entry.kind === "timeline") {
+      const pres = presentations.get(entry.item.id);
+      if (pres?.kind === "hidden") continue;
+      const stepKind = isCollaboratorFoldCandidate(entry, pres);
+      if (stepKind && pres) {
+        const item = entry.item;
+        const status = pres.kind === "agent_message" ? pres.taskStatus : undefined;
+        const displayAt = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
+        currentSteps.push({
+          entry,
+          entryIndex: i,
+          kind: stepKind,
+          ...(item.taskId ? { taskId: item.taskId } : {}),
+          ...(item.fromAgentId ? { agentId: item.fromAgentId } : {}),
+          ...(item.toAgentId ? { toAgentId: item.toAgentId } : {}),
+          title: (item.title ?? "").trim(),
+          body: (item.body ?? "").trim(),
+          ...(status ? { status } : {}),
+          at: displayAt,
+          artifactIds: item.artifactIds ? [...item.artifactIds] : [],
+          ...(typeof item.metadata?.error === "string" ? { error: item.metadata.error } : {}),
+          presentation: pres,
+        });
+        continue;
+      }
+    }
+    flush();
+  }
+  flush();
+
+  return { groups, groupByAnchorEntryId, foldedEntryIds };
 }
 
 export function mergePendingApprovals(

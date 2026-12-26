@@ -206,6 +206,108 @@ export function deriveInternalAgentSlug(name: string, takenSlugs?: ReadonlySet<s
   return `${base.slice(0, 24)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+const LEADING_COMMAND_ENVELOPE_RE = /^\[指令\s+\/[^\]]+\]\s*/u;
+const LEADING_SLASH_COMMAND_RE = /^\/[a-z0-9_-]+(?:\s+|$)/i;
+const LEADING_ADDRESS_INTRO_RE = /^(?:请|麻烦|让|叫|辛苦|please|ask)\s*(?=@)/iu;
+const LEADING_MENTION_SEP_RE = /^(?:[\s、,，&+]+|\s*(?:和|与|及|and)\s+)+/iu;
+
+/**
+ * Extracts ONLY `@partner` mentions that directly address recipients at the very start
+ * of a message (optionally after a leading slash command like `/review` or a single
+ * polite addressing word immediately before `@`, e.g. `请 @A 和 @B ...`).
+ *
+ * Mentions appearing mid-sentence (e.g. "如果遇到 UI 问题可以找 @设计帮手") are
+ * treated strictly as contextual references for the current speaker and are NOT
+ * returned here, preventing unintended hijacking or parallel fan-out.
+ */
+export function extractLeadingMentionTokens(
+  text: string,
+  knownAgents?: readonly MentionableAgent[],
+): string[] {
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const sortedNames = knownAgents && knownAgents.length > 0
+    ? [...knownAgents]
+        .filter((a) => !a.archived && a.name.trim().length > 0)
+        .map((a) => a.name.trim())
+        .sort((a, b) => b.length - a.length)
+    : [];
+
+  const pushToken = (raw: string) => {
+    const token = raw.trim();
+    if (!token) return;
+    const key = token.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      tokens.push(token);
+    }
+  };
+
+  let i = 0;
+  const skipWs = () => {
+    while (i < text.length && /\s/.test(text[i]!)) i += 1;
+  };
+
+  skipWs();
+  const envMatch = text.slice(i).match(LEADING_COMMAND_ENVELOPE_RE);
+  if (envMatch) {
+    i += envMatch[0].length;
+    skipWs();
+  } else {
+    const slashMatch = text.slice(i).match(LEADING_SLASH_COMMAND_RE);
+    if (slashMatch) {
+      i += slashMatch[0].length;
+      skipWs();
+    }
+  }
+
+  const introMatch = text.slice(i).match(LEADING_ADDRESS_INTRO_RE);
+  if (introMatch) {
+    i += introMatch[0].length;
+  }
+
+  while (i < text.length) {
+    if (tokens.length > 0) {
+      const sepMatch = text.slice(i).match(LEADING_MENTION_SEP_RE);
+      if (sepMatch) {
+        i += sepMatch[0].length;
+      } else {
+        break;
+      }
+    } else {
+      skipWs();
+    }
+
+    if (i >= text.length || text[i] !== "@") break;
+
+    let matchedLength = 0;
+    for (const name of sortedNames) {
+      const end = i + 1 + name.length;
+      if (end > text.length) continue;
+      const slice = text.slice(i + 1, end);
+      if (slice.toLowerCase() === name.toLowerCase() && isMentionRightBoundary(text, end, slice)) {
+        pushToken(slice);
+        matchedLength = name.length;
+        break;
+      }
+    }
+    if (matchedLength > 0) {
+      i += 1 + matchedLength;
+      continue;
+    }
+
+    const singleMatch = text.slice(i + 1).match(MENTION_SINGLE_TOKEN_RE);
+    if (singleMatch?.[1]) {
+      pushToken(singleMatch[1]);
+      i += 1 + singleMatch[1].length;
+      continue;
+    }
+    break;
+  }
+
+  return tokens;
+}
+
 export function extractMentionTokens(
   text: string,
   knownAgents?: readonly MentionableAgent[],

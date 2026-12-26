@@ -2249,9 +2249,56 @@ export function buildCliProcessArgs(params: {
 const MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS = 24_000;
 const MAX_SYSTEM_CONTEXT_DIGEST_ENTRIES = 500;
 const deliveredSystemContextDigest = new Map<string, string>();
+let systemContextDigestPersistence: {
+  read: (providerId: string, sessionId: string) => string | undefined;
+  write: (providerId: string, sessionId: string, digest: string) => void;
+} | null = null;
 
 export function clearDeliveredSystemContextCache(): void {
   deliveredSystemContextDigest.clear();
+}
+
+export function evictDeliveredSystemContextDigest(providerId: string, sessionId: string): void {
+  if (!providerId || !sessionId) return;
+  deliveredSystemContextDigest.delete(`${providerId}:${sessionId}`);
+}
+
+export function setSystemContextDigestPersistence(
+  persistence: {
+    read: (providerId: string, sessionId: string) => string | undefined;
+    write: (providerId: string, sessionId: string, digest: string) => void;
+  } | null,
+): void {
+  systemContextDigestPersistence = persistence;
+}
+
+export function hydrateDeliveredSystemContextDigests(
+  entries: readonly { providerId: string; sessionId: string; digest: string }[],
+): void {
+  for (const entry of entries) {
+    if (!entry.providerId || !entry.sessionId || !entry.digest) continue;
+    const key = `${entry.providerId}:${entry.sessionId}`;
+    deliveredSystemContextDigest.set(key, entry.digest);
+    if (deliveredSystemContextDigest.size > MAX_SYSTEM_CONTEXT_DIGEST_ENTRIES) {
+      const oldest = deliveredSystemContextDigest.keys().next().value;
+      if (oldest) deliveredSystemContextDigest.delete(oldest);
+    }
+  }
+}
+
+export function clampClaudeSystemInstructions(
+  text: string,
+  maxChars = MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS,
+): string {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length <= maxChars) return trimmed;
+  const notice = "\n\n[系统上下文已按 Claude CLI 预算精简，保留核心角色、记忆与工作区路径。]";
+  const budget = Math.max(2_000, maxChars - notice.length);
+  const tailBudget = Math.min(2_400, Math.floor(budget * 0.2));
+  const headBudget = budget - tailBudget - 8;
+  const head = trimmed.slice(0, headBudget).trimEnd();
+  const tail = trimmed.slice(trimmed.length - tailBudget).trimStart();
+  return `${head}\n...\n${tail}${notice}`.slice(0, maxChars);
 }
 
 function digestSystemInstructions(text: string): string {
@@ -2266,7 +2313,18 @@ function shouldSendSystemContextOnTurn(
   if (!digest) return { include: false, isUpdate: false };
   if (!resumedSessionId) return { include: true, isUpdate: false };
   const key = `${providerId}:${resumedSessionId}`;
-  const prev = deliveredSystemContextDigest.get(key);
+  let prev = deliveredSystemContextDigest.get(key);
+  if (!prev && systemContextDigestPersistence) {
+    try {
+      const persisted = systemContextDigestPersistence.read(providerId, resumedSessionId);
+      if (persisted) {
+        deliveredSystemContextDigest.set(key, persisted);
+        prev = persisted;
+      }
+    } catch {
+      // Ignore persistence lookup errors
+    }
+  }
   if (prev === digest) return { include: false, isUpdate: false };
   return { include: true, isUpdate: true };
 }
@@ -2285,6 +2343,13 @@ function recordDeliveredSystemContext(
   if (deliveredSystemContextDigest.size > MAX_SYSTEM_CONTEXT_DIGEST_ENTRIES) {
     const oldest = deliveredSystemContextDigest.keys().next().value;
     if (oldest) deliveredSystemContextDigest.delete(oldest);
+  }
+  if (systemContextDigestPersistence) {
+    try {
+      systemContextDigestPersistence.write(providerId, sessionId, digest);
+    } catch {
+      // Non-fatal persistence write
+    }
   }
 }
 
@@ -2923,9 +2988,10 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
     const detected = requireGeminiAcp
       ? { kind: "acp" as const, baseArgs: ["--acp"] }
       : autoDetect ? detectCliInteractiveProtocol(executable, request.provider.preset) : null;
-    const useClaudeSystemFlag = isClaude
-      && Boolean(systemInstructions)
-      && systemInstructions.length <= MAX_CLAUDE_CLI_SYSTEM_PROMPT_CHARS;
+    const effectiveClaudeSystemInstructions = isClaude && systemInstructions
+      ? clampClaudeSystemInstructions(systemInstructions)
+      : systemInstructions;
+    const useClaudeSystemFlag = isClaude && Boolean(effectiveClaudeSystemInstructions);
     const cliSysDecision = useClaudeSystemFlag
       ? { include: false, isUpdate: false }
       : shouldSendSystemContextOnTurn(request.provider.id, useResume ? request.resumeSessionId : undefined, systemDigest);
@@ -2976,7 +3042,7 @@ export class CliProcessAdapter implements AgentRuntimeAdapter {
       ...(dshPatchPath ? { dshPatchPath } : {}),
       ...(extraWritableDirs.length > 0 ? { extraWritableDirs } : {}),
       ...(extraReadableDirs.length > 0 ? { extraReadableDirs } : {}),
-      ...(useClaudeSystemFlag ? { appendSystemPrompt: systemInstructions } : {}),
+      ...(useClaudeSystemFlag ? { appendSystemPrompt: effectiveClaudeSystemInstructions } : {}),
       ...(request.inlineImages?.length ? { inlineImages: request.inlineImages } : {}),
       safetyMode,
       ...(request.quickMode ? { quickMode: true } : {}),

@@ -131,6 +131,33 @@ export async function invoke<T = unknown>(
     } as T;
   }
 
+  if (cmd === "host_runtime_info") {
+    return {
+      hostVersion: "web",
+      hostApiVersion: 0,
+      hostCapabilities: [],
+      embeddedVersion: "web",
+      activeUiVersion: "web",
+      activeUiSource: "embedded",
+      activeUiTrial: false,
+      pendingUiVersion: null,
+      activeRuntimeVersion: "web",
+      activeRuntimeSource: "embedded",
+      activeRuntimeTrial: false,
+      pendingRuntimeVersion: null,
+      channel: "stable",
+      otaEnabled: false,
+      platform: "web",
+      arch: "web",
+      bundleId: "web",
+      lastAppliedSequence: 0,
+    } as T;
+  }
+
+  if (cmd === "ota_mark_ui_healthy" || cmd === "ota_report_ui_boot_failure") {
+    return false as T;
+  }
+
   if (cmd === "agent_workspace_rpc") {
     const method = typeof payload.method === "string" ? payload.method : "";
     const rpcArgs = payload.args && typeof payload.args === "object"

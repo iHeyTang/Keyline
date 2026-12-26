@@ -12,10 +12,9 @@ use std::{
     time::{Duration, Instant, UNIX_EPOCH},
 };
 
-#[cfg(not(unix))]
-use std::process::Child;
-#[cfg(unix)]
 use std::net::Shutdown;
+#[cfg(not(unix))]
+use std::net::{Ipv4Addr, SocketAddrV4, TcpStream};
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 #[cfg(unix)]
@@ -36,8 +35,6 @@ use tauri::{
     http::{header, Method, Request, Response, StatusCode},
     AppHandle, Emitter, Manager, State, WebviewWindow,
 };
-#[cfg(not(unix))]
-use tauri::path::BaseDirectory;
 use tauri_plugin_dialog::DialogExt;
 
 use crate::{
@@ -134,12 +131,11 @@ struct ContextGrant {
 }
 
 struct Worker {
-    #[cfg(unix)]
     daemon_pid: u32,
     #[cfg(unix)]
     socket_shutdown: Option<UnixStream>,
     #[cfg(not(unix))]
-    child: Child,
+    socket_shutdown: Option<TcpStream>,
     client: Arc<Client>,
 }
 
@@ -167,13 +163,8 @@ pub(crate) struct SendRequest {
     reply_to: Option<String>,
     task_id: Option<String>,
     topic_anchor_id: Option<String>,
-    channel_id: Option<String>,
-    agent_id: Option<String>,
-    #[serde(default)]
-    mentions: Vec<String>,
-    execution_safety_mode: Option<String>,
-    reasoning_effort: Option<String>,
-    runtime_provider_id: Option<String>,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -501,12 +492,35 @@ impl AgentState {
             .ok_or_else(|| start_error().into())
     }
 
-    fn call(&self, app: &AppHandle, method: &'static str, args: Value) -> Reply {
+    fn call(&self, app: &AppHandle, method: &str, args: Value) -> Reply {
         let client = self.client(app)?;
         self.call_client(&client, method, args)
     }
 
-    fn call_client(&self, client: &Client, method: &'static str, args: Value) -> Reply {
+    fn call_with_options(
+        &self,
+        app: &AppHandle,
+        method: &str,
+        args: Value,
+        meta: Option<Value>,
+        timeout_override: Option<Duration>,
+    ) -> Reply {
+        let client = self.client(app)?;
+        self.call_client_with_options(&client, method, args, meta, timeout_override)
+    }
+
+    fn call_client(&self, client: &Client, method: &str, args: Value) -> Reply {
+        self.call_client_with_options(client, method, args, None, None)
+    }
+
+    fn call_client_with_options(
+        &self,
+        client: &Client,
+        method: &str,
+        args: Value,
+        meta: Option<Value>,
+        timeout_override: Option<Duration>,
+    ) -> Reply {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (reply, response) = bounded(1);
         {
@@ -523,24 +537,26 @@ impl AgentState {
             }
             pending.insert(id, reply);
         }
-        let timeout = rpc_timeout_for_method(method);
-        let result = client
-            .write(json!({ "id": id, "method": method, "args": args }))
-            .and_then(|()| {
-                response
-                    .recv_timeout(timeout)
-                    .map_err(|error| match error {
-                        RecvTimeoutError::Timeout => {
-                            eprintln!(
-                                "[keyline-agent] RPC timeout after {}s: method={}",
-                                timeout.as_secs(),
-                                method
-                            );
-                            rpc_timeout_error(method, timeout)
-                        }
-                        RecvTimeoutError::Disconnected => worker_error().into(),
-                    })?
-            });
+        let timeout = timeout_override.unwrap_or_else(|| rpc_timeout_for_method(method));
+        let mut frame = json!({ "id": id, "method": method, "args": args });
+        if let Some(meta_val) = meta {
+            frame["meta"] = meta_val;
+        }
+        let result = client.write(frame).and_then(|()| {
+            response
+                .recv_timeout(timeout)
+                .map_err(|error| match error {
+                    RecvTimeoutError::Timeout => {
+                        eprintln!(
+                            "[keyline-agent] RPC timeout after {}s: method={}",
+                            timeout.as_secs(),
+                            method
+                        );
+                        rpc_timeout_error(method, timeout)
+                    }
+                    RecvTimeoutError::Disconnected => worker_error().into(),
+                })?
+        });
         if let Ok(mut pending) = client.pending.lock() {
             pending.remove(&id);
         }
@@ -623,7 +639,6 @@ impl AgentState {
             runtime.worker.take()
         };
         drop(scheduler);
-        #[cfg(unix)]
         if let Some(worker) = worker {
             if preserve_daemon {
                 // UI-only hot swap: detach cleanly and keep the detached Agent daemon running.
@@ -644,13 +659,63 @@ impl AgentState {
                 wait_or_terminate_daemon_pid(daemon_pid, Duration::from_millis(2_500));
             }
         }
-        #[cfg(not(unix))]
-        {
-            let _ = preserve_async;
-            drop(worker);
-        }
         if !preserve_daemon {
             credentials::ephemeral_secret_purge_all();
+        }
+    }
+
+    pub(crate) fn hot_restart_worker(&self, app: &AppHandle) -> Result<(), String> {
+        let old_worker = {
+            let mut runtime = self.runtime.lock().map_err(|_| worker_error())?;
+            if runtime.closed {
+                return Err(worker_error().into());
+            }
+            runtime.worker.take()
+        };
+        if let Some(worker) = old_worker {
+            let daemon_pid = worker.daemon_pid;
+            if worker.client.is_live() {
+                let _ = self.call_client(
+                    &worker.client,
+                    "daemon_shutdown",
+                    json!({
+                        "preserveAsyncCommands": true,
+                        "reason": "ota_runtime_swap",
+                    }),
+                );
+            }
+            drop(worker);
+            wait_or_terminate_daemon_pid(daemon_pid, Duration::from_millis(3_500));
+        }
+
+        let boot_new = || -> Result<(), String> {
+            let client = self.client(app)?;
+            let _ = self.call_client(&client, "daemon_ping", json!({}))?;
+            Ok(())
+        };
+
+        match boot_new() {
+            Ok(()) => {
+                if let Some(ota) = app.try_state::<crate::ota::HotUiAssetState>() {
+                    let _ = ota.mark_runtime_healthy();
+                }
+                Ok(())
+            }
+            Err(boot_err) => {
+                eprintln!("[keyline-ota] New runtime failed health check ({boot_err}); attempting rollback");
+                if let (Some(ota), Ok(data_dir)) = (
+                    app.try_state::<crate::ota::HotUiAssetState>(),
+                    data_directory(app),
+                ) {
+                    if ota.rollback_trial_runtime(&data_dir).unwrap_or(false) {
+                        if let Ok(mut runtime) = self.runtime.lock() {
+                            runtime.worker.take();
+                        }
+                        let _ = boot_new();
+                    }
+                }
+                Err(boot_err)
+            }
         }
     }
 }
@@ -661,6 +726,16 @@ pub(crate) fn notify_browser_native_event(app: &AppHandle, event: Value) {
         return;
     };
     let _ = agent.call_client(&client, "browser_native_event", event);
+}
+
+fn timeout_from_class(class: Option<&str>) -> Option<Duration> {
+    match class?.trim() {
+        "ack" => Some(ACK_TIMEOUT),
+        "io" => Some(IO_RPC_TIMEOUT),
+        "long" => Some(LONG_RPC_TIMEOUT),
+        "extended" => Some(Duration::from_secs(150)),
+        _ => None,
+    }
 }
 
 fn rpc_timeout_for_method(method: &str) -> Duration {
@@ -788,6 +863,9 @@ fn rpc_timeout_for_method(method: &str) -> Duration {
         | "matter_workspace_ci_checks"
         | "matter_workspace_undo_list"
         | "matter_workspace_undo_restore"
+        | "matter_independent_verify"
+        | "matter_review_action"
+        | "workspace_migrate_legacy_chats"
         | "channel_rewind_to_run"
         | "workspace_files_search"
         | "workspace_backup_export"
@@ -920,14 +998,11 @@ fn data_directory(app: &AppHandle) -> Result<PathBuf, String> {
         .join("agent"))
 }
 
-#[cfg(unix)]
 const DAEMON_MANIFEST_FILENAME: &str = "agent-daemon.json";
 #[cfg(unix)]
 const DAEMON_SOCKET_FILENAME: &str = "agent-daemon.sock";
-#[cfg(unix)]
 const DAEMON_STARTUP_ERROR_FILENAME: &str = "daemon-startup-error.json";
 
-#[cfg(unix)]
 fn read_daemon_startup_error(data_dir: &std::path::Path) -> Option<String> {
     let raw = fs::read_to_string(data_dir.join(DAEMON_STARTUP_ERROR_FILENAME)).ok()?;
     let parsed: Value = serde_json::from_str(&raw).ok()?;
@@ -938,19 +1013,32 @@ fn read_daemon_startup_error(data_dir: &std::path::Path) -> Option<String> {
         Some(msg.to_owned())
     }
 }
-#[cfg(unix)]
+
 const DAEMON_PROTOCOL_VERSION: u64 = 1;
 
-#[cfg(unix)]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct DaemonManifestFile {
     pid: u32,
+    #[cfg_attr(not(unix), allow(dead_code))]
     socket_path: String,
+    #[cfg_attr(unix, allow(dead_code))]
+    #[serde(default)]
+    port: Option<u16>,
     token: String,
     runtime_hash: String,
     #[serde(default)]
     protocol_version: u64,
+}
+
+fn read_daemon_manifest(data_dir: &std::path::Path) -> Option<DaemonManifestFile> {
+    let raw = fs::read_to_string(data_dir.join(DAEMON_MANIFEST_FILENAME)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn daemon_host_info_value(app: &AppHandle) -> Option<Value> {
+    app.try_state::<crate::ota::HotUiAssetState>()
+        .and_then(|ota| serde_json::to_value(ota.host_runtime_info()).ok())
 }
 
 #[cfg(unix)]
@@ -1046,25 +1134,23 @@ fn resolve_daemon_socket_path(data_dir: &std::path::Path) -> Result<PathBuf, Str
 }
 
 #[cfg(unix)]
-fn read_daemon_manifest(data_dir: &std::path::Path) -> Option<DaemonManifestFile> {
-    let raw = fs::read_to_string(data_dir.join(DAEMON_MANIFEST_FILENAME)).ok()?;
-    serde_json::from_str(&raw).ok()
-}
-
-#[cfg(unix)]
-fn connect_and_handshake_daemon(
+fn connect_and_handshake_daemon_with_host_info(
     socket_path: &str,
     token: &str,
     client_role: &str,
+    host_info: Option<Value>,
 ) -> Result<BufReader<UnixStream>, String> {
     let mut stream = UnixStream::connect(socket_path).map_err(|e| e.to_string())?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
-    let hello = json!({
+    let mut hello = json!({
         "type": "hello",
         "token": token,
         "clientRole": client_role,
     });
+    if let Some(info) = host_info {
+        hello["hostInfo"] = info;
+    }
     let mut line = serde_json::to_vec(&hello).map_err(|_| protocol_error())?;
     line.push(b'\n');
     stream.write_all(&line).map_err(|e| e.to_string())?;
@@ -1085,6 +1171,15 @@ fn connect_and_handshake_daemon(
     let _ = reader.get_ref().set_read_timeout(None);
     let _ = reader.get_ref().set_write_timeout(None);
     Ok(reader)
+}
+
+#[cfg(unix)]
+fn connect_and_handshake_daemon(
+    socket_path: &str,
+    token: &str,
+    client_role: &str,
+) -> Result<BufReader<UnixStream>, String> {
+    connect_and_handshake_daemon_with_host_info(socket_path, token, client_role, None)
 }
 
 #[cfg(unix)]
@@ -1130,14 +1225,19 @@ impl Worker {
             start_error().to_owned()
         })?;
 
+        let host_info = daemon_host_info_value(app);
+
         // 1. Try attaching to an already-running compatible daemon (enables 0-interruption UI hot-swaps).
         if let Some(manifest) = read_daemon_manifest(&data_dir) {
             if manifest.protocol_version == DAEMON_PROTOCOL_VERSION && is_unix_pid_alive(manifest.pid)
             {
                 if manifest.runtime_hash == staged.runtime_hash {
-                    if let Ok(reader) =
-                        connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
-                    {
+                    if let Ok(reader) = connect_and_handshake_daemon_with_host_info(
+                        &manifest.socket_path,
+                        &manifest.token,
+                        "host",
+                        host_info.clone(),
+                    ) {
                         return Self::from_unix_stream(app, manifest.pid, reader);
                     }
                 } else {
@@ -1208,9 +1308,12 @@ impl Worker {
                 if manifest.pid == spawned_pid
                     && manifest.protocol_version == DAEMON_PROTOCOL_VERSION
                 {
-                    if let Ok(reader) =
-                        connect_and_handshake_daemon(&manifest.socket_path, &manifest.token, "host")
-                    {
+                    if let Ok(reader) = connect_and_handshake_daemon_with_host_info(
+                        &manifest.socket_path,
+                        &manifest.token,
+                        "host",
+                        host_info.clone(),
+                    ) {
                         connected = Some(reader);
                         break;
                     }
@@ -1320,54 +1423,122 @@ impl Drop for Worker {
 }
 
 #[cfg(not(unix))]
-fn worker_command(
-    app: &AppHandle,
-    launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
-) -> Result<Command, String> {
-    let runner = app
-        .path()
-        .resolve("raycast-runtime/agent-runner.mjs", BaseDirectory::Resource)
-        .map_err(|_| start_error())?;
-    let data_dir = data_directory(app)?;
-    let mut directory = fs::DirBuilder::new();
-    directory.recursive(true);
-    directory.create(&data_dir).map_err(|_| start_error())?;
-    let data_dir = data_dir.canonicalize().map_err(|_| start_error())?;
-    // Node 22 can fail with EISDIR on verbatim drive paths during both
-    // module loading and task setup. The data root also feeds managed CLIs.
-    #[cfg(windows)]
-    let (runner, data_dir) = (dunce::simplified(&runner), dunce::simplified(&data_dir));
-    let node = std::env::current_exe()
-        .map_err(|_| start_error())?
-        .with_file_name(format!("keyline-node{}", std::env::consts::EXE_SUFFIX));
-    let mut command = Command::new(node);
-    command
-        .arg("--max-old-space-size=512")
-        .arg(runner)
-        .arg("--data-dir")
-        .arg(data_dir)
-        .env("KEYLINE_INSTANCE_ID", &app.config().identifier);
-    if let Some(ctx) = launch_ctx {
-        command
-            .arg("--launch-session-id")
-            .arg(&ctx.launch_session_id);
-        if let Some(reason) = ctx.abnormal_exit_reason {
-            command.arg("--abnormal-exit-reason").arg(reason);
-        }
-        if let Some(prev_id) = ctx.previous_session_id.as_deref() {
-            command.arg("--previous-session-id").arg(prev_id);
-        }
-        if let Some(prev_started_at) = ctx.previous_started_at {
-            command
-                .arg("--previous-session-started-at")
-                .arg(prev_started_at.to_string());
-        }
+fn is_windows_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
     }
     #[cfg(target_os = "windows")]
     {
-        command.creation_flags(0x08000000);
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return false;
+            }
+            let mut code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut code) != 0;
+            CloseHandle(handle);
+            ok && code == STILL_ACTIVE as u32
+        }
     }
-    Ok(command)
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+#[cfg(not(unix))]
+fn wait_or_terminate_daemon_pid(pid: u32, graceful_wait: Duration) {
+    let deadline = Instant::now() + graceful_wait;
+    while Instant::now() < deadline {
+        if !is_windows_pid_alive(pid) {
+            return;
+        }
+        thread::sleep(Duration::from_millis(30));
+    }
+    #[cfg(target_os = "windows")]
+    if is_windows_pid_alive(pid) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+        };
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE, 0, pid);
+            if !handle.is_null() {
+                let _ = TerminateProcess(handle, 1);
+                CloseHandle(handle);
+            }
+        }
+    }
+}
+
+#[cfg(not(unix))]
+fn connect_and_handshake_daemon_tcp(
+    port: u16,
+    token: &str,
+    client_role: &str,
+    host_info: Option<Value>,
+) -> Result<BufReader<TcpStream>, String> {
+    let addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
+    let mut stream =
+        TcpStream::connect_timeout(&addr.into(), Duration::from_secs(2)).map_err(|e| e.to_string())?;
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let mut hello = json!({
+        "type": "hello",
+        "token": token,
+        "clientRole": client_role,
+    });
+    if let Some(info) = host_info {
+        hello["hostInfo"] = info;
+    }
+    let mut line = serde_json::to_vec(&hello).map_err(|_| protocol_error())?;
+    line.push(b'\n');
+    stream.write_all(&line).map_err(|e| e.to_string())?;
+    let _ = stream.flush();
+
+    let mut reader = BufReader::new(stream);
+    let mut response_line = String::new();
+    let bytes = reader.read_line(&mut response_line).map_err(|e| e.to_string())?;
+    if bytes == 0 {
+        return Err("Daemon closed loopback connection during handshake.".into());
+    }
+    let welcome: Value = serde_json::from_str(&response_line).map_err(|_| protocol_error())?;
+    if welcome.get("type").and_then(Value::as_str) != Some("welcome") {
+        return Err("Daemon handshake rejected.".into());
+    }
+    let _ = reader.get_ref().set_read_timeout(None);
+    let _ = reader.get_ref().set_write_timeout(None);
+    Ok(reader)
+}
+
+#[cfg(not(unix))]
+fn shutdown_mismatched_daemon_tcp(manifest: &DaemonManifestFile) {
+    if let Some(port) = manifest.port {
+        if let Ok(mut reader) = connect_and_handshake_daemon_tcp(port, &manifest.token, "control", None) {
+            let stream = reader.get_mut();
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+            let req = json!({
+                "id": 1,
+                "method": "daemon_shutdown",
+                "args": {
+                    "preserveAsyncCommands": true,
+                    "reason": "runtime_hash_mismatch",
+                }
+            });
+            if let Ok(mut buf) = serde_json::to_vec(&req) {
+                buf.push(b'\n');
+                let _ = stream.write_all(&buf);
+                let _ = stream.flush();
+            }
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
+    wait_or_terminate_daemon_pid(manifest.pid, Duration::from_secs(3));
 }
 
 #[cfg(not(unix))]
@@ -1376,16 +1547,150 @@ impl Worker {
         app: &AppHandle,
         launch_ctx: Option<&crate::session_lifecycle::WorkerLaunchContext>,
     ) -> Result<Self, String> {
-        let child = worker_command(app, launch_ctx)?
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| start_error())?;
+        let data_dir = data_directory(app)?;
+        let mut directory = fs::DirBuilder::new();
+        directory.recursive(true);
+        directory.create(&data_dir).map_err(|_| start_error())?;
+        let data_dir = data_dir.canonicalize().map_err(|_| start_error())?;
+        #[cfg(windows)]
+        let data_dir = dunce::simplified(&data_dir).to_path_buf();
+
+        let staged = crate::updater::stage_content_addressed_runtime(app).map_err(|err| {
+            eprintln!("[keyline-agent] Failed to stage runtime: {err}");
+            start_error().to_owned()
+        })?;
+        let host_info = daemon_host_info_value(app);
+
+        // 1. Try attaching to an already-running compatible loopback daemon (enables 0-interruption UI hot-swaps on Windows).
+        if let Some(manifest) = read_daemon_manifest(&data_dir) {
+            if manifest.protocol_version == DAEMON_PROTOCOL_VERSION
+                && is_windows_pid_alive(manifest.pid)
+            {
+                if manifest.runtime_hash == staged.runtime_hash {
+                    if let Some(port) = manifest.port {
+                        if let Ok(reader) = connect_and_handshake_daemon_tcp(
+                            port,
+                            &manifest.token,
+                            "host",
+                            host_info.clone(),
+                        ) {
+                            return Self::from_tcp_stream(app, manifest.pid, reader);
+                        }
+                    }
+                } else {
+                    shutdown_mismatched_daemon_tcp(&manifest);
+                }
+            }
+        }
+
+        // 2. Spawn a detached Windows loopback daemon from the content-addressed runtime snapshot.
+        let _ = fs::remove_file(data_dir.join(DAEMON_STARTUP_ERROR_FILENAME));
+        let mut command = Command::new(&staged.node_path);
+        command
+            .arg("--max-old-space-size=512")
+            .arg(&staged.runner_path)
+            .arg("--daemon")
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .arg("--socket")
+            .arg("tcp")
+            .arg("--runtime-hash")
+            .arg(&staged.runtime_hash)
+            .env("KEYLINE_INSTANCE_ID", &app.config().identifier)
+            .env("KEYLINE_LOCALE", if crate::i18n::is_en() { "en-US" } else { "zh-CN" })
+            .stdin(Stdio::null())
+            .stdout(Stdio::null());
+
+        let stderr_cfg = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(data_dir.join("daemon.log"))
+            .map(Stdio::from)
+            .unwrap_or_else(|_| Stdio::null());
+        command.stderr(stderr_cfg);
+
+        if let Some(ctx) = launch_ctx {
+            command
+                .arg("--launch-session-id")
+                .arg(&ctx.launch_session_id);
+            if let Some(reason) = ctx.abnormal_exit_reason {
+                command.arg("--abnormal-exit-reason").arg(reason);
+            }
+            if let Some(prev_id) = ctx.previous_session_id.as_deref() {
+                command.arg("--previous-session-id").arg(prev_id);
+            }
+            if let Some(prev_started_at) = ctx.previous_started_at {
+                command
+                    .arg("--previous-session-started-at")
+                    .arg(prev_started_at.to_string());
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // CREATE_NO_WINDOW (0x08000000) | CREATE_NEW_PROCESS_GROUP (0x00000200)
+            command.creation_flags(0x08000000 | 0x00000200);
+        }
+
+        let mut child = command.spawn().map_err(|_| start_error())?;
+        let spawned_pid = child.id();
+
+        let deadline = Instant::now() + Duration::from_secs(12);
+        let mut connected = None;
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = child.try_wait() {
+                if let Some(detail) = read_daemon_startup_error(&data_dir) {
+                    return Err(detail);
+                }
+                return Err(start_error().into());
+            }
+            if let Some(manifest) = read_daemon_manifest(&data_dir) {
+                if manifest.pid == spawned_pid
+                    && manifest.protocol_version == DAEMON_PROTOCOL_VERSION
+                {
+                    if let Some(port) = manifest.port {
+                        if let Ok(reader) = connect_and_handshake_daemon_tcp(
+                            port,
+                            &manifest.token,
+                            "host",
+                            host_info.clone(),
+                        ) {
+                            connected = Some(reader);
+                            break;
+                        }
+                    }
+                }
+            }
+            thread::sleep(Duration::from_millis(40));
+        }
+
+        let Some(reader) = connected else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(start_error().into());
+        };
+
+        let _ = thread::Builder::new()
+            .name("keyline-daemon-reaper".into())
+            .spawn(move || {
+                let _ = child.wait();
+            });
+
+        Self::from_tcp_stream(app, spawned_pid, reader)
+    }
+
+    fn from_tcp_stream(
+        app: &AppHandle,
+        daemon_pid: u32,
+        mut reader_buf: BufReader<TcpStream>,
+    ) -> Result<Self, String> {
+        let stream = reader_buf.get_ref();
+        let mut write_stream = stream.try_clone().map_err(|_| start_error())?;
+        let shutdown_handle = stream.try_clone().map_err(|_| start_error())?;
         let (input, frames) = bounded::<Vec<u8>>(RPC_WRITE_QUEUE_CAPACITY);
         let (stop, stopped) = bounded::<()>(1);
-        let mut worker = Self {
-            child,
+        let worker = Self {
+            daemon_pid,
+            socket_shutdown: Some(shutdown_handle),
             client: Arc::new(Client {
                 app: app.clone(),
                 input,
@@ -1396,8 +1701,7 @@ impl Worker {
                 tool_count: AtomicUsize::new(0),
             }),
         };
-        let stdout = worker.child.stdout.take().ok_or_else(start_error)?;
-        let mut stdin = worker.child.stdin.take().ok_or_else(start_error)?;
+
         let writer = worker.client.clone();
         thread::Builder::new()
             .name("keyline-agent-write".into())
@@ -1407,23 +1711,24 @@ impl Worker {
                         recv(stopped) -> _ => break,
                         recv(frames) -> frame => {
                             let Ok(frame) = frame else { break };
-                            if !writer.is_live() || stdin.write_all(&frame).is_err() {
+                            if !writer.is_live() || write_stream.write_all(&frame).is_err() {
                                 break;
                             }
                         }
                     }
                 }
+                let _ = write_stream.shutdown(Shutdown::Both);
                 writer.disconnect(true);
             })
             .map_err(|_| start_error())?;
+
         let reader = worker.client.clone();
         thread::Builder::new()
             .name("keyline-agent-read".into())
             .spawn(move || {
-                let mut stdout = BufReader::new(stdout);
                 while reader.is_live() {
                     let mut line = Vec::new();
-                    let valid_size = stdout
+                    let valid_size = reader_buf
                         .by_ref()
                         .take((MAX_RPC_LINE + 1) as u64)
                         .read_until(b'\n', &mut line)
@@ -1441,6 +1746,7 @@ impl Worker {
                 reader.disconnect(true);
             })
             .map_err(|_| start_error())?;
+
         Ok(worker)
     }
 }
@@ -1449,8 +1755,9 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.client.disconnect(false);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(stream) = self.socket_shutdown.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 }
 
@@ -1538,6 +1845,43 @@ impl Client {
                 let _ = reply.try_send(result);
             }
             return true;
+        }
+        if let Some(event_name) = frame.get("event").and_then(Value::as_str).map(str::to_owned) {
+            if frame.get("route").is_some_and(Value::is_object) {
+                let route = frame["route"].take();
+                let payload = frame["payload"].take();
+                let visible_only = route
+                    .get("visibleOnly")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if let Some(targets) = route.get("targets").and_then(Value::as_array) {
+                    let is_visible = |label: &str| {
+                        self.app
+                            .get_webview_window(label)
+                            .is_some_and(|win| win.is_visible().unwrap_or(false))
+                    };
+                    for target in targets.iter().filter_map(Value::as_str) {
+                        if target == "*" {
+                            for label in self.app.webview_windows().keys() {
+                                if !visible_only || is_visible(label) {
+                                    let _ = self.app.emit_to(label.as_str(), &event_name, payload.clone());
+                                }
+                            }
+                        } else if target == "pinned-tool-*" {
+                            for label in self.app.webview_windows().keys() {
+                                if crate::launcher::pinned::is_pinned_label(label)
+                                    && (!visible_only || is_visible(label))
+                                {
+                                    let _ = self.app.emit_to(label.as_str(), &event_name, payload.clone());
+                                }
+                            }
+                        } else if !visible_only || is_visible(target) {
+                            let _ = self.app.emit_to(target, &event_name, payload.clone());
+                        }
+                    }
+                    return true;
+                }
+            }
         }
         if frame.get("event").and_then(Value::as_str) == Some("agent-delta") {
             let payload = frame["payload"].take();
@@ -1670,6 +2014,7 @@ impl Client {
             Some("cloud-state-update") => Some("cloud-state-update"),
             Some("plugin-event") => Some("plugin-event"),
             Some("plugin-capabilities-changed") => Some("plugin-capabilities-changed"),
+            Some("learning-receipt") => Some("learning-receipt"),
             _ => None,
         };
         if let Some(event_name) = update_event_name {
@@ -1994,6 +2339,109 @@ impl Client {
             }
             return;
         }
+        if matches!(
+            method.as_str(),
+            "ota.host_info"
+                | "ota.stage_bundle"
+                | "ota.apply_update"
+                | "ota.set_channel"
+                | "ota.rollback_to_embedded"
+        ) {
+            let client = self.clone();
+            let backup_id = id.clone();
+            if thread::Builder::new()
+                .name("keyline-ota-host".into())
+                .spawn(move || {
+                    let ota = client.app.state::<crate::ota::HotUiAssetState>();
+                    let result: Reply = match method.as_str() {
+                        "ota.host_info" => serde_json::to_value(ota.host_runtime_info())
+                            .map_err(|e| e.to_string()),
+                        "ota.stage_bundle" => {
+                            let res = ota.stage_verified_bundle(args);
+                            if res.is_ok() {
+                                let _ = client
+                                    .app
+                                    .emit("ota-state-changed", ota.host_runtime_info());
+                            }
+                            res
+                        }
+                        "ota.set_channel" => {
+                            let channel = args
+                                .get("channel")
+                                .and_then(Value::as_str)
+                                .unwrap_or("stable");
+                            ota.set_channel(channel).and_then(|info| {
+                                let _ = client.app.emit("ota-state-changed", &info);
+                                serde_json::to_value(info).map_err(|e| e.to_string())
+                            })
+                        }
+                        "ota.rollback_to_embedded" => {
+                            ota.rollback_all_to_embedded().and_then(|info| {
+                                crate::ota::reload_all_ui_webviews(&client.app);
+                                let _ = client.app.emit("ota-state-changed", &info);
+                                serde_json::to_value(info).map_err(|e| e.to_string())
+                            })
+                        }
+                        "ota.apply_update" => {
+                            let has_pending_runtime = ota.has_pending_runtime();
+                            if !has_pending_runtime {
+                                match ota.activate_pending_ui_live() {
+                                    Ok(Some(trial_ver)) => {
+                                        crate::ota::arm_ui_boot_watchdog(&client.app, trial_ver);
+                                        crate::ota::reload_all_ui_webviews(&client.app);
+                                        let info = ota.host_runtime_info();
+                                        let _ = client.app.emit("ota-state-changed", &info);
+                                        Ok(json!({
+                                            "ok": true,
+                                            "mode": "ui_only",
+                                            "info": info,
+                                        }))
+                                    }
+                                    Ok(None) => Err("当前没有待生效的界面热更包。".into()),
+                                    Err(err) => Err(err),
+                                }
+                            } else {
+                                match ota.promote_pending_runtime() {
+                                    Ok(Some(rt_record)) => {
+                                        let ui_trial = ota.activate_pending_ui_live().ok().flatten();
+                                        let app_clone = client.app.clone();
+                                        let _ = thread::Builder::new()
+                                            .name("keyline-ota-runtime-swap".into())
+                                            .spawn(move || {
+                                                thread::sleep(Duration::from_millis(80));
+                                                let _ = app_clone
+                                                    .state::<AgentState>()
+                                                    .hot_restart_worker(&app_clone);
+                                                if let Some(ui_ver) = ui_trial {
+                                                    crate::ota::arm_ui_boot_watchdog(&app_clone, ui_ver);
+                                                    crate::ota::reload_all_ui_webviews(&app_clone);
+                                                }
+                                                let info = app_clone
+                                                    .state::<crate::ota::HotUiAssetState>()
+                                                    .host_runtime_info();
+                                                let _ = app_clone.emit("ota-state-changed", &info);
+                                            });
+                                        Ok(json!({
+                                            "ok": true,
+                                            "mode": "runtime_swap",
+                                            "runtimeVersion": rt_record.version,
+                                        }))
+                                    }
+                                    Ok(None) => Err("当前没有待生效的后台热更包。".into()),
+                                    Err(err) => Err(err),
+                                }
+                            }
+                        }
+                        _ => Err("未知 OTA 宿主操作。".into()),
+                    };
+                    client.finish_host_call(id, result);
+                })
+                .is_err()
+            {
+                self.finish_host_call(backup_id, Err("无法执行 OTA 宿主操作。".into()));
+            }
+            return;
+        }
         if matches!(method.as_str(), "app.request_exit" | "app.apply_staged_update") {
             let client = self.clone();
             let backup_id = id.clone();
@@ -2187,541 +2635,48 @@ fn launcher_only(window: &WebviewWindow) -> Result<AppHandle, String> {
     Ok(window.app_handle().clone())
 }
 
-const WORKSPACE_RPC_METHODS: &[&str] = &[
-    "runtime_providers_list",
-    "runtime_provider_upsert",
-    "runtime_provider_delete",
-    "runtime_engine_remove",
-    "runtime_engine_reset",
-    "runtime_engine_restore",
-    "runtime_slot_create",
-    "runtime_slot_update",
-    "runtime_slot_delete",
-    "runtime_slot_clear_cooldown",
-    "runtime_pool_settings_get",
-    "runtime_pool_settings_update",
-    "runtime_probe",
-    "runtime_setup_path",
-    "runtime_discover",
-    "runtime_check_updates",
-    "runtime_auth_status",
-    "runtime_quota_status",
-    "runtime_install_start",
-    "runtime_install_status",
-    "runtime_install_list",
-    "runtime_install_cancel",
-    "runtime_login_start",
-    "runtime_login_status",
-    "runtime_login_cancel",
-    "runtime_logout",
-    "runtime_terminal_login_command",
-    "runtime_models",
-    "runtime_keyline_model_set",
-    "agents_list",
-    "agent_get",
-    "agent_workspace_info",
-    "workspace_fs_places",
-    "workspace_files_list",
-    "workspace_files_search",
-    "workspace_file_read",
-    "workspace_file_write",
-    "workspace_fs_create",
-    "workspace_fs_rename",
-    "agent_upsert",
-    "agent_archive",
-    "agents_reorder",
-    "skills_list",
-    "skills_reload",
-    "skills_discover_local",
-    "skills_remote_browse",
-    "skill_install_remote",
-    "skills_check_updates",
-    "skill_sync_upstream",
-    "skills_sync_all_upstream",
-    "skill_set_enabled",
-    "skill_import",
-    "skill_import_dir",
-    "skill_scaffold",
-    "skill_upsert",
-    "skill_read_file",
-    "skill_write_file",
-    "skill_delete_file",
-    "skill_resolve_dir",
-    "skill_remove",
-    "mcp_servers_list",
-    "mcp_server_upsert",
-    "mcp_server_delete",
-    "mcp_server_test",
-    "usage_summary",
-    "usage_analytics_summary",
-    "subtask_reassign",
-    "subtask_skip",
-    "subtask_add",
-    "matter_ledger_patch",
-    "matter_ledger_reconcile",
-    "endpoints_list",
-    "endpoint_upsert",
-    "endpoint_toggle",
-    "endpoint_delete",
-    "endpoint_sync_now",
-    "connector_platforms_list",
-    "connector_provider_ui_list",
-    "plugins_list",
-    "plugin_capability_list",
-    "plugin_capability_dismiss_reminders",
-    "plugin_capability_skill",
-    "plugin_capability_grant",
-    "plugin_capability_invoke",
-    "plugin_capability_decide",
-    "plugin_capability_refresh",
-    "plugin_capability_open",
-    "plugin_capability_reference",
-    "plugin_capability_auth",
-    "plugin_capability_subscription",
-    "plugin_capability_flow_status",
-    "plugin_capability_flow_upsert",
-    "feishu_oauth_begin",
-    "feishu_oauth_poll",
-    "plugin_inspect",
-    "plugin_import",
-    "plugin_toggle",
-    "plugin_uninstall",
-    "plugin_sidecar_install",
-    "plugin_sidecar_status",
-    "plugin_sidecar_install_cancel",
-    "plugin_sidecar_install_list",
-    "plugin_project_settings_list",
-    "plugin_project_settings_set",
-    "plugin_workspace_contributions",
-    "plugin_panel_html",
-    "plugin_island_snapshot",
-    "plugin_island_refresh",
-    "plugin_island_action",
-    "plugin_island_widget_html",
-    "plugin_readme",
-    "plugin_micro_tool_html",
-    "host_locale_set",
-    "plugin_rpc",
-    "plugin_action_invoke",
-    "execution_backends_list",
-    "execution_backend_binding_get",
-    "execution_backend_binding_set",
-    "execution_backend_probe",
-    "execution_backend_port_forward",
-    "github_status",
-    "github_repos_list",
-    "github_gh_cli_inspect",
-    "github_gh_cli_import",
-    "connectors_list",
-    "connector_upsert",
-    "connector_toggle",
-    "connector_delete",
-    "connector_test",
-    "connector_qr_begin",
-    "connector_qr_image",
-    "connector_qr_poll",
-    "connector_qr_cancel",
-    "connector_sync_now",
-    "connector_sync_chats",
-    "connector_send_to_channel",
-    "connector_system_wake",
-    "connector_channels_list",
-    "connector_events_list",
-    "connector_digest_now",
-    "connector_channel_history_search",
-    "channels_list",
-    "channel_get",
-    "channel_create",
-    "channel_update",
-    "channel_mark_viewed",
-    "channel_members_set",
-    "channel_sessions_list",
-    "channel_session_upsert",
-    "channel_session_reset",
-    "mailbox_send",
-    "mailbox_list",
-    "mailbox_mark_read",
-    "task_dependency_add",
-    "task_dependency_remove",
-    "task_dependencies_list",
-    "task_review_create",
-    "task_review_decide",
-    "task_review_submit",
-    "task_reviews_list",
-    "approval_create",
-    "approval_resolve",
-    "approvals_list",
-    "working_routines_list",
-    "working_routine_upsert",
-    "working_routine_delete",
-    "run_logs",
-    "run_trace",
-    "run_tool_image_resolve",
-    "run_tool_image_read",
-    "channel_workspace_bundle",
-    "quick_actions_list",
-    "quick_action_upsert",
-    "quick_action_set_project",
-    "quick_action_delete",
-    "launcher_pins_get",
-    "launcher_pins_set",
-    "activity_feed",
-    "agent_set_extensions",
-    "agent_set_secretary",
-    "secretary_topic_create",
-    "matter_list",
-    "matter_xray",
-    "matter_navigation",
-    "matter_usage",
-    "async_command_status",
-    "async_command_cancel",
-    "wakeup_watch_list",
-    "wakeup_watch_check_now",
-    "wakeup_watch_trigger_now",
-    "wakeup_watch_cancel",
-    "wakeup_watch_signal",
-    "matter_create",
-    "matter_rename",
-    "matter_set_project",
-    "matter_set_owner",
-    "matter_set_safety_mode",
-    "matter_set_reasoning_effort",
-    "matter_instruct",
-    "matter_prioritize_followup",
-    "matter_cancel_followup",
-    "matter_stop_turn",
-    "matter_mark_viewed",
-    "matter_set_disposition",
-    "matter_retry_with_runtime",
-    "matter_distill_draft",
-    "matter_delete",
-    "projects_list",
-    "project_upsert",
-    "project_bootstrap_task",
-    "projects_reorder",
-    "project_wiki_tree",
-    "project_wiki_read",
-    "project_wiki_write",
-    "project_wiki_save_file",
-    "project_wiki_mkdir",
-    "project_wiki_rename",
-    "project_wiki_delete",
-    "project_wiki_promote_doc",
-    "project_wiki_history",
-    "project_wiki_diff",
-    "project_wiki_rollback",
-    "project_wiki_rollback_matter",
-    "project_wiki_rollback_revisions",
-    "project_wiki_audit",
-    "project_wiki_garden",
-    "project_wiki_resolve_proposal",
-    "project_wiki_set_protection",
-    "project_set_archived",
-    "project_delete",
-    "all_tasks_list",
-    "tools_list",
-    "tool_upsert",
-    "tool_set_enabled",
-    "tool_set_launcher",
-    "tool_set_project",
-    "tool_set_scope",
-    "tool_delete",
-    "tools_sync_builtins",
-    "tool_inspect_import",
-    "tool_import_package",
-    "tool_import_ktool",
-    "tool_export_package",
-    "tool_data_info",
-    "tool_data_clear",
-    "tool_data_resolve_dir",
-    "tool_source_resolve_dir",
-    "tool_run",
-    "tool_embed_get",
-    "tool_extract_table",
-    "tool_a2ui_init",
-    "tool_a2ui_action",
-    "tool_a2ui_close",
-    "tool_record_human_run",
-    "doc_list",
-    "doc_get",
-    "doc_upsert",
-    "doc_revisions",
-    "doc_set_status",
-    "doc_delete",
-    "inbox_list",
-    "inbox_dismiss",
-    "organizations_list",
-    "organization_upsert",
-    "organization_delete",
-    "organization_set_active",
-    "schedule_create",
-    "schedule_update",
-    "schedule_set_enabled",
-    "schedule_delete",
-    "schedule_run_now",
-    "schedule_history",
-    "automation_tasks_list",
-    "automation_delivery_get",
-    "automation_delivery_retry",
-    "automation_delivery_confirm",
-    "memory_list",
-    "memory_update",
-    "memory_delete",
-    "partner_architect_draft",
-    "partner_creation_start",
-    "partner_creation_action",
-    "partner_sandbox_test",
-    "matter_workspace_diff",
-    "matter_workspace_apply",
-    "matter_workspace_discard",
-    "matter_set_workspace_path",
-    "matter_workspace_delivery_profile",
-    "matter_workspace_create_pr",
-    "matter_workspace_ci_checks",
-    "matter_workspace_undo_list",
-    "matter_workspace_undo_restore",
-    "channel_rewind_to_run",
-    "context_quick_run",
-    "context_quick_abort",
-    "quick_action_routing_get",
-    "quick_action_routing_update",
-    "remote_approval_settings_get",
-    "remote_approval_settings_update",
-    "workspace_fulltext_search",
-    "workspace_backup_export",
-    "first_use_account",
-    "first_use_begin",
-    "workspace_backup_inspect",
-    "workspace_backup_restore",
-    "workspace_backup_export_v2",
-    "workspace_backup_inspect_v2",
-    "workspace_backup_restore_v2",
-    "workspace_snapshots_list",
-    "workspace_snapshot_create",
-    "workspace_snapshot_restore",
-    "workspace_snapshot_delete",
-    "workspace_sync_config_get",
-    "workspace_sync_config_update",
-    "workspace_sync_run",
-    "workspace_sync_detect_providers",
-    "workspace_sync_test_connection",
-    "workspace_sync_secret_set",
-    "workspace_sync_secret_clear",
-    "workspace_sync_ownership_list",
-    "workspace_sync_claim_owner",
-    "workspace_sync_conflicts_list",
-    "workspace_sync_conflict_resolve",
-    "cloud_status_get",
-    "cloud_remote_workspace",
-    "cloud_remote_watch",
-    "cloud_projection_set",
-    "cloud_entitlements_get",
-    "cloud_media_catalog_get",
-    "cloud_server_url_set",
-    "cloud_auth_send_code",
-    "cloud_auth_verify_code",
-    "cloud_auth_oauth_start",
-    "cloud_auth_oauth_complete",
-    "cloud_auth_logout",
-    "cloud_devices_refresh",
-    "cloud_device_remark",
-    "cloud_device_kick",
-    "cloud_workstation_dispatch",
-    "cloud_workstation_stop",
-    "cloud_approval_resolve",
-    "cloud_engine_consistency",
-    "team_list",
-    "team_create",
-    "team_join",
-    "personal_files",
-    "personal_file_upload",
-    "personal_file_download",
-    "personal_file_remove",
-    "personal_file_share",
-    "personal_resources",
-    "personal_resource_download",
-    "personal_resource_remove",
-    "personal_resource_share",
-    "personal_resource_unshare",
-    "share_view_inspect_conversation",
-    "share_view_preflight_tool",
-    "share_view_preflight_conversation",
-    "share_view_publish",
-    "share_view_list_mine",
-    "share_view_update",
-    "share_view_rotate_token",
-    "share_view_delete",
-    "space_share_views_list",
-    "space_share_view_pin",
-    "space_share_view_revoke",
-    "team_files",
-    "team_file_upload",
-    "team_file_download",
-    "team_file_remove",
-    "space_sync_memberships",
-    "space_bind_cloud",
-    "space_detail_get",
-    "space_update_remote",
-    "space_members_list",
-    "space_member_update_role",
-    "space_member_remove",
-    "space_leave",
-    "space_delete_remote",
-    "space_invites_list",
-    "space_invite_create",
-    "space_invite_revoke",
-    "space_invite_preview",
-    "space_invite_accept",
-    "proactive_help",
-    "proactive_revision",
-    "schedule_revision",
-    "trigger_revision",
-    "proactive_settings",
-    "proactive_tool",
-    "proactive_draft_save",
-    "proactive_draft_preview",
-    "work_history_scope",
-    "work_history_search",
-    "work_history_get",
-    "work_history_read",
-    "work_history_document",
-    "work_history_save",
-    "recommendation_catalog",
-    "official_kit_archive",
-    "marketplace_catalog_list",
-    "marketplace_template_detail",
-    "marketplace_mine_list",
-    "marketplace_installed_list",
-    "marketplace_check_updates",
-    "marketplace_preflight_pack",
-    "marketplace_export_kpack",
-    "marketplace_publish",
-    "marketplace_update_published",
-    "marketplace_delete_published",
-    "marketplace_toggle_star",
-    "marketplace_report",
-    "marketplace_inspect_template",
-    "marketplace_install_remix",
-    "audit_trail_list",
-    "audit_trail_summary",
-    "audit_trail_export",
-    "audit_trail_clear",
-    "os_sandbox_settings_get",
-    "os_sandbox_settings_update",
-    "mcp_elicitation_grants_list",
-    "mcp_elicitation_grant_revoke",
-    "mcp_elicitation_grants_clear",
-    "runtime_command_grants_list",
-    "runtime_command_grant_revoke",
-    "runtime_command_grants_clear",
-    "adaptive_approval_policy_get",
-    "adaptive_approval_policy_set_mode",
-    "adaptive_approval_rule_update",
-    "adaptive_approval_rule_delete",
-    "adaptive_approval_policy_clear",
-    "adaptive_approval_tighten_from_audit",
-    "adaptive_approval_policy_curate_now",
-    "system_assistant_settings_get",
-    "system_assistant_settings_update",
-    "micro_tool_draft",
-    "micro_tool_test",
-    "micro_tool_publish",
-    "tool_chain_run",
-    "memory_audit_conflicts",
-    "memory_consolidate",
-    "matter_extract_wiki_adr",
-    "matter_get_trace_for_distill",
-    "automation_insights_get",
-    "watcher_list",
-    "watcher_create",
-    "watcher_update",
-    "watcher_set_enabled",
-    "watcher_delete",
-    "watcher_scan_now",
-    "github_watchers_list",
-    "github_watcher_create",
-    "github_watcher_update",
-    "github_watcher_set_enabled",
-    "github_watcher_delete",
-    "github_watcher_poll_now",
-    "automation_draft_from_text",
-    "automation_apply_draft",
-    "automation_webhook_trigger",
-    "feishu_bitable_inspect",
-    "feishu_bitable_records",
-    "feishu_bitable_update_record",
-    "feishu_bitable_create_record",
-    "feishu_doc_comment",
-    "signal_flows_list",
-    "signal_flow_upsert",
-    "signal_flow_delivery_save",
-    "signal_flow_delivery_confirm_approval",
-    "signal_flow_delivery_inspect",
-    "signal_flow_delivery_maintenance_policy",
-    "signal_flow_delivery_retry",
-    "signal_flow_set_enabled",
-    "signal_flow_delete",
-    "signal_flow_poll_now",
-    "signal_flow_dry_run",
-    "signal_flow_runs_list",
-    "signal_flow_entities_list",
-    "signal_flow_entity_set_status",
-    "signal_flow_entity_reset",
-    "signal_flow_settings_get",
-    "signal_flow_settings_update",
-    "staged_actions_list",
-    "staged_action_create",
-    "staged_action_update",
-    "staged_action_cancel",
-    "staged_action_execute",
-    "staged_actions_execute_batch",
-    "browser_status",
-    "browser_tab_create",
-    "browser_tab_reopen",
-    "browser_tab_activate",
-    "browser_tab_keep",
-    "workbench_reference_create",
-    "browser_reference_create",
-    "browser_tab_navigate",
-    "browser_tab_close",
-    "browser_tabs_close_scope",
-    "browser_tabs_close_all",
-    "browser_takeover_begin",
-    "browser_takeover_resume",
-    "browser_visible_tab",
-    "browser_capture_view",
-    "browser_extract_context",
-    "browser_element_picker_start",
-    "browser_element_picker_poll",
-    "browser_element_picker_stop",
-    "browser_watch_page",
-    "browser_record_start",
-    "browser_record_stop",
-    "browser_export_recorded_playbook",
-    "web_watcher_list",
-    "web_watcher_create",
-    "web_watcher_update",
-    "web_watcher_set_enabled",
-    "web_watcher_delete",
-    "web_watcher_poll_now",
-    "apple_ecosystem_status",
-    "apple_calendar_events",
-    "apple_calendar_create",
-    "apple_reminders_list",
-    "apple_reminders_create",
-    "apple_mail_search",
-    "app_update_check",
-    "app_diagnostics_export",
-    "cli_bridge_status",
-    "abnormal_exit_recovery_get",
-    "abnormal_exit_recovery_resume",
-    "abnormal_exit_recovery_dismiss",
-    "runtime_work_status",
-    "update_state_get",
-    "staged_update_dismiss",
-    "update_set_drain_mode",
-    "update_apply_now",
+// Internal Rust-to-Daemon control RPCs that WebView windows may never invoke directly.
+const INTERNAL_ONLY_RPC_METHODS: &[&str] = &[
+    "daemon_ping",
+    "daemon_shutdown",
+    "background_tick",
+    "browser_native_event",
+    "request_lookup",
+    "background_request_lookup",
+    "tool_source_from_picker",
+    "artifact_path",
 ];
+
+fn is_valid_workspace_rpc_method(method: &str) -> bool {
+    let bytes = method.as_bytes();
+    if !(2..=96).contains(&bytes.len()) {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    if !bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+    {
+        return false;
+    }
+    !INTERNAL_ONLY_RPC_METHODS.contains(&method)
+}
+
+fn normalize_caller_role(label: &str) -> Option<&'static str> {
+    match label {
+        crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL => Some("workspace"),
+        "launcher" => Some("launcher"),
+        "settings" => Some("settings"),
+        crate::launcher::SCREENSHOT_WINDOW_LABEL => Some("screenshot"),
+        crate::launcher::DESKTOP_PET_WINDOW_LABEL => Some("pet"),
+        crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL => Some("island"),
+        "context" => Some("context"),
+        other if crate::launcher::pinned::is_pinned_label(other) => Some("pinned-tool"),
+        _ => None,
+    }
+}
 
 fn extract_quick_context_media(snapshot: &ContextSnapshot) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
     const MAX_QUICK_IMAGES: usize = 4;
@@ -2837,76 +2792,6 @@ fn settings_receives_plugin_event(event: &str) -> bool {
     matches!(event, "plugin-event" | "plugin-capabilities-changed")
 }
 
-fn is_allowed_workspace_rpc_window(label: &str, method: &str) -> bool {
-    if method.starts_with("signal_flow_delivery_")
-        || matches!(method, "cloud_remote_workspace" | "cloud_remote_watch" | "workbench_reference_create")
-    {
-        return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL;
-    }
-    if method.starts_with("proactive_") || matches!(method, "schedule_revision" | "trigger_revision") {
-        return label == crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-            || (label == "settings" && method == "proactive_settings");
-    }
-    matches!(
-        label,
-        "launcher"
-            | "settings"
-            | crate::launcher::SCREENSHOT_WINDOW_LABEL
-            | crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL
-            | crate::launcher::DESKTOP_PET_WINDOW_LABEL
-            | crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL
-    ) || (label == "context"
-        && matches!(
-            method,
-            "channels_list"
-                | "agents_list"
-                | "organizations_list"
-                | "quick_actions_list"
-                | "quick_action_routing_get"
-                | "context_quick_run"
-                | "context_quick_abort"
-                | "matter_create"
-                | "work_history_search"
-                | "work_history_get"
-                | "work_history_document"
-                | "work_history_read"
-                | "tool_extract_table"
-                | "recommendation_catalog"
-                | "tools_list"
-                | "tool_run"
-        ))
-        || (crate::launcher::pinned::is_pinned_label(label)
-            && matches!(
-                method,
-                "tools_list"
-                    | "tool_run"
-                    | "work_history_scope"
-                    | "work_history_search"
-                    | "work_history_get"
-                    | "work_history_read"
-                    | "work_history_save"
-                    | "tool_embed_get"
-                    | "tool_extract_table"
-                    | "tool_a2ui_init"
-                    | "tool_a2ui_action"
-                    | "tool_a2ui_close"
-                    | "tool_record_human_run"
-                    | "tool_set_launcher"
-                    | "tool_export_package"
-                    | "tool_data_info"
-                    | "plugin_micro_tool_html"
-                    | "plugin_rpc"
-                    | "cloud_status_get"
-                    | "team_list"
-                    | "share_view_preflight_tool"
-                    | "share_view_publish"
-                    | "share_view_list_mine"
-                    | "share_view_update"
-                    | "share_view_rotate_token"
-                    | "share_view_delete"
-            ))
-}
-
 // Only return the active workspace's fields needed for desktop matching.
 fn context_project_choices(mut projects: Value, org_id: &str) -> Value {
     let Some(items) = projects.as_array_mut() else {
@@ -2941,24 +2826,22 @@ pub(crate) async fn agent_workspace_rpc(
     window: WebviewWindow,
     method: String,
     args: Option<Value>,
+    timeout_class: Option<String>,
+    stage_attachments: Option<bool>,
 ) -> Reply {
-    let label = window.label();
-    let allowed_window = is_allowed_workspace_rpc_window(label, method.as_str());
-    if !allowed_window {
+    let label = window.label().to_owned();
+    let Some(caller_role) = normalize_caller_role(label.as_str()) else {
         return Err(crate::i18n::tr(
             "当前窗口无权调用工作台接口。",
             "This window does not have permission to invoke Workspace APIs.",
         )
         .into());
-    }
-    let Some(&static_method) = WORKSPACE_RPC_METHODS
-        .iter()
-        .find(|&&candidate| candidate == method)
-    else {
+    };
+    if !is_valid_workspace_rpc_method(method.as_str()) {
         return Err(
             crate::i18n::tr("不支持的工作台方法。", "Unsupported Workspace method.").into(),
         );
-    };
+    }
     let mut payload = args.unwrap_or_else(|| json!({}));
     if !payload.is_object() {
         return Err(crate::i18n::tr(
@@ -2967,9 +2850,21 @@ pub(crate) async fn agent_workspace_rpc(
         )
         .into());
     }
-    if label == "context" && static_method == "quick_action_routing_get" {
+    let caller_meta = json!({
+        "callerRole": caller_role,
+        "callerWindow": label,
+    });
+    let timeout_override = timeout_from_class(timeout_class.as_deref());
+    if caller_role == "context" && method == "quick_action_routing_get" {
         let app = window.app_handle();
-        let mut routing = invoke(app.clone(), static_method, json!({})).await?;
+        let mut routing = invoke_with_options(
+            app.clone(),
+            method.clone(),
+            json!({}),
+            Some(caller_meta),
+            timeout_override,
+        )
+        .await?;
         if let Some(org_id) = routing.get("orgId").and_then(Value::as_str) {
             let projects = invoke(app.clone(), "projects_list", json!({ "orgId": org_id }))
                 .await
@@ -2978,7 +2873,7 @@ pub(crate) async fn agent_workspace_rpc(
         }
         return Ok(routing);
     }
-    if label == "context" && static_method == "matter_create" {
+    if caller_role == "context" && method == "matter_create" {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
             if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
                 window
@@ -2988,7 +2883,7 @@ pub(crate) async fn agent_workspace_rpc(
             }
         }
     }
-    if label == "context" && static_method == "context_quick_run" {
+    if caller_role == "context" && method == "context_quick_run" {
         if let Some(ctx_id) = payload.get("contextId").and_then(Value::as_str) {
             if let Some(snapshot) = crate::launcher::active_context_for_id(&window, ctx_id) {
                 let (ctx_images, ctx_files, ctx_folders) = extract_quick_context_media(&snapshot);
@@ -3006,7 +2901,9 @@ pub(crate) async fn agent_workspace_rpc(
     }
     let mut draft_attachments: Vec<DraftAttachment> = Vec::new();
     let mut staged_attachments: Vec<PreparedAttachment> = Vec::new();
-    if matches!(static_method, "matter_create" | "matter_instruct") {
+    let should_stage = stage_attachments.unwrap_or(false)
+        || matches!(method.as_str(), "matter_create" | "matter_instruct");
+    if should_stage {
         if let Some(raw_attachments) = payload.get("attachments").cloned() {
             if !raw_attachments.is_null() {
                 draft_attachments = serde_json::from_value(raw_attachments).map_err(|_| {
@@ -3032,27 +2929,32 @@ pub(crate) async fn agent_workspace_rpc(
             }
         }
     }
-    let result = invoke(window.app_handle().clone(), static_method, payload).await;
-    if static_method == "matter_stop_turn" {
-        if let Ok(ref value) = result {
-            if let Some(ids) = value.get("stoppedRunIds").and_then(Value::as_array) {
-                let app = window.app_handle().clone();
-                let valid_ids: Vec<String> = ids
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .filter(|id| valid_id(id))
-                    .map(str::to_owned)
-                    .collect();
-                if !valid_ids.is_empty() {
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        if let Ok(client) = app.state::<AgentState>().client(&app) {
-                            for id in valid_ids {
-                                client.mark_stopped(&id);
-                            }
+    let result = invoke_with_options(
+        window.app_handle().clone(),
+        method,
+        payload,
+        Some(caller_meta),
+        timeout_override,
+    )
+    .await;
+    if let Ok(ref value) = result {
+        if let Some(ids) = value.get("stoppedRunIds").and_then(Value::as_array) {
+            let app = window.app_handle().clone();
+            let valid_ids: Vec<String> = ids
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| valid_id(id))
+                .map(str::to_owned)
+                .collect();
+            if !valid_ids.is_empty() {
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if let Ok(client) = app.state::<AgentState>().client(&app) {
+                        for id in valid_ids {
+                            client.mark_stopped(&id);
                         }
-                    })
-                    .await;
-                }
+                    }
+                })
+                .await;
             }
         }
     }
@@ -3679,6 +3581,21 @@ async fn invoke(app: AppHandle, method: &'static str, args: Value) -> Reply {
         .map_err(|_| worker_error())?
 }
 
+async fn invoke_with_options(
+    app: AppHandle,
+    method: String,
+    args: Value,
+    meta: Option<Value>,
+    timeout_override: Option<Duration>,
+) -> Reply {
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<AgentState>()
+            .call_with_options(&app, &method, args, meta, timeout_override)
+    })
+    .await
+    .map_err(|_| worker_error())?
+}
+
 #[tauri::command]
 pub(crate) async fn agent_snapshot(
     window: WebviewWindow,
@@ -3833,8 +3750,10 @@ pub(crate) async fn tool_pick_data_source(
     tool_id: String,
     kind: String,
 ) -> Reply {
-    if !is_allowed_workspace_rpc_window(window.label(), "tool_a2ui_action")
-        || !matches!(kind.as_str(), "file" | "folder")
+    if !matches!(
+        normalize_caller_role(window.label()),
+        Some("workspace" | "launcher" | "settings" | "screenshot" | "pet" | "island" | "pinned-tool")
+    ) || !matches!(kind.as_str(), "file" | "folder")
     {
         return Err("当前窗口不能选择报表来源。".into());
     }
@@ -4177,42 +4096,20 @@ pub(crate) async fn agent_send(window: WebviewWindow, request: SendRequest) -> R
             return Ok(previous);
         }
         let attachments = agent.stage_attachments(&app, &request.attachments)?;
-        let mut args = json!({
-            "requestId": request.request_id,
-            "text": request.text,
-            "attachments": attachments,
-        });
+        let mut args_map = request.extra;
+        args_map.insert("requestId".into(), json!(request.request_id));
+        args_map.insert("text".into(), json!(request.text));
+        args_map.insert("attachments".into(), json!(attachments));
         if let Some(reply_to) = request.reply_to {
-            args["replyTo"] = json!(reply_to);
+            args_map.insert("replyTo".into(), json!(reply_to));
         }
         if let Some(task_id) = request.task_id {
-            args["taskId"] = json!(task_id);
+            args_map.insert("taskId".into(), json!(task_id));
         }
         if let Some(topic_anchor_id) = request.topic_anchor_id {
-            args["topicAnchorId"] = json!(topic_anchor_id);
+            args_map.insert("topicAnchorId".into(), json!(topic_anchor_id));
         }
-        if let Some(channel_id) = request.channel_id {
-            args["channelId"] = json!(channel_id);
-        }
-        if let Some(agent_id) = request.agent_id {
-            args["agentId"] = json!(agent_id);
-        }
-        if !request.mentions.is_empty() {
-            args["mentions"] = json!(request.mentions);
-        }
-        if let Some(execution_safety_mode) = request.execution_safety_mode {
-            args["executionSafetyMode"] = json!(execution_safety_mode);
-        }
-        if let Some(reasoning_effort) = request.reasoning_effort {
-            if !reasoning_effort.trim().is_empty() {
-                args["reasoningEffort"] = json!(reasoning_effort);
-            }
-        }
-        if let Some(runtime_provider_id) = request.runtime_provider_id {
-            if !runtime_provider_id.trim().is_empty() {
-                args["runtimeProviderId"] = json!(runtime_provider_id);
-            }
-        }
+        let args = Value::Object(args_map);
         let response = match agent.call(&app, "send", args) {
             Ok(resp) => resp,
             Err(error) => {
@@ -4335,23 +4232,25 @@ pub(crate) async fn agent_task_submit(window: WebviewWindow, request: Background
             return Ok(previous);
         }
         let attachments = agent.stage_attachments(&app, &message.attachments)?;
-        let mut args = json!({
-            "requestId": message.request_id,
-            "text": message.text,
-            "attachments": attachments,
-        });
+        let mut args_map = message.extra;
+        args_map.insert("requestId".into(), json!(message.request_id));
+        args_map.insert("text".into(), json!(message.text));
+        args_map.insert("attachments".into(), json!(attachments));
         if let Some(title) = title {
-            args["title"] = json!(title);
+            args_map.insert("title".into(), json!(title));
         }
-        if let Some(channel_id) = message.channel_id {
-            args["channelId"] = json!(channel_id);
-        }
-        if let Some(assignee) = assignee_agent_id.or(message.agent_id) {
-            args["assigneeAgentId"] = json!(assignee);
+        if let Some(assignee) = assignee_agent_id.or_else(|| {
+            args_map
+                .get("agentId")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }) {
+            args_map.insert("assigneeAgentId".into(), json!(assignee));
         }
         if let Some(reviewer) = reviewer_agent_id {
-            args["reviewerAgentId"] = json!(reviewer);
+            args_map.insert("reviewerAgentId".into(), json!(reviewer));
         }
+        let args = Value::Object(args_map);
         let response = match agent.call_client(&client, "background_submit", args) {
             Ok(resp) => resp,
             Err(error) => {
@@ -7600,56 +7499,23 @@ mod tests {
 
     #[test]
     fn context_menu_only_gets_project_routing_fields() {
-        assert!(is_allowed_workspace_rpc_window(
-            "context",
-            "quick_action_routing_get"
-        ));
-        assert!(!is_allowed_workspace_rpc_window("context", "projects_list"));
-        assert!(!is_allowed_workspace_rpc_window(
-            "context",
-            "project_upsert"
-        ));
-        assert!(!is_allowed_workspace_rpc_window("context", "matter_list"));
-        assert!(is_allowed_workspace_rpc_window(
-            "settings",
-            "proactive_settings"
-        ));
-        for method in [
-            "cloud_remote_workspace",
-            "cloud_remote_watch",
-            "workbench_reference_create",
-            "signal_flow_delivery_save",
-            "signal_flow_delivery_confirm_approval",
-            "signal_flow_delivery_inspect",
-            "signal_flow_delivery_maintenance_policy",
-            "signal_flow_delivery_retry",
-            "proactive_tool",
-            "proactive_revision",
-            "schedule_revision",
-            "trigger_revision",
-            "proactive_draft_save",
-            "proactive_draft_preview",
-            "proactive_help",
-        ] {
-            assert!(is_allowed_workspace_rpc_window(
-                crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-                method
-            ));
-            for surface in [
-                "launcher",
-                "settings",
-                "context",
-                "pinned-tool-test",
-                crate::launcher::SCREENSHOT_WINDOW_LABEL,
-                crate::launcher::DESKTOP_PET_WINDOW_LABEL,
-                crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL,
-            ] {
-                assert!(!is_allowed_workspace_rpc_window(surface, method));
-            }
-        }
-        assert!(is_allowed_workspace_rpc_window("context", "work_history_read"));
-        assert!(!is_allowed_workspace_rpc_window("context", "work_history_save"));
-        assert!(!is_allowed_workspace_rpc_window("context", "artifact_read"));
+        assert_eq!(normalize_caller_role("context"), Some("context"));
+        assert_eq!(normalize_caller_role("settings"), Some("settings"));
+        assert_eq!(
+            normalize_caller_role(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL),
+            Some("workspace")
+        );
+        assert_eq!(normalize_caller_role("pinned-tool-test"), Some("pinned-tool"));
+        assert_eq!(normalize_caller_role("unknown-surface"), None);
+
+        assert!(is_valid_workspace_rpc_method("quick_action_routing_get"));
+        assert!(is_valid_workspace_rpc_method("brand_new_hot_updated_rpc"));
+        assert!(!is_valid_workspace_rpc_method("daemon_shutdown"));
+        assert!(!is_valid_workspace_rpc_method("tool_source_from_picker"));
+        assert!(!is_valid_workspace_rpc_method("background_tick"));
+        assert!(!is_valid_workspace_rpc_method("BadName"));
+        assert!(!is_valid_workspace_rpc_method("has-dash"));
+
         let projects = context_project_choices(
             json!([
                 {"orgId": "org", "id": "p", "defaultCwd": "/docs", "defaultAgentId": "editor",
@@ -7670,9 +7536,9 @@ mod tests {
         assert!(settings_receives_plugin_event("plugin-event"));
         assert!(settings_receives_plugin_event("plugin-capabilities-changed"));
         assert!(!settings_receives_plugin_event("agent-update-state"));
+        assert_eq!(normalize_caller_role("settings"), Some("settings"));
         for method in ["connector_platforms_list", "connector_provider_ui_list", "endpoints_list"] {
-            assert!(WORKSPACE_RPC_METHODS.contains(&method));
-            assert!(is_allowed_workspace_rpc_window("settings", method));
+            assert!(is_valid_workspace_rpc_method(method));
         }
     }
 
@@ -8072,14 +7938,33 @@ mod tests {
 
     #[test]
     fn rpc_timeout_tiers_and_messages_match_operation_categories() {
+        assert_eq!(timeout_from_class(Some("ack")), Some(ACK_TIMEOUT));
+        assert_eq!(timeout_from_class(Some("io")), Some(IO_RPC_TIMEOUT));
+        assert_eq!(timeout_from_class(Some("long")), Some(LONG_RPC_TIMEOUT));
+        assert_eq!(timeout_from_class(Some("extended")), Some(Duration::from_secs(150)));
+        assert_eq!(timeout_from_class(Some("bogus")), None);
+
         assert_eq!(rpc_timeout_for_method("channel_workspace_bundle"), ACK_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("send"), ACK_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("matter_create"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("matter_workspace_diff"), IO_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("runtime_probe"), IO_RPC_TIMEOUT);
-        for method in ["runtime_setup_path", "runtime_install_start"] {
-            assert!(WORKSPACE_RPC_METHODS.contains(&method));
+        for method in [
+            "runtime_setup_path",
+            "runtime_install_start",
+            "workspace_migrate_legacy_chats",
+            "matter_independent_verify",
+            "matter_review_action",
+        ] {
+            assert!(is_valid_workspace_rpc_method(method));
             assert_eq!(rpc_timeout_for_method(method), IO_RPC_TIMEOUT);
+        }
+        for method in [
+            "workspace_review_settings_get",
+            "workspace_review_settings_set",
+            "memory_undo_learning_receipt",
+        ] {
+            assert!(is_valid_workspace_rpc_method(method));
         }
         assert_eq!(rpc_timeout_for_method("context_quick_run"), LONG_RPC_TIMEOUT);
         assert_eq!(rpc_timeout_for_method("partner_sandbox_test"), LONG_RPC_TIMEOUT);
@@ -8134,6 +8019,7 @@ mod tests {
     fn dynamic_island_window_allowed_for_workspace_rpc_and_launcher_commands() {
         let island = crate::launcher::DYNAMIC_ISLAND_WINDOW_LABEL;
         assert!(is_allowed_launcher_window(island));
+        assert_eq!(normalize_caller_role(island), Some("island"));
         for method in [
             "channel_workspace_bundle",
             "runtime_providers_list",
@@ -8143,19 +8029,29 @@ mod tests {
             "plugin_island_action",
             "plugin_island_widget_html",
             "approval_resolve",
+            "channel_mark_viewed",
         ] {
             assert!(
-                is_allowed_workspace_rpc_window(island, method),
-                "dynamic-island must be allowed to invoke {method}"
+                is_valid_workspace_rpc_method(method),
+                "dynamic-island method {method} must pass transport syntax check"
             );
         }
-        assert!(!is_allowed_workspace_rpc_window("unknown-window", "channel_workspace_bundle"));
+        assert_eq!(normalize_caller_role("unknown-window"), None);
         assert!(!is_allowed_launcher_window("unknown-window"));
-        assert!(WORKSPACE_RPC_METHODS.contains(&"channel_mark_viewed"));
-        assert!(is_allowed_workspace_rpc_window("launcher", "channel_mark_viewed"));
-        assert!(is_allowed_workspace_rpc_window(
-            crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL,
-            "channel_mark_viewed"
-        ));
+        assert_eq!(normalize_caller_role("launcher"), Some("launcher"));
+        assert_eq!(
+            normalize_caller_role(crate::launcher::AGENT_WORKSPACE_WINDOW_LABEL),
+            Some("workspace")
+        );
+
+        let parsed: SendRequest = serde_json::from_value(json!({
+            "requestId": "req-1",
+            "text": "hello",
+            "reasoningEffort": "high",
+            "futureParam": { "nested": true }
+        }))
+        .expect("SendRequest should transparently deserialize future fields");
+        assert_eq!(parsed.extra.get("reasoningEffort"), Some(&json!("high")));
+        assert_eq!(parsed.extra.get("futureParam"), Some(&json!({ "nested": true })));
     }
 }

@@ -1,6 +1,7 @@
 import { canonicalJsonStringify } from "./sync-conflicts.ts";
 import { localRuntimePath } from "./windows-path.ts";
 import { randomUUID } from "node:crypto";
+import { resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-config.ts";
 import { LEGACY_PARTNER_CREATION, legacyPartnerCreation, partnerCreationReply } from "./partner-creation-reply.ts";
@@ -1129,6 +1130,68 @@ export class BackgroundStore {
       LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
   }
 
+  /**
+   * Counts running parallel read-only subtasks for a (Matter, Agent) pair.
+   * Read-only exploration/research subtasks may run concurrently up to a safe cap
+   * instead of serializing behind the strict single-flight write lock.
+   */
+  countRunningReadOnlySubtasks(rootTaskId: string, agentId: string): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM background_tasks
+      WHERE root_task_id = ?
+        AND task_kind = 'subtask'
+        AND status = 'running'
+        AND execution_safety_mode = 'readonly'
+        AND COALESCE(assignee_agent_id, owner_agent_id) = ?`).get(rootTaskId, agentId) as { n?: number } | undefined;
+    return Number(row?.n ?? 0);
+  }
+
+  hasActiveMutatingMatterAgentTurn(rootTaskId: string, agentId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery', 'review', 'subtask')
+        AND status = 'running'
+        AND NOT (COALESCE(task_kind, 'matter') = 'subtask' AND COALESCE(execution_safety_mode, '') = 'readonly')
+        AND COALESCE(assignee_agent_id, owner_agent_id) = ?
+      LIMIT 1`).get(rootTaskId, rootTaskId, agentId));
+  }
+
+  listRunningWorkspacePaths(rootTaskId: string): string[] {
+    const rows = this.db.prepare(`SELECT workspace_path AS wp FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND status = 'running'
+        AND workspace_path IS NOT NULL AND workspace_path != ''
+        AND COALESCE(execution_safety_mode, '') != 'readonly'`).all(rootTaskId, rootTaskId) as { wp: string }[];
+    return rows.map((r) => resolve(r.wp));
+  }
+
+  /**
+   * Lists normalized physical workspace directories currently held by ANY running
+   * non-readonly task across the entire workspace (resolving task workspacePath,
+   * root Matter workspacePath, and bound Project defaultCwd).
+   */
+  listAllRunningMutatingWorkspacePaths(): string[] {
+    const rows = this.db.prepare(`SELECT
+        t.workspace_path AS taskWp,
+        root.workspace_path AS rootWp,
+        COALESCE(tp.default_cwd, rp.default_cwd) AS projCwd
+      FROM background_tasks t
+      LEFT JOIN background_tasks root ON root.id = COALESCE(t.root_task_id, t.id)
+      LEFT JOIN task_projects tp ON tp.id = t.project_id
+      LEFT JOIN task_projects rp ON rp.id = root.project_id
+      WHERE t.status = 'running'
+        AND COALESCE(t.execution_safety_mode, root.execution_safety_mode, '') != 'readonly'`).all() as Array<{
+      taskWp: string | null;
+      rootWp: string | null;
+      projCwd: string | null;
+    }>;
+    const out: string[] = [];
+    for (const r of rows) {
+      const raw = r.taskWp?.trim() || r.rootWp?.trim() || r.projCwd?.trim();
+      if (raw) out.push(resolve(raw));
+    }
+    return out;
+  }
+
   listRunningLeadTaskIds(rootTaskId: string): string[] {
     const rows = this.db.prepare(`SELECT id FROM background_tasks
       WHERE (id = ? OR root_task_id = ?)
@@ -1534,7 +1597,7 @@ export class BackgroundStore {
   markSkipped(id: string, note: string, at: number): BackgroundTask {
     if (legacyPartnerCreation(this.task(id).partnerCreation)) throw new Error("请在伙伴名片中取消任务。");
     this.db.prepare(`UPDATE background_tasks
-      SET status = 'completed', error = ?, finished_at = ?, updated_at = ?
+      SET status = 'completed', reviewer_agent_id = NULL, error = ?, finished_at = ?, updated_at = ?
       WHERE id = ?`).run(note || "已按老板决定跳过该步骤", at, at, id);
     const updated = this.task(id);
     if (updated.rootTaskId && updated.rootTaskId !== updated.id) {

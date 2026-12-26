@@ -1079,7 +1079,7 @@
 
 @media (max-width: 960px) {
   :root[data-window="agent-workspace"] {
-    --pp-sidebar-width: 156px;
+    --pp-sidebar-width: 164px;
     --pp-chat-rail-width: 218px;
   }
   .pp-master-detail {

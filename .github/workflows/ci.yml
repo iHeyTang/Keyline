@@ -121,6 +121,10 @@ jobs:
         if: matrix.lane == 'native' || matrix.lane == 'release'
         run: npm run prepare:runtime
 
+      - name: Check L1/L2/L3 architecture layer boundaries
+        if: matrix.lane == 'build'
+        run: npm run check:boundaries
+
       - name: Typecheck & build frontend + agent sidecar
         if: runner.os == 'Windows' && matrix.lane == 'build'
         run: npm run ci:build
@@ -188,8 +192,24 @@ jobs:
         env:
           RUSTFLAGS: "-D warnings"
 
+      - name: Check OTA public key configuration for release build
+        if: matrix.lane == 'release'
+        shell: bash
+        env:
+          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX }}
+        run: |
+          if [[ -z "${KEYLINE_OTA_PUBLIC_KEY_HEX:-}" ]]; then
+            echo "::warning::KEYLINE_OTA_PUBLIC_KEY_HEX is not set; this release will have desktop OTA disabled (fail-closed)."
+          elif [[ ! "$KEYLINE_OTA_PUBLIC_KEY_HEX" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::KEYLINE_OTA_PUBLIC_KEY_HEX must be 64 hex characters (32-byte Ed25519 public key)."
+            exit 1
+          fi
+
       - name: Build the Windows x64 NSIS installer
         if: matrix.lane == 'release'
+        env:
+          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX }}
+          KEYLINE_OTA_KEY_ID: ${{ vars.KEYLINE_OTA_KEY_ID || 'official-v1' }}
         run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
 
       - name: Install, launch the Windows desktop, verify Agent sign-in and uninstall

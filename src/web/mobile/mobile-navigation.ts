@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { consumeServicesLink, consumeTeamInvite } from "../services-link.ts";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
-import type { MobileRootTab } from "./mobile-helpers.ts";
+import { normalizeMobileRootTab, type MobileRootTab } from "./mobile-helpers.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 
 export type MobileTaskPicker = "partner" | "project";
@@ -17,11 +17,12 @@ export function personalFilesPage(capabilities?: readonly string[]) {
     : undefined;
 }
 
-type MobilePage =
+export type MobilePage =
   | MobileMePage
   | { kind: "matter"; taskId: string; target?: MatterAttentionTarget }
+  | { kind: "external-channels" }
   | { kind: "chat"; target: MobileChatTarget }
-  | { kind: "new-task"; projectId?: string };
+  | { kind: "new-task"; projectId?: string; ownerAgentId?: string };
 
 type MobilePageEntry = MobilePage & { key: string };
 
@@ -34,10 +35,12 @@ interface MobileLocation {
 }
 
 function initialLocation(accountId: string, fallbackTab: MobileRootTab = "tasks"): MobileLocation {
-  const location = window.history.state?.keylineMobile as MobileLocation | undefined;
+  const normalizedFallback = normalizeMobileRootTab(fallbackTab);
+  const location = window.history.state?.keylineMobile as (Omit<MobileLocation, "tab"> & { tab?: unknown }) | undefined;
   if (location?.accountId !== accountId || !Array.isArray(location.pages)) {
-    return { accountId, tab: fallbackTab, pages: [], picker: null, rootScrollY: 0 };
+    return { accountId, tab: normalizedFallback, pages: [], picker: null, rootScrollY: 0 };
   }
+  const tab = normalizeMobileRootTab(location.tab, normalizedFallback);
   // Old history can contain a team-only plan page or a link to its former plan tab.
   // Restore the regular membership view instead of substituting a personal purchase page.
   const pages = location.pages.map(page => {
@@ -49,7 +52,7 @@ function initialLocation(accountId: string, fallbackTab: MobileRootTab = "tasks"
     }
     return page;
   });
-  return { ...location, pages };
+  return { ...location, tab, pages };
 }
 
 function writeLocation(location: MobileLocation, mode: "pushState" | "replaceState") {
@@ -125,9 +128,10 @@ export function useMobileNavigation(accountId: string, fallbackTab: MobileRootTa
   }, [accountId, goBack]);
 
   const selectTab = useCallback((tab: MobileRootTab) => {
+    const nextTab = normalizeMobileRootTab(tab);
     const current = initialLocation(accountId);
-    if (current.pages.length || current.tab === tab) return;
-    const next = { ...current, tab, rootScrollY: 0 };
+    if (current.pages.length || current.tab === nextTab) return;
+    const next = { ...current, tab: nextTab, rootScrollY: 0 };
     writeLocation(next, "replaceState");
     setLocation(next);
   }, [accountId]);

@@ -751,6 +751,7 @@ test("running paged traces with zero visible steps do not offer empty drawers, a
     "../../../packages/agent/execution-trace.ts": execution,
     "../../shared/code-highlight.tsx": { renderHighlightedCode: text => text },
     "../../shared/i18n.ts": { useI18n: () => ({ tr: (zh, _en, vars) => vars ? zh.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? "")) : zh }) },
+    "./MobilePrimitives.tsx": { MobileBottomSheet: ({ open, children }) => (open ? children : null) },
     "../cloud-bridge.ts": {
       cloudBridge: {
         async invokeCloudWorkspaceRpc() {

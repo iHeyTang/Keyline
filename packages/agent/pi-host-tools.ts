@@ -58,6 +58,8 @@ const external: McpToolDescriptor[] = [{
     properties: { server: string, tool: string, input: { type: "object", additionalProperties: true } } },
 }];
 
+export const EXTERNAL_MCP_PROXY_DESCRIPTORS: McpToolDescriptor[] = external;
+
 function codeReadAuthorized(grant: McpRunGrant) {
   return (grant.piHostMode === "local" || grant.piHostMode === "automation")
     && !grant.externalLink
@@ -72,7 +74,23 @@ function codeReadAuthorized(grant: McpRunGrant) {
 function authorized(grant: McpRunGrant) {
   return (grant.piHostMode === "local" || grant.piHostMode === "automation") && !grant.externalLink
     && !grant.externalInboundMessageId && (grant.externalTrustScope ?? "owner") === "owner"
-    && grant.agent.executionSafetyMode !== "readonly";
+    && grant.agent.executionSafetyMode !== "readonly"
+    && grant.executionSafetyMode !== "readonly";
+}
+
+function externalProxyAuthorized(grant: McpRunGrant) {
+  const ownerLocal = !grant.externalLink
+    && !grant.externalInboundMessageId
+    && (grant.externalTrustScope ?? "owner") === "owner";
+  if (!ownerLocal) return false;
+  if (grant.lazyExternalMcpProxy === true) return true;
+  return (grant.piHostMode === "local" || grant.piHostMode === "automation")
+    && grant.agent.executionSafetyMode !== "readonly"
+    && grant.executionSafetyMode !== "readonly";
+}
+
+function isAutomationGrant(grant: McpRunGrant) {
+  return grant.piHostMode === "automation" || grant.automated === true || Boolean(grant.piProjectEdit);
 }
 
 export function piHostDescriptors(ctx: McpToolContext, grant: McpRunGrant): McpToolDescriptor[] {
@@ -149,6 +167,19 @@ export class PiHostTools {
     return agent;
   }
 
+  private activeExternal() {
+    const { ctx, grant } = this;
+    ctx.assertActiveGrant(grant);
+    const agent = ctx.store.workspace.findAgent(grant.agentId);
+    if (!externalProxyAuthorized(grant) || this.signal.aborted || !agent || agent.archived || agent.orgId !== grant.agent.orgId) {
+      throw denied();
+    }
+    if (!grant.lazyExternalMcpProxy && agent.executionSafetyMode === "readonly") {
+      throw denied();
+    }
+    return agent;
+  }
+
   private osSandboxSettings(): OsSandboxSettings {
     const raw = typeof this.ctx.store.workspace.getWorkspaceSettingJson === "function"
       ? this.ctx.store.workspace.getWorkspaceSettingJson<Partial<OsSandboxSettings>>(OS_SANDBOX_SETTING_KEY)
@@ -222,7 +253,12 @@ export class PiHostTools {
     throw denied();
   }
 
-  private async approve(actionKind: ApprovalActionKind, title: string, detail: Dict) {
+  private async approve(
+    actionKind: ApprovalActionKind,
+    title: string,
+    detail: Dict,
+    verifyActive: () => AgentProfile = () => this.active(),
+  ) {
     const { channelId, taskId, runId, agentId } = this.grant;
     const command = typeof detail.command === "string" ? detail.command.trim() : "";
     let enrichedTitle = title;
@@ -250,7 +286,7 @@ export class PiHostTools {
         ...buildInspectionDetailFields(inspection),
       };
     }
-    const machineInitiated = this.grant.piHostMode === "automation" || Boolean(this.grant.piProjectEdit);
+    const machineInitiated = isAutomationGrant(this.grant);
     const verdict = await this.ctx.callbacks.requestApproval({
       channelId,
       taskId,
@@ -266,7 +302,7 @@ export class PiHostTools {
       },
     });
     if (verdict !== "approved") throw new Error("用户拒绝了本次操作。");
-    this.active();
+    verifyActive();
   }
 
   private async reviewCommand(
@@ -411,11 +447,11 @@ export class PiHostTools {
   }
 
   private async resolveBinding(id: string): Promise<PiMcpBinding> {
-    const agent = this.active();
+    const agent = this.activeExternal();
     const bound = this.servers(agent).find(s => s.id === id);
     if (!bound) throw denied();
     const server = await this.ctx.callbacks.resolvePiMcpServer?.(agent, id).catch(() => undefined);
-    const current = this.servers(this.active()).find(s => s.id === id);
+    const current = this.servers(this.activeExternal()).find(s => s.id === id);
     if (!server || server.id !== id || server.enabled === false || !isDeepStrictEqual(bound, current)) throw denied();
     for (const key of ["env", "headers"] as const) {
       if (Object.entries(bound[key] ?? {}).some(([k, v]) => v === "__keychain__" &&
@@ -427,15 +463,17 @@ export class PiHostTools {
   private async external(name: string, args: Dict) {
     const id = text(args.server);
     const list = name === "external_mcp_list";
-    if (!id && list) return { servers: this.servers(this.active()).map(({ id, name }) => ({ id, name })) };
+    const initialAgent = this.activeExternal();
+    if (!id && list) return { servers: this.servers(initialAgent).map(({ id, name }) => ({ id, name })) };
     if (!id || this.busy.has(id)) throw new Error("请指定已绑定的服务，每次只调用一个工具。");
     this.busy.add(id);
     try {
       const binding = await this.binding(id);
+      const isAutomation = isAutomationGrant(this.grant);
       let session = this.sessions.get(id);
       if (!session && list) {
-        if (this.grant.piHostMode === "automation" || this.grant.piProjectEdit) {
-          await this.approve("external_send", "允许自动任务连接外部 MCP " + id, { toolName: name, server: id });
+        if (isAutomation) {
+          await this.approve("external_send", "允许自动任务连接外部 MCP " + id, { toolName: name, server: id }, () => this.activeExternal());
           if (!isDeepStrictEqual(binding, await this.binding(id))) throw denied();
         }
         try {
@@ -466,12 +504,19 @@ export class PiHostTools {
       }
       const tool = exposed.get(text(args.tool));
       if (!tool || !isRecord(args.input)) throw new Error("请指定本轮已发现的工具和 input 参数对象。");
+      const liveAgent = this.activeExternal();
+      const isReadOnlyMode = (this.grant.executionSafetyMode ?? this.grant.agent.executionSafetyMode) === "readonly"
+        || liveAgent.executionSafetyMode === "readonly";
+      if (isReadOnlyMode && (tool.annotations?.readOnlyHint !== true || tool.annotations?.destructiveHint === true)) {
+        throw new Error(`当前处于只读安全模式（readonly），禁止调用非只读外部 MCP 工具「${tool.name}」。`);
+      }
       const input = args.input;
       validateDiscoveredInput(tool.inputSchema, input);
-      if (this.grant.piHostMode === "automation" || this.grant.piProjectEdit || tool.annotations?.readOnlyHint !== true
+      if (isAutomation || tool.annotations?.readOnlyHint !== true
           || tool.annotations.destructiveHint === true || tool.annotations.openWorldHint === true) {
         await this.approve("external_send", "允许调用外部 MCP " + id + " / " + tool.name,
-          { toolName: name, server: id, tool: tool.name, input, toolInput: boundText(JSON.stringify(input), 2_000), cwd: this.grant.cwd });
+          { toolName: name, server: id, tool: tool.name, input, toolInput: boundText(JSON.stringify(input), 2_000), cwd: this.grant.cwd },
+          () => this.activeExternal());
       }
       // A changed binding or descriptor invalidates the exact operation approved.
       if (!client.matches(await this.binding(id)) || (await client.list()).get(tool.name) !== tool
@@ -502,6 +547,10 @@ export class PiHostTools {
     if (CODE_WRITE_TOOL_NAMES.has(name)) {
       return this.codeWrite(name, args);
     }
+    if (name === "external_mcp_list" || name === "external_mcp_call") {
+      this.activeExternal();
+      return this.external(name, args);
+    }
     this.active();
     if (projectFileTools.some(tool => tool.name === name)) {
       const { taskId, cwd, piProjectEdit } = this.grant;
@@ -509,7 +558,6 @@ export class PiHostTools {
       return projectFile(cwd, name, args);
     }
     if (name === "shell" || name === "async_command_start") return this.command(name, args);
-    if (name === "external_mcp_list" || name === "external_mcp_call") return this.external(name, args);
     if (ALL_CODE_TOOL_NAMES.has(name)) throw denied();
     throw denied();
   }

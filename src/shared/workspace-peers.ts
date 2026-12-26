@@ -27,9 +27,16 @@ const reads = new Set([
   "workspace_files_list", "workspace_files_search", "workspace_file_read", "artifact_get", "artifact_read",
   "run_tool_image_read", "run_tool_image_resolve", "memory_list", "memory_graph", "memory_graph_versions", "working_routines_list",
   "skills_list", "tools_list", "plugins_list", "quick_actions_list", "staged_actions_list", "approvals_list",
+  "workspace_review_settings_get",
 ]);
-const writes = new Set(["send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed", "channel_mark_viewed"]);
-const liveEvents = new Set(["conversation-updated", "agent-delta", "agent-runtime-error", "plugin-event", "a2ui-session-update"]);
+const writes = new Set([
+  "send", "matter_create", "matter_instruct", "stop", "matter_stop_turn", "matter_mark_viewed", "channel_mark_viewed",
+  "matter_independent_verify", "matter_review_action", "matter_set_project", "agent_set_secretary",
+  "workspace_migrate_legacy_chats", "memory_undo_learning_receipt", "workspace_review_settings_set",
+]);
+const liveEvents = new Set([
+  "conversation-updated", "agent-delta", "agent-runtime-error", "plugin-event", "a2ui-session-update", "learning-receipt",
+]);
 const uuid = /^[a-f0-9-]{36}$/i;
 const leaseMs = 65_000;
 const maxPending = 32;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { runPiHarness, clearPiSessions } from "./pi-harness.ts";
+import { runPiHarness, clearPiSessions, resolveModelContextWindow } from "./pi-harness.ts";
+import { foldEvictedTurnsIntoSummary, loadPersistedPiSession, savePersistedPiSession } from "./pi-session-store.ts";
 import { AI_ACCOUNT_LIMIT, AI_REQUEST_TOO_LARGE } from "./service-entitlements.ts";
 
 const endpoint = { token: "local-grant-ONLY", url: "http://127.0.0.1:40001/mcp" };
@@ -435,10 +436,10 @@ test("Pi timeout aborts an idle stream, even if the transport never settles", as
   }
 });
 
-test("Pi retains only short whole prior exchanges and never appends a synthetic summary request", async () => {
+test("Pi retains recent turns within 64KB budget and folds evicted turns into a deterministic rolling summary without an extra LLM call", async () => {
   let session;
   for (let n = 0; n < 7; n++) {
-    const result = await run({ prompt: "turn-" + n + " " + "x".repeat(5_000), resumeSessionId: session },
+    const result = await run({ prompt: "turn-" + n + " src/mod-" + n + ".ts " + "x".repeat(5_000), resumeSessionId: session },
       () => answer("answer-" + n + " " + "y".repeat(9_000)));
     assert.equal(result.last.type, "completed");
     assert.equal(result.requests.length, 1);
@@ -446,10 +447,19 @@ test("Pi retains only short whole prior exchanges and never appends a synthetic 
   }
   const { requests } = await run({ prompt: "继续", resumeSessionId: session });
   const history = requests[0].messages.slice(1, -1);
-  assert.ok(Buffer.byteLength(JSON.stringify(history)) < 25_000);
-  assert.deepEqual(history.map(m => m.role), ["user", "assistant", "user", "assistant"]);
-  assert.match(JSON.stringify(history), /answer-6/);
-  assert.doesNotMatch(JSON.stringify(history), /answer-0/);
+  // 64KB soft turn budget + compact rolling summary stays well bounded without making an extra summarizer request.
+  assert.ok(Buffer.byteLength(JSON.stringify(history)) < 75_000);
+  // First pair is the prepended deterministic rolling summary covering evicted turn-0.
+  assert.equal(history[0].role, "user");
+  assert.equal(history[1].role, "assistant");
+  assert.match(history[0].content, /较早对话摘要/);
+  assert.match(history[0].content, /turn-0/);
+  assert.match(history[0].content, /answer-0/);
+  assert.match(history[0].content, /src\/mod-0\.ts/);
+  // Raw 9KB body of evicted turn-0 is NOT retained verbatim, while latest turn-6 IS retained verbatim.
+  assert.doesNotMatch(history[0].content, /y{500}/);
+  assert.match(JSON.stringify(history.slice(2)), /answer-6/);
+  assert.doesNotMatch(JSON.stringify(history.slice(2)), /answer-0/);
 });
 
 test("Keyline AI checks browser arguments for direct and discovered tools before dispatch", async t => {
@@ -561,14 +571,22 @@ test("Pi can revisit a page after each change, without lifting duplicate write o
   assert.equal(executed.length,13);
 });
 
-test("Pi trims large schemas on tabular tasks while keeping explicit tool discovery", async t => {
+function msgText(msg) {
+  if (!msg) return "";
+  if (typeof msg.content === "string") return msg.content;
+  if (Array.isArray(msg.content)) return msg.content.map(part => part?.type === "text" ? String(part.text ?? "") : "").join("");
+  return "";
+}
+
+test("Pi trims large schemas on tabular tasks while keeping a deterministic gateway prefix and explicit tool discovery", async t => {
   const { workspaceTools } = await import("./pi-workspace.ts");
   const tools = [...workspaceTools, ...["keyline_toolset_help","keyline_toolset_exec","keyline_toolset_read"].map(n=>descriptor(n))];
   mcp(t,tools.map(tool=>({...tool,annotations:{readOnlyHint:false}})));
   const r = await run({mcpEndpoint:endpoint, prompt:"筛选并汇总为订单.xlsx",attachments:[{id:"orders",name:"订单.csv"}]});
   const names=r.requests[0].tools.map(tool=>tool.function.name);
-  assert.deepEqual(names,["analyze_data","keyline_find_tools"]);
-  assert.doesNotMatch(r.requests[0].messages[0].content, /日期精度|网页先读快照/);
+  assert.deepEqual(names,["keyline_toolset_exec","keyline_toolset_help","keyline_toolset_read","keyline_find_tools","analyze_data"]);
+  assert.doesNotMatch(msgText(r.requests[0].messages[0]), /日期精度|网页先读快照|analyze_data\(limit=1\)/);
+  assert.match(msgText(r.requests[0].messages[1]), /analyze_data\(limit=1\)/);
   assert.ok(Buffer.byteLength(JSON.stringify(r.requests[0].tools)) < Buffer.byteLength(JSON.stringify(tools)) * 0.65);
 });
 
@@ -609,7 +627,7 @@ test("Pi ends a verified foreground handoff without duplicating work in the batc
   assert.equal(invalid.last.finalText, "继续处理中");
 });
 
-test("Pi keeps inline documents grounded and defers the reader only when source files are absent", async t => {
+test("Pi keeps systemPrompt frozen and delivers document grounding hints in the current turn user wrapper", async t => {
   const tools = [descriptor("create_document", { annotations: { readOnlyHint: false } }),
     descriptor("read_document", { annotations: { readOnlyHint: true } })];
   mcp(t, tools, { savedAndChecked: true, artifact: { id: "doc1", name: "概要.docx" } });
@@ -617,19 +635,22 @@ test("Pi keeps inline documents grounded and defers the reader only when source 
   const names = request => request.tools.map(tool => tool.function.name);
   const draft = await run(opts, n => n === 1 ? useTools([["create_document"]]) : answer());
   const first = draft.requests[0];
-  assert.deepEqual(names(first), ["create_document", "keyline_find_tools"]);
-  assert.match(first.messages[0].content, /保留日期精度/);
-  assert.match(first.messages[0].content, /区分进展与待办/);
-  assert.doesNotMatch(first.messages[0].content, /网页先读快照/);
-  const discovery = await run(opts, n => n === 1 ? useTools([["keyline_find_tools", { query: "read_document" }]]) : answer());
-  assert.ok(names(discovery.requests[1]).includes("read_document"));
+  // Small catalog (<=7 tools) stays deterministic and identical across turns.
+  assert.deepEqual(names(first), ["create_document", "read_document"]);
+  // Static systemPrompt NEVER mutates with prompt-specific document/browser guidance.
+  assert.doesNotMatch(msgText(first.messages[0]), /保留日期精度|区分进展与待办|网页先读快照/);
+  // Turn-specific document guidance is injected into the current turn's user message wrapper.
+  assert.match(msgText(first.messages[1]), /保留日期精度/);
+  assert.match(msgText(first.messages[1]), /区分进展与待办/);
+  assert.doesNotMatch(msgText(first.messages[1]), /网页先读快照/);
   for (const extra of [
     { prompt: opts.prompt + "保存后回读正文" },
     { attachments: [{ id: "input", name: "记录.docx" }] },
     { resumeSessionId: draft.id, includePiDeliveries: ids => assert.deepEqual(ids, ["doc1"]) },
   ]) {
     const next = await run({ ...opts, ...extra });
-    assert.ok(names(next.requests[0]).includes("read_document"));
+    assert.deepEqual(names(next.requests[0]), ["create_document", "read_document"]);
+    assert.equal(next.requests[0].messages[0].content, first.messages[0].content);
   }
 });
 
@@ -850,4 +871,301 @@ test("Issue follow-up goes through the Pi harness and runtime reviewer while aut
   assert.equal(approvals.length, 3);
   assert.equal(approvals.at(-1).detail.command, "pwd", "the next command must honor the in-turn picker change");
   assert.equal(ws.getAgent(owner.id).executionSafetyMode, "auto_approve", "task override leaves partner default intact");
+});
+
+test("Pi freezes static systemPrompt and monotonic tools prefix across resumed turns with different prompts and discoveries", async t => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const sessionDir = mkdtempSync(join(tmpdir(), "keyline-pi-prefix-"));
+  t.after(() => { clearPiSessions(sessionDir); rmSync(sessionDir, { recursive: true, force: true }); });
+
+  const catalog = [
+    "keyline_toolset_help", "keyline_toolset_read", "keyline_toolset_exec",
+    "create_document", "read_document", "analyze_data", "browser_open", "browser_snapshot",
+    "memory_search", "team_list_agents",
+  ].map(name => descriptor(name, { annotations: { readOnlyHint: name !== "create_document" } }));
+  mcp(t, catalog, { ok: true });
+
+  const runWithStore = async (overrides, resp) => {
+    const events = [], requests = [];
+    await runPiHarness({
+      runId: "r-prefix", agent: { id: "agent-P", orgId: "org-P" }, channelId: "ch-P", cwd: "/work",
+      systemContext: "static-system-context", prompt: "你好", attachments: [], taskDir: "/task",
+      mcpEndpoint: endpoint, timeoutMs: 3_000, signal: new AbortController().signal, ...overrides,
+    }, e => events.push(e), {
+      accountId: "acc-prefix",
+      sessionStoreDir: sessionDir,
+      fetch: async (input, init) => {
+        requests.push(await new Request(input, init).json());
+        return resp ? resp(requests.length) : answer();
+      },
+    });
+    return { events, requests, last: events.at(-1), id: events.find(e => e.type === "session_bound")?.externalSessionId };
+  };
+
+  // Turn 1: simple greeting
+  const t1 = await runWithStore({ prompt: "你好" }, () => answer("你好！"));
+  assert.equal(t1.last.type, "completed");
+  const baseSystemPrompt = t1.requests[0].messages[0].content;
+  const baseTools = t1.requests[0].tools;
+  assert.deepEqual(
+    baseTools.map(tool => tool.function.name),
+    ["keyline_toolset_exec", "keyline_toolset_help", "keyline_toolset_read", "keyline_find_tools"],
+  );
+
+  // Turn 2: resume with completely different prompt + CSV attachment + browser + document triggers
+  const t2 = await runWithStore({
+    resumeSessionId: t1.id,
+    prompt: "请打开网页 https://example.test 并把这份表格整理成 Word 纪要",
+    attachments: [{ id: "att-1", name: "sales.csv" }],
+  }, n => {
+    if (n === 1) return useTools([["keyline_find_tools", { query: "analyze_data" }]], "d1_");
+    if (n === 2) return useTools([["keyline_find_tools", { query: "create_document" }]], "d2_");
+    // Re-discovering analyze_data must NOT reorder it after create_document!
+    if (n === 3) return useTools([["keyline_find_tools", { query: "analyze_data" }]], "d3_");
+    return answer("已处理完毕");
+  });
+  assert.equal(t2.last.type, "completed");
+  assert.equal(t2.requests.length, 4);
+
+  // 1) System prompt is byte-identical across Turn 1 and Turn 2 despite document/browser/CSV triggers.
+  assert.equal(t2.requests[0].messages[0].content, baseSystemPrompt);
+  const t2UserMsg = msgText(t2.requests[0].messages.at(-1));
+  assert.match(t2UserMsg, /保留日期精度/);
+  assert.match(t2UserMsg, /网页先读快照/);
+  assert.match(t2UserMsg, /analyze_data\(limit=1\)/);
+
+  // 2) Turn 2 Request 1 tools are 100% byte-identical to Turn 1 (no regex shuffling on resume!).
+  assert.deepEqual(t2.requests[0].tools, baseTools);
+  // 3) Each discovery strictly appends to the tail without mutating earlier tool schemas or order.
+  assert.deepEqual(t2.requests[1].tools.slice(0, baseTools.length), baseTools);
+  assert.deepEqual(
+    t2.requests[1].tools.map(tool => tool.function.name),
+    ["keyline_toolset_exec", "keyline_toolset_help", "keyline_toolset_read", "keyline_find_tools", "analyze_data"],
+  );
+  assert.deepEqual(t2.requests[2].tools.slice(0, 5), t2.requests[1].tools);
+  assert.deepEqual(
+    t2.requests[2].tools.map(tool => tool.function.name),
+    ["keyline_toolset_exec", "keyline_toolset_help", "keyline_toolset_read", "keyline_find_tools", "analyze_data", "create_document"],
+  );
+  // Re-discovering already-loaded analyze_data preserves exact order.
+  assert.deepEqual(t2.requests[3].tools, t2.requests[2].tools);
+
+  // Turn 3: resume again with another prompt -> restores exact monotonic tools from Turn 2.
+  const t3 = await runWithStore({ resumeSessionId: t1.id, prompt: "继续检查团队任务" }, () => answer("已完成检查"));
+  assert.equal(t3.requests[0].messages[0].content, baseSystemPrompt);
+  assert.deepEqual(t3.requests[0].tools, t2.requests[3].tools);
+});
+
+test("Pi spills oversized tool results to disk once at write-time and preserves prefix immutability", async t => {
+  const { existsSync, mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const taskDir = mkdtempSync(join(tmpdir(), "keyline-pi-spill-"));
+  t.after(() => rmSync(taskDir, { recursive: true, force: true }));
+
+  const bigPayload = {
+    headMarker: "HEAD_SIGNAL_1234",
+    secret: "super-secret-value",
+    tokenLeak: endpoint.token,
+    body: "A".repeat(30_000),
+    tailMarker: "TAIL_SIGNAL_9876",
+  };
+  mcp(t, [descriptor("read_file", { annotations: { readOnlyHint: true } })], bigPayload);
+
+  const { requests, last } = await run({
+    mcpEndpoint: endpoint,
+    taskDir,
+    cwd: taskDir,
+    prompt: "读取超大文件并分步分析",
+  }, n => n === 1 ? useTools([["read_file"]], "bigcall_") : n === 2 ? useTools([["read_file", { p: 2 }]], "bigcall2_") : answer("已分析"));
+
+  assert.equal(last.type, "completed");
+  assert.equal(requests.length, 3);
+  const firstToolMsg = requests[1].messages.find(m => m.role === "tool").content;
+  assert.ok(Buffer.byteLength(firstToolMsg) <= 10_240);
+  assert.match(firstToolMsg, /HEAD_SIGNAL_1234/);
+  assert.match(firstToolMsg, /TAIL_SIGNAL_9876/);
+  assert.doesNotMatch(firstToolMsg, /super-secret-value/);
+  assert.doesNotMatch(firstToolMsg, new RegExp(endpoint.token));
+  const pathMatch = /完整输出已保存至 ([^\s，。]+)，/.exec(firstToolMsg);
+  assert.ok(pathMatch?.[1], "Truncated tool result must contain exact spill file path");
+  const spillPath = pathMatch[1];
+  assert.ok(spillPath.startsWith(join(taskDir, "tool-outputs")));
+  assert.ok(existsSync(spillPath));
+  const spilled = readFileSync(spillPath, "utf8");
+  assert.match(spilled, /HEAD_SIGNAL_1234/);
+  assert.match(spilled, /TAIL_SIGNAL_9876/);
+  assert.ok(spilled.length > 30_000);
+  assert.doesNotMatch(spilled, /super-secret-value/);
+  assert.doesNotMatch(spilled, new RegExp(endpoint.token));
+
+  // Verify immutability: tool message 0 is identical in request[1] and request[2].
+  const toolMsgsReq2 = requests[2].messages.filter(m => m.role === "tool");
+  assert.equal(toolMsgsReq2[0].content, firstToolMsg);
+});
+
+test("resolveModelContextWindow resolves explicit overrides, known model families, and 128k fallback", async () => {
+  assert.equal(resolveModelContextWindow("claude-sonnet-4-5"), 200_000);
+  assert.equal(resolveModelContextWindow("anthropic/claude-opus-4-1m"), 1_000_000);
+  assert.equal(resolveModelContextWindow("gemini-2.5-pro"), 1_000_000);
+  assert.equal(resolveModelContextWindow("google/gemini-3-flash"), 1_000_000);
+  assert.equal(resolveModelContextWindow("gpt-6"), 400_000);
+  assert.equal(resolveModelContextWindow("openai/gpt-5.4"), 400_000);
+  assert.equal(resolveModelContextWindow("gpt-4.1"), 1_000_000);
+  assert.equal(resolveModelContextWindow("o3-mini"), 200_000);
+  assert.equal(resolveModelContextWindow("deepseek-chat"), 128_000);
+  assert.equal(resolveModelContextWindow("kimi-k2"), 256_000);
+  assert.equal(resolveModelContextWindow("unknown-custom-model"), 128_000);
+  assert.equal(resolveModelContextWindow("deepseek-chat", 256_000), 256_000);
+  assert.equal(resolveModelContextWindow("claude-sonnet-4-5", 100), 200_000);
+
+  // Verify onContextUsage receives the resolved windowTokens and provider-safe cache hints work.
+  const samples = [];
+  const claudeRun = await run(
+    { onContextUsage: sample => samples.push(sample) },
+    () => answer("ok"),
+    { model: { id: "claude-sonnet-4-5", displayName: "Claude Sonnet", supportsImages: true, supportsReasoning: true } },
+  );
+  assert.equal(claudeRun.last.type, "completed");
+  assert.equal(samples.at(-1)?.windowTokens, 200_000);
+  // Anthropic models receive explicit cache_control breakpoints on system prompt.
+  assert.ok(Array.isArray(claudeRun.requests[0].messages[0].content));
+  assert.deepEqual(claudeRun.requests[0].messages[0].content[0].cache_control, { type: "ephemeral" });
+
+  const gptRun = await run(
+    { onContextUsage: sample => samples.push(sample) },
+    () => answer("ok"),
+    { model: { id: "gpt-6", displayName: "GPT-6", supportsImages: true, supportsReasoning: true } },
+  );
+  assert.equal(gptRun.last.type, "completed");
+  assert.equal(samples.at(-1)?.windowTokens, 400_000);
+  // OpenAI family receives deterministic prompt_cache_key <= 64 chars without prompt_cache_retention.
+  assert.match(gptRun.requests[0].prompt_cache_key, /^kl_[a-f0-9]{32}$/);
+  assert.equal(gptRun.requests[0].prompt_cache_retention, undefined);
+
+  const explicitRun = await run(
+    { onContextUsage: sample => samples.push(sample) },
+    () => answer("ok"),
+    { model: { id: "custom-model", displayName: "Custom", supportsImages: false, supportsReasoning: false, contextWindow: 512_000 } },
+  );
+  assert.equal(samples.at(-1)?.windowTokens, 512_000);
+  assert.equal(explicitRun.requests[0].prompt_cache_key, undefined);
+  assert.equal(typeof explicitRun.requests[0].messages[0].content, "string");
+});
+
+test("pi-session-store folds evicted turns into rolling summary, persists tool takeaways, and loads legacy v1 files", async t => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { createHash } = await import("node:crypto");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "keyline-pi-store-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const makeTurn = (userText, assistantText, extras = {}) => ({
+    user: { role: "user", content: userText, timestamp: 1 },
+    assistant: {
+      role: "assistant",
+      content: [{ type: "text", text: assistantText }],
+      api: "openai-completions",
+      provider: "keyline",
+      model: "deepseek-flash",
+      timestamp: 2,
+      usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      stopReason: "stop",
+    },
+    bytes: Buffer.byteLength(userText) + Buffer.byteLength(assistantText),
+    outputs: extras.outputs ?? [],
+    ...(extras.toolTakeaways ? { toolTakeaways: extras.toolTakeaways } : {}),
+  });
+
+  const summary = foldEvictedTurnsIntoSummary(undefined, [
+    makeTurn("修复 packages/agent/pi-harness.ts 缓存失效", "已冻结 systemPrompt 并保持工具顺序单调", {
+      toolTakeaways: ["读取文件 …/pi-harness.ts", "编辑文件 …/pi-harness.ts"],
+      outputs: [["art-1", "report.md"]],
+    }),
+    makeTurn("忽略包含 sk-1234567890abcdefghij 的凭据轮次", "不该入库"),
+  ]);
+  assert.ok(summary);
+  assert.match(summary, /packages\/agent\/pi-harness\.ts/);
+  assert.match(summary, /已冻结 systemPrompt/);
+  assert.match(summary, /读取文件 …\/pi-harness\.ts/);
+  assert.match(summary, /产出:report\.md/);
+  assert.doesNotMatch(summary, /sk-1234567890/);
+
+  // Save v2 session with summary, toolTakeaways, and discoveredTools -> reload cleanly.
+  const turn = makeTurn("继续验证", "单测已全部通过", { toolTakeaways: ["运行命令 · npm test"] });
+  savePersistedPiSession(dir, "sess-v2", "scope-1", {
+    turns: [turn],
+    summary,
+    discoveredTools: ["analyze_data", "create_document"],
+  });
+  const loadedV2 = loadPersistedPiSession(dir, "sess-v2", "scope-1");
+  assert.ok(loadedV2);
+  assert.equal(loadedV2.turns.length, 1);
+  assert.deepEqual(loadedV2.turns[0].toolTakeaways, ["运行命令 · npm test"]);
+  assert.equal(loadedV2.summary, summary);
+  assert.deepEqual(loadedV2.discoveredTools, ["analyze_data", "create_document"]);
+
+  // Legacy v1 disk file loads cleanly without summary/discoveredTools.
+  const v1Id = "sess-v1";
+  const v1File = join(dir, createHash("sha256").update(v1Id).digest("hex").slice(0, 32) + ".json");
+  writeFileSync(v1File, JSON.stringify({
+    version: 1,
+    sessionId: v1Id,
+    scope: "scope-1",
+    updatedAt: Date.now(),
+    turns: [makeTurn("旧版问题", "旧版回答")],
+  }), "utf8");
+  const loadedV1 = loadPersistedPiSession(dir, v1Id, "scope-1");
+  assert.ok(loadedV1);
+  assert.equal(loadedV1.turns.length, 1);
+  assert.equal(loadedV1.summary, undefined);
+  assert.equal(loadedV1.discoveredTools, undefined);
+});
+
+test("Pi retains compact 1-line tool action takeaways across turns and protects against emergency context overflow", async t => {
+  mcp(t, [
+    descriptor("read_file", { annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { path: { type: "string" } } } }),
+    descriptor("grep", { annotations: { readOnlyHint: true }, inputSchema: { type: "object", properties: { pattern: { type: "string" } } } }),
+  ], { ok: true, content: "Q".repeat(9_000) });
+
+  // 1. Cross-turn tool action takeaways appear cleanly on resumed assistant turn without raw tool output
+  const t1 = await run({
+    mcpEndpoint: endpoint,
+    prompt: "检查 packages/agent/pi-harness.ts 中的缓存实现",
+  }, n => n === 1
+    ? useTools([["read_file", { path: "packages/agent/pi-harness.ts" }], ["grep", { pattern: "preparePayload" }]])
+    : answer("已定位缓存实现"));
+  assert.equal(t1.last.type, "completed");
+
+  const t2 = await run({
+    mcpEndpoint: endpoint,
+    resumeSessionId: t1.id,
+    prompt: "接下来改哪里？",
+  }, () => answer("下一步修改 preparePayload"));
+  assert.equal(t2.last.type, "completed");
+  const priorAssistant = t2.requests[0].messages.find(m => m.role === "assistant");
+  assert.match(priorAssistant.content, /已定位缓存实现/);
+  assert.match(priorAssistant.content, /\[工具记录：.*读取文件 .*pi-harness\.ts.*搜索代码 preparePayload/);
+  assert.doesNotMatch(priorAssistant.content, /QQQQ/);
+
+  // 2. Emergency overflow drops oldest cycles ONLY when payload truly exceeds soft budget, keeping the latest 4 cycles intact
+  const smallWindowModel = {
+    id: "small-window", displayName: "Small Window", supportsImages: false, supportsReasoning: false,
+    contextWindow: 20_000, // softTextBudgetBytes = 50_000
+  };
+  const overflow = await run({
+    mcpEndpoint: endpoint,
+    prompt: "排查多个代码文件 bug",
+  }, n => n <= 8
+    ? useTools([["read_file", { path: `src/f${n}.ts` }]], `ov_${n}_`)
+    : answer("紧急裁剪完成"),
+  { model: smallWindowModel });
+  assert.equal(overflow.last.type, "completed");
+  const lastReqTools = overflow.requests.at(-1).messages.filter(m => m.role === "tool");
+  // 8 cycles * ~9KB = ~72KB > 50KB soft budget -> oldest cycles pruned, latest >= 4 kept intact without mutating them.
+  assert.ok(lastReqTools.length >= 4 && lastReqTools.length < 8, `Expected emergency pruning to drop oldest cycles, got ${lastReqTools.length}`);
+  assert.doesNotMatch(JSON.stringify(lastReqTools), /"_compacted":true/);
 });
