@@ -54,6 +54,15 @@ test("list refreshes on any channel while chat and task details ignore other cha
   }
   assert.ok(affectsMobileView(task, { matterIds: ["selected"], channelIds: ["other"] }));
   assert.equal(affectsMobileView(task, { matterIds: ["other"], channelIds: ["qa"] }), false);
+
+  // External channels page reads from workspace store while pushed external chat scopes to its channelId
+  const extChat = { kind: "chat", channelId: "ext:feishu:grp_1" };
+  assert.ok(affectsMobileView(list, { channelId: "ext:feishu:grp_1" }));
+  assert.ok(affectsMobileView(list, { channelIds: ["ext:wecom:dm_1"] }));
+  assert.ok(affectsMobileView(extChat, { channelId: "ext:feishu:grp_1" }));
+  assert.ok(affectsMobileView(extChat, { changedTypes: ["reconnect"] }));
+  assert.equal(affectsMobileView(extChat, { channelId: "ext:wecom:dm_1" }), false);
+  assert.equal(affectsMobileView(extChat, { matterIds: ["m-1"] }), false);
 });
 
 test("a burst during a slow read yields one serial trailing read including the final update", async t => {
@@ -158,4 +167,56 @@ test("legacy summary fallback strips unused desktop content without retrying unr
   const unavailable = mobileBundleReader(async () => { n++; throw new Error("unavailable"); });
   await assert.rejects(unavailable.load("one"), /unavailable/);
   assert.equal(n, 1);
+});
+
+test("reconcileWorkstationApprovals prunes ghost approvals even on no-change mobile delta polls", async () => {
+  const b = new CloudWebBridge();
+  b.getWorkstation = () => ({ workstation: { deviceId: "mac-a", online: true } });
+
+  let emits = 0;
+  b.subscribeState(() => { emits += 1; });
+
+  // Seed a live ghost approval on mac-a plus an unrelated pending approval on mac-b
+  b.reconcileWorkstationApprovals("mac-a", [
+    { id: "ap-ghost", status: "pending", title: "Stale approval", channelId: "c1", agentId: "a1", actionKind: "destructive_command", detail: {}, createdAt: 10 },
+  ]);
+  b.reconcileWorkstationApprovals("mac-b", [
+    { id: "ap-other", status: "pending", title: "Other computer", channelId: "c2", agentId: "a2", actionKind: "external_send", detail: {}, createdAt: 20 },
+  ]);
+  assert.equal(b.getSnapshot().pendingApprovals.length, 1);
+  assert.equal(b.getSnapshot().pendingApprovals[0].id, "ap-ghost");
+
+  const cache = new MobileWorkspaceBundleCache(value => value);
+  const authoritativeBatches = [];
+  const reader = mobileBundleReader(async args => (
+    cache.respond({ activeOrgId: "org-1", approvals: [] }, args.mobileVersion, "host")
+  ));
+
+  // Initial load returns full bundle (approvals: []) and triggers onAuthoritative
+  const first = await reader.load("org-1", resolved => {
+    authoritativeBatches.push(resolved.approvals);
+    b.reconcileWorkstationApprovals("mac-a", resolved.approvals);
+  });
+  assert.ok(first);
+  assert.equal(b.getSnapshot().pendingApprovals.length, 0, "ghost approval on mac-a pruned on initial load");
+  assert.equal(b.getSnapshot().approvalDeviceIds.has("mac-b"), true, "other workstation approvals stay intact");
+
+  // Re-inject a ghost approval via stale realtime push, then perform a no-change delta poll (next === base)
+  b.reconcileWorkstationApprovals("mac-a", [
+    { id: "ap-ghost-2", status: "pending", title: "Ghost after missed resolved", channelId: "c1", agentId: "a1", actionKind: "destructive_command", detail: {}, createdAt: 30 },
+  ]);
+  assert.equal(b.getSnapshot().pendingApprovals.length, 1);
+
+  const unchanged = await reader.load("org-1", resolved => {
+    authoritativeBatches.push(resolved.approvals);
+    b.reconcileWorkstationApprovals("mac-a", resolved.approvals);
+  });
+  assert.equal(unchanged, undefined, "no-change delta still returns undefined");
+  assert.equal(authoritativeBatches.length, 2, "onAuthoritative runs even when next === base");
+  assert.equal(b.getSnapshot().pendingApprovals.length, 0, "ghost approval pruned on no-change delta");
+
+  // Calling reconcileWorkstationApprovals again with identical empty list must NOT emit redundant state updates
+  const emitsBefore = emits;
+  b.reconcileWorkstationApprovals("mac-a", []);
+  assert.equal(emits, emitsBefore, "identical approval reconciliation does not spam emitState");
 });

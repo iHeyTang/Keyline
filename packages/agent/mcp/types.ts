@@ -189,6 +189,14 @@ export interface McpRunGrant {
   mediaSource?: string;
   /** External turns cannot use local execution, even with owner identity. */
   piHostMode?: "local" | "automation" | "external";
+  /** True when the current run was triggered by an automation/schedule/watcher rather than direct human interaction. */
+  automated?: boolean;
+  /** Effective execution safety mode for this turn (may narrow agent default, e.g. readonly review/subtask). */
+  executionSafetyMode?: ExecutionSafetyMode;
+  /** Skill IDs explicitly invoked by the user via `$skill` in this turn. */
+  explicitSkillIds?: readonly string[];
+  /** Proxy third-party external MCP servers lazily through Keyline bridge to prevent eager CLI schema bloat. */
+  lazyExternalMcpProxy?: boolean;
   /** Host-only. Interactive Shell review does not grant any additional MCP or automation rights. */
   piCommandPolicy?: {
     mode: () => ExecutionSafetyMode;

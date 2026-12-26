@@ -978,5 +978,40 @@ test("side-chat approvals are excluded from Partner Chat counts and resolve to p
   });
 });
 
+test("recovery escalation cards disable rememberPreference and redundant custom decision input", () => {
+  const newRecoveryCard = makeApproval({
+    id: "ap-rec-new",
+    actionKind: "owner_escalation",
+    title: "子步骤「联调测试」受阻，待你确认",
+    summary: "已自动排查 2 次仍未恢复",
+    options: [
+      { id: "retry", label: "重试该步骤", tone: "primary", recommended: true },
+      { id: "skip", label: "跳过此步骤继续", tone: "default" },
+      { id: "cancel", label: "结束此任务", tone: "destructive" },
+    ],
+    detail: { recoveryEscalation: true, failedTaskId: "task-sub-1" },
+  });
+  const newSummary = extractApprovalDetailSummary(newRecoveryCard);
+  assert.equal(newSummary.canRememberPreference, false);
+  assert.equal(newSummary.supportsCustomDecision, false);
+
+  // Legacy persisted recovery cards already in user DB also drop rememberPreference & custom box
+  const legacyRecoveryCard = makeApproval({
+    id: "ap-rec-legacy",
+    actionKind: "owner_escalation",
+    title: "执行受阻，待你拍板",
+    summary: "本地 CLI 执行失败: workspace routing discovery timed out",
+    options: [
+      { id: "retry", label: "补充要求后重试", tone: "primary", recommended: true },
+      { id: "cancel", label: "终止此事项", tone: "destructive" },
+    ],
+    detail: { rootTaskId: "matter-1", failedTaskId: "matter-1", questionKind: "choice" },
+  });
+  const legacySummary = extractApprovalDetailSummary(legacyRecoveryCard);
+  assert.equal(legacySummary.canRememberPreference, false);
+  assert.equal(legacySummary.supportsCustomDecision, false);
+});
+
+
 
 

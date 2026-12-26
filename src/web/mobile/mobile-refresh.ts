@@ -92,7 +92,16 @@ export function useMobileRefresh(view: View, active: boolean, read: Read, initia
       cloudBridge.addEventListener("conversation-updated", onChange),
       cloudBridge.addEventListener("agent-event", onChange),
     ];
-    if (kind !== "chat") off.push(cloudBridge.addEventListener("matter-updated", onChange));
+    if (kind !== "chat") {
+      off.push(cloudBridge.addEventListener("matter-updated", onChange));
+      off.push(cloudBridge.addEventListener("learning-receipt", (payload: unknown) => {
+        const rec = payload as { rootTaskId?: string } | undefined;
+        if (latest.current.view.kind === "matter" && rec?.rootTaskId && rec.rootTaskId !== latest.current.view.taskId) {
+          return;
+        }
+        if (!document.hidden) updates.schedule();
+      }));
+    }
     document.addEventListener("visibilitychange", resume);
     if (!document.hidden) void updates.now(latest.current.initialSilent);
     return () => {

@@ -11,18 +11,24 @@ const bundle = await build({
     resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     contents: `
       export { MobileCardInteraction, MobileCardWorkspace } from "./mobile/mobile-card-context.ts";
-      export { MobileMarkdown } from "./mobile/MobilePrimitives.tsx";
+      export { MobileMarkdown, MobileTabBar } from "./mobile/MobilePrimitives.tsx";
       export { MobileApprovalCard, MobileApprovalDeck } from "./mobile/MobileApprovalCard.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { MobilePartnersTab } from "./mobile/MobilePartnersTab.tsx";
+      export { MobileExternalChannelsPage } from "./mobile/MobileExternalChannelsPage.tsx";
+      export { MobileChiefCommandContent, MobilePartnerProfileContent } from "./mobile/MobilePartnerProfileSheet.tsx";
+      export { MobileNewTaskPage } from "./mobile/MobileNewTaskPage.tsx";
       export { MobileMatterThread } from "./mobile/MobileMatterDetail.tsx";
-      export { MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
+      export { MobileIndependentVerifyContent, MobileIndependentVerifySheet, MobileReviewVerdictBox } from "./mobile/MobileMatterReviewControls.tsx";
+      export { MobileLearningReceiptRow } from "./mobile/MobileLearningReceiptRow.tsx";
+      export { MobileParallelCollabRow } from "./mobile/MobileParallelCollabRow.tsx";
+      export { MobilePartnerChat, MobilePartnerChatStream } from "./mobile/MobilePartnerChat.tsx";
       export { MobileExecutionTrace } from "./mobile/MobileExecutionTrace.tsx";
       export { MobileAsyncCommandDock, MobileQueueTray, MobileWakeupWatchDock } from "./mobile/MobileLiveDocks.tsx";
       export { MobileMatterOverviewLedger } from "./mobile/MobileMatterOverview.tsx";
       export { MobileDocumentSheet, MobileInlineDocCard, MobileThreadReceiptRow, getMobileDocStatusMeta } from "./mobile/MobileThreadExtras.tsx";
       export { isMobilePreviewableArtifact } from "./mobile/MobileArtifactPreview.tsx";
-      export { mobileCardSummary, normalizeMobileNewTaskProjectId, isMobileChannelUnread } from "./mobile/mobile-helpers.ts";
+      export { mobileCardSummary, normalizeMobileNewTaskProjectId, normalizeMobileRootTab, isMobileChannelUnread } from "./mobile/mobile-helpers.ts";
       export { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
       export { collectFoldedRunApprovals, groupMatterDocsByThreadEntry } from "../shared/matter-thread-presentation.ts";
       export { buildMatterThreadReceipts } from "../shared/matter-thread-receipts.ts";
@@ -49,9 +55,16 @@ const {
   MobileApprovalCard,
   MobileApprovalDeck,
   MobileMarkdown,
+  MobileTabBar,
   MobileCardInteraction,
   MobileCardWorkspace,
   MobileMatterThread,
+  MobileIndependentVerifyContent,
+  MobileIndependentVerifySheet,
+  MobileReviewVerdictBox,
+  MobileLearningReceiptRow,
+  MobileParallelCollabRow,
+  MobilePartnerChat,
   MobilePartnerChatStream,
   MobileExecutionTrace,
   MobileAsyncCommandDock,
@@ -65,9 +78,14 @@ const {
   isMobilePreviewableArtifact,
   mobileCardSummary,
   normalizeMobileNewTaskProjectId,
+  normalizeMobileRootTab,
   isMobileChannelUnread,
   MobileTasksTab,
   MobilePartnersTab,
+  MobileExternalChannelsPage,
+  MobileChiefCommandContent,
+  MobilePartnerProfileContent,
+  MobileNewTaskPage,
   buildMatterThreadModel,
   collectFoldedRunApprovals,
   groupMatterDocsByThreadEntry,
@@ -808,13 +826,11 @@ test("mobile live docks render interactive queue tray, active async commands, an
     onEditItem: () => {},
     onCancel: () => {},
   }));
+  assert.match(queueHtml, /class="m-dock-status-bar" aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(queueHtml, /待发队列 \(2\)/);
-  assert.match(queueHtml, /@Hey 研发/);
-  assert.match(queueHtml, /keyboard\.png/);
-  assert.match(queueHtml, /立即发送/);
-  assert.match(queueHtml, /回填编辑/);
-  assert.match(queueHtml, /立即续跑/);
-  assert.match(queueHtml, /取消排队/);
+  assert.match(queueHtml, /顺便检查 Safari 键盘弹起/);
+  assert.match(queueHtml, /管理/);
+  assert.doesNotMatch(queueHtml, /class="m-queue-dock-list"/, "queue items live inside bottom sheet, not inline above composer");
 
   const asyncHtml = renderToStaticMarkup(h(MobileAsyncCommandDock, {
     commands: [{
@@ -836,8 +852,9 @@ test("mobile live docks render interactive queue tray, active async commands, an
     onFetchStatus: async () => null,
   }));
   assert.match(asyncHtml, /class="m-live-dock is-async-cmd"/);
+  assert.match(asyncHtml, /class="m-dock-status-bar" aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(asyncHtml, /npm run build:web/);
-  assert.match(asyncHtml, /完成后自动唤醒Hey 研发/);
+  assert.match(asyncHtml, /查看日志/);
 
   const watchHtml = renderToStaticMarkup(h(MobileWakeupWatchDock, {
     watches: [{
@@ -868,8 +885,9 @@ test("mobile live docks render interactive queue tray, active async commands, an
     onCancelWatch: () => {},
   }));
   assert.match(watchHtml, /class="m-live-dock is-wakeup-watch"/);
+  assert.match(watchHtml, /class="m-dock-status-bar" aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(watchHtml, /等待 CI 绿灯/);
-  assert.match(watchHtml, /立即检测/);
+  assert.match(watchHtml, /管理/);
 });
 
 test("mobile rich blocks render Grid, Drawer, Select, CheckboxGroup, RadioGroup, Slider, JsonTree, DiffView, and CodeBlock safely", async () => {
@@ -1358,7 +1376,7 @@ test("P2-3 & P2-7: mobile tasks tab collapses automated runs, normalizes new-tas
   assert.equal(normalizeMobileNewTaskProjectId("  "), undefined);
   assert.equal(normalizeMobileNewTaskProjectId("proj-alpha"), "proj-alpha");
 
-  const lead = { id: "ag_1", name: "Hey 研发", slug: "hey-dev", roleTitle: "研发工程师", archived: false, updatedAt: 100 };
+  const lead = { id: "ag_1", name: "Hey 研发", slug: "hey-dev", roleTitle: "研发工程师", runtimeProviderId: "rt:claude", archived: false, updatedAt: 100 };
   const store = {
     workstationOnline: true,
     loading: false,
@@ -1366,7 +1384,7 @@ test("P2-3 & P2-7: mobile tasks tab collapses automated runs, normalizes new-tas
     agents: [lead],
     agentsById: new Map([[lead.id, lead]]),
     channels: [
-      { id: "ch_direct", kind: "direct", title: "Hey 研发", primaryAgentId: lead.id, archived: false, lastActivityAt: 500, lastReplyAt: 500, lastViewedAt: 200 },
+      { id: "ext:feishu:group1", kind: "direct", title: "[飞书] 移动端协同群", primaryAgentId: lead.id, archived: false, lastActivityAt: 500, lastReplyAt: 500, lastViewedAt: 200 },
       { id: "channel:topic:t1", kind: "direct", title: "独立话题", primaryAgentId: lead.id, archived: false, lastActivityAt: 400, lastReplyAt: 400, lastViewedAt: 100 },
     ],
     liveRuns: [],
@@ -1432,8 +1450,11 @@ test("P2-3 & P2-7: mobile tasks tab collapses automated runs, normalizes new-tas
   assert.equal(isMobileChannelUnread(store.channels[0]), true);
   assert.equal(isMobileChannelUnread({ lastReplyAt: 200, lastViewedAt: 200 }), false);
   const partnersHtml = renderToStaticMarkup(h(MobilePartnersTab, { store, onOpenChat: () => {} }));
-  assert.equal(partnersHtml.match(/class="m-unread-dot"/g)?.length, 2);
+  assert.equal(partnersHtml.match(/class="m-unread-dot"/g)?.length, 2, "external message row and legacy chats disclosure both indicate unread");
   assert.match(partnersHtml, /data-unread="true"/);
+  assert.match(partnersHtml, /外部消息 \(1\)/);
+  assert.match(partnersHtml, /移动端协同群/);
+  assert.doesNotMatch(partnersHtml, /独立对话 \(/, "legacy top-level Topics section must be removed");
 });
 
 test("mobile matter thread links multi-round autonomous steps along one default-expanded vertical timeline", () => {
@@ -1581,14 +1602,15 @@ test("mobile matter thread links multi-round autonomous steps along one default-
     store,
   }));
   assert.match(waitingHtml, /data-autonomous-phase="waiting"/);
+  assert.match(waitingHtml, /class="m-autowork-trigger" aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(waitingHtml, /自主推进中/);
   assert.doesNotMatch(waitingHtml, /第 \d+ 轮|已推进 \d+ 轮|已收起前/);
-  assert.match(waitingHtml, /ROUND_1_INTERIM_DIAG/);
-  assert.match(waitingHtml, /ROUND_2_INTERIM_PCM/);
-  assert.match(waitingHtml, /ROUND_3_RECENT_CHECK/);
-  assert.match(waitingHtml, /ROUND_4_FINAL_DELIVERABLE/);
+  assert.doesNotMatch(waitingHtml, /ROUND_1_INTERIM_DIAG/, "intermediate rounds live inside autonomous work sheet");
+  assert.doesNotMatch(waitingHtml, /ROUND_2_INTERIM_PCM/);
+  assert.doesNotMatch(waitingHtml, /ROUND_3_RECENT_CHECK/);
+  assert.match(waitingHtml, /class="m-autowork-live-line"[^>]*>.*ROUND_4_FINAL_DELIVERABLE/s, "waiting state keeps 1 live status line");
 
-  // 2. Delivered state: all intermediate steps remain visible in timeline, final deliverable renders once below + hoisted doc
+  // 2. Delivered state: compact 1-line process trigger pill above final deliverable + hoisted doc
   const intermediateDoc = {
     id: "doc-mid",
     docKey: "diag-report",
@@ -1635,11 +1657,1085 @@ test("mobile matter thread links multi-round autonomous steps along one default-
     store,
   }));
   assert.match(deliveredHtml, /data-autonomous-phase="delivered"/);
+  assert.match(deliveredHtml, /class="m-autowork-trigger" aria-haspopup="dialog" aria-expanded="false"/);
   assert.match(deliveredHtml, /推进过程/);
   assert.doesNotMatch(deliveredHtml, /第 \d+ 轮|自主推进 \d+ 轮/);
-  assert.match(deliveredHtml, /ROUND_1_INTERIM_DIAG/);
-  assert.match(deliveredHtml, /ROUND_2_INTERIM_PCM/);
-  assert.match(deliveredHtml, /ROUND_3_RECENT_CHECK/);
-  assert.equal(deliveredHtml.match(/ROUND_4_FINAL_DELIVERABLE/g)?.length, 1, "final deliverable renders once below timeline");
+  assert.doesNotMatch(deliveredHtml, /ROUND_1_INTERIM_DIAG/, "intermediate rounds stay collapsed inside sheet");
+  assert.doesNotMatch(deliveredHtml, /ROUND_2_INTERIM_PCM/);
+  assert.doesNotMatch(deliveredHtml, /ROUND_3_RECENT_CHECK/);
+  assert.equal(deliveredHtml.match(/ROUND_4_FINAL_DELIVERABLE/g)?.length, 1, "final deliverable renders once below pill");
   assert.match(deliveredHtml, /真机音频诊断报告/, "intermediate round document must be hoisted onto final deliverable");
+});
+
+test("unified workstation v2: MobilePartnersTab renders Chief Hero Card, Specialist Squad, External Messages with promote CTA, and authoritative legacy disclosure", () => {
+  const chief = {
+    id: "agent:coordinator",
+    name: "Keyline 首席搭档",
+    slug: "chief",
+    roleTitle: "统筹规划与多专家调度",
+    description: "统筹全局",
+    isSecretary: true,
+    runtimeProviderId: "rt:claude",
+    runtimeOverride: { model: "claude-sonnet-4" },
+    archived: false,
+    updatedAt: 300,
+  };
+  const coder = {
+    id: "ag_coder",
+    name: "代码专家",
+    slug: "coder",
+    roleTitle: "全栈实现与代码审查",
+    description: "专注工程交付",
+    runtimeProviderId: "rt:codex",
+    archived: false,
+    updatedAt: 200,
+  };
+  const designer = {
+    id: "ag_design",
+    name: "视觉设计",
+    slug: "designer",
+    roleTitle: "交互与设计系统",
+    description: "打磨界面体验",
+    runtimeProviderId: "rt:gemini",
+    archived: false,
+    updatedAt: 150,
+  };
+  const store = {
+    workstationOnline: true,
+    loading: false,
+    refreshing: false,
+    secretaryAgentId: chief.id,
+    providers: [
+      { id: "rt:claude", name: "Claude Code", available: true },
+      { id: "rt:codex", name: "Codex", available: true },
+      { id: "rt:gemini", name: "Gemini CLI", available: true },
+    ],
+    agents: [chief, coder, designer],
+    agentsById: new Map([[chief.id, chief], [coder.id, coder], [designer.id, designer]]),
+    channels: [
+      {
+        id: "ext:feishu:grp_prod",
+        kind: "direct",
+        title: "[飞书] 产品研发群",
+        primaryAgentId: chief.id,
+        archived: false,
+        lastActivityAt: 900,
+        lastReplyAt: 900,
+        lastViewedAt: 500,
+        externalLink: { platform: "feishu", sourceKind: "group", externalTitle: "产品研发群" },
+      },
+      { id: "ext:wecom:dm_vip", kind: "direct", title: "[企业微信] 客户私聊", primaryAgentId: coder.id, archived: false, lastActivityAt: 800, lastReplyAt: 700, lastViewedAt: 700 },
+      { id: "channel:topic:old1", kind: "direct", title: "历史临时话题", primaryAgentId: chief.id, archived: false, lastActivityAt: 400 },
+      { id: "channel:general", kind: "direct", title: "默认会话", primaryAgentId: chief.id, archived: false, lastActivityAt: 500, lastReplyAt: 500 },
+    ],
+    legacyMigratableChannelIds: ["channel:topic:old1"],
+    liveRuns: [
+      { id: "run-live-1", channelId: "ch-m1", agentId: coder.id, phase: "answer", kind: "task", startedAt: 850 },
+    ],
+    activeAsyncCommands: [],
+    activeRunCountsByAgent: { [coder.id]: 1 },
+    pendingApprovals: [],
+    projects: [],
+    matters: [
+      {
+        task: { id: "m-run-1", title: "重构 PWA", text: "", status: "running", ownerAgentId: coder.id, createdAt: 100, updatedAt: 850 },
+        ownerAgentId: coder.id,
+        collaboratorIds: [],
+        matterPhase: "running",
+        disposition: "in_progress",
+        pendingDecisionCount: 0,
+      },
+    ],
+    migrateLegacyChats: async () => ({ migratedCount: 1, archivedEmptyCount: 0, matterIds: ["m-old-1"] }),
+  };
+
+  const html = renderToStaticMarkup(h(MobilePartnersTab, {
+    store,
+    onOpenChat: () => {},
+    onStartTask: () => {},
+    onPromoteExternalToTask: () => {},
+  }));
+  // Top Hero Card for Chief-of-Staff using unified "首席搭档" terminology
+  assert.match(html, /class="m-card m-partner-hero"/);
+  assert.match(html, /Keyline 首席搭档/);
+  assert.match(html, /首席搭档/);
+  assert.doesNotMatch(html, /总管家/);
+  assert.match(html, /Claude Code · claude-sonnet-4/);
+  assert.match(html, /发新任务/);
+
+  // Specialist Squad cards are clean tappable cards opening Partner Profile Bottom Sheet
+  assert.match(html, /专精小队 \(2\)/);
+  assert.match(html, /class="m-card m-specialist-card"[^>]*aria-haspopup="dialog"/);
+  assert.match(html, /代码专家/);
+  assert.match(html, /视觉设计/);
+  assert.doesNotMatch(html, /class="m-btn m-btn-secondary m-btn-sm m-specialist-cta"/, "specialist cards must not repeat inline full-width buttons");
+  assert.match(html, /Codex/);
+  assert.match(html, /Gemini CLI/);
+
+  // External Messages section shows Feishu / WeCom rows with trailing 44px More action sheet button
+  assert.match(html, /外部消息 \(2\)/);
+  assert.match(html, /产品研发群/);
+  assert.match(html, /飞书群聊/);
+  assert.match(html, /客户私聊/);
+  assert.match(html, /class="m-ext-more-btn" aria-label="更多操作：产品研发群" aria-haspopup="dialog"/);
+  assert.doesNotMatch(html, /m-ext-promote-btn/, "external channel rows must not squeeze titles with inline promote buttons");
+  assert.doesNotMatch(html, /独立对话 \(/);
+
+  // Secondary legacy chats disclosure respects authoritative legacyMigratableChannelIds and opens sheet
+  assert.match(html, /class="m-legacy-disclosure"/);
+  assert.match(html, /class="m-legacy-disclosure-trigger" aria-haspopup="dialog"/);
+  assert.match(html, /历史私聊记录 \(1\)/);
+
+  // After migration (legacyMigratableChannelIds: []), channel:general stays out of legacy disclosure even with old lastReplyAt
+  const migratedHtml = renderToStaticMarkup(h(MobilePartnersTab, {
+    store: {
+      ...store,
+      legacyMigratableChannelIds: [],
+    },
+    onOpenChat: () => {},
+    onStartTask: () => {},
+  }));
+  assert.doesNotMatch(migratedHtml, /m-legacy-disclosure/);
+  assert.doesNotMatch(migratedHtml, /历史私聊记录/);
+});
+
+test("unified workstation v2: MobileNewTaskPage defaults project to auto and lead to Chief-of-Staff", () => {
+  const chief = { id: "agent:coordinator", name: "首席小助手", isSecretary: true, archived: false, roleTitle: "总调度" };
+  const coder = { id: "ag_coder", name: "代码专家", isSecretary: false, archived: false, roleTitle: "研发" };
+  const makeStore = () => ({
+    bridge: { workstation: { deviceId: "dev-1", online: true } },
+    workstationOnline: true,
+    workstationName: "MacBook Pro",
+    computerLabel: "MacBook",
+    secretaryAgentId: chief.id,
+    agents: [coder, chief],
+    projects: [
+      { id: "p1", name: "Keyline 本体", archived: false },
+      { id: "p2", name: "云端控制台", archived: false },
+    ],
+    draftSlot: (_kind, id) => ({ cache: new Map(), key: `slot:${id}` }),
+    uploadFiles: async () => [],
+    createMatter: async () => ({ taskId: "m-new", queued: false }),
+    showToast: () => {},
+  });
+
+  const defaultHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
+    store: makeStore(),
+    picker: null,
+    onOpenPicker: () => {},
+    onBack: () => {},
+    onCreated: () => {},
+  }));
+  assert.match(defaultHtml, /data-project-mode="auto"[^>]*>智能归属</);
+  assert.match(defaultHtml, /class="m-partner-quick-rail"/);
+  assert.match(defaultHtml, /role="radio" aria-checked="true"[^>]*>.*首席搭档/s);
+  assert.doesNotMatch(defaultHtml, /总管家/);
+
+  // Explicit specialist pre-targeting from Partners tab skips Chief-of-Staff default
+  const specialistHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
+    defaultOwnerAgentId: coder.id,
+    backLabel: "伙伴",
+    store: makeStore(),
+    picker: null,
+    onOpenPicker: () => {},
+    onBack: () => {},
+    onCreated: () => {},
+  }));
+  assert.match(specialistHtml, /role="radio" aria-checked="true"[^>]*>.*代码专家/s);
+  assert.match(specialistHtml, /<span>伙伴<\/span>/);
+
+  // Explicit project default and explicit "no project" ("") draft are both preserved cleanly
+  const explicitProjHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
+    defaultProjectId: "p1",
+    store: makeStore(),
+    picker: null,
+    onOpenPicker: () => {},
+    onBack: () => {},
+    onCreated: () => {},
+  }));
+  assert.match(explicitProjHtml, /data-project-mode="p1"[^>]*>Keyline 本体</);
+
+  const noProjStore = {
+    ...makeStore(),
+    draftSlot: (_kind, id) => {
+      const cache = new Map([[`slot:${id}`, { text: "", attachments: [], projectId: "" }]]);
+      return { cache, key: `slot:${id}` };
+    },
+  };
+  const noProjHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
+    store: noProjStore,
+    picker: null,
+    onOpenPicker: () => {},
+    onBack: () => {},
+    onCreated: () => {},
+  }));
+  assert.match(noProjHtml, /data-project-mode="none"[^>]*>不归属项目</);
+
+  // Project picker marks form inert and expands project row
+  const projectPickerHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
+    store: makeStore(),
+    picker: "project",
+    onOpenPicker: () => {},
+    onBack: () => {},
+    onCreated: () => {},
+  }));
+  assert.match(projectPickerHtml, /class="m-new-task-form" inert=""/);
+  assert.match(projectPickerHtml, /aria-expanded="true"[^>]*>.*所属项目/s);
+
+  // Promoting a non-default agent as secretary must NOT render duplicate "首席搭档" badges
+  const switchedChiefStore = {
+    ...makeStore(),
+    secretaryAgentId: coder.id,
+    agents: [
+      { id: "agent:general", name: "默认助手", isSecretary: false, archived: false },
+      { ...coder, isSecretary: true },
+    ],
+  };
+  const switchedHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
+    store: switchedChiefStore,
+    picker: null,
+    onOpenPicker: () => {},
+    onBack: () => {},
+    onCreated: () => {},
+  }));
+  assert.equal(
+    switchedHtml.match(/class="m-partner-quick-tag">首席搭档</g)?.length,
+    1,
+    "exactly one agent (chiefAgent) may carry the Chief badge",
+  );
+  assert.match(switchedHtml, /代码专家<\/span><span class="m-partner-quick-tag">首席搭档</);
+});
+
+test("unified workstation v2: MobileMatterThread renders review verdict actions, learning receipts with undo, and quiet parallel collaboration fold", () => {
+  const chief = { id: "agent:coordinator", name: "总管家", slug: "chief", archived: false };
+  const coder = { id: "ag_coder", name: "代码专家", slug: "coder", archived: false };
+  const qa = { id: "ag_qa", name: "测试专家", slug: "qa", archived: false };
+  const reviewer = { id: "ag_review", name: "独立复核官", slug: "reviewer", archived: false };
+
+  const store = {
+    workstationOnline: true,
+    agents: [chief, coder, qa, reviewer],
+    agentsById: new Map([
+      [chief.id, chief],
+      [coder.id, coder],
+      [qa.id, qa],
+      [reviewer.id, reviewer],
+    ]),
+    liveLearningReceipts: [
+      {
+        id: "lr-live-1",
+        scope: "global",
+        scopeLabel: "全局偏好",
+        key: "交付格式",
+        summary: "交付格式：移动端报告优先使用精简要点",
+        rootTaskId: "m-v2",
+        createdAt: 9_000,
+      },
+    ],
+    undoneLearningKeys: new Set(["lr-undone"]),
+    handleReviewAction: async () => ({}),
+    undoLearningReceipt: async () => ({ ok: true, removed: true, scope: "global", key: "交付格式" }),
+    downloadArtifact: async () => {},
+  };
+
+  const matter = {
+    task: {
+      id: "m-v2",
+      title: "统一工作台 v2 移动端升级",
+      text: "请并行完成移动端改版并做跨引擎复核",
+      status: "completed",
+      taskKind: "matter",
+      ownerAgentId: chief.id,
+      assigneeAgentId: chief.id,
+      createdAt: 1_000,
+      updatedAt: 9_500,
+      finishedAt: 9_500,
+      result: { text: "已完成主体设计与分工汇总。", artifacts: [] },
+    },
+    ownerAgentId: chief.id,
+    collaboratorIds: [coder.id, qa.id],
+    matterPhase: "completed",
+    disposition: "needs_action",
+  };
+
+  const timeline = [
+    // Parallel collaboration burst (delegate + 2 specialist subtasks) -> MUST fold quietly
+    {
+      id: "mail-del-1",
+      kind: "mail",
+      subKind: "delegate",
+      taskId: "sub-1",
+      fromAgentId: chief.id,
+      toAgentId: coder.id,
+      title: "分工子任务：实现伙伴卡片",
+      body: "请重构移动端伙伴列表",
+      at: 2_000,
+    },
+    {
+      id: "subtask-done:sub-1",
+      kind: "subtask_event",
+      subKind: "completed",
+      taskId: "sub-1",
+      fromAgentId: coder.id,
+      title: "实现伙伴卡片",
+      body: "NOISY_SUBTASK_WALL_OF_TEXT_ALPHA",
+      at: 2_500,
+      metadata: { taskKind: "subtask", status: "completed", displayAt: 2_500 },
+    },
+    {
+      id: "subtask-done:sub-2",
+      kind: "subtask_event",
+      subKind: "running",
+      taskId: "sub-2",
+      fromAgentId: qa.id,
+      title: "回归验证",
+      body: "NOISY_SUBTASK_WALL_OF_TEXT_BETA",
+      at: 2_600,
+      metadata: { taskKind: "subtask", status: "running", displayAt: 2_600 },
+    },
+    // Independent review turn with findings -> MUST stay prominent with verdict actions!
+    {
+      id: "review-turn:rev-task-1",
+      kind: "subtask_event",
+      subKind: "review_completed",
+      taskId: "rev-task-1",
+      fromAgentId: reviewer.id,
+      title: "独立复核：统一工作台 v2 移动端升级",
+      body: "检查完移动端改动，发现 2 处细节建议修正。",
+      at: 6_000,
+      metadata: {
+        taskKind: "review",
+        status: "completed",
+        independentReview: true,
+        reviewId: "rev-1",
+        reviewVerdict: "changes_requested",
+        reviewIssues: ["缺少离线状态按钮禁用校验", "暗色模式下徽章对比度偏低"],
+      },
+    },
+    // Persisted learning receipt mail (active + undone)
+    {
+      id: "mail:lr-1",
+      kind: "mail",
+      subKind: "status",
+      taskId: "m-v2",
+      fromAgentId: coder.id,
+      title: "已沉淀代码专家 跨项目经验：移动端布局",
+      body: "移动端布局：禁止使用 backdrop-filter",
+      at: 7_000,
+      metadata: {
+        learningReceipt: {
+          id: "lr-1",
+          scope: "agent:ag_coder",
+          scopeLabel: "代码专家 跨项目经验",
+          key: "移动端布局",
+          summary: "移动端布局：禁止使用 backdrop-filter",
+          agentId: coder.id,
+          rootTaskId: "m-v2",
+          createdAt: 7_000,
+        },
+      },
+    },
+    {
+      id: "mail:lr-undone",
+      kind: "mail",
+      subKind: "status",
+      taskId: "m-v2",
+      fromAgentId: coder.id,
+      title: "已沉淀代码专家 跨项目经验：旧习惯",
+      body: "旧习惯：已撤回条目",
+      at: 7_500,
+      metadata: {
+        learningReceipt: {
+          id: "lr-undone",
+          scope: "agent:ag_coder",
+          scopeLabel: "代码专家 跨项目经验",
+          key: "旧习惯",
+          summary: "旧习惯：已撤回条目",
+          agentId: coder.id,
+          rootTaskId: "m-v2",
+          createdAt: 7_500,
+        },
+      },
+    },
+  ];
+
+  const reviewsByTask = {
+    "m-v2": [
+      {
+        id: "rev-1",
+        taskId: "m-v2",
+        round: 1,
+        reviewerAgentId: reviewer.id,
+        verdict: "changes_requested",
+        summary: "发现 2 处细节建议修正。",
+        issues: ["缺少离线状态按钮禁用校验", "暗色模式下徽章对比度偏低"],
+        createdAt: 5_900,
+        decidedAt: 6_000,
+      },
+    ],
+  };
+
+  const threadModel = buildMatterThreadModel({ matter, timeline, runsByTask: {} });
+  const presentationCtx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline, agentsById: store.agentsById };
+  const xray = {
+    matter,
+    subtasks: [],
+    edges: [],
+    timeline,
+    decisions: [],
+    artifacts: [],
+    inputArtifacts: [],
+    documents: [],
+    runsByTask: {},
+    reviewsByTask,
+  };
+
+  const html = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: matter.task.id,
+    matter,
+    xray,
+    threadModel,
+    presentationCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store,
+  }));
+
+  // 1. Parallel collaboration folds quietly with specialist avatar stack & status counts, hiding noisy walls of text by default
+  assert.match(html, /class="m-msg-row is-assistant m-autowork-row m-collab-work-row" data-collab-phase="running"/);
+  assert.match(html, /class="m-collab-avatar-stack"/);
+  assert.match(html, /并行协作中/);
+  assert.match(html, /1\/2 已完成/);
+  assert.match(html, /1 进行中/);
+  assert.doesNotMatch(html, /NOISY_SUBTASK_WALL_OF_TEXT_ALPHA/);
+  assert.doesNotMatch(html, /NOISY_SUBTASK_WALL_OF_TEXT_BETA/);
+
+  // 2. Independent review turn shows compact verdict summary + 1st issue preview + detail sheet trigger + inline actions
+  assert.match(html, /独立复核官/);
+  assert.match(html, /class="m-review-verdict-box" data-verdict="changes_requested"/);
+  assert.match(html, /2 条意见/);
+  assert.match(html, /缺少离线状态按钮禁用校验/);
+  assert.doesNotMatch(html, /暗色模式下徽章对比度偏低/, "full findings list lives in review detail bottom sheet");
+  assert.match(html, /class="m-review-detail-trigger" aria-haspopup="dialog" aria-expanded="false"><span>查看 2 条复核详情</);
+  assert.match(html, /按意见修订/);
+  assert.match(html, /忽略，直接采用/);
+
+  // 3. Learning receipts render as quiet 1-line sheet triggers without exposed inline Undo button
+  assert.match(html, /class="m-learning-receipt" data-scope-kind="agent" aria-haspopup="dialog"/);
+  assert.match(html, /代码专家 跨项目经验/);
+  assert.match(html, /移动端布局：禁止使用 backdrop-filter/);
+  assert.match(html, /class="m-learning-receipt" data-scope-kind="global" aria-haspopup="dialog"/);
+  assert.match(html, /交付格式：移动端报告优先使用精简要点/);
+  assert.doesNotMatch(html, /m-learning-undo-btn/, "undo button stays inside bottom sheet footer, not exposed in scroll lane");
+  assert.match(html, /data-undone="true"/);
+  assert.match(html, /class="m-learning-undone-tag">已撤销</);
+});
+
+test("unified workstation v2 polish: MobileReviewVerdictBox guards approved/acknowledged/superseded reviews & MobileParallelCollabRow auto-expands failed/approval subtasks and hoists artifacts", () => {
+  // 1. Approved review with informational notes must NOT render Revise / Accept action buttons
+  const approvedHtml = renderToStaticMarkup(h(MobileReviewVerdictBox, {
+    review: { id: "rev-ok", verdict: "approved", decidedAt: 5000, issues: ["建议补充一行注释"] },
+    issues: ["建议补充一行注释"],
+    workstationOnline: true,
+    onAction: () => {},
+  }));
+  assert.match(approvedHtml, /建议补充一行注释/);
+  assert.doesNotMatch(approvedHtml, /按意见修订/);
+  assert.doesNotMatch(approvedHtml, /忽略，直接采用/);
+
+  // 2. Persisted acknowledgedAction hides buttons and shows settled badge
+  const ackedHtml = renderToStaticMarkup(h(MobileReviewVerdictBox, {
+    review: { id: "rev-ack", verdict: "changes_requested", decidedAt: 5000, acknowledgedAction: "accept", issues: ["风险 1"] },
+    issues: ["风险 1"],
+    workstationOnline: true,
+    onAction: () => {},
+  }));
+  assert.doesNotMatch(ackedHtml, /按意见修订/);
+  assert.match(ackedHtml, /已确认采用当前交付/);
+
+  // 3. Follow-up newer than review.decidedAt suppresses stale verdict buttons
+  const staleHtml = renderToStaticMarkup(h(MobileReviewVerdictBox, {
+    review: { id: "rev-stale", verdict: "changes_requested", decidedAt: 5000, issues: ["旧问题"] },
+    issues: ["旧问题"],
+    latestFollowupCreatedAt: 8000,
+    workstationOnline: true,
+    onAction: () => {},
+  }));
+  assert.doesNotMatch(staleHtml, /按意见修订/);
+
+  // 3b. Per-button busyAction only shows "处理中…" on the active button, never flipping the sibling CTA
+  const busyAcceptHtml = renderToStaticMarkup(h(MobileReviewVerdictBox, {
+    review: { id: "rev-busy", verdict: "changes_requested", decidedAt: 5000, issues: ["风险 1"] },
+    issues: ["风险 1"],
+    busyAction: "accept",
+    workstationOnline: true,
+    onAction: () => {},
+  }));
+  assert.match(busyAcceptHtml, /class="m-btn m-btn-primary m-btn-sm" disabled="">按意见修订</);
+  assert.match(busyAcceptHtml, /class="m-btn m-btn-secondary m-btn-sm" disabled="">处理中…</);
+
+  // 4. MobileLearningReceiptRow hides persisted receipt.undone === true cleanly after reload
+  const persistedUndoneHtml = renderToStaticMarkup(h(MobileLearningReceiptRow, {
+    receipt: {
+      id: "lr-p-1",
+      scope: "global",
+      scopeLabel: "全局偏好",
+      key: "tone",
+      summary: "保持简洁",
+      undone: true,
+    },
+    workstationOnline: true,
+    onUndo: () => {},
+  }));
+  assert.equal(persistedUndoneHtml, "", "persisted undone receipts stay cleanly hidden after reload");
+
+  // 5. MobileParallelCollabRow keeps full steps in sheet, surfaces compact alert/retry strip + live pending approval pill
+  const coder = { id: "ag_coder", name: "代码专家", slug: "coder", archived: false };
+  const agentsById = new Map([[coder.id, coder]]);
+  const failedGroup = {
+    id: "collab:sub-fail",
+    anchorEntryId: "e-fail",
+    foldedEntryIds: new Set(),
+    steps: [{
+      entry: { kind: "timeline", id: "e-fail", at: 100, item: { id: "i-fail", kind: "subtask_event", subKind: "failed", taskId: "sub-fail", fromAgentId: coder.id, title: "编译校验", body: "FAILED_SUBTASK_VISIBLE_BODY", at: 100 } },
+      entryIndex: 0,
+      kind: "subtask",
+      taskId: "sub-fail",
+      agentId: coder.id,
+      title: "编译校验",
+      body: "FAILED_SUBTASK_VISIBLE_BODY",
+      status: "failed",
+      at: 100,
+      artifactIds: [],
+      error: "tsc failed",
+      presentation: { kind: "agent_message", turnKind: "subtask", taskStatus: "failed" },
+    }],
+    subtaskSteps: [{
+      entry: { kind: "timeline", id: "e-fail", at: 100, item: { id: "i-fail", kind: "subtask_event", subKind: "failed", taskId: "sub-fail", fromAgentId: coder.id, title: "编译校验", body: "FAILED_SUBTASK_VISIBLE_BODY", at: 100 } },
+      entryIndex: 0,
+      kind: "subtask",
+      taskId: "sub-fail",
+      agentId: coder.id,
+      title: "编译校验",
+      body: "FAILED_SUBTASK_VISIBLE_BODY",
+      status: "failed",
+      at: 100,
+      artifactIds: [],
+      error: "tsc failed",
+      presentation: { kind: "agent_message", turnKind: "subtask", taskStatus: "failed" },
+    }],
+    participantAgentIds: [coder.id],
+    phase: "incomplete",
+    counts: { total: 1, running: 0, queued: 0, completed: 0, failed: 1, stopped: 0, interrupted: 0 },
+  };
+  const failedHtml = renderToStaticMarkup(h(MobileParallelCollabRow, {
+    group: failedGroup,
+    agentsById,
+    matterDocs: [],
+    artifactsById: new Map(),
+    pendingDecisions: [{ id: "ap-sub-1", taskId: "sub-fail", status: "pending", title: "批准命令" }],
+    entries: [failedGroup.steps[0].entry],
+    workstationOnline: true,
+    executionTrace: () => ({}),
+    renderArtifactChips: () => null,
+    renderInlineDocs: () => null,
+    onRetryTask: () => {},
+  }));
+  assert.match(failedHtml, /aria-haspopup="dialog" aria-expanded="false"/, "full collab timeline lives in bottom sheet");
+  assert.match(failedHtml, />待审批</, "live pendingDecisions matching subtask taskId lights up 待审批 pill");
+  assert.match(failedHtml, /class="m-collab-alert-strip"/);
+  assert.match(failedHtml, /tsc failed/);
+  assert.match(failedHtml, />重试</);
+  assert.doesNotMatch(failedHtml, /FAILED_SUBTASK_VISIBLE_BODY/, "subtask body stays inside sheet instead of dumping into thread");
+
+  // 6. Collapsed completed group hoists non-duplicate subtask artifacts
+  const art = { id: "art-sub-1", name: "audit-report.pdf", mime: "application/pdf", size: 2048, createdAt: 200 };
+  const doneGroup = {
+    ...failedGroup,
+    id: "collab:sub-done",
+    phase: "completed",
+    counts: { total: 1, running: 0, queued: 0, completed: 1, failed: 0, stopped: 0, interrupted: 0 },
+    steps: [{
+      ...failedGroup.steps[0],
+      body: "COLLAPSED_BODY_HIDDEN",
+      status: "completed",
+      error: undefined,
+      artifactIds: [art.id],
+      presentation: { kind: "agent_message", turnKind: "subtask", taskStatus: "completed" },
+    }],
+    subtaskSteps: [{
+      ...failedGroup.steps[0],
+      body: "COLLAPSED_BODY_HIDDEN",
+      status: "completed",
+      error: undefined,
+      artifactIds: [art.id],
+      presentation: { kind: "agent_message", turnKind: "subtask", taskStatus: "completed" },
+    }],
+  };
+  const doneHtml = renderToStaticMarkup(h(MobileParallelCollabRow, {
+    group: doneGroup,
+    agentsById,
+    matterDocs: [],
+    artifactsById: new Map([[art.id, art]]),
+    entries: [doneGroup.steps[0].entry],
+    workstationOnline: true,
+    executionTrace: () => ({}),
+    renderArtifactChips: (arts) => arts.map((a) => h("span", { key: a.id, className: "test-hoisted-art" }, a.name)),
+    renderInlineDocs: () => null,
+  }));
+  assert.match(doneHtml, /aria-expanded="false"/);
+  assert.doesNotMatch(doneHtml, /COLLAPSED_BODY_HIDDEN/);
+  assert.match(doneHtml, /class="test-hoisted-art">audit-report\.pdf</, "collapsed group must hoist subtask artifacts");
+});
+
+test("unified workstation v2 polish: MobileIndependentVerifyContent supports cross-engine provider picker and single-engine guidance", () => {
+  const lead = { id: "ag_lead", name: "首席搭档", runtimeProviderId: "claude-code", runtimeOverride: { model: "sonnet-4" }, archived: false };
+  const peer = { id: "ag_peer", name: "架构专家", runtimeProviderId: "codex", archived: false };
+  const providers = [
+    { id: "claude-code", name: "Claude Code", available: true, defaultModel: "sonnet-4" },
+    { id: "codex", name: "Codex", available: true, defaultModel: "gpt-5.4" },
+  ];
+
+  const html = renderToStaticMarkup(h(MobileIndependentVerifyContent, {
+    owner: lead,
+    agents: [lead, peer],
+    providers,
+    selection: "",
+    focusPoints: "",
+    onSelectionChange: () => {},
+    onFocusPointsChange: () => {},
+  }));
+  assert.match(html, /role="radiogroup"/);
+  assert.match(html, /role="radio"/);
+  assert.match(html, /当前主办 · 干净上下文/);
+  assert.match(html, /跨引擎/);
+  assert.match(html, /或直接指定复核引擎/);
+  assert.match(html, /gpt-5\.4/);
+
+  const singleHtml = renderToStaticMarkup(h(MobileIndependentVerifyContent, {
+    owner: lead,
+    agents: [lead],
+    providers: [providers[0]],
+    selection: "",
+    focusPoints: "",
+    onSelectionChange: () => {},
+    onFocusPointsChange: () => {},
+  }));
+  assert.doesNotMatch(singleHtml, /或直接指定复核引擎/);
+  assert.match(singleHtml, /m-verify-note/);
+});
+
+test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* channels & review matching reads reviewRound/parentTaskId fallbacks", () => {
+  const lead = { id: "ag_lead", name: "首席搭档", slug: "chief", archived: false };
+  const reviewer = { id: "ag_rev", name: "跨引擎复核官", slug: "rev", archived: false };
+  const baseStore = {
+    workstationOnline: true,
+    workstationName: "MacBook Pro",
+    computerLabel: "MacBook",
+    agents: [lead, reviewer],
+    agentsById: new Map([[lead.id, lead], [reviewer.id, reviewer]]),
+    channels: [
+      { id: "ext:feishu:g1", kind: "direct", title: "[飞书] 客户群", primaryAgentId: lead.id, archived: false },
+      { id: "channel:general", kind: "direct", title: "首席搭档", primaryAgentId: lead.id, archived: false },
+    ],
+    matters: [],
+    liveRuns: [],
+    activeAsyncCommands: [],
+    pendingApprovals: [],
+    draftSlot: (_kind, id) => ({ cache: new Map(), key: `slot:${id}` }),
+    fetchChannelSnapshot: async () => ({ channelId: "ext:feishu:g1", messages: [], runs: [] }),
+    fetchChannelDocuments: async () => [],
+    sendDirectMessage: async () => {},
+    stopDirectRun: async () => {},
+    uploadFiles: async () => [],
+    downloadArtifact: async () => {},
+    showToast: () => {},
+  };
+
+  const extHtml = renderToStaticMarkup(
+    h(MobileCardWorkspace.Provider, {
+      value: { agents: [lead], matters: [], onOpenLink: () => {}, onOpenNewTask: () => {} },
+    }, h(MobilePartnerChat, {
+      target: { channelId: "ext:feishu:g1", agentId: lead.id, title: "客户群" },
+      store: baseStore,
+      active: true,
+      onBack: () => {},
+      onOpenMatter: () => {},
+    })),
+  );
+  assert.match(extHtml, /class="m-nav-text-btn">转为任务</, "external channels expose promote-to-task in navbar");
+
+  const directHtml = renderToStaticMarkup(
+    h(MobileCardWorkspace.Provider, {
+      value: { agents: [lead], matters: [], onOpenLink: () => {}, onOpenNewTask: () => {} },
+    }, h(MobilePartnerChat, {
+      target: { channelId: "channel:general", agentId: lead.id, title: "首席搭档" },
+      store: baseStore,
+      active: true,
+      onBack: () => {},
+      onOpenMatter: () => {},
+    })),
+  );
+  assert.doesNotMatch(directHtml, /class="m-nav-text-btn">转为任务</, "non-external direct chats must not show external promote button");
+
+  // Review metadata fallback: reviewRound + parentTaskId matches round 2 review even when reviewId & runId are absent
+  const matter = {
+    task: {
+      id: "m-rev-meta",
+      title: "复核元数据匹配测试",
+      text: "实现功能",
+      status: "completed",
+      taskKind: "matter",
+      ownerAgentId: lead.id,
+      assigneeAgentId: lead.id,
+      createdAt: 1_000,
+      updatedAt: 5_000,
+      finishedAt: 5_000,
+      result: { text: "已完成", artifacts: [] },
+    },
+    ownerAgentId: lead.id,
+    collaboratorIds: [],
+    matterPhase: "completed",
+    disposition: "needs_action",
+  };
+  const timeline = [
+    {
+      id: "subtask-rev-2",
+      kind: "subtask_event",
+      subKind: "review_completed",
+      taskId: "sub-review-2",
+      fromAgentId: reviewer.id,
+      title: "独立复核（第 2 轮）",
+      body: "第 2 轮复核发现 1 项待修订。",
+      at: 4_000,
+      metadata: {
+        taskKind: "review",
+        status: "completed",
+        parentTaskId: "m-rev-meta",
+        reviewRound: 2,
+      },
+    },
+  ];
+  const reviewsByTask = {
+    "m-rev-meta": [
+      { id: "rev-r1", taskId: "m-rev-meta", round: 1, reviewerAgentId: reviewer.id, verdict: "approved", issues: [], createdAt: 2_000, decidedAt: 2_500 },
+      { id: "rev-r2", taskId: "m-rev-meta", round: 2, reviewerAgentId: reviewer.id, verdict: "changes_requested", issues: ["补齐第 2 轮边界校验"], createdAt: 3_500, decidedAt: 4_000 },
+    ],
+  };
+  const threadModel = buildMatterThreadModel({ matter, timeline, runsByTask: {} });
+  const presentationCtx = { rootTaskId: matter.task.id, matterTitle: matter.task.title, timeline, agentsById: baseStore.agentsById };
+  const threadHtml = renderToStaticMarkup(h(MobileMatterThread, {
+    taskId: matter.task.id,
+    matter,
+    xray: {
+      matter,
+      timeline,
+      runsByTask: {},
+      reviewsByTask,
+      decisions: [],
+      artifacts: [],
+      inputArtifacts: [],
+      documents: [],
+      subtasks: [],
+      edges: [],
+    },
+    threadModel,
+    presentationCtx,
+    inputArtifactsById: new Map(),
+    artifactsById: new Map(),
+    pendingDecisions: [],
+    interactionState: "needs_review",
+    queued: false,
+    isRunning: false,
+    summary: "",
+    store: { ...baseStore, handleReviewAction: async () => ({}) },
+  }));
+  assert.match(threadHtml, /data-verdict="changes_requested"/, "must match round 2 review via parentTaskId + reviewRound");
+  assert.match(threadHtml, /补齐第 2 轮边界校验/);
+  assert.match(threadHtml, /按意见修订/);
+});
+
+test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli button, MobileChiefCommandContent, on-demand external chip, and MobileExternalChannelsPage", () => {
+  // 1. 3-tab bottom bar (任务 · 审批 · 我的), zero 伙伴 tab
+  assert.equal(normalizeMobileRootTab("partners"), "tasks");
+  const tabBarHtml = renderToStaticMarkup(h(MobileTabBar, {
+    activeTab: "tasks",
+    onSelectTab: () => {},
+    tasksBadge: 3,
+    approvalsBadge: 2,
+    meAlertDot: true,
+  }));
+  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 3, "bottom bar must render exactly 3 tabs");
+  assert.match(tabBarHtml, />任务</);
+  assert.match(tabBarHtml, />审批</);
+  assert.match(tabBarHtml, />我的</);
+  assert.doesNotMatch(tabBarHtml, />伙伴</, "partners root tab must be removed from bottom bar");
+  assert.match(tabBarHtml, /m-tab-badge is-warn">3</);
+  assert.match(tabBarHtml, /m-tab-badge is-danger">2</);
+  assert.match(tabBarHtml, /m-tab-dot is-warn/);
+
+  // 2. MobileTasksTab: ZERO multi-partner squad strip wall; single Chief Mofli crown button in navbar + on-demand external chip
+  const chief = {
+    id: "agent:coordinator",
+    name: "首席搭档",
+    slug: "chief",
+    roleTitle: "统筹规划与任务调度",
+    description: "负责全局拆解与跟进",
+    isSecretary: true,
+    runtimeProviderId: "rt:claude",
+    runtimeOverride: { model: "sonnet-4" },
+    executionSafetyMode: "workspace_write",
+    archived: false,
+    updatedAt: 300,
+  };
+  const coder = {
+    id: "ag_coder",
+    name: "研发专家",
+    slug: "coder",
+    roleTitle: "全栈实现",
+    runtimeProviderId: "rt:codex",
+    archived: false,
+    updatedAt: 200,
+  };
+  const archived = {
+    id: "ag_archived",
+    name: "已归档伙伴",
+    slug: "old",
+    archived: true,
+    updatedAt: 50,
+  };
+  const extFeishu = {
+    id: "ext:feishu:grp_prod",
+    kind: "direct",
+    title: "[飞书] 产品研发群",
+    primaryAgentId: chief.id,
+    archived: false,
+    lastActivityAt: 900,
+    lastReplyAt: 900,
+    lastViewedAt: 500,
+    externalLink: { platform: "feishu", sourceKind: "group", externalTitle: "产品研发群" },
+  };
+  const extWecom = {
+    id: "ext:wecom:dm_vip",
+    kind: "direct",
+    title: "[企业微信] VIP 客户",
+    primaryAgentId: coder.id,
+    archived: false,
+    lastActivityAt: 800,
+    lastReplyAt: 700,
+    lastViewedAt: 700,
+    externalLink: { platform: "wecom", sourceKind: "peer_dm", externalTitle: "VIP 客户" },
+  };
+  const legacyTopic = {
+    id: "channel:topic:old1",
+    kind: "direct",
+    title: "旧版私聊",
+    primaryAgentId: chief.id,
+    archived: false,
+    lastActivityAt: 400,
+    lastReplyAt: 400,
+    lastViewedAt: 100,
+  };
+
+  const baseStore = {
+    workstationOnline: true,
+    loading: false,
+    refreshing: false,
+    secretaryAgentId: chief.id,
+    providers: [
+      { id: "rt:claude", name: "Claude Code", available: true },
+      { id: "rt:codex", name: "Codex", available: true },
+    ],
+    agents: [coder, archived, chief],
+    agentsById: new Map([[chief.id, chief], [coder.id, coder], [archived.id, archived]]),
+    channels: [extFeishu, extWecom, legacyTopic],
+    legacyMigratableChannelIds: [legacyTopic.id],
+    liveRuns: [{ id: "run-1", channelId: "ch-m1", agentId: coder.id, phase: "answer", kind: "task", startedAt: 850 }],
+    activeAsyncCommands: [],
+    activeRunCountsByAgent: { [coder.id]: 1 },
+    pendingApprovals: [],
+    projects: [],
+    matters: [],
+  };
+
+  // Navbar Chief button hides completely when no active agents exist
+  const noAgentsHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: { ...baseStore, agents: [archived], agentsById: new Map([[archived.id, archived]]) },
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+  }));
+  assert.doesNotMatch(noAgentsHtml, /m-nav-chief-btn/, "Chief crown button must not render without active agents");
+  assert.doesNotMatch(noAgentsHtml, /m-squad-strip/, "multi-partner squad strip must never render");
+
+  // Tasks tab renders single Chief Mofli crown button in navbar (no flat specialist peer row!), legacy dot, and compact external inbox chip
+  const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: baseStore,
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+    onOpenChat: () => {},
+    onOpenExternalChannels: () => {},
+  }));
+  assert.doesNotMatch(tasksHtml, /m-squad-strip|m-squad-avatar-chip/, "horizontal multi-partner squad wall must be removed from Tasks tab");
+  assert.doesNotMatch(tasksHtml, /研发专家/, "specialists must stay inside the Chief command drawer, not flat above tasks");
+  assert.doesNotMatch(tasksHtml, /已归档伙伴/);
+  assert.match(tasksHtml, /class="m-nav-chief-btn is-squad-busy" data-squad-busy="true" data-legacy-pending="true"/);
+  assert.match(tasksHtml, /class="m-nav-chief-ring"><span class="pp-mofli-avatar" data-size="sm"[^>]*data-live="true"/);
+  assert.match(tasksHtml, /class="m-nav-chief-dot is-unread"/);
+  assert.match(tasksHtml, /class="m-ext-inbox-chip is-unread" data-unread="true"/);
+  assert.match(tasksHtml, /class="m-ext-inbox-label">外部消息</);
+
+  // When Chief itself is busy, navbar crown carries is-busy + data-busy="true"; pending external approvals elevate external chip to warn badge; 0 legacy hides dot
+  const chiefBusyWarnStore = {
+    ...baseStore,
+    liveRuns: [{ id: "run-chief", channelId: "ch-c1", agentId: chief.id, phase: "answer", kind: "task", startedAt: 950 }],
+    activeRunCountsByAgent: { [chief.id]: 1 },
+    pendingApprovals: [
+      { id: "ap-ext-1", channelId: extFeishu.id, agentId: chief.id, actionKind: "external_send", title: "发消息", detail: {}, status: "pending", createdAt: 950 },
+    ],
+    legacyMigratableChannelIds: [],
+  };
+  const warnHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: chiefBusyWarnStore,
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+  }));
+  assert.match(warnHtml, /class="m-nav-chief-btn is-busy" data-busy="true"/);
+  assert.doesNotMatch(warnHtml, /m-nav-chief-dot/, "legacy dot vanishes once legacy chats are migrated");
+  assert.match(warnHtml, /class="m-ext-inbox-chip is-warn"/);
+  assert.match(warnHtml, /class="m-ext-inbox-badge is-warn">1</);
+
+  // Zero external channels takes zero space (on-demand chip omitted completely)
+  const noExtHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: { ...baseStore, channels: [] },
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+  }));
+  assert.doesNotMatch(noExtHtml, /m-ext-inbox-chip/, "external messages chip must not render when no external channels exist");
+
+  // 3. MobileChiefCommandContent (首席指挥抽屉): Crown Chief section -> Primary CTA -> Subordinate Specialists -> Quiet Legacy row
+  const chiefRow = {
+    agent: chief,
+    externalChannels: [extFeishu],
+    lastActivityAt: 900,
+    pendingApprovalCount: 1,
+    activeTaskCount: 2,
+    engineSummary: "Claude Code · sonnet-4",
+    isChief: true,
+    hasUnread: true,
+    liveStatus: { isBusy: false, avatarScene: "idle" },
+  };
+  const specialistRow = {
+    agent: coder,
+    externalChannels: [],
+    lastActivityAt: 850,
+    pendingApprovalCount: 0,
+    activeTaskCount: 1,
+    engineSummary: "Codex",
+    isChief: false,
+    hasUnread: false,
+    liveStatus: { isBusy: true, badgeKind: "chat", badgeLabel: "推进中", avatarScene: "responding" },
+  };
+
+  const cmdWithSpecialistsHtml = renderToStaticMarkup(h(MobileChiefCommandContent, {
+    chief: chiefRow,
+    specialists: [specialistRow],
+    legacyLocalChannels: [legacyTopic],
+    workstationOnline: true,
+    pendingByChannel: new Map([[extFeishu.id, 1]]),
+    onStartTask: () => {},
+    onSelectSpecialist: () => {},
+    onOpenLegacyChats: () => {},
+    onOpenExternalChannel: () => {},
+  }));
+  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-sheet"/);
+  assert.match(cmdWithSpecialistsHtml, /class="pp-mofli-avatar" data-size="lg"[^>]*data-live="true"/);
+  assert.match(cmdWithSpecialistsHtml, /class="m-pill is-accent">首席搭档</);
+  assert.match(cmdWithSpecialistsHtml, /统筹规划与任务调度/);
+  assert.match(cmdWithSpecialistsHtml, /负责全局拆解与跟进/);
+  assert.match(cmdWithSpecialistsHtml, /Claude Code · sonnet-4/);
+  assert.match(cmdWithSpecialistsHtml, /工作区可写/);
+  assert.match(cmdWithSpecialistsHtml, /已绑定外部消息 \(1\)/);
+  assert.match(cmdWithSpecialistsHtml, /产品研发群/);
+  assert.match(cmdWithSpecialistsHtml, /向首席发起任务/);
+  assert.match(cmdWithSpecialistsHtml, /专精帮手 \(1\)/);
+  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-specialist-name">研发专家</);
+  assert.match(cmdWithSpecialistsHtml, /class="m-live-dot is-busy"/);
+  assert.match(cmdWithSpecialistsHtml, /Codex/);
+  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-dispatch-pill">派活</);
+  assert.match(cmdWithSpecialistsHtml, /历史私聊记录 \(1\)/);
+  assert.match(cmdWithSpecialistsHtml, /m-chief-cmd-legacy-row[\s\S]*m-unread-dot/);
+  // Unmistakable top-down hierarchy: Chief primary CTA appears BEFORE Subordinate Specialists, which appear BEFORE quiet Legacy row
+  const ctaIdx = cmdWithSpecialistsHtml.indexOf("向首席发起任务");
+  const specIdx = cmdWithSpecialistsHtml.indexOf("专精帮手 (1)");
+  const legacyIdx = cmdWithSpecialistsHtml.indexOf("历史私聊记录 (1)");
+  assert.ok(ctaIdx > 0 && specIdx > ctaIdx && legacyIdx > specIdx, "Chief CTA -> Specialists -> Legacy hierarchy must hold");
+
+  // Solo Chief (0 specialists, 0 legacy chats): calm 1-line note & zero legacy row
+  const cmdSoloHtml = renderToStaticMarkup(h(MobileChiefCommandContent, {
+    chief: { ...chiefRow, externalChannels: [] },
+    specialists: [],
+    legacyLocalChannels: [],
+    workstationOnline: true,
+    onStartTask: () => {},
+  }));
+  assert.match(cmdSoloHtml, /当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。/);
+  assert.doesNotMatch(cmdSoloHtml, /m-chief-cmd-legacy-row/, "legacy row must stay hidden when 0 legacy chats");
+  assert.doesNotMatch(cmdSoloHtml, /已绑定外部消息/);
+
+  // 4. Partner Profile Sheet content shows bound external channels for this partner
+  const profileHtml = renderToStaticMarkup(h(MobilePartnerProfileContent, {
+    partner: chiefRow,
+    pendingByChannel: new Map([[extFeishu.id, 1]]),
+    onOpenExternalChannel: () => {},
+  }));
+  assert.match(profileHtml, /已绑定外部消息 \(1\)/);
+  assert.match(profileHtml, /产品研发群/);
+  assert.match(profileHtml, /飞书群聊/);
+  assert.match(profileHtml, /data-platform="feishu"/);
+  assert.match(profileHtml, /1 待审批/);
+  assert.match(profileHtml, /工作区可写/);
+
+  // 5. Dedicated pushed MobileExternalChannelsPage (<=5 channels hides search; >5 channels shows search)
+  const extPageHtml = renderToStaticMarkup(h(MobileExternalChannelsPage, {
+    store: chiefBusyWarnStore,
+    backLabel: "任务",
+    onBack: () => {},
+    onOpenChat: () => {},
+    onPromoteExternalToTask: () => {},
+  }));
+  assert.match(extPageHtml, /class="m-pushed-page" aria-label="外部消息"/);
+  assert.match(extPageHtml, /<span>任务<\/span>/);
+  assert.match(extPageHtml, /data-platform="feishu"/);
+  assert.match(extPageHtml, /data-platform="wecom"/);
+  assert.match(extPageHtml, /产品研发群/);
+  assert.match(extPageHtml, /VIP 客户/);
+  assert.match(extPageHtml, /1 待审批/);
+  assert.match(extPageHtml, /class="m-ext-more-btn" aria-label="更多操作：产品研发群" aria-haspopup="dialog"/);
+  assert.doesNotMatch(extPageHtml, /aria-label="搜索外部消息"/, "search stays hidden when 5 or fewer external channels exist");
+
+  const sixChannels = Array.from({ length: 6 }, (_, i) => ({
+    id: `ext:dingtalk:grp_${i}`,
+    kind: "direct",
+    title: `[钉钉] 外部群 ${i + 1}`,
+    primaryAgentId: chief.id,
+    archived: false,
+    lastActivityAt: 1000 - i * 10,
+    externalLink: { platform: "dingtalk", sourceKind: "group", externalTitle: `外部群 ${i + 1}` },
+  }));
+  const extManyHtml = renderToStaticMarkup(h(MobileExternalChannelsPage, {
+    store: { ...baseStore, channels: sixChannels },
+    onBack: () => {},
+    onOpenChat: () => {},
+  }));
+  assert.match(extManyHtml, /aria-label="搜索外部消息"/, "optional search renders when more than 5 external channels exist");
+  assert.match(extManyHtml, /data-platform="dingtalk"/);
 });

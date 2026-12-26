@@ -4,6 +4,7 @@ import type {
   ActiveAsyncCommandSummary,
   AgentProfile,
   ApprovalRequest,
+  BackgroundTask,
   Channel,
   LiveRunSummary,
   MatterDisposition,
@@ -15,11 +16,19 @@ import type {
   MatterWaitingMeta,
   MatterXray,
   Organization,
+  ReasoningEffortLevel,
   Snapshot,
   StagedActionRecord,
   TaskProject,
   WikiRevisionRecord,
 } from "../../../packages/agent/protocol.ts";
+import type { CompactProviderLike } from "../../shared/partner-squad.ts";
+import {
+  learningReceiptIdentity,
+  mergeLearningReceipts,
+  normalizeLearningReceipt,
+  type LearningReceiptLike,
+} from "../../shared/matter-review-learning.ts";
 import type { AsyncCommandInspectSnapshot } from "../../shared/async-command-presentation.ts";
 import type { WakeupWatchCheckNowResponse } from "../../shared/wakeup-watch-presentation.ts";
 import { useNotice } from "../../shared/FloatingNotice";
@@ -52,6 +61,9 @@ interface WorkspaceBundlePayload {
   activeRunCounts?: { total: number; byAgent: Record<string, number> };
   liveRuns?: LiveRunSummary[];
   activeAsyncCommands?: ActiveAsyncCommandSummary[];
+  legacyMigratableChannelIds?: string[];
+  legacyChatCount?: number;
+  providers?: CompactProviderLike[];
 }
 
 export function useMobileWorkspace(session: MobileSession, { silentInitialSync = false } = {}) {
@@ -71,6 +83,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
   const [liveRuns, setLiveRuns] = useState<LiveRunSummary[]>([]);
   const [activeAsyncCommands, setActiveAsyncCommands] = useState<ActiveAsyncCommandSummary[]>([]);
   const [activeRunCountsByAgent, setActiveRunCountsByAgent] = useState<Record<string, number>>({});
+  const [providers, setProviders] = useState<CompactProviderLike[]>([]);
+  const [legacyMigratableChannelIds, setLegacyMigratableChannelIds] = useState<string[] | undefined>(undefined);
+  const [liveLearningReceipts, setLiveLearningReceipts] = useState<LearningReceiptLike[]>([]);
+  const [undoneLearningKeys, setUndoneLearningKeys] = useState<ReadonlySet<string>>(() => new Set());
   const showNotice = useNotice();
 
   const reader = useMemo(() => mobileBundleReader<WorkspaceBundlePayload>(
@@ -104,13 +120,26 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     setLiveRuns(bundle.liveRuns ?? []);
     setActiveAsyncCommands(bundle.activeAsyncCommands ?? []);
     setActiveRunCountsByAgent(bundle.activeRunCounts?.byAgent ?? {});
+    setProviders(Array.isArray(bundle.providers) ? bundle.providers : []);
+    setLegacyMigratableChannelIds(
+      Array.isArray(bundle.legacyMigratableChannelIds) ? bundle.legacyMigratableChannelIds : undefined,
+    );
   }, []);
 
   const readWorkspace = useCallback(async (silent: boolean) => {
     if (!cloudBridge.getSnapshot().session) return;
+    const deviceId = cloudBridge.getSnapshot().workstation?.deviceId;
     if (!silent) setRefreshing(true);
     try {
-      const bundle = await reader.load(activeOrgIdRef.current);
+      const bundle = await reader.load(activeOrgIdRef.current, (resolved) => {
+        if (
+          deviceId
+          && cloudBridge.getSnapshot().workstation?.deviceId === deviceId
+          && Array.isArray(resolved.approvals)
+        ) {
+          cloudBridge.reconcileWorkstationApprovals(deviceId, resolved.approvals);
+        }
+      });
       if (bundle) applyBundle(bundle);
     } catch (err) {
       if (!silent) {
@@ -127,6 +156,45 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
 
   const { refresh } = useMobileRefresh({ kind: "workspace" }, !!bridge.session, readWorkspace, silentInitialSync);
   const refreshWorkspace = useCallback((opts?: { silent?: boolean }) => refresh(opts?.silent), [refresh]);
+
+  useEffect(() => {
+    if (!bridge.session) return;
+    return cloudBridge.addEventListener("learning-receipt", (payload: unknown) => {
+      const normalized = normalizeLearningReceipt(payload);
+      if (!normalized) return;
+      const receipt: LearningReceiptLike = {
+        ...normalized,
+        scopeLabel: normalized.scopeLabel
+          || (normalized.scope.startsWith("agent:") ? tr("专精跨项目经验", "Specialist Memory") : tr("全局偏好", "Global Preference")),
+        createdAt: typeof normalized.createdAt === "number" && Number.isFinite(normalized.createdAt)
+          ? normalized.createdAt
+          : Date.now(),
+      };
+      const sig = learningReceiptIdentity(receipt);
+      const undoKey = receipt.id.trim() || sig;
+      if (receipt.undone === true) {
+        setUndoneLearningKeys((prev) => {
+          if (prev.has(undoKey)) return prev;
+          const copy = new Set(prev);
+          copy.add(undoKey);
+          return copy;
+        });
+        setLiveLearningReceipts((prev) => mergeLearningReceipts(prev, [receipt]).slice(-30));
+        return;
+      }
+      setLiveLearningReceipts((prev) => {
+        const filtered = prev.filter((item) => learningReceiptIdentity(item) !== sig && item.id !== receipt.id);
+        return mergeLearningReceipts(filtered, [receipt]).slice(-30);
+      });
+      setUndoneLearningKeys((prev) => {
+        if (!prev.has(undoKey) && !prev.has(sig)) return prev;
+        const copy = new Set(prev);
+        copy.delete(undoKey);
+        copy.delete(sig);
+        return copy;
+      });
+    });
+  }, [bridge.session, tr]);
 
   const pendingApprovals = useMemo(
     () => mergePendingApprovals(bundleApprovals, bridge.pendingApprovals),
@@ -295,6 +363,17 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
+  const retryMatterWithProvider = useCallback(async (taskId: string, runtimeProviderId: string) => {
+    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
+      taskId,
+      runtimeProviderId,
+      threadPage: {},
+    });
+    showToast(tr("已切换引擎重新执行", "Retrying with selected runtime"), "info");
+    void refreshWorkspace({ silent: true });
+    return xray;
+  }, [refreshWorkspace, showToast, tr]);
+
   const prioritizeMatterFollowup = useCallback(async (taskId: string): Promise<MatterXray> => {
     const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_prioritize_followup", {
       taskId,
@@ -450,6 +529,143 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace]);
 
+  const requestIndependentVerify = useCallback(async (params: {
+    taskId: string;
+    reviewerAgentId?: string;
+    reviewerProviderId?: string;
+    reasoningEffort?: ReasoningEffortLevel;
+    focusPoints?: string;
+    documentIds?: string[];
+    readOnly?: boolean;
+  }): Promise<{ reviewTask?: BackgroundTask; xray?: MatterXray }> => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<{
+      reviewTask?: BackgroundTask;
+      xray?: MatterXray;
+    }>("matter_independent_verify", {
+      taskId: params.taskId,
+      ...(params.reviewerAgentId ? { reviewerAgentId: params.reviewerAgentId } : {}),
+      ...(params.reviewerProviderId ? { reviewerProviderId: params.reviewerProviderId } : {}),
+      ...(params.reasoningEffort ? { reasoningEffort: params.reasoningEffort } : {}),
+      ...(params.focusPoints?.trim() ? { focusPoints: params.focusPoints.trim() } : {}),
+      ...(params.documentIds?.length ? { documentIds: params.documentIds } : {}),
+      readOnly: params.readOnly !== false,
+      threadPage: {},
+    });
+    showToast(tr("已发起独立复核（干净只读上下文）", "Independent verification dispatched"), "ok");
+    void refreshWorkspace({ silent: true });
+    return res ?? {};
+  }, [refreshWorkspace, showToast, tr]);
+
+  const handleReviewAction = useCallback(async (params: {
+    taskId: string;
+    reviewId: string;
+    action: "revise" | "accept";
+  }): Promise<MatterXray | unknown> => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray | unknown>("matter_review_action", {
+      taskId: params.taskId,
+      reviewId: params.reviewId,
+      action: params.action,
+      threadPage: {},
+    });
+    showToast(
+      params.action === "revise"
+        ? tr("已将修订意见下发负责伙伴", "Revision instructions sent to lead partner")
+        : tr("已确认采用当前交付成果", "Deliverable accepted"),
+      "ok",
+    );
+    void refreshWorkspace({ silent: true });
+    return res;
+  }, [refreshWorkspace, showToast, tr]);
+
+  const migrateLegacyChats = useCallback(async (): Promise<{
+    migratedCount: number;
+    archivedEmptyCount: number;
+    matterIds: string[];
+  }> => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<{
+      migratedCount?: number;
+      archivedEmptyCount?: number;
+      matterIds?: string[];
+    }>("workspace_migrate_legacy_chats", {});
+    const migratedCount = res?.migratedCount ?? 0;
+    const archivedEmptyCount = res?.archivedEmptyCount ?? 0;
+    const matterIds = Array.isArray(res?.matterIds) ? res.matterIds : [];
+    showToast(
+      migratedCount > 0
+        ? tr("已无损归档 {n} 条历史私聊至任务", "Archived {n} legacy chats into tasks", { n: migratedCount })
+        : archivedEmptyCount > 0
+          ? tr("已清理 {n} 条空历史私聊", "Cleaned up {n} empty legacy chats", { n: archivedEmptyCount })
+          : tr("没有需要归档的历史私聊", "No legacy chats to archive"),
+      "ok",
+    );
+    await refreshWorkspace({ silent: false });
+    return { migratedCount, archivedEmptyCount, matterIds };
+  }, [refreshWorkspace, showToast, tr]);
+
+  const setChiefPartner = useCallback(async (agentId: string): Promise<AgentProfile | undefined> => {
+    const saved = await cloudBridge.invokeCloudWorkspaceRpc<AgentProfile>("agent_set_secretary", { agentId });
+    const nextId = saved?.id || agentId;
+    setSecretaryAgentId(nextId);
+    setAgents((prev) => prev.map((a) => ({ ...a, isSecretary: a.id === nextId })));
+    const partnerName = saved?.name || agentsById.get(nextId)?.name || tr("该伙伴", "Partner");
+    showToast(tr("已将「{name}」设为首席搭档", "{name} is now your Chief of Staff", { name: partnerName }), "ok");
+    void refreshWorkspace({ silent: true });
+    return saved;
+  }, [agentsById, refreshWorkspace, showToast, tr]);
+
+  const undoLearningReceipt = useCallback(async (params: {
+    scope: string;
+    key: string;
+    receiptId?: string;
+    previousValue?: string | null;
+    rootTaskId?: string | null;
+  }): Promise<{ ok: boolean; removed: boolean; restored: boolean; scope: string; key: string }> => {
+    const res = await cloudBridge.invokeCloudWorkspaceRpc<{
+      ok?: boolean;
+      removed?: boolean;
+      restored?: boolean;
+      scope?: string;
+      key?: string;
+    }>("memory_undo_learning_receipt", {
+      scope: params.scope,
+      key: params.key,
+      ...(params.receiptId ? { receiptId: params.receiptId } : {}),
+      ...(params.previousValue !== undefined ? { previousValue: params.previousValue } : {}),
+      ...(params.rootTaskId ? { rootTaskId: params.rootTaskId } : {}),
+    });
+    const sig = learningReceiptIdentity(params);
+    const undoKey = params.receiptId?.trim() || sig;
+    setUndoneLearningKeys((prev) => {
+      const next = new Set(prev);
+      next.add(undoKey);
+      return next;
+    });
+    setLiveLearningReceipts((prev) =>
+      prev.map((item) => {
+        const matches = params.receiptId?.trim()
+          ? item.id === params.receiptId.trim()
+          : learningReceiptIdentity(item) === sig;
+        return matches ? { ...item, undone: true } : item;
+      }),
+    );
+    showToast(
+      res?.restored
+        ? tr("已恢复原有记忆", "Restored previous memory")
+        : res?.removed
+          ? tr("已撤销该条经验", "Undid learned memory")
+          : tr("该条记忆已被移除", "Memory already removed"),
+      "info",
+    );
+    void refreshWorkspace({ silent: true });
+    return {
+      ok: res?.ok !== false,
+      removed: Boolean(res?.removed),
+      restored: Boolean(res?.restored),
+      scope: res?.scope ?? params.scope,
+      key: res?.key ?? params.key,
+    };
+  }, [refreshWorkspace, showToast, tr]);
+
   const markMatterViewed = useCallback(async (taskId: string) => {
     try {
       const updated = await cloudBridge.invokeCloudWorkspaceRpc<MatterSummary | null>("matter_mark_viewed", { taskId });
@@ -604,6 +820,10 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     liveRuns,
     activeAsyncCommands,
     activeRunCountsByAgent,
+    providers,
+    legacyMigratableChannelIds,
+    liveLearningReceipts,
+    undoneLearningKeys,
     workstations,
     onlineWorkstations,
     otherDevices,
@@ -620,6 +840,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     deleteMatter,
     stopMatter,
     retryTask,
+    retryMatterWithProvider,
     prioritizeMatterFollowup,
     cancelMatterFollowup,
     fetchAsyncCommandStatus,
@@ -636,6 +857,11 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     fetchWikiDiff,
     rollbackMatterWiki,
     setMatterDisposition,
+    requestIndependentVerify,
+    handleReviewAction,
+    migrateLegacyChats,
+    setChiefPartner,
+    undoLearningReceipt,
     markMatterViewed,
     markChannelViewed,
     fetchChannelSnapshot,

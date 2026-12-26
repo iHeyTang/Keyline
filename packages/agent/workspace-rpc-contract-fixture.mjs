@@ -18,12 +18,6 @@ function walkSourceFiles(dir) {
   return out;
 }
 
-function parseRustAllowlist(agentRsText) {
-  const match = agentRsText.match(/const WORKSPACE_RPC_METHODS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/);
-  assert.ok(match, "WORKSPACE_RPC_METHODS constant not found in src-tauri/src/agent.rs");
-  return [...match[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-}
-
 function parseEngineCases(engineTsText) {
   const methods = new Set();
   for (const match of engineTsText.matchAll(/^\s{6}case "([^"]+)":/gm)) {
@@ -63,11 +57,16 @@ function collectFrontendWorkspaceRpcCalls(srcDir) {
 export function inspectWorkspaceRpcContract() {
   const agentRs = readFileSync(join(REPO_ROOT, "src-tauri", "src", "agent.rs"), "utf8");
   const engineTs = readFileSync(join(REPO_ROOT, "packages", "agent", "engine.ts"), "utf8");
-  const rustList = parseRustAllowlist(agentRs);
+  assert.doesNotMatch(
+    agentRs,
+    /const WORKSPACE_RPC_METHODS\b/,
+    "src-tauri/src/agent.rs must stay decoupled from static business RPC allowlists; declare ACL rules in packages/agent/rpc-acl.ts instead.",
+  );
+  assert.match(agentRs, /fn normalize_caller_role\(/, "agent.rs must inject normalized callerRole metadata");
+  assert.match(agentRs, /fn is_valid_workspace_rpc_method\(/, "agent.rs must validate workspace RPC syntax");
   return {
+    agentRs,
     engineTs,
-    rustList,
-    rustSet: new Set(rustList),
     engineSet: parseEngineCases(engineTs),
     frontendCalls: collectFrontendWorkspaceRpcCalls(join(REPO_ROOT, "src")),
   };

@@ -3,7 +3,7 @@
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
    ============================================================================ */
 
-/* Sidebar "+ 新建任务" CTA (Borderless subtle fill on Apple pearl sidebar) */
+/* Sidebar "+ 新建任务" CTA (Clean full-width borderless fill on Apple pearl sidebar) */
 .pp-sidebar-cta-wrap {
   flex: none;
   padding: 2px 10px 10px;
@@ -15,16 +15,17 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 31px;
+  gap: 5px;
+  height: 32px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 0;
   background: var(--pp-sidebar-cta-bg);
   box-shadow: none;
   color: var(--keyline-text-primary);
   font-size: 12.5px;
   font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color 110ms ease, transform 100ms ease;
 }
@@ -706,10 +707,38 @@
 }
 
 .pp-composer-routing-text {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pp-composer-routing-toggle {
+  appearance: none;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-composer-routing-toggle:hover {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-composer-routing-strip[data-skipped="true"] .pp-composer-routing-badge {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-secondary);
 }
 
 .pp-xray-embedded .pp-composer-routing-strip {
@@ -946,7 +975,7 @@
 
 .pp-org-switcher {
   position: relative;
-  padding: 0 10px 8px;
+  padding: 0 10px 3px;
   z-index: 30;
 }
 
@@ -955,24 +984,25 @@
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 8px;
+  gap: 6px;
+  height: 24px;
+  padding: 0 7px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: transparent;
-  color: var(--keyline-text-primary);
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
+  color: var(--keyline-text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
   text-align: left;
   cursor: pointer;
-  transition: background-color 110ms ease;
+  transition: background-color 110ms ease, color 110ms ease;
 }
 
 .pp-org-switcher-btn:hover,
 .pp-org-switcher-btn[aria-expanded="true"] {
   background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
 }
 
 .pp-org-avatar {
@@ -1021,7 +1051,18 @@
 .pp-org-switcher-chevron {
   flex: none;
   color: var(--pp-glass-ink-muted);
-  opacity: 0.78;
+  opacity: 0.62;
+}
+
+.pp-sidebar .pp-org-switcher .kl-workstation-dot,
+.pp-sidebar .pp-org-switcher .kl-workstation-request {
+  width: 6px;
+  height: 6px;
+}
+
+.pp-sidebar .pp-org-switcher .pp-org-switcher-chevron {
+  width: 10.5px;
+  height: 10.5px;
 }
 
 .pp-org-popover {

@@ -1913,7 +1913,25 @@ export interface ChannelSession {
   externalSessionId: string;
   cwd: string;
   status: ChannelSessionStatus;
+  systemContextDigest?: string;
+  contextInputTokens?: number;
+  contextWindowTokens?: number;
+  contextTurnCount?: number;
   updatedAt: number;
+}
+
+export interface MemoryLearningReceipt {
+  id: string;
+  scope: string;
+  scopeLabel: string;
+  key: string;
+  summary: string;
+  agentId?: string;
+  projectId?: string;
+  rootTaskId?: string;
+  createdAt: number;
+  previousValue?: string | null;
+  undone?: boolean;
 }
 
 export interface MailboxMessage {
@@ -1958,6 +1976,7 @@ export interface TaskReview {
   issues: string[];
   createdAt: number;
   decidedAt?: number;
+  acknowledgedAction?: "revise" | "accept" | null;
 }
 
 export interface ApprovalRequest {
@@ -3769,6 +3788,7 @@ export interface BrokerMcpGrantSnapshot {
   workspaceInspection?: boolean;
   workspaceTemporaryFiles?: boolean;
   unlockedToolsets?: string[];
+  explicitSkillIds?: string[];
 }
 
 export interface DetachedBrokerRunState {
@@ -3903,11 +3923,33 @@ export interface UpdateStateSnapshot {
 export interface DaemonManifest {
   pid: number;
   socketPath: string;
+  port?: number;
   token: string;
   runtimeHash: string;
   version: string;
   startedAt: number;
   protocolVersion: number;
+}
+
+export interface HostRuntimeInfo {
+  hostVersion: string;
+  hostApiVersion: number;
+  hostCapabilities: string[];
+  embeddedVersion: string;
+  activeUiVersion: string;
+  activeUiSource: "embedded" | "ota";
+  activeUiTrial: boolean;
+  pendingUiVersion?: string | null;
+  activeRuntimeVersion: string;
+  activeRuntimeSource: "embedded" | "ota";
+  activeRuntimeTrial: boolean;
+  pendingRuntimeVersion?: string | null;
+  channel: "stable" | "canary";
+  otaEnabled: boolean;
+  platform: string;
+  arch: string;
+  bundleId: string;
+  lastAppliedSequence: number;
 }
 
 export interface SendReceipt {

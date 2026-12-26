@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent } from "react";
+import { extractLeadingMentionTokens } from "../../../packages/agent/agent-mention.ts";
 import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import {
@@ -10,12 +11,18 @@ import {
   PaperclipIcon,
 } from "./MobilePrimitives.tsx";
 import { useMobileDraft } from "./mobile-draft.ts";
-import { normalizeMobileNewTaskProjectId } from "./mobile-helpers.ts";
+import {
+  findChiefOfStaffAgent,
+  mobileNewTaskDraftSlotId,
+  normalizeMobileNewTaskProjectId,
+} from "./mobile-helpers.ts";
 import type { MobileTaskPicker } from "./mobile-navigation.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
 export function MobileNewTaskPage({
   defaultProjectId,
+  defaultOwnerAgentId,
+  backLabel,
   store,
   picker,
   onOpenPicker,
@@ -23,6 +30,8 @@ export function MobileNewTaskPage({
   onCreated,
 }: {
   defaultProjectId?: string;
+  defaultOwnerAgentId?: string;
+  backLabel?: string;
   store: MobileWorkspaceStore;
   picker: MobileTaskPicker | null;
   onOpenPicker: (picker: MobileTaskPicker) => void;
@@ -32,21 +41,49 @@ export function MobileNewTaskPage({
   const { tr } = useI18n();
   const activeAgents = store.agents.filter((agent) => !agent.archived);
   const activeProjects = store.projects.filter((project) => !project.archived);
+  const chiefAgent = findChiefOfStaffAgent(activeAgents, store.secretaryAgentId);
+  const orderedAgents = chiefAgent
+    ? [chiefAgent, ...activeAgents.filter((agent) => agent.id !== chiefAgent.id)]
+    : activeAgents;
+
   const normalizedDefaultProjectId = normalizeMobileNewTaskProjectId(defaultProjectId);
-  const { draft, edit, setAttachments, clearSubmitted } = useMobileDraft(store.draftSlot("new", normalizedDefaultProjectId ?? ""));
-  const { text, attachments, ownerAgentId, projectId = normalizedDefaultProjectId } = draft;
+  const initialProjectId = normalizedDefaultProjectId ?? (activeProjects.length > 0 ? "auto" : "");
+  const slotId = mobileNewTaskDraftSlotId(normalizedDefaultProjectId, defaultOwnerAgentId);
+  const { draft, edit, setAttachments, clearSubmitted } = useMobileDraft(store.draftSlot("new", slotId));
+  const {
+    text,
+    attachments,
+    ownerAgentId = defaultOwnerAgentId,
+    projectId = initialProjectId,
+  } = draft;
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const owner = activeAgents.find((agent) => agent.id === ownerAgentId)
-    ?? activeAgents.find((agent) => agent.id === store.secretaryAgentId)
+    ?? chiefAgent
     ?? activeAgents[0];
-  const project = activeProjects.find((item) => item.id === projectId);
+
+  const effectiveProjectId = activeProjects.length === 0
+    ? ""
+    : projectId === "auto" || projectId === ""
+      ? projectId
+      : activeProjects.some((item) => item.id === projectId)
+        ? projectId
+        : "auto";
+  const project = effectiveProjectId && effectiveProjectId !== "auto"
+    ? activeProjects.find((item) => item.id === effectiveProjectId)
+    : undefined;
+
   const title = tr("新建任务", "New Task");
-  const ownerLabel = tr("负责伙伴", "Lead Partner");
+  const ownerLabel = tr("执行伙伴", "Executor");
   const projectLabel = tr("所属项目", "Project");
+  const autoProjectShortLabel = tr("智能归属", "Auto-assign");
+  const autoProjectLabel = tr("智能归属（自动识别）", "Auto-assign Project");
   const noProjectLabel = tr("不归属项目", "No Project");
+  const resolvedProjectValue = effectiveProjectId === "auto"
+    ? autoProjectShortLabel
+    : (project?.name ?? noProjectLabel);
 
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
@@ -71,10 +108,15 @@ export function MobileNewTaskPage({
     if (!store.bridge.workstation || !cleanText || submitting || uploading) return;
     setSubmitting(true);
     try {
+      const targetProjectId = effectiveProjectId === "auto"
+        ? (activeProjects.length > 0 ? "auto" : undefined)
+        : project?.id;
+      const explicitNonChiefSelected = Boolean(ownerAgentId && ownerAgentId !== chiefAgent?.id);
+      const hasLeadingMention = !explicitNonChiefSelected && extractLeadingMentionTokens(cleanText, activeAgents).length > 0;
       const { taskId } = await store.createMatter({
         text: cleanText,
-        ...(owner ? { ownerAgentId: owner.id } : {}),
-        ...(project ? { projectId: project.id } : {}),
+        ...(!hasLeadingMention && owner ? { ownerAgentId: owner.id } : {}),
+        ...(targetProjectId ? { projectId: targetProjectId } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
       clearSubmitted();
@@ -97,7 +139,7 @@ export function MobileNewTaskPage({
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
-            <span>{tr("任务", "Tasks")}</span>
+            <span>{backLabel || tr("任务", "Tasks")}</span>
           </button>
         }
       />
@@ -124,6 +166,35 @@ export function MobileNewTaskPage({
                 disabled={submitting}
               />
             </div>
+
+            {orderedAgents.length > 1 && (
+              <div className="m-field">
+                <span className="m-field-label">{tr("快速指派伙伴", "Quick Assign")}</span>
+                <div className="m-partner-quick-rail" role="radiogroup" aria-label={ownerLabel}>
+                  {orderedAgents.map((agent) => {
+                    const selected = owner?.id === agent.id;
+                    const isChief = Boolean(chiefAgent && agent.id === chiefAgent.id);
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        className={`m-partner-quick-chip${selected ? " is-active" : ""}`}
+                        disabled={submitting}
+                        onClick={() => edit({ ownerAgentId: agent.id })}
+                      >
+                        <PartnerAvatar agent={agent} size="xs" />
+                        <span>{agent.name}</span>
+                        {isChief && (
+                          <span className="m-partner-quick-tag">{tr("首席搭档", "Chief")}</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {(owner || activeProjects.length > 0) && (
               <div className="m-list-group">
@@ -156,7 +227,9 @@ export function MobileNewTaskPage({
                     <span className="m-cell-body">
                       <span className="m-cell-title">{projectLabel}</span>
                     </span>
-                    <span className="m-cell-value">{project?.name ?? noProjectLabel}</span>
+                    <span className="m-cell-value" data-project-mode={effectiveProjectId || "none"}>
+                      {resolvedProjectValue}
+                    </span>
                     <ChevronRightIcon />
                   </button>
                 )}
@@ -216,9 +289,10 @@ export function MobileNewTaskPage({
         onClose={onBack}
       >
         <div className="m-list-group">
-          {activeAgents.map((agent) => {
+          {orderedAgents.map((agent) => {
             const selected = owner?.id === agent.id;
             const role = agent.roleTitle || agent.description;
+            const isChief = Boolean(chiefAgent && agent.id === chiefAgent.id);
             return (
               <button
                 key={agent.id}
@@ -232,7 +306,10 @@ export function MobileNewTaskPage({
               >
                 <PartnerAvatar agent={agent} size="sm" />
                 <span className="m-cell-body">
-                  <span className="m-cell-title">{agent.name}</span>
+                  <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
+                    <span className="m-cell-title">{agent.name}</span>
+                    {isChief && <span className="m-pill is-accent">{tr("首席搭档", "Chief")}</span>}
+                  </span>
                   {role && <span className="m-cell-sub">{role}</span>}
                 </span>
                 {selected && <CheckIcon />}
@@ -243,8 +320,25 @@ export function MobileNewTaskPage({
       </MobileBottomSheet>
       <MobileBottomSheet open={picker === "project"} title={tr("选择所属项目", "Choose a Project")} onClose={onBack}>
         <div className="m-list-group">
-          {[{ id: "", name: noProjectLabel }, ...activeProjects].map((item) => {
-            const selected = (project?.id ?? "") === item.id;
+          <button
+            type="button"
+            className="m-list-cell"
+            aria-pressed={effectiveProjectId === "auto"}
+            onClick={() => {
+              edit({ projectId: "auto" });
+              onBack();
+            }}
+          >
+            <span className="m-cell-body">
+              <span className="m-cell-title">{autoProjectLabel}</span>
+              <span className="m-cell-sub">
+                {tr("根据任务内容自动识别并归属到匹配项目", "Automatically match a project from your task")}
+              </span>
+            </span>
+            {effectiveProjectId === "auto" && <CheckIcon />}
+          </button>
+          {activeProjects.map((item) => {
+            const selected = effectiveProjectId === item.id;
             return (
               <button
                 key={item.id}
@@ -258,11 +352,29 @@ export function MobileNewTaskPage({
               >
                 <span className="m-cell-body">
                   <span className="m-cell-title">{item.name}</span>
+                  {item.description && <span className="m-cell-sub">{item.description}</span>}
                 </span>
                 {selected && <CheckIcon />}
               </button>
             );
           })}
+          <button
+            type="button"
+            className="m-list-cell"
+            aria-pressed={effectiveProjectId === ""}
+            onClick={() => {
+              edit({ projectId: "" });
+              onBack();
+            }}
+          >
+            <span className="m-cell-body">
+              <span className="m-cell-title">{noProjectLabel}</span>
+              <span className="m-cell-sub">
+                {tr("作为独立通用任务，不绑定到具体项目", "Keep as a standalone general task")}
+              </span>
+            </span>
+            {effectiveProjectId === "" && <CheckIcon />}
+          </button>
         </div>
       </MobileBottomSheet>
     </section>

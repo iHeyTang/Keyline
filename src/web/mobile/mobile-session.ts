@@ -6,6 +6,7 @@ export interface MobileDraft {
   attachments: MobileUploadedAttachment[];
   projectId?: string;
   ownerAgentId?: string;
+  lastPrefilledText?: string;
 }
 
 // One instance per signed-in tab. The device boundary remounts, this survives

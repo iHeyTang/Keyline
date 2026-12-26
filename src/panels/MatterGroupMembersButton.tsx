@@ -34,14 +34,12 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
   disabled = false,
   onMentionPartner,
   onStopTask,
-  onChangeOwner,
 }: {
   roster: MatterGroupRoster;
   compact?: boolean;
   disabled?: boolean;
   onMentionPartner: (agent: AgentProfile) => void;
   onStopTask?: (taskId: string) => void;
-  onChangeOwner?: () => void;
 }) {
   const { tr } = useI18n();
   const [open, setOpen] = useState(false);
@@ -265,28 +263,12 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
         >
           <div className="pp-matter-members-section">
             <div className="pp-matter-members-section-head">
-              <span>{tr("当前任务成员 ({count})", "Task members ({count})", { count: roster.members.length })}</span>
-              {(hasAnyActive || onChangeOwner) && (
+              <span>{tr("参与伙伴 ({count})", "Participants ({count})", { count: roster.members.length })}</span>
+              {hasAnyActive && (
                 <div className="pp-matter-member-actions">
-                  {hasAnyActive && (
-                    <span className="pp-matter-members-active-count">
-                      {tr("{count} 位工作中", "{count} working", { count: roster.activeMembers.length })}
-                    </span>
-                  )}
-                  {onChangeOwner && (
-                    <button
-                      type="button"
-                      className="pp-matter-member-act-btn"
-                      aria-haspopup="dialog"
-                      onClick={() => {
-                        triggerRef.current?.focus({ preventScroll: true });
-                        setOpen(false);
-                        onChangeOwner();
-                      }}
-                    >
-                      {tr("更换负责人", "Change task owner")}
-                    </button>
-                  )}
+                  <span className="pp-matter-members-active-count">
+                    {tr("{count} 位工作中", "{count} working", { count: roster.activeMembers.length })}
+                  </span>
                 </div>
               )}
             </div>
@@ -349,13 +331,17 @@ export const MatterComposerRoutingStrip = memo(function MatterComposerRoutingStr
   agents,
   ownerId,
   ownerName,
+  skipMentionRouting = false,
+  onToggleSkipMentionRouting,
 }: {
   draftStore: DraftStoreLike;
   agents: readonly MentionableAgent[];
   ownerId?: string;
   ownerName?: string;
+  skipMentionRouting?: boolean;
+  onToggleSkipMentionRouting?: () => void;
 }) {
-  useI18n();
+  const { tr } = useI18n();
   const draft = useSyncExternalStore(
     draftStore.subscribe,
     draftStore.getSnapshot,
@@ -368,10 +354,28 @@ export const MatterComposerRoutingStrip = memo(function MatterComposerRoutingStr
     ownerName,
   });
   if (!hint) return null;
+  const fallbackName = ownerName || tr("首席搭档", "Chief");
   return (
-    <div className="pp-composer-routing-strip" role="status">
-      <span className="pp-composer-routing-badge">{hint.badge}</span>
-      <span className="pp-composer-routing-text" title={hint.text}>{hint.text}</span>
+    <div className="pp-composer-routing-strip" data-skipped={skipMentionRouting || undefined} role="status">
+      <span className="pp-composer-routing-badge">
+        {skipMentionRouting ? tr("仅作引用", "Reference") : hint.badge}
+      </span>
+      <span className="pp-composer-routing-text" title={skipMentionRouting ? undefined : hint.text}>
+        {skipMentionRouting
+          ? tr("本条仍发给「{owner}」，@ 伙伴仅作上下文引用", "Sending to {owner} — @mentions kept as context references only", { owner: fallbackName })
+          : hint.text}
+      </span>
+      {onToggleSkipMentionRouting && (
+        <button
+          type="button"
+          className="pp-composer-routing-toggle"
+          onClick={onToggleSkipMentionRouting}
+        >
+          {skipMentionRouting
+            ? tr("恢复直派", "Direct reply")
+            : tr("改为发给 {owner}", "Send to {owner}", { owner: fallbackName })}
+        </button>
+      )}
     </div>
   );
 });

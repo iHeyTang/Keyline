@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
@@ -36,18 +36,44 @@ function zipDigests(directory) {
 }
 
 export async function releaseMacOS(args, {
-  env = process.env, run = execute, readGit = git, assets = "installer/macos/target",
+  env = process.env,
+  run = execute,
+  readGit = git,
+  assets = "installer/macos/target",
+  defaultOtaPublicKeyFile = join(homedir(), ".config", "keyline", "ota-public.hex"),
 } = {}) {
-  const { values: { "build-only": buildOnly, commit } } = parseArgs({
-    args, options: { "build-only": { type: "boolean" }, commit: { type: "string" } },
+  const { values: { "build-only": buildOnly, "require-ota-key": requireOtaKey, commit } } = parseArgs({
+    args,
+    options: {
+      "build-only": { type: "boolean" },
+      "require-ota-key": { type: "boolean" },
+      commit: { type: "string" },
+    },
   });
   if ((!buildOnly || commit !== undefined) && !/^[0-9a-f]{40}$/.test(commit ?? "")) {
     throw new Error("Expected --commit=<full commit SHA> for release, or --build-only for unsigned builds");
   }
 
   // Pass signing inputs directly to the installer process, never through npm or Cargo.
+  // Never pass OTA private signing keys into build or installer subprocesses.
   const build = Object.fromEntries(Object.entries(env).filter(([name]) =>
-    !/^(APPLE_|TAURI_SIGNING_|KEYLINE_SIGNING_|KEYLINE_HOSTS_DEV$|TAURI_ENV_TARGET_TRIPLE$|TAURI_CONFIG$)/.test(name)));
+    !/^(APPLE_|TAURI_SIGNING_|KEYLINE_SIGNING_|KEYLINE_OTA_PRIVATE_KEY|KEYLINE_HOSTS_DEV$|TAURI_ENV_TARGET_TRIPLE$|TAURI_CONFIG$)/.test(name)));
+  let otaPublicKeyHex = (build.KEYLINE_OTA_PUBLIC_KEY_HEX || "").trim();
+  if (!otaPublicKeyHex && env.KEYLINE_OTA_PUBLIC_KEY_FILE) {
+    otaPublicKeyHex = readFileSync(resolve(env.KEYLINE_OTA_PUBLIC_KEY_FILE), "utf8").trim();
+  } else if (!otaPublicKeyHex && defaultOtaPublicKeyFile && existsSync(defaultOtaPublicKeyFile)) {
+    otaPublicKeyHex = readFileSync(defaultOtaPublicKeyFile, "utf8").trim();
+  }
+  if (otaPublicKeyHex) {
+    if (!/^[0-9a-f]{64}$/i.test(otaPublicKeyHex)) {
+      throw new Error("Invalid KEYLINE_OTA_PUBLIC_KEY_HEX: expected 64 hex characters");
+    }
+    build.KEYLINE_OTA_PUBLIC_KEY_HEX = otaPublicKeyHex.toLowerCase();
+    build.KEYLINE_OTA_KEY_ID = (build.KEYLINE_OTA_KEY_ID || "official-v1").trim() || "official-v1";
+  } else if (requireOtaKey) {
+    throw new Error("Missing KEYLINE_OTA_PUBLIC_KEY_HEX (required by --require-ota-key)");
+  }
+  delete build.KEYLINE_OTA_PUBLIC_KEY_FILE;
   build.CARGO_TARGET_DIR = resolve(root, build.CARGO_TARGET_DIR || "src-tauri/target");
   const signing = { ...build };
   if (!buildOnly) {
@@ -62,6 +88,12 @@ export async function releaseMacOS(args, {
   }
 
   function checkSource() {
+    if (!buildOnly) {
+      const branch = readGit(["rev-parse", "--abbrev-ref", "HEAD"], build);
+      if (branch !== "main") {
+        throw new Error(`Only the "main" branch can be released (current branch: ${branch || "unknown"})`);
+      }
+    }
     if (commit && (readGit(["rev-parse", "HEAD"], build) !== commit ||
         readGit(["status", "--porcelain", "--untracked-files=normal"], build))) {
       throw new Error("Expected a clean checkout of " + commit);

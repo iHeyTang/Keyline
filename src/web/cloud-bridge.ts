@@ -4,7 +4,7 @@ import { browserRtc } from "./browser-rtc.ts";
 import { OFFLINE_WORKSPACE_METHODS } from "../shared/remote-commands.ts";
 import { readChallenge, type HumanAnswer, type HumanChallenge } from "../../packages/agent/human-verification.ts";
 import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
-import { DEFAULT_CHANNEL_ID, MAX_UPLOAD_BYTES, type RunTrace, type Snapshot } from "../../packages/agent/protocol.ts";
+import { DEFAULT_CHANNEL_ID, MAX_UPLOAD_BYTES, type ApprovalRequest, type RunTrace, type Snapshot } from "../../packages/agent/protocol.ts";
 import { consumeDeviceLink } from "./services-link.ts";
 import {
   deviceDisplayName,
@@ -1035,12 +1035,9 @@ export class CloudWebBridge {
       this.lastRecordAt = undefined;
       this.workspaceOffline = nextOffline;
       if (Array.isArray(bundle.approvals)) {
-        const others = this.pendingApprovals.filter(a => (a.requestDeviceId ?? a.sourceDeviceId) !== device);
-        const scopedApprovals = bundle.approvals
-          .filter((a) => Boolean(a && typeof a === "object" && a.status === "pending"))
-          .map((a) => this.normalizePendingApproval({ ...a, requestDeviceId: device }));
-        this.pendingApprovals = [...scopedApprovals, ...others];
-        changed = true;
+        if (this.applyWorkstationApprovals(device, bundle.approvals)) {
+          changed = true;
+        }
       }
       if (changed) this.emitState();
     }
@@ -1128,6 +1125,44 @@ export class CloudWebBridge {
       mimeType: safeMime,
       sizeBytes: total,
     };
+  }
+
+  reconcileWorkstationApprovals(
+    deviceId: string,
+    approvals: ReadonlyArray<ApprovalRequest | Record<string, unknown>>,
+  ): void {
+    const cleanDeviceId = deviceId.trim();
+    if (!cleanDeviceId) return;
+    if (this.applyWorkstationApprovals(cleanDeviceId, approvals)) {
+      this.emitState();
+    }
+  }
+
+  private applyWorkstationApprovals(
+    deviceId: string,
+    approvals: ReadonlyArray<ApprovalRequest | Record<string, unknown>>,
+  ): boolean {
+    const scopedApprovals = approvals
+      .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === "object" && (a as Record<string, unknown>).status === "pending"))
+      .map((a) => this.normalizePendingApproval({ ...a, requestDeviceId: deviceId }));
+    const currentForDevice = this.pendingApprovals.filter(
+      (a) => (a.requestDeviceId ?? a.sourceDeviceId) === deviceId,
+    );
+    const others = this.pendingApprovals.filter(
+      (a) => (a.requestDeviceId ?? a.sourceDeviceId) !== deviceId,
+    );
+    const unchanged = currentForDevice.length === scopedApprovals.length
+      && currentForDevice.every((prev, idx) => {
+        const next = scopedApprovals[idx];
+        return Boolean(next)
+          && String(prev.approvalId || prev.id || "") === String(next.approvalId || next.id || "")
+          && prev.status === next.status
+          && prev.updatedAt === next.updatedAt
+          && prev.title === next.title
+          && prev.summary === next.summary;
+      });
+    this.pendingApprovals = [...scopedApprovals, ...others];
+    return !unchanged;
   }
 
   markApprovalResolved(approvalId: string): void {

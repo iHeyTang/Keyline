@@ -704,15 +704,11 @@ export const ChatTurnRow = memo(function ChatTurnRow({
                   titleAttr={matter.task.title}
                   subtitle={matter.collaboratorIds.length > 0
                     ? tr(
-                        "牵头负责人：{owner} · +{count} 位协助",
-                        "Lead: {owner} · +{count} supporting",
+                        "{owner} · +{count} 位协助",
+                        "{owner} · +{count} supporting",
                         { owner: owner?.name ?? tr("伙伴", "Partner"), count: matter.collaboratorIds.length },
                       )
-                    : tr(
-                        "牵头负责人：{owner}",
-                        "Lead: {owner}",
-                        { owner: owner?.name ?? tr("伙伴", "Partner") },
-                      )}
+                    : (owner?.name ?? tr("伙伴", "Partner"))}
                   trailing={(
                     <StreamCardPill tone={phaseMeta.tone}>
                       <span className="pp-dot" data-state={phaseMeta.tone === "muted" ? "offline" : phaseMeta.tone} />

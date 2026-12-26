@@ -174,9 +174,10 @@ test("enforces Owner Recovery Loop before bothering Boss, emits structured Decis
   const card = pending[0];
   assert.equal(card.actionKind, "owner_escalation");
   assert.equal(card.rootTaskId, matter.task.id);
-  assert.equal(card.title, `子步骤「${step1.title}」执行受阻，待你拍板`);
+  assert.equal(card.title, `子步骤「${step1.title}」受阻，待你确认`);
   assert.ok(!card.title.includes(matter.task.title));
-  assert.ok(card.options && card.options.length >= 4);
+  assert.deepEqual(card.options?.map((o) => o.id), ["retry", "skip", "cancel"]);
+  assert.equal(card.detail?.recoveryEscalation, true);
   assert.ok(card.attempted && card.attempted.length >= 2);
 
   const xrayNeedsBoss = engine.handle("matter_xray", { taskId: matter.task.id });
@@ -1501,7 +1502,7 @@ test("interrupted matters resume cleanly when user sends a follow-up instruction
   assert.ok(resumeMail);
 });
 
-test("auto-generated escalation approval titles omit the enclosing matter title on matter and followup failures", (t) => {
+test("root matter and followup failures route to lightweight RuntimeRecoveryCard without creating approval escalations", (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-v2-");
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
@@ -1515,16 +1516,17 @@ test("auto-generated escalation approval titles omit the enclosing matter title 
     ownerAgentId: "agent:coder",
   });
 
-  // 1. Root matter failure emits concise escalation title without embedding matter title
+  // 1. Root matter failure marks matter interrupted/needs_action for RuntimeRecoveryCard with ZERO approval cards
   store.failQueuedBackgroundTask(matter.task.id, "ACP 执行超时。");
   engine.orchestrator.onTaskRunFinished(matter.task.id, "failed", "");
-  const rootApprovals = store.workspace.listApprovals({ rootTaskId: matter.task.id, status: "pending" });
-  assert.equal(rootApprovals.length, 1);
-  assert.equal(rootApprovals[0].title, "执行受阻，待你拍板");
-  assert.ok(!rootApprovals[0].title.includes(matter.task.title));
+  assert.equal(store.workspace.listApprovals({ rootTaskId: matter.task.id, status: "pending" }).length, 0);
+  const rootXray = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(rootXray.matter.matterPhase, "interrupted");
+  assert.equal(rootXray.matter.disposition, "needs_action");
+  assert.equal(rootXray.matter.task.status, "failed");
+  assert.match(rootXray.matter.bossSummary ?? "", /ACP 执行超时/);
 
-  // Resolve and trigger a followup failure
-  store.workspace.resolveApproval(rootApprovals[0].id, "approved", "继续", Date.now(), "retry");
+  // 2. Followup failure also routes to lightweight recovery without polluting Approvals
   const followup = store.createBackgroundTask({
     requestId: "req-followup-fail-title",
     title: "老板补充指示：重跑发版脚本",
@@ -1538,10 +1540,11 @@ test("auto-generated escalation approval titles omit the enclosing matter title 
   });
   store.failQueuedBackgroundTask(followup.id, "ACP 执行超时。");
   engine.orchestrator.onTaskRunFinished(followup.id, "failed", "");
-  const followupApprovals = store.workspace.listApprovals({ rootTaskId: matter.task.id, status: "pending" });
-  assert.equal(followupApprovals.length, 1);
-  assert.equal(followupApprovals[0].title, "跟进执行受阻，待你拍板");
-  assert.ok(!followupApprovals[0].title.includes(matter.task.title));
+  assert.equal(store.workspace.listApprovals({ rootTaskId: matter.task.id, status: "pending" }).length, 0);
+  const followupXray = engine.handle("matter_xray", { taskId: matter.task.id });
+  assert.equal(followupXray.matter.matterPhase, "interrupted");
+  assert.equal(followupXray.matter.disposition, "needs_action");
+  assert.match(followupXray.matter.bossSummary ?? "", /ACP 执行超时/);
 });
 
 test("matter_stop_turn aborts only the active conversation turn without cancelling or closing the Matter", async (t) => {

@@ -4527,9 +4527,18 @@ pub(crate) fn request_show(app: &AppHandle) {
 }
 
 pub fn run() {
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
-    let context = crate::platform::configure_webview_graphics(context);
+    let mut context = crate::platform::configure_webview_graphics(context);
+    let hot_ui_state = crate::ota::HotUiAssetState::load_initial(
+        &context.config().identifier,
+        env!("CARGO_PKG_VERSION"),
+    );
+    let embedded_assets = context.set_assets(Box::new(crate::ota::EmptyAssets));
+    context.set_assets(Box::new(crate::ota::HotSwapAssets::new(
+        embedded_assets,
+        hot_ui_state.clone(),
+    )));
     if let Err(error) = crate::coexistence::ensure_safe_runtime_identity(
         &context.config().identifier,
         cfg!(debug_assertions),
@@ -4570,6 +4579,7 @@ pub fn run() {
         },
     ));
     builder
+        .manage(hot_ui_state)
         .manage(Catalog::default())
         .manage(PreviousFocus::default())
         .manage(LauncherSuspended::default())
@@ -4824,10 +4834,22 @@ pub fn run() {
             crate::browser::browser_popup_bookmark_menu,
             crate::browser_favicons::browser_favicons_resolve,
             crate::browser_import::browser_chrome_list_profiles,
-            crate::browser_import::browser_chrome_import
+            crate::browser_import::browser_chrome_import,
+            crate::ota::host_runtime_info,
+            crate::ota::ota_mark_ui_healthy,
+            crate::ota::ota_report_ui_boot_failure,
+            crate::ota::ota_apply_ui_reload,
+            crate::ota::ota_set_channel,
+            crate::ota::ota_rollback_to_embedded
         ])
         .setup(|app| {
             crate::i18n::init(app.handle());
+            if let Some(trial_ver) = app
+                .state::<crate::ota::HotUiAssetState>()
+                .active_trial_ui_version()
+            {
+                crate::ota::arm_ui_boot_watchdog(app.handle(), trial_ver);
+            }
             let initial_yielding = crate::coexistence::initialize(app.handle());
             if let Err(error) = app
                 .state::<crate::session_lifecycle::SessionLifecycleState>()

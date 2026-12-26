@@ -16,6 +16,7 @@ function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
 }
 
 export interface SidebarAccountDockProps {
+  compact?: boolean;
   cloudStatus: CloudStatusSnapshotView | null;
   isAccountSettingsActive: boolean;
   onCloudStatusChange: (next: CloudStatusSnapshotView) => void;
@@ -27,6 +28,7 @@ export interface SidebarAccountDockProps {
 }
 
 export function SidebarAccountDock({
+  compact = false,
   cloudStatus,
   isAccountSettingsActive,
   onCloudStatusChange,
@@ -409,6 +411,7 @@ export function SidebarAccountDock({
             ref={triggerRef}
             type="button"
             className="pp-account-dock is-signed-in"
+            data-compact={compact || undefined}
             aria-expanded={open}
             aria-controls={open ? popoverId : undefined}
             aria-haspopup="dialog"
@@ -422,17 +425,19 @@ export function SidebarAccountDock({
             </span>
             <span className="pp-account-dock-copy">
               <span className="pp-account-dock-title">{view.displayName}</span>
-              <span className={`pp-account-dock-sub is-${view.subtitleTone}`}>{view.subtitle}</span>
+              {!compact && (
+                <span className={`pp-account-dock-sub is-${view.subtitleTone}`}>{view.subtitle}</span>
+              )}
             </span>
             {view.pendingApprovalCount > 0 ? (
               <span className="pp-tab-badge" data-tone="warn" title={tr("待处理的异机审批", "Pending remote approvals")}>
                 {view.pendingApprovalCount}
               </span>
-            ) : (
+            ) : !compact ? (
               <svg className="pp-account-dock-chevron" width="11" height="11" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="m4.5 9.8 3.5-3.6 3.5 3.6" />
               </svg>
-            )}
+            ) : null}
           </button>
         )}
       />

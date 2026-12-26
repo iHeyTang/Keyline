@@ -109,7 +109,8 @@ export function isQuietInTurnSystemTimelineItem(ev: MatterTimelineItem, rootTask
     if (ev.subKind === "delegate" && (!ev.taskId || (rootTaskId && ev.taskId === rootTaskId))) return true;
     if (ev.subKind === "status") {
       if (
-        ev.metadata?.failoverStage
+        ev.metadata?.learningReceipt
+        || ev.metadata?.failoverStage
         || ev.metadata?.capabilityGrantRefresh
         || ev.metadata?.systemNotice === "planned_restart_resumed"
         || ev.metadata?.systemNotice === "abnormal_exit_resumed"
@@ -792,6 +793,9 @@ export function classifyMatterTimelineItem(
   }
 
   if (ev.subKind === "status") {
+    if (ev.metadata?.learningReceipt) {
+      return { kind: "hidden" };
+    }
     const guidanceApprovalId = asTrimmedString(ev.metadata?.guidanceForApprovalId);
     if (guidanceApprovalId) {
       const paired = decisionById.get(guidanceApprovalId);

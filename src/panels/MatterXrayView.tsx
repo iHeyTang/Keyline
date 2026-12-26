@@ -7,11 +7,12 @@ import { stripProactiveHints } from "../../packages/agent/text-sanitize.ts";
 import { ProactiveHelp, ProactiveActions } from "./ProactiveHelp";
 import { ScheduleRevision, scheduleRequest, type ScheduleProposal } from "./ScheduleRevision";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   memo, useCallback, useContext, useEffect, useMemo, useRef, useState,
   type CSSProperties, type ReactNode,
 } from "react";
-import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
+import { Button, CapsuleSelect, Modal, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile, ApprovalRequest, Artifact, BackgroundTask, BrowserWorkspaceSnapshot, ExecutionSafetyMode,
   MatterDisposition, MatterDocument, MatterInstructionDeliveryMode, MatterLedgerDeliverable, MatterLedgerItem,
@@ -19,6 +20,19 @@ import type {
   QuickAction, Run, RuntimeProviderRecord, StagedActionRecord, TaskProject, ToolRegistryRecord,
   WikiRevisionRecord, WorkspaceFileEntry, WorkspaceFileSearchResult,
 } from "../../packages/agent/protocol.ts";
+import {
+  matchReviewForTimelineItem,
+  mergeLearningReceipts,
+  normalizeLearningReceipt,
+  type LearningReceiptLike,
+} from "../shared/matter-review-learning";
+import {
+  IndependentVerifyButton,
+  LearningReceiptStrip,
+  QuietParallelSquadCard,
+  ReviewVerdictActionBar,
+} from "./MatterReviewAndLearningCards";
+import "./styles/unified-workstation-v2.css";
 import {
   canMarkMatterComplete,
   canShelveMatter,
@@ -191,7 +205,6 @@ import { ComposerQueueTray } from "./ComposerQueueTray";
 import { ComposerApprovalDock } from "./ComposerApprovalDock";
 import { ExecutionSafetyModePicker } from "./ExecutionSafetyModePicker";
 import { TaskProjectPickerPopover } from "./TaskProjectPickerPopover";
-import { matterOwnerCandidates } from "./MatterOwnerChangeModal";
 import { TaskActionConfirmPopover } from "./TaskActionConfirmPopover";
 import type { TaskConfirmActionKind } from "../shared/task-action-confirm";
 import { selectMoveTargetProjects } from "./task-project-move-model";
@@ -571,7 +584,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask,
   onCreateTask,
   onChangeProject,
-  onRequestOwnerChange,
   onRenameMatter,
   onShareMatter,
   onCreateProject,
@@ -636,6 +648,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   sideChatRevealRequest,
   onConsumeSideChatReveal,
   browserOccluded = false,
+  workstationOffline = false,
   tools = [],
   workspaceOrgId,
   controlledCompanionTool,
@@ -660,7 +673,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSelectSwitcherTask?: (nextTaskId: string) => void;
   onCreateTask?: () => void;
   onChangeProject?: (taskId: string, projectId: string | null) => Promise<void> | void;
-  onRequestOwnerChange?: (matter: MatterSummary) => void;
   onRenameMatter?: (taskId: string, title: string) => Promise<void> | void;
   onShareMatter?: (
     matter: MatterSummary,
@@ -696,6 +708,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     instruction: string,
     attachments?: AgentDraftAttachment[],
     deliveryMode?: MatterInstructionDeliveryMode,
+    options?: { skipMentionFanout?: boolean },
   ) => Promise<void> | void;
   onPrioritizeFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
   onCancelFollowup?: (followupTaskId: string, rootTaskId: string) => Promise<void> | void;
@@ -744,6 +757,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   sideChatRevealRequest?: { channelId: string; approvalId?: string; nonce: number } | null;
   onConsumeSideChatReveal?: () => void;
   browserOccluded?: boolean;
+  workstationOffline?: boolean;
   tools?: readonly ToolRegistryRecord[];
   workspaceOrgId?: string;
   controlledCompanionTool?: ConversationSidebarToolHandoff | null;
@@ -778,6 +792,94 @@ export const MatterXrayView = memo(function MatterXrayView({
     hasAttachments: instructionHasAttachments,
   } = useIsolatedAgentDraft(undefined, undefined, matterDraftPersistenceKey);
   const [headerProjectPickerOpen, setHeaderProjectPickerOpen] = useState(false);
+  const [squadProcessExpanded, setSquadProcessExpanded] = useState(false);
+  const [liveLearningReceipts, setLiveLearningReceipts] = useState<LearningReceiptLike[]>([]);
+
+  useEffect(() => {
+    setLiveLearningReceipts([]);
+    setSquadProcessExpanded(false);
+    if (!matterId) return;
+    let mounted = true;
+    let unlisten: (() => void) | null = null;
+    void listen<unknown>("learning-receipt", (event) => {
+      if (!mounted) return;
+      const rec = normalizeLearningReceipt(event.payload);
+      if (!rec || rec.rootTaskId !== matterId) return;
+      setLiveLearningReceipts((prev) => mergeLearningReceipts(prev, [rec]));
+    }).then((fn) => {
+      if (mounted) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      mounted = false;
+      unlisten?.();
+    };
+  }, [matterId]);
+
+  const learningReceipts = useMemo<LearningReceiptLike[]>(() => {
+    const persisted: LearningReceiptLike[] = [];
+    for (const item of xray?.timeline ?? []) {
+      const rec = normalizeLearningReceipt(item.metadata?.learningReceipt);
+      if (rec) persisted.push(rec);
+    }
+    return mergeLearningReceipts(persisted, liveLearningReceipts);
+  }, [xray?.timeline, liveLearningReceipts]);
+
+  const allMatterReviews = useMemo(
+    () => Object.values(xray?.reviewsByTask ?? {}).flat(),
+    [xray?.reviewsByTask],
+  );
+
+  const latestFollowupCreatedAt = useMemo<number | null>(() => {
+    let latest = 0;
+    for (const item of xray?.timeline ?? []) {
+      if (item.kind === "followup" || isBossInstructionItem(item)) {
+        const ts = typeof item.metadata?.displayAt === "number" ? item.metadata.displayAt : item.at;
+        if (typeof ts === "number" && ts > latest) latest = ts;
+      }
+    }
+    return latest > 0 ? latest : null;
+  }, [xray?.timeline]);
+
+  const handleTriggerIndependentVerify = useCallback(async (params: {
+    taskId: string;
+    reviewerAgentId?: string;
+    reviewerProviderId?: string;
+    focusPoints?: string;
+  }) => {
+    await invoke("agent_workspace_rpc", {
+      method: "matter_independent_verify",
+      args: params,
+    });
+    onRefresh(params.taskId);
+  }, [onRefresh]);
+  const handleReviewVerdictAction = useCallback(async (params: {
+    taskId: string;
+    reviewId: string;
+    action: "revise" | "accept";
+  }) => {
+    await invoke("agent_workspace_rpc", {
+      method: "matter_review_action",
+      args: params,
+    });
+    onRefresh(params.taskId);
+  }, [onRefresh]);
+  const handleUndoLearningReceipt = useCallback(async (receipt: LearningReceiptLike) => {
+    await invoke("agent_workspace_rpc", {
+      method: "memory_undo_learning_receipt",
+      args: {
+        scope: receipt.scope,
+        key: receipt.key,
+        ...(receipt.id ? { receiptId: receipt.id } : {}),
+        ...(receipt.previousValue !== undefined ? { previousValue: receipt.previousValue } : {}),
+        ...(receipt.rootTaskId ?? matterId ? { rootTaskId: receipt.rootTaskId ?? matterId } : {}),
+      },
+    });
+    setLiveLearningReceipts((prev) =>
+      mergeLearningReceipts(prev, [{ ...receipt, undone: true }]),
+    );
+    if (matterId) onRefresh(matterId);
+  }, [matterId, onRefresh]);
   const [headerProjectPickerAnchor, setHeaderProjectPickerAnchor] = useState<{
     el: HTMLElement | null;
     align: "start" | "end";
@@ -875,6 +977,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, []);
 
   const [instructing, setInstructing] = useState(false);
+  const [skipMentionRouting, setSkipMentionRouting] = useState(false);
   const scheduleActions = useContext(ProactiveActions);
   const [scheduleReview,setScheduleReview]=useState<{
     taskId:string; orgId:string; text:string; draft:AgentDraft;
@@ -1175,6 +1278,7 @@ export const MatterXrayView = memo(function MatterXrayView({
     setStoppingTaskId(null);
     setBusyFollowupId(null);
     setActionConfirm(null);
+    setSkipMentionRouting(false);
     setHeaderMoreOpen(false);
     setHeaderProjectPickerOpen(false);
     const transition = resolveSidebarTransitionOnMatterSwitch({
@@ -2081,6 +2185,31 @@ export const MatterXrayView = memo(function MatterXrayView({
     return result;
   }, [threadModel, matter, foldedApprovals.approvalsByRunId, rootRunSummary?.runId, runsByTask]);
 
+  const foldableSubtasks = useMemo(() => {
+    const pendingTaskIds = new Set<string>();
+    const pendingRunIds = new Set<string>();
+    for (const ap of pendingDecisions) {
+      if (ap.taskId) pendingTaskIds.add(ap.taskId);
+      if (ap.runId) pendingRunIds.add(ap.runId);
+    }
+    for (const [runId, list] of foldedApprovals.approvalsByRunId) {
+      if (list.some((a) => a.status === "pending")) pendingRunIds.add(runId);
+    }
+    return subtasks.filter((sub) => {
+      if (sub.taskKind !== "subtask") return false;
+      if (sub.status === "failed" || sub.status === "interrupted" || sub.status === "stopped") return false;
+      if (pendingTaskIds.has(sub.id)) return false;
+      const runId = sub.runId ?? runsByTask[sub.id]?.runId;
+      if (runId && pendingRunIds.has(runId)) return false;
+      return true;
+    });
+  }, [subtasks, pendingDecisions, foldedApprovals.approvalsByRunId, runsByTask]);
+  const foldableSubtaskIds = useMemo(
+    () => new Set(foldableSubtasks.map((s) => s.id)),
+    [foldableSubtasks],
+  );
+  const canFoldQuietParallelSquad = foldableSubtasks.length >= 2;
+
   const presentationCtx = useMemo(() => ({
     rootTaskId: matter?.task.id ?? "",
     matterTitle: matter?.task.title,
@@ -2312,17 +2441,46 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
 
   const threadRows = useMemo(
-    () => matterTurns && matterId
-      ? matterThreadRows(
-          interleavedThreadItems,
-          matterTurns.presentations,
-          matterId,
-          includeRootTurn,
-          autonomousWork,
-          collapsedAutonomousChainSet,
-        )
-      : [],
-    [interleavedThreadItems, matterTurns, matterId, includeRootTurn, autonomousWork, collapsedAutonomousChainSet],
+    () => {
+      if (!matterTurns || !matterId) return [];
+      const rows = matterThreadRows(
+        interleavedThreadItems,
+        matterTurns.presentations,
+        matterId,
+        includeRootTurn,
+        autonomousWork,
+        collapsedAutonomousChainSet,
+      );
+      if (!canFoldQuietParallelSquad || squadProcessExpanded) return rows;
+      const subtaskIdSet = new Set(subtasks.map((s) => s.id));
+      return rows.filter((row) => {
+        if (row.item.kind !== "entry" || row.item.entry.kind !== "timeline") return true;
+        const entry = row.item.entry;
+        const ev = entry.item;
+        if (ev.kind !== "subtask_event") return true;
+        const presentation = matterTurns.presentations.get(entry.id);
+        if (!presentation || presentation.kind !== "agent_message" || presentation.turnKind === "review") return true;
+        const turnStatus = presentation.taskStatus;
+        if (turnStatus === "failed" || turnStatus === "stopped" || turnStatus === "interrupted") return true;
+        const linkedApprovals = entryApprovalsById.get(entry.id);
+        if (linkedApprovals?.some((a) => a.status === "pending")) return true;
+        const isFoldable = !ev.taskId || foldableSubtaskIds.has(ev.taskId) || !subtaskIdSet.has(ev.taskId);
+        return !isFoldable;
+      });
+    },
+    [
+      interleavedThreadItems,
+      matterTurns,
+      matterId,
+      includeRootTurn,
+      autonomousWork,
+      collapsedAutonomousChainSet,
+      canFoldQuietParallelSquad,
+      squadProcessExpanded,
+      subtasks,
+      entryApprovalsById,
+      foldableSubtaskIds,
+    ],
   );
 
   // In-stream multi-select mode for conversation sharing
@@ -2941,7 +3099,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   );
   const activeRunningTurnCount = (matter.task.status === "running" ? 1 : 0) + runningFollowupCount + runningSubtaskTurnCount;
   const hasParallelActiveTurns = activeRunningTurnCount >= 2;
-  const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && (
+  const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && pendingDecisions.length === 0 && (
     matter.task.status === "queued"
     || queuedSubtaskTurnCount > 0
     || (xray?.timeline ?? []).some(
@@ -3060,7 +3218,15 @@ export const MatterXrayView = memo(function MatterXrayView({
         }
       }
       const message = await instructionContext.prepare(composedText);
-      await onInstructMatter(submittedMatterId, message, submission.attachments, deliveryMode);
+      const shouldSkipMentionFanout = skipMentionRouting;
+      await onInstructMatter(
+        submittedMatterId,
+        message,
+        submission.attachments,
+        deliveryMode,
+        shouldSkipMentionFanout ? { skipMentionFanout: true } : undefined,
+      );
+      setSkipMentionRouting(false);
       instructionContext.reset();
       lastAutoSummonTextRef.current = undefined;
       composerDraftCache.clearIfRequestMatches(matterDraftKey(submittedMatterId), submission.requestId);
@@ -3572,23 +3738,29 @@ export const MatterXrayView = memo(function MatterXrayView({
                         {tr("重试", "Retry")}
                       </Button>
                     )}
-                    {sub.status !== "running" && activePartnerChoices.length > 1 && (
-                      <select
-                        aria-label={tr("改派伙伴", "Reassign partner")}
-                        disabled={subtaskActionBusy === sub.id}
-                        value={sub.assigneeAgentId ?? ""}
-                        style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
-                        onChange={(e) => {
-                          if (e.target.value && e.target.value !== sub.assigneeAgentId) {
-                            void handleReassignSubtask(sub.id, e.target.value);
-                          }
-                        }}
-                      >
-                        {activePartnerChoices.map((ag) => (
-                          <option key={ag.id} value={ag.id}>{tr("改派：{name}", "Reassign: {name}", { name: ag.name })}</option>
-                        ))}
-                      </select>
-                    )}
+                    {sub.status !== "running" && activePartnerChoices.length > 1 && (() => {
+                      const currentAssignee = activePartnerChoices.find((ag) => ag.id === sub.assigneeAgentId);
+                      return (
+                        <CapsuleSelect
+                          variant="compact"
+                          aria-label={tr("改派伙伴", "Reassign partner")}
+                          disabled={subtaskActionBusy === sub.id}
+                          selectedLabel={currentAssignee
+                            ? tr("改派：{name}", "Reassign: {name}", { name: currentAssignee.name })
+                            : tr("改派伙伴", "Reassign partner")}
+                          value={sub.assigneeAgentId ?? ""}
+                          onChange={(e) => {
+                            if (e.target.value && e.target.value !== sub.assigneeAgentId) {
+                              void handleReassignSubtask(sub.id, e.target.value);
+                            }
+                          }}
+                        >
+                          {activePartnerChoices.map((ag) => (
+                            <option key={ag.id} value={ag.id}>{ag.name}</option>
+                          ))}
+                        </CapsuleSelect>
+                      );
+                    })()}
                     {sub.status !== "running" && (
                       <Button
                         variant="text"
@@ -3619,17 +3791,23 @@ export const MatterXrayView = memo(function MatterXrayView({
               onChange={(e) => setNewSubtaskTitle(e.target.value)}
             />
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
-              <select
-                aria-label={tr("指派伙伴", "Assign partner")}
-                value={newSubtaskAgentId}
-                style={{ fontSize: 11.5, padding: "2px 6px", borderRadius: 6 }}
-                onChange={(e) => setNewSubtaskAgentId(e.target.value)}
-              >
-                <option value="">{tr("默认由负责人承接", "Default to lead partner")}</option>
-                {activePartnerChoices.map((ag) => (
-                  <option key={ag.id} value={ag.id}>{ag.name}</option>
-                ))}
-              </select>
+              {(() => {
+                const picked = activePartnerChoices.find((ag) => ag.id === newSubtaskAgentId);
+                return (
+                  <CapsuleSelect
+                    variant="compact"
+                    aria-label={tr("指派伙伴", "Assign partner")}
+                    selectedLabel={picked ? picked.name : tr("默认由负责人承接", "Default to lead partner")}
+                    value={newSubtaskAgentId}
+                    onChange={(e) => setNewSubtaskAgentId(e.target.value)}
+                  >
+                    <option value="">{tr("默认由负责人承接", "Default to lead partner")}</option>
+                    {activePartnerChoices.map((ag) => (
+                      <option key={ag.id} value={ag.id}>{ag.name}</option>
+                    ))}
+                  </CapsuleSelect>
+                );
+              })()}
               <div style={{ display: "inline-flex", gap: 6 }}>
                 <Button variant="text" size="small" onClick={() => setAddingSubtask(false)}>{tr("取消", "Cancel")}</Button>
                 <Button
@@ -4622,6 +4800,24 @@ export const MatterXrayView = memo(function MatterXrayView({
             const linkedRun = linkedRunSummary ? matterRunSummaryToRun(linkedRunSummary) : undefined;
             const linkedLogs = linkedRunSummary ? logsByRun[linkedRunSummary.runId] : undefined;
             const linkedApprovals = entryApprovalsById.get(entry.id);
+            const metaReviewId = typeof ev.metadata?.reviewId === "string" && ev.metadata.reviewId.trim()
+              ? ev.metadata.reviewId.trim()
+              : (ev.id.startsWith("review:") ? ev.id.slice("review:".length) : undefined);
+            const metaRound = typeof ev.metadata?.reviewRound === "number"
+              ? ev.metadata.reviewRound
+              : (typeof ev.metadata?.round === "number" ? ev.metadata.round : undefined);
+            const metaReviewTaskId = typeof ev.metadata?.parentTaskId === "string" && ev.metadata.parentTaskId.trim()
+              ? ev.metadata.parentTaskId.trim()
+              : ev.taskId;
+            const matchingReviewRecord = isReviewTurn
+              ? matchReviewForTimelineItem(allMatterReviews, {
+                  reviewId: metaReviewId,
+                  runId: linkedRunSummary?.runId,
+                  taskId: metaReviewTaskId,
+                  reviewerAgentId: ev.fromAgentId,
+                  round: metaRound,
+                })
+              : undefined;
             const linkedDurationLabel = linkedRun ? formatRunElapsedDuration(linkedRun, tr) : undefined;
             const rawTurnBody = (ev.body ?? "").trim();
             const bodyText = isSubtaskOrReviewTurn ? rawTurnBody : (rawTurnBody || ev.title);
@@ -4773,6 +4969,16 @@ export const MatterXrayView = memo(function MatterXrayView({
                 )}
                 {renderInlineMatterDocs(entryDocsById.get(entry.id))}
                 {renderInlineTurnWikiReceipts(entry.id)}
+                {isReviewTurn && !isTurnActive && matchingReviewRecord && matterId && (
+                  <ReviewVerdictActionBar
+                    key={matchingReviewRecord.id}
+                    matterId={matterId}
+                    review={matchingReviewRecord}
+                    reviewer={fromAgent}
+                    latestFollowupCreatedAt={latestFollowupCreatedAt}
+                    onAction={handleReviewVerdictAction}
+                  />
+                )}
                 {(!isTurnActive || (hasParallelActiveTurns && Boolean(ev.taskId))) && (
                   <div className="pp-assistant-foot">
                     <div className="pp-assistant-actions">
@@ -4981,6 +5187,26 @@ export const MatterXrayView = memo(function MatterXrayView({
               }))}
           />
         )}
+        {canFoldQuietParallelSquad && (
+          <QuietParallelSquadCard
+            subtasks={foldableSubtasks}
+            agentsById={agentsById}
+            providersById={providersById}
+            expanded={squadProcessExpanded}
+            showRowsWhenExpanded={true}
+            onToggleExpand={() => setSquadProcessExpanded((v) => !v)}
+            onSelectSubtask={(subtaskId) => {
+              setSquadProcessExpanded(true);
+              setHistoryTarget({ matterId: matter.task.id, taskId: subtaskId, kind: "turn" });
+            }}
+          />
+        )}
+        {learningReceipts.length > 0 && (
+          <LearningReceiptStrip
+            receipts={learningReceipts}
+            onUndo={handleUndoLearningReceipt}
+          />
+        )}
         {activeWakeupWatches.length > 0 && (
           <ActiveWakeupWatchDock
             className="pp-matter-async-dock"
@@ -5123,24 +5349,18 @@ export const MatterXrayView = memo(function MatterXrayView({
             .slice(0, 2)
             .map((m) => m.agent.name)
             .join(isEn ? ", " : "、");
-          const ownerLabel = owner?.name ?? tr("负责人", "Lead");
+          const ownerLabel = owner?.name ?? tr("首席搭档", "Chief");
           const idlePlaceholder = activePeerNames
             ? tr(
-                "{names} 工作中 · 可随时补充说明，或 @ 其他伙伴…",
-                "{names} working · Add instructions anytime, or @ another partner…",
+                "{names} 工作中 · 可随时补充说明，开头 @ 可直呼其他帮手…",
+                "{names} working · Add instructions anytime, or start with @ to call a helper…",
                 { names: activePeerNames },
               )
-            : groupRoster.members.length > 1
-              ? tr(
-                  "发消息给 {owner}，或 @ 指定伙伴发言…",
-                  "Message {owner}, or @ a partner to reply…",
-                  { owner: ownerLabel },
-                )
-              : tr(
-                  "发消息给 {owner}，或 @ 拉其他伙伴加入…",
-                  "Message {owner}, or @ to invite another partner…",
-                  { owner: ownerLabel },
-                );
+            : tr(
+                "发消息给 {owner}，开头 @ 可直接呼叫帮手，正文 @ 仅作引用…",
+                "Message {owner} — start with @ to call a helper, mid-text @ is reference only…",
+                { owner: ownerLabel },
+              );
           const showComposerShelve = !embedded && !composerStateTone && canShelveMatter(interactionState) && Boolean(onSetDisposition);
           const showComposerComplete = !embedded && !composerStateTone && canMarkMatterComplete(interactionState) && Boolean(onSetDisposition);
           const hasComposerLifecycleActions = showComposerShelve || showComposerComplete;
@@ -5154,6 +5374,8 @@ export const MatterXrayView = memo(function MatterXrayView({
               agents={activeMentionAgents}
               ownerId={owner?.id ?? matter.ownerAgentId}
               ownerName={ownerLabel}
+              skipMentionRouting={skipMentionRouting}
+              onToggleSkipMentionRouting={() => setSkipMentionRouting((v) => !v)}
             />
           );
           const automationSource = matter.task.automationSource
@@ -5463,10 +5685,6 @@ export const MatterXrayView = memo(function MatterXrayView({
     </>
   );
 
-  const openOwnerChange = onRequestOwnerChange && matterOwnerCandidates(matter, agents).length > 0
-    ? () => onRequestOwnerChange(matter)
-    : undefined;
-
   if (embedded) {
     const hasTaskSwitcher = Boolean(onSelectSwitcherTask);
     return (
@@ -5747,7 +5965,6 @@ export const MatterXrayView = memo(function MatterXrayView({
             disabled={instructing}
             onMentionPartner={(partner) => handleSummonPartner(partner)}
             onStopTask={(taskId) => { void handleStopTask(taskId); }}
-            onChangeOwner={openOwnerChange}
           />
           {rootRunSummary && (
             <span className="pp-xray-embedded-meta-item pp-mono">
@@ -5854,7 +6071,12 @@ export const MatterXrayView = memo(function MatterXrayView({
             hasMultiTurnHistory={hasMultiTurnHistory}
             onPatchLedger={handlePatchLedger}
             onReconcileFromHistory={handleReconcileLedger}
-            onJumpToTurn={(taskId) => setHistoryTarget({ matterId: matter.task.id, taskId, kind: "turn" })}
+            onJumpToTurn={(taskId) => {
+              if (foldableSubtaskIds.has(taskId)) {
+                setSquadProcessExpanded(true);
+              }
+              setHistoryTarget({ matterId: matter.task.id, taskId, kind: "turn" });
+            }}
             onContinueItem={handleContinueLedgerItem}
             onSplitItem={onOpenNewTask ? handleSplitLedgerItemToNewTask : undefined}
             onSplitDrift={onOpenNewTask ? handleSplitDriftToNewTask : undefined}
@@ -6075,7 +6297,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                   disabled={instructing}
                   onMentionPartner={(partner) => handleSummonPartner(partner)}
                   onStopTask={(taskId) => { void handleStopTask(taskId); }}
-                  onChangeOwner={openOwnerChange}
                 />
               )}
               {headerLayout.showLedgerChip && ledgerStats.headerChipLabel && (() => {
@@ -6246,7 +6467,48 @@ export const MatterXrayView = memo(function MatterXrayView({
                   onOpenPanel={workspacePlugins.openPanel}
                 />
               ) : null}
-              extraActions={headerExtraActions}
+              extraActions={(
+                <>
+                  {matterId && !embedded && (() => {
+                    const hasAnyDeliverableOrReply = Boolean(
+                      matter.task.result?.text?.trim()
+                      || matter.task.status === "completed"
+                      || matter.latestDeliverable
+                      || (xray?.artifacts?.length ?? 0) > 0
+                      || matter.artifactCount > 0
+                      || (xray?.documents?.length ?? 0) > 0
+                      || Object.values(runsByTask).some((r) => r.status === "completed")
+                      || subtasks.some((s) => s.status === "completed")
+                      || (xray?.timeline ?? []).some(
+                        (ev) => (ev.kind === "followup" || ev.kind === "subtask_event") && Boolean(ev.body?.trim()),
+                      ),
+                    );
+                    const verifyDisabled = Boolean(workstationOffline)
+                      || interactionState === "awaiting_approval"
+                      || !hasAnyDeliverableOrReply;
+                    const verifyDisabledTitle = workstationOffline
+                      ? tr("工作站离线，暂无法发起独立复核", "Workstation offline — verification unavailable")
+                      : interactionState === "awaiting_approval"
+                        ? tr("请先处理当前待确认事项", "Resolve pending decisions before verifying")
+                        : !hasAnyDeliverableOrReply
+                          ? tr("当前尚无可供复核的产出或回复", "No deliverable or reply to verify yet")
+                          : undefined;
+                    return (
+                      <IndependentVerifyButton
+                        matterId={matterId}
+                        ownerAgentId={matter.ownerAgentId}
+                        agents={agents}
+                        providers={runtimeProviders}
+                        busy={isActiveMatter}
+                        disabled={verifyDisabled}
+                        disabledTitle={verifyDisabledTitle}
+                        onTriggerVerify={handleTriggerIndependentVerify}
+                      />
+                    );
+                  })()}
+                  {headerExtraActions}
+                </>
+              )}
             />
           );
         })()}

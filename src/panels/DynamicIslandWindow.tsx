@@ -2199,6 +2199,22 @@ export function DynamicIslandWindow() {
         {pendingApprovals.slice(0, 2).map((approval) => {
           const opts = resolveApprovalDisplayOptions(approval);
           const busy = resolvingApprovalId === approval.id;
+          const isProjectDisambiguation = Boolean(
+            (approval.detail as Record<string, unknown> | undefined)?.projectAssignDisambiguation,
+          );
+          const visibleOpts = (() => {
+            if (opts.length <= 3 && (isProjectDisambiguation || opts.length === 3)) {
+              return opts;
+            }
+            if (isProjectDisambiguation && opts.length > 3) {
+              const noneOpt = opts.find((o) => o.id === "project:none");
+              const lead = opts.filter((o) => o.id !== "project:none").slice(0, 2);
+              return noneOpt ? [...lead, noneOpt] : opts.slice(0, 3);
+            }
+            return opts.slice(0, 2);
+          })();
+          const hasOverflowOpts = opts.length > visibleOpts.length;
+          const multiWrap = visibleOpts.length > 2 || hasOverflowOpts;
           return (
             <div key={approval.id} className="di-approval-row">
               <button
@@ -2210,23 +2226,43 @@ export function DynamicIslandWindow() {
                 <span className="di-row-title">{formatApprovalDisplayTitle(approval)}</span>
                 <span className="di-approval-tag">{tr("待确认", "Review")}</span>
               </button>
-              <div className="di-approval-foot">
+              <div
+                className="di-approval-foot"
+                style={multiWrap ? { flexWrap: "wrap", rowGap: 6 } : undefined}
+              >
                 <span className="di-row-sub">
                   {approval.summary || tr("等待你的审批决策", "Waiting for your decision")}
                 </span>
-                <div className="di-approval-actions">
-                  {opts.length > 0 ? opts.slice(0, 2).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      disabled={busy}
-                      className="di-act-pill"
-                      data-tone={isRejectApprovalOption(opt) ? "danger" : opt.tone === "primary" ? "ok" : "neutral"}
-                      onClick={() => void handleResolveApproval(approval, opt)}
-                    >
-                      {opt.label}
-                    </button>
-                  )) : (
+                <div
+                  className="di-approval-actions"
+                  style={multiWrap ? { flexWrap: "wrap", justifyContent: "flex-end" } : undefined}
+                >
+                  {visibleOpts.length > 0 ? (
+                    <>
+                      {visibleOpts.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          disabled={busy}
+                          className="di-act-pill"
+                          data-tone={isRejectApprovalOption(opt) ? "danger" : opt.tone === "primary" ? "ok" : "neutral"}
+                          onClick={() => void handleResolveApproval(approval, opt)}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                      {hasOverflowOpts && (
+                        <button
+                          type="button"
+                          className="di-act-pill"
+                          data-tone="accent"
+                          onClick={() => openWorkspaceTarget(buildApprovalNotificationTarget(approval, sideChatChannelsById))}
+                        >
+                          {tr("查看详情 →", "Review →")}
+                        </button>
+                      )}
+                    </>
+                  ) : (
                     <button
                       type="button"
                       className="di-act-pill"
@@ -2273,7 +2309,7 @@ export function DynamicIslandWindow() {
                         className="di-roster-avatar"
                         data-active={m.active ? "true" : undefined}
                       >
-                        <PartnerAvatar agent={m.agent} size="xs" animated={false} />
+                        <PartnerAvatar agent={m.agent} size="xs" animated={m.active} scene={m.active ? "tooling" : "idle"} />
                       </span>
                     ))}
                     {card.overflowCount > 0 && (
@@ -2299,7 +2335,7 @@ export function DynamicIslandWindow() {
           onClick={() => openWorkspaceTarget({ section: "chat" })}
         >
           <IslandGlyph icon="users" size={12.5} />
-          <span>{tr("伙伴列表", "Partners")}</span>
+          <span>{tr("伙伴与通道", "Partners")}</span>
         </button>
         <button
           type="button"

@@ -199,11 +199,19 @@ export function buildIndependentVerifySystemPrompt(params: {
   return lines.join("\n");
 }
 
+export interface IndependentVerifyArtifactRef {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes?: number;
+}
+
 export function buildIndependentVerifyUserPrompt(params: {
   objective: string;
   deliverable?: string;
   focusPoints?: string;
   documents?: readonly Pick<MatterDocument, "id" | "title" | "kind" | "currentRevision" | "content">[];
+  artifacts?: readonly IndependentVerifyArtifactRef[];
   checkedPaths?: readonly IndependentVerifyCheckedPath[];
 }): string {
   const sections: string[] = [
@@ -224,6 +232,18 @@ export function buildIndependentVerifyUserPrompt(params: {
       boundText(doc.content.trim() || "(空文档)", INDEPENDENT_VERIFY_MAX_DOCUMENT_CHARS),
     ].join("\n"));
     sections.push(`## 待复核关联文档\n${docBlocks.join("\n\n")}`);
+  }
+
+  if (params.artifacts && params.artifacts.length > 0) {
+    const artifactLines = params.artifacts.slice(0, 16).map((art) => {
+      const sizeText = typeof art.sizeBytes === "number" && Number.isFinite(art.sizeBytes)
+        ? ` · ${art.sizeBytes} bytes`
+        : "";
+      return `- ${art.name}（id: ${art.id} · ${art.mimeType}${sizeText}）`;
+    });
+    sections.push(
+      `## 本事项已产出的交付产物（可调用 \`artifact_read\` 检查原件）\n${artifactLines.join("\n")}`,
+    );
   }
 
   if (params.checkedPaths && params.checkedPaths.length > 0) {

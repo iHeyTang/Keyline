@@ -59,7 +59,7 @@ import { stageFileViaTauriChunks } from "./workspace-window-helpers";
 import { DraftAttachmentPreview, FileTypeIcon } from "./AgentArtifactPreview";
 import { detectArtifactPreviewKind, inferPreviewMimeType } from "./artifact-preview-model";
 import type {
-  AgentProfile, ApprovalRequest, Channel, LiveRunSummary, MatterSummary, Organization, QuickAction, RuntimeProviderRecord, Snapshot, TaskProject, ToolRegistryRecord,
+  AgentProfile, ApprovalRequest, Channel, LiveRunSummary, MatterSummary, MatterXray, Organization, QuickAction, RuntimeProviderRecord, Snapshot, TaskProject, ToolRegistryRecord,
 } from "../../packages/agent/protocol.ts";
 import { reconcileValue } from "../shared/structural-share";
 import { resolveTaskDestination, taskDispatchRequest, unfilledShortcutFields } from "../shared/task-dispatch";
@@ -188,7 +188,8 @@ interface DroppedFilePayload {
 
 interface OptimisticChatTurn {
   requestId: string;
-  channelId: string;
+  taskId?: string;
+  channelId?: string;
   agentId?: string;
   userText: string;
   createdAt: number;
@@ -396,6 +397,166 @@ function droppedToAttachment(item: DroppedFilePayload): LauncherAttachment {
   };
 }
 
+function deriveLauncherTaskTitle(text: string, fallbackAttachmentName?: string): string {
+  const firstLine = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean);
+  if (firstLine) {
+    return firstLine.length > 48 ? `${firstLine.slice(0, 47)}…` : firstLine;
+  }
+  if (fallbackAttachmentName) {
+    return fallbackAttachmentName.slice(0, 48);
+  }
+  return "快捷任务";
+}
+
+function mapTaskStatusToTurnStatus(status: string | undefined): LauncherChatTurn["status"] {
+  if (status === "queued" || status === "running") return "running";
+  if (status === "failed") return "failed";
+  if (status === "stopped" || status === "interrupted") return "stopped";
+  return "completed";
+}
+
+function extractLauncherMatterTurns(
+  xray: MatterXray | null,
+  liveDeltas: Readonly<Record<string, string>>,
+  latestDelta: { runId: string; text: string } | null,
+  liveRuns: readonly LiveRunSummary[] | undefined,
+): LauncherChatTurn[] {
+  if (!xray) return [];
+  const { matter, timeline, runsByTask = {} } = xray;
+  const rootTask = matter.task;
+  const turns: LauncherChatTurn[] = [];
+
+  const rootRunSummary = runsByTask[rootTask.id];
+  const liveRootRun = liveRuns?.find((r) => r.backgroundTaskId === rootTask.id);
+  const rootRunId = rootRunSummary?.runId ?? liveRootRun?.id ?? rootTask.runId ?? `matter-root:${rootTask.id}`;
+  const hasPendingRootDecision = (xray.decisions ?? []).some((d) => d.status === "pending");
+  const rawRootStatus = rootRunSummary?.status ?? (hasPendingRootDecision && rootTask.status === "queued" ? "stopped" : rootTask.status);
+  const rootStatus = mapTaskStatusToTurnStatus(rawRootStatus);
+  const rootDelta = rootStatus === "running"
+    ? (liveDeltas[rootRunId] ?? (latestDelta && (latestDelta.runId === rootRunId || !rootRunSummary?.runId) ? latestDelta.text : undefined))
+    : undefined;
+  const persistedRootText = rootTask.result?.text ?? "";
+  const rootAssistantText = rootDelta && rootDelta.length >= persistedRootText.length
+    ? rootDelta
+    : (persistedRootText || rootDelta || "");
+  const rootRunningTool = [...(rootRunSummary?.tools ?? [])].reverse().find((t) => t.status === "running");
+
+  turns.push({
+    runId: rootRunId,
+    ...(rootTask.text?.trim()
+      ? {
+          userMessage: {
+            id: `matter-user:${rootTask.id}`,
+            runId: rootRunId,
+            role: "user",
+            text: rootTask.text,
+            attachments: [],
+            createdAt: rootTask.createdAt,
+            channelId: rootTask.channelId,
+          },
+        }
+      : {}),
+    ...(rootAssistantText
+      ? {
+          assistantMessage: {
+            id: `matter-asst:${rootTask.id}`,
+            runId: rootRunId,
+            role: "assistant",
+            text: rootAssistantText,
+            attachments: [],
+            createdAt: rootRunSummary?.updatedAt ?? rootTask.updatedAt,
+            channelId: rootTask.channelId,
+            senderType: "agent",
+            senderAgentId: matter.ownerAgentId,
+          },
+        }
+      : {}),
+    status: rootStatus,
+    ...(liveRootRun?.phase ? { phase: liveRootRun.phase } : {}),
+    ...(rootTask.error || rootRunSummary?.error ? { error: rootTask.error ?? rootRunSummary?.error } : {}),
+    ...(rootRunningTool ? { activeToolLabel: rootRunningTool.label || rootRunningTool.name } : {}),
+    createdAt: rootTask.createdAt,
+    updatedAt: rootRunSummary?.updatedAt ?? rootTask.updatedAt,
+    agentId: matter.ownerAgentId,
+  });
+
+  const bossInstructionByTaskId = new Map<string, string>();
+  for (const ev of timeline) {
+    if (ev.kind === "mail" && ev.subKind === "boss_instruction" && ev.taskId && ev.body?.trim()) {
+      bossInstructionByTaskId.set(ev.taskId, ev.body.trim());
+    }
+  }
+
+  for (const ev of timeline) {
+    if (ev.kind !== "followup") continue;
+    const fTaskId = ev.taskId ?? ev.id;
+    const fRunSummary = ev.taskId ? runsByTask[ev.taskId] : undefined;
+    const liveFollowupRun = ev.taskId ? liveRuns?.find((r) => r.backgroundTaskId === ev.taskId) : undefined;
+    const fRunId = fRunSummary?.runId ?? liveFollowupRun?.id ?? `matter-followup:${fTaskId}`;
+    const metaStatus = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
+    const rawStatus = fRunSummary?.status
+      ?? metaStatus
+      ?? (ev.subKind === "followup_running" || ev.subKind === "followup_queued" ? "running" : "completed");
+    const status = mapTaskStatusToTurnStatus(rawStatus);
+    const fDelta = status === "running"
+      ? (liveDeltas[fRunId] ?? (latestDelta && (latestDelta.runId === fRunId || !fRunSummary?.runId) ? latestDelta.text : undefined))
+      : undefined;
+    const persistedBody = ev.body ?? "";
+    const assistantText = fDelta && fDelta.length >= persistedBody.length
+      ? fDelta
+      : (persistedBody || fDelta || "");
+    const userText = (ev.taskId ? bossInstructionByTaskId.get(ev.taskId) : undefined) || ev.title;
+    const fRunningTool = [...(fRunSummary?.tools ?? [])].reverse().find((t) => t.status === "running");
+    const errText = typeof ev.metadata?.error === "string" ? ev.metadata.error : fRunSummary?.error;
+    const createdAt = typeof ev.metadata?.createdAt === "number" ? ev.metadata.createdAt : ev.at;
+    const updatedAt = fRunSummary?.updatedAt ?? (typeof ev.metadata?.displayAt === "number" ? ev.metadata.displayAt : ev.at);
+
+    turns.push({
+      runId: fRunId,
+      ...(userText?.trim()
+        ? {
+            userMessage: {
+              id: `matter-user:${fTaskId}`,
+              runId: fRunId,
+              role: "user",
+              text: userText,
+              attachments: [],
+              createdAt,
+              channelId: rootTask.channelId,
+            },
+          }
+        : {}),
+      ...(assistantText
+        ? {
+            assistantMessage: {
+              id: `matter-asst:${fTaskId}`,
+              runId: fRunId,
+              role: "assistant",
+              text: assistantText,
+              attachments: [],
+              createdAt: updatedAt,
+              channelId: rootTask.channelId,
+              senderType: "agent",
+              senderAgentId: ev.fromAgentId ?? matter.ownerAgentId,
+            },
+          }
+        : {}),
+      status,
+      ...(liveFollowupRun?.phase ? { phase: liveFollowupRun.phase } : {}),
+      ...(errText ? { error: errText } : {}),
+      ...(fRunningTool ? { activeToolLabel: fRunningTool.label || fRunningTool.name } : {}),
+      createdAt,
+      updatedAt,
+      agentId: ev.fromAgentId ?? matter.ownerAgentId,
+    });
+  }
+
+  return turns.slice(-3);
+}
+
 export function Launcher() {
   const { tr } = useI18n();
   const trRef = useRef(tr);
@@ -421,7 +582,11 @@ export function Launcher() {
   const [openEpoch, setOpenEpoch] = useState(0);
   const [overviewSyncedEpoch, setOverviewSyncedEpoch] = useState(0);
   const [selectedAgentId, setSelectedAgentId] = useState<string | undefined>(undefined);
-  const [ensuredChannel, setEnsuredChannel] = useState<Channel | null>(null);
+  const [activeMatterId, setActiveMatterId] = useState<string | null>(null);
+  const [activeMatterChannelId, setActiveMatterChannelId] = useState<string | null>(null);
+  const [activeMatterXray, setActiveMatterXray] = useState<MatterXray | null>(null);
+  const [liveMatterDeltas, setLiveMatterDeltas] = useState<Record<string, string>>({});
+  const [latestMatterDelta, setLatestMatterDelta] = useState<{ runId: string; text: string } | null>(null);
   const [channelSnapshot, setChannelSnapshot] = useState<Snapshot | null>(null);
   const [optimisticTurn, setOptimisticTurn] = useState<OptimisticChatTurn | null>(null);
   const [pinnedRunIds, setPinnedRunIds] = useState<Set<string>>(() => new Set());
@@ -476,11 +641,17 @@ export function Launcher() {
   textRef.current = text;
   const hasDraftRef = useRef(false);
   const activeChannelIdRef = useRef<string | undefined>(undefined);
+  const activeMatterIdRef = useRef<string | null>(null);
+  activeMatterIdRef.current = activeMatterId;
+  const activeMatterChannelIdRef = useRef<string | null>(null);
+  activeMatterChannelIdRef.current = activeMatterChannelId;
+  const activeMatterXrayRef = useRef<MatterXray | null>(null);
+  activeMatterXrayRef.current = activeMatterXray;
   const optimisticTurnRef = useRef<OptimisticChatTurn | null>(null);
   optimisticTurnRef.current = optimisticTurn;
   const unreadBaselineByChannelRef = useRef<Map<string, number>>(new Map());
-  const pendingChannelCreatesRef = useRef<Map<string, Promise<Channel>>>(new Map());
   const snapshotSeqRef = useRef(0);
+  const matterXraySeqRef = useRef(0);
   const lastMarkedKeyRef = useRef("");
   const shownReplyKeyRef = useRef("");
   const shownAtRef = useRef(0);
@@ -518,6 +689,34 @@ export function Launcher() {
       if (snapshotSeqRef.current !== seq) return;
       if (activeChannelIdRef.current && activeChannelIdRef.current !== targetChannelId) return;
       setChannelSnapshot((prev) => (prev ? reconcileValue(prev, snap) : snap));
+    } catch { /* non-fatal */ }
+  }, []);
+
+  const loadMatterXray = useCallback(async (targetTaskId: string) => {
+    if (!isTauri() || !targetTaskId) return;
+    const seq = ++matterXraySeqRef.current;
+    try {
+      const xray = await invoke<MatterXray>("agent_workspace_rpc", {
+        method: "matter_xray",
+        args: { taskId: targetTaskId },
+      });
+      if (matterXraySeqRef.current !== seq) return;
+      if (activeMatterIdRef.current !== targetTaskId) return;
+      if (xray?.matter?.task?.channelId && activeMatterChannelIdRef.current !== xray.matter.task.channelId) {
+        setActiveMatterChannelId(xray.matter.task.channelId);
+      }
+      setActiveMatterXray((prev) => (prev ? reconcileValue(prev, xray) : xray));
+      const opt = optimisticTurnRef.current;
+      if (opt && (!opt.taskId || opt.taskId === targetTaskId)) {
+        const hasMatchingTurn = xray.matter.task.text.trim() === opt.userText.trim()
+          || xray.timeline.some(
+            (ev) => ev.kind === "mail" && ev.subKind === "boss_instruction" && ev.body?.trim() === opt.userText.trim(),
+          )
+          || xray.timeline.some((ev) => ev.kind === "followup" && ev.at >= opt.createdAt - 1_500);
+        if (hasMatchingTurn) {
+          setOptimisticTurn(null);
+        }
+      }
     } catch { /* non-fatal */ }
   }, []);
 
@@ -794,7 +993,11 @@ export function Launcher() {
       setAttachments([]);
       setRenderedDrawer(null);
       setSelectedAgentId(undefined);
-      setEnsuredChannel(null);
+      setActiveMatterId(null);
+      setActiveMatterChannelId(null);
+      setActiveMatterXray(null);
+      setLiveMatterDeltas({});
+      setLatestMatterDelta(null);
       setChannelSnapshot(null);
       setOptimisticTurn(null);
       setPinnedRunIds(new Set());
@@ -834,8 +1037,10 @@ export function Launcher() {
       requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
     };
     let overviewTimer: number | null = null;
+    let matterXrayTimer: number | null = null;
     let hiddenWarmupTimer: number | null = null;
     let lastOverviewSyncAt = 0;
+    let lastMatterXraySyncAt = 0;
     let deltaRafId = 0;
     const pendingDeltas = new Map<string, { channelId?: string; runId: string; assistantId: string; text: string }>();
     const flushDeltas = () => {
@@ -843,6 +1048,36 @@ export function Launcher() {
       if (!mounted || pendingDeltas.size === 0) return;
       const batch = [...pendingDeltas.values()];
       pendingDeltas.clear();
+      const matterId = activeMatterIdRef.current;
+      const matterChannelId = activeMatterChannelIdRef.current;
+      if (matterId) {
+        const knownRunIds = new Set<string>();
+        const xray = activeMatterXrayRef.current;
+        if (xray) {
+          if (xray.matter.task.runId) knownRunIds.add(xray.matter.task.runId);
+          for (const run of Object.values(xray.runsByTask ?? {})) {
+            if (run.runId) knownRunIds.add(run.runId);
+          }
+        }
+        for (const lr of overviewRef.current?.liveRuns ?? []) {
+          if (lr.rootTaskId === matterId || lr.backgroundTaskId === matterId) {
+            knownRunIds.add(lr.id);
+          }
+        }
+        const matterUpdates: Record<string, string> = {};
+        let newestDelta: { runId: string; text: string } | null = null;
+        for (const delta of batch) {
+          const matchesMatter = knownRunIds.has(delta.runId)
+            || (matterChannelId && delta.channelId === matterChannelId);
+          if (!matchesMatter) continue;
+          matterUpdates[delta.runId] = delta.text;
+          newestDelta = { runId: delta.runId, text: delta.text };
+        }
+        if (newestDelta) {
+          setLiveMatterDeltas((prev) => ({ ...prev, ...matterUpdates }));
+          setLatestMatterDelta(newestDelta);
+        }
+      }
       setChannelSnapshot((prev) => {
         if (!prev) return prev;
         let messages = prev.messages;
@@ -878,6 +1113,24 @@ export function Launcher() {
           el.scrollTop = el.scrollHeight;
         }
       });
+    };
+    const scheduleMatterXrayRefresh = (taskId: string) => {
+      if (document.hidden || !taskId) return;
+      const now = Date.now();
+      const elapsed = now - lastMatterXraySyncAt;
+      if (elapsed >= 220 && matterXrayTimer === null) {
+        lastMatterXraySyncAt = now;
+        void loadMatterXray(taskId);
+        return;
+      }
+      if (matterXrayTimer === null) {
+        matterXrayTimer = window.setTimeout(() => {
+          matterXrayTimer = null;
+          if (!mounted || document.hidden || activeMatterIdRef.current !== taskId) return;
+          lastMatterXraySyncAt = Date.now();
+          void loadMatterXray(taskId);
+        }, Math.max(120, 220 - elapsed));
+      }
     };
     const scheduleOverviewRefresh = () => {
       if (document.hidden) return;
@@ -916,7 +1169,9 @@ export function Launcher() {
         lastTargetHeightRef.current = null;
         setResumeSyncNonce((n) => n + 1);
         void refreshOverview();
-        if (activeChannelIdRef.current) {
+        if (activeMatterIdRef.current) {
+          void loadMatterXray(activeMatterIdRef.current);
+        } else if (activeChannelIdRef.current) {
           void loadChannelSnapshot(activeChannelIdRef.current);
         }
         // A resumed draft still belongs to the app/document it was captured from.
@@ -943,10 +1198,23 @@ export function Launcher() {
       listen<Snapshot>("agent-event", ({ payload }) => {
         if (!mounted) return;
         scheduleOverviewRefresh();
+        const curMatterId = activeMatterIdRef.current;
+        if (curMatterId) {
+          const curMatterCh = activeMatterChannelIdRef.current;
+          const chMatch = Boolean(payload?.channelId && curMatterCh && payload.channelId === curMatterCh);
+          const runMatch = Boolean(
+            Array.isArray(payload?.runs) && payload.runs.some(
+              (r) => r.backgroundTaskId === curMatterId || r.taskId === curMatterId,
+            ),
+          );
+          if (chMatch || runMatch || !curMatterCh) {
+            scheduleMatterXrayRefresh(curMatterId);
+          }
+        }
         if (payload?.channelId && activeChannelIdRef.current && payload.channelId === activeChannelIdRef.current) {
           setChannelSnapshot((prev) => (prev ? reconcileValue(prev, payload) : payload));
           const opt = optimisticTurnRef.current;
-          if (opt && opt.channelId === payload.channelId) {
+          if (opt && !opt.taskId && opt.channelId && opt.channelId === payload.channelId) {
             const matchedRun = payload.runs.find((r) => (
               r.createdAt >= opt.createdAt - 1_000
               && (
@@ -968,7 +1236,15 @@ export function Launcher() {
       }).then(keep),
       listen<{ channelId?: string; runId: string; assistantId: string; text: string }>("agent-delta", ({ payload }) => {
         if (!mounted || !payload?.assistantId) return;
-        if (payload.channelId && activeChannelIdRef.current && payload.channelId !== activeChannelIdRef.current) return;
+        const curMatterId = activeMatterIdRef.current;
+        const curMatterCh = activeMatterChannelIdRef.current;
+        const matchesMatter = Boolean(
+          curMatterId && (!payload.channelId || !curMatterCh || payload.channelId === curMatterCh),
+        );
+        const matchesChannel = Boolean(
+          !payload.channelId || !activeChannelIdRef.current || payload.channelId === activeChannelIdRef.current,
+        );
+        if (!matchesMatter && !matchesChannel) return;
         pendingDeltas.set(payload.assistantId, payload);
         if (deltaRafId === 0) {
           deltaRafId = requestAnimationFrame(flushDeltas);
@@ -1004,13 +1280,17 @@ export function Launcher() {
         window.clearTimeout(overviewTimer);
         overviewTimer = null;
       }
+      if (matterXrayTimer !== null) {
+        window.clearTimeout(matterXrayTimer);
+        matterXrayTimer = null;
+      }
       if (catalogRetryTimerRef.current !== null) {
         window.clearTimeout(catalogRetryTimerRef.current);
         catalogRetryTimerRef.current = null;
       }
       listeners.forEach((fn) => fn());
     };
-  }, [loadChannelSnapshot, refreshAppCatalog, refreshOverview]);
+  }, [loadChannelSnapshot, loadMatterXray, refreshAppCatalog, refreshOverview]);
 
   const activeAgents = useMemo(
     () => (overview?.agents ?? []).filter((a) => !a.archived),
@@ -1034,13 +1314,7 @@ export function Launcher() {
   );
 
   const activeAgent = conversationTarget.agent ?? defaultAgent;
-  const activeChannel = useMemo(() => {
-    if (conversationTarget.channel) return conversationTarget.channel;
-    if (ensuredChannel && activeAgent && ensuredChannel.primaryAgentId === activeAgent.id) {
-      return ensuredChannel;
-    }
-    return null;
-  }, [activeAgent, conversationTarget.channel, ensuredChannel]);
+  const activeChannel = conversationTarget.channel ?? null;
   const activeChannelId = activeChannel?.id;
   activeChannelIdRef.current = activeChannelId;
 
@@ -1067,26 +1341,49 @@ export function Launcher() {
     }
   }, [activeChannelId, autoExpandReady, conversationDismissed, revealedChannelId]);
 
-  const hasSessionChat = Boolean(optimisticTurn || pinnedRunIds.size > 0);
+  const hasSessionChat = Boolean(activeMatterId || optimisticTurn || pinnedRunIds.size > 0);
   const activeChannelLiveRun = useMemo(
     () => findActiveChatRunForChannel(overview?.liveRuns, activeChannelId),
     [activeChannelId, overview?.liveRuns],
+  );
+  const activeMatterLiveRun = useMemo(
+    () => (activeMatterId
+      ? overview?.liveRuns?.find(
+          (run) => run.rootTaskId === activeMatterId || run.backgroundTaskId === activeMatterId,
+        )
+      : undefined),
+    [activeMatterId, overview?.liveRuns],
   );
   const shouldShowConversation = Boolean(
     !conversationDismissed
     && (hasSessionChat || conversationOpenedExplicitly || autoExpandReady || (activeChannelId && revealedChannelId === activeChannelId)),
   );
 
-  // Load channel snapshot whenever the active conversation needs to be shown or switches channel.
+  // Load channel snapshot whenever a legacy/unread conversation needs to be shown (no active Matter).
   useEffect(() => {
-    if (!activeChannelId || !shouldShowConversation) return;
+    if (activeMatterId || !activeChannelId || !shouldShowConversation) return;
     if (channelSnapshot?.channelId !== activeChannelId) {
       setChannelSnapshot(null);
     }
     void loadChannelSnapshot(activeChannelId);
-  }, [activeChannelId, shouldShowConversation, loadChannelSnapshot]);
+  }, [activeMatterId, activeChannelId, shouldShowConversation, loadChannelSnapshot]);
+
+  const pendingMatterDecisions = useMemo(
+    () => (activeMatterId
+      ? (activeMatterXray?.decisions ?? []).filter((d) => d.status === "pending")
+      : []),
+    [activeMatterId, activeMatterXray?.decisions],
+  );
+
+  const matterTurns = useMemo<LauncherChatTurn[]>(
+    () => (activeMatterId
+      ? extractLauncherMatterTurns(activeMatterXray, liveMatterDeltas, latestMatterDelta, overview?.liveRuns)
+      : []),
+    [activeMatterId, activeMatterXray, latestMatterDelta, liveMatterDeltas, overview?.liveRuns],
+  );
 
   const displayTurns = useMemo<LauncherChatTurn[]>(() => {
+    if (activeMatterId) return matterTurns;
     if (!activeChannelId || !channelSnapshot || channelSnapshot.channelId !== activeChannelId) return [];
     const includeLatestFallback = Boolean(
       conversationTarget.shouldAutoExpand
@@ -1103,10 +1400,12 @@ export function Launcher() {
   }, [
     activeChannelId,
     activeChannelLiveRun,
+    activeMatterId,
     activeUnreadBaseline,
     channelSnapshot,
     conversationOpenedExplicitly,
     conversationTarget.shouldAutoExpand,
+    matterTurns,
     pinnedRunIds,
     revealedChannelId,
   ]);
@@ -1115,11 +1414,40 @@ export function Launcher() {
     () => [...displayTurns].reverse().find((t) => t.status === "running"),
     [displayTurns],
   );
-  const isChatRunning = Boolean(
-    (optimisticTurn && !optimisticTurn.error)
-    || runningTurn
-    || activeChannelLiveRun,
+  const isMatterActiveRunning = Boolean(
+    activeMatterId && (
+      (optimisticTurn && !optimisticTurn.error)
+      || runningTurn
+      || activeMatterLiveRun
+      || (pendingMatterDecisions.length === 0 && (
+        activeMatterXray?.hasActiveLeadTurn
+        || activeMatterXray?.matter.task.status === "running"
+        || activeMatterXray?.matter.task.status === "queued"
+      ))
+    ),
   );
+  const isChatRunning = activeMatterId
+    ? isMatterActiveRunning
+    : Boolean(
+        (optimisticTurn && !optimisticTurn.error)
+        || runningTurn
+        || activeChannelLiveRun,
+      );
+
+  // Keep active Launcher Matter synchronized while running or awaiting initial hydration.
+  useEffect(() => {
+    if (!activeMatterId) return;
+    void loadMatterXray(activeMatterId);
+  }, [activeMatterId, loadMatterXray]);
+
+  useEffect(() => {
+    if (!activeMatterId || (!isMatterActiveRunning && activeMatterXray)) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      void loadMatterXray(activeMatterId);
+    }, 1_000);
+    return () => window.clearInterval(timer);
+  }, [activeMatterId, activeMatterXray, isMatterActiveRunning, loadMatterXray]);
   const latestTurn = displayTurns.length > 0 ? displayTurns[displayTurns.length - 1] : undefined;
   const latestAssistantText = latestTurn?.assistantMessage?.text?.trim() ?? "";
 
@@ -1221,7 +1549,12 @@ export function Launcher() {
   const shortcutToRun = pendingPlaybookVars?.playbook ?? (
     playbooksDrawerOpen ? playbookMatches[playbookIdx] ?? playbookMatches[0] : slashMatch?.trailing ? playbookMatches[0] : undefined
   );
-  const displayAgent = activeAgent;
+  const displayAgent = useMemo(
+    () => (activeMatterXray?.matter.ownerAgentId
+      ? activeAgents.find((a) => a.id === activeMatterXray.matter.ownerAgentId) ?? activeAgent
+      : activeAgent),
+    [activeAgent, activeAgents, activeMatterXray?.matter.ownerAgentId],
+  );
   const missingVars = pendingPlaybookVars ? unfilledShortcutFields(pendingPlaybookVars.vars, pendingPlaybookVars.values) : [];
   const hasDraft = Boolean(text.trim() || attachments.length || materialPicker || pendingPlaybookVars || hasSessionChat);
   hasDraftRef.current = hasDraft;
@@ -1636,7 +1969,7 @@ export function Launcher() {
     && !localDrawerOpen
     && !instantLocalResult
     && !isCleanScreenshotMode
-    && (Boolean(optimisticTurn) || displayTurns.length > 0 || Boolean(activeChannelLiveRun)),
+    && (Boolean(activeMatterId) || Boolean(optimisticTurn) || displayTurns.length > 0 || Boolean(activeChannelLiveRun)),
   );
   const viewedWatermark = useMemo(
     () => computeChannelViewedWatermark({ channel: activeChannel, turns: displayTurns }),
@@ -1701,7 +2034,7 @@ export function Launcher() {
       if (rafId !== 0) cancelAnimationFrame(rafId);
       observer.disconnect();
     };
-  }, [peekOpen, activeChannelId]);
+  }, [peekOpen, activeChannelId, activeMatterId]);
 
   const activeRuns = overview?.activeRunCounts.total ?? 0;
   const pendingApprovals = overview?.approvals.length ?? 0;
@@ -1965,50 +2298,28 @@ export function Launcher() {
     }
   }, [dismiss, launchToolInCenter, tr]);
 
-  const ensureDirectChannelForAgent = useCallback(async (agent: AgentProfile): Promise<Channel> => {
-    const existing = findCanonicalDirectChannel(overviewRef.current?.channels ?? [], agent.id);
-    if (existing) return existing;
-    const orgId = overviewRef.current?.activeOrgId ?? agent.orgId ?? undefined;
-    const key = JSON.stringify([orgId ?? "", agent.id]);
-    const inflight = pendingChannelCreatesRef.current.get(key);
-    if (inflight) return inflight;
-    const req = invoke<Channel>("agent_workspace_rpc", {
-      method: "channel_create",
-      args: {
-        ...(orgId ? { orgId } : {}),
-        kind: "direct",
-        title: agent.name,
-        description: agent.description,
-        primaryAgentId: agent.id,
-        defaultCwd: agent.defaultCwd,
-      },
-    }).then((created) => {
-      setEnsuredChannel(created);
-      setOverview((prev) => {
-        if (!prev) return prev;
-        if (prev.channels.some((c) => c.id === created.id)) return prev;
-        return { ...prev, channels: [...prev.channels, created] };
-      });
-      return created;
-    }).finally(() => {
-      pendingChannelCreatesRef.current.delete(key);
-    });
-    pendingChannelCreatesRef.current.set(key, req);
-    return req;
-  }, []);
-
   const collapseConversation = useCallback((markRead = true) => {
-    if (markRead && activeChannelId && !isChatRunning) {
+    if (markRead && activeMatterId && !isChatRunning) {
+      void invoke("agent_workspace_rpc", {
+        method: "matter_mark_viewed",
+        args: { taskId: activeMatterId },
+      }).catch(() => {});
+    } else if (markRead && activeChannelId && !isChatRunning) {
       markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
     }
     setConversationDismissed(true);
     setConversationOpenedExplicitly(false);
     setRevealedChannelId(null);
+    setActiveMatterId(null);
+    setActiveMatterChannelId(null);
+    setActiveMatterXray(null);
+    setLiveMatterDeltas({});
+    setLatestMatterDelta(null);
     setPinnedRunIds(new Set());
     setOptimisticTurn(null);
     setSelectedAgentId(undefined);
     requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
-  }, [activeChannelId, isChatRunning, markChannelViewed, viewedWatermark]);
+  }, [activeChannelId, activeMatterId, isChatRunning, markChannelViewed, viewedWatermark]);
 
   const pickMention = (opt: MentionOption) => {
     if (trailingMention) {
@@ -2016,6 +2327,14 @@ export function Launcher() {
       setText(cleaned ? `${cleaned} ` : "");
     }
     setManualPickerOpen(false);
+    if (activeMatterId && activeMatterXray?.matter.ownerAgentId && activeMatterXray.matter.ownerAgentId !== opt.agentId) {
+      setActiveMatterId(null);
+      setActiveMatterChannelId(null);
+      setActiveMatterXray(null);
+      setLiveMatterDeltas({});
+      setLatestMatterDelta(null);
+      setOptimisticTurn(null);
+    }
     setSelectedAgentId(opt.agentId);
     setConversationDismissed(false);
     if (opt.unread) {
@@ -2046,6 +2365,7 @@ export function Launcher() {
   const sendToPartner = useCallback(async (opts: {
     body: string;
     agent?: AgentProfile | null;
+    projectId?: string;
     forceOpenDesk?: boolean;
   }) => {
     if (draftOrgChanged) {
@@ -2054,7 +2374,7 @@ export function Launcher() {
     }
     const targetAgent = opts.agent ?? activeAgent ?? defaultAgent;
     if (!targetAgent) {
-      await openDesk({ section: "chat" });
+      await openDesk({ section: "tasks" });
       return;
     }
     const textBody = opts.body.trim();
@@ -2064,27 +2384,23 @@ export function Launcher() {
     setFeedback(null);
     setManualPickerOpen(false);
     try {
-      const channel = await ensureDirectChannelForAgent(targetAgent);
-      if (findActiveChatRunForChannel(overviewRef.current?.liveRuns, channel.id)) {
-        setSelectedAgentId(targetAgent.id === defaultAgent?.id ? undefined : targetAgent.id);
-        setConversationDismissed(false);
-        setConversationOpenedExplicitly(true);
-        setFeedback({ tone: "error", text: tr("{name} 正在回复上一条消息，请稍候或先停止。", "{name} is still replying to the previous message.", { name: targetAgent.name }) });
-        return;
-      }
-
-      if (hasUnreadChannelReply(channel)) {
-        markChannelViewed(channel.id, channel.lastReplyAt);
-      }
-
       const sendAttachments = attachments.map((att) => (
         att.contextId && att.nativeId
           ? { contextId: att.contextId, id: att.nativeId }
           : { name: att.name, mime: att.mime, base64: att.base64 ?? "" }
       ));
+      const firstAttachmentName = attachments[0]?.name;
       const requestId = crypto.randomUUID();
       const sentAt = Date.now();
       const effectiveText = textBody || tr("请帮我看一下附带的内容。", "Please review the attached content.");
+      const activeOrgId = overviewRef.current?.activeOrgId ?? undefined;
+      const currentMatterId = activeMatterIdRef.current;
+      const currentMatterOwner = activeMatterXrayRef.current?.matter.ownerAgentId;
+      const canContinueActiveMatter = Boolean(
+        currentMatterId
+        && !opts.projectId
+        && (!currentMatterOwner || currentMatterOwner === targetAgent.id),
+      );
 
       setPendingPlaybookVars(null);
       setPreviewAttachmentId(null);
@@ -2093,52 +2409,106 @@ export function Launcher() {
       setAttachments([]);
 
       if (opts.forceOpenDesk) {
-        await invoke("agent_send", {
-          request: {
+        if (canContinueActiveMatter && currentMatterId) {
+          await invoke<MatterXray>("agent_workspace_rpc", {
+            method: "matter_instruct",
+            args: {
+              taskId: currentMatterId,
+              instruction: effectiveText,
+              deliveryMode: "queue",
+              ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
+            },
+          });
+          await openDesk({ section: "tasks", taskId: currentMatterId });
+          return;
+        }
+        const created = await invoke<MatterSummary>("agent_workspace_rpc", {
+          method: "matter_create",
+          args: {
+            ...(activeOrgId ? { orgId: activeOrgId } : {}),
+            ...(opts.projectId ? { projectId: opts.projectId } : {}),
             requestId,
+            title: deriveLauncherTaskTitle(effectiveText, firstAttachmentName),
+            autoTitle: true,
             text: effectiveText,
-            attachments: sendAttachments,
-            channelId: channel.id,
-            agentId: targetAgent.id,
+            ownerAgentId: targetAgent.id,
+            ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
           },
         });
-        await openDesk({ section: "chat", channelId: channel.id, agentId: targetAgent.id });
+        await openDesk({ section: "tasks", ...(created?.task?.id ? { taskId: created.task.id } : {}) });
         return;
       }
 
       setSelectedAgentId(targetAgent.id === defaultAgent?.id ? undefined : targetAgent.id);
       setConversationDismissed(false);
       setConversationOpenedExplicitly(true);
-      setRevealedChannelId(channel.id);
       setCopiedRunId(null);
+      setLatestMatterDelta(null);
+
+      if (canContinueActiveMatter && currentMatterId) {
+        setOptimisticTurn({
+          requestId,
+          taskId: currentMatterId,
+          channelId: activeMatterChannelIdRef.current ?? undefined,
+          agentId: targetAgent.id,
+          userText: effectiveText,
+          createdAt: sentAt,
+        });
+        const updatedXray = await invoke<MatterXray>("agent_workspace_rpc", {
+          method: "matter_instruct",
+          args: {
+            taskId: currentMatterId,
+            instruction: effectiveText,
+            deliveryMode: "queue",
+            ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
+          },
+        });
+        if (updatedXray?.matter?.task?.id === currentMatterId) {
+          if (updatedXray.matter.task.channelId) {
+            setActiveMatterChannelId(updatedXray.matter.task.channelId);
+          }
+          setActiveMatterXray((prev) => (prev ? reconcileValue(prev, updatedXray) : updatedXray));
+          setOptimisticTurn(null);
+        }
+        void refreshOverview();
+        return;
+      }
+
+      setActiveMatterId(null);
+      setActiveMatterChannelId(null);
+      setActiveMatterXray(null);
+      setLiveMatterDeltas({});
       setOptimisticTurn({
         requestId,
-        channelId: channel.id,
         agentId: targetAgent.id,
         userText: effectiveText,
         createdAt: sentAt,
       });
 
-      const snapshot = await invoke<Snapshot>("agent_send", {
-        request: {
+      const created = await invoke<MatterSummary>("agent_workspace_rpc", {
+        method: "matter_create",
+        args: {
+          ...(activeOrgId ? { orgId: activeOrgId } : {}),
+          ...(opts.projectId ? { projectId: opts.projectId } : {}),
           requestId,
+          title: deriveLauncherTaskTitle(effectiveText, firstAttachmentName),
+          autoTitle: true,
           text: effectiveText,
-          attachments: sendAttachments,
-          channelId: channel.id,
-          agentId: targetAgent.id,
+          ownerAgentId: targetAgent.id,
+          ...(sendAttachments.length > 0 ? { attachments: sendAttachments } : {}),
         },
       });
-      if (snapshot && snapshot.channelId === channel.id) {
-        const latestRun = snapshot.runs[snapshot.runs.length - 1];
-        if (latestRun) {
-          setPinnedRunIds((prev) => {
-            const next = new Set(prev);
-            next.add(latestRun.id);
-            return next;
-          });
-        }
-        setChannelSnapshot((prev) => (prev ? reconcileValue(prev, snapshot) : snapshot));
-        setOptimisticTurn(null);
+      if (created?.task?.id) {
+        const createdTaskId = created.task.id;
+        const createdChannelId = created.task.channelId ?? null;
+        activeMatterIdRef.current = createdTaskId;
+        activeMatterChannelIdRef.current = createdChannelId;
+        setActiveMatterId(createdTaskId);
+        setActiveMatterChannelId(createdChannelId);
+        setOptimisticTurn((prev) => (prev
+          ? { ...prev, taskId: createdTaskId, ...(createdChannelId ? { channelId: createdChannelId } : {}) }
+          : null));
+        void loadMatterXray(createdTaskId);
       }
       void refreshOverview();
     } catch (failure) {
@@ -2152,7 +2522,7 @@ export function Launcher() {
     } finally {
       setBusy(false);
     }
-  }, [activeAgent, attachments, defaultAgent, draftOrgChanged, ensureDirectChannelForAgent, markChannelViewed, openDesk, refreshOverview, tr]);
+  }, [activeAgent, attachments, defaultAgent, draftOrgChanged, loadMatterXray, openDesk, refreshOverview, tr]);
 
   const dispatchTaskPlaybook = useCallback(async (opts: {
     body: string;
@@ -2186,7 +2556,6 @@ export function Launcher() {
       });
       const rpc = taskDispatchRequest(route, {
         orgId: overview?.activeOrgId,
-        channelId: activeChannelId,
         title: opts.body.slice(0, 48) || (attachments[0] ? tr("处理：{name}", "Process: {name}", { name: attachments[0].name }) : tr("快捷任务", "Quick Task")),
         text: opts.body || tr("请处理附带的文件或图片内容并交付结论。", "Please process the attached files or images and deliver the results."),
         attachments: rpcAttachments,
@@ -2273,6 +2642,7 @@ export function Launcher() {
     void sendToPartner({
       body,
       agent: chosenAgent,
+      projectId: !playbook.isBuiltin ? playbook.projectId : undefined,
       forceOpenDesk,
     });
   };
@@ -2294,17 +2664,49 @@ export function Launcher() {
   };
 
   const handleContinueInDesk = useCallback(async () => {
+    if (activeMatterId) {
+      if (!isChatRunning) {
+        void invoke("agent_workspace_rpc", {
+          method: "matter_mark_viewed",
+          args: { taskId: activeMatterId },
+        }).catch(() => {});
+      }
+      await openDesk({
+        section: "tasks",
+        taskId: activeMatterId,
+      });
+      return;
+    }
     if (activeChannelId && !isChatRunning) {
       markChannelViewed(activeChannelId, viewedWatermark ?? Date.now());
     }
+    if (conversationOpen && activeChannelId?.startsWith("ext:")) {
+      await openDesk({
+        section: "chat",
+        channelId: activeChannelId,
+        ...(activeAgent ? { agentId: activeAgent.id } : {}),
+      });
+      return;
+    }
     await openDesk({
-      section: "chat",
-      ...(activeChannelId ? { channelId: activeChannelId } : {}),
-      ...(activeAgent ? { agentId: activeAgent.id } : {}),
+      section: "tasks",
     });
-  }, [activeAgent, activeChannelId, isChatRunning, markChannelViewed, openDesk, viewedWatermark]);
+  }, [activeAgent, activeChannelId, activeMatterId, conversationOpen, isChatRunning, markChannelViewed, openDesk, viewedWatermark]);
 
   const handleStopTurn = useCallback(async () => {
+    if (activeMatterId) {
+      try {
+        await invoke("agent_workspace_rpc", {
+          method: "matter_stop_turn",
+          args: { taskId: activeMatterId },
+        });
+        void loadMatterXray(activeMatterId);
+        void refreshOverview();
+      } catch {
+        setFeedback({ tone: "error", text: tr("无法停止当前任务。", "Unable to stop current task.") });
+      }
+      return;
+    }
     const stopRunId = runningTurn?.runId ?? activeChannelLiveRun?.id;
     if (!stopRunId) return;
     try {
@@ -2316,7 +2718,7 @@ export function Launcher() {
     } catch {
       setFeedback({ tone: "error", text: tr("无法停止当前回复。", "Unable to stop current reply.") });
     }
-  }, [activeChannelId, activeChannelLiveRun?.id, loadChannelSnapshot, refreshOverview, runningTurn?.runId, tr]);
+  }, [activeChannelId, activeChannelLiveRun?.id, activeMatterId, loadChannelSnapshot, loadMatterXray, refreshOverview, runningTurn?.runId, tr]);
 
   const handleDispatchTurnAsTask = useCallback(async () => {
     if (!latestTurn || isChatRunning || busy) return;
@@ -2391,7 +2793,11 @@ export function Launcher() {
         args: { orgId: nextOrg.id },
       });
       setSelectedAgentId(undefined);
-      setEnsuredChannel(null);
+      setActiveMatterId(null);
+      setActiveMatterChannelId(null);
+      setActiveMatterXray(null);
+      setLiveMatterDeltas({});
+      setLatestMatterDelta(null);
       setChannelSnapshot(null);
       setRevealedChannelId(null);
       setConversationDismissed(false);
@@ -3574,10 +3980,30 @@ export function Launcher() {
               </div>
             )}
 
-            {!optimisticTurn && displayTurns.length === 0 && activeChannelLiveRun && (
+            {!optimisticTurn && displayTurns.length === 0 && (activeChannelLiveRun || activeMatterLiveRun) && (
               <div className="dispatch-peek-loading" role="status">
                 <span className="dispatch-peek-thinking-dot" aria-hidden="true" />
                 <span>{tr("正在回复…", "Replying...")}</span>
+              </div>
+            )}
+
+            {activeMatterId && pendingMatterDecisions.length > 0 && (
+              <div className="dispatch-peek-loading" role="status" style={{ justifyContent: "space-between", width: "100%" }}>
+                <span>
+                  {tr(
+                    "有 {count} 项待确认事项，请在工作台拍板后继续",
+                    "{count} pending decision(s) waiting in Workspace",
+                    { count: pendingMatterDecisions.length },
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className="dispatch-peek-ghost-btn"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { void handleContinueInDesk(); }}
+                >
+                  {tr("前往确认 →", "Review →")}
+                </button>
               </div>
             )}
           </div>
@@ -3938,7 +4364,7 @@ export function Launcher() {
                       <span>{copiedRunId && copiedRunId === (latestTurn?.runId ?? "latest") ? tr("已复制", "Copied") : tr("复制", "Copy")}</span>
                     </button>
                   )}
-                  {latestTurn && !replyHasTaskLink(latestAssistantText) && (
+                  {!activeMatterId && latestTurn && !replyHasTaskLink(latestAssistantText) && (
                     <button
                       type="button"
                       className="dispatch-peek-ghost-btn"
@@ -3992,7 +4418,7 @@ export function Launcher() {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => { void handleContinueInDesk(); }}
               >
-                <span>{tr("在指挥台继续", "Open in Workspace")}</span>
+                <span>{tr("在工作台继续", "Continue in Workspace")}</span>
                 <kbd className="dispatch-kbd" aria-hidden="true">{mac ? "⌘↵" : "Ctrl↵"}</kbd>
               </button>
             </div>
@@ -4038,7 +4464,7 @@ export function Launcher() {
               className="dispatch-live-pill"
               data-urgent="true"
               onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { void openDesk({ section: "chat" }); }}
+              onClick={() => { void openDesk({ section: "tasks" }); }}
             >
               <span>{tr("尚未创建伙伴 · 点击前往引导 →", "No partners yet · Start setup →")}</span>
             </button>

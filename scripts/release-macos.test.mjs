@@ -18,16 +18,19 @@ function harness(t) {
   t.after(() => rmSync(assets, { recursive: true, force: true }));
   const calls = [];
   const state = {
-    head: commit, status: "", assets, receipt: join(assets, receipt),
+    head: commit, branch: "main", status: "", assets, receipt: join(assets, receipt),
+    defaultOtaPublicKeyFile: null,
     env: {
       CARGO_TARGET_DIR: resolve("target path"),
       APPLE_SIGNING_IDENTITY: "test identity", APPLE_TEAM_ID: "HXTY9H2826", APPLE_NOTARY_PROFILE: "test profile",
       APPLE_ID: "test id", APPLE_PASSWORD: "test password", KEYLINE_SIGNING_KEYCHAIN: "test keychain",
       TAURI_SIGNING_PRIVATE_KEY: "unused", KEYLINE_HOSTS_DEV: "1",
     },
-    readGit: ([command], env) => {
+    readGit: (args, env) => {
       assert.ok(!env.APPLE_PASSWORD);
-      return command === "rev-parse" ? state.head : state.status;
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return state.branch;
+      if (args[0] === "rev-parse") return state.head;
+      return state.status;
     },
     async run(command, args, env) {
       const call = { command, args, env };
@@ -185,4 +188,33 @@ test("wrong architecture, wrong Node version or a startup timeout blocks the Age
   assert.throws(() => verifyReleaseRuntimes("app", "work", ["x86_64"], {
     runNode: () => { throw new Error("timeout"); }, verifyAgent,
   }), /timeout/);
+});
+
+test("releaseMacOS validates and forwards OTA public key while stripping OTA private keys", async t => {
+  const h = harness(t);
+  const pubHex = "A".repeat(64);
+  h.env.KEYLINE_OTA_PUBLIC_KEY_HEX = pubHex;
+  h.env.KEYLINE_OTA_PRIVATE_KEY_PEM = "secret-pem";
+  h.env.KEYLINE_OTA_PRIVATE_KEY_FILE = "/tmp/secret.pem";
+  await releaseMacOS(["--build-only", "--require-ota-key"], h);
+  for (const { env } of h.calls) {
+    assert.equal(env.KEYLINE_OTA_PUBLIC_KEY_HEX, pubHex.toLowerCase());
+    assert.equal(env.KEYLINE_OTA_KEY_ID, "official-v1");
+    assert.equal(env.KEYLINE_OTA_PRIVATE_KEY_PEM, undefined);
+    assert.equal(env.KEYLINE_OTA_PRIVATE_KEY_FILE, undefined);
+  }
+
+  const bad = harness(t);
+  bad.env.KEYLINE_OTA_PUBLIC_KEY_HEX = "not-hex";
+  await assert.rejects(releaseMacOS(["--build-only"], bad), /KEYLINE_OTA_PUBLIC_KEY_HEX/);
+  assert.equal(bad.calls.length, 0);
+
+  const missing = harness(t);
+  await assert.rejects(releaseMacOS(["--build-only", "--require-ota-key"], missing), /Missing KEYLINE_OTA_PUBLIC_KEY_HEX/);
+  assert.equal(missing.calls.length, 0);
+
+  const nonMain = harness(t);
+  nonMain.branch = "dev";
+  await assert.rejects(releaseMacOS(release, nonMain), /Only the "main" branch/);
+  assert.equal(nonMain.calls.length, 0);
 });

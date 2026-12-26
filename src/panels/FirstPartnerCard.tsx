@@ -63,11 +63,11 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
     <header className="kl-partner-welcome">
       {selected && <PartnerAvatar mofliConfig={selected.avatar.mofli} size="hero" />}
       <div>
-        {workspaceName && <span>{tr("为「{name}」创建第一位伙伴", "Create the first partner for {name}", { name: workspaceName })}</span>}
-        <h1>{tr("先跟它聊聊吧", "Say hello to your partner")}</h1>
+        {workspaceName && <span>{tr("为「{name}」创建第一位首席搭档", "Create the Chief of Staff for {name}", { name: workspaceName })}</span>}
+        <h1>{tr("先认识你的首席搭档", "Meet your Chief of Staff")}</h1>
         <p>{tr(
-          "以后有事就先找它。这里填的都能改，想换个伙伴也行。",
-          "This is who you’ll talk to first. You can change these details or pick another partner anytime.",
+          "以后有事直接找它；需要异构引擎、独立复核或飞书值守时，随时给它添专精帮手。",
+          "Start every task here. Add specialist partners for other engines, independent reviews, or external channels anytime.",
         )}</p>
       </div>
     </header>

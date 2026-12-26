@@ -1065,3 +1065,127 @@ console.log("SLOT_OK:" + tag);
     assert.deepEqual(events, ["probe:rt:codex", "probe:rt:codex:api", "probe:rt:codex:work"]);
   });
 });
+
+describe("cross-engine override model isolation (independent verify / retry with runtime)", () => {
+  it("never contaminates overrideProviderId target or its health probe with primary engine's model", () => {
+    const scheduler = new RuntimePoolScheduler();
+    const codexPrimary = makeProvider("codex", "codex", { name: "Codex", config: { model: "gpt-5.4" } });
+    const codexSibling = makeProvider("codex:slot2", "codex", { name: "Codex Slot 2" });
+    const claudeOverride = makeProvider("claude-code", "claude", { name: "Claude Code" });
+    const allProviders = [codexPrimary, codexSibling, claudeOverride];
+
+    // 1. Without failover rules (!matchedRule?.backups.length branch)
+    const healthChecks = [];
+    const noFailover = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      overrideProviderId: claudeOverride.id,
+      allProviders,
+      getHealth: (provider, model) => {
+        healthChecks.push({ providerId: provider.id, model });
+        return { providerId: provider.id, status: "ok" };
+      },
+      advanceCursor: false,
+    });
+
+    const claudeTarget = noFailover.targets.find((t) => t.provider.id === claudeOverride.id);
+    assert.ok(claudeTarget, "override provider target must be present");
+    assert.equal(claudeTarget.model, undefined, "Claude override target MUST NOT inherit Codex model 'gpt-5.4'");
+    const codexTarget = noFailover.targets.find((t) => t.provider.id === codexPrimary.id);
+    assert.equal(codexTarget?.model, "gpt-5.4", "bound Codex provider keeps its primary model");
+
+    assert.ok(
+      healthChecks.filter((h) => h.providerId === claudeOverride.id).every((h) => h.model === undefined),
+      "getHealth for cross-engine override MUST NOT receive Codex primaryModel",
+    );
+
+    // Also verify cross-engine health probe when failover rule evaluates Claude backup (no backup model specified)
+    const crossBackupSettings = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:codex": {
+          rules: [{
+            id: "codex-to-claude",
+            sourceModels: ["gpt-5.4"],
+            backups: [{ engineKey: "preset:claude" }],
+            reservePercent: 10,
+          }],
+        },
+      },
+    });
+    const crossHealthChecks = [];
+    const crossRes = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      allProviders,
+      poolSettings: crossBackupSettings,
+      getHealth: (provider, model) => {
+        crossHealthChecks.push({ providerId: provider.id, model });
+        return { providerId: provider.id, status: "ok" };
+      },
+      advanceCursor: false,
+    });
+    assert.equal(crossRes.targets.find((t) => t.provider.id === claudeOverride.id)?.model, undefined);
+    const claudeCrossChecks = crossHealthChecks.filter((h) => h.providerId === claudeOverride.id);
+    assert.ok(claudeCrossChecks.length > 0);
+    assert.ok(
+      claudeCrossChecks.every((h) => h.model === undefined),
+      "cross-engine backup health check MUST NOT receive Codex primaryModel",
+    );
+
+    // End-to-end resolveRuntimeAttempt must NOT attach { model: "gpt-5.4" } to Claude attempt
+    const codexOwner = {
+      id: "agent:dev",
+      name: "研发",
+      runtimeProviderId: codexPrimary.id,
+      runtimeOverride: { model: "gpt-5.4" },
+    };
+    const attempt = resolveRuntimeAttempt(codexOwner, claudeTarget, codexPrimary, { byPreset: {} });
+    assert.equal(attempt.agent.runtimeProviderId, claudeOverride.id);
+    assert.equal(attempt.agent.runtimeOverride, undefined);
+    assert.equal(attempt.model, undefined);
+
+    // 2. With failover rules active (overrideProviderId failover branch)
+    const failoverSettings = normalizeRuntimePoolSettings({
+      failoverByEngine: {
+        "preset:codex": {
+          rules: [{
+            id: "codex-fb",
+            sourceModels: ["gpt-5.4"],
+            backups: [{ engineKey: "preset:codex", model: "gpt-5.4-mini" }],
+            reservePercent: 10,
+          }],
+        },
+      },
+    });
+    const healthChecks2 = [];
+    const withFailover = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      overrideProviderId: claudeOverride.id,
+      allProviders,
+      poolSettings: failoverSettings,
+      getHealth: (provider, model) => {
+        healthChecks2.push({ providerId: provider.id, model });
+        return { providerId: provider.id, status: "ok" };
+      },
+      advanceCursor: false,
+    });
+    assert.equal(withFailover.targets[0]?.provider.id, claudeOverride.id);
+    assert.equal(withFailover.targets[0]?.model, undefined, "override target in failover branch must NOT inherit 'gpt-5.4'");
+    assert.ok(
+      healthChecks2.filter((h) => h.providerId === claudeOverride.id).every((h) => h.model === undefined),
+      "getHealth for cross-engine override in failover branch must receive undefined model",
+    );
+
+    // 3. Same-engine pooled sibling override STILL preserves primaryModel
+    const sameEngineOverride = scheduler.resolveEngineProviderChain({
+      primaryProviderId: codexPrimary.id,
+      primaryModel: "gpt-5.4",
+      overrideProviderId: codexSibling.id,
+      allProviders,
+      advanceCursor: false,
+    });
+    assert.equal(sameEngineOverride.targets[0]?.provider.id, codexSibling.id);
+    assert.equal(sameEngineOverride.targets[0]?.model, "gpt-5.4", "same-engine slot keeps primaryModel");
+  });
+});

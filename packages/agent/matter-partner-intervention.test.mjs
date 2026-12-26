@@ -100,13 +100,37 @@ test("matter_instruct routes @mentioned partner directly to intervene inside the
   const devRun2 = startRunForTask(store, devFollowup, dev.id, matter.task.channelId);
   store.finish(devRun2.id, "completed");
 
-  // 3. Mentioning multiple partners triggers zero-hop parallel fan-out directly to each mentioned partner
+  // 2b. Mid-sentence @mention is treated purely as contextual reference — never hijacks or fans out
+  engine.handle("matter_instruct", {
+    taskId: matter.task.id,
+    instruction: "你先梳理下提审材料，如果遇到部署问题可以找 @superun 运维工程师，测试问题可以找 @测试专家",
+  });
+  const followupsRef = store.listFollowupsForMatter(matter.task.id, false);
+  assert.equal(followupsRef.length, 3, "mid-sentence @mentions must stay with lead instead of parallel fan-out");
+  assert.equal(followupsRef[2].assigneeAgentId, dev.id, "mid-sentence @mention must stay routed to current lead");
+  assert.equal(store.listSubtasksForMatter(matter.task.id, false).length, 0, "mid-sentence @mentions must not spawn fanout subtasks");
+  const devRunRef = startRunForTask(store, followupsRef[2], dev.id, matter.task.channelId);
+  store.finish(devRunRef.id, "completed");
+
+  // 2c. Explicit skipMentionFanout overrides even a leading @mention so user can force sending to lead
+  engine.handle("matter_instruct", {
+    taskId: matter.task.id,
+    instruction: "@superun 运维工程师 这句我只是引用一下，仍由主控处理",
+    skipMentionFanout: true,
+  });
+  const followupsSkip = store.listFollowupsForMatter(matter.task.id, false);
+  assert.equal(followupsSkip.length, 4);
+  assert.equal(followupsSkip[3].assigneeAgentId, dev.id);
+  const devRunSkip = startRunForTask(store, followupsSkip[3], dev.id, matter.task.channelId);
+  store.finish(devRunSkip.id, "completed");
+
+  // 3. Leading multi-@mention triggers zero-hop parallel fan-out directly to each mentioned partner
   engine.handle("matter_instruct", {
     taskId: matter.task.id,
     instruction: "请 @superun 运维工程师 和 @测试专家 一起复核上线状态",
   });
   const followups3 = store.listFollowupsForMatter(matter.task.id, false);
-  assert.equal(followups3.length, 2, "zero-hop multi-mention fan-out should not wait on a lead-owner followup hop");
+  assert.equal(followups3.length, 4, "zero-hop multi-mention fan-out should not wait on a lead-owner followup hop");
   const fanoutSubtasks = store.listSubtasksForMatter(matter.task.id, false);
   assert.equal(fanoutSubtasks.length, 2);
   assert.deepEqual(

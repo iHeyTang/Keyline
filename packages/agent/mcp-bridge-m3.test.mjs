@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdirSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { LocalMcpBridge } from "./mcp-bridge.ts";
+import { clampMcpToolOutput, LocalMcpBridge, MAX_MCP_TEXT_CHARS } from "./mcp-bridge.ts";
 import { resolveBridgeScript } from "./mcp/types.ts";
 import { DEFAULT_CHANNEL_ID } from "./protocol.ts";
 import { AgentStore } from "./store.ts";
@@ -423,4 +423,362 @@ test("resolveBridgeScript resolves beside bundled agent-runner.mjs and LocalMcpB
   });
   assert.equal(res.status, 200);
   assert.equal(res.json.error.code, -32601);
+});
+
+test("LocalMcpBridge clamps oversized text responses to head+tail, spills full output to disk, and spares media/image/A2UI frames", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-m3-spill-");
+  const store = new AgentStore(join(dir, "db"));
+  onCleanup(() => store.close());
+
+  const taskDir = join(dir, "task-spill");
+  mkdirSync(taskDir, { recursive: true });
+
+  const agent = store.workspace.upsertAgent({
+    id: "agent:spill-worker",
+    slug: "spill-worker",
+    name: "Spill Worker",
+    mcpPolicy: { extensions: true },
+    extensionIds: ["*"],
+  });
+  const run = store.begin({
+    requestId: "mcp-spill-1",
+    text: "spill test",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "spill test");
+
+  const hugePluginPayload = {
+    head: "MCP_HEAD_MARKER_ALPHA",
+    records: Array.from({ length: 600 }, (_, i) => ({ index: i, body: "payload-data-".repeat(8) })),
+    tail: "MCP_TAIL_MARKER_OMEGA",
+  };
+  const bridge = new LocalMcpBridge(store, {
+    listPluginAgentTools: () => [{
+      pluginSlug: "demo-plugin",
+      pluginName: "Demo Plugin",
+      capability: true,
+      tool: {
+        name: "demo_huge_report",
+        description: "Returns a large JSON report",
+        riskLevel: "read",
+        inputSchema: { type: "object", properties: {} },
+      },
+    }],
+    callPluginAgentTool: async () => hugePluginPayload,
+    requestApproval: async () => "approved",
+  });
+  onCleanup(() => bridge.close());
+
+  const issued = await bridge.issueToken({
+    runId: run.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "worker",
+    agent,
+    taskDir,
+    cwd: taskDir,
+    externalTrustScope: "owner",
+  });
+
+  // 1. Live HTTP MCP call returning > MAX_MCP_TEXT_CHARS is clamped with head+tail and spilled to taskDir/mcp-outputs/
+  const res = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0",
+    id: 101,
+    method: "tools/call",
+    params: { name: "demo_huge_report", arguments: {} },
+  });
+  assert.equal(res.status, 200);
+  const text = res.json.result.content[0].text;
+  const fullSerialized = JSON.stringify(hugePluginPayload);
+  assert.ok(fullSerialized.length > MAX_MCP_TEXT_CHARS);
+  assert.ok(text.length <= MAX_MCP_TEXT_CHARS, `Clamped text length ${text.length} must be <= ${MAX_MCP_TEXT_CHARS}`);
+  assert.match(text, /MCP_HEAD_MARKER_ALPHA/);
+  assert.match(text, /MCP_TAIL_MARKER_OMEGA/);
+  const match = /\[Output truncated: (\d+) chars total\. Full output saved to ([^;]+); read slices if needed\.\]/.exec(text);
+  assert.ok(match, `Missing truncation spill notice in: ${text.slice(-300)}`);
+  assert.equal(Number(match[1]), fullSerialized.length);
+  const spillPath = match[2];
+  assert.ok(spillPath.startsWith(join(taskDir, "mcp-outputs")));
+  assert.ok(existsSync(spillPath));
+  assert.equal(readFileSync(spillPath, "utf8"), fullSerialized);
+
+  // 2. Fallback to os.tmpdir()/keyline-mcp-outputs when taskDir is absent, with grant token redaction
+  const secretToken = "tok-secret-never-spill";
+  const tmpClamped = clampMcpToolOutput(
+    "external_plugin_dump",
+    { head: "TMP_HEAD", leaked: secretToken, blob: "Z".repeat(25_000), tail: "TMP_TAIL" },
+    { redactToken: secretToken },
+  );
+  const tmpText = tmpClamped.content[0].text;
+  assert.ok(tmpText.length <= MAX_MCP_TEXT_CHARS);
+  assert.doesNotMatch(tmpText, new RegExp(secretToken));
+  const tmpMatch = /Full output saved to ([^;]+);/.exec(tmpText);
+  assert.ok(tmpMatch?.[1]);
+  assert.ok(existsSync(tmpMatch[1]));
+  const tmpSpilled = readFileSync(tmpMatch[1], "utf8");
+  assert.doesNotMatch(tmpSpilled, new RegExp(secretToken));
+  assert.match(tmpSpilled, /TMP_HEAD/);
+  assert.match(tmpSpilled, /TMP_TAIL/);
+
+  // 3. Explicit binary/image, A2UI frames, and media tools are NEVER truncated/corrupted
+  const bigImage = { mimeType: "image/png", base64: "B".repeat(30_000) };
+  assert.equal(clampMcpToolOutput("browser_screenshot", bigImage, { taskDir }).content[0].text, JSON.stringify(bigImage));
+  assert.equal(clampMcpToolOutput("custom_image_tool", bigImage, { taskDir }).content[0].text, JSON.stringify(bigImage));
+  const bigA2ui = { surfaceId: "surf-1", a2ui: { components: [{ id: "root", text: "C".repeat(25_000) }] } };
+  assert.equal(clampMcpToolOutput("keyline_run_tool", bigA2ui, { taskDir }).content[0].text, JSON.stringify(bigA2ui));
+  const bigMedia = { status: "completed", prompt: "D".repeat(25_000) };
+  assert.equal(clampMcpToolOutput("keyline_generate_image", bigMedia, { taskDir }).content[0].text, JSON.stringify(bigMedia));
+
+  // 4. Structured receipt tools preserve valid JSON envelopes + redact Bearer/sk-/ghp_ secrets + prefer dataDir over tmpdir
+  const receiptDataDir = join(dir, "private-data");
+  mkdirSync(receiptDataDir, { recursive: true });
+  const docReceipt = clampMcpToolOutput(
+    "create_document",
+    {
+      ok: true,
+      savedAndChecked: true,
+      artifact: { id: "art-1", name: "report.docx" },
+      content: `Bearer supersecrettoken12345 sk-abcdefghijklmno123 ghp_1234567890abcdef123456 ${"X".repeat(24_000)}`,
+    },
+    { dataDir: receiptDataDir },
+  );
+  const parsedReceipt = JSON.parse(docReceipt.content[0].text);
+  assert.equal(parsedReceipt.ok, true);
+  assert.equal(parsedReceipt.savedAndChecked, true);
+  assert.deepEqual(parsedReceipt.artifact, { id: "art-1", name: "report.docx" });
+  assert.equal(parsedReceipt._truncated, true);
+  assert.ok(parsedReceipt._spillPath.startsWith(join(receiptDataDir, "mcp-outputs")));
+  const spilledDoc = readFileSync(parsedReceipt._spillPath, "utf8");
+  assert.doesNotMatch(spilledDoc, /supersecrettoken12345|sk-abcdefghijklmno123|ghp_1234567890abcdef123456/);
+});
+
+test("lazyExternalMcpProxy exposes and executes external_mcp_list/call without piHostMode while blocking shell and enforcing readonly/automation gates", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-lazy-proxy-");
+  const store = new AgentStore(dir);
+  onCleanup(() => store.close());
+
+  const taskDir = join(dir, "task-dir");
+  const cwd = join(dir, "cwd");
+  mkdirSync(taskDir, { recursive: true });
+  mkdirSync(cwd, { recursive: true });
+
+  const mockTools = [
+    { name: "read_status", description: "Read status", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } },
+    { name: "mutate_item", description: "Mutate item", inputSchema: { type: "object", required: ["id"] }, annotations: { readOnlyHint: false } },
+  ];
+  const script = join(dir, "mock-ext-mcp.cjs");
+  writeFileSync(script, [
+    `const tools = ${JSON.stringify(mockTools)};`,
+    "const rl = require('node:readline').createInterface({ input: process.stdin });",
+    "rl.on('line', (line) => {",
+    "  const { method, id, params } = JSON.parse(line); if (!id) return;",
+    "  const result = method === 'initialize' ? { protocolVersion: '2025-03-26' }",
+    "    : method === 'tools/list' ? { tools }",
+    "    : { content: [{ type: 'text', text: JSON.stringify({ called: params.name, args: params.arguments }) }] };",
+    "  console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));",
+    "});",
+  ].join("\n"), "utf8");
+
+  const serverConfig = {
+    id: "ext-demo",
+    name: "External Demo MCP",
+    transport: "stdio",
+    command: process.execPath,
+    args: [script],
+    enabled: true,
+  };
+  store.workspace.upsertMcpServer(serverConfig);
+
+  const agent = store.workspace.upsertAgent({
+    id: "agent:lazy-cli",
+    slug: "lazy-cli",
+    name: "外部 CLI 伙伴",
+    mcpPolicy: { serverIds: [serverConfig.id] },
+  });
+
+  const approvals = [];
+  const bridge = new LocalMcpBridge(store, {
+    hostCall: async () => ({}),
+    onTaskCreated: () => {},
+    onMailSent: () => {},
+    onSubmitReview: () => ({}),
+    listRunningAgentCounts: () => ({}),
+    resolvePiMcpServer: async (_ag, id) => (id === serverConfig.id ? serverConfig : undefined),
+    requestApproval: async (input) => {
+      approvals.push(input);
+      return "approved";
+    },
+  });
+  onCleanup(() => bridge.close());
+
+  const run1 = store.begin({
+    requestId: "lazy-proxy-run-1",
+    text: "你好",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "你好");
+
+  // 1. Standalone greeting (onDemandToolsets includes chat_tools) + lazyExternalMcpProxy + piHostMode: undefined
+  const issued = await bridge.issueToken({
+    runId: run1.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "worker",
+    agent,
+    taskDir,
+    cwd,
+    lazyExternalMcpProxy: true,
+    hotContext: { standaloneGreeting: true },
+  });
+
+  const listed = await mcpPost(issued.url, issued.token, { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} });
+  const names = listed.json.result.tools.map((tool) => tool.name);
+  assert.ok(names.includes("external_mcp_list"), "tools/list must expose external_mcp_list even on greeting catalog");
+  assert.ok(names.includes("external_mcp_call"), "tools/list must expose external_mcp_call even on greeting catalog");
+  assert.ok(!names.includes("shell"), "shell must NOT be exposed without piHostMode");
+
+  // shell & edit_file remain strictly blocked
+  const shellRes = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "shell", arguments: { command: "pwd" } },
+  });
+  assert.ok(shellRes.json.error, "shell call must be rejected when piHostMode is undefined");
+
+  // external_mcp_list -> server catalog -> tool catalog -> read-only external_mcp_call -> mutating external_mcp_call (approved)
+  const listServers = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "external_mcp_list", arguments: {} },
+  });
+  assert.ok(!listServers.json.error, listServers.json.error?.message);
+  assert.deepEqual(JSON.parse(listServers.json.result.content[0].text).servers, [{ id: "ext-demo", name: "External Demo MCP" }]);
+
+  const listTools = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "external_mcp_list", arguments: { server: "ext-demo" } },
+  });
+  assert.equal(JSON.parse(listTools.json.result.content[0].text).tools.length, 2);
+
+  const readCall = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 5, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "read_status", input: {} } },
+  });
+  assert.ok(!readCall.json.error, readCall.json.error?.message);
+  assert.equal(JSON.parse(readCall.json.result.content[0].text).ok, true);
+  assert.equal(approvals.length, 0, "interactive read-only external tool call should not require approval");
+
+  const mutateCall = await mcpPost(issued.url, issued.token, {
+    jsonrpc: "2.0", id: 6, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "mutate_item", input: { id: "42" } } },
+  });
+  assert.ok(!mutateCall.json.error, mutateCall.json.error?.message);
+  assert.equal(JSON.parse(mutateCall.json.result.content[0].text).ok, true);
+  assert.equal(approvals.length, 1, "mutating external tool call must request approval and succeed after approval");
+
+  // 2. Readonly safety mode: read_status succeeds, mutate_item is clearly rejected
+  const runRo = store.begin({
+    requestId: "lazy-proxy-run-ro",
+    text: "只读核查",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "只读核查");
+  const roIssued = await bridge.issueToken({
+    runId: runRo.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "reviewer",
+    agent: { ...agent, executionSafetyMode: "readonly" },
+    executionSafetyMode: "readonly",
+    taskDir,
+    cwd,
+    lazyExternalMcpProxy: true,
+  });
+  const roList = await mcpPost(roIssued.url, roIssued.token, {
+    jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "external_mcp_list", arguments: { server: "ext-demo" } },
+  });
+  assert.equal(JSON.parse(roList.json.result.content[0].text).tools.length, 2);
+  const roRead = await mcpPost(roIssued.url, roIssued.token, {
+    jsonrpc: "2.0", id: 8, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "read_status", input: {} } },
+  });
+  assert.ok(!roRead.json.error, roRead.json.error?.message);
+  assert.equal(JSON.parse(roRead.json.result.content[0].text).ok, true);
+  const roMutate = await mcpPost(roIssued.url, roIssued.token, {
+    jsonrpc: "2.0", id: 9, method: "tools/call",
+    params: { name: "external_mcp_call", arguments: { server: "ext-demo", tool: "mutate_item", input: { id: "99" } } },
+  });
+  assert.ok(roMutate.json.error, "mutating external tool call must be rejected in readonly safety mode");
+  assert.match(roMutate.json.error.message, /只读安全模式/);
+
+  // 3. Automated lazy proxy requires approval even for connecting/read-only calls
+  approvals.length = 0;
+  const runAuto = store.begin({
+    requestId: "lazy-proxy-run-auto",
+    text: "定时任务",
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    connection: { provider: "compatible", model: "x", apiKey: "k", baseUrl: "http://127.0.0.1:1/v1" },
+  }, "定时任务");
+  const autoIssued = await bridge.issueToken({
+    runId: runAuto.id,
+    channelId: DEFAULT_CHANNEL_ID,
+    agentId: agent.id,
+    role: "worker",
+    agent,
+    taskDir,
+    cwd,
+    lazyExternalMcpProxy: true,
+    automated: true,
+  });
+  const autoList = await mcpPost(autoIssued.url, autoIssued.token, {
+    jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "external_mcp_list", arguments: { server: "ext-demo" } },
+  });
+  assert.ok(!autoList.json.error, autoList.json.error?.message);
+  assert.equal(approvals.length, 1, "automated lazy proxy must require approval when connecting to external MCP");
+  assert.equal(approvals[0].detail.machineInitiated, true);
+});
+
+test("clampMcpToolOutput redacts secrets even <= 16KB and in unclamped outputs, restricts data/mimeType bypass to images, and caps oversized A2UI payloads", async (t) => {
+  const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-clamp-sec-");
+  const taskDir = join(dir, "task");
+  mkdirSync(taskDir, { recursive: true });
+  onCleanup(() => {});
+
+  // 1. Short output (<= 16KB) MUST still redact Bearer, sk-, ghp_, api_key, and explicit redactToken!
+  const grantTok = "grant-token-must-never-leak-999";
+  const smallPayload = {
+    ok: true,
+    note: `Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretpayload, key=sk-proj-secret1234567890, gh=ghp_abcdef12345678901234, tok=${grantTok}`,
+    api_key: "super-secret-api-key-value",
+  };
+  const smallOut = clampMcpToolOutput("custom_small_tool", smallPayload, { taskDir, redactToken: grantTok });
+  const smallText = smallOut.content[0].text;
+  assert.doesNotMatch(smallText, /eyJhbGciOiJIUzI1NiJ9|sk-proj-secret1234567890|ghp_abcdef12345678901234|super-secret-api-key-value|grant-token-must-never-leak-999/);
+  assert.match(smallText, /\[redacted\]/);
+
+  // 2. Unclamped tool outputs (e.g. keyline_generate_image & small A2UI) MUST also be redacted
+  const unclampedOut = clampMcpToolOutput(
+    "keyline_generate_image",
+    { status: "completed", debug: `Bearer leakedtoken1234567890 ${grantTok}` },
+    { taskDir, redactToken: grantTok },
+  );
+  assert.doesNotMatch(unclampedOut.content[0].text, /leakedtoken1234567890|grant-token-must-never-leak-999/);
+
+  // 3. { data, mimeType } bypass is restricted strictly to image/*
+  const bigPlainData = { mimeType: "text/plain", data: "T".repeat(25_000) };
+  const clampedPlain = clampMcpToolOutput("generic_fetch", bigPlainData, { taskDir });
+  assert.ok(clampedPlain.content[0].text.length <= MAX_MCP_TEXT_CHARS, "non-image { data, mimeType } must be clamped");
+  assert.match(clampedPlain.content[0].text, /\[Output truncated:/);
+
+  const bigImageData = { mimeType: "image/png", data: "I".repeat(25_000) };
+  const unclampedImage = clampMcpToolOutput("generic_fetch", bigImageData, { taskDir });
+  assert.equal(unclampedImage.content[0].text, JSON.stringify(bigImageData), "image/* { data, mimeType } still bypasses clamping");
+
+  // 4. Oversized A2UI / surfaceId / embedSnippet payload (> 65,536 chars) MUST be clamped & spilled to disk
+  const hugeA2ui = {
+    surfaceId: "surf-huge",
+    a2ui: { components: [{ id: "root", text: "A".repeat(75_000) }] },
+  };
+  const clampedA2ui = clampMcpToolOutput("keyline_run_tool", hugeA2ui, { taskDir });
+  assert.ok(clampedA2ui.content[0].text.length <= MAX_MCP_TEXT_CHARS, "oversized A2UI payload (> 64KB) must be clamped");
+  assert.match(clampedA2ui.content[0].text, /\[Output truncated:/);
 });

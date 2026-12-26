@@ -66,7 +66,7 @@ test("buildMatterGroupRoster aggregates owner, active subtasks/reviews, collabor
 
   assert.equal(roster.members[0].agent.id, "agent:dev");
   assert.equal(roster.members[0].isOwner, true);
-  assert.equal(roster.members[0].roleLabel, "负责人");
+  assert.equal(roster.members[0].roleLabel, "主控");
   assert.equal(roster.members[0].liveState, "idle");
   const feishuMember = roster.members.find((m) => m.agent.id === "agent:feishu");
   const qaMember = roster.members.find((m) => m.agent.id === "agent:qa");
@@ -113,8 +113,19 @@ test("resolveMatterComposerRouting surfaces direct mention and multi-mention coo
     null,
   );
 
+  // Mid-sentence @mentions are contextual references only — never surface a hijack/fan-out routing banner
+  assert.equal(
+    resolveMatterComposerRouting({
+      text: "你先梳理需求，如果遇到代码问题可以找 @代码审校官，发消息找 @superun 飞书事务助理",
+      agents: activeAgents,
+      ownerId: "agent:dev",
+      ownerName: "superun 开发工程师",
+    }),
+    null,
+  );
+
   const singleMention = resolveMatterComposerRouting({
-    text: "@代码审校官 看一下这个方案",
+    text: "@代码审校官 看一下这个方案，如果缺通知再找 @superun 飞书事务助理",
     agents: activeAgents,
     ownerId: "agent:dev",
     ownerName: "superun 开发工程师",

@@ -285,9 +285,33 @@ function isUntrackedIdenticalToTarget(
   }
 }
 
-export async function hasMeaningfulWorkspaceChanges(workspaceDir: string, targetDir?: string): Promise<boolean> {
+export async function hasMeaningfulWorkspaceChanges(
+  workspaceDir: string,
+  targetDirOrOptions?: string | { targetDir?: string; baseHead?: string },
+  baseHead?: string,
+): Promise<boolean> {
   if (!workspaceDir || !existsSync(workspaceDir)) return false;
-  if (!(await isGitWorkingDir(workspaceDir))) return false;
+  let targetDir: string | undefined;
+  let explicitBaseHead = baseHead?.trim() || undefined;
+  if (typeof targetDirOrOptions === "object" && targetDirOrOptions !== null) {
+    targetDir = targetDirOrOptions.targetDir;
+    explicitBaseHead = targetDirOrOptions.baseHead?.trim() || explicitBaseHead;
+  } else if (typeof targetDirOrOptions === "string" && targetDirOrOptions.trim()) {
+    const trimmed = targetDirOrOptions.trim();
+    if (!explicitBaseHead && /^[0-9a-f]{7,40}$/i.test(trimmed) && !existsSync(trimmed)) {
+      explicitBaseHead = trimmed;
+    } else {
+      targetDir = trimmed;
+    }
+  }
+
+  // If `.git` exists in `workspaceDir`, it is a git repo/worktree and any git failure
+  // (lock, timeout, corrupted index) MUST fail closed (return true) so we never delete unverified work.
+  const hasGitMarker = existsSync(join(workspaceDir, ".git"));
+  const wsIdentity = await resolveGitWorktreeIdentity(workspaceDir);
+  if (!wsIdentity) {
+    return hasGitMarker;
+  }
   try {
     const resolvedWs = realpathSafe(workspaceDir);
     const resolvedTarget = targetDir && existsSync(targetDir) ? realpathSafe(targetDir) : undefined;
@@ -299,9 +323,29 @@ export async function hasMeaningfulWorkspaceChanges(workspaceDir: string, target
     const entries = parseGitStatusPorcelainZ(stdout).filter(
       (entry) => !(entry.untracked && isUntrackedIdenticalToTarget(resolvedWs, resolvedTarget, entry.path)),
     );
-    return entries.length > 0;
-  } catch {
+    if (entries.length > 0) return true;
+
+    // Also check committed work ahead of `baseHead` (or `targetDir`'s HEAD for detached worktrees).
+    let effectiveBaseHead = explicitBaseHead;
+    if (!effectiveBaseHead && resolvedTarget && resolvedTarget !== resolvedWs) {
+      effectiveBaseHead = await gitStdout(resolvedTarget, ["rev-parse", "HEAD"]);
+    }
+    if (effectiveBaseHead) {
+      const { stdout: revCountOut } = await execFileAsync(
+        "git",
+        ["-C", resolvedWs, "rev-list", "--count", `${effectiveBaseHead}..HEAD`],
+        {
+          timeout: 6_000,
+          encoding: "utf8",
+        },
+      );
+      const aheadCount = Number.parseInt(revCountOut.trim(), 10);
+      if (!Number.isFinite(aheadCount) || aheadCount > 0) return true;
+    }
     return false;
+  } catch {
+    // Fail-closed: never force-delete an unverified git worktree on git/lock/timeout errors.
+    return true;
   }
 }
 

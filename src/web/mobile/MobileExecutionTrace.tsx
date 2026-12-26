@@ -30,6 +30,7 @@ import { useI18n } from "../../shared/i18n.ts";
 import { MediaModelIcon } from "../../shared/MediaModelIcon.tsx";
 import { cloudBridge } from "../cloud-bridge.ts";
 import type { MobileToolImageTarget } from "./MobileArtifactPreview.tsx";
+import { MobileBottomSheet } from "./MobilePrimitives.tsx";
 
 const TRACE_CACHE_MAX = 80;
 const TOOL_OUTPUT_CACHE_MAX = 120;
@@ -76,6 +77,7 @@ export interface MobileTraceProps {
   model?: string;
   usage?: RunUsage;
   workstationOnline?: boolean;
+  presentation?: "sheet" | "inline";
   onPreviewArtifact?: (artifact: Artifact) => void;
   onPreviewToolImage?: (target: MobileToolImageTarget) => void;
 }
@@ -194,6 +196,7 @@ function MobileTraceStepRow({
   nativeEngineLabel?: string;
   inline?: boolean;
   workstationOnline?: boolean;
+  presentation?: "sheet" | "inline";
   onPreviewArtifact?: (artifact: Artifact) => void;
   onPreviewToolImage?: (target: MobileToolImageTarget) => void;
 }) {
@@ -731,6 +734,7 @@ export function MobileExecutionTrace({
   model,
   usage,
   workstationOnline = true,
+  presentation = "sheet",
   onPreviewArtifact,
   onPreviewToolImage,
   children,
@@ -923,20 +927,25 @@ export function MobileExecutionTrace({
     return children ? children({}) : null;
   }
 
+  const isSheetMode = presentation === "sheet";
   const summaryLabel = visibleSteps.length > 0 && (count === undefined || trace !== undefined)
     ? summarizeExecutionTrace(syntheticRun, parsedTrace, undefined, { includeDuration: false, translate: tr })
     : (total > 0
       ? tr("查看执行过程 ({n})", "View execution details ({n})", { n: total })
       : tr("查看执行过程", "View execution details"));
-  const label = open ? tr("收起执行过程", "Hide execution details") : summaryLabel;
+  const label = isSheetMode
+    ? summaryLabel
+    : (open ? tr("收起执行过程", "Hide execution details") : summaryLabel);
 
   const trigger = (
     <button
       type="button"
-      className={children ? "m-trace-toggle is-inline" : "m-trace-toggle"}
+      className={!isSheetMode && children ? "m-trace-toggle is-inline" : "m-trace-toggle"}
       aria-label={label}
+      aria-haspopup={isSheetMode ? "dialog" : undefined}
       aria-expanded={open}
-      aria-controls={open ? detailId : undefined}
+      aria-controls={!isSheetMode && open ? detailId : undefined}
+      data-running={isRunning || undefined}
       onClick={() => {
         const nextOpen = !open;
         setOpen(nextOpen);
@@ -945,8 +954,10 @@ export function MobileExecutionTrace({
         }
       }}
     >
-      {children && (
-        <svg className="m-trace-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      {isRunning ? (
+        <span className="m-autowork-dot" aria-hidden="true" />
+      ) : (
+        <svg className="m-trace-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <path d="M6.5 4h6.75M6.5 8h6.75M6.5 12h6.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
           <circle cx="3" cy="4" r="0.9" fill="currentColor" />
           <circle cx="3" cy="8" r="0.9" fill="currentColor" />
@@ -954,12 +965,13 @@ export function MobileExecutionTrace({
         </svg>
       )}
       <span className="m-trace-label">{label}</span>
+      {isSheetMode && <span className="m-sys-notice-chev" aria-hidden="true">›</span>}
     </button>
   );
 
-  const detail = open ? (
-    <div className="m-trace-box" id={detailId}>
-      {statsItems.length > 0 && (
+  const traceBody = open ? (
+    <div className={isSheetMode ? "m-trace-box is-sheet" : "m-trace-box"} id={detailId}>
+      {!isSheetMode && statsItems.length > 0 && (
         <div className="m-trace-stats" aria-label={tr("模型与耗时统计", "Model and timing stats")}>
           {statsItems.map((item, idx) => (
             <span key={idx} className="m-trace-stat-pill">{item}</span>
@@ -993,7 +1005,9 @@ export function MobileExecutionTrace({
         </div>
       )}
     </div>
-  ) : inlineMediaSteps.length > 0 ? (
+  ) : null;
+
+  const inlineMediaNode = inlineMediaSteps.length > 0 ? (
     <div className="m-media-beats" aria-label={tr("媒体生成记录", "Media generations")}>
       {inlineMediaSteps.map((step) => (
         <MobileTraceStepRow
@@ -1010,6 +1024,31 @@ export function MobileExecutionTrace({
     </div>
   ) : null;
 
+  const sheetSubtitle = statsItems.length > 0 ? (
+    <div className="m-trace-stats" aria-label={tr("模型与耗时统计", "Model and timing stats")}>
+      {statsItems.map((item, idx) => (
+        <span key={idx} className="m-trace-stat-pill">{item}</span>
+      ))}
+    </div>
+  ) : undefined;
+
+  const detail = isSheetMode ? (
+    <>
+      {inlineMediaNode}
+      <MobileBottomSheet
+        open={open}
+        tall
+        title={tr("执行过程", "Execution Trace")}
+        subtitle={sheetSubtitle}
+        onClose={() => setOpen(false)}
+      >
+        {traceBody}
+      </MobileBottomSheet>
+    </>
+  ) : (
+    open ? traceBody : inlineMediaNode
+  );
+
   return children ? children({ trigger, detail }) : <div>{trigger}{detail}</div>;
 }
 
@@ -1023,12 +1062,12 @@ export function MobileAssistantMessage({ author, time, trace, children }: {
     <MobileExecutionTrace key={trace?.runId} {...trace}>
       {({ trigger, detail }) => (
         <div className="m-msg-row is-assistant">
-          <div className={trigger ? "m-msg-meta has-trace" : "m-msg-meta"}>
+          <div className="m-msg-meta">
             {author}
-            {trigger}
             <time>{time}</time>
           </div>
           <div className="m-bubble-assistant">
+            {trigger}
             {detail}
             {children}
           </div>
