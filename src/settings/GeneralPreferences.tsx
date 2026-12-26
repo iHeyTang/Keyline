@@ -1,8 +1,10 @@
-import { emit } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { version as bundledVersion } from "../../package.json";
 import type { AppUpdateCheckResult, DiagnosticBundleExportResult } from "../../packages/agent/diagnostics-updater.ts";
+import type { OtaCheckResult } from "../../packages/agent/ota-updater.ts";
+import type { HostRuntimeInfo } from "../../packages/agent/protocol.ts";
 import { Button } from "../../packages/ui/index.js";
 import { useNotice } from "../shared/FloatingNotice";
 import { usePlatformCapabilities } from "../shared/platform-capabilities";
@@ -260,14 +262,26 @@ function AboutSettings() {
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [updateFeedUrl, setUpdateFeedUrl] = useState<string>();
   const [updateCheckResult, setUpdateCheckResult] = useState<AppUpdateCheckResult>();
+  const [hostInfo, setHostInfo] = useState<HostRuntimeInfo>();
+  const [otaResult, setOtaResult] = useState<OtaCheckResult>();
+  const [applyingOta, setApplyingOta] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const appVersion = bridge?.version ?? updateCheckResult?.currentVersion ?? bundledVersion;
+  const appVersion = hostInfo?.activeUiVersion ?? bridge?.version ?? updateCheckResult?.currentVersion ?? bundledVersion;
 
   useEffect(() => {
     void invoke<BridgeInfo>("agent_workspace_rpc", { method: "cli_bridge_status", args: {} })
       .then(setBridge)
       .catch(() => {});
+    void invoke<HostRuntimeInfo>("host_runtime_info")
+      .then(setHostInfo)
+      .catch(() => {});
+    const unlistenPromise = listen<HostRuntimeInfo>("ota-state-changed", (event) => {
+      if (event.payload) setHostInfo(event.payload);
+    }).catch(() => undefined);
+    return () => {
+      void unlistenPromise.then((unlisten) => unlisten?.());
+    };
   }, []);
 
   const handleCopy = (cmd: string) => {
@@ -282,6 +296,23 @@ function AboutSettings() {
     setCheckingUpdate(true);
     setError("");
     try {
+      if (hostInfo?.otaEnabled) {
+        const ota = await invoke<OtaCheckResult>("agent_workspace_rpc", {
+          method: "ota_check_and_stage",
+          args: {
+            autoStage: true,
+            ...(updateFeedUrl && /^https?:\/\//i.test(updateFeedUrl.trim())
+              ? { origin: new URL(updateFeedUrl.trim()).origin }
+              : {}),
+          },
+        });
+        setOtaResult(ota);
+        void invoke<HostRuntimeInfo>("host_runtime_info").then(setHostInfo).catch(() => {});
+        if (ota.status === "staged" || ota.status === "up_to_date") {
+          setUpdateCheckResult(undefined);
+          return;
+        }
+      }
       const result = await invoke<AppUpdateCheckResult>("agent_workspace_rpc", {
         method: "app_update_check",
         // An omitted feed uses the saved URL. Do not clear it while bridge info is loading.
@@ -292,6 +323,47 @@ function AboutSettings() {
       setError(typeof failure === "string" ? failure : tr("检查版本更新失败。", "Failed to check for updates."));
     } finally {
       setCheckingUpdate(false);
+    }
+  };
+
+  const handleApplyOta = async () => {
+    if (applyingOta) return;
+    setApplyingOta(true);
+    setError("");
+    try {
+      const uiOnly = Boolean(hostInfo?.pendingUiVersion && !hostInfo?.pendingRuntimeVersion);
+      if (uiOnly) {
+        const next = await invoke<HostRuntimeInfo>("ota_apply_ui_reload");
+        setHostInfo(next);
+      } else {
+        await invoke("agent_workspace_rpc", { method: "ota_apply_now", args: {} });
+        showNotice(tr("正在平滑重启后台并应用热更新…", "Restarting background runtime and applying update…"));
+      }
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("应用热更新失败。", "Failed to apply update."));
+    } finally {
+      setApplyingOta(false);
+    }
+  };
+
+  const handleChannelChange = async (nextChannel: "stable" | "canary") => {
+    try {
+      const next = await invoke<HostRuntimeInfo>("ota_set_channel", { channel: nextChannel });
+      setHostInfo(next);
+      setOtaResult(undefined);
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("切换更新通道失败。", "Failed to switch update channel."));
+    }
+  };
+
+  const handleRollbackEmbedded = async () => {
+    try {
+      const next = await invoke<HostRuntimeInfo>("ota_rollback_to_embedded");
+      setHostInfo(next);
+      setOtaResult(undefined);
+      showNotice(tr("已恢复为安装包内置基线版本。", "Restored to bundled baseline version."));
+    } catch (failure) {
+      setError(typeof failure === "string" ? failure : tr("恢复内置版本失败。", "Failed to restore bundled baseline."));
     }
   };
 
@@ -322,14 +394,61 @@ function AboutSettings() {
       <SettingsRow
         data-settings-target="updates"
         label={tr("当前版本", "Current Version")}
-        description={bridge?.running
-          ? tr("Keyline v{version} · 本地桥接已就绪", "Keyline v{version} · Local bridge ready", { version: appVersion })
-          : `Keyline v${appVersion}`}
+        description={hostInfo && hostInfo.platform !== "web"
+          ? tr(
+              "底座 v{host}（API v{api}）· 界面 v{ui}{uiTag} · 后台 v{rt}{rtTag}",
+              "Host v{host} (API v{api}) · UI v{ui}{uiTag} · Runtime v{rt}{rtTag}",
+              {
+                host: hostInfo.hostVersion,
+                api: hostInfo.hostApiVersion,
+                ui: hostInfo.activeUiVersion,
+                uiTag: hostInfo.activeUiSource === "ota" ? tr("（热更）", " (OTA)") : "",
+                rt: hostInfo.activeRuntimeVersion,
+                rtTag: hostInfo.activeRuntimeSource === "ota" ? tr("（热更）", " (OTA)") : "",
+              },
+            )
+          : bridge?.running
+            ? tr("Keyline v{version} · 本地桥接已就绪", "Keyline v{version} · Local bridge ready", { version: appVersion })
+            : `Keyline v${appVersion}`}
       >
-        <Button variant="capsule" size="small" disabled={checkingUpdate} onClick={() => void handleCheckAppUpdate()}>
-          {checkingUpdate ? tr("检查中…", "Checking…") : tr("检查更新", "Check for Updates")}
-        </Button>
+        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+          {(hostInfo?.pendingUiVersion || hostInfo?.pendingRuntimeVersion) && (
+            <Button variant="filled" size="small" disabled={applyingOta} onClick={() => void handleApplyOta()}>
+              {applyingOta
+                ? tr("应用中…", "Applying…")
+                : hostInfo.pendingRuntimeVersion
+                  ? tr("立即热更 v{v}", "Update to v{v}", { v: hostInfo.pendingRuntimeVersion })
+                  : tr("刷新界面 v{v}", "Reload UI v{v}", { v: hostInfo.pendingUiVersion ?? "" })}
+            </Button>
+          )}
+          <Button variant="capsule" size="small" disabled={checkingUpdate} onClick={() => void handleCheckAppUpdate()}>
+            {checkingUpdate ? tr("检查中…", "Checking…") : tr("检查更新", "Check for Updates")}
+          </Button>
+        </div>
       </SettingsRow>
+      {otaResult && !updateCheckResult && (
+        <div role="status" style={{ padding: "8px 14px", fontSize: 12, borderTop: "1px solid var(--settings-separator)" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+            <span>{otaResult.message}</span>
+            {otaResult.status === "native_upgrade_required" && otaResult.downloadUrl && (
+              <Button
+                variant="filled"
+                size="small"
+                onClick={() => {
+                  void invoke("agent_open_link", { url: otaResult.downloadUrl }).catch(() => {});
+                }}
+              >
+                {tr("下载安装包", "Download Installer")}
+              </Button>
+            )}
+          </div>
+          {otaResult.notes && (
+            <pre style={{ margin: "6px 0 0", whiteSpace: "pre-wrap", fontSize: 11, opacity: 0.8 }}>
+              {otaResult.notes}
+            </pre>
+          )}
+        </div>
+      )}
       {updateCheckResult && (
         <div role="status" style={{ padding: "8px 14px", fontSize: 12, borderTop: "1px solid var(--settings-separator)" }}>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
@@ -391,6 +510,40 @@ function AboutSettings() {
 
       {developerOpen && (
         <>
+          {hostInfo && hostInfo.platform !== "web" && (
+            <>
+              <SettingsRow
+                label={tr("热更新通道", "OTA Update Channel")}
+                htmlFor="settings-ota-channel"
+                description={tr("正式通道面向全量用户；内测通道用于提前验证界面与后台热更新。", "Stable channel is for production; Canary channel previews UI and background runtime updates early.")}
+              >
+                <SettingsSelect
+                  id="settings-ota-channel"
+                  aria-label={tr("热更新通道", "OTA Update Channel")}
+                  value={hostInfo.channel}
+                  selectedLabel={
+                    hostInfo.channel === "canary"
+                      ? tr("内测通道（Canary）", "Canary")
+                      : tr("正式通道（Stable）", "Stable")
+                  }
+                  onChange={(e) => void handleChannelChange(e.target.value === "canary" ? "canary" : "stable")}
+                >
+                  <option value="stable">{tr("正式通道（Stable）", "Stable")}</option>
+                  <option value="canary">{tr("内测通道（Canary）", "Canary")}</option>
+                </SettingsSelect>
+              </SettingsRow>
+              {(hostInfo.activeUiSource === "ota" || hostInfo.activeRuntimeSource === "ota") && (
+                <SettingsRow
+                  label={tr("重置热更新基线", "Reset OTA Baseline")}
+                  description={tr("清除本地热更新覆盖，回退到当前桌面安装包内置的界面与后台版本。", "Clear local OTA overrides and revert to the versions bundled with this installer.")}
+                >
+                  <Button variant="capsule" size="small" onClick={() => void handleRollbackEmbedded()}>
+                    {tr("恢复内置基线", "Restore Bundled")}
+                  </Button>
+                </SettingsRow>
+              )}
+            </>
+          )}
           <SettingsRow
             label={tr("自定义更新源", "Custom Update Feed")}
             htmlFor="settings-update-feed"

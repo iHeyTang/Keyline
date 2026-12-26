@@ -24,6 +24,7 @@ import {
 import { findSimilarHeadingGroups } from "./project-wiki-versions.ts";
 import { ensureProjectWikiScaffold, readProjectWikiFile, writeProjectWikiFile } from "./project-wiki.ts";
 import { remoteWorkspaceArgs } from "./remote-workspace.ts";
+import { isCallerRoleAllowedForWorkspaceRpc } from "./rpc-acl.ts";
 import { AgentStore } from "./store.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -615,11 +616,10 @@ test("shouldAutoGardenProjectWiki enforces thresholds and cooldowns", () => {
 });
 
 test("project_wiki_garden RPC and allowlists work end-to-end in AgentEngine and auto-gardening triggers when idle", async (t) => {
-  // Verify allowlists across remote-workspace.ts and src-tauri/src/agent.rs
+  // Verify allowlists across remote-workspace.ts and L2 rpc-acl.ts
   const forwarded = remoteWorkspaceArgs("project_wiki_garden", { projectId: "proj:test", force: true });
   assert.equal(forwarded.projectId, "proj:test");
-  const agentRsSrc = readFileSync(join(REPO_ROOT, "src-tauri/src/agent.rs"), "utf8");
-  assert.match(agentRsSrc, /"project_wiki_garden"/);
+  assert.equal(isCallerRoleAllowedForWorkspaceRpc("workspace", "project_wiki_garden"), true);
 
   const root = mkdtempSync(join(tmpdir(), "keyline-garden-rpc-"));
   const store = new AgentStore(root);

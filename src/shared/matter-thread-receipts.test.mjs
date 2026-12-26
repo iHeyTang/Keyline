@@ -18,6 +18,7 @@ import {
   summarizeMatterWikiSidebarBadge,
 } from "./matter-thread-receipts.ts";
 import { matterThreadRows } from "../panels/matter-thread-rows.ts";
+import { isCallerRoleAllowedForWorkspaceRpc } from "../../packages/agent/rpc-acl.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 
@@ -1291,7 +1292,6 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
   const shareCssSrc = fs.readFileSync(path.join(repoRoot, "src/panels/conversation-share-select.css"), "utf8");
   const engineSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/engine.ts"), "utf8");
   const remoteWsSrc = fs.readFileSync(path.join(repoRoot, "packages/agent/remote-workspace.ts"), "utf8");
-  const agentRsSrc = fs.readFileSync(path.join(repoRoot, "src-tauri/src/agent.rs"), "utf8");
 
   assert.match(xraySrc, /matterProject\?\.wikiRevision/);
   assert.match(xraySrc, /matterProject\?\.wikiCurating/);
@@ -1337,7 +1337,7 @@ test("MatterXrayView, AutonomousWorkGroupRow, HistoryDrawer, WSS relay, RPC allo
 
   assert.match(engineSrc, /case "project_wiki_rollback_revisions":/);
   assert.match(remoteWsSrc, /"project_wiki_rollback_revisions"/);
-  assert.match(agentRsSrc, /"project_wiki_rollback_revisions"/);
+  assert.equal(isCallerRoleAllowedForWorkspaceRpc("workspace", "project_wiki_rollback_revisions"), true);
 
   assert.match(winSrc, /sectionRef\.current === "tasks" \|\| !event\.payload\?\.channelId/);
 
