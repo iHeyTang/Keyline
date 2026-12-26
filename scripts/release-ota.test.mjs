@@ -121,7 +121,7 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
   assert.deepEqual(calls[1].args, ["run", "build:web"]);
   assert.deepEqual(calls[2].args, ["scripts/prepare-runtime.mjs", "--runner-only"]);
   assert.equal(calls[3].args[0], "scripts/run-tests.mjs");
-  assert.ok(calls[4].args[0].endsWith("deploy/ota-release/direct.mjs"));
+  assert.ok(calls[4].args[0].replace(/\\/g, "/").endsWith("deploy/ota-release/direct.mjs"));
   assert.ok(calls[4].args.includes("--publish"));
   assert.ok(calls[4].args.includes(publicHex));
   for (const c of calls) {
