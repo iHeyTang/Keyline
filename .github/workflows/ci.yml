@@ -196,7 +196,7 @@ jobs:
         if: matrix.lane == 'release'
         shell: bash
         env:
-          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX || secrets.KEYLINE_OTA_PUBLIC_KEY_HEX }}
+          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX }}
         run: |
           if [[ -z "${KEYLINE_OTA_PUBLIC_KEY_HEX:-}" ]]; then
             echo "::warning::KEYLINE_OTA_PUBLIC_KEY_HEX is not set; this release will have desktop OTA disabled (fail-closed)."
@@ -208,7 +208,7 @@ jobs:
       - name: Build the Windows x64 NSIS installer
         if: matrix.lane == 'release'
         env:
-          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX || secrets.KEYLINE_OTA_PUBLIC_KEY_HEX }}
+          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX }}
           KEYLINE_OTA_KEY_ID: ${{ vars.KEYLINE_OTA_KEY_ID || 'official-v1' }}
         run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
 

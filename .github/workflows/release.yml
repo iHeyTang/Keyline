@@ -65,7 +65,7 @@ jobs:
           cargo test --locked --manifest-path installer/windows/Cargo.toml
       - name: Build the Windows x64 NSIS installer
         env:
-          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX || secrets.KEYLINE_OTA_PUBLIC_KEY_HEX }}
+          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX }}
           KEYLINE_OTA_KEY_ID: ${{ vars.KEYLINE_OTA_KEY_ID || 'official-v1' }}
         run: npm run tauri -- build --ci --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.release-prebuilt.conf.json -- --locked
       - name: Install, launch the Windows desktop, verify Agent sign-in and uninstall
@@ -183,7 +183,7 @@ jobs:
       - name: Check OTA public key configuration
         shell: bash
         env:
-          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX || secrets.KEYLINE_OTA_PUBLIC_KEY_HEX }}
+          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX }}
         run: |
           if [[ -z "${KEYLINE_OTA_PUBLIC_KEY_HEX:-}" ]]; then
             echo "::warning::KEYLINE_OTA_PUBLIC_KEY_HEX is not set; this release will have desktop OTA disabled (fail-closed)."
@@ -196,7 +196,7 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           KEYLINE_RELEASE_TARGET: ${{ matrix.target }}
-          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX || secrets.KEYLINE_OTA_PUBLIC_KEY_HEX }}
+          KEYLINE_OTA_PUBLIC_KEY_HEX: ${{ vars.KEYLINE_OTA_PUBLIC_KEY_HEX }}
           KEYLINE_OTA_KEY_ID: ${{ vars.KEYLINE_OTA_KEY_ID || 'official-v1' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}

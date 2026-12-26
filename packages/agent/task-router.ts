@@ -298,6 +298,7 @@ export function selectBestOwnerLocally(
   text: string,
   activeCounts: Record<string, number> = {},
   capabilitiesByAgent?: Record<string, PartnerCapabilityProfile>,
+  preferredAgentId?: string,
 ): TaskRoutingDecision {
   const active = agents.filter((a) => !a.archived);
   if (active.length === 0) {
@@ -363,6 +364,17 @@ export function selectBestOwnerLocally(
   // Guard against incidental single-word false matches (e.g., routing generic code review
   // to a motion-video director just because its bio mentions "用纯代码编写动效").
   if (!hasStrongSpecialtyMatch(winner)) {
+    const preferred = preferredAgentId
+      ? active.find((a) => a.id === preferredAgentId)
+      : undefined;
+    if (preferred) {
+      return {
+        owner: preferred,
+        collaboratorIds: [],
+        reason: `已按项目默认分工交由「${preferred.name}」推进`,
+        method: "heuristic",
+      };
+    }
     const coordinator = pickDefaultCoordinator(active, activeCounts, capabilitiesByAgent);
     const hasCoordinatorRole = Boolean(coordinator.isSecretary || coordinator.mcpPolicy?.partnerAdmin);
     return {
