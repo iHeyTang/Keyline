@@ -47,7 +47,7 @@ const MobileTeamsPage = lazy(() => import("./MobileTeamsPage.tsx"));
 
 /**
  * Pure Mobile-First Keyline Cloud PWA Workbench.
- * - Native iOS interaction paradigm: 3-tab bottom bar (Tasks · Approvals · Me) + top Mofli squad strip + pushed views + Bottom Sheets
+ * - Native iOS interaction paradigm: 3-tab bottom bar (Tasks · Approvals · Me) + Chief Partner Crown navbar entry & command sheet + on-demand external inbox + pushed views + Bottom Sheets
  * - Zero desktop layout code or CSS overrides
  * - Shares Keyline themes, light/dark/system appearance, i18n, and cloudBridge realtime RPC layer
  */

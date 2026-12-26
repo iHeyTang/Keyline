@@ -785,8 +785,6 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   const mobileCss = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile.css"), "utf8");
   const v2Css = fs.readFileSync(path.join(repoRoot, "src/panels/styles/unified-workstation-v2.css"), "utf8");
   const xraySrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterXrayView.tsx"), "utf8");
-  const workspaceWinSrc = fs.readFileSync(path.join(repoRoot, "src/panels/AgentWorkspaceWindow.tsx"), "utf8");
-  const squadHubSrc = fs.readFileSync(path.join(repoRoot, "src/panels/PartnerSquadHub.tsx"), "utf8");
   const reviewCardsSrc = fs.readFileSync(path.join(repoRoot, "src/panels/MatterReviewAndLearningCards.tsx"), "utf8");
 
   assert.match(storeSrc, /"matter_independent_verify"/);
@@ -819,13 +817,19 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(liveDocksSrc, /MobileBottomSheet/);
   assert.match(overviewSrc, /MobileBottomSheet/);
   assert.match(tasksTabSrc, /automatedSheetOpen/);
-  assert.match(tasksTabSrc, /m-squad-strip/);
-  assert.match(tasksTabSrc, /m-squad-avatar-chip/);
-  assert.match(tasksTabSrc, /m-squad-ext-pill/);
-  assert.match(tasksTabSrc, /m-squad-legacy-pill/);
+  assert.doesNotMatch(tasksTabSrc, /m-squad-strip|m-squad-avatar-chip/, "Tasks tab must not render the horizontal multi-partner squad wall");
+  assert.match(tasksTabSrc, /m-nav-chief-btn/);
+  assert.match(tasksTabSrc, /m-ext-inbox-chip/);
   assert.match(tasksTabSrc, /inert=\{anySheetOpen\}/);
+  assert.match(tasksTabSrc, /MobileChiefCommandSheet/);
   assert.match(tasksTabSrc, /MobilePartnerProfileSheet/);
   assert.match(tasksTabSrc, /MobileLegacyChatsSheet/);
+  assert.match(profileSheetSrc, /MobileChiefCommandSheet/);
+  assert.match(profileSheetSrc, /MobileChiefCommandContent/);
+  assert.match(profileSheetSrc, /向首席发起任务/);
+  assert.match(profileSheetSrc, /专精帮手/);
+  assert.match(profileSheetSrc, /派活/);
+  assert.match(profileSheetSrc, /当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。/);
   assert.match(profileSheetSrc, /归档历史私聊至任务/);
   assert.match(profileSheetSrc, /设为首席搭档/);
   assert.match(profileSheetSrc, /用 TA 发起任务/);
@@ -881,12 +885,15 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(newTaskSrc, /findChiefOfStaffAgent/);
   assert.match(newTaskSrc, /m-partner-quick-rail/);
 
-  // Mobile CSS opaque & >= 44px touch targets + 3-tab grid + Mofli squad strip
+  // Mobile CSS opaque & >= 44px touch targets + 3-tab grid + Chief Partner Crown navbar entry & command sheet
   assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
-  assert.match(mobileCss, /\.m-squad-strip\s*\{/);
-  assert.match(mobileCss, /\.m-squad-avatar-chip\s*\{[^}]*min-height:\s*44px/);
-  assert.match(mobileCss, /\.m-squad-ext-pill\s*\{[^}]*min-height:\s*44px/);
-  assert.match(mobileCss, /\.m-squad-legacy-pill\s*\{[^}]*min-height:\s*44px/);
+  assert.doesNotMatch(mobileCss, /\.m-squad-strip\b/, "unused multi-partner squad wall CSS must be removed");
+  assert.match(mobileCss, /\.m-nav-chief-btn\s*\{[^}]*min-width:\s*var\(--m-navbar-h\);[^}]*height:\s*var\(--m-navbar-h\)/);
+  assert.match(mobileCss, /\.m-ext-inbox-chip\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-chief-cmd-sheet\s*\{/);
+  assert.match(mobileCss, /\.m-chief-cmd-specialist-row\s*\{[^}]*min-height:\s*54px/);
+  assert.match(mobileCss, /\.m-chief-cmd-dispatch-btn\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-chief-cmd-legacy-row\s*\{[^}]*min-height:\s*48px/);
   assert.match(mobileCss, /\.m-ext-platform-icon\s*\{/);
   assert.match(mobileCss, /\.m-partner-hero\s*\{/);
   assert.match(mobileCss, /\.m-specialist-grid\s*\{/);
@@ -899,29 +906,21 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(mobileCss, /\.m-learning-undo-btn\s*\{[^}]*min-height:\s*44px/);
   assert.doesNotMatch(mobileCss, /backdrop-filter\s*:/);
 
-  // Desktop CSS uses real Keyline tokens (zero invented vars), no-drag, responsive popover width, and partner-hub 1-col grid
+  // Desktop CSS uses real Keyline tokens (zero invented vars), no-drag, and dark mode support
   assert.doesNotMatch(v2Css, /var\(--(?:surface|surface-elevated|surface-soft|text|muted|border-subtle|border-strong|accent)\b/);
   assert.match(v2Css, /var\(--pp-paper-bg/);
   assert.match(v2Css, /var\(--keyline-text-primary/);
   assert.match(v2Css, /var\(--pp-primary-bg/);
   assert.match(v2Css, /-webkit-app-region:\s*no-drag/);
-  assert.match(v2Css, /min\(320px,\s*calc\(100vw - 24px\)\)/);
-  assert.match(v2Css, /\.pp-chat-layout\[data-partner-hub\]\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
   assert.match(v2Css, /\[data-keyline-appearance="dark"\]/);
 
-  // Desktop P0-1 TDZ fix, P0-2 live learning-receipt, P1-1 folding guard
+  // Desktop P0-1 TDZ fix, P0-2 live learning-receipt, P1-1 folding guard & review verdict controls
   const linkedRunIdx = xraySrc.indexOf("const linkedRunSummary = isSubtaskOrReviewTurn");
   const matchReviewIdx = xraySrc.indexOf("const matchingReviewRecord = isReviewTurn");
   assert.ok(linkedRunIdx !== -1 && matchReviewIdx > linkedRunIdx, "linkedRunSummary must be initialized BEFORE matchingReviewRecord (no TDZ)");
   assert.match(xraySrc, /listen<unknown>\("learning-receipt"/);
   assert.match(xraySrc, /matchReviewForTimelineItem\(/);
   assert.match(xraySrc, /foldableSubtasks\.length >= 2/);
-
-  // Desktop P0-4 grid layout, P1-2 partnerHubView guards, P1-3 no direct-chat creation on memory/create, P2-2 set Chief
-  assert.match(workspaceWinSrc, /data-partner-hub=\{showingPartnerHub \|\| undefined\}/);
-  assert.match(workspaceWinSrc, /partnerHubView !== "hub"/);
-  assert.match(workspaceWinSrc, /(?:initialSection:\s*"workspace"|openPartnerStudio\()/);
-  assert.match(squadHubSrc, /设为首席搭档/);
   assert.match(reviewCardsSrc, /role="radio"/);
   assert.match(reviewCardsSrc, /aria-checked=/);
   assert.match(reviewCardsSrc, /canActOnReviewVerdict/);

@@ -16,7 +16,7 @@ const bundle = await build({
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { MobilePartnersTab } from "./mobile/MobilePartnersTab.tsx";
       export { MobileExternalChannelsPage } from "./mobile/MobileExternalChannelsPage.tsx";
-      export { MobilePartnerProfileContent } from "./mobile/MobilePartnerProfileSheet.tsx";
+      export { MobileChiefCommandContent, MobilePartnerProfileContent } from "./mobile/MobilePartnerProfileSheet.tsx";
       export { MobileNewTaskPage } from "./mobile/MobileNewTaskPage.tsx";
       export { MobileMatterThread } from "./mobile/MobileMatterDetail.tsx";
       export { MobileIndependentVerifyContent, MobileIndependentVerifySheet, MobileReviewVerdictBox } from "./mobile/MobileMatterReviewControls.tsx";
@@ -83,6 +83,7 @@ const {
   MobileTasksTab,
   MobilePartnersTab,
   MobileExternalChannelsPage,
+  MobileChiefCommandContent,
   MobilePartnerProfileContent,
   MobileNewTaskPage,
   buildMatterThreadModel,
@@ -2459,7 +2460,7 @@ test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* cha
   assert.match(threadHtml, /按意见修订/);
 });
 
-test("Option A 3-tab mobile architecture: MobileTabBar, MobileTasksTab Mofli squad strip, bound external channels in profile, and MobileExternalChannelsPage", () => {
+test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli button, MobileChiefCommandContent, on-demand external chip, and MobileExternalChannelsPage", () => {
   // 1. 3-tab bottom bar (任务 · 审批 · 我的), zero 伙伴 tab
   assert.equal(normalizeMobileRootTab("partners"), "tasks");
   const tabBarHtml = renderToStaticMarkup(h(MobileTabBar, {
@@ -2478,7 +2479,7 @@ test("Option A 3-tab mobile architecture: MobileTabBar, MobileTasksTab Mofli squ
   assert.match(tabBarHtml, /m-tab-badge is-danger">2</);
   assert.match(tabBarHtml, /m-tab-dot is-warn/);
 
-  // 2. MobileTasksTab top horizontal living Mofli squad & external strip
+  // 2. MobileTasksTab: ZERO multi-partner squad strip wall; single Chief Mofli crown button in navbar + on-demand external chip
   const chief = {
     id: "agent:coordinator",
     name: "首席搭档",
@@ -2562,16 +2563,17 @@ test("Option A 3-tab mobile architecture: MobileTabBar, MobileTasksTab Mofli squ
     matters: [],
   };
 
-  // Strip hides completely when no active agents exist
+  // Navbar Chief button hides completely when no active agents exist
   const noAgentsHtml = renderToStaticMarkup(h(MobileTasksTab, {
     store: { ...baseStore, agents: [archived], agentsById: new Map([[archived.id, archived]]) },
     attentionCounts: "",
     onOpenMatter: () => {},
     onOpenNewTask: () => {},
   }));
-  assert.doesNotMatch(noAgentsHtml, /class="m-squad-strip"/, "squad strip must not render without active agents");
+  assert.doesNotMatch(noAgentsHtml, /m-nav-chief-btn/, "Chief crown button must not render without active agents");
+  assert.doesNotMatch(noAgentsHtml, /m-squad-strip/, "multi-partner squad strip must never render");
 
-  // Strip pins Chief first, marks busy specialist, shows unread external pill and legacy archive pill
+  // Tasks tab renders single Chief Mofli crown button in navbar (no flat specialist peer row!), legacy dot, and compact external inbox chip
   const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, {
     store: baseStore,
     attentionCounts: "",
@@ -2580,56 +2582,118 @@ test("Option A 3-tab mobile architecture: MobileTabBar, MobileTasksTab Mofli squ
     onOpenChat: () => {},
     onOpenExternalChannels: () => {},
   }));
-  assert.match(tasksHtml, /class="m-squad-strip"/);
-  const chiefIdx = tasksHtml.indexOf("首席搭档");
-  const coderIdx = tasksHtml.indexOf("研发专家");
-  assert.ok(chiefIdx !== -1 && coderIdx !== -1 && chiefIdx < coderIdx, "Chief of Staff must be pinned first in squad strip");
-  assert.match(tasksHtml, /m-squad-avatar-chip is-chief" data-chief="true"/);
-  assert.match(tasksHtml, /m-squad-avatar-chip is-busy" data-busy="true"/);
+  assert.doesNotMatch(tasksHtml, /m-squad-strip|m-squad-avatar-chip/, "horizontal multi-partner squad wall must be removed from Tasks tab");
+  assert.doesNotMatch(tasksHtml, /研发专家/, "specialists must stay inside the Chief command drawer, not flat above tasks");
   assert.doesNotMatch(tasksHtml, /已归档伙伴/);
-  assert.match(tasksHtml, /class="m-squad-ext-pill is-unread" data-unread="true"/);
-  assert.match(tasksHtml, /外部消息/);
-  assert.match(tasksHtml, /class="m-squad-legacy-pill"[^>]*><span>历史私聊 \(1\)<\/span><span class="m-unread-dot"/);
+  assert.match(tasksHtml, /class="m-nav-chief-btn is-squad-busy" data-squad-busy="true" data-legacy-pending="true"/);
+  assert.match(tasksHtml, /class="m-nav-chief-ring"><span class="pp-mofli-avatar" data-size="sm"[^>]*data-live="true"/);
+  assert.match(tasksHtml, /class="m-nav-chief-dot is-unread"/);
+  assert.match(tasksHtml, /class="m-ext-inbox-chip is-unread" data-unread="true"/);
+  assert.match(tasksHtml, /class="m-ext-inbox-label">外部消息</);
 
-  // Pending external approval elevates external pill to warn badge count; zero external channels hides pill; archived legacy hides pill
-  const warnStore = {
+  // When Chief itself is busy, navbar crown carries is-busy + data-busy="true"; pending external approvals elevate external chip to warn badge; 0 legacy hides dot
+  const chiefBusyWarnStore = {
     ...baseStore,
+    liveRuns: [{ id: "run-chief", channelId: "ch-c1", agentId: chief.id, phase: "answer", kind: "task", startedAt: 950 }],
+    activeRunCountsByAgent: { [chief.id]: 1 },
     pendingApprovals: [
       { id: "ap-ext-1", channelId: extFeishu.id, agentId: chief.id, actionKind: "external_send", title: "发消息", detail: {}, status: "pending", createdAt: 950 },
     ],
     legacyMigratableChannelIds: [],
   };
   const warnHtml = renderToStaticMarkup(h(MobileTasksTab, {
-    store: warnStore,
+    store: chiefBusyWarnStore,
     attentionCounts: "",
     onOpenMatter: () => {},
     onOpenNewTask: () => {},
   }));
-  assert.match(warnHtml, /class="m-squad-ext-pill is-warn"/);
-  assert.match(warnHtml, /class="m-squad-pill-badge is-warn">1</);
-  assert.doesNotMatch(warnHtml, /class="m-squad-legacy-pill"/, "legacy pill vanishes completely once archived");
+  assert.match(warnHtml, /class="m-nav-chief-btn is-busy" data-busy="true"/);
+  assert.doesNotMatch(warnHtml, /m-nav-chief-dot/, "legacy dot vanishes once legacy chats are migrated");
+  assert.match(warnHtml, /class="m-ext-inbox-chip is-warn"/);
+  assert.match(warnHtml, /class="m-ext-inbox-badge is-warn">1</);
 
+  // Zero external channels takes zero space (on-demand chip omitted completely)
   const noExtHtml = renderToStaticMarkup(h(MobileTasksTab, {
     store: { ...baseStore, channels: [] },
     attentionCounts: "",
     onOpenMatter: () => {},
     onOpenNewTask: () => {},
   }));
-  assert.doesNotMatch(noExtHtml, /m-squad-ext-pill/, "external messages capsule must not render when no external channels exist");
+  assert.doesNotMatch(noExtHtml, /m-ext-inbox-chip/, "external messages chip must not render when no external channels exist");
 
-  // 3. Partner Profile Sheet content shows bound external channels for this partner
+  // 3. MobileChiefCommandContent (首席指挥抽屉): Crown Chief section -> Primary CTA -> Subordinate Specialists -> Quiet Legacy row
+  const chiefRow = {
+    agent: chief,
+    externalChannels: [extFeishu],
+    lastActivityAt: 900,
+    pendingApprovalCount: 1,
+    activeTaskCount: 2,
+    engineSummary: "Claude Code · sonnet-4",
+    isChief: true,
+    hasUnread: true,
+    liveStatus: { isBusy: false, avatarScene: "idle" },
+  };
+  const specialistRow = {
+    agent: coder,
+    externalChannels: [],
+    lastActivityAt: 850,
+    pendingApprovalCount: 0,
+    activeTaskCount: 1,
+    engineSummary: "Codex",
+    isChief: false,
+    hasUnread: false,
+    liveStatus: { isBusy: true, badgeKind: "chat", badgeLabel: "推进中", avatarScene: "responding" },
+  };
+
+  const cmdWithSpecialistsHtml = renderToStaticMarkup(h(MobileChiefCommandContent, {
+    chief: chiefRow,
+    specialists: [specialistRow],
+    legacyLocalChannels: [legacyTopic],
+    workstationOnline: true,
+    pendingByChannel: new Map([[extFeishu.id, 1]]),
+    onStartTask: () => {},
+    onSelectSpecialist: () => {},
+    onOpenLegacyChats: () => {},
+    onOpenExternalChannel: () => {},
+  }));
+  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-sheet"/);
+  assert.match(cmdWithSpecialistsHtml, /class="pp-mofli-avatar" data-size="lg"[^>]*data-live="true"/);
+  assert.match(cmdWithSpecialistsHtml, /class="m-pill is-accent">首席搭档</);
+  assert.match(cmdWithSpecialistsHtml, /统筹规划与任务调度/);
+  assert.match(cmdWithSpecialistsHtml, /负责全局拆解与跟进/);
+  assert.match(cmdWithSpecialistsHtml, /Claude Code · sonnet-4/);
+  assert.match(cmdWithSpecialistsHtml, /工作区可写/);
+  assert.match(cmdWithSpecialistsHtml, /已绑定外部消息 \(1\)/);
+  assert.match(cmdWithSpecialistsHtml, /产品研发群/);
+  assert.match(cmdWithSpecialistsHtml, /向首席发起任务/);
+  assert.match(cmdWithSpecialistsHtml, /专精帮手 \(1\)/);
+  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-specialist-name">研发专家</);
+  assert.match(cmdWithSpecialistsHtml, /class="m-live-dot is-busy"/);
+  assert.match(cmdWithSpecialistsHtml, /Codex/);
+  assert.match(cmdWithSpecialistsHtml, /class="m-chief-cmd-dispatch-pill">派活</);
+  assert.match(cmdWithSpecialistsHtml, /历史私聊记录 \(1\)/);
+  assert.match(cmdWithSpecialistsHtml, /m-chief-cmd-legacy-row[\s\S]*m-unread-dot/);
+  // Unmistakable top-down hierarchy: Chief primary CTA appears BEFORE Subordinate Specialists, which appear BEFORE quiet Legacy row
+  const ctaIdx = cmdWithSpecialistsHtml.indexOf("向首席发起任务");
+  const specIdx = cmdWithSpecialistsHtml.indexOf("专精帮手 (1)");
+  const legacyIdx = cmdWithSpecialistsHtml.indexOf("历史私聊记录 (1)");
+  assert.ok(ctaIdx > 0 && specIdx > ctaIdx && legacyIdx > specIdx, "Chief CTA -> Specialists -> Legacy hierarchy must hold");
+
+  // Solo Chief (0 specialists, 0 legacy chats): calm 1-line note & zero legacy row
+  const cmdSoloHtml = renderToStaticMarkup(h(MobileChiefCommandContent, {
+    chief: { ...chiefRow, externalChannels: [] },
+    specialists: [],
+    legacyLocalChannels: [],
+    workstationOnline: true,
+    onStartTask: () => {},
+  }));
+  assert.match(cmdSoloHtml, /当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。/);
+  assert.doesNotMatch(cmdSoloHtml, /m-chief-cmd-legacy-row/, "legacy row must stay hidden when 0 legacy chats");
+  assert.doesNotMatch(cmdSoloHtml, /已绑定外部消息/);
+
+  // 4. Partner Profile Sheet content shows bound external channels for this partner
   const profileHtml = renderToStaticMarkup(h(MobilePartnerProfileContent, {
-    partner: {
-      agent: chief,
-      externalChannels: [extFeishu],
-      lastActivityAt: 900,
-      pendingApprovalCount: 1,
-      activeTaskCount: 2,
-      engineSummary: "Claude Code · sonnet-4",
-      isChief: true,
-      hasUnread: true,
-      liveStatus: { isBusy: false, avatarScene: "idle" },
-    },
+    partner: chiefRow,
     pendingByChannel: new Map([[extFeishu.id, 1]]),
     onOpenExternalChannel: () => {},
   }));
@@ -2640,9 +2704,9 @@ test("Option A 3-tab mobile architecture: MobileTabBar, MobileTasksTab Mofli squ
   assert.match(profileHtml, /1 待审批/);
   assert.match(profileHtml, /工作区可写/);
 
-  // 4. Dedicated pushed MobileExternalChannelsPage (<=5 channels hides search; >5 channels shows search)
+  // 5. Dedicated pushed MobileExternalChannelsPage (<=5 channels hides search; >5 channels shows search)
   const extPageHtml = renderToStaticMarkup(h(MobileExternalChannelsPage, {
-    store: warnStore,
+    store: chiefBusyWarnStore,
     backLabel: "任务",
     onBack: () => {},
     onOpenChat: () => {},
