@@ -54,6 +54,15 @@ test("list refreshes on any channel while chat and task details ignore other cha
   }
   assert.ok(affectsMobileView(task, { matterIds: ["selected"], channelIds: ["other"] }));
   assert.equal(affectsMobileView(task, { matterIds: ["other"], channelIds: ["qa"] }), false);
+
+  // External channels page reads from workspace store while pushed external chat scopes to its channelId
+  const extChat = { kind: "chat", channelId: "ext:feishu:grp_1" };
+  assert.ok(affectsMobileView(list, { channelId: "ext:feishu:grp_1" }));
+  assert.ok(affectsMobileView(list, { channelIds: ["ext:wecom:dm_1"] }));
+  assert.ok(affectsMobileView(extChat, { channelId: "ext:feishu:grp_1" }));
+  assert.ok(affectsMobileView(extChat, { changedTypes: ["reconnect"] }));
+  assert.equal(affectsMobileView(extChat, { channelId: "ext:wecom:dm_1" }), false);
+  assert.equal(affectsMobileView(extChat, { matterIds: ["m-1"] }), false);
 });
 
 test("a burst during a slow read yields one serial trailing read including the final update", async t => {

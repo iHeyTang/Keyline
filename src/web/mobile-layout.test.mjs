@@ -42,6 +42,7 @@ import {
   mergePendingApprovals,
   mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
+  normalizeMobileRootTab,
   resolveAgentAvatarEmoji,
   sanitizeExternalHref,
 } from "./mobile/mobile-helpers.ts";
@@ -86,6 +87,31 @@ test("mobile Me keeps personal sharing and usage accessible and restores old tea
       renderToStaticMarkup(createElement(Page));
       assert.deepEqual(navigation.location.pages, [{ kind: "teams", teamId: "lab", key: "saved" }]);
     }
+    // Option A 3-tab navigation: legacy restored tab === "partners" normalizes cleanly to "tasks"
+    // and supports pushing the dedicated external-channels page.
+    assert.equal(normalizeMobileRootTab("partners"), "tasks");
+    assert.equal(normalizeMobileRootTab("approvals"), "approvals");
+    assert.equal(normalizeMobileRootTab("me"), "me");
+    assert.equal(normalizeMobileRootTab("unknown", "tasks"), "tasks");
+    history.state = {
+      keylineMobile: {
+        accountId: "alice",
+        tab: "partners",
+        pages: [{ kind: "chat", target: { channelId: "ext:feishu:g1", title: "群" }, key: "c1" }],
+        picker: null,
+        rootScrollY: 12,
+      },
+    };
+    renderToStaticMarkup(createElement(Page));
+    assert.equal(navigation.location.tab, "tasks");
+    assert.equal(navigation.location.pages[0]?.kind, "chat");
+
+    history.state = { keylineMobile: { accountId: "alice", tab: "tasks", pages: [], picker: null, rootScrollY: 0 } };
+    renderToStaticMarkup(createElement(Page));
+    navigation.pushPage({ kind: "external-channels" });
+    renderToStaticMarkup(createElement(Page));
+    assert.equal(navigation.location.tab, "tasks");
+    assert.equal(navigation.location.pages[0]?.kind, "external-channels");
   } finally {
     if (saved === undefined) delete globalThis.window;
     else globalThis.window = saved;
@@ -780,33 +806,57 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   const liveDocksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileLiveDocks.tsx"), "utf8");
   const overviewSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterOverview.tsx"), "utf8");
   const tasksTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
+  const profileSheetSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnerProfileSheet.tsx"), "utf8");
+  const externalPageSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExternalChannelsPage.tsx"), "utf8");
   const draftSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-draft.ts"), "utf8");
   assert.match(primitivesSrc, /mobileSheetStack/);
   assert.match(primitivesSrc, /m-sheet-subtitle/);
   assert.match(primitivesSrc, /handleHeadTouchStart/);
+  assert.match(primitivesSrc, /ExternalPlatformIcon/);
+  assert.doesNotMatch(primitivesSrc, /id:\s*"partners"/, "MobileTabBar must be 3 tabs (tasks · approvals · me) without a partners root tab");
   assert.match(execTraceSrc, /presentation = "sheet"/);
   assert.match(execTraceSrc, /MobileBottomSheet/);
   assert.match(liveDocksSrc, /MobileBottomSheet/);
   assert.match(overviewSrc, /MobileBottomSheet/);
   assert.match(tasksTabSrc, /automatedSheetOpen/);
+  assert.match(tasksTabSrc, /m-squad-strip/);
+  assert.match(tasksTabSrc, /m-squad-avatar-chip/);
+  assert.match(tasksTabSrc, /m-squad-ext-pill/);
+  assert.match(tasksTabSrc, /m-squad-legacy-pill/);
+  assert.match(tasksTabSrc, /inert=\{anySheetOpen\}/);
+  assert.match(tasksTabSrc, /MobilePartnerProfileSheet/);
+  assert.match(tasksTabSrc, /MobileLegacyChatsSheet/);
+  assert.match(profileSheetSrc, /归档历史私聊至任务/);
+  assert.match(profileSheetSrc, /设为首席搭档/);
+  assert.match(profileSheetSrc, /用 TA 发起任务/);
+  assert.match(profileSheetSrc, /已绑定外部消息/);
+  assert.match(profileSheetSrc, /ExternalPlatformIcon/);
+  assert.match(externalPageSrc, /ExternalPlatformIcon/);
+  assert.match(externalPageSrc, /formatExternalChannelBadge/);
+  assert.match(externalPageSrc, /打开外部对话/);
+  assert.match(externalPageSrc, /转为任务/);
+  assert.match(externalPageSrc, /allExternalChannels\.length > 5/);
+  assert.match(externalPageSrc, /inert=\{anySheetOpen\}/);
   assert.match(detailSrc, /presentation="inline"/);
   assert.match(collabRowSrc, /presentation="inline"/);
   assert.match(collabRowSrc, /pendingDecisions/);
   assert.match(reviewCtrlSrc, /busyAction/);
   assert.match(draftSrc, /hasDraftContent/);
   assert.match(mobileAppSrc, /lastPrefilledText/);
+  assert.match(mobileAppSrc, /kind:\s*"external-channels"/);
+  assert.match(mobileAppSrc, /MobileExternalChannelsPage/);
+  assert.match(mobileAppSrc, /onOpenExternalChannels=\{handleOpenExternalChannels\}/);
+  assert.doesNotMatch(mobileAppSrc, /activeTab === "partners"/, "MobileWorkbenchApp must remove the partners root tab view");
   assert.doesNotMatch(mobileCss, /@container m-trace-header/, "execution trace summary label must never vanish via narrow container query");
 
   assert.match(partnersSrc, /m-partner-hero/);
   assert.match(partnersSrc, /m-specialist-grid/);
   assert.match(partnersSrc, /外部消息/);
-  assert.match(partnersSrc, /归档历史私聊至任务/);
   assert.match(partnersSrc, /首席搭档/);
   assert.match(partnersSrc, /转为任务/);
   assert.doesNotMatch(partnersSrc, /总管家/);
   assert.doesNotMatch(partnersSrc, /独立对话 \(/);
   assert.doesNotMatch(newTaskSrc, /总管家/);
-  assert.match(mobileAppSrc, /isLegacyLocalChannel\(ch,\s*store\.legacyMigratableChannelIds\)/);
 
   // MobileMatterDetail decomposition + inert + 2 intentional verify entry points + active-matter guard
   assert.match(detailSrc, /verifySheetOpen/);
@@ -831,7 +881,13 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(newTaskSrc, /findChiefOfStaffAgent/);
   assert.match(newTaskSrc, /m-partner-quick-rail/);
 
-  // Mobile CSS opaque & >= 44px touch targets
+  // Mobile CSS opaque & >= 44px touch targets + 3-tab grid + Mofli squad strip
+  assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(mobileCss, /\.m-squad-strip\s*\{/);
+  assert.match(mobileCss, /\.m-squad-avatar-chip\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-squad-ext-pill\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-squad-legacy-pill\s*\{[^}]*min-height:\s*44px/);
+  assert.match(mobileCss, /\.m-ext-platform-icon\s*\{/);
   assert.match(mobileCss, /\.m-partner-hero\s*\{/);
   assert.match(mobileCss, /\.m-specialist-grid\s*\{/);
   assert.match(mobileCss, /\.m-review-verdict-box\s*\{/);
@@ -864,7 +920,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   // Desktop P0-4 grid layout, P1-2 partnerHubView guards, P1-3 no direct-chat creation on memory/create, P2-2 set Chief
   assert.match(workspaceWinSrc, /data-partner-hub=\{showingPartnerHub \|\| undefined\}/);
   assert.match(workspaceWinSrc, /partnerHubView !== "hub"/);
-  assert.match(workspaceWinSrc, /initialSection:\s*"workspace"/);
+  assert.match(workspaceWinSrc, /(?:initialSection:\s*"workspace"|openPartnerStudio\()/);
   assert.match(squadHubSrc, /设为首席搭档/);
   assert.match(reviewCardsSrc, /role="radio"/);
   assert.match(reviewCardsSrc, /aria-checked=/);

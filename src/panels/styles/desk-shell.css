@@ -1063,20 +1063,121 @@
   gap: 2px;
 }
 
-.pp-sidebar-projects {
+.pp-sidebar-sections-scroll {
   flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.pp-sidebar-sections-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.pp-sidebar-partners {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--pp-hairline);
+}
+
+.pp-sidebar-partner-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pp-partner-nav-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  border-radius: 8px;
+}
+
+.pp-partner-nav-item {
+  height: 30px;
+  gap: 8px;
+  padding: 0 8px;
+}
+
+.pp-partner-nav-item .pp-mofli-avatar[data-size="xs"] {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+}
+
+.pp-partner-nav-wrap:hover .pp-partner-nav-item,
+.pp-partner-nav-wrap:focus-within .pp-partner-nav-item {
+  padding-right: 26px;
+}
+
+.pp-partner-chief-mark {
+  flex: none;
+  margin-left: auto;
+  font-size: 10.5px;
+  font-weight: var(--keyline-font-weight-regular);
+  color: var(--pp-ink-faint);
+  letter-spacing: 0.01em;
+  line-height: 1;
+}
+
+.pp-partner-nav-trailing {
+  transition: opacity 110ms ease;
+}
+
+.pp-partner-nav-wrap:hover .pp-partner-nav-trailing,
+.pp-partner-nav-wrap:focus-within .pp-partner-nav-trailing {
+  opacity: 0;
+}
+
+.pp-partner-nav-quick {
+  appearance: none;
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--pp-ink-faint);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 110ms ease, background-color 110ms ease, color 110ms ease;
+}
+
+.pp-partner-nav-wrap:hover .pp-partner-nav-quick,
+.pp-partner-nav-quick:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.pp-partner-nav-quick:hover {
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-sidebar-projects {
+  flex: none;
   min-height: 0;
   display: flex;
   flex-direction: column;
   gap: 4px;
   padding-top: 8px;
   border-top: 1px solid var(--pp-hairline);
-  overflow-y: auto;
-  scrollbar-width: none;
-}
-
-.pp-sidebar-projects::-webkit-scrollbar {
-  display: none;
 }
 
 .pp-sidebar-section-head {

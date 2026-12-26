@@ -1,5 +1,6 @@
 import { ScheduleRevision } from "./ScheduleRevision";
-import { PartnerSquadHub, isChiefPartner } from "./PartnerSquadHub";
+import { PartnerSquadHub, type PartnerStudioRouteRequest } from "./PartnerSquadHub";
+import { findChiefOfStaffAgent } from "../shared/partner-squad";
 import type { MemoryScopeFilter } from "./PartnerMemoryPanel";
 import { isLegacyMigratableChannel } from "../shared/matter-review-learning";
 import "./styles/unified-workstation-v2.css";
@@ -133,7 +134,7 @@ import {
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
 import type { SettingsLocation } from "../settings/settings-navigation";
-import { PartnerSettingsView, type PartnerSavePayload } from "./PartnerSettingsView";
+import { PartnerSettingsView, type PartnerSavePayload, type PartnerSettingSectionId } from "./PartnerSettingsView";
 import { MatterXrayView, type MatterCompanionToolRequest } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
 import { PartnerAvatar } from "./PartnerAvatar";
@@ -536,6 +537,8 @@ export function AgentWorkspaceWindow({
   const [updateBannerBusy, setUpdateBannerBusy] = useState<"drain" | "apply" | "dismiss" | null>(null);
   const openTasksNavRef = useRef<() => void>(() => {});
   const openAutomationsNavRef = useRef<(opts?: { ruleKey?: string | null; viewMode?: AutomationStageViewMode }) => void>(() => {});
+  const openExternalMessagesNavRef = useRef<() => void>(() => {});
+  const hasExternalChannelsRef = useRef<boolean>(false);
   const [projectModal, setProjectModal] = useState<{ mode: "create"; assignMatterId?: string } | { mode: "edit"; project: TaskProject } | null>(null);
   const [xrayMatterId, setXrayMatterId] = useState<string | null>(null);
   const activeOrgId = bundle?.activeOrgId ?? null;
@@ -998,6 +1001,9 @@ export function AgentWorkspaceWindow({
   const [pendingOwnerChange, setPendingOwnerChange] = useState<MatterSummary | null>(null);
   const [deletingMatter, setDeletingMatter] = useState(false);
   const [partnerHubView, setPartnerHubView] = useState<"hub" | "external_chat">("hub");
+  const [selectedStudioAgentId, setSelectedStudioAgentId] = useState<string>(() => initialAgentId || "");
+  const [studioRouteRequest, setStudioRouteRequest] = useState<PartnerStudioRouteRequest | null>(null);
+  const [studioSkills, setStudioSkills] = useState<ScopedSkillSummary[]>([]);
   const partnerListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.partnerRailOpen",
   });
@@ -1994,22 +2000,22 @@ export function AgentWorkspaceWindow({
       } else if (key === "1") {
         openTasksNavRef.current();
       } else if (key === "2") {
-        setSection("chat");
-      } else if (key === "3") {
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setToolsRailRevealSeq((n) => n + 1);
         setSection("tools");
-      } else if (key === "4") {
+      } else if (key === "3") {
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("browser");
-      } else if (key === "5") {
+      } else if (key === "4") {
         openAutomationsNavRef.current();
-      } else if (key === "6") {
+      } else if (key === "5") {
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("marketplace");
+      } else if (key === "6" && hasExternalChannelsRef.current) {
+        openExternalMessagesNavRef.current();
       }
     }).then((fn) => {
       if (mounted) unlistenShortcut = fn;
@@ -2752,6 +2758,14 @@ export function AgentWorkspaceWindow({
       let resolvedChannelId = target.channelId;
       if (!resolvedChannelId && target.agentId) {
         const ag = bundle.agents.find((a) => a.id === target.agentId);
+        if (ag && !target.approvalId && !draftText.trim() && incomingAttachments.length === 0) {
+          setSelectedStudioAgentId(ag.id);
+          setStudioRouteRequest({ tab: "overview", nonce: Date.now() });
+          setPartnerConfigMode(null);
+          setPartnerHubView("hub");
+          setSection("chat");
+          return;
+        }
         if (ag) resolvedChannelId = await ensureDirectChannel(ag);
       }
       if (resolvedChannelId) {
@@ -2906,12 +2920,8 @@ export function AgentWorkspaceWindow({
         setDocSidebarVisible(true);
         return;
       case "config":
-        if (toolChatId) {
-          setChannelId(toolChatId);
-          setSection("chat");
-        }
         if (primaryAgent) {
-          setPartnerConfigMode({ mode: "edit", agentId: primaryAgent.id });
+          openPartnerStudio(primaryAgent.id, { tab: "settings", settingsSection: "general" });
         }
         return;
       default:
@@ -3979,26 +3989,21 @@ export function AgentWorkspaceWindow({
           setError(tr("未找到伙伴「{id}」。", "Partner \"{id}\" not found.", { id: internal.id }));
           return;
         }
-        setSection("chat");
         if (internal.view === "config") {
-          setPartnerConfigMode({ mode: "edit", agentId: targetAgent.id });
-          void ensureDirectChannel(targetAgent).catch((failure) => setError(errorText(failure)));
-        } else {
+          setSelectedStudioAgentId(targetAgent.id);
+          setStudioRouteRequest({ tab: "settings", settingsSection: "general", nonce: Date.now() });
           setPartnerConfigMode(null);
-          setPartnerHubView("external_chat");
-          const prefill = internal.prefill;
-          void ensureDirectChannel(targetAgent)
-            .then((targetChId) => {
-              if (prefill) {
-                updateChatDraftForChannel(targetChId, (prev) => ({
-                  ...prev,
-                  requestId: crypto.randomUUID(),
-                  text: prefill,
-                }));
-              }
-              requestAnimationFrame(() => composerRef.current?.focus());
-            })
-            .catch((failure) => setError(errorText(failure)));
+          setPartnerHubView("hub");
+          setSection("chat");
+        } else if (internal.prefill) {
+          setSection("tasks");
+          openNewTaskModal(targetAgent.id, internal.prefill, undefined, { preserveExistingDraft: true });
+        } else {
+          setSelectedStudioAgentId(targetAgent.id);
+          setStudioRouteRequest({ tab: "overview", nonce: Date.now() });
+          setPartnerConfigMode(null);
+          setPartnerHubView("hub");
+          setSection("chat");
         }
         return;
       }
@@ -5737,6 +5742,7 @@ export function AgentWorkspaceWindow({
   const handleArchiveAgent = async (agentId: string) => {
     try {
       await workspaceRpc("agent_archive", { id: agentId, archived: true });
+      setSelectedStudioAgentId((prev) => (prev === agentId ? "" : prev));
       const next = await loadBundle();
       if (next && currentChannel?.primaryAgentId === agentId) {
         const fallbackCh = resolveActiveDirectChannel(next.channels, "", next.agents);
@@ -6343,10 +6349,53 @@ export function AgentWorkspaceWindow({
     () => selectExternalChannels(bundle?.channels ?? [], agentsById, ""),
     [bundle?.channels, agentsById],
   );
+  hasExternalChannelsRef.current = allExternalChannels.length > 0;
+  const chiefAgent = useMemo(
+    () => findChiefOfStaffAgent(activeAgents, bundle?.secretaryAgentId),
+    [activeAgents, bundle?.secretaryAgentId],
+  );
+  const sidebarRosterAgents = useMemo(() => {
+    if (!chiefAgent) return directChatAgents;
+    return [chiefAgent, ...directChatAgents.filter((ag) => ag.id !== chiefAgent.id)];
+  }, [chiefAgent, directChatAgents]);
+  const selectedStudioAgent = useMemo(() => {
+    if (activeAgents.length === 0) return undefined;
+    if (selectedStudioAgentId) {
+      const found = activeAgents.find((a) => a.id === selectedStudioAgentId);
+      if (found) return found;
+    }
+    return chiefAgent ?? activeAgents[0];
+  }, [activeAgents, chiefAgent, selectedStudioAgentId]);
+  const connectorPlatformIconsByKey = useMemo(() => {
+    const map = new Map<string, string | undefined>();
+    for (const [key, meta] of connectorPlatformsByKey) {
+      map.set(key, meta?.iconDataUrl);
+    }
+    return map;
+  }, [connectorPlatformsByKey]);
+  const externalChannelIdSet = useMemo(
+    () => new Set(allExternalChannels.map((ch) => ch.id)),
+    [allExternalChannels],
+  );
+  const hasExternalUnread = useMemo(
+    () => allExternalChannels.some((ch) => Boolean(ch.lastReplyAt && ch.lastReplyAt > (ch.lastViewedAt ?? 0))),
+    [allExternalChannels],
+  );
   const activePartnerExternalChannels = useMemo(
     () => (primaryAgent ? allExternalChannels.filter((ch) => ch.primaryAgentId === primaryAgent.id) : []),
     [primaryAgent, allExternalChannels],
   );
+
+  useEffect(() => {
+    if (section !== "chat" || partnerHubView !== "hub" || partnerConfigMode !== null) return;
+    let active = true;
+    void workspaceRpc<ScopedSkillSummary[]>("skills_list")
+      .then((rows) => {
+        if (active && Array.isArray(rows)) setStudioSkills(rows);
+      })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [section, partnerHubView, partnerConfigMode, activeOrgId, selectedStudioAgent?.id]);
 
   useEffect(() => {
     setExtSwitcherOpen(false);
@@ -7126,6 +7175,34 @@ export function AgentWorkspaceWindow({
   }, [setSection]);
   openAutomationsNavRef.current = openAutomationsNav;
 
+  const openPartnerStudio = useCallback((
+    agentId?: string,
+    opts?: { tab?: "overview" | "memory" | "settings"; settingsSection?: PartnerSettingSectionId },
+  ) => {
+    if (agentId) setSelectedStudioAgentId(agentId);
+    setStudioRouteRequest({
+      tab: opts?.tab ?? "overview",
+      ...(opts?.settingsSection ? { settingsSection: opts.settingsSection } : {}),
+      nonce: Date.now(),
+    });
+    setPartnerConfigMode(null);
+    setPartnerHubView("hub");
+    setXrayMatterId(null);
+    setSection("chat");
+  }, [setSection]);
+
+  const openExternalMessagesNav = useCallback(() => {
+    setXrayMatterId(null);
+    setPartnerConfigMode(null);
+    const firstExt = allExternalChannels[0];
+    if (firstExt && (!currentChannel || !isExternalChannel(currentChannel))) {
+      setChannelId(firstExt.id);
+    }
+    setPartnerHubView("external_chat");
+    setSection("chat");
+  }, [allExternalChannels, currentChannel, setChannelId, setSection]);
+  openExternalMessagesNavRef.current = openExternalMessagesNav;
+
   const openTasksNav = useCallback(() => {
     setTasksRailRevealSeq((n) => n + 1);
     setTaskProjectFilter("all");
@@ -7206,8 +7283,7 @@ export function AgentWorkspaceWindow({
     }
     const navigate = (current: WorkspaceBundle | null) => {
       if (kind === "partner" && current?.agents.some(agent => agent.id === id && !agent.archived)) {
-        setPartnerConfigMode({ mode: "edit", agentId: id });
-        setSection("chat");
+        openPartnerStudio(id, { tab: "settings", settingsSection: "general" });
         return;
       }
       if (kind === "tool" && current?.tools?.some(tool => tool.id === id)) {
@@ -7306,10 +7382,7 @@ export function AgentWorkspaceWindow({
     if (kind === "partner") {
       const agent = current?.agents.find(a => a.id === id && !a.archived);
       if (agent) {
-        setSection("chat");
-        setPartnerConfigMode(null);
-        setPartnerHubView("external_chat");
-        await ensureDirectChannel(agent);
+        openPartnerStudio(agent.id, { tab: "overview" });
         return;
       }
     } else if (kind === "tool") {
@@ -7475,26 +7548,24 @@ export function AgentWorkspaceWindow({
         openTasksNav();
       } else if (key === "2") {
         event.preventDefault();
-        setPartnerConfigMode(null);
-        setPartnerHubView("hub");
-        setSection("chat");
-      } else if (key === "3") {
-        event.preventDefault();
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setToolsRailRevealSeq((n) => n + 1);
         setSection("tools");
-      } else if (key === "4") {
+      } else if (key === "3") {
         event.preventDefault();
         openBrowserNav();
-      } else if (key === "5") {
+      } else if (key === "4") {
         event.preventDefault();
         openAutomationsNav();
-      } else if (key === "6") {
+      } else if (key === "5") {
         event.preventDefault();
         setXrayMatterId(null);
         setPartnerConfigMode(null);
         setSection("marketplace");
+      } else if (key === "6" && allExternalChannels.length > 0) {
+        event.preventDefault();
+        openExternalMessagesNav();
       } else if (key === "k") {
         event.preventDefault();
         setCommandPaletteOpen((open) => !open);
@@ -7505,7 +7576,7 @@ export function AgentWorkspaceWindow({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
+  }, [modal, openTeams, openTasksNav, openBrowserNav, openAutomationsNav, openExternalMessagesNav, allExternalChannels.length, isWorkspaceLoading, showFirstAgentOnboarding, showOrgOnboarding, setSection]);
 
   const macShortcut = navigator.platform.toLowerCase().includes("mac") ? "⌘" : "Ctrl+";
 
@@ -7525,10 +7596,7 @@ export function AgentWorkspaceWindow({
 
   const handleExploreAction = (stepId: WorkspaceExploreStepId) => {
     if (stepId === "partner_chat") {
-      setPartnerConfigMode(null);
-      setPartnerHubView("external_chat");
-      setSection("chat");
-      requestAnimationFrame(() => composerRef.current?.focus({ preventScroll: true }));
+      openPartnerStudio(selectedStudioAgent?.id, { tab: "overview" });
     } else if (stepId === "tools_try") {
       setXrayMatterId(null);
       setPartnerConfigMode(null);
@@ -8111,38 +8179,8 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              data-tour-target="partners"
-              title={partnersNavActivity.tooltipSuffix
-                ? tr("伙伴 · {suffix} ({shortcut}2)", "Partners · {suffix} ({shortcut}2)", { suffix: partnersNavActivity.tooltipSuffix, shortcut: macShortcut })
-                : tr("伙伴 ({shortcut}2)", "Partners ({shortcut}2)", { shortcut: macShortcut })}
-              aria-current={!showFirstAgentOnboarding && section === "chat" ? "page" : undefined}
-              disabled={activeAgents.length === 0}
-              onClick={() => {
-                setPartnerConfigMode(null);
-                setPartnerHubView("hub");
-                setSection("chat");
-              }}
-            >
-              <NavIcon kind="chat" />
-              <span className="pp-nav-label">{tr("伙伴", "Partners")}</span>
-              {partnersNavActivity.pendingApprovals > 0 ? (
-                <span className="pp-tab-badge" data-tone="warn">
-                  {partnersNavActivity.pendingApprovals}
-                </span>
-              ) : partnersNavActivity.status === "running" ? (
-                <span
-                  className="pp-nav-live-dot"
-                  data-status="running"
-                  aria-label={partnersNavActivity.tooltipSuffix}
-                />
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              className="pp-nav-item"
               data-tour-target="tools"
-              title={tr("工具 ({shortcut}3)", "Tools ({shortcut}3)", { shortcut: macShortcut })}
+              title={tr("工具 ({shortcut}2)", "Tools ({shortcut}2)", { shortcut: macShortcut })}
               aria-current={section === "tools" ? "page" : undefined}
               onClick={() => {
                 setXrayMatterId(null);
@@ -8159,7 +8197,7 @@ export function AgentWorkspaceWindow({
               type="button"
               className="pp-nav-item"
               data-tour-target="browser"
-              title={tr("浏览器 ({shortcut}4)", "Browser ({shortcut}4)", { shortcut: macShortcut })}
+              title={tr("浏览器 ({shortcut}3)", "Browser ({shortcut}3)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "browser" ? "page" : undefined}
               onClick={() => openBrowserNav()}
             >
@@ -8176,8 +8214,8 @@ export function AgentWorkspaceWindow({
               type="button"
               className="pp-nav-item"
               title={automationsNavActivity.tooltipSuffix
-                ? tr("自动化 · {suffix} ({shortcut}5)", "Automations · {suffix} ({shortcut}5)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
-                : tr("自动化 ({shortcut}5)", "Automations ({shortcut}5)", { shortcut: macShortcut })}
+                ? tr("自动化 · {suffix} ({shortcut}4)", "Automations · {suffix} ({shortcut}4)", { suffix: automationsNavActivity.tooltipSuffix, shortcut: macShortcut })
+                : tr("自动化 ({shortcut}4)", "Automations ({shortcut}4)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "automations" ? "page" : undefined}
               disabled={activeAgents.length === 0 && !canReviewSchedules}
               onClick={() => openAutomationsNav()}
@@ -8204,17 +8242,159 @@ export function AgentWorkspaceWindow({
             <button
               type="button"
               className="pp-nav-item"
-              title={tr("模板广场 ({shortcut}6)", "Template Marketplace ({shortcut}6)", { shortcut: macShortcut })}
+              title={tr("模板广场 ({shortcut}5)", "Template Marketplace ({shortcut}5)", { shortcut: macShortcut })}
               aria-current={!showFirstAgentOnboarding && section === "marketplace" ? "page" : undefined}
               onClick={() => openMarketplace()}
             >
               <NavIcon kind="marketplace" />
               <span className="pp-nav-label">{tr("广场", "Marketplace")}</span>
             </button>
+
+            {allExternalChannels.length > 0 && (() => {
+              const hasExternalRunning = effectiveLiveRuns.some(
+                (r) => r.kind === "chat" && externalChannelIdSet.has(r.channelId),
+              ) || partnersNavActivity.status === "running";
+              return (
+                <button
+                  type="button"
+                  className="pp-nav-item"
+                  title={partnersNavActivity.tooltipSuffix
+                    ? tr("外部消息 · {suffix} ({shortcut}6)", "External · {suffix} ({shortcut}6)", { suffix: partnersNavActivity.tooltipSuffix, shortcut: macShortcut })
+                    : tr("外部消息 ({shortcut}6)", "External ({shortcut}6)", { shortcut: macShortcut })}
+                  aria-current={
+                    !showFirstAgentOnboarding
+                    && section === "chat"
+                    && partnerHubView === "external_chat"
+                    && !partnerConfigMode
+                      ? "page"
+                      : undefined
+                  }
+                  onClick={openExternalMessagesNav}
+                >
+                  <NavIcon kind="chat" />
+                  <span className="pp-nav-label">{tr("外部消息", "External")}</span>
+                  {partnersNavActivity.pendingApprovals > 0 ? (
+                    <span className="pp-tab-badge" data-tone="warn">
+                      {partnersNavActivity.pendingApprovals}
+                    </span>
+                  ) : hasExternalRunning ? (
+                    <span
+                      className="pp-nav-live-dot"
+                      data-status="running"
+                      aria-label={partnersNavActivity.tooltipSuffix || tr("运行中", "Running")}
+                    />
+                  ) : hasExternalUnread ? (
+                    <span
+                      className="pp-nav-live-dot"
+                      data-status="unread"
+                      aria-label={tr("有新消息", "New messages")}
+                    />
+                  ) : null}
+                </button>
+              );
+            })()}
           </div>
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
-            <div className="pp-sidebar-projects" data-tour-target="projects" aria-label={tr("项目空间", "Project Spaces")}>
+            <div className="pp-sidebar-sections-scroll">
+              <div className="pp-sidebar-partners" data-tour-target="partners" aria-label={tr("伙伴", "Partners")}>
+                <div className="pp-sidebar-section-head">
+                  <span className="pp-sidebar-section-title">{tr("伙伴", "Partners")}</span>
+                  <Tooltip content={tr("添加专精伙伴", "Add Specialist Partner")} placement="down" renderAnchor={(props) => (
+                    <button
+                      {...props}
+                      type="button"
+                      className="pp-sidebar-section-add"
+                      aria-label={tr("添加专精伙伴", "Add Specialist Partner")}
+                      onClick={openCreatePartner}
+                    >
+                      +
+                    </button>
+                  )} />
+                </div>
+
+                <div className="pp-sidebar-partner-list">
+                  {sidebarRosterAgents.map((ag) => {
+                    const agentExts = externalChannelsByAgentId.get(ag.id) ?? [];
+                    let extPendingApprovals = 0;
+                    for (const ch of agentExts) {
+                      extPendingApprovals += pendingChatApprovalsByChannel.get(ch.id) ?? 0;
+                    }
+                    const live = resolvePartnerRowLiveStatus({
+                      agentId: ag.id,
+                      collapsedExternalChannelIds: agentExts.map((ch) => ch.id),
+                      liveRuns: effectiveLiveRuns,
+                      activeAsyncCommands: effectiveActiveAsyncCommands,
+                      fallbackActiveCount: effectiveActiveRunCounts.byAgent[ag.id] ?? 0,
+                      pendingApprovalCount: extPendingApprovals,
+                    });
+                    const isChief = chiefAgent?.id === ag.id;
+                    const isCreatingPartner = partnerConfigMode?.mode === "create";
+                    const isSelected = (
+                      !showFirstAgentOnboarding
+                      && section === "chat"
+                      && partnerHubView === "hub"
+                      && !isCreatingPartner
+                      && selectedStudioAgent?.id === ag.id
+                    );
+                    return (
+                      <div
+                        key={ag.id}
+                        className="pp-partner-nav-wrap"
+                        data-selected={isSelected || undefined}
+                      >
+                        <button
+                          type="button"
+                          className="pp-nav-item pp-partner-nav-item"
+                          aria-current={isSelected ? "page" : undefined}
+                          title={ag.description || ag.roleTitle || ag.name}
+                          onClick={() => openPartnerStudio(ag.id, { tab: "overview" })}
+                        >
+                          <PartnerAvatar
+                            agent={ag}
+                            size="xs"
+                            animated={live.isBusy}
+                            scene={live.avatarScene}
+                          />
+                          <span className="pp-nav-label">{ag.name}</span>
+                          {extPendingApprovals > 0 ? (
+                            <span className="pp-tab-badge pp-partner-nav-trailing" data-tone="warn">
+                              {extPendingApprovals}
+                            </span>
+                          ) : live.isBusy ? (
+                            <span
+                              className="pp-nav-live-dot pp-partner-nav-trailing"
+                              data-status="running"
+                              aria-label={live.badgeLabel || tr("工作中", "Working")}
+                            />
+                          ) : isChief ? (
+                            <span className="pp-partner-chief-mark pp-partner-nav-trailing">
+                              {tr("首席", "Chief")}
+                            </span>
+                          ) : null}
+                        </button>
+                        <button
+                          type="button"
+                          className="pp-partner-nav-quick"
+                          title={tr("用 {name} 发起任务", "New task with {name}", { name: ag.name })}
+                          aria-label={tr("用 {name} 发起任务", "New task with {name}", { name: ag.name })}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSection("tasks");
+                            openNewTaskModal(ag.id);
+                          }}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" aria-hidden="true">
+                            <path d="M8 3.2v9.6M3.2 8h9.6" />
+                          </svg>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pp-sidebar-projects" data-tour-target="projects" aria-label={tr("项目空间", "Project Spaces")}>
               <div className="pp-sidebar-section-head">
                 <span className="pp-sidebar-section-title">{tr("项目", "Projects")}</span>
                 <Tooltip content={tr("新建项目（隔离目录、AGENTS.md 与 Wiki）", "New Project (isolated directory, AGENTS.md & Wiki)")} placement="down" renderAnchor={(props) => (
@@ -8398,6 +8578,7 @@ export function AgentWorkspaceWindow({
                   )}
                 </div>
               )}
+            </div>
             </div>
           )}
         </nav>
@@ -8754,8 +8935,7 @@ export function AgentWorkspaceWindow({
             cloudStatus={cloudStatus}
             cloudInactive={cloudInactive}
             partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
-              setPartnerConfigMode({ mode: "edit", agentId, initialSection: "connectors" });
-              setSection("chat");
+              openPartnerStudio(agentId, { tab: "settings", settingsSection: "connectors" });
             } : undefined}
             onChangePage={setSettingsPage}
             localWorkspace={activeOrg && !workstationOffline ? {
@@ -8963,9 +9143,8 @@ export function AgentWorkspaceWindow({
             showDotWhisper(lines[idx]!);
           };
 
-          // Render purified Partner Squad & External Channels Hub by default in 伙伴 (⌘2);
-          // only enter legacy channel chat layout when inspecting a live external (Feishu/WeChat/WeCom) channel.
-          const allExternalChannels = (bundle?.channels ?? []).filter((ch) => !ch.archived && isExternalChannel(ch));
+          // Render Live Mofli Partner Studio by default in Partner views;
+          // only enter channel chat layout when inspecting a live external (Feishu/WeChat/WeCom) channel.
           const bundleLegacyMeta = bundle as (WorkspaceBundle & {
             legacyMigratableChannelIds?: string[];
             legacyChatCount?: number;
@@ -9033,14 +9212,14 @@ export function AgentWorkspaceWindow({
               />
             ) : showingPartnerHub ? (
               <DeskHeader
-                title={tr("伙伴与外部通道", "Partners & Channels")}
+                title={selectedStudioAgent?.name || tr("伙伴", "Partners")}
                 actions={(
                   <>
                     <Button variant="glass" size="small" onClick={() => openMarketplace("partner")}>
                       {tr("去广场发现", "Discover")}
                     </Button>
-                    <Button variant="filled" size="small" onClick={openCreatePartner}>
-                      {tr("+ 添加专精伙伴", "+ Add Specialist")}
+                    <Button variant="glass" size="small" onClick={openCreatePartner}>
+                      {tr("+ 添加伙伴", "+ Add Partner")}
                     </Button>
                   </>
                 )}
@@ -9218,7 +9397,7 @@ export function AgentWorkspaceWindow({
                               className="pp-header-menu-item"
                               onClick={() => {
                                 setChatMenuOpen(false);
-                                setPartnerConfigMode({ mode: "edit", agentId: primaryAgent.id });
+                                openPartnerStudio(primaryAgent.id, { tab: "settings", settingsSection: "general" });
                               }}
                             >
                               <span className="pp-header-menu-icon" aria-hidden="true">
@@ -9358,9 +9537,14 @@ export function AgentWorkspaceWindow({
                   initialArchitectDraft={partnerConfigMode.mode === "create" ? partnerConfigMode.initialDraft : undefined}
                   initialProviderId={partnerConfigMode.mode === "create" ? partnerConfigMode.initialProviderId : undefined}
                   initialModelId={partnerConfigMode.mode === "create" ? partnerConfigMode.initialModelId : undefined}
-                  onClose={() => setPartnerConfigMode(null)}
-                  onSavedAgent={(_saved, wasCreating) => {
+                  onClose={() => {
+                    setPartnerConfigMode(null);
+                    setPartnerHubView("hub");
+                  }}
+                  onSavedAgent={(saved, wasCreating) => {
                     if (wasCreating) {
+                      setSelectedStudioAgentId(saved.id);
+                      setStudioRouteRequest({ tab: "overview", nonce: Date.now() });
                       setPartnerConfigMode(null);
                       setPartnerHubView("hub");
                     }
@@ -9369,10 +9553,7 @@ export function AgentWorkspaceWindow({
                   onArchiveAgent={handleArchiveAgent}
                   onDiscoverCli={handleDiscoverCli}
                   onOpenAgentChat={(agentId) => {
-                    setPartnerConfigMode(null);
-                    setPartnerHubView("external_chat");
-                    const ag = agentsById.get(agentId);
-                    if (ag) void ensureDirectChannel(ag);
+                    openPartnerStudio(agentId, { tab: "overview" });
                   }}
                   onOpenChannel={(targetChannelId) => {
                     setPartnerConfigMode(null);
@@ -9398,29 +9579,27 @@ export function AgentWorkspaceWindow({
                 />
               ) : showingPartnerHub ? (
                 <PartnerSquadHub
+                  selectedAgent={selectedStudioAgent}
                   agents={activeAgents}
                   secretaryAgentId={bundle?.secretaryAgentId}
                   providersById={providersById}
                   externalChannels={allExternalChannels}
                   externalChannelLinksByChannel={externalChannelLinksById}
+                  connectorPlatformIconsByKey={connectorPlatformIconsByKey}
+                  matters={bundle?.matters ?? []}
+                  skills={studioSkills}
                   liveRuns={effectiveLiveRuns}
+                  activeAsyncCommands={effectiveActiveAsyncCommands}
                   activeRunCountByAgent={effectiveActiveRunCounts.byAgent}
                   pendingApprovalsByChannel={pendingChatApprovalsByChannel}
                   legacyChatCount={effectiveLegacyChatCount}
+                  routeRequest={studioRouteRequest}
                   onStartTaskWithAgent={(ag) => {
                     setSection("tasks");
                     openNewTaskModal(ag.id);
                   }}
-                  onEditPartner={(ag) => setPartnerConfigMode({ mode: "edit", agentId: ag.id })}
-                  onOpenPartnerMemory={(ag) => {
-                    const isChief = isChiefPartner(ag, activeAgents, bundle?.secretaryAgentId);
-                    setPartnerConfigMode({
-                      mode: "edit",
-                      agentId: ag.id,
-                      initialSection: "workspace",
-                      focusTarget: "memory",
-                      initialMemoryFilter: isChief ? "global" : "partner",
-                    });
+                  onEditPartner={(ag, initialSection) => {
+                    openPartnerStudio(ag.id, { tab: "settings", settingsSection: initialSection ?? "general" });
                   }}
                   onSetChiefPartner={!workstationOffline ? async (ag) => {
                     const saved = await workspaceRpc<AgentProfile>("agent_set_secretary", { agentId: ag.id });
@@ -9429,6 +9608,9 @@ export function AgentWorkspaceWindow({
                       tr("已将「{name}」设为首席搭档", "{name} is now your Chief of Staff", { name: saved.name }),
                     );
                   } : undefined}
+                  onSharePartner={(ag) => openTemplateShareModal({ agentIds: [ag.id] })}
+                  onArchivePartner={handleArchiveAgent}
+                  onSelectMatter={(taskId) => openMatterXray(taskId)}
                   onCreatePartner={openCreatePartner}
                   onDiscoverMarketplace={() => openMarketplace("partner")}
                   onOpenExternalChannel={(ch) => {
@@ -9444,6 +9626,49 @@ export function AgentWorkspaceWindow({
                     await loadBundle();
                     return res;
                   }}
+                  renderEmbeddedSettings={(ag, initialSection, sectionRequestSeq) => (
+                    <PartnerSettingsView
+                      key={`studio-settings:${ag.id}`}
+                      embedded
+                      hideBackButton
+                      hideTopHeader
+                      organization={activeOrg ?? null}
+                      onRevisionSaved={() => { void loadBundle(); }}
+                      agents={activeAgents}
+                      providers={bundle?.providers ?? []}
+                      activeRunCounts={effectiveActiveRunCounts}
+                      matterCountByAgent={matterCountByAgent}
+                      probingCli={probing}
+                      targetAgentId={ag.id}
+                      initialSection={initialSection}
+                      sectionRequestSeq={sectionRequestSeq}
+                      onSaveAgent={handleSavePartner}
+                      onArchiveAgent={handleArchiveAgent}
+                      onDiscoverCli={handleDiscoverCli}
+                      onOpenAgentChat={(agentId) => openPartnerStudio(agentId, { tab: "overview" })}
+                      onOpenChannel={(targetChannelId) => {
+                        setPartnerConfigMode(null);
+                        setPartnerHubView("external_chat");
+                        setChannelId(targetChannelId);
+                      }}
+                      onOpenNewTask={(agentId) => openNewTaskModal(agentId)}
+                      onViewPartnerTasks={(agentId) => {
+                        setPartnerConfigMode(null);
+                        openPartnerTasks(agentId);
+                      }}
+                      onShareAgent={(target) => openTemplateShareModal({ agentIds: [target.id] })}
+                      onOpenRemoteApprovalSettings={() => {
+                        setPartnerConfigMode(null);
+                        setSettingsPage("notifications", "mobile-approval");
+                        setSection("settings");
+                      }}
+                      onOpenGlobalConnections={() => {
+                        setPartnerConfigMode(null);
+                        setSettingsPage("connections");
+                        setSection("settings");
+                      }}
+                    />
+                  )}
                 />
               ) : (
               <>
@@ -9807,8 +10032,7 @@ export function AgentWorkspaceWindow({
                 gazeContainerRef={chatMainRef}
                 onPetTap={handleDotPartnerPoke}
                 onPetDoubleClick={stagePartner ? () => {
-                  if (embedded && toolChatId) openChannelTarget({ channelId: toolChatId });
-                  setPartnerConfigMode({ mode: "edit", agentId: stagePartner.id });
+                  openPartnerStudio(stagePartner.id, { tab: "settings", settingsSection: "appearance" });
                 } : undefined}
                 title={stagePartner ? tr("点击与 {name} 互动 · 双击自定义形象", "Click to interact with {name} · Double-click to customize avatar", { name: stagePartner.name }) : undefined}
               >
@@ -11319,10 +11543,7 @@ export function AgentWorkspaceWindow({
           onSelectAgent={(agentId) => {
             const target = agentsById.get(agentId);
             if (!target) return;
-            setPartnerConfigMode(null);
-            setPartnerHubView("hub");
-            setSection("tasks");
-            openNewTaskModal(target.id);
+            openPartnerStudio(target.id, { tab: "overview" });
           }}
           onSelectProject={(projectId, opts) => openProjectNav(projectId, opts)}
           onSelectMatter={(taskId) => openMatterXray(taskId)}
@@ -11372,16 +11593,9 @@ export function AgentWorkspaceWindow({
             }
           }}
           onSelectMemory={(hit) => {
-            setSection("chat");
-            setPartnerConfigMode(null);
-            setPartnerHubView("external_chat");
-            setXrayMatterId(null);
-            if (hit.scope.startsWith("agent:")) {
-              const targetAgent = agentsById.get(hit.scope.slice(6));
-              if (targetAgent) void ensureDirectChannel(targetAgent);
-            }
-            setWorkspaceSidebarTab("memory");
-            setDocSidebarVisible(true);
+            const scopedAgentId = hit.scope.startsWith("agent:") ? hit.scope.slice(6) : undefined;
+            const targetAgent = (scopedAgentId ? agentsById.get(scopedAgentId) : undefined) ?? chiefAgent ?? activeAgents[0];
+            openPartnerStudio(targetAgent?.id, { tab: "memory" });
           }}
           onNewTask={() => openNewTaskModal()}
           onNewProject={() => setProjectModal({ mode: "create" })}

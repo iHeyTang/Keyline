@@ -544,7 +544,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   }
 }
 
-/* ---------- Bottom Tab Bar (100% Solid Opaque, Outline Gray -> Solid Filled Theme Accent) ---------- */
+/* ---------- Bottom Tab Bar (100% Solid Opaque, 3-Tab iOS Proportions) ---------- */
 .m-tabbar {
   position: fixed;
   left: 0;
@@ -553,8 +553,8 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   width: 100%;
   z-index: 40;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  padding: 4px 8px calc(4px + env(safe-area-inset-bottom, 0px));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 4px 12px calc(4px + env(safe-area-inset-bottom, 0px));
   min-height: calc(var(--m-tabbar-h) + env(safe-area-inset-bottom, 0px));
   background: var(--m-canvas);
   border-top: 0.5px solid var(--m-hairline);
@@ -6104,4 +6104,260 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   gap: 6px;
   font-size: 12px;
   color: var(--m-text-2);
+}
+
+/* ---------- Tasks Tab: Horizontal Living Mofli Squad & External Strip ---------- */
+.m-tasks-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.m-squad-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px 16px 4px;
+  background: var(--m-canvas);
+}
+
+.m-squad-strip::-webkit-scrollbar {
+  display: none;
+}
+
+.m-squad-avatar-chip {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  padding: 4px 12px 4px 8px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--m-surface-subtle);
+  color: var(--m-text);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 110ms ease;
+}
+
+.m-squad-avatar-chip:active {
+  background: var(--m-surface-control);
+  transform: scale(0.97);
+}
+
+.m-squad-avatar-chip.is-chief {
+  border-color: color-mix(in srgb, var(--m-accent) 22%, transparent);
+}
+
+.m-squad-avatar-chip.is-busy {
+  background: color-mix(in srgb, var(--m-accent) 10%, var(--m-surface-subtle));
+  border-color: color-mix(in srgb, var(--m-accent) 36%, transparent);
+}
+
+.m-squad-chip-name {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+  max-width: 84px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m-squad-chief-mark {
+  font-size: 10px;
+  line-height: 1;
+  color: var(--m-accent);
+  opacity: 0.85;
+  margin-inline-start: -2px;
+}
+
+.m-squad-ext-pill {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 0.5px solid var(--m-hairline-strong);
+  background: var(--m-canvas);
+  color: var(--m-text);
+  font-size: 13px;
+  font-weight: 520;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease, transform 110ms ease;
+}
+
+.m-squad-ext-pill:active {
+  background: var(--m-surface-subtle);
+  transform: scale(0.97);
+}
+
+.m-squad-ext-pill.is-warn {
+  border-color: color-mix(in srgb, var(--m-warn) 44%, var(--m-hairline-strong));
+  background: color-mix(in srgb, var(--m-warn) 8%, var(--m-canvas));
+}
+
+.m-squad-ext-pill.is-unread {
+  border-color: color-mix(in srgb, var(--m-accent) 36%, var(--m-hairline-strong));
+}
+
+.m-squad-ext-label {
+  line-height: 1.25;
+}
+
+.m-squad-ext-count {
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--m-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.m-squad-pill-badge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--m-badge-bg);
+  color: var(--m-badge-fg);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.m-squad-pill-badge.is-warn {
+  background: var(--m-warn);
+  color: #ffffff;
+}
+
+.m-squad-legacy-pill {
+  appearance: none;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 0.5px dashed var(--m-hairline-strong);
+  background: transparent;
+  color: var(--m-text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.m-squad-legacy-pill:active {
+  background: var(--m-surface-subtle);
+}
+
+/* ---------- External Platform Icons & Partner Bound Channels ---------- */
+.m-ext-platform-logo {
+  flex: none;
+  display: block;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.m-ext-platform-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9px;
+  background: var(--m-accent-soft);
+  color: var(--m-accent);
+  font-size: 13px;
+  font-weight: 680;
+}
+
+.m-ext-platform-icon[data-platform="feishu"],
+.m-ext-platform-icon[data-platform="lark"] {
+  background: color-mix(in srgb, #3370ff 13%, var(--m-canvas));
+  color: #245bdb;
+}
+
+.m-ext-platform-icon[data-platform="wechat"] {
+  background: color-mix(in srgb, #07c160 14%, var(--m-canvas));
+  color: #069c4d;
+}
+
+.m-ext-platform-icon[data-platform="wecom"] {
+  background: color-mix(in srgb, #2b7bfb 13%, var(--m-canvas));
+  color: #1f66d8;
+}
+
+.m-ext-platform-icon[data-platform="dingtalk"] {
+  background: color-mix(in srgb, #0089ff 13%, var(--m-canvas));
+  color: #0070d6;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-keyline-appearance="light"]) .m-ext-platform-icon[data-platform="feishu"],
+  :root:not([data-keyline-appearance="light"]) .m-ext-platform-icon[data-platform="lark"] {
+    color: #6ea1ff;
+  }
+  :root:not([data-keyline-appearance="light"]) .m-ext-platform-icon[data-platform="wechat"] {
+    color: #36d881;
+  }
+  :root:not([data-keyline-appearance="light"]) .m-ext-platform-icon[data-platform="wecom"] {
+    color: #68a5ff;
+  }
+  :root:not([data-keyline-appearance="light"]) .m-ext-platform-icon[data-platform="dingtalk"] {
+    color: #54b2ff;
+  }
+}
+
+:root[data-keyline-appearance="dark"] .m-ext-platform-icon[data-platform="feishu"],
+:root[data-keyline-appearance="dark"] .m-ext-platform-icon[data-platform="lark"] {
+  color: #6ea1ff;
+}
+
+:root[data-keyline-appearance="dark"] .m-ext-platform-icon[data-platform="wechat"] {
+  color: #36d881;
+}
+
+:root[data-keyline-appearance="dark"] .m-ext-platform-icon[data-platform="wecom"] {
+  color: #68a5ff;
+}
+
+:root[data-keyline-appearance="dark"] .m-ext-platform-icon[data-platform="dingtalk"] {
+  color: #54b2ff;
+}
+
+.m-ext-platform-glyph {
+  line-height: 1;
+}
+
+.m-partner-bound-channels {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.m-partner-bound-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--m-text-2);
+  padding: 0 2px;
+}
+
+.m-partner-bound-row {
+  min-height: 52px;
 }
