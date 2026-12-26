@@ -6333,10 +6333,6 @@ export function AgentWorkspaceWindow({
     () => (chiefAgent ? activeAgents.filter((ag) => ag.id !== chiefAgent.id) : []),
     [activeAgents, chiefAgent],
   );
-  const chiefProvider = useMemo(
-    () => (chiefAgent ? providersById.get(chiefAgent.runtimeProviderId) : undefined),
-    [chiefAgent, providersById],
-  );
   const effectiveLegacyChatCount = useMemo(() => {
     const bundleLegacyMeta = bundle as (WorkspaceBundle & {
       legacyMigratableChannelIds?: string[];
@@ -6532,39 +6528,6 @@ export function AgentWorkspaceWindow({
       byAgent,
     };
   }, [bundle?.activeRunCounts, effectiveLiveRuns]);
-
-  const chiefLive = useMemo(() => {
-    if (!chiefAgent) {
-      return {
-        taskRunCount: 0,
-        asyncCommandCount: 0,
-        isBusy: false,
-        avatarScene: "idle" as const,
-        badgeKind: null,
-        badgeLabel: "",
-      };
-    }
-    const chiefExts = externalChannelsByAgentId.get(chiefAgent.id) ?? [];
-    let extPending = 0;
-    for (const ch of chiefExts) {
-      extPending += pendingChatApprovalsByChannel.get(ch.id) ?? 0;
-    }
-    return resolvePartnerRowLiveStatus({
-      agentId: chiefAgent.id,
-      collapsedExternalChannelIds: chiefExts.map((ch) => ch.id),
-      liveRuns: effectiveLiveRuns,
-      activeAsyncCommands: effectiveActiveAsyncCommands,
-      fallbackActiveCount: effectiveActiveRunCounts.byAgent[chiefAgent.id] ?? 0,
-      pendingApprovalCount: extPending,
-    });
-  }, [
-    chiefAgent,
-    effectiveActiveAsyncCommands,
-    effectiveActiveRunCounts.byAgent,
-    effectiveLiveRuns,
-    externalChannelsByAgentId,
-    pendingChatApprovalsByChannel,
-  ]);
 
   // Send native macOS / Desktop Pet notifications on newly arrived approvals without blocking workspace UI.
   useEffect(() => {
@@ -8521,69 +8484,12 @@ export function AgentWorkspaceWindow({
 
           {/* Bottom Partner Dock: Single-row stacked Mofli trigger (below Projects, above Footer) */}
           {!showFirstAgentOnboarding && chiefAgent && (() => {
-            const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
-            const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
-              ? "busy"
-              : chiefProvider?.available === false
-                ? "offline"
-                : "ready";
-
-            const specialistsWithLive = specialistAgents.map((ag) => {
-              const prov = providersById.get(ag.runtimeProviderId);
-              const exts = externalChannelsByAgentId.get(ag.id) ?? [];
-              let extPending = 0;
-              for (const ch of exts) {
-                extPending += pendingChatApprovalsByChannel.get(ch.id) ?? 0;
-              }
-              const live = resolvePartnerRowLiveStatus({
-                agentId: ag.id,
-                collapsedExternalChannelIds: exts.map((ch) => ch.id),
-                liveRuns: effectiveLiveRuns,
-                activeAsyncCommands: effectiveActiveAsyncCommands,
-                fallbackActiveCount: effectiveActiveRunCounts.byAgent[ag.id] ?? 0,
-                pendingApprovalCount: extPending,
-              });
-              const dotState: "busy" | "ready" | "offline" = live.isBusy
-                ? "busy"
-                : prov?.available === false
-                  ? "offline"
-                  : "ready";
-              return { ag, live, dotState };
-            });
-            // Float busy specialists to the front so live work is immediately glanceable in the 3-avatar stack
-            specialistsWithLive.sort((a, b) => Number(b.live.isBusy) - Number(a.live.isBusy));
-
-            const stackedPartners = [
-              { ag: chiefAgent, live: chiefLive, dotState: chiefDotState },
-              ...specialistsWithLive.slice(0, 2),
-            ];
-            const totalPartnerCount = 1 + specialistsWithLive.length;
-            const overflowCount = Math.max(0, totalPartnerCount - stackedPartners.length);
-            const busyCount = (chiefLive.isBusy ? 1 : 0) + specialistsWithLive.filter((item) => item.live.isBusy).length;
+            const stackedPartners = [chiefAgent, ...specialistAgents.slice(0, 2)];
             const isPartnerConfigView = section === "chat" && partnerConfigMode !== null;
-
-            const partnerDockTooltip = busyCount > 0
-              ? (totalPartnerCount === 1
-                ? tr("{name} · {status}", "{name} · {status}", {
-                    name: chiefAgent.name,
-                    status: chiefLive.badgeLabel || tr("推进中", "Working"),
-                  })
-                : tr("伙伴 · {busy} 位推进中 · 共 {total} 位", "Partners · {busy} active · {total} total", {
-                    busy: busyCount,
-                    total: totalPartnerCount,
-                  }))
-              : specialistsWithLive.length > 0
-                ? tr("伙伴 · {chief} 与 {count} 位专精帮手", "Partners · {chief} & {count} specialists", {
-                    chief: chiefAgent.name,
-                    count: specialistsWithLive.length,
-                  })
-                : tr("{name} · 首席搭档 · {engine}", "{name} · Chief · {engine}", {
-                    name: chiefAgent.name,
-                    engine: chiefEngineName,
-                  });
+            const partnerDockLabel = tr("伙伴", "Partners");
 
             return (
-              <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={tr("伙伴", "Partners")}>
+              <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={partnerDockLabel}>
                 <button
                   ref={chiefCrownAnchorRef}
                   type="button"
@@ -8592,34 +8498,21 @@ export function AgentWorkspaceWindow({
                   aria-haspopup="dialog"
                   aria-expanded={chiefPopoverOpen}
                   aria-current={isPartnerConfigView ? "page" : undefined}
-                  aria-label={partnerDockTooltip}
-                  title={chiefPopoverOpen ? undefined : partnerDockTooltip}
+                  aria-label={partnerDockLabel}
                   data-open={chiefPopoverOpen || undefined}
-                  data-busy={busyCount > 0 || undefined}
                   onClick={() => setChiefPopoverOpen((open) => !open)}
                 >
-                  <span className="pp-partner-dock-label">{tr("伙伴", "Partners")}</span>
-                  <span className="pp-partner-dock-meta">
-                    <span className="pp-partner-dock-stack" aria-hidden="true">
-                      {stackedPartners.map(({ ag, live, dotState }, idx) => (
-                        <span
-                          key={ag.id}
-                          className="pp-partner-dock-avatar"
-                          style={{ zIndex: stackedPartners.length - idx }}
-                        >
-                          <PartnerAvatar
-                            agent={ag}
-                            size="xs"
-                            animated={live.isBusy}
-                            scene={live.avatarScene}
-                            dotState={dotState}
-                          />
-                        </span>
-                      ))}
-                    </span>
-                    {overflowCount > 0 && (
-                      <span className="pp-partner-dock-count">+{overflowCount}</span>
-                    )}
+                  <span className="pp-partner-dock-label">{partnerDockLabel}</span>
+                  <span className="pp-partner-dock-stack" aria-hidden="true">
+                    {stackedPartners.map((ag, idx) => (
+                      <span
+                        key={ag.id}
+                        className="pp-partner-dock-avatar"
+                        style={{ zIndex: stackedPartners.length - idx }}
+                      >
+                        <PartnerAvatar agent={ag} size="xs" />
+                      </span>
+                    ))}
                   </span>
                 </button>
               </div>
