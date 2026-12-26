@@ -8155,70 +8155,18 @@ export function AgentWorkspaceWindow({
           </div>
           {workspaceSwitcher}
 
-          {/* Unified Flat Top Command Row: Chief Avatar (Left) + Calm "+ New Task" Button (Right) */}
-          <div className="pp-chief-crown-wrap">
-            {!showFirstAgentOnboarding && chiefAgent ? (() => {
-              const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
-              const chiefDetailSummary = chiefLive.isBusy
-                ? (chiefLive.badgeLabel || tr("推进中", "Working"))
-                : specialistAgents.length > 0
-                  ? tr("{engine} · {count} 位帮手", "{engine} · {count} helpers", {
-                      engine: chiefEngineName,
-                      count: specialistAgents.length,
-                    })
-                  : tr("{engine} · 就绪", "{engine} · Ready", { engine: chiefEngineName });
-              const chiefTooltipText = tr("{name} · 首席搭档 · {detail}", "{name} · Chief · {detail}", {
-                name: chiefAgent.name,
-                detail: chiefDetailSummary,
-              });
-              const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
-                ? "busy"
-                : chiefProvider?.available === false
-                  ? "offline"
-                  : "ready";
-              return (
-                <Tooltip
-                  className="pp-chief-crown-anchor"
-                  content={chiefTooltipText}
-                  placement="right"
-                  renderAnchor={(tooltipProps) => (
-                    <button
-                      {...tooltipProps}
-                      ref={chiefCrownAnchorRef}
-                      type="button"
-                      className="pp-chief-crown-btn"
-                      data-tour-target="partners"
-                      aria-haspopup="dialog"
-                      aria-expanded={chiefPopoverOpen}
-                      aria-label={chiefTooltipText}
-                      data-open={chiefPopoverOpen || undefined}
-                      onClick={() => setChiefPopoverOpen((open) => !open)}
-                    >
-                      <PartnerAvatar
-                        agent={chiefAgent}
-                        size="sm"
-                        animated={chiefLive.isBusy}
-                        scene={chiefLive.avatarScene}
-                        dotState={chiefDotState}
-                      />
-                    </button>
-                  )}
-                />
-              );
-            })() : null}
-
-            <div className="pp-sidebar-cta-wrap">
-              <button
-                type="button"
-                className="pp-sidebar-new-task-btn"
-                title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
-                disabled={activeAgents.length === 0}
-                onClick={() => openNewTaskModal()}
-              >
-                <span aria-hidden="true">+</span>
-                <span>{tr("新建任务", "New Task")}</span>
-              </button>
-            </div>
+          {/* Clean Primary Command CTA (+ New Task) */}
+          <div className="pp-sidebar-cta-wrap">
+            <button
+              type="button"
+              className="pp-sidebar-new-task-btn"
+              title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
+              disabled={activeAgents.length === 0}
+              onClick={() => openNewTaskModal()}
+            >
+              <span aria-hidden="true">+</span>
+              <span>{tr("新建任务", "New Task")}</span>
+            </button>
           </div>
 
         <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
@@ -8571,8 +8519,27 @@ export function AgentWorkspaceWindow({
             </div>
           )}
 
-          {/* Subordinate Specialists Strip: below Projects, above Footer — visible presence without bloating nav */}
+          {/* Bottom Partner Dock: Chief Partner trigger + Subordinate Specialist Helpers (below Projects, above Footer) */}
           {!showFirstAgentOnboarding && chiefAgent && (() => {
+            const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
+            const chiefDetailSummary = chiefLive.isBusy
+              ? (chiefLive.badgeLabel || tr("推进中", "Working"))
+              : specialistAgents.length > 0
+                ? tr("{engine} · {count} 位帮手", "{engine} · {count} helpers", {
+                    engine: chiefEngineName,
+                    count: specialistAgents.length,
+                  })
+                : tr("{engine} · 就绪", "{engine} · Ready", { engine: chiefEngineName });
+            const chiefTooltipText = tr("{name} · 首席搭档 · {detail}", "{name} · Chief · {detail}", {
+              name: chiefAgent.name,
+              detail: chiefDetailSummary,
+            });
+            const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
+              ? "busy"
+              : chiefProvider?.available === false
+                ? "offline"
+                : "ready";
+
             const specialistsWithLive = specialistAgents.map((ag) => {
               const prov = providersById.get(ag.runtimeProviderId);
               const exts = externalChannelsByAgentId.get(ag.id) ?? [];
@@ -8592,12 +8559,13 @@ export function AgentWorkspaceWindow({
             });
             // Float busy specialists to the front so live work is glanceable
             specialistsWithLive.sort((a, b) => Number(b.live.isBusy) - Number(a.live.isBusy));
-            const maxVisible = specialistsWithLive.length > 5 ? 4 : 5;
+            const maxVisible = specialistsWithLive.length > 4 ? 3 : 4;
             const visibleSpecialists = specialistsWithLive.slice(0, maxVisible);
             const overflowCount = Math.max(0, specialistsWithLive.length - visibleSpecialists.length);
+            const totalPartnerCount = 1 + specialistsWithLive.length;
 
             return (
-              <div className="pp-sidebar-specialists" aria-label={tr("专精帮手", "Specialists")}>
+              <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={tr("伙伴", "Partners")}>
                 <div className="pp-sidebar-section-head">
                   <button
                     type="button"
@@ -8607,9 +8575,9 @@ export function AgentWorkspaceWindow({
                     aria-expanded={chiefPopoverOpen}
                     onClick={() => setChiefPopoverOpen((open) => !open)}
                   >
-                    <span>{tr("帮手", "Helpers")}</span>
-                    {specialistsWithLive.length > 0 && (
-                      <span className="pp-sidebar-section-count">{specialistsWithLive.length}</span>
+                    <span>{tr("伙伴", "Partners")}</span>
+                    {totalPartnerCount > 1 && (
+                      <span className="pp-sidebar-section-count">{totalPartnerCount}</span>
                     )}
                   </button>
                   <Tooltip content={tr("添加专精帮手", "Add Specialist Helper")} placement="up" renderAnchor={(props) => (
@@ -8625,8 +8593,55 @@ export function AgentWorkspaceWindow({
                   )} />
                 </div>
 
-                {visibleSpecialists.length > 0 && (
+                {specialistsWithLive.length === 0 ? (
+                  <button
+                    ref={chiefCrownAnchorRef}
+                    type="button"
+                    className="pp-chief-dock-solo-btn"
+                    aria-haspopup="dialog"
+                    aria-expanded={chiefPopoverOpen}
+                    aria-label={chiefTooltipText}
+                    data-open={chiefPopoverOpen || undefined}
+                    onClick={() => setChiefPopoverOpen((open) => !open)}
+                  >
+                    <PartnerAvatar
+                      agent={chiefAgent}
+                      size="xs"
+                      animated={chiefLive.isBusy}
+                      scene={chiefLive.avatarScene}
+                      dotState={chiefDotState}
+                    />
+                    <span className="pp-chief-dock-solo-name">{chiefAgent.name}</span>
+                  </button>
+                ) : (
                   <div className="pp-sidebar-specialist-strip" role="list">
+                    <Tooltip
+                      content={chiefTooltipText}
+                      placement="up"
+                      renderAnchor={(anchorProps) => (
+                        <button
+                          {...anchorProps}
+                          ref={chiefCrownAnchorRef}
+                          type="button"
+                          role="listitem"
+                          className="pp-specialist-avatar-btn pp-chief-dock-avatar-btn"
+                          aria-haspopup="dialog"
+                          aria-expanded={chiefPopoverOpen}
+                          aria-label={chiefTooltipText}
+                          data-open={chiefPopoverOpen || undefined}
+                          onClick={() => setChiefPopoverOpen((open) => !open)}
+                        >
+                          <PartnerAvatar
+                            agent={chiefAgent}
+                            size="xs"
+                            animated={chiefLive.isBusy}
+                            scene={chiefLive.avatarScene}
+                            dotState={chiefDotState}
+                          />
+                        </button>
+                      )}
+                    />
+                    <span className="pp-specialist-strip-sep" aria-hidden="true" />
                     {visibleSpecialists.map(({ ag, prov, live }) => {
                       const engineName = prov ? providerDisplayLabel(prov) : tr("Keyline AI", "Keyline AI");
                       const isOffline = prov?.available === false;
@@ -8672,7 +8687,7 @@ export function AgentWorkspaceWindow({
                     })}
                     {overflowCount > 0 && (
                       <Tooltip
-                        content={tr("查看全部 {count} 位帮手", "View all {count} helpers", { count: specialistsWithLive.length })}
+                        content={tr("查看全部 {count} 位伙伴", "View all {count} partners", { count: totalPartnerCount })}
                         placement="up"
                         renderAnchor={(anchorProps) => (
                           <button
@@ -8682,7 +8697,7 @@ export function AgentWorkspaceWindow({
                             data-chief-pop-trigger="true"
                             aria-haspopup="dialog"
                             aria-expanded={chiefPopoverOpen}
-                            aria-label={tr("查看全部 {count} 位帮手", "View all {count} helpers", { count: specialistsWithLive.length })}
+                            aria-label={tr("查看全部 {count} 位伙伴", "View all {count} partners", { count: totalPartnerCount })}
                             onClick={() => setChiefPopoverOpen((open) => !open)}
                           >
                             +{overflowCount}

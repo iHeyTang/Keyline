@@ -569,9 +569,8 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(xraySrc, /<select\b/);
   assert.match(xraySrc, /<CapsuleSelect\b/);
 
-  // Unified Flat Top Command Row sits strictly below workspaceSwitcher: Chief Avatar (Left) + "+ New Task" (Right)
+  // Clean Top CTA (+ New Task) sits below workspaceSwitcher; Partner Dock (Chief + Helpers) sits below Projects above Footer
   const switcherPos = workspaceSrc.indexOf("{workspaceSwitcher}");
-  const crownPos = workspaceSrc.indexOf('className="pp-chief-crown-wrap"');
   const ctaPos = workspaceSrc.indexOf('className="pp-sidebar-cta-wrap"');
   const primaryNavStart = workspaceSrc.indexOf('<div className="pp-sidebar-nav-primary">');
   const sectionsScrollStart = workspaceSrc.indexOf('<div className="pp-sidebar-sections-scroll">');
@@ -579,18 +578,15 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   const specialistsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-specialists"');
   assert.ok(
     switcherPos > 0
-      && crownPos > switcherPos
-      && ctaPos > crownPos
+      && ctaPos > switcherPos
       && primaryNavStart > ctaPos
       && sectionsScrollStart > primaryNavStart
       && projectsSectionStart > sectionsScrollStart
       && specialistsSectionStart > projectsSectionStart,
   );
-  assert.match(workspaceSrc, /className="pp-chief-crown-btn"\s+data-tour-target="partners"/);
-  assert.doesNotMatch(workspaceSrc, /pp-chief-crown-name/);
-  assert.doesNotMatch(workspaceSrc, /pp-chief-crown-legacy-dot/);
-  assert.doesNotMatch(workspaceSrc, /pp-chief-crown-role/);
+  assert.doesNotMatch(workspaceSrc, /pp-chief-crown-wrap|pp-chief-crown-btn|pp-chief-crown-name|pp-chief-crown-legacy-dot|pp-chief-crown-role/);
   assert.doesNotMatch(workspaceSrc, /pp-sidebar-workbench-dock/);
+  assert.match(workspaceSrc, /className="pp-sidebar-specialists" data-tour-target="partners"/);
 
   // Primary Nav keeps full flat horizontal list grammar (Tasks -> Tools -> Browser -> Automations -> Marketplace -> on-demand External)
   const primaryNavBlock = workspaceSrc.slice(primaryNavStart, sectionsScrollStart);
@@ -599,7 +595,7 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(primaryNavBlock, /allExternalChannels\.length > 0/);
   assert.match(primaryNavBlock, /tr\("外部消息",\s*"External"\)/);
   assert.match(workspaceSrc, /className="pp-sidebar-specialist-strip"/);
-  assert.match(workspaceSrc, /className="pp-specialist-avatar-btn"/);
+  assert.match(workspaceSrc, /className="pp-specialist-avatar-btn pp-chief-dock-avatar-btn"/);
   assert.match(workspaceSrc, /browserOccluded[\s\S]*?chiefPopoverOpen/);
   assert.match(workspaceSrc, /partnerConfigReturnSectionRef/);
   assert.match(workspaceSrc, /const closePartnerConfig = useCallback\(/);
@@ -633,10 +629,10 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(cssSrc, /data-keyline-appearance="dark"\]\s*\.kl-chief-pop\s*\{/);
   assert.doesNotMatch(deskShellCss, /\.pp-sidebar-partners\s*\{/);
   assert.doesNotMatch(deskShellCss, /\.pp-chat-layout\[data-partner-hub\]/);
-  assert.match(deskShellCss, /\.pp-chief-crown-wrap\s*\{[^}]*display:\s*flex;/);
-  assert.match(deskShellCss, /\.pp-chief-crown-btn\s*\{[^}]*border:\s*0;[^}]*border-radius:\s*999px;[^}]*background:\s*transparent;/);
+  assert.doesNotMatch(deskShellCss, /\.pp-chief-crown-wrap/);
   assert.match(deskShellCss, /\.pp-sidebar-specialists\s*\{/);
   assert.match(deskShellCss, /\.pp-sidebar-specialist-strip\s*\{/);
+  assert.match(deskShellCss, /\.pp-chief-dock-solo-btn\s*\{/);
   assert.doesNotMatch(deskShellCss, /\.pp-sidebar-workbench-dock/);
   assert.doesNotMatch(deskShellCss, /--pp-nav-active-surface/);
   assert.doesNotMatch(workspaceSrc, /MatterOwnerChangeModal|更换负责人/);
