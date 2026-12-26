@@ -523,6 +523,7 @@ export function MobileMatterThread({
   onRollbackWiki,
   onReceiptsChanged,
   onRetryTask,
+  onRetryWithProvider,
   onApprovalResolved,
   onReviewAction,
   onUndoLearningReceipt,
@@ -562,6 +563,7 @@ export function MobileMatterThread({
   onRollbackWiki?: (projectId: string, matterId: string, force: boolean) => Promise<MobileWikiRollbackResult>;
   onReceiptsChanged?: () => void;
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
+  onRetryWithProvider?: (providerId: string) => Promise<void> | void;
   onApprovalResolved?: (approvalId: string) => void;
   onReviewAction?: (reviewId: string, action: "revise" | "accept") => Promise<void> | void;
   onUndoLearningReceipt?: (receipt: LearningReceiptLike) => Promise<void> | void;
@@ -923,6 +925,9 @@ export function MobileMatterThread({
                     error={matter.task.error}
                     canRetry={store.workstationOnline && Boolean(onRetryTask)}
                     onRetry={onRetryTask ? () => onRetryTask(matter.task.id) : undefined}
+                    availableProviders={store.providers}
+                    currentProviderId={rootActor?.runtimeProviderId}
+                    onRetryWithProvider={onRetryWithProvider}
                   />
                 </div>
               ) : isRootIncompleteTerminal ? (
@@ -1009,6 +1014,9 @@ export function MobileMatterThread({
                 error={matter?.task.error}
                 canRetry={canRetryRoot}
                 onRetry={onRetryTask && matter ? () => onRetryTask(matter.task.id) : undefined}
+                availableProviders={store.providers}
+                currentProviderId={rootActor?.runtimeProviderId}
+                onRetryWithProvider={onRetryWithProvider}
               />
               {renderInlineDocs(entryDocsById?.get(entry.id))}
             </MobileAssistantMessage>
@@ -1157,6 +1165,9 @@ export function MobileMatterThread({
                           error={followupError}
                           canRetry={store.workstationOnline && Boolean(onRetryTask)}
                           onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                          availableProviders={store.providers}
+                          currentProviderId={owner?.runtimeProviderId}
+                          onRetryWithProvider={onRetryWithProvider}
                         />
                       </div>
                     ) : isFollowupIncompleteTerminal ? (
@@ -1188,6 +1199,9 @@ export function MobileMatterThread({
                     error={followupError}
                     canRetry={store.workstationOnline && Boolean(onRetryTask)}
                     onRetry={onRetryTask && item.taskId ? () => onRetryTask(item.taskId!) : undefined}
+                    availableProviders={store.providers}
+                    currentProviderId={owner?.runtimeProviderId}
+                    onRetryWithProvider={onRetryWithProvider}
                   />
                 ) : isFollowupIncompleteTerminal ? (
                   <p className="m-terminal-note" role="status">
@@ -1862,6 +1876,25 @@ export function MobileMatterDetail({
     }
   }, [store, loadXray, tr]);
 
+  const handleRetryWithProvider = useCallback(async (providerId: string) => {
+    setUpdating(true);
+    try {
+      const nextXray = await store.retryMatterWithProvider(taskId, providerId);
+      if (mountedRef.current && taskIdRef.current === taskId && nextXray?.matter?.task?.id === taskId) {
+        setXray((prev) => (loadedHistory.current && prev ? mergeMatterThreadRefresh(prev, nextXray) : nextXray));
+      } else {
+        await loadXray(true);
+      }
+    } catch (err) {
+      store.showToast(
+        err instanceof Error ? err.message : tr("切换引擎重试失败，请稍后重试", "Failed to retry with selected runtime"),
+        "error",
+      );
+    } finally {
+      setUpdating(false);
+    }
+  }, [store, taskId, loadXray, tr]);
+
   const handlePrioritizeFollowup = useCallback(async (followupTaskId: string) => {
     if (busyFollowupId) return;
     setBusyFollowupId(followupTaskId);
@@ -2532,6 +2565,7 @@ export function MobileMatterDetail({
                         void loadXray(true);
                       }}
                       onRetryTask={handleRetryTask}
+                      onRetryWithProvider={handleRetryWithProvider}
                       onApprovalResolved={(approvalId) => {
                         // The live list may update before the cached detail. Never offer an acknowledged action twice.
                         setResolvedHere((prev) => [...prev, approvalId]);

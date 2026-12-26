@@ -1248,20 +1248,39 @@ export function MobileRecoveryCard({
   busy = false,
   canRetry = false,
   onRetry,
+  availableProviders = [],
+  currentProviderId,
+  onRetryWithProvider,
 }: {
   status: "failed" | "interrupted" | "stopped";
   error?: string | null;
   busy?: boolean;
   canRetry?: boolean;
   onRetry?: () => Promise<void> | void;
+  availableProviders?: ReadonlyArray<{ id: string; name?: string; available?: boolean }>;
+  currentProviderId?: string;
+  onRetryWithProvider?: (providerId: string) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
   const [retrying, setRetrying] = useState(false);
+  const [engineSheetOpen, setEngineSheetOpen] = useState(false);
 
   const handleRetry = () => {
     if (!onRetry || busy || retrying) return;
     setRetrying(true);
     void Promise.resolve(onRetry()).finally(() => setRetrying(false));
+  };
+
+  const alternateProviders = availableProviders.filter(
+    (p) => p.available !== false && p.id && p.id !== currentProviderId,
+  );
+  const canSwitchEngine = Boolean(canRetry && onRetryWithProvider && alternateProviders.length > 0);
+
+  const handleSwitchProvider = (providerId: string) => {
+    if (!onRetryWithProvider || busy || retrying) return;
+    setEngineSheetOpen(false);
+    setRetrying(true);
+    void Promise.resolve(onRetryWithProvider(providerId)).finally(() => setRetrying(false));
   };
 
   if (status === "stopped") {
@@ -1319,7 +1338,41 @@ export function MobileRecoveryCard({
           >
             {retrying ? tr("恢复中…", "Resuming…") : info.primaryLabel}
           </button>
+          {canSwitchEngine && (
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              disabled={busy || retrying}
+              aria-haspopup="dialog"
+              onClick={() => setEngineSheetOpen(true)}
+            >
+              {tr("换引擎重试", "Switch Engine")}
+            </button>
+          )}
         </div>
+      )}
+      {canSwitchEngine && (
+        <MobileBottomSheet
+          open={engineSheetOpen}
+          title={tr("选择引擎重试", "Retry With Another Engine")}
+          subtitle={tr("保留已有上下文，切到其他可用引擎继续执行", "Keep context and retry on another available engine")}
+          onClose={() => setEngineSheetOpen(false)}
+        >
+          <div className="m-sheet-actions">
+            {alternateProviders.map((prov) => (
+              <button
+                key={prov.id}
+                type="button"
+                className="m-sheet-action-btn"
+                disabled={busy || retrying}
+                onClick={() => handleSwitchProvider(prov.id)}
+              >
+                <span>{prov.name?.trim() || prov.id}</span>
+                <ChevronRightIcon />
+              </button>
+            ))}
+          </div>
+        </MobileBottomSheet>
       )}
     </section>
   );

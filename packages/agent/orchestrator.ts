@@ -121,11 +121,20 @@ export interface OrchestratorCallbacks {
 }
 
 const DEFAULT_ESCALATION_OPTIONS: DecisionOption[] = [
-  { id: "retry", label: "补充要求后重试", description: "保留当前负责人与分工，重新执行阻塞步骤", tone: "primary", recommended: true },
-  { id: "reassign", label: "更换伙伴重做", description: "由牵头负责人或备用伙伴接手该步骤", tone: "default" },
-  { id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项并放行下游依赖任务", tone: "default" },
-  { id: "cancel", label: "终止此事项", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
+  { id: "retry", label: "重试该步骤", description: "保留当前负责人，重新执行这一步", tone: "primary", recommended: true },
+  { id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项，继续推进后续步骤", tone: "default" },
+  { id: "cancel", label: "结束此任务", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
 ];
+
+function buildBlockedSubtaskOptions(hasDownstreamDependents: boolean): DecisionOption[] {
+  return [
+    { id: "retry", label: "重试该步骤", description: "保留当前负责人，重新执行这一步", tone: "primary", recommended: true },
+    ...(hasDownstreamDependents
+      ? [{ id: "skip", label: "跳过此步骤继续", description: "跳过当前阻塞项，继续推进后续步骤", tone: "default" as const }]
+      : []),
+    { id: "cancel", label: "结束此任务", description: "停止推进并保留已完成阶段的成果", tone: "destructive" },
+  ];
+}
 
 export class TeamOrchestrator {
   private readonly store: AgentStore;
@@ -2105,6 +2114,19 @@ export class TeamOrchestrator {
     });
 
     if (exceeded) {
+      const blocked = this.store.hasBlockedQueuedSubtask(matter.id);
+      const hasOtherActiveWork = this.store.hasActiveMatterWork(matter.id, latestFailed.id);
+      const hasDownstreamDependents = blocked.blocked;
+      if (!hasDownstreamDependents && !hasOtherActiveWork) {
+        // Standalone subtask with no blocked downstream steps: surface the lightweight recovery card
+        // instead of emitting a heavy approval card into the Boss approval queue.
+        this.markMatterInterrupted(
+          matter.id,
+          boundText(reason || "子步骤未能顺利完成，可直接重试或切换引擎。", 280),
+        );
+        this.callbacks.onStateChange(channelId);
+        return;
+      }
       const failedSubtaskTitle = latestFailed.id !== matter.id
         && latestFailed.title.trim()
         && latestFailed.title.trim() !== matter.title.trim()
@@ -2115,9 +2137,11 @@ export class TeamOrchestrator {
         taskId: latestFailed.id,
         ownerAgentId,
         title: failedSubtaskTitle
-          ? `子步骤「${failedSubtaskTitle}」执行受阻，待你拍板`
-          : "执行受阻，待你拍板",
-        summary: `负责人已完成 ${maxAttempts} 次排查恢复仍未能自动解决。最后一次失败原因：${boundText(reason, 280)}`,
+          ? `子步骤「${failedSubtaskTitle}」受阻，待你确认`
+          : "子步骤受阻，待你确认",
+        summary: `已自动排查 ${maxAttempts} 次仍未恢复。最近一次失败原因：${boundText(reason, 280)}`,
+        options: buildBlockedSubtaskOptions(hasDownstreamDependents),
+        detail: { recoveryEscalation: true },
       });
       return;
     }
@@ -2961,15 +2985,13 @@ export class TeamOrchestrator {
                 disposition: "needs_action",
               });
             } else {
-              this.escalateMatterToBoss({
-                rootTaskId: rootId,
-                taskId: task.id,
-                ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-                title: "跟进执行受阻，待你拍板",
-                summary: task.error || `跟进响应未能顺利完成（${status}）`,
-              });
-              this.callbacks.scheduleTick();
-              return;
+              // Follow-up execution failure uses the lightweight RuntimeRecoveryCard / MobileRecoveryCard
+              // (Retry / Switch Engine / direct reply in composer) without polluting Approvals.
+              this.markMatterInterrupted(
+                rootId,
+                task.error || `跟进未能顺利完成（${status}），可直接重试或切换引擎`,
+                resultText || task.result?.text,
+              );
             }
           }
         }
@@ -3001,13 +3023,24 @@ export class TeamOrchestrator {
           return;
         }
         if (matter && ((matter.recoveryAttempts ?? 0) >= (matter.maxRecoveryAttempts ?? 3) || !hasLiveWork)) {
-          this.escalateMatterToBoss({
-            rootTaskId: rootId,
-            taskId: task.id,
-            ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-            title: "负责人排查失败，待你拍板",
-            summary: task.error || "牵头负责人在排查恢复时执行受阻，请确认下一步方案。",
-          });
+          const blocked = this.store.hasBlockedQueuedSubtask(rootId);
+          if (blocked.blocked) {
+            this.escalateMatterToBoss({
+              rootTaskId: rootId,
+              taskId: task.id,
+              ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
+              title: "子步骤受阻，待你确认",
+              summary: task.error || "自动排查未能解除后续步骤阻塞，请确认重试或跳过。",
+              options: buildBlockedSubtaskOptions(true),
+              detail: { recoveryEscalation: true },
+            });
+          } else {
+            this.markMatterInterrupted(
+              rootId,
+              task.error || "自动排查未能完成，可直接重试或继续补充指示",
+            );
+            this.callbacks.onStateChange(channelId);
+          }
         } else {
           this.callbacks.onStateChange(channelId);
         }
@@ -3057,14 +3090,13 @@ export class TeamOrchestrator {
               disposition: "needs_action",
             });
           } else {
-            this.escalateMatterToBoss({
-              rootTaskId: task.id,
-              taskId: task.id,
-              ownerAgentId: task.ownerAgentId ?? task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-              title: "执行受阻，待你拍板",
-              summary: task.error || `执行未能顺利完成（${status}）`,
-            });
-            return;
+            // Root matter execution failure surfaces the lightweight RuntimeRecoveryCard / MobileRecoveryCard
+            // (Retry / Switch Engine / direct reply in composer) without creating an approval card.
+            this.markMatterInterrupted(
+              task.id,
+              task.error || `执行未能顺利完成（${status}），可直接重试或切换引擎`,
+              resultText || task.result?.text,
+            );
           }
         }
         this.callbacks.onStateChange(channelId);
@@ -3223,6 +3255,12 @@ export class TeamOrchestrator {
           ownerAgentId: task.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
           title: `审校未正式落槌，待你确认（${reviewerName}）`,
           summary,
+          options: [
+            { id: "retry", label: "重新审校", description: "让审校伙伴按规范提交正式结论", tone: "primary", recommended: true },
+            { id: "skip", label: "跳过审校继续", description: "直接放行当前交付成果", tone: "default" },
+            { id: "cancel", label: "结束此任务", description: "停止推进并保留已完成成果", tone: "destructive" },
+          ],
+          detail: { recoveryEscalation: true },
         });
         this.callbacks.onStateChange(channelId);
         this.callbacks.scheduleTick();
@@ -3355,8 +3393,10 @@ export class TeamOrchestrator {
               rootTaskId: rootId,
               taskId: task.id,
               ownerAgentId: matter.ownerAgentId ?? matter.assigneeAgentId ?? this.store.workspace.getSecretaryAgent().id,
-              title: "排查后仍有步骤被前置异常阻塞，待你拍板",
+              title: "仍有后续步骤被阻塞，待你确认",
               summary: summaryLine,
+              options: buildBlockedSubtaskOptions(true),
+              detail: { recoveryEscalation: true },
             });
           } else {
             this.finalizeMatterDelivery(rootId, {

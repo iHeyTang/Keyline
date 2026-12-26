@@ -778,7 +778,8 @@ export function resolveMatterSidebarStatus(
     };
   }
   if (matter.matterPhase === "interrupted") {
-    const interruptedLabel = tr("已中断", "Interrupted");
+    const isFailed = matter.task.status === "failed";
+    const interruptedLabel = isFailed ? tr("执行失败", "Failed") : tr("已中断", "Interrupted");
     return {
       iconKind,
       iconTone: "warn",

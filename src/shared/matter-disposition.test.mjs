@@ -978,3 +978,24 @@ test("splitTaskRailActiveMatters isolates un-intervened automated runs, promotes
   assert.equal(wakeupMap.get("signal_flow:flow:keyline:issue-confirm")?.tone, "busy");
   assert.equal(wakeupMap.get("signal_flow:flow:keyline:issue-confirm")?.total, 1);
 });
+
+test("resolveMatterSidebarStatus distinguishes failed root matters from interrupted ones", () => {
+  const failedMatter = makeMatter("m-failed", {
+    matterPhase: "interrupted",
+    disposition: "needs_action",
+    pendingDecisionCount: 0,
+    task: { status: "failed", error: "workspace routing discovery timed out" },
+  });
+  assert.equal(resolveMatterInteractionState(failedMatter), "needs_review");
+  const failedStatus = resolveMatterSidebarStatus(failedMatter);
+  assert.equal(failedStatus.statusLabel, "执行失败");
+  assert.equal(failedStatus.statusTone, "warn");
+
+  const interruptedMatter = makeMatter("m-interrupted", {
+    matterPhase: "interrupted",
+    disposition: "needs_action",
+    pendingDecisionCount: 0,
+    task: { status: "interrupted" },
+  });
+  assert.equal(resolveMatterSidebarStatus(interruptedMatter).statusLabel, "已中断");
+});
