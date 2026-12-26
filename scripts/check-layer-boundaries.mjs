@@ -79,7 +79,18 @@ function main() {
     process.exit(1);
   }
 
-  const baseRef = process.argv[2];
+  let baseRef = "";
+  for (let i = 2; i < process.argv.length; i += 1) {
+    const arg = process.argv[i];
+    if (arg === "--base" && process.argv[i + 1]) {
+      baseRef = process.argv[i + 1];
+      i += 1;
+    } else if (arg.startsWith("--base=")) {
+      baseRef = arg.slice("--base=".length);
+    } else if (!arg.startsWith("-") && !baseRef) {
+      baseRef = arg;
+    }
+  }
   let files = [];
   if (baseRef) {
     try {
