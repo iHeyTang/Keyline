@@ -596,8 +596,8 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(primaryNavBlock, /tr\("外部消息",\s*"External"\)/);
   assert.match(workspaceSrc, /className="pp-partner-dock-btn"/);
   assert.match(workspaceSrc, /className="pp-partner-dock-stack"/);
-  assert.match(workspaceSrc, /specialistsWithLive\.slice\(0,\s*2\)/);
-  assert.doesNotMatch(workspaceSrc, /pp-sidebar-specialist-strip|pp-chief-dock-solo-btn|pp-specialist-strip-sep/);
+  assert.match(workspaceSrc, /specialistAgents\.slice\(0,\s*2\)/);
+  assert.doesNotMatch(workspaceSrc, /pp-partner-dock-count|pp-sidebar-specialist-strip|pp-chief-dock-solo-btn|pp-specialist-strip-sep/);
   assert.match(workspaceSrc, /browserOccluded[\s\S]*?chiefPopoverOpen/);
   assert.match(workspaceSrc, /partnerConfigReturnSectionRef/);
   assert.match(workspaceSrc, /const closePartnerConfig = useCallback\(/);
@@ -636,7 +636,7 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(deskShellCss, /\.pp-partner-dock-btn\s*\{/);
   assert.match(deskShellCss, /\.pp-partner-dock-stack\s*\{/);
   assert.match(deskShellCss, /\.pp-partner-dock-avatar\s*\{/);
-  assert.doesNotMatch(deskShellCss, /\.pp-sidebar-specialist-strip|\.pp-chief-dock-solo-btn|\.pp-specialist-strip-sep/);
+  assert.doesNotMatch(deskShellCss, /\.pp-partner-dock-count|\.pp-sidebar-specialist-strip|\.pp-chief-dock-solo-btn|\.pp-specialist-strip-sep/);
   assert.doesNotMatch(deskShellCss, /\.pp-sidebar-workbench-dock/);
   assert.doesNotMatch(deskShellCss, /--pp-nav-active-surface/);
   assert.doesNotMatch(workspaceSrc, /MatterOwnerChangeModal|更换负责人/);
