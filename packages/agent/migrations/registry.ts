@@ -405,4 +405,126 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
       }
     },
   },
+  {
+    version: 31,
+    name: "0031_cleanup_legacy_failure_escalations",
+    mode: "transactional",
+    up({ db }) {
+      const pendingRows = db.prepare(`
+        SELECT id, task_id, root_task_id, title, summary, options_json, detail_json
+        FROM approval_requests
+        WHERE status = 'pending'
+          AND action_kind = 'owner_escalation'
+          AND root_task_id IS NOT NULL
+      `).all() as Array<{
+        id: string;
+        task_id: string | null;
+        root_task_id: string;
+        title: string;
+        summary: string;
+        options_json: string;
+        detail_json: string;
+      }>;
+
+      if (pendingRows.length === 0) return;
+
+      const selectTaskKind = db.prepare("SELECT task_kind FROM background_tasks WHERE id = ?");
+      const hasOtherLiveWork = db.prepare(`
+        SELECT 1 AS hit FROM background_tasks
+        WHERE root_task_id = ? AND id != ? AND status IN ('queued', 'running')
+        LIMIT 1
+      `);
+      const hasToolDraftRef = db.prepare("SELECT 1 AS hit FROM tool_drafts WHERE approval_id = ? LIMIT 1");
+      const deleteApproval = db.prepare("DELETE FROM approval_requests WHERE id = ?");
+      const selectEscalationMails = db.prepare(`
+        SELECT id, metadata_json FROM agent_mailbox
+        WHERE root_task_id = ? AND kind = 'escalation'
+      `);
+      const deleteMail = db.prepare("DELETE FROM agent_mailbox WHERE id = ?");
+      const countRemainingPending = db.prepare(`
+        SELECT COUNT(*) AS n FROM approval_requests
+        WHERE root_task_id = ? AND status = 'pending'
+      `);
+      const updateMatterToRecovery = db.prepare(`
+        UPDATE background_tasks
+        SET matter_phase = 'interrupted',
+            disposition = 'needs_action',
+            waiting_meta_json = NULL,
+            boss_summary = CASE
+              WHEN boss_summary IS NULL OR boss_summary = '' OR boss_summary LIKE '待你拍板：%'
+              THEN ?
+              ELSE boss_summary
+            END
+        WHERE id = ? AND (matter_phase IS NULL OR matter_phase IN ('needs_boss', 'failed', 'recovering'))
+      `);
+
+      const touchedRoots = new Map<string, string>();
+
+      for (const row of pendingRows) {
+        let detail: Record<string, unknown> = {};
+        let options: Array<{ id?: unknown }> = [];
+        try {
+          const parsedDetail = JSON.parse(row.detail_json);
+          if (parsedDetail && typeof parsedDetail === "object" && !Array.isArray(parsedDetail)) {
+            detail = parsedDetail as Record<string, unknown>;
+          }
+        } catch {
+          continue;
+        }
+        try {
+          const parsedOpts = JSON.parse(row.options_json);
+          if (Array.isArray(parsedOpts)) options = parsedOpts as Array<{ id?: unknown }>;
+        } catch {
+          continue;
+        }
+
+        if (detail.projectAssignDisambiguation === true) continue;
+        if (typeof detail.preferenceKey === "string" && detail.preferenceKey.trim()) continue;
+        const hasRetryOpt = options.some((opt) => opt?.id === "retry");
+        if (!hasRetryOpt) continue;
+
+        const failedTaskId = typeof detail.failedTaskId === "string" && detail.failedTaskId.trim()
+          ? detail.failedTaskId.trim()
+          : (row.task_id ?? "");
+        const failedTaskRow = failedTaskId
+          ? (selectTaskKind.get(failedTaskId) as { task_kind?: string } | undefined)
+          : undefined;
+        const failedKind = failedTaskRow?.task_kind ?? "";
+        const isLegacyAutoFailureTitle = /(?:受阻，待你拍板|负责人排查失败，待你拍板)/.test(row.title);
+        const isStandaloneFailureKind = failedKind === "matter" || failedKind === "followup" || failedKind === "recovery";
+        if (!isLegacyAutoFailureTitle && !(Boolean(detail.failedTaskId) && isStandaloneFailureKind)) {
+          continue;
+        }
+
+        // Preserve genuine multi-step DAG blockage cards that still have queued/running work in the Matter.
+        if (hasOtherLiveWork.get(row.root_task_id, failedTaskId || row.root_task_id)) continue;
+        if (hasToolDraftRef.get(row.id)) continue;
+
+        deleteApproval.run(row.id);
+
+        const mails = selectEscalationMails.all(row.root_task_id) as Array<{ id: string; metadata_json: string }>;
+        for (const mail of mails) {
+          try {
+            const meta = JSON.parse(mail.metadata_json) as Record<string, unknown>;
+            if (meta?.approvalId === row.id) {
+              deleteMail.run(mail.id);
+            }
+          } catch {
+            // ignore malformed legacy metadata
+          }
+        }
+
+        if (!touchedRoots.has(row.root_task_id)) {
+          touchedRoots.set(row.root_task_id, row.summary || "执行未能顺利完成，可直接重试或切换引擎");
+        }
+      }
+
+      for (const [rootId, fallbackSummary] of touchedRoots) {
+        const remaining = countRemainingPending.get(rootId) as { n?: number } | undefined;
+        if ((remaining?.n ?? 0) === 0) {
+          updateMatterToRecovery.run(fallbackSummary, rootId);
+        }
+      }
+    },
+  },
 ];
