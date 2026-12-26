@@ -196,8 +196,6 @@ export function TaskRailPreview({
   };
 
   const { task } = matter;
-  const owner = identities.agentsById.get(matter.ownerAgentId);
-  const showOwner = owner?.name && (subtitle === owner.name || subtitle.startsWith(owner.name + " · "));
   const text = task.text?.trim() ?? "";
   const brief = triggerBrief(task.automationSource, text)
     ?? (task.automationSource?.kind === "signal_flow" ? "" : copyableBrowserText(text));
@@ -211,7 +209,6 @@ export function TaskRailPreview({
       {description && <div className="pp-task-preview-description">{description}</div>}
       {subtitle && subtitle !== task.title && (
         <div className="pp-task-preview-subtitle">
-          {open && showOwner && <PartnerAvatar agent={owner} size="xs" />}
           {subtitle}
         </div>
       )}

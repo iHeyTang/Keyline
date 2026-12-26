@@ -87,18 +87,22 @@ test("the entire task row anchors a preview and the subtitle stays noninteractiv
   const project = { ...projects[0], color: "#a34c87", description: "本月品牌推广", summary: "项目简介" };
   const subtitle = (overrides, projectId = project.id, projectFilter = "all") => {
     const html = render(TasksView, {
-      projects: [project], projectFilter, onProjectFilterChange() {}, agents: [], schedules: [],
+      projects: [project], projectFilter, onProjectFilterChange() {},
+      agents: [{ id: "agent:chief", name: "首席搭档", slug: "chief", archived: false }],
+      schedules: [],
       approvals: overrides.pendingDecisionCount
         ? [{ id: "approval", rootTaskId: "task", status: "pending", title: "确认发布" }] : [],
       matters: [{
-        task: { id: "task", title: "制作图册", text: "整理并排版定帧图", status: "completed", updatedAt: 10, projectId },
+        task: { id: "task", title: "制作图册", text: "整理并排版定帧图", status: "completed", ownerAgentId: "agent:chief", updatedAt: 10, projectId },
+        ownerAgentId: "agent:chief",
         matterPhase: "completed", disposition: "needs_action", pendingDecisionCount: 0, ...overrides,
       }],
     });
     assert.match(html, /class="pp-task-rail-item keyline-tooltip-anchor"[^>]*data-placement="right"/);
     const row = html.match(/class="pp-task-rail-title"[^>]*aria-describedby="([^"]+)"[\s\S]*?<span class="pp-task-rail-sub">(.*?)<\/span><\/div><div id="\1" class="keyline-tooltip pp-task-rail-preview" role="group"[^>]*>(.*?)<\/div><\/div><\/div>/);
     assert.ok(row, "the keyboard target describes the same preview as the row");
-    assert.doesNotMatch(row[2], /title=|task-project-swatch|role="tooltip"/);
+    assert.doesNotMatch(row[2], /title=|task-project-swatch|role="tooltip"|首席搭档/);
+    assert.doesNotMatch(row[3], /首席搭档/);
     return { sub: row[2], preview: row[3] };
   };
   for (const [overrides, expected] of [

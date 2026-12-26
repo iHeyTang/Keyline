@@ -147,7 +147,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
               size="xs"
               animated={isActive}
               scene={scene}
-              fallbackLabel={member.isOwner ? "PM" : "AI"}
+              fallbackLabel="AI"
             />
             {isActive && (
               <span
@@ -160,11 +160,6 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
           <div className="pp-matter-member-copy">
             <div className="pp-matter-member-name-line">
               <span className="pp-matter-member-name">{member.agent.name}</span>
-              {member.isOwner && (
-                <span className="pp-matter-member-role" data-tone="owner">
-                  {tr("负责人", "Owner")}
-                </span>
-              )}
             </div>
             {(statusText || member.agent.roleTitle) && (
               <span className="pp-matter-member-sub">
@@ -237,7 +232,7 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
                       agent={member.agent}
                       size="xs"
                       animated={false}
-                      fallbackLabel={member.isOwner ? "PM" : "AI"}
+                      fallbackLabel="AI"
                     />
                   </span>
                 );

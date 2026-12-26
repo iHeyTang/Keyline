@@ -1,6 +1,5 @@
 import { useRef, useState, type ChangeEvent } from "react";
 import { extractLeadingMentionTokens } from "../../../packages/agent/agent-mention.ts";
-import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   BackChevronIcon,
@@ -42,9 +41,6 @@ export function MobileNewTaskPage({
   const activeAgents = store.agents.filter((agent) => !agent.archived);
   const activeProjects = store.projects.filter((project) => !project.archived);
   const chiefAgent = findChiefOfStaffAgent(activeAgents, store.secretaryAgentId);
-  const orderedAgents = chiefAgent
-    ? [chiefAgent, ...activeAgents.filter((agent) => agent.id !== chiefAgent.id)]
-    : activeAgents;
 
   const normalizedDefaultProjectId = normalizeMobileNewTaskProjectId(defaultProjectId);
   const initialProjectId = normalizedDefaultProjectId ?? (activeProjects.length > 0 ? "auto" : "");
@@ -53,16 +49,11 @@ export function MobileNewTaskPage({
   const {
     text,
     attachments,
-    ownerAgentId = defaultOwnerAgentId,
     projectId = initialProjectId,
   } = draft;
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-
-  const owner = activeAgents.find((agent) => agent.id === ownerAgentId)
-    ?? chiefAgent
-    ?? activeAgents[0];
 
   const effectiveProjectId = activeProjects.length === 0
     ? ""
@@ -76,7 +67,6 @@ export function MobileNewTaskPage({
     : undefined;
 
   const title = tr("新建任务", "New Task");
-  const ownerLabel = tr("执行伙伴", "Executor");
   const projectLabel = tr("所属项目", "Project");
   const autoProjectShortLabel = tr("智能归属", "Auto-assign");
   const autoProjectLabel = tr("智能归属（自动识别）", "Auto-assign Project");
@@ -111,11 +101,11 @@ export function MobileNewTaskPage({
       const targetProjectId = effectiveProjectId === "auto"
         ? (activeProjects.length > 0 ? "auto" : undefined)
         : project?.id;
-      const explicitNonChiefSelected = Boolean(ownerAgentId && ownerAgentId !== chiefAgent?.id);
-      const hasLeadingMention = !explicitNonChiefSelected && extractLeadingMentionTokens(cleanText, activeAgents).length > 0;
+      const hasLeadingMention = extractLeadingMentionTokens(cleanText, activeAgents).length > 0;
+      const defaultOwner = chiefAgent ?? activeAgents[0];
       const { taskId } = await store.createMatter({
         text: cleanText,
-        ...(!hasLeadingMention && owner ? { ownerAgentId: owner.id } : {}),
+        ...(!hasLeadingMention && defaultOwner ? { ownerAgentId: defaultOwner.id } : {}),
         ...(targetProjectId ? { projectId: targetProjectId } : {}),
         ...(attachments.length ? { attachments } : {}),
       });
@@ -160,79 +150,31 @@ export function MobileNewTaskPage({
               <textarea
                 id="m-new-task-text"
                 className="m-textarea"
-                placeholder={tr("描述要完成的目标和要求", "Describe the goal and requirements")}
+                placeholder={tr("描述要完成的目标和要求，输入 @ 可点名伙伴", "Describe the goal and requirements, or @mention a partner")}
                 value={text}
                 onChange={(event) => edit({ text: event.target.value })}
                 disabled={submitting}
               />
             </div>
 
-            {orderedAgents.length > 1 && (
-              <div className="m-field">
-                <span className="m-field-label">{tr("快速指派伙伴", "Quick Assign")}</span>
-                <div className="m-partner-quick-rail" role="radiogroup" aria-label={ownerLabel}>
-                  {orderedAgents.map((agent) => {
-                    const selected = owner?.id === agent.id;
-                    const isChief = Boolean(chiefAgent && agent.id === chiefAgent.id);
-                    return (
-                      <button
-                        key={agent.id}
-                        type="button"
-                        role="radio"
-                        aria-checked={selected}
-                        className={`m-partner-quick-chip${selected ? " is-active" : ""}`}
-                        disabled={submitting}
-                        onClick={() => edit({ ownerAgentId: agent.id })}
-                      >
-                        <PartnerAvatar agent={agent} size="xs" />
-                        <span>{agent.name}</span>
-                        {isChief && (
-                          <span className="m-partner-quick-tag">{tr("首席搭档", "Chief")}</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-
-            {(owner || activeProjects.length > 0) && (
+            {activeProjects.length > 0 && (
               <div className="m-list-group">
-                {owner && (
-                  <button
-                    type="button"
-                    className="m-list-cell"
-                    aria-haspopup="dialog"
-                    aria-expanded={picker === "partner"}
-                    disabled={submitting}
-                    onClick={() => onOpenPicker("partner")}
-                  >
-                    <span className="m-cell-body">
-                      <span className="m-cell-title">{ownerLabel}</span>
-                    </span>
-                    <PartnerAvatar agent={owner} size="xs" />
-                    <span className="m-cell-value">{owner.name}</span>
-                    <ChevronRightIcon />
-                  </button>
-                )}
-                {activeProjects.length > 0 && (
-                  <button
-                    type="button"
-                    className="m-list-cell"
-                    aria-haspopup="dialog"
-                    aria-expanded={picker === "project"}
-                    disabled={submitting}
-                    onClick={() => onOpenPicker("project")}
-                  >
-                    <span className="m-cell-body">
-                      <span className="m-cell-title">{projectLabel}</span>
-                    </span>
-                    <span className="m-cell-value" data-project-mode={effectiveProjectId || "none"}>
-                      {resolvedProjectValue}
-                    </span>
-                    <ChevronRightIcon />
-                  </button>
-                )}
+                <button
+                  type="button"
+                  className="m-list-cell"
+                  aria-haspopup="dialog"
+                  aria-expanded={picker === "project"}
+                  disabled={submitting}
+                  onClick={() => onOpenPicker("project")}
+                >
+                  <span className="m-cell-body">
+                    <span className="m-cell-title">{projectLabel}</span>
+                  </span>
+                  <span className="m-cell-value" data-project-mode={effectiveProjectId || "none"}>
+                    {resolvedProjectValue}
+                  </span>
+                  <ChevronRightIcon />
+                </button>
               </div>
             )}
 
@@ -283,41 +225,6 @@ export function MobileNewTaskPage({
         </footer>
       </form>
 
-      <MobileBottomSheet
-        open={picker === "partner"}
-        title={tr("选择负责伙伴", "Choose a Lead Partner")}
-        onClose={onBack}
-      >
-        <div className="m-list-group">
-          {orderedAgents.map((agent) => {
-            const selected = owner?.id === agent.id;
-            const role = agent.roleTitle || agent.description;
-            const isChief = Boolean(chiefAgent && agent.id === chiefAgent.id);
-            return (
-              <button
-                key={agent.id}
-                type="button"
-                className="m-list-cell"
-                aria-pressed={selected}
-                onClick={() => {
-                  edit({ ownerAgentId: agent.id });
-                  onBack();
-                }}
-              >
-                <PartnerAvatar agent={agent} size="sm" />
-                <span className="m-cell-body">
-                  <span className="m-cell-top" style={{ justifyContent: "flex-start", gap: 6 }}>
-                    <span className="m-cell-title">{agent.name}</span>
-                    {isChief && <span className="m-pill is-accent">{tr("首席搭档", "Chief")}</span>}
-                  </span>
-                  {role && <span className="m-cell-sub">{role}</span>}
-                </span>
-                {selected && <CheckIcon />}
-              </button>
-            );
-          })}
-        </div>
-      </MobileBottomSheet>
       <MobileBottomSheet open={picker === "project"} title={tr("选择所属项目", "Choose a Project")} onClose={onBack}>
         <div className="m-list-group">
           <button

@@ -804,6 +804,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   const liveDocksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileLiveDocks.tsx"), "utf8");
   const overviewSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterOverview.tsx"), "utf8");
   const tasksTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
+  const meTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMeTab.tsx"), "utf8");
   const profileSheetSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePartnerProfileSheet.tsx"), "utf8");
   const externalPageSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExternalChannelsPage.tsx"), "utf8");
   const draftSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-draft.ts"), "utf8");
@@ -818,12 +819,13 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(overviewSrc, /MobileBottomSheet/);
   assert.match(tasksTabSrc, /automatedSheetOpen/);
   assert.doesNotMatch(tasksTabSrc, /m-squad-strip|m-squad-avatar-chip/, "Tasks tab must not render the horizontal multi-partner squad wall");
-  assert.match(tasksTabSrc, /m-nav-chief-btn/);
+  assert.doesNotMatch(tasksTabSrc, /m-nav-chief-btn|MobileChiefCommandSheet|PartnerAvatar/, "Tasks tab must not render Chief button in navbar or owner avatars on task rows");
   assert.match(tasksTabSrc, /m-ext-inbox-chip/);
   assert.match(tasksTabSrc, /inert=\{anySheetOpen\}/);
-  assert.match(tasksTabSrc, /MobileChiefCommandSheet/);
-  assert.match(tasksTabSrc, /MobilePartnerProfileSheet/);
-  assert.match(tasksTabSrc, /MobileLegacyChatsSheet/);
+  assert.match(meTabSrc, /数字伙伴/);
+  assert.match(meTabSrc, /MobileChiefCommandSheet/);
+  assert.match(meTabSrc, /MobilePartnerProfileSheet/);
+  assert.match(meTabSrc, /MobileLegacyChatsSheet/);
   assert.match(profileSheetSrc, /MobileChiefCommandSheet/);
   assert.match(profileSheetSrc, /MobileChiefCommandContent/);
   assert.match(profileSheetSrc, /向首席发起任务/);
@@ -883,12 +885,13 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
 
   assert.match(newTaskSrc, /"auto"/);
   assert.match(newTaskSrc, /findChiefOfStaffAgent/);
-  assert.match(newTaskSrc, /m-partner-quick-rail/);
+  assert.doesNotMatch(newTaskSrc, /m-partner-quick-rail|选择负责伙伴|执行伙伴/);
 
-  // Mobile CSS opaque & >= 44px touch targets + 3-tab grid + Chief Partner Crown navbar entry & command sheet
+  // Mobile CSS opaque & >= 44px touch targets + 3-tab grid + Me tab partners entry & command sheet
   assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
   assert.doesNotMatch(mobileCss, /\.m-squad-strip\b/, "unused multi-partner squad wall CSS must be removed");
-  assert.match(mobileCss, /\.m-nav-chief-btn\s*\{[^}]*min-width:\s*var\(--m-navbar-h\);[^}]*height:\s*var\(--m-navbar-h\)/);
+  assert.doesNotMatch(mobileCss, /\.m-nav-chief-btn\b/, "unused navbar Chief button CSS must be removed");
+  assert.match(mobileCss, /\.m-me-partners-value\s*\{/);
   assert.match(mobileCss, /\.m-ext-inbox-chip\s*\{[^}]*min-height:\s*44px/);
   assert.match(mobileCss, /\.m-chief-cmd-sheet\s*\{/);
   assert.match(mobileCss, /\.m-chief-cmd-specialist-row\s*\{[^}]*min-height:\s*54px/);
@@ -900,9 +903,8 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(mobileCss, /\.m-review-verdict-box\s*\{/);
   assert.match(mobileCss, /\.m-learning-receipt\s*\{/);
   assert.match(mobileCss, /\.m-collab-card\s*\{/);
-  assert.match(mobileCss, /\.m-partner-quick-rail\s*\{/);
+  assert.doesNotMatch(mobileCss, /\.m-partner-quick-rail\b|\.m-partner-quick-chip\b/);
   assert.match(mobileCss, /\.m-legacy-disclosure-trigger\s*\{[^}]*min-height:\s*44px/);
-  assert.match(mobileCss, /\.m-partner-quick-chip\s*\{[^}]*min-height:\s*44px/);
   assert.match(mobileCss, /\.m-learning-undo-btn\s*\{[^}]*min-height:\s*44px/);
   assert.doesNotMatch(mobileCss, /backdrop-filter\s*:/);
 
