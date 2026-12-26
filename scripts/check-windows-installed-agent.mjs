@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { delimiter, join, normalize } from "node:path";
 import { createInterface } from "node:readline";
@@ -165,11 +165,30 @@ async function finishInstall(status) {
   assert.fail("Installed Agent did not finish the npm job");
 }
 
-function assertInstallRuntime(prefix) {
+function sha256File(path) {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
+}
+
+function resolveStagedDesktopRuntime(dataDir) {
+  const runtimesRoot = join(dataDir, "runtimes");
+  const hashes = existsSync(runtimesRoot)
+    ? readdirSync(runtimesRoot).filter(entry => /^[0-9a-f]{64}$/i.test(entry))
+    : [];
+  assert.equal(hashes.length, 1, `Expected one staged desktop runtime in ${runtimesRoot}, found ${hashes.length}`);
+  const stagedDir = join(runtimesRoot, hashes[0]);
+  assert(existsSync(join(stagedDir, ".ready")), `Missing .ready marker in ${stagedDir}`);
+  const npmNode = join(stagedDir, "keyline-node.exe");
+  const npmPath = join(stagedDir, "npm", "bin", "npm-cli.js");
+  assert.equal(sha256File(npmNode), sha256File(bundledNode), "Staged keyline-node.exe digest must match installed bundle");
+  assert.equal(sha256File(npmPath), sha256File(bundledNpm), "Staged npm-cli.js digest must match installed bundle");
+  return { npmNode, npmPath };
+}
+
+function assertInstallRuntime(prefix, expected = { npmPath: bundledNpm, npmNode: bundledNode }) {
   const marker = JSON.parse(readFileSync(join(prefix, "node_modules", npmPackage, "runtime.json"), "utf8"));
   assert.equal(`${fixtureVersion} ${marker.version}`, versionOutput, "npm lifecycle scripts must resolve bundled Node");
-  assert.equal(normalize(marker.npmPath).toLowerCase(), normalize(bundledNpm).toLowerCase());
-  assert.equal(normalize(marker.npmNode).toLowerCase(), normalize(bundledNode).toLowerCase());
+  assert.equal(normalize(marker.npmPath).toLowerCase(), normalize(expected.npmPath).toLowerCase());
+  assert.equal(normalize(marker.npmNode).toLowerCase(), normalize(expected.npmNode).toLowerCase());
   assert(marker.userAgent.startsWith(`npm/${npmVersion} `), "npm lifecycle must report the bundled npm version");
 }
 
@@ -192,17 +211,17 @@ function assertSystemTools(fixtureEnv, cwd, expectedSystemNode) {
   }
 }
 
-async function verifyNpmFixtures(request, dataDir, profile) {
+async function verifyNpmFixtures(request, dataDir, profile, expectedRuntime = { npmPath: bundledNpm, npmNode: bundledNode }) {
   const { jobId } = await request("runtime_install_start", { preset: "codebuddy", installOnly: true });
   const job = await finishInstall(() => request("runtime_install_status", { jobId }));
   assert.equal(job.detectedVersion, versionOutput);
-  assertInstallRuntime(join(dataDir, "cli-tools", "npm"));
+  assertInstallRuntime(join(dataDir, "cli-tools", "npm"), expectedRuntime);
 
   const plugin = await request("plugin_import", { directoryPath: sidecarFixture, enable: false });
   await request("plugin_sidecar_install", { slug: plugin.slug });
   const sidecarJob = await finishInstall(async () => (await request("plugin_sidecar_status", { slug: plugin.slug })).job);
   assert.equal(sidecarJob.detectedVersion, versionOutput);
-  assertInstallRuntime(join(plugin.dataDir, "sidecar-tools"));
+  assertInstallRuntime(join(plugin.dataDir, "sidecar-tools"), expectedRuntime);
 
   const tool = await request("micro_tool_test", {
     slug: "windows-smoke", code: "export default (input) => ({ output: input.value });", input: { value: "TOOL_OK" },
@@ -291,6 +310,7 @@ async function verifyTurn(slug, runtimeProviderId, reply, artifact, defaultCwd) 
   assert.fail("No completed Windows turn for " + slug);
 }
 
+let workerPid = 0;
 try {
   assert.equal(execFileSync(join(node18, "node.exe"), ["--version"], { encoding: "utf8" }).trim(), "v18.20.4");
   assert.equal(execFileSync(join(node18, "node.exe"), [join(node18, "node_modules", "npm", "bin", "npm-cli.js"), "--version"],
@@ -301,6 +321,7 @@ try {
   assert(existsSync(bridge) && existsSync(join(data, "agent.sqlite")), "Desktop Agent did not start");
   const worker = await cli("status");
   assert(worker.pid > 0);
+  workerPid = worker.pid;
   assert(Array.isArray((await rpc("channel_workspace_bundle")).snapshot.messages));
   const initial = await rpc("cloud_status_get");
   assert.equal(initial.signedIn, false);
@@ -318,7 +339,8 @@ try {
   assert(Array.isArray((await rpc("snapshot")).messages));
   assert.equal(app.exitCode, null);
   console.log("Verified mock sign-in and post-login snapshot on one continuous desktop Agent");
-  await verifyNpmFixtures(rpc, data, "node-18-on-path");
+  const stagedDesktopRuntime = resolveStagedDesktopRuntime(data);
+  await verifyNpmFixtures(rpc, data, "node-18-on-path", stagedDesktopRuntime);
   await verifyTurn("builtin", "rt:keyline", "WINDOWS_AI_OK");
   const bin = join(data, "cli-tools", "npm", "node_modules", ".bin");
   mkdirSync(bin, { recursive: true });
@@ -348,6 +370,9 @@ try {
     const closed = once(app, "exit");
     app.kill();
     await closed;
+  }
+  if (workerPid > 0) {
+    try { process.kill(workerPid); } catch {}
   }
   server.close();
   server.closeAllConnections();
