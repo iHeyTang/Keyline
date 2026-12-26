@@ -17,6 +17,7 @@ import {
 import {
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   MobileBottomSheet,
   MobileNavBar,
   PlusIcon,
@@ -59,7 +60,7 @@ export function MobileTasksTab({
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
-  const [automatedExpanded, setAutomatedExpanded] = useState(false);
+  const [automatedSheetOpen, setAutomatedSheetOpen] = useState(false);
 
   const activeProjects = useMemo(
     () => store.projects.filter((p) => !p.archived),
@@ -227,7 +228,7 @@ export function MobileTasksTab({
           )}
         </div>
       ) : (() => {
-        const renderMatterRow = (matter: MatterSummary) => {
+        const renderMatterRow = (matter: MatterSummary, closeAutomatedSheet = false) => {
           const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
           const owner = store.agentsById.get(ownerId);
           const approval = pendingApprovalsByMatter.get(matter.task.id);
@@ -247,7 +248,10 @@ export function MobileTasksTab({
               key={matter.task.id}
               className="m-flat-row is-task"
               data-attention-target={attention?.target?.kind}
-              onClick={() => onOpenMatter(matter.task.id, attention?.target)}
+              onClick={() => {
+                if (closeAutomatedSheet) setAutomatedSheetOpen(false);
+                onOpenMatter(matter.task.id, attention?.target);
+              }}
             >
               <span className="m-task-glyph-col">
                 <MatterStatusGlyph kind={showRecord ? "waiting" : sidebarStatus.iconKind} />
@@ -278,13 +282,11 @@ export function MobileTasksTab({
           );
         };
 
-        const showAutomatedExpanded = automatedExpanded || items.length === 0;
-
         return (
           <>
             {items.length > 0 && (
               <div className="m-flat-list">
-                {items.map(renderMatterRow)}
+                {items.map((matter) => renderMatterRow(matter))}
               </div>
             )}
             {automatedItems.length > 0 && (
@@ -292,10 +294,10 @@ export function MobileTasksTab({
                 <button
                   type="button"
                   className="m-auto-fold-trigger"
-                  aria-expanded={showAutomatedExpanded}
-                  onClick={() => setAutomatedExpanded((prev) => !prev)}
+                  aria-haspopup="dialog"
+                  aria-expanded={automatedSheetOpen}
+                  onClick={() => setAutomatedSheetOpen(true)}
                 >
-                  <span className="m-sys-notice-chev" data-open={showAutomatedExpanded || undefined} aria-hidden="true">›</span>
                   <span className="m-auto-fold-title">
                     {tr("自动化执行 ({n})", "Automated Runs ({n})", { n: automatedItems.length })}
                   </span>
@@ -316,12 +318,20 @@ export function MobileTasksTab({
                       </span>
                     )}
                   </span>
+                  <ChevronRightIcon />
                 </button>
-                {showAutomatedExpanded && (
+
+                <MobileBottomSheet
+                  open={automatedSheetOpen}
+                  tall
+                  title={tr("自动化执行", "Automated Runs")}
+                  subtitle={tr("共 {n} 条定时或自动化任务", "{n} automated runs", { n: automatedItems.length })}
+                  onClose={() => setAutomatedSheetOpen(false)}
+                >
                   <div className="m-flat-list m-auto-fold-list">
-                    {automatedItems.map(renderMatterRow)}
+                    {automatedItems.map((matter) => renderMatterRow(matter, true))}
                   </div>
-                )}
+                </MobileBottomSheet>
               </section>
             )}
           </>

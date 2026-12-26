@@ -571,14 +571,16 @@ export function extractApprovalDetailSummary(approval: ApprovalRequest): Approva
       };
     }
   }
-  const canRememberPreference = approval.actionKind !== "secret_input"
+  const isProjectAssignDisambiguation = d.projectAssignDisambiguation === true;
+  const canRememberPreference = !isProjectAssignDisambiguation
+    && approval.actionKind !== "secret_input"
     && approval.actionKind !== "capability_grant"
     && (
       approval.actionKind === "owner_escalation"
       || Boolean(preferenceKey)
       || hasOptionPreferenceRule
     );
-  const supportsCustomDecision = approval.actionKind === "owner_escalation";
+  const supportsCustomDecision = approval.actionKind === "owner_escalation" && !isProjectAssignDisambiguation;
   const shouldRenderChoiceList = approval.actionKind === "owner_escalation";
 
   return {

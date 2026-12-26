@@ -62,6 +62,7 @@ const MCP_TOOL_HANDLERS = [
 ] as const;
 
 export const MAX_MCP_TEXT_CHARS = 16_384;
+export const MAX_A2UI_MCP_TEXT_CHARS = 65_536;
 
 const UNCLAMPED_MCP_TOOLS = new Set<string>([
   "browser_screenshot",
@@ -235,13 +236,21 @@ function safeSliceTail(text: string, maxChars: number): string {
   return text.slice(start);
 }
 
-function shouldSkipMcpClamping(toolName: string, payload: unknown): boolean {
+function shouldSkipMcpClamping(toolName: string, payload: unknown, safeLength: number): boolean {
   if (UNCLAMPED_MCP_TOOLS.has(toolName)) return true;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
   const rec = payload as Record<string, unknown>;
   if (typeof rec.base64 === "string") return true;
-  if (typeof rec.data === "string" && typeof rec.mimeType === "string") return true;
-  if (rec.a2ui !== undefined || rec.surfaceId !== undefined || rec.embedSnippet !== undefined) return true;
+  if (
+    typeof rec.data === "string"
+    && typeof rec.mimeType === "string"
+    && rec.mimeType.trim().toLowerCase().startsWith("image/")
+  ) {
+    return true;
+  }
+  if (rec.a2ui !== undefined || rec.surfaceId !== undefined || rec.embedSnippet !== undefined) {
+    return safeLength <= MAX_A2UI_MCP_TEXT_CHARS;
+  }
   if (
     Array.isArray(rec.content)
     && rec.content.some((block) => Boolean(block && typeof block === "object" && (block as { type?: unknown }).type !== "text"))
@@ -293,10 +302,10 @@ export function clampMcpToolOutput(
 ): { content: Array<{ type: "text"; text: string }> } {
   const maxChars = options?.maxChars ?? MAX_MCP_TEXT_CHARS;
   const raw = JSON.stringify(payload) ?? "null";
-  if (raw.length <= maxChars || shouldSkipMcpClamping(toolName, payload)) {
-    return { content: [{ type: "text", text: raw }] };
-  }
   const safe = redactMcpOutput(raw, options?.redactToken);
+  if (safe.length <= maxChars || shouldSkipMcpClamping(toolName, payload, safe.length)) {
+    return { content: [{ type: "text", text: safe }] };
+  }
   const spillPath = spillMcpOutputToDisk(toolName, safe, options?.taskDir, options?.dataDir);
   if (isStructuredReceiptTool(toolName) && payload && typeof payload === "object" && !Array.isArray(payload)) {
     try {
@@ -1021,7 +1030,7 @@ export class LocalMcpBridge {
           if (err instanceof McpStructuredToolError) {
             return {
               isError: true,
-              content: [{ type: "text", text: JSON.stringify(err.payload) }],
+              content: [{ type: "text", text: redactMcpOutput(JSON.stringify(err.payload), grant.token) }],
             };
           }
           throw err;

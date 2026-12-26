@@ -3788,6 +3788,7 @@ export interface BrokerMcpGrantSnapshot {
   workspaceInspection?: boolean;
   workspaceTemporaryFiles?: boolean;
   unlockedToolsets?: string[];
+  explicitSkillIds?: string[];
 }
 
 export interface DetachedBrokerRunState {

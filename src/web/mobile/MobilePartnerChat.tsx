@@ -11,6 +11,7 @@ import type {
   Run,
   Snapshot,
 } from "../../../packages/agent/protocol.ts";
+import { isExternalChannel } from "../../panels/chat-channel-model.ts";
 import { agentInternalLink } from "../../panels/agent-links.ts";
 import type { MatterReplyInteractionState } from "../../panels/AgentSnippetCard";
 import { useConversationStreamScroll } from "../../panels/conversation-stream-scroll.ts";
@@ -594,6 +595,25 @@ export function MobilePartnerChat({
     () => store.channels.find((c) => c.id === target.channelId),
     [store.channels, target.channelId],
   );
+  const isExternalChat = target.channelId.startsWith("ext:") || Boolean(viewedChannel && isExternalChannel(viewedChannel));
+  const latestExternalExcerpt = useMemo(() => {
+    if (!isExternalChat) return "";
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const clean = mobileCardSummary(messages[i]?.text ?? "");
+      if (clean) return clean.length > 140 ? `${clean.slice(0, 140)}…` : clean;
+    }
+    return "";
+  }, [isExternalChat, messages]);
+  const handlePromoteExternalChat = useCallback(() => {
+    if (!isExternalChat || !workspaceCard.onOpenNewTask) return;
+    const header = tr("跟进外部消息「{title}」：", "Follow up on external chat “{title}”: ", { title: target.title });
+    const text = latestExternalExcerpt ? `${header}\n${latestExternalExcerpt}` : header;
+    workspaceCard.onOpenNewTask({
+      agentId: target.agentId ?? viewedChannel?.primaryAgentId,
+      title: target.title,
+      text,
+    });
+  }, [isExternalChat, workspaceCard, tr, target.title, target.agentId, viewedChannel?.primaryAgentId, latestExternalExcerpt]);
   const lastMarkedChannelKeyRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!active || loading || isRunning || !store.workstationOnline) return;
@@ -739,14 +759,25 @@ export function MobilePartnerChat({
           </>
         }
         right={
-          <button
-            type="button"
-            className="m-nav-icon-btn"
-            aria-label={tr("刷新对话", "Refresh chat")}
-            onClick={() => { void loadSnapshot(false); }}
-          >
-            <RefreshIcon spinning={refreshing} />
-          </button>
+          <>
+            {isExternalChat && workspaceCard.onOpenNewTask && (
+              <button
+                type="button"
+                className="m-nav-text-btn"
+                onClick={handlePromoteExternalChat}
+              >
+                {tr("转为任务", "To Task")}
+              </button>
+            )}
+            <button
+              type="button"
+              className="m-nav-icon-btn"
+              aria-label={tr("刷新对话", "Refresh chat")}
+              onClick={() => { void loadSnapshot(false); }}
+            >
+              <RefreshIcon spinning={refreshing} />
+            </button>
+          </>
         }
       />
 

@@ -497,3 +497,75 @@ test("leaving the wizard cancels even a late install receipt and cannot launch a
   assert.equal(calls.some(c => c.method === "runtime_login_start"), false);
   assert.ok(find("选择 AI 工具"));
 });
+
+test("Unified Workstation v2 Desktop & Cloud PC UX hardening contracts hold across workspace, xray, squad hub, settings, and island", () => {
+  const workspaceSrc = readFileSync(new URL("./AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
+  const squadHubSrc = readFileSync(new URL("./PartnerSquadHub.tsx", import.meta.url), "utf8");
+  const settingsSrc = readFileSync(new URL("./PartnerSettingsView.tsx", import.meta.url), "utf8");
+  const memorySrc = readFileSync(new URL("./PartnerMemoryPanel.tsx", import.meta.url), "utf8");
+  const xraySrc = readFileSync(new URL("./MatterXrayView.tsx", import.meta.url), "utf8");
+  const cardsSrc = readFileSync(new URL("./MatterReviewAndLearningCards.tsx", import.meta.url), "utf8");
+  const islandSrc = readFileSync(new URL("./DynamicIslandWindow.tsx", import.meta.url), "utf8");
+  const cssSrc = readFileSync(new URL("./styles/unified-workstation-v2.css", import.meta.url), "utf8");
+
+  // P0: Global new task submission never leaks stale currentChannel.id (ext:*) into matter_create
+  const submitIdx = workspaceSrc.indexOf("const created = await workspaceRpc<MatterSummary>(\"matter_create\", {");
+  assert.ok(submitIdx > 0);
+  const submitBlock = workspaceSrc.slice(submitIdx, submitIdx + 700);
+  assert.doesNotMatch(submitBlock, /currentChannel\?\.id/);
+
+  // P1: Onboarding lands on Unified Tasks (⌘1) + opens new-task intake modal
+  const onReadyIdx = workspaceSrc.indexOf("onReady={async ({ orgId, agentId }) => {");
+  assert.ok(onReadyIdx > 0);
+  const onReadyBlock = workspaceSrc.slice(onReadyIdx, onReadyIdx + 950);
+  assert.match(onReadyBlock, /setPartnerHubView\("hub"\)/);
+  assert.match(onReadyBlock, /setSection\("tasks"\)/);
+  assert.match(onReadyBlock, /openNewTaskModal\(/);
+
+  // P1: External channel sidebar isolation & pendingTarget hub reset & CommandPalette routing
+  assert.doesNotMatch(workspaceSrc, /Keyline 本地主对话/);
+  assert.doesNotMatch(workspaceSrc, /回到本地主对话/);
+  assert.doesNotMatch(workspaceSrc, /历史独立对话/);
+  assert.match(workspaceSrc, /nextSection === "chat" && !target\.channelId && !target\.agentId/);
+  const paletteIdx = workspaceSrc.indexOf("onSelectAgent={(agentId) => {");
+  assert.ok(paletteIdx > 0);
+  const paletteBlock = workspaceSrc.slice(paletteIdx, paletteIdx + 320);
+  assert.doesNotMatch(paletteBlock, /ensureDirectChannel/);
+  assert.match(paletteBlock, /openNewTaskModal\(target\.id\)/);
+
+  // P1: Dynamic Island shows up to 3 options for project disambiguation / 3-option approvals and never clips project:none
+  assert.match(islandSrc, /projectAssignDisambiguation/);
+  assert.match(islandSrc, /project:none/);
+  assert.match(islandSrc, /hasOverflowOpts/);
+
+  // P1: QuietParallelSquadCard filters folded rows BEFORE VirtualThread, shows rows when expanded, and jumps on click
+  assert.doesNotMatch(xraySrc, /if \(isSubtaskOrReviewTurn && !isReviewTurn && canFoldQuietParallelSquad && !squadProcessExpanded && isSubtaskFoldable\)/);
+  assert.match(xraySrc, /showRowsWhenExpanded=\{true\}/);
+  assert.match(xraySrc, /onSelectSubtask=\{\(subtaskId\)/);
+  assert.match(cardsSrc, /onSelectSubtask\?: \(subtaskId: string\) => void/);
+
+  // P1: Global Memory / Craft Memory scroll & scope pre-filter + stale copy cleanup
+  assert.match(workspaceSrc, /focusTarget:\s*"memory"/);
+  assert.match(workspaceSrc, /initialMemoryFilter:\s*isChief \? "global" : "partner"/);
+  assert.match(settingsSrc, /memorySectionRef\.current\?\.scrollIntoView/);
+  assert.match(settingsSrc, /initialFilter=\{initialMemoryFilter\}/);
+  assert.match(memorySrc, /initialFilter\?: MemoryScopeFilter/);
+  assert.doesNotMatch(settingsSrc, /伙伴私聊始终以只读顾问方式沟通/);
+  assert.doesNotMatch(settingsSrc, /← 返回对话/);
+
+  // P1 + P2: MatterXrayView paused-matter Stop guard, Verify offline/empty guard, review metadata keys, CapsuleSelect replacement
+  assert.match(xraySrc, /const hasQueuedStandaloneTurn = activeRunningTurnCount === 0 && pendingDecisions\.length === 0/);
+  assert.match(xraySrc, /workstationOffline/);
+  assert.match(xraySrc, /interactionState === "awaiting_approval"\s+\|\| !hasAnyDeliverableOrReply/);
+  assert.match(xraySrc, /ev\.metadata\?\.reviewRound/);
+  assert.match(xraySrc, /ev\.metadata\?\.parentTaskId/);
+  assert.doesNotMatch(xraySrc, /<select\b/);
+  assert.match(xraySrc, /<CapsuleSelect\b/);
+
+  // P2: PartnerSquadHub single header hierarchy, draft-safe promote with excerpt, chief copy, narrow wrap
+  assert.doesNotMatch(squadHubSrc, /<h1>\{tr\("伙伴与外部通道"/);
+  assert.match(workspaceSrc, /preserveExistingDraft:\s*true/);
+  assert.doesNotMatch(workspaceSrc, /默认对接人/);
+  assert.doesNotMatch(workspaceSrc, /浮窗聊天未指定伙伴时/);
+  assert.match(cssSrc, /\.kl-squad-migrate-banner\s*\{[^}]*flex-wrap:\s*wrap/);
+});

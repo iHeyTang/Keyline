@@ -240,7 +240,7 @@ function MobileAutonomousWorkRow({
   onRetryTask?: (targetTaskId: string) => Promise<void> | void;
 }) {
   const { tr } = useI18n();
-  const [timelineExpanded, setTimelineExpanded] = useState(true);
+  const [sheetOpen, setSheetOpen] = useState(false);
 
   const tail = group.rounds[group.rounds.length - 1]!;
   const isRunningPhase = group.phase === "running";
@@ -307,6 +307,20 @@ function MobileAutonomousWorkRow({
           : { label: tr("失败前输出", "Before failure"), tone: "is-danger" })
     : null;
 
+  const liveRoundSummary = useMemo(() => {
+    if (!isInProgress || showMainBody) return "";
+    const fromTail = mobileCardSummary(tail.body ?? "");
+    if (fromTail) return fromTail;
+    if (isWaitingPhase) {
+      return group.activeCommands.length > 0
+        ? tr("后台命令运行中，完成后自动续跑…", "Background command running; will resume automatically…")
+        : tr("异步监听等待中，触发后自动续跑…", "Waiting for trigger to resume automatically…");
+    }
+    return tail.status === "queued"
+      ? tr("排队等待开始推进…", "Queued to continue…")
+      : tr("正在自主推进中…", "Working autonomously…");
+  }, [isInProgress, showMainBody, tail.body, tail.status, isWaitingPhase, group.activeCommands.length, tr]);
+
   return (
     <div className="m-msg-row is-assistant m-autowork-row" data-autonomous-phase={group.phase}>
       <div className="m-msg-meta">
@@ -319,89 +333,24 @@ function MobileAutonomousWorkRow({
         <button
           type="button"
           className="m-autowork-trigger"
-          aria-expanded={timelineExpanded}
+          aria-haspopup="dialog"
+          aria-expanded={sheetOpen}
           data-running={isInProgress || undefined}
-          onClick={() => setTimelineExpanded((open) => !open)}
+          onClick={() => setSheetOpen(true)}
         >
           {isInProgress && <span className="m-autowork-dot" aria-hidden="true" />}
           <span className="m-autowork-headline">
             <span className="m-autowork-primary">{headline.primary}</span>
             {headline.secondary && <span className="m-autowork-secondary"> · {headline.secondary}</span>}
           </span>
-          <span className="m-sys-notice-chev" data-open={timelineExpanded || undefined} aria-hidden="true">›</span>
+          <span className="m-sys-notice-chev" aria-hidden="true">›</span>
         </button>
 
-        {timelineExpanded && (
-          <ol className="m-autowork-timeline" aria-label={tr("自主推进时间轴", "Autonomous work timeline")}>
-            {group.rounds.map((round) => {
-              const isTailRound = round === tail;
-              const isLive = isTailRound && isInProgress;
-              const isWarn = round.status === "failed"
-                || round.outcomeTrigger?.tone === "warn"
-                || round.outcomeTrigger?.tone === "error";
-              const roundTime = formatAutonomousRoundTime(round);
-              const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
-              const roundDur = formatAutonomousDurationLabel(round.durationMs);
-              const metaTag = isTailRound && isWaitingPhase
-                ? (group.activeCommands.length > 0 ? tr("后台运行中", "Running in bg") : tr("监听等待中", "Watching"))
-                : isTailRound && isRunningPhase
-                  ? (round.status === "queued" ? tr("排队中", "Queued") : tr("执行中", "Running"))
-                  : round.outcomeTrigger?.shortLabel;
-              const suppressBody = isTailRound && showMainBody;
-              return (
-                <li key={round.entry.id} className="m-autowork-tl-step" data-live={isLive || undefined}>
-                  <span
-                    className="m-autowork-glyph"
-                    data-state={isLive ? "live" : isWarn ? "warn" : "done"}
-                    aria-hidden="true"
-                  >
-                    {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
-                  </span>
-                  <div className="m-autowork-step-content">
-                    {round.runSummary ? (
-                      <MobileExecutionTrace
-                        key={round.runSummary.runId}
-                        {...executionTrace(round.runSummary, round.entry.runSegment, round.entry.id)}
-                      >
-                        {({ trigger, detail }) => (
-                          <>
-                            <div className="m-autowork-step-head">
-                              {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
-                              {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
-                              {trigger}
-                              {(roundDur || roundTok) && !trigger && (
-                                <span className="m-autowork-round-stats">
-                                  {roundDur ?? ""}
-                                  {roundDur && roundTok ? " · " : ""}
-                                  {roundTok ?? ""}
-                                </span>
-                              )}
-                            </div>
-                            {detail}
-                          </>
-                        )}
-                      </MobileExecutionTrace>
-                    ) : (
-                      <div className="m-autowork-step-head">
-                        {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
-                        {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
-                      </div>
-                    )}
-                    {round.body && !suppressBody && (
-                      <div className="m-autowork-step-body">
-                        <MobileMarkdown
-                          text={round.body}
-                          streaming={round.status === "running"}
-                          superseded={!isTailRound || hasSubsequent}
-                          onOpenLink={onOpenLink}
-                        />
-                      </div>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
+        {isInProgress && !showMainBody && liveRoundSummary && (
+          <div className="m-autowork-live-line" role="status">
+            <span className="m-spinner is-sm" />
+            <span className="m-autowork-live-text">{liveRoundSummary}</span>
+          </div>
         )}
 
         {showMainBody && (
@@ -459,6 +408,88 @@ function MobileAutonomousWorkRow({
         {renderArtifactChips(chainArtifacts)}
         {renderInlineDocs(chainDocs)}
       </div>
+
+      <MobileBottomSheet
+        open={sheetOpen}
+        tall
+        title={tr("自主推进过程", "Autonomous Work")}
+        subtitle={headline.secondary ? `${headline.primary} · ${headline.secondary}` : headline.primary}
+        onClose={() => setSheetOpen(false)}
+      >
+        {sheetOpen && (
+          <ol className="m-autowork-timeline is-sheet" aria-label={tr("自主推进时间轴", "Autonomous work timeline")}>
+            {group.rounds.map((round) => {
+              const isTailRound = round === tail;
+              const isLive = isTailRound && isInProgress;
+              const isWarn = round.status === "failed"
+                || round.outcomeTrigger?.tone === "warn"
+                || round.outcomeTrigger?.tone === "error";
+              const roundTime = formatAutonomousRoundTime(round);
+              const roundTok = round.tokens > 0 ? `${formatCompactTokens(round.tokens)} tok` : undefined;
+              const roundDur = formatAutonomousDurationLabel(round.durationMs);
+              const metaTag = isTailRound && isWaitingPhase
+                ? (group.activeCommands.length > 0 ? tr("后台运行中", "Running in bg") : tr("监听等待中", "Watching"))
+                : isTailRound && isRunningPhase
+                  ? (round.status === "queued" ? tr("排队中", "Queued") : tr("执行中", "Running"))
+                  : round.outcomeTrigger?.shortLabel;
+              const suppressBody = isTailRound && showMainBody;
+              return (
+                <li key={round.entry.id} className="m-autowork-tl-step" data-live={isLive || undefined}>
+                  <span
+                    className="m-autowork-glyph"
+                    data-state={isLive ? "live" : isWarn ? "warn" : "done"}
+                    aria-hidden="true"
+                  >
+                    {isLive ? <span className="m-autowork-dot" /> : isWarn ? "!" : "✓"}
+                  </span>
+                  <div className="m-autowork-step-content">
+                    {round.runSummary ? (
+                      <MobileExecutionTrace
+                        key={round.runSummary.runId}
+                        presentation="inline"
+                        {...executionTrace(round.runSummary, round.entry.runSegment, round.entry.id)}
+                      >
+                        {({ trigger, detail }) => (
+                          <>
+                            <div className="m-autowork-step-head">
+                              {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                              {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                              {trigger}
+                              {(roundDur || roundTok) && !trigger && (
+                                <span className="m-autowork-round-stats">
+                                  {roundDur ?? ""}
+                                  {roundDur && roundTok ? " · " : ""}
+                                  {roundTok ?? ""}
+                                </span>
+                              )}
+                            </div>
+                            {detail}
+                          </>
+                        )}
+                      </MobileExecutionTrace>
+                    ) : (
+                      <div className="m-autowork-step-head">
+                        {roundTime && <time className="m-autowork-time-label">{roundTime}</time>}
+                        {metaTag && <span className="m-autowork-meta-tag">{metaTag}</span>}
+                      </div>
+                    )}
+                    {round.body && !suppressBody && (
+                      <div className="m-autowork-step-body">
+                        <MobileMarkdown
+                          text={round.body}
+                          streaming={round.status === "running"}
+                          superseded={!isTailRound || hasSubsequent}
+                          onOpenLink={onOpenLink}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </MobileBottomSheet>
     </div>
   );
 }
@@ -496,7 +527,7 @@ export function MobileMatterThread({
   onReviewAction,
   onUndoLearningReceipt,
   actedReviews,
-  busyReviewId,
+  busyReview,
 }: {
   taskId: string;
   matter: MatterSummary | null;
@@ -535,7 +566,7 @@ export function MobileMatterThread({
   onReviewAction?: (reviewId: string, action: "revise" | "accept") => Promise<void> | void;
   onUndoLearningReceipt?: (receipt: LearningReceiptLike) => Promise<void> | void;
   actedReviews?: Readonly<Record<string, "revise" | "accept">>;
-  busyReviewId?: string | null;
+  busyReview?: { reviewId: string; action: "revise" | "accept" } | null;
 }) {
   const { tr } = useI18n();
   const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
@@ -811,6 +842,7 @@ export function MobileMatterThread({
               artifactsById={artifactsById}
               entryDocsById={entryDocsById}
               entryApprovalsById={entryApprovalsById}
+              pendingDecisions={pendingDecisions}
               entries={entries}
               workstationOnline={store.workstationOnline}
               executionTrace={executionTrace}
@@ -996,6 +1028,7 @@ export function MobileMatterThread({
           const learningReceipt = extractLearningReceiptFromTimelineItem(item);
           if (learningReceipt) {
             const undone = learningReceipt.undone === true
+              || (store.undoneLearningKeys?.has(learningReceipt.id) ?? false)
               || (store.undoneLearningKeys?.has(learningReceiptIdentity(learningReceipt)) ?? false);
             return (
               <MobileLearningReceiptRow
@@ -1213,12 +1246,19 @@ export function MobileMatterThread({
             : item.id.startsWith("review:")
               ? item.id.slice("review:".length)
               : undefined;
-          const metaRound = typeof item.metadata?.round === "number" ? item.metadata.round : undefined;
+          const metaRound = typeof item.metadata?.reviewRound === "number"
+            ? item.metadata.reviewRound
+            : typeof item.metadata?.round === "number"
+              ? item.metadata.round
+              : undefined;
+          const metaReviewTaskId = typeof item.metadata?.parentTaskId === "string" && item.metadata.parentTaskId.trim()
+            ? item.metadata.parentTaskId.trim()
+            : item.taskId;
           const matchedReview: TaskReview | undefined = isReviewTurn
             ? matchReviewForTimelineItem(reviewList, {
                 reviewId: metaReviewId,
                 runId: linkedRun?.runId,
-                taskId: item.taskId,
+                taskId: metaReviewTaskId,
                 reviewerAgentId: item.fromAgentId,
                 round: metaRound,
               })
@@ -1249,7 +1289,7 @@ export function MobileMatterThread({
                     ? { label: tr("独立复核", "Independent Verify"), tone: "purple" as SystemNoticeTone }
                     : undefined)
             : presentation.badge;
-          const isReviewBusy = Boolean(reviewId && busyReviewId === reviewId);
+          const reviewBusyAction = reviewId && busyReview?.reviewId === reviewId ? busyReview.action : null;
           if (!bodyText && !isTurnActive && !isTurnIncompleteTerminal && attachedArts.length === 0 && !linkedRun && !entryDocs?.length) {
             return null;
           }
@@ -1314,10 +1354,11 @@ export function MobileMatterThread({
                   review={matchedReview}
                   reviewId={reviewId}
                   verdict={reviewVerdict}
+                  reviewerName={fromAgent?.name}
                   issues={reviewIssues}
                   latestFollowupCreatedAt={latestFollowupCreatedAt}
                   actedAction={reviewActed}
-                  busy={isReviewBusy}
+                  busyAction={reviewBusyAction}
                   workstationOnline={store.workstationOnline}
                   onAction={effectiveReviewAction}
                 />
@@ -1336,7 +1377,11 @@ export function MobileMatterThread({
           key={`live-learning:${receipt.id}`}
           receipt={receipt}
           workstationOnline={store.workstationOnline}
-          undone={receipt.undone === true || (store.undoneLearningKeys?.has(learningReceiptIdentity(receipt)) ?? false)}
+          undone={
+            receipt.undone === true
+            || (store.undoneLearningKeys?.has(receipt.id) ?? false)
+            || (store.undoneLearningKeys?.has(learningReceiptIdentity(receipt)) ?? false)
+          }
           onUndo={effectiveUndoLearning}
         />
       ))}
@@ -1388,7 +1433,7 @@ export function MobileMatterDetail({
   const [verifyFocus, setVerifyFocus] = useState("");
   const [verifySubmitting, setVerifySubmitting] = useState(false);
   const [actedReviews, setActedReviews] = useState<Record<string, "revise" | "accept">>({});
-  const [busyReviewId, setBusyReviewId] = useState<string | null>(null);
+  const [busyReview, setBusyReview] = useState<{ reviewId: string; action: "revise" | "accept" } | null>(null);
   const [activeDoc, setActiveDoc] = useState<MatterDocument | null>(null);
   const [docLoadFailed, setDocLoadFailed] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<Artifact | null>(null);
@@ -1502,7 +1547,7 @@ export function MobileMatterDetail({
     setVerifyFocus("");
     setVerifySubmitting(false);
     setActedReviews({});
-    setBusyReviewId(null);
+    setBusyReview(null);
     setPreviewArtifact(null);
     setPreviewToolImage(null);
     setReceiptsData({ matterId: "", revisions: [], executedActions: [] });
@@ -2191,8 +2236,8 @@ export function MobileMatterDetail({
   }, [verifySubmitting, store, isActiveMatter, verifySelection, taskId, verifyFocus, tab, loadXray, threadScroll, tr]);
 
   const handleThreadReviewAction = useCallback(async (reviewId: string, action: "revise" | "accept") => {
-    if (busyReviewId || !store.workstationOnline) return;
-    setBusyReviewId(reviewId);
+    if (busyReview || !store.workstationOnline) return;
+    setBusyReview({ reviewId, action });
     try {
       const res = await store.handleReviewAction({ taskId, reviewId, action });
       if (!mountedRef.current || taskIdRef.current !== taskId) return;
@@ -2211,9 +2256,9 @@ export function MobileMatterDetail({
         "error",
       );
     } finally {
-      setBusyReviewId((curr) => (curr === reviewId ? null : curr));
+      setBusyReview((curr) => (curr?.reviewId === reviewId ? null : curr));
     }
-  }, [busyReviewId, store, taskId, loadXray, tr]);
+  }, [busyReview, store, taskId, loadXray, tr]);
 
   const handleThreadUndoLearningReceipt = useCallback(async (receipt: LearningReceiptLike) => {
     if (!store.workstationOnline) return;
@@ -2495,7 +2540,7 @@ export function MobileMatterDetail({
                       onReviewAction={handleThreadReviewAction}
                       onUndoLearningReceipt={handleThreadUndoLearningReceipt}
                       actedReviews={actedReviews}
-                      busyReviewId={busyReviewId}
+                      busyReview={busyReview}
                     />
                   </MobileCardInteraction.Provider>
                 </MobileCardWorkspace.Provider>

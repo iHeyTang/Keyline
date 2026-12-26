@@ -121,8 +121,9 @@ export function normalizeLearningReceipt(raw: unknown): LearningReceiptLike | nu
   };
 }
 
-export function learningReceiptIdentity(r: Pick<LearningReceiptLike, "scope" | "key">): string {
-  return `${r.scope}::${r.key}`;
+export function learningReceiptIdentity(r: Pick<LearningReceiptLike, "scope" | "key"> & { id?: string | null }): string {
+  const id = typeof r.id === "string" ? r.id.trim() : "";
+  return id || `${r.scope}::${r.key}`;
 }
 
 export function mergeLearningReceipts(

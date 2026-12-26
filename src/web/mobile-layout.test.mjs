@@ -767,9 +767,35 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(storeSrc, /"matter_review_action"/);
   assert.match(storeSrc, /"workspace_migrate_legacy_chats"/);
   assert.match(storeSrc, /"memory_undo_learning_receipt"/);
+  assert.match(storeSrc, /"agent_set_secretary"/);
+  assert.match(storeSrc, /reconcileWorkstationApprovals/);
+  assert.match(storeSrc, /已恢复原有记忆/);
+  assert.match(storeSrc, /已撤销该条经验/);
   assert.match(storeSrc, /addEventListener\("learning-receipt"/);
   assert.match(storeSrc, /previousValue/);
   assert.match(storeSrc, /legacyMigratableChannelIds/);
+
+  const primitivesSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobilePrimitives.tsx"), "utf8");
+  const execTraceSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileExecutionTrace.tsx"), "utf8");
+  const liveDocksSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileLiveDocks.tsx"), "utf8");
+  const overviewSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileMatterOverview.tsx"), "utf8");
+  const tasksTabSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/MobileTasksTab.tsx"), "utf8");
+  const draftSrc = fs.readFileSync(path.join(repoRoot, "src/web/mobile/mobile-draft.ts"), "utf8");
+  assert.match(primitivesSrc, /mobileSheetStack/);
+  assert.match(primitivesSrc, /m-sheet-subtitle/);
+  assert.match(primitivesSrc, /handleHeadTouchStart/);
+  assert.match(execTraceSrc, /presentation = "sheet"/);
+  assert.match(execTraceSrc, /MobileBottomSheet/);
+  assert.match(liveDocksSrc, /MobileBottomSheet/);
+  assert.match(overviewSrc, /MobileBottomSheet/);
+  assert.match(tasksTabSrc, /automatedSheetOpen/);
+  assert.match(detailSrc, /presentation="inline"/);
+  assert.match(collabRowSrc, /presentation="inline"/);
+  assert.match(collabRowSrc, /pendingDecisions/);
+  assert.match(reviewCtrlSrc, /busyAction/);
+  assert.match(draftSrc, /hasDraftContent/);
+  assert.match(mobileAppSrc, /lastPrefilledText/);
+  assert.doesNotMatch(mobileCss, /@container m-trace-header/, "execution trace summary label must never vanish via narrow container query");
 
   assert.match(partnersSrc, /m-partner-hero/);
   assert.match(partnersSrc, /m-specialist-grid/);

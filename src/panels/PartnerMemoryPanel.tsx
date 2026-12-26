@@ -16,7 +16,8 @@ function getMemoryKindLabel(kind: MemoryKind): string {
   }
 }
 
-type ScopeFilter = "all" | "partner" | "global" | "other";
+export type MemoryScopeFilter = "all" | "partner" | "global" | "other";
+type ScopeFilter = MemoryScopeFilter;
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
   return invoke<T>("agent_workspace_rpc", { method, args });
@@ -68,18 +69,26 @@ export function PartnerMemoryPanel({
   compact = false,
   sidebar = false,
   refreshKey = 0,
+  initialFilter,
 }: {
   agent?: Pick<AgentProfile, "id" | "name" | "memoryMode"> | null;
   compact?: boolean;
   sidebar?: boolean;
   refreshKey?: number;
+  initialFilter?: MemoryScopeFilter;
 }) {
   const { tr } = useI18n();
   const [memories, setMemories] = useState<Memory[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ScopeFilter>("all");
+  const [filter, setFilter] = useState<ScopeFilter>(() => initialFilter ?? "all");
+
+  useEffect(() => {
+    if (initialFilter) {
+      setFilter(initialFilter);
+    }
+  }, [initialFilter, agent?.id]);
 
   const [adding, setAdding] = useState(false);
   const [newScope, setNewScope] = useState<"partner" | "global">("partner");

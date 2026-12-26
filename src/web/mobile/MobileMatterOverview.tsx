@@ -17,6 +17,7 @@ import {
   summarizeLedgerPresentation,
   type LedgerTone,
 } from "../../shared/matter-ledger-presentation.ts";
+import { MobileBottomSheet } from "./MobilePrimitives.tsx";
 
 function ledgerTonePillClass(tone: LedgerTone): string {
   switch (tone) {
@@ -58,7 +59,7 @@ export const MobileMatterOverviewLedger = memo(function MobileMatterOverviewLedg
   onOpenDeliverable?: (deliverable: MatterLedgerDeliverable) => void;
 }) {
   const { tr } = useI18n();
-  const [addingItem, setAddingItem] = useState(false);
+  const [addSheetOpen, setAddSheetOpen] = useState(false);
   const [newTitle, setNewTitle] = useState("");
   const [newSummary, setNewSummary] = useState("");
   const [doneExpanded, setDoneExpanded] = useState(false);
@@ -119,7 +120,7 @@ export const MobileMatterOverviewLedger = memo(function MobileMatterOverviewLedg
     });
     setNewTitle("");
     setNewSummary("");
-    setAddingItem(false);
+    setAddSheetOpen(false);
   };
 
   const renderLedgerRow = (item: MatterLedgerItem, variant: "open" | "done" | "deferred") => {
@@ -262,7 +263,7 @@ export const MobileMatterOverviewLedger = memo(function MobileMatterOverviewLedg
         </div>
       )}
 
-      {(ledger || addingItem) && (
+      {(ledger || addSheetOpen) && (
         <section className="m-ledger-section" aria-label={tr("事项清单", "Checklist")}>
           <div className="m-section-head">
             <span>
@@ -274,48 +275,21 @@ export const MobileMatterOverviewLedger = memo(function MobileMatterOverviewLedg
               <button
                 type="button"
                 className="m-dock-link-btn"
+                aria-haspopup="dialog"
+                aria-expanded={addSheetOpen}
                 disabled={!canMutate}
-                onClick={() => setAddingItem((v) => !v)}
+                onClick={() => setAddSheetOpen(true)}
               >
-                {addingItem ? tr("取消", "Cancel") : tr("+ 添加", "+ Add")}
+                {tr("+ 添加待办", "+ Add To-Do")}
               </button>
             )}
           </div>
-
-          {addingItem && (
-            <div className="m-card m-card-pad m-ledger-add-form">
-              <input
-                type="text"
-                className="m-input"
-                placeholder={tr("输入待办事项…", "Add a to-do item…")}
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                disabled={!canMutate}
-              />
-              <input
-                type="text"
-                className="m-input"
-                placeholder={tr("备注（可选）", "Note (optional)")}
-                value={newSummary}
-                onChange={(e) => setNewSummary(e.target.value)}
-                disabled={!canMutate}
-              />
-              <button
-                type="button"
-                className="m-btn m-btn-primary m-btn-sm"
-                disabled={!canMutate || !newTitle.trim()}
-                onClick={() => { void handleAddItem(); }}
-              >
-                {tr("添加待办", "Add item")}
-              </button>
-            </div>
-          )}
 
           {openItems.length > 0 ? (
             <div className="m-list-group">
               {openItems.map((item) => renderLedgerRow(item, "open"))}
             </div>
-          ) : !addingItem && (
+          ) : (
             <div className="m-card m-card-pad m-ledger-empty">
               {doneItems.length > 0 || deferredItems.length > 0
                 ? tr("当前待办已全部收口", "All open items are complete")
@@ -439,6 +413,66 @@ export const MobileMatterOverviewLedger = memo(function MobileMatterOverviewLedg
           )}
         </section>
       )}
+      <MobileBottomSheet
+        open={addSheetOpen}
+        title={tr("添加待办事项", "Add To-Do Item")}
+        onClose={() => setAddSheetOpen(false)}
+        footer={(
+          <div className="m-doc-review-actions">
+            <button
+              type="button"
+              className="m-btn m-btn-secondary m-btn-sm"
+              onClick={() => setAddSheetOpen(false)}
+            >
+              {tr("取消", "Cancel")}
+            </button>
+            <button
+              type="button"
+              className="m-btn m-btn-primary m-btn-sm"
+              disabled={!canMutate || !newTitle.trim()}
+              onClick={() => { void handleAddItem(); }}
+            >
+              {tr("添加待办", "Add item")}
+            </button>
+          </div>
+        )}
+      >
+        <div className="m-field">
+          <label className="m-field-label" htmlFor="m-ledger-add-title">
+            {tr("待办内容", "To-Do Title")}
+          </label>
+          <input
+            id="m-ledger-add-title"
+            type="text"
+            className="m-input"
+            placeholder={tr("输入待办事项…", "Add a to-do item…")}
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && canMutate && newTitle.trim()) {
+                e.preventDefault();
+                void handleAddItem();
+              }
+            }}
+            disabled={!canMutate}
+            autoFocus
+          />
+        </div>
+        <div className="m-field">
+          <label className="m-field-label" htmlFor="m-ledger-add-summary">
+            {tr("备注（可选）", "Note (optional)")}
+          </label>
+          <input
+            id="m-ledger-add-summary"
+            type="text"
+            className="m-input"
+            placeholder={tr("补充上下文或验收标准…", "Optional details or acceptance notes…")}
+            value={newSummary}
+            onChange={(e) => setNewSummary(e.target.value)}
+            disabled={!canMutate}
+          />
+        </div>
+      </MobileBottomSheet>
     </div>
   );
 });
