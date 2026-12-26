@@ -60,7 +60,7 @@ import {
 } from "../shared/schedule-helpers";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { formatSecretGuidanceMarkdown } from "../../packages/agent/approval-links.ts";
-import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
+import { extractLeadingMentionTokens, extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
   SUGGESTED_SLASH_COMMANDS,
@@ -269,7 +269,6 @@ import { conversationLinkAction, resolveConversationPage, type LinkOpenAction } 
 import { preferredLinkBrowser } from "../shared/browser-link-preferences";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
-import { MatterOwnerChangeModal } from "./MatterOwnerChangeModal";
 import {
   AbnormalExitRecoveryModal,
   type AbnormalExitRecoveryFailure,
@@ -1081,7 +1080,6 @@ export function AgentWorkspaceWindow({
   const [pendingToolMerge, setPendingToolMerge] = useState<WorkspaceOpenTarget | null>(null);
   const recentToolHandoffs = useRef<string[]>([]);
   const [pendingDeleteMatter, setPendingDeleteMatter] = useState<MatterSummary | null>(null);
-  const [pendingOwnerChange, setPendingOwnerChange] = useState<MatterSummary | null>(null);
   const [deletingMatter, setDeletingMatter] = useState(false);
   const partnerListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.partnerRailOpen",
@@ -4516,6 +4514,7 @@ export function AgentWorkspaceWindow({
     instruction: string,
     attachments: AgentDraftAttachment[] = [],
     deliveryMode?: MatterInstructionDeliveryMode,
+    options?: { skipMentionFanout?: boolean },
   ) => {
     try {
       const priorMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId)
@@ -4531,6 +4530,7 @@ export function AgentWorkspaceWindow({
         ...(priorMatter?.task.partnerCreation && !priorMatter.task.partnerCreation.replyRunId
           ? { draftRevision: priorMatter.task.partnerCreation.revision } : {}),
         ...(deliveryMode ? { deliveryMode } : {}),
+        ...(options?.skipMentionFanout ? { skipMentionFanout: true } : {}),
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
       });
@@ -5303,26 +5303,6 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, loadMatterXray, matters, projects, selectedTaskId, showDotWhisper, sidebarTaskId, tr, xrayMatterId]);
 
-  const handleChangeMatterOwner = useCallback(async (taskId: string, ownerAgentId: string) => {
-    const updated = await workspaceRpc<MatterSummary>("matter_set_owner", { taskId, ownerAgentId });
-    setBundle((prev) => prev?.matters ? {
-      ...prev,
-      matters: prev.matters.map((matter) => matter.task.id === updated.task.id ? updated : matter),
-    } : prev);
-    setXrayByMatter((prev) => {
-      const current = prev[updated.task.id];
-      return current ? { ...prev, [updated.task.id]: { ...current, matter: updated } } : prev;
-    });
-    void loadBundle(undefined, undefined, { silent: true });
-    if (xrayMatterId === taskId || sidebarTaskId === taskId || selectedTaskId === taskId) {
-      void loadMatterXray(taskId, { silent: true });
-    }
-    const owner = agentsById.get(updated.ownerAgentId);
-    showDotWhisper(owner
-      ? tr("已更换负责人为「{name}」", "Task owner changed to {name}", { name: owner.name })
-      : tr("已更换负责人", "Task owner changed"));
-  }, [agentsById, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, sidebarTaskId, tr, xrayMatterId]);
-
   const taskProjectDrag = useTaskProjectDrag({
     enabled: section === "tasks" && activeProjects.length > 0,
     onDropTaskOnProject: (matterId, targetProjectId) => {
@@ -5936,6 +5916,9 @@ export function AgentWorkspaceWindow({
         encodeDraftAttachments(submission.attachments), newTaskContext.prepare(finalText),
       ]);
       const matterProjectId = isMicroToolTask ? "" : taskProjectId;
+      const hasLeadingMention = !selectedTaskAssignee && extractLeadingMentionTokens(message, activeAgents).length > 0;
+      const defaultChiefId = chiefAgent?.id ?? secretaryAgent?.id;
+      const effectiveOwnerAgentId = selectedTaskAssignee?.id ?? (hasLeadingMention ? undefined : defaultChiefId);
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(!isMicroToolTask && !pendingSplitCleanup && shouldStartPartnerCreation(submission)
           ? { replyFormat: "partner_creation" } : {}),
@@ -5946,7 +5929,7 @@ export function AgentWorkspaceWindow({
         autoTitle: true,
         text: message,
         ...(attachments.length > 0 ? { attachments } : {}),
-        ...(selectedTaskAssignee?.id ? { ownerAgentId: selectedTaskAssignee.id } : {}),
+        ...(effectiveOwnerAgentId ? { ownerAgentId: effectiveOwnerAgentId } : {}),
         ...(newTaskSafetyOverride ? { executionSafetyMode: newTaskSafetyOverride } : {}),
       });
       if (taskModalCloseTimerRef.current !== null) {
@@ -6742,7 +6725,6 @@ export function AgentWorkspaceWindow({
     || Boolean(modal)
     || runtimeInstallModalOpen
     || Boolean(pendingDeleteMatter)
-    || Boolean(pendingOwnerChange)
     || Boolean(pendingExternalSend)
     || Boolean(playbookEditorDraft)
     || Boolean(activeMicroToolId)
@@ -7764,7 +7746,6 @@ export function AgentWorkspaceWindow({
         onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(matterId, mode); }}
         onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, "auto_approve"); }}
         onChangeProject={handleMoveMatterToProject}
-        onRequestOwnerChange={setPendingOwnerChange}
         onRenameMatter={handleRenameMatter}
         onShareMatter={isTauri() ? (targetMatter, options) => {
           openShareViewModal({
@@ -8985,7 +8966,6 @@ export function AgentWorkspaceWindow({
             onCompleteMatters={handleCompleteMatters}
             onRequestWaitMatter={(m) => setWaitModalRequest({ matter: m })}
             onMoveMatterToProject={handleMoveMatterToProject}
-            onRequestOwnerChange={setPendingOwnerChange}
             onRenameMatter={handleRenameMatter}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             draggingMatterId={taskProjectDrag.draggingMatterId}
@@ -10702,13 +10682,13 @@ export function AgentWorkspaceWindow({
                     id="task-assignee"
                     className="pp-quick-task-chip"
                     variant="compact"
-                    aria-label={tr("负责伙伴", "Assigned Partner")}
-                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : tr("自动指派", "Auto-assign")}
+                    aria-label={tr("执行伙伴", "Executor")}
+                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : (chiefAgent?.name ?? tr("首席搭档", "Chief"))}
                     value={selectedTaskAssignee ? taskAssigneeId : ""}
                     onChange={(e) => setTaskAssigneeId(e.target.value)}
                   >
-                    <option value="">{tr("自动指派", "Auto-assign")}</option>
-                    {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                    <option value="">{chiefAgent ? tr("{name}（默认）", "{name} (Default)", { name: chiefAgent.name }) : tr("首席搭档", "Chief")}</option>
+                    {specialistAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </CapsuleSelect>
                 )}
                 {taskModalIntent === "task" && activeProjects.length > 0 && (
@@ -10720,14 +10700,7 @@ export function AgentWorkspaceWindow({
                     selectedLabel={selectedTaskProject?.name ?? (taskProjectId === "auto" ? tr("自动归类", "Auto-categorize") : tr("未分类", "Unassigned"))}
                     value={selectedTaskProject ? taskProjectId : (taskProjectId === "auto" ? "auto" : "")}
                     onChange={(e) => {
-                      const nextId = e.target.value;
-                      setTaskProjectId(nextId);
-                      if (nextId && nextId !== "auto" && !taskAssigneeId) {
-                        const chosen = activeProjects.find((p) => p.id === nextId);
-                        if (chosen?.defaultAgentId && activeAgents.some((a) => a.id === chosen.defaultAgentId)) {
-                          setTaskAssigneeId(chosen.defaultAgentId);
-                        }
-                      }
+                      setTaskProjectId(e.target.value);
                     }}
                   >
                     <option value="auto">{tr("自动归类", "Auto-categorize")}</option>
@@ -11949,16 +11922,6 @@ export function AgentWorkspaceWindow({
         </ConfirmModal>
       )}
 
-      {pendingOwnerChange && (
-        <MatterOwnerChangeModal
-          key={pendingOwnerChange.task.id}
-          matter={matters.find((matter) => matter.task.id === pendingOwnerChange.task.id)
-            ?? xrayByMatter[pendingOwnerChange.task.id]?.matter ?? pendingOwnerChange}
-          agents={bundle?.agents ?? []}
-          onChange={handleChangeMatterOwner}
-          onClose={() => setPendingOwnerChange(null)}
-        />
-      )}
       {pendingDeleteMatter && (
         <ConfirmModal
           open
