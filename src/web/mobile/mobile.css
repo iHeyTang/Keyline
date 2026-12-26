@@ -5671,50 +5671,6 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   gap: 6px;
 }
 
-/* ---------- New Task Quick Specialist Picker Rail ---------- */
-.m-partner-quick-rail {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-  padding: 2px 0 4px;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.m-partner-quick-rail::-webkit-scrollbar {
-  display: none;
-}
-
-.m-partner-quick-chip {
-  appearance: none;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 6px 12px 6px 8px;
-  border-radius: 999px;
-  border: 0.5px solid var(--m-hairline-strong);
-  background: var(--m-canvas);
-  color: var(--m-text);
-  font-size: 13px;
-  font-weight: 540;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.m-partner-quick-chip.is-active {
-  border-color: var(--m-primary-bg);
-  background: var(--m-primary-bg);
-  color: var(--m-primary-fg);
-}
-
-.m-partner-quick-tag {
-  font-size: 10.5px;
-  opacity: 0.78;
-}
-
 /* ---------- Independent Verify, Review Verdict & Learning Receipts ---------- */
 .m-deliverables-action-bar {
   display: flex;
@@ -6127,66 +6083,10 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   min-height: 0;
 }
 
-/* ---------- Top-Level Chief Partner Crown Entry (Navbar) ---------- */
-.m-nav-chief-btn {
-  appearance: none;
-  position: relative;
-  border: 0;
-  background: transparent;
-  min-width: var(--m-navbar-h);
-  height: var(--m-navbar-h);
-  padding: 0;
-  border-radius: 10px;
+.m-me-partners-value {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  flex: none;
-  transition: background-color 110ms ease, transform 110ms ease;
-}
-
-.m-nav-chief-btn:active {
-  background: var(--m-row-press);
-  transform: scale(0.94);
-}
-
-.m-nav-chief-ring {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  padding: 1px;
-  border-radius: 10px;
-  border: 1px solid color-mix(in srgb, var(--m-accent) 26%, var(--m-hairline-strong));
-  background: var(--m-surface-subtle);
-  transition: border-color 160ms ease, box-shadow 160ms ease;
-}
-
-.m-nav-chief-btn.is-busy .m-nav-chief-ring {
-  border-color: color-mix(in srgb, var(--m-accent) 56%, transparent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--m-accent) 16%, transparent);
-}
-
-.m-nav-chief-btn.is-squad-busy .m-nav-chief-ring {
-  border-color: color-mix(in srgb, var(--m-accent) 40%, transparent);
-  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--m-accent) 10%, transparent);
-}
-
-.m-nav-chief-dot {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--m-warn);
-  box-shadow: 0 0 0 1.5px var(--m-canvas);
-  pointer-events: none;
-}
-
-.m-nav-chief-dot.is-unread {
-  background: var(--m-accent);
+  gap: 6px;
 }
 
 /* ---------- On-Demand External Messages Chip (Tasks Filter Bar) ---------- */

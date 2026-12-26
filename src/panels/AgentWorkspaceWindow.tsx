@@ -1008,7 +1008,6 @@ export function AgentWorkspaceWindow({
     updateDraft: setTaskDraft,
     hasContent: taskDraftHasContent,
   } = useIsolatedAgentDraft(undefined, undefined, taskDraftPersistenceKey);
-  const [taskAssigneeId, setTaskAssigneeId] = useState("");
   const [taskProjectId, setTaskProjectId] = useState("");
   const [schedProjectId, setSchedProjectId] = useState("");
   const [watchProjectId, setWatchProjectId] = useState("");
@@ -1023,14 +1022,14 @@ export function AgentWorkspaceWindow({
     if (modal !== "task" || taskModalIntent !== "task") return;
     if (taskDraftHasContent) {
       composerDraftCache.saveNewTaskMeta({
-        assigneeId: taskAssigneeId,
+        assigneeId: "",
         projectId: taskProjectId,
         safetyOverride: newTaskSafetyOverride,
       });
     } else {
       composerDraftCache.clearNewTaskMeta();
     }
-  }, [modal, taskModalIntent, taskDraftHasContent, taskAssigneeId, taskProjectId, newTaskSafetyOverride]);
+  }, [modal, taskModalIntent, taskDraftHasContent, taskProjectId, newTaskSafetyOverride]);
 
   // Schedule form state (supports both create & edit with exact time/weekday/cadence + playbook + connector push)
   const [scheduleBase, setScheduleBase] = useState<TaskSchedule>();
@@ -2949,8 +2948,8 @@ export function AgentWorkspaceWindow({
   );
 
   const taskTargetAgent = useMemo(
-    () => (taskAssigneeId ? agentsById.get(taskAssigneeId) : undefined) ?? primaryAgent ?? secretaryAgent,
-    [taskAssigneeId, agentsById, primaryAgent, secretaryAgent],
+    () => primaryAgent ?? secretaryAgent,
+    [primaryAgent, secretaryAgent],
   );
 
   const taskCatalog = useComposerSkillCatalog(modal === "task", taskTargetAgent?.id,
@@ -5382,10 +5381,6 @@ export function AgentWorkspaceWindow({
       || (savedMeta.projectId === "auto" && activeProjects.length > 0)
       || activeProjects.some((p) => p.id === savedMeta.projectId)
     );
-    const savedAssigneeValid = savedMeta?.assigneeId !== undefined && (
-      savedMeta.assigneeId === ""
-      || candidateAgents.some((a) => a.id === savedMeta.assigneeId)
-    );
 
     const matchedExplicitProject = explicitProjectId
       ? activeProjects.find(
@@ -5405,20 +5400,29 @@ export function AgentWorkspaceWindow({
               ? taskProjectFilter
               : (activeProjects.length > 0 ? "auto" : "");
     setTaskProjectId(inheritedProjectId);
-    const inheritedProject = inheritedProjectId && inheritedProjectId !== "auto"
-      ? activeProjects.find((p) => p.id === inheritedProjectId)
-      : undefined;
     const resolvedAssignee = assigneeId
       ? resolveAgentRef(candidateAgents, assigneeId)
       : undefined;
-    if (resolvedAssignee) {
-      setTaskAssigneeId(resolvedAssignee.id);
-    } else if (savedAssigneeValid && savedMeta?.assigneeId !== undefined) {
-      setTaskAssigneeId(savedMeta.assigneeId);
-    } else if (inheritedProject?.defaultAgentId && candidateAgents.some((a) => a.id === inheritedProject.defaultAgentId)) {
-      setTaskAssigneeId(inheritedProject.defaultAgentId);
-    } else {
-      setTaskAssigneeId("");
+    const defaultChiefId = (findChiefOfStaffAgent(candidateAgents, bundle?.secretaryAgentId) ?? secretaryAgent)?.id;
+    if (resolvedAssignee && resolvedAssignee.id !== defaultChiefId) {
+      const mentionPrefix = `@${resolvedAssignee.name} `;
+      composerDraftCache.update(
+        newTaskKey,
+        (current) => {
+          const leading = extractLeadingMentionTokens(current.text, candidateAgents);
+          const alreadyAddressed = leading.some((token) => resolveMentionToken(candidateAgents, token)?.id === resolvedAssignee.id);
+          if (alreadyAddressed) return current;
+          const nextText = current.text.trim()
+            ? `${mentionPrefix}${current.text.trimStart()}`
+            : mentionPrefix;
+          return {
+            ...current,
+            text: nextText,
+            requestId: crypto.randomUUID(),
+          };
+        },
+        { immediate: true },
+      );
     }
     setNewTaskSafetyOverride(resumingSavedDraft ? (savedMeta?.safetyOverride ?? null) : null);
     setSubmittingTask(false);
@@ -5467,8 +5471,6 @@ export function AgentWorkspaceWindow({
       );
     }
     setNewTaskSafetyOverride(null);
-    const preferredCoder = activeAgents.find((a) => /coder|dev|eng|开发|研发/i.test(`${a.slug} ${a.name}`));
-    setTaskAssigneeId(seed?.authorAgentId || preferredCoder?.id || "");
     setSubmittingTask(false);
     setModal("task");
   };
@@ -5916,9 +5918,9 @@ export function AgentWorkspaceWindow({
         encodeDraftAttachments(submission.attachments), newTaskContext.prepare(finalText),
       ]);
       const matterProjectId = isMicroToolTask ? "" : taskProjectId;
-      const hasLeadingMention = !selectedTaskAssignee && extractLeadingMentionTokens(message, activeAgents).length > 0;
+      const hasLeadingMention = extractLeadingMentionTokens(message, activeAgents).length > 0;
       const defaultChiefId = chiefAgent?.id ?? secretaryAgent?.id;
-      const effectiveOwnerAgentId = selectedTaskAssignee?.id ?? (hasLeadingMention ? undefined : defaultChiefId);
+      const effectiveOwnerAgentId = hasLeadingMention ? undefined : defaultChiefId;
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(!isMicroToolTask && !pendingSplitCleanup && shouldStartPartnerCreation(submission)
           ? { replyFormat: "partner_creation" } : {}),
@@ -5947,7 +5949,6 @@ export function AgentWorkspaceWindow({
       if (submittedIntent === "task") {
         composerDraftCache.clearNewTaskMeta();
       }
-      setTaskAssigneeId("");
       setTaskProjectId("");
       setNewTaskSafetyOverride(null);
       setModal(null);
@@ -7468,7 +7469,6 @@ export function AgentWorkspaceWindow({
       ? "ready"
       : "offline";
 
-  const selectedTaskAssignee = activeAgents.find((a) => a.id === taskAssigneeId);
   const selectedTaskProject = taskProjectId && taskProjectId !== "auto"
     ? activeProjects.find((p) => p.id === taskProjectId)
     : undefined;
@@ -10500,20 +10500,6 @@ export function AgentWorkspaceWindow({
             onOpenMessage={() => {}}
             leadingAction={(
               <div className="pp-quick-task-chips">
-                {activeAgents.length > 1 && (
-                  <CapsuleSelect
-                    id="task-assignee"
-                    className="pp-quick-task-chip"
-                    variant="compact"
-                    aria-label={tr("执行伙伴", "Executor")}
-                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : (chiefAgent?.name ?? tr("首席搭档", "Chief"))}
-                    value={selectedTaskAssignee ? taskAssigneeId : ""}
-                    onChange={(e) => setTaskAssigneeId(e.target.value)}
-                  >
-                    <option value="">{chiefAgent ? tr("{name}（默认）", "{name} (Default)", { name: chiefAgent.name }) : tr("首席搭档", "Chief")}</option>
-                    {specialistAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-                  </CapsuleSelect>
-                )}
                 {taskModalIntent === "task" && activeProjects.length > 0 && (
                   <CapsuleSelect
                     id="task-project"
@@ -10534,12 +10520,11 @@ export function AgentWorkspaceWindow({
                   </CapsuleSelect>
                 )}
                 {(() => {
-                  const explicitOrSoleAgent = selectedTaskAssignee ?? (activeAgents.length === 1 ? activeAgents[0] : undefined);
-                  const targetTaskAgent = selectedTaskAssignee ?? secretaryAgent ?? activeAgents[0];
+                  const targetTaskAgent = chiefAgent ?? secretaryAgent ?? activeAgents[0];
                   return (
                     <ExecutionSafetyModePicker
                       mode={newTaskSafetyOverride}
-                      lockedReadonly={explicitOrSoleAgent?.executionSafetyMode === "readonly"}
+                      lockedReadonly={targetTaskAgent?.executionSafetyMode === "readonly"}
                       scopeLabel={tr("当前任务", "This task")}
                       provider={targetTaskAgent ? providersById.get(targetTaskAgent.runtimeProviderId) : undefined}
                       disabled={submittingTask}

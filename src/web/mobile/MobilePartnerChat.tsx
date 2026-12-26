@@ -211,7 +211,6 @@ export function MobilePartnerChatStream({
         {matters.length > 0 && (
           <div className="m-inline-matter-list">
             {matters.map((matter) => {
-              const owner = store.agentsById.get(matter.ownerAgentId || matter.task.ownerAgentId || "");
               const status = resolveMatterSidebarStatus(matter);
               const brief = mobileCardSummary(matter.bossSummary || "");
               return (
@@ -230,12 +229,13 @@ export function MobilePartnerChatStream({
                       <span className={`m-pill is-${status.statusTone}`}>{status.statusLabel}</span>
                     </div>
                     {brief && <span className="m-cell-sub">{brief}</span>}
-                    <span className="m-cell-sub">
-                      {owner ? tr("负责：{name}", "Lead: {name}", { name: owner.name }) : tr("关联任务", "Linked task")}
-                      {matter.progressTotal > 1
-                        ? ` · ${tr("子任务 {done}/{total}", "Subtasks {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}`
-                        : ""}
-                    </span>
+                    {matter.progressTotal > 1 ? (
+                      <span className="m-cell-sub">
+                        {tr("子任务 {done}/{total}", "Subtasks {done}/{total}", { done: matter.progressDone, total: matter.progressTotal })}
+                      </span>
+                    ) : !brief ? (
+                      <span className="m-cell-sub">{tr("关联任务", "Linked task")}</span>
+                    ) : null}
                   </div>
                   <ChevronRightIcon />
                 </button>

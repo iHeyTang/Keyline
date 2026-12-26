@@ -14,6 +14,7 @@ const bundle = await build({
       export { MobileMarkdown, MobileTabBar } from "./mobile/MobilePrimitives.tsx";
       export { MobileApprovalCard, MobileApprovalDeck } from "./mobile/MobileApprovalCard.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
+      export { MobileMeTab } from "./mobile/MobileMeTab.tsx";
       export { MobilePartnersTab } from "./mobile/MobilePartnersTab.tsx";
       export { MobileExternalChannelsPage } from "./mobile/MobileExternalChannelsPage.tsx";
       export { MobileChiefCommandContent, MobilePartnerProfileContent } from "./mobile/MobilePartnerProfileSheet.tsx";
@@ -81,6 +82,7 @@ const {
   normalizeMobileRootTab,
   isMobileChannelUnread,
   MobileTasksTab,
+  MobileMeTab,
   MobilePartnersTab,
   MobileExternalChannelsPage,
   MobileChiefCommandContent,
@@ -1827,11 +1829,9 @@ test("unified workstation v2: MobileNewTaskPage defaults project to auto and lea
     onCreated: () => {},
   }));
   assert.match(defaultHtml, /data-project-mode="auto"[^>]*>智能归属</);
-  assert.match(defaultHtml, /class="m-partner-quick-rail"/);
-  assert.match(defaultHtml, /role="radio" aria-checked="true"[^>]*>.*首席搭档/s);
-  assert.doesNotMatch(defaultHtml, /总管家/);
+  assert.doesNotMatch(defaultHtml, /m-partner-quick-rail|快速指派伙伴|执行伙伴|选择负责伙伴|总管家/);
 
-  // Explicit specialist pre-targeting from Partners tab skips Chief-of-Staff default
+  // Custom back label is preserved without rendering any explicit assignee picker
   const specialistHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
     defaultOwnerAgentId: coder.id,
     backLabel: "伙伴",
@@ -1841,7 +1841,7 @@ test("unified workstation v2: MobileNewTaskPage defaults project to auto and lea
     onBack: () => {},
     onCreated: () => {},
   }));
-  assert.match(specialistHtml, /role="radio" aria-checked="true"[^>]*>.*代码专家/s);
+  assert.doesNotMatch(specialistHtml, /m-partner-quick-rail|执行伙伴/);
   assert.match(specialistHtml, /<span>伙伴<\/span>/);
 
   // Explicit project default and explicit "no project" ("") draft are both preserved cleanly
@@ -1881,29 +1881,6 @@ test("unified workstation v2: MobileNewTaskPage defaults project to auto and lea
   }));
   assert.match(projectPickerHtml, /class="m-new-task-form" inert=""/);
   assert.match(projectPickerHtml, /aria-expanded="true"[^>]*>.*所属项目/s);
-
-  // Promoting a non-default agent as secretary must NOT render duplicate "首席搭档" badges
-  const switchedChiefStore = {
-    ...makeStore(),
-    secretaryAgentId: coder.id,
-    agents: [
-      { id: "agent:general", name: "默认助手", isSecretary: false, archived: false },
-      { ...coder, isSecretary: true },
-    ],
-  };
-  const switchedHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
-    store: switchedChiefStore,
-    picker: null,
-    onOpenPicker: () => {},
-    onBack: () => {},
-    onCreated: () => {},
-  }));
-  assert.equal(
-    switchedHtml.match(/class="m-partner-quick-tag">首席搭档</g)?.length,
-    1,
-    "exactly one agent (chiefAgent) may carry the Chief badge",
-  );
-  assert.match(switchedHtml, /代码专家<\/span><span class="m-partner-quick-tag">首席搭档</);
 });
 
 test("unified workstation v2: MobileMatterThread renders review verdict actions, learning receipts with undo, and quiet parallel collaboration fold", () => {
@@ -2543,6 +2520,14 @@ test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli but
   };
 
   const baseStore = {
+    bridge: {
+      wsStatus: "connected",
+      workstation: { id: "ws-1", name: "MacBook Pro" },
+      session: { user: { id: "u1", email: "boss@keyline.ai", displayName: "Boss", region: "cn" } },
+      meta: { region: "cn", capabilities: [] },
+    },
+    workstations: [{ id: "ws-1", name: "MacBook Pro", online: true }],
+    onlineWorkstations: [{ id: "ws-1", name: "MacBook Pro", online: true }],
     workstationOnline: true,
     loading: false,
     refreshing: false,
@@ -2560,20 +2545,20 @@ test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli but
     activeRunCountsByAgent: { [coder.id]: 1 },
     pendingApprovals: [],
     projects: [],
-    matters: [],
+    matters: [
+      {
+        task: { id: "m-owner-hidden", title: "整理季度复盘", text: "汇总本周进展", status: "completed", ownerAgentId: chief.id, updatedAt: 920 },
+        ownerAgentId: chief.id,
+        collaboratorIds: [],
+        matterPhase: "completed",
+        disposition: "needs_action",
+        pendingDecisionCount: 0,
+        bossSummary: "已完成初稿",
+      },
+    ],
   };
 
-  // Navbar Chief button hides completely when no active agents exist
-  const noAgentsHtml = renderToStaticMarkup(h(MobileTasksTab, {
-    store: { ...baseStore, agents: [archived], agentsById: new Map([[archived.id, archived]]) },
-    attentionCounts: "",
-    onOpenMatter: () => {},
-    onOpenNewTask: () => {},
-  }));
-  assert.doesNotMatch(noAgentsHtml, /m-nav-chief-btn/, "Chief crown button must not render without active agents");
-  assert.doesNotMatch(noAgentsHtml, /m-squad-strip/, "multi-partner squad strip must never render");
-
-  // Tasks tab renders single Chief Mofli crown button in navbar (no flat specialist peer row!), legacy dot, and compact external inbox chip
+  // Tasks tab keeps header clean (Search + New only, no Chief crown button) and hides owner names/avatars on task list rows
   const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, {
     store: baseStore,
     attentionCounts: "",
@@ -2582,16 +2567,35 @@ test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli but
     onOpenChat: () => {},
     onOpenExternalChannels: () => {},
   }));
+  assert.doesNotMatch(tasksHtml, /m-nav-chief-btn/, "Chief crown button must not render in Tasks navbar");
   assert.doesNotMatch(tasksHtml, /m-squad-strip|m-squad-avatar-chip/, "horizontal multi-partner squad wall must be removed from Tasks tab");
-  assert.doesNotMatch(tasksHtml, /研发专家/, "specialists must stay inside the Chief command drawer, not flat above tasks");
-  assert.doesNotMatch(tasksHtml, /已归档伙伴/);
-  assert.match(tasksHtml, /class="m-nav-chief-btn is-squad-busy" data-squad-busy="true" data-legacy-pending="true"/);
-  assert.match(tasksHtml, /class="m-nav-chief-ring"><span class="pp-mofli-avatar" data-size="sm"[^>]*data-live="true"/);
-  assert.match(tasksHtml, /class="m-nav-chief-dot is-unread"/);
+  assert.doesNotMatch(tasksHtml, /Mofli 总管|研发专家|已归档伙伴|默认伙伴/, "task rows and Tasks header must not display partner owner names");
+  assert.match(tasksHtml, /整理季度复盘/);
+  assert.match(tasksHtml, /已完成初稿/);
   assert.match(tasksHtml, /class="m-ext-inbox-chip is-unread" data-unread="true"/);
   assert.match(tasksHtml, /class="m-ext-inbox-label">外部消息</);
 
-  // When Chief itself is busy, navbar crown carries is-busy + data-busy="true"; pending external approvals elevate external chip to warn badge; 0 legacy hides dot
+  // Digital Partners entry lives inside MobileMeTab under Workspace & Services with partner count and unread legacy dot
+  const installGuideStub = { isStandalone: true, canNativeInstall: false, triggerNativeInstall: async () => {}, openGuide: () => {} };
+  const meHtml = renderToStaticMarkup(h(MobileMeTab, {
+    store: baseStore,
+    teamCount: 0,
+    installGuide: installGuideStub,
+    onOpenPage: () => {},
+  }));
+  assert.match(meHtml, /数字伙伴/);
+  assert.match(meHtml, /class="m-me-partners-value"[^>]*>.*class="m-unread-dot".*<span>2 位<\/span>/s);
+
+  // Disconnected workstation or zero active agents hides the Digital Partners row in Me tab
+  const meNoAgentsHtml = renderToStaticMarkup(h(MobileMeTab, {
+    store: { ...baseStore, agents: [archived], agentsById: new Map([[archived.id, archived]]) },
+    teamCount: 0,
+    installGuide: installGuideStub,
+    onOpenPage: () => {},
+  }));
+  assert.doesNotMatch(meNoAgentsHtml, /数字伙伴/, "Digital Partners entry hides when no active agents exist");
+
+  // Pending external approvals elevate external chip to warn badge; 0 legacy hides unread dot in Me tab
   const chiefBusyWarnStore = {
     ...baseStore,
     liveRuns: [{ id: "run-chief", channelId: "ch-c1", agentId: chief.id, phase: "answer", kind: "task", startedAt: 950 }],
@@ -2607,10 +2611,17 @@ test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli but
     onOpenMatter: () => {},
     onOpenNewTask: () => {},
   }));
-  assert.match(warnHtml, /class="m-nav-chief-btn is-busy" data-busy="true"/);
-  assert.doesNotMatch(warnHtml, /m-nav-chief-dot/, "legacy dot vanishes once legacy chats are migrated");
+  assert.doesNotMatch(warnHtml, /m-nav-chief-btn/);
   assert.match(warnHtml, /class="m-ext-inbox-chip is-warn"/);
   assert.match(warnHtml, /class="m-ext-inbox-badge is-warn">1</);
+  const meCleanHtml = renderToStaticMarkup(h(MobileMeTab, {
+    store: chiefBusyWarnStore,
+    teamCount: 0,
+    installGuide: installGuideStub,
+    onOpenPage: () => {},
+  }));
+  assert.match(meCleanHtml, /数字伙伴/);
+  assert.doesNotMatch(meCleanHtml, /有未读历史私聊/);
 
   // Zero external channels takes zero space (on-demand chip omitted completely)
   const noExtHtml = renderToStaticMarkup(h(MobileTasksTab, {

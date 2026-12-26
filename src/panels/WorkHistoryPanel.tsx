@@ -354,7 +354,7 @@ function Selection(props: ReviewProps & {
   const statusText = {
     closed:tr("已完成","Completed"), active:tr("进行中","Active"), waiting:tr("等待中","Waiting"), cancelled:tr("已终止","Cancelled"),
   };
-  const status = [statusText[task.status],task.owner || tr("未指定负责人","Unassigned"),task.project,displayDate(snapshot?.savedAt ?? task.updatedAt, locale)].filter(Boolean).join(" · ");
+  const status = [statusText[task.status],task.project,displayDate(snapshot?.savedAt ?? task.updatedAt, locale)].filter(Boolean).join(" · ");
   const actionLabels = {
     tool: tool?.title ?? "",
     reference: props.referenceToNewTask ? tr("引用到新任务草稿","Quote in new task draft") : tr("引用到当前草稿","Quote in draft"),

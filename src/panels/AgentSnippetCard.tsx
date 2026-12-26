@@ -522,7 +522,6 @@ function TaskCardView({
   const { tr } = useI18n();
   const { matters, agents } = useKeylineMarkdownWorkspace();
   const matter = matters.find((m) => m.task.id === card.taskId);
-  const owner = matter ? agents.find((a) => a.id === matter.ownerAgentId) : undefined;
   const title = matter?.task.title || card.title || tr("查看关联任务", "View Related Task");
   const summary = card.summary || matter?.bossSummary;
   const phaseMeta = matter ? getPhaseMeta(matter.matterPhase, tr) : null;
@@ -542,7 +541,6 @@ function TaskCardView({
         title={title}
         titleAttr={title}
         badge={phaseMeta ? <StreamCardPill tone={phaseMeta.tone}>{phaseMeta.label}</StreamCardPill> : undefined}
-        subtitle={owner ? tr("负责人：{name}", "Owner: {name}", { name: owner.name }) : undefined}
       />
 
       {summary && (

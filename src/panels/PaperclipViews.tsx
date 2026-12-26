@@ -1792,7 +1792,6 @@ export const TasksView = memo(function TasksView({
 
   const previewIdPrefix = useId();
   const renderSidebarMatterItem = (matter: MatterSummary) => {
-    const owner = agentsById.get(matter.ownerAgentId);
     const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
     const rowProject = effectiveProjectFilter === "all" ? project : undefined;
     const state = resolveMatterInteractionState(matter);
@@ -1824,18 +1823,14 @@ export const TasksView = memo(function TasksView({
           ? tr("等待唤醒：{label}（命中后自动续跑）", "Waiting to wake: {label} (auto-resumes on match)", { label: wakeWatches[0]!.label })
           : tr("等待唤醒 {count} 项监听（命中后自动续跑）", "Waiting on {count} watches (auto-resumes on match)", { count: wakeWatches.length });
       }
-      const bits: string[] = [];
-      if (owner?.name) bits.push(owner.name);
       if (state === "closed" && matter.artifactCount > 0) {
-        bits.push(
-          tr(
-            "{count} 产物",
-            matter.artifactCount === 1 ? "{count} artifact" : "{count} artifacts",
-            { count: matter.artifactCount },
-          ),
+        return tr(
+          "{count} 产物",
+          matter.artifactCount === 1 ? "{count} artifact" : "{count} artifacts",
+          { count: matter.artifactCount },
         );
       }
-      return bits.join(" · ") || (state === "in_progress" && matter.hasActiveTaskWork ? "" : getMatterCurrentStateLine(matter));
+      return state === "in_progress" && matter.hasActiveTaskWork ? "" : getMatterCurrentStateLine(matter);
     })();
 
     const isRenamingRow = renamingMatter?.matterId === matter.task.id;
@@ -3382,7 +3377,7 @@ export function TeamOrgView({
               </div>
               {selectedAgentMatters.length === 0 ? (
                 <div className="pp-row-sub" style={{ padding: "2px 0" }}>
-                  {tr("暂无负责中的任务", "No assigned tasks yet")}
+                  {tr("暂无参与的任务", "No tasks yet")}
                 </div>
               ) : (
                 <div className="pp-xray-list">

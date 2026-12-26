@@ -1058,7 +1058,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   const [newSubtaskAgentId, setNewSubtaskAgentId] = useState("");
   const [embeddedSubtasksOpen, setEmbeddedSubtasksOpen] = useState(false);
   const [taskSwitcherOpen, setTaskSwitcherOpen] = useState(false);
-  const [switcherRoleFilter, setSwitcherRoleFilter] = useState<"all" | "owner" | "participant">("all");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const taskSwitcherRef = useRef<HTMLDivElement>(null);
   const [overviewFocus, setOverviewFocus] = useState<{ section: MatterOverviewSectionId; seq: number } | null>(null);
@@ -1330,23 +1329,6 @@ export const MatterXrayView = memo(function MatterXrayView({
   }, [taskSwitcherOpen]);
 
   const switcherList = useMemo(() => switcherTasks ?? [], [switcherTasks]);
-  const switcherOwnerCount = useMemo(
-    () => switcherList.filter((item) => item.role === "owner").length,
-    [switcherList],
-  );
-  const switcherParticipantCount = switcherList.length - switcherOwnerCount;
-  const filteredSwitcherList = useMemo(() => {
-    if (switcherRoleFilter === "all") return switcherList;
-    return switcherList.filter((item) => item.role === switcherRoleFilter);
-  }, [switcherList, switcherRoleFilter]);
-
-  useEffect(() => {
-    if (switcherRoleFilter === "owner" && switcherOwnerCount === 0) {
-      setSwitcherRoleFilter("all");
-    } else if (switcherRoleFilter === "participant" && switcherParticipantCount === 0) {
-      setSwitcherRoleFilter("all");
-    }
-  }, [switcherRoleFilter, switcherOwnerCount, switcherParticipantCount]);
 
   useEffect(() => {
     if (embedded || !onBack) return;
@@ -3797,11 +3779,11 @@ export const MatterXrayView = memo(function MatterXrayView({
                   <CapsuleSelect
                     variant="compact"
                     aria-label={tr("指派伙伴", "Assign partner")}
-                    selectedLabel={picked ? picked.name : tr("默认由负责人承接", "Default to lead partner")}
+                    selectedLabel={picked ? picked.name : tr("自动分配伙伴", "Auto-assign partner")}
                     value={newSubtaskAgentId}
                     onChange={(e) => setNewSubtaskAgentId(e.target.value)}
                   >
-                    <option value="">{tr("默认由负责人承接", "Default to lead partner")}</option>
+                    <option value="">{tr("自动分配伙伴", "Auto-assign partner")}</option>
                     {activePartnerChoices.map((ag) => (
                       <option key={ag.id} value={ag.id}>{ag.name}</option>
                     ))}
@@ -5742,46 +5724,16 @@ export const MatterXrayView = memo(function MatterXrayView({
                 </button>
                 {taskSwitcherOpen && (
                   <div className="pp-xray-switcher-menu" role="menu" aria-label={tr("切换任务", "Switch task")}>
-                    {switcherOwnerCount > 0 && switcherParticipantCount > 0 ? (
-                      <div className="pp-xray-switcher-filters" role="group" aria-label={tr("按参与角色筛选", "Filter by role")}>
-                        <button
-                          type="button"
-                          className="pp-ws-task-filter-btn"
-                          data-active={switcherRoleFilter === "all" || undefined}
-                          onClick={() => setSwitcherRoleFilter("all")}
-                        >
-                          {tr("全部 {count}", "All {count}", { count: switcherList.length })}
-                        </button>
-                        <button
-                          type="button"
-                          className="pp-ws-task-filter-btn"
-                          data-active={switcherRoleFilter === "owner" || undefined}
-                          onClick={() => setSwitcherRoleFilter("owner")}
-                        >
-                          {tr("负责 {count}", "Lead {count}", { count: switcherOwnerCount })}
-                        </button>
-                        <button
-                          type="button"
-                          className="pp-ws-task-filter-btn"
-                          data-active={switcherRoleFilter === "participant" || undefined}
-                          onClick={() => setSwitcherRoleFilter("participant")}
-                        >
-                          {tr("参与 {count}", "Joined {count}", { count: switcherParticipantCount })}
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="pp-xray-switcher-caption">
-                        {tr("参与的任务 ({count})", "Involved tasks ({count})", { count: switcherList.length })}
-                      </div>
-                    )}
+                    <div className="pp-xray-switcher-caption">
+                      {tr("参与的任务 ({count})", "Involved tasks ({count})", { count: switcherList.length })}
+                    </div>
                     <div className="pp-xray-switcher-list">
-                      {filteredSwitcherList.length === 0 ? (
+                      {switcherList.length === 0 ? (
                         <div className="pp-xray-switcher-empty">{tr("暂无其他关联任务", "No other related tasks")}</div>
                       ) : (
-                        filteredSwitcherList.map((item) => {
+                        switcherList.map((item) => {
                           const itemPhase = MATTER_PHASE_META[item.matter.matterPhase] ?? MATTER_PHASE_META.running;
                           const itemSidebarStatus = resolveMatterSidebarStatus(item.matter, itemPhase.label);
-                          const itemOwner = agentsById.get(item.matter.ownerAgentId);
                           const isCurrent = item.matter.task.id === matter.task.id;
                           const metaParts: string[] = [itemSidebarStatus.statusLabel];
                           if (item.matter.progressTotal > 1) {
@@ -5789,9 +5741,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                               done: item.matter.progressDone,
                               total: item.matter.progressTotal,
                             }));
-                          }
-                          if (item.role === "participant" && itemOwner) {
-                            metaParts.push(tr("由 {name} 负责", "Led by {name}", { name: itemOwner.name }));
                           }
                           metaParts.push(formatRelativeDay(item.matter.task.updatedAt));
                           return (
@@ -5813,9 +5762,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                               <span className="pp-xray-switcher-item-copy">
                                 <span className="pp-xray-switcher-item-top">
                                   <span className="pp-xray-switcher-item-title">{item.matter.task.title}</span>
-                                  <span className="pp-ws-role-badge" data-role={item.role}>
-                                    {item.role === "owner" ? tr("负责人", "Lead") : tr("参与", "Participant")}
-                                  </span>
                                 </span>
                                 <span className="pp-xray-switcher-item-meta">{metaParts.join(" · ")}</span>
                               </span>
@@ -5863,11 +5809,6 @@ export const MatterXrayView = memo(function MatterXrayView({
                 <MatterStatusGlyph kind={resolveMatterSidebarStatus(matter, phaseMeta.label).iconKind} />
                 <h3 className="pp-xray-embedded-title" title={matter.task.title}>{matter.task.title}</h3>
               </>
-            )}
-            {viewerRole && (
-              <span className="pp-ws-role-badge" data-role={viewerRole}>
-                {viewerRole === "owner" ? tr("负责人", "Lead") : tr("参与", "Participant")}
-              </span>
             )}
           </div>}
           <div className="pp-xray-embedded-head-actions">

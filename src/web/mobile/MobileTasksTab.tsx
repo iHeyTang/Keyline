@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import type { MatterSummary } from "../../../packages/agent/protocol.ts";
-import { PartnerAvatar } from "../../panels/PartnerAvatar.tsx";
 import { TaskProjectHeading, TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
@@ -17,11 +16,6 @@ import {
   normalizeMobileNewTaskProjectId,
   type MobileTaskFilter,
 } from "./mobile-helpers.ts";
-import {
-  MobileChiefCommandSheet,
-  MobileLegacyChatsSheet,
-  MobilePartnerProfileSheet,
-} from "./MobilePartnerProfileSheet.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   CheckIcon,
@@ -75,9 +69,6 @@ export function MobileTasksTab({
   const [query, setQuery] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   const [automatedSheetOpen, setAutomatedSheetOpen] = useState(false);
-  const [chiefSheetOpen, setChiefSheetOpen] = useState(false);
-  const [selectedPartnerId, setSelectedPartnerId] = useState<string | null>(null);
-  const [legacySheetOpen, setLegacySheetOpen] = useState(false);
 
   const activeProjects = useMemo(
     () => (store.projects ?? []).filter((p) => !p.archived),
@@ -91,13 +82,7 @@ export function MobileTasksTab({
     [store.pendingApprovals],
   );
 
-  const {
-    chiefPartner,
-    specialists,
-    partners,
-    externalChannels,
-    legacyLocalChannels,
-  } = useMemo(
+  const { externalChannels } = useMemo(
     () =>
       buildMobilePartnerRows({
         agents: store.agents ?? [],
@@ -125,20 +110,6 @@ export function MobileTasksTab({
     ],
   );
 
-  const selectedPartner = useMemo(() => {
-    if (!selectedPartnerId) return null;
-    if (chiefPartner?.agent.id === selectedPartnerId) return chiefPartner;
-    return specialists.find((row) => row.agent.id === selectedPartnerId)
-      ?? partners.find((row) => row.agent.id === selectedPartnerId)
-      ?? null;
-  }, [selectedPartnerId, chiefPartner, specialists, partners]);
-
-  const chiefIsBusy = Boolean(chiefPartner?.liveStatus.isBusy);
-  const squadIsBusy = useMemo(
-    () => !chiefIsBusy && specialists.some((row) => row.liveStatus.isBusy),
-    [chiefIsBusy, specialists],
-  );
-
   const externalPendingApprovals = useMemo(
     () => externalChannels.reduce((sum, ch) => sum + (pendingByChannel.get(ch.id) ?? 0), 0),
     [externalChannels, pendingByChannel],
@@ -146,10 +117,6 @@ export function MobileTasksTab({
   const externalHasUnread = useMemo(
     () => externalChannels.some((ch) => isMobileChannelUnread(ch)),
     [externalChannels],
-  );
-  const legacyHasUnread = useMemo(
-    () => legacyLocalChannels.some((ch) => isMobileChannelUnread(ch)),
-    [legacyLocalChannels],
   );
 
   const { items, automatedItems, automatedSummary, counts } = useMemo(
@@ -166,10 +133,7 @@ export function MobileTasksTab({
   );
 
   const anySheetOpen = projectSheetOpen
-    || (automatedSheetOpen && automatedItems.length > 0)
-    || (chiefSheetOpen && Boolean(chiefPartner))
-    || Boolean(selectedPartner)
-    || (legacySheetOpen && legacyLocalChannels.length > 0);
+    || (automatedSheetOpen && automatedItems.length > 0);
 
   const filterChips: Array<{ id: MobileTaskFilter; label: string; count: number }> = [
     { id: "all", label: tr("全部", "All"), count: counts.all },
@@ -192,8 +156,6 @@ export function MobileTasksTab({
   };
 
   const renderMatterRow = (matter: MatterSummary, closeAutomatedSheet = false) => {
-    const ownerId = matter.ownerAgentId || matter.task.ownerAgentId || "";
-    const owner = store.agentsById.get(ownerId);
     const approval = pendingApprovalsByMatter.get(matter.task.id);
     const attention = matterAttention(matter, approval);
     const summary = mobileCardSummary(attention?.text || matter.bossSummary || "") || matter.task.text;
@@ -204,6 +166,8 @@ export function MobileTasksTab({
     });
     const showRecord = !store.workstationOnline && !matter.task.cloudQueued && sidebarStatus.statusTone === "busy";
     const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
+    const showProject = projectFilter === "all" && Boolean(project);
+    const showFoot = showProject || showRecord || Boolean(sidebarStatus.railTag);
     const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
     return (
@@ -228,18 +192,18 @@ export function MobileTasksTab({
 
           {summary && summary.trim() !== matter.task.title?.trim() && <p className="m-task-summary">{summary}</p>}
 
-          <div className="m-task-foot">
-            <div className="m-task-owner">
-              {projectFilter === "all" && project && <TaskProjectLabel project={project} />}
-              <PartnerAvatar agent={owner} size="xs" />
-              <span>{owner?.name ?? tr("默认伙伴", "Default Partner")}</span>
+          {showFoot && (
+            <div className="m-task-foot">
+              <div className="m-task-owner">
+                {showProject && project && <TaskProjectLabel project={project} />}
+              </div>
+              {showRecord ? <span className="m-pill is-muted">{tr("上次记录", "Saved record")}</span> : sidebarStatus.railTag && (
+                <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
+                  {sidebarStatus.railTag.label}
+                </span>
+              )}
             </div>
-            {showRecord ? <span className="m-pill is-muted">{tr("上次记录", "Saved record")}</span> : sidebarStatus.railTag && (
-              <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
-                {sidebarStatus.railTag.label}
-              </span>
-            )}
-          </div>
+          )}
         </div>
       </div>
     );
@@ -253,35 +217,6 @@ export function MobileTasksTab({
         subtitle={attentionCounts}
         right={
           <>
-            {chiefPartner && (
-              <button
-                type="button"
-                className={`m-nav-chief-btn${chiefIsBusy ? " is-busy" : squadIsBusy ? " is-squad-busy" : ""}`}
-                data-busy={chiefIsBusy || undefined}
-                data-squad-busy={squadIsBusy || undefined}
-                data-legacy-pending={legacyLocalChannels.length > 0 || undefined}
-                aria-label={tr("{name} · 首席搭档", "{name} · Chief of Staff", { name: chiefPartner.agent.name })}
-                aria-haspopup="dialog"
-                aria-expanded={chiefSheetOpen}
-                onClick={() => setChiefSheetOpen(true)}
-              >
-                <span className="m-nav-chief-ring">
-                  <PartnerAvatar
-                    agent={chiefPartner.agent}
-                    size="sm"
-                    animated
-                    scene={chiefPartner.liveStatus.avatarScene}
-                    dotState={chiefIsBusy ? "busy" : undefined}
-                  />
-                </span>
-                {legacyLocalChannels.length > 0 && (
-                  <span
-                    className={`m-nav-chief-dot${legacyHasUnread ? " is-unread" : ""}`}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            )}
             <button
               type="button"
               className="m-nav-icon-btn"
@@ -482,35 +417,6 @@ export function MobileTasksTab({
           {automatedItems.map((matter) => renderMatterRow(matter, true))}
         </div>
       </MobileBottomSheet>
-
-      <MobileChiefCommandSheet
-        open={chiefSheetOpen}
-        chief={chiefPartner}
-        specialists={specialists}
-        legacyLocalChannels={legacyLocalChannels}
-        store={store}
-        onClose={() => setChiefSheetOpen(false)}
-        onStartTask={(agentId) => onOpenNewTask(normalizeMobileNewTaskProjectId(projectFilter), agentId)}
-        onSelectSpecialist={(agentId) => setSelectedPartnerId(agentId)}
-        onOpenLegacyChats={() => setLegacySheetOpen(true)}
-        onOpenChat={onOpenChat}
-      />
-
-      <MobilePartnerProfileSheet
-        partner={selectedPartner}
-        store={store}
-        onClose={() => setSelectedPartnerId(null)}
-        onStartTask={(agentId) => onOpenNewTask(normalizeMobileNewTaskProjectId(projectFilter), agentId)}
-        onOpenChat={onOpenChat}
-      />
-
-      <MobileLegacyChatsSheet
-        open={legacySheetOpen}
-        channels={legacyLocalChannels}
-        store={store}
-        onClose={() => setLegacySheetOpen(false)}
-        onOpenChat={onOpenChat}
-      />
 
       <MobileBottomSheet
         open={projectSheetOpen}
