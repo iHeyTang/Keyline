@@ -78,6 +78,7 @@ export async function releaseOta(args, {
       "skip-build": { type: "boolean", default: false },
       "skip-tests": { type: "boolean", default: false },
       "allow-dirty": { type: "boolean", default: false },
+      "allow-non-main": { type: "boolean", default: false },
       "allow-l1-changes": { type: "boolean", default: false },
       base: { type: "string" },
       out: { type: "string" },
@@ -96,16 +97,36 @@ export async function releaseOta(args, {
     throw new Error("channel must be stable or canary");
   }
 
-  // 1. Check architecture boundary invariants & git cleanliness
+  // 1. Enforce main-only branch policy, tracked-secret hygiene, and architecture invariants
   const invariants = checkArchitectureInvariants(repoRoot);
   if (invariants.length > 0) {
     throw new Error(`Architecture boundary check failed: ${invariants.join("; ")}`);
   }
 
-  if (!values["allow-dirty"] && !values["build-only"]) {
+  const branch = readGit(["rev-parse", "--abbrev-ref", "HEAD"], repoRoot);
+  const allowNonMain = values["build-only"] && values["allow-non-main"];
+  if (!allowNonMain && branch !== "main") {
+    throw new Error(
+      `Only the "main" branch can be released (current branch: ${branch || "unknown"}). Merge verified changes into main first.`,
+    );
+  }
+
+  const trackedRaw = readGit(["ls-files"], repoRoot);
+  const leakedTracked = (trackedRaw ? trackedRaw.split("\n") : []).filter((file) =>
+    /(?:^|\/)\.env(?:\.local|\.(?!example$)[^/]+)?$|\.(?:pem|p12|key)$/i.test(file.trim()),
+  );
+  if (leakedTracked.length > 0) {
+    throw new Error(`Refusing release: forbidden secret/key files are tracked in git: ${leakedTracked.join(", ")}`);
+  }
+
+  if (!values["build-only"] || !values["allow-dirty"]) {
     const status = readGit(["status", "--porcelain", "--untracked-files=normal"], repoRoot);
     if (status) {
-      throw new Error("Expected a clean git working tree before OTA release (commit first or pass --allow-dirty)");
+      throw new Error(
+        values["build-only"]
+          ? "Expected a clean git working tree (commit first or pass --allow-dirty with --build-only)"
+          : "Expected a clean git working tree on main before OTA release",
+      );
     }
   }
 
@@ -129,11 +150,12 @@ export async function releaseOta(args, {
     }
   }
 
-  // 2. Resolve & verify OTA signing key up front
+  // 2. Resolve & verify OTA signing key up front (must live outside repository)
   const privateKeyPem = resolvePrivateKeyPem({
     privateKeyFile: values["private-key"],
     env,
     defaultKeyFile,
+    repoRoot,
   });
   if (!privateKeyPem) {
     throw new Error(

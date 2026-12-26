@@ -88,6 +88,12 @@ export async function releaseMacOS(args, {
   }
 
   function checkSource() {
+    if (!buildOnly) {
+      const branch = readGit(["rev-parse", "--abbrev-ref", "HEAD"], build);
+      if (branch !== "main") {
+        throw new Error(`Only the "main" branch can be released (current branch: ${branch || "unknown"})`);
+      }
+    }
     if (commit && (readGit(["rev-parse", "HEAD"], build) !== commit ||
         readGit(["status", "--porcelain", "--untracked-files=normal"], build))) {
       throw new Error("Expected a clean checkout of " + commit);

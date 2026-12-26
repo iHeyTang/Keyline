@@ -1,6 +1,12 @@
 node_modules/
 dist/
 dist-web/
+dist-ota/
+.env
+.env.local
+*.pem
+*.p12
+*.key
 src-tauri/target/
 src-tauri/gen/
 .DS_Store

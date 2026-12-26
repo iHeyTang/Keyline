@@ -5,9 +5,27 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  assertKeyPathOutsideRepo,
   buildOtaArtifacts,
   generateEd25519Keypair,
 } from "./build-ota-bundles.mjs";
+
+test("assertKeyPathOutsideRepo blocks private signing keys stored inside the repository", () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), "keyline-key-guard-"));
+  const outsideDir = mkdtempSync(join(tmpdir(), "keyline-key-outside-"));
+  try {
+    assert.throws(
+      () => assertKeyPathOutsideRepo(join(tempRoot, "ota-private.pem"), tempRoot),
+      /outside the git repo/,
+    );
+    assert.doesNotThrow(
+      () => assertKeyPathOutsideRepo(join(outsideDir, "ota-private.pem"), tempRoot),
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
 
 test("buildOtaArtifacts packages UI, runtime, and web bundles with valid Ed25519 signature", () => {
   const tempRoot = mkdtempSync(join(tmpdir(), "keyline-ota-build-test-"));

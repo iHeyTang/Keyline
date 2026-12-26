@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -12,19 +12,33 @@ export const DEFAULT_OTA_KEY_DIR = join(homedir(), ".config", "keyline");
 export const DEFAULT_OTA_PRIVATE_KEY_FILE = join(DEFAULT_OTA_KEY_DIR, "ota-private.pem");
 export const DEFAULT_OTA_PUBLIC_KEY_FILE = join(DEFAULT_OTA_KEY_DIR, "ota-public.hex");
 
+export function assertKeyPathOutsideRepo(filePath, repoRoot = REPO_ROOT) {
+  const resolvedRoot = existsSync(repoRoot) ? realpathSync(repoRoot) : resolve(repoRoot);
+  const absFile = resolve(filePath);
+  const resolvedFile = existsSync(absFile)
+    ? realpathSync(absFile)
+    : join(existsSync(dirname(absFile)) ? realpathSync(dirname(absFile)) : dirname(absFile), absFile.slice(dirname(absFile).length + 1));
+  if (resolvedFile === resolvedRoot || resolvedFile.startsWith(resolvedRoot + sep)) {
+    throw new Error(`Refusing to read or write OTA private key inside repository (${resolvedFile}). Keep signing keys outside the git repo (e.g. ${DEFAULT_OTA_PRIVATE_KEY_FILE}).`);
+  }
+}
+
 export function resolvePrivateKeyPem({
   privateKeyFile,
   env = process.env,
   defaultKeyFile = DEFAULT_OTA_PRIVATE_KEY_FILE,
+  repoRoot = REPO_ROOT,
 } = {}) {
   const file = privateKeyFile || env.KEYLINE_OTA_PRIVATE_KEY_FILE;
   if (file) {
+    assertKeyPathOutsideRepo(file, repoRoot);
     return readFileSync(resolve(file), "utf8");
   }
   if (env.KEYLINE_OTA_PRIVATE_KEY_PEM?.trim()) {
     return env.KEYLINE_OTA_PRIVATE_KEY_PEM;
   }
   if (defaultKeyFile && existsSync(defaultKeyFile)) {
+    assertKeyPathOutsideRepo(defaultKeyFile, repoRoot);
     return readFileSync(defaultKeyFile, "utf8");
   }
   return undefined;
@@ -278,6 +292,7 @@ function main() {
 
   if (values.keygen) {
     const target = resolve(values["key-out"] || DEFAULT_OTA_PRIVATE_KEY_FILE);
+    assertKeyPathOutsideRepo(target, REPO_ROOT);
     const publicFile = values["key-out"] ? `${target}.pub.hex` : DEFAULT_OTA_PUBLIC_KEY_FILE;
     if (existsSync(target) && !values.force) {
       const existingPem = readFileSync(target, "utf8");
