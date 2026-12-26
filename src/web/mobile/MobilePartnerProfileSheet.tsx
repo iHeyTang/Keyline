@@ -14,6 +14,7 @@ import {
   ChevronRightIcon,
   ExternalPlatformIcon,
   MobileBottomSheet,
+  PlusIcon,
 } from "./MobilePrimitives.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
@@ -34,6 +35,82 @@ export function safetyBoundaryLabel(
     case "full_auto": return tr("全权工程", "Full auto");
     default: return tr("日常主力", "Auto-approve");
   }
+}
+
+function BoundExternalChannelsSection({
+  partner,
+  pendingByChannel,
+  onOpenExternalChannel,
+}: {
+  partner: MobilePartnerRowViewModel;
+  pendingByChannel?: ReadonlyMap<string, number>;
+  onOpenExternalChannel?: (target: MobileChatTarget) => void;
+}) {
+  const { tr } = useI18n();
+  if (partner.externalChannels.length === 0) return null;
+
+  return (
+    <div className="m-partner-bound-channels" aria-label={tr("已绑定外部消息", "Bound External Channels")}>
+      <div className="m-partner-bound-title">
+        {tr("已绑定外部消息 ({n})", "Bound External Channels ({n})", { n: partner.externalChannels.length })}
+      </div>
+      <div className="m-list-group">
+        {partner.externalChannels.map((ch) => {
+          const extLink = (ch as Channel & { externalLink?: ExternalChannelLink }).externalLink;
+          const badge = formatExternalChannelBadge(ch, extLink);
+          const title = badge.cleanTitle || ch.title || tr("外部会话", "External Chat");
+          const subtitle = [badge.channelScopeLabel, partner.agent.name].filter(Boolean).join(" · ");
+          const unread = isMobileChannelUnread(ch);
+          const pendingCount = pendingByChannel?.get(ch.id) ?? 0;
+
+          return (
+            <button
+              key={ch.id}
+              type="button"
+              className="m-list-cell m-partner-bound-row"
+              data-unread={unread || undefined}
+              onClick={() => onOpenExternalChannel?.({
+                channelId: ch.id,
+                agentId: ch.primaryAgentId || partner.agent.id,
+                title,
+                subtitle,
+              })}
+            >
+              <ExternalPlatformIcon
+                platformKey={badge.platformKey}
+                scopeKind={badge.scopeKind}
+                platformLabel={badge.platformLabel}
+                size={26}
+              />
+              <div className="m-cell-body">
+                <div className="m-cell-top">
+                  <span className="m-cell-title">{title}</span>
+                  <span className="m-cell-time-group">
+                    {unread && (
+                      <span
+                        className="m-unread-dot"
+                        aria-label={tr("有未读消息", "Unread messages")}
+                      />
+                    )}
+                    <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
+                  </span>
+                </div>
+                <div className="m-ext-channel-sub">
+                  <span className="m-pill is-accent m-ext-platform-pill">{badge.channelScopeLabel}</span>
+                  {pendingCount > 0 && (
+                    <span className="m-pill is-warn">
+                      {tr("{n} 待审批", "{n} pending", { n: pendingCount })}
+                    </span>
+                  )}
+                </div>
+              </div>
+              <ChevronRightIcon />
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 export function MobilePartnerProfileContent({
@@ -104,69 +181,288 @@ export function MobilePartnerProfileContent({
         </div>
       </div>
 
-      {partner.externalChannels.length > 0 && (
-        <div className="m-partner-bound-channels" aria-label={tr("已绑定外部消息", "Bound External Channels")}>
-          <div className="m-partner-bound-title">
-            {tr("已绑定外部消息 ({n})", "Bound External Channels ({n})", { n: partner.externalChannels.length })}
+      <BoundExternalChannelsSection
+        partner={partner}
+        pendingByChannel={pendingByChannel}
+        onOpenExternalChannel={onOpenExternalChannel}
+      />
+    </div>
+  );
+}
+
+export function MobileChiefCommandContent({
+  chief,
+  specialists,
+  legacyLocalChannels,
+  workstationOnline = true,
+  pendingByChannel,
+  onStartTask,
+  onSelectSpecialist,
+  onOpenLegacyChats,
+  onOpenExternalChannel,
+}: {
+  chief: MobilePartnerRowViewModel;
+  specialists: readonly MobilePartnerRowViewModel[];
+  legacyLocalChannels: readonly Channel[];
+  workstationOnline?: boolean;
+  pendingByChannel?: ReadonlyMap<string, number>;
+  onStartTask?: (agentId: string) => void;
+  onSelectSpecialist?: (agentId: string) => void;
+  onOpenLegacyChats?: () => void;
+  onOpenExternalChannel?: (target: MobileChatTarget) => void;
+}) {
+  const { tr } = useI18n();
+  const legacyHasUnread = useMemo(
+    () => legacyLocalChannels.some((ch) => isMobileChannelUnread(ch)),
+    [legacyLocalChannels],
+  );
+
+  return (
+    <div className="m-chief-cmd-sheet">
+      <section className="m-chief-cmd-hero-section" aria-label={tr("首席搭档", "Chief of Staff")}>
+        <div className="m-partner-profile-hero">
+          <PartnerAvatar
+            agent={chief.agent}
+            size="lg"
+            animated
+            scene={chief.liveStatus.avatarScene}
+            dotState={chief.liveStatus.isBusy ? "busy" : undefined}
+          />
+          <div className="m-partner-profile-head-copy">
+            <div className="m-partner-hero-title-row">
+              <strong className="m-partner-profile-name">{chief.agent.name}</strong>
+              <span className="m-pill is-accent">{tr("首席搭档", "Chief of Staff")}</span>
+              <span className={`m-pill ${chief.liveStatus.badgeLabel ? liveStatusToneClass(chief.liveStatus) : "is-ready"}`}>
+                {chief.liveStatus.badgeLabel || tr("随时待命", "Ready")}
+              </span>
+            </div>
+            {chief.agent.roleTitle && (
+              <p className="m-partner-profile-role">{chief.agent.roleTitle}</p>
+            )}
           </div>
-          <div className="m-list-group">
-            {partner.externalChannels.map((ch) => {
-              const extLink = (ch as Channel & { externalLink?: ExternalChannelLink }).externalLink;
-              const badge = formatExternalChannelBadge(ch, extLink);
-              const title = badge.cleanTitle || ch.title || tr("外部会话", "External Chat");
-              const subtitle = [badge.channelScopeLabel, partner.agent.name].filter(Boolean).join(" · ");
-              const unread = isMobileChannelUnread(ch);
-              const pendingCount = pendingByChannel?.get(ch.id) ?? 0;
+        </div>
+
+        {chief.agent.description && (
+          <p className="m-partner-profile-bio">{chief.agent.description}</p>
+        )}
+
+        <div className="m-list-group">
+          <div className="m-list-cell is-static">
+            <span className="m-cell-body">
+              <span className="m-cell-title">{tr("引擎与模型", "Engine & Model")}</span>
+            </span>
+            <span className="m-cell-value">{chief.engineSummary}</span>
+          </div>
+          <div className="m-list-cell is-static">
+            <span className="m-cell-body">
+              <span className="m-cell-title">{tr("安全边界", "Safety Boundary")}</span>
+            </span>
+            <span className="m-cell-value">
+              {safetyBoundaryLabel(chief.agent.executionSafetyMode, tr)}
+            </span>
+          </div>
+          <div className="m-list-cell is-static">
+            <span className="m-cell-body">
+              <span className="m-cell-title">{tr("活跃任务", "Active Tasks")}</span>
+            </span>
+            <span className="m-cell-value">
+              {chief.activeTaskCount > 0
+                ? tr("{n} 项推进中", "{n} active", { n: chief.activeTaskCount })
+                : tr("当前空闲", "Idle")}
+            </span>
+          </div>
+        </div>
+
+        <BoundExternalChannelsSection
+          partner={chief}
+          pendingByChannel={pendingByChannel}
+          onOpenExternalChannel={onOpenExternalChannel}
+        />
+
+        <button
+          type="button"
+          className="m-btn m-btn-primary m-btn-block m-chief-cmd-cta"
+          onClick={() => onStartTask?.(chief.agent.id)}
+        >
+          <PlusIcon />
+          <span>{tr("向首席发起任务", "New Task with Chief")}</span>
+        </button>
+      </section>
+
+      <section className="m-chief-cmd-section" aria-label={tr("专精帮手", "Specialists")}>
+        <div className="m-chief-cmd-section-head">
+          <span>
+            {specialists.length > 0
+              ? tr("专精帮手 ({n})", "Specialists ({n})", { n: specialists.length })
+              : tr("专精帮手", "Specialists")}
+          </span>
+        </div>
+
+        {specialists.length > 0 ? (
+          <div className="m-list-group m-chief-cmd-specialists">
+            {specialists.map((row) => {
+              const { agent, liveStatus, engineSummary, activeTaskCount } = row;
+              const dotClass = liveStatus.badgeKind === "approval"
+                ? "m-live-dot is-warn"
+                : liveStatus.isBusy
+                  ? "m-live-dot is-busy"
+                  : workstationOnline
+                    ? "m-live-dot"
+                    : "m-live-dot is-off";
+              const statusLabel = liveStatus.badgeLabel
+                || (workstationOnline ? tr("随时待命", "Ready") : tr("离线", "Offline"));
 
               return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  className="m-list-cell m-partner-bound-row"
-                  data-unread={unread || undefined}
-                  onClick={() => onOpenExternalChannel?.({
-                    channelId: ch.id,
-                    agentId: ch.primaryAgentId || partner.agent.id,
-                    title,
-                    subtitle,
-                  })}
-                >
-                  <ExternalPlatformIcon
-                    platformKey={badge.platformKey}
-                    scopeKind={badge.scopeKind}
-                    platformLabel={badge.platformLabel}
-                    size={26}
-                  />
-                  <div className="m-cell-body">
-                    <div className="m-cell-top">
-                      <span className="m-cell-title">{title}</span>
-                      <span className="m-cell-time-group">
-                        {unread && (
-                          <span
-                            className="m-unread-dot"
-                            aria-label={tr("有未读消息", "Unread messages")}
-                          />
+                <div key={agent.id} className="m-chief-cmd-specialist-item">
+                  <button
+                    type="button"
+                    className="m-list-cell m-chief-cmd-specialist-row"
+                    data-busy={liveStatus.isBusy || undefined}
+                    aria-haspopup="dialog"
+                    aria-label={tr("查看 {name} 详情", "View {name} details", { name: agent.name })}
+                    onClick={() => onSelectSpecialist?.(agent.id)}
+                  >
+                    <PartnerAvatar
+                      agent={agent}
+                      size="sm"
+                      animated={liveStatus.isBusy}
+                      scene={liveStatus.avatarScene}
+                      dotState={liveStatus.isBusy ? "busy" : undefined}
+                    />
+                    <div className="m-cell-body">
+                      <div className="m-chief-cmd-specialist-top">
+                        <span className="m-chief-cmd-specialist-name">{agent.name}</span>
+                        <span className={dotClass} title={statusLabel} aria-label={statusLabel} />
+                        {liveStatus.badgeLabel && (
+                          <span className={`m-pill ${liveStatusToneClass(liveStatus)}`}>
+                            {liveStatus.badgeLabel}
+                          </span>
                         )}
-                        <span className="m-cell-time">{formatMobileTime(ch.lastActivityAt)}</span>
-                      </span>
+                      </div>
+                      <div className="m-chief-cmd-specialist-meta">
+                        <span>{engineSummary}</span>
+                        {activeTaskCount > 0 && !liveStatus.badgeLabel && (
+                          <span>· {tr("{n} 项推进中", "{n} active", { n: activeTaskCount })}</span>
+                        )}
+                      </div>
                     </div>
-                    <div className="m-ext-channel-sub">
-                      <span className="m-pill is-accent m-ext-platform-pill">{badge.channelScopeLabel}</span>
-                      {pendingCount > 0 && (
-                        <span className="m-pill is-warn">
-                          {tr("{n} 待审批", "{n} pending", { n: pendingCount })}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                  <ChevronRightIcon />
-                </button>
+                    {!onStartTask && <ChevronRightIcon />}
+                  </button>
+                  {onStartTask && (
+                    <button
+                      type="button"
+                      className="m-chief-cmd-dispatch-btn"
+                      aria-label={tr("给 {name} 派活", "Assign task to {name}", { name: agent.name })}
+                      onClick={() => onStartTask(agent.id)}
+                    >
+                      <span className="m-chief-cmd-dispatch-pill">{tr("派活", "Assign")}</span>
+                    </button>
+                  )}
+                </div>
               );
             })}
           </div>
+        ) : (
+          <p className="m-chief-cmd-empty-note">
+            {tr(
+              "当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。",
+              "Your Chief of Staff handles all tasks. Add specialists anytime on desktop.",
+            )}
+          </p>
+        )}
+      </section>
+
+      {legacyLocalChannels.length > 0 && (
+        <div className="m-list-group m-chief-cmd-legacy-group">
+          <button
+            type="button"
+            className="m-list-cell m-chief-cmd-legacy-row"
+            aria-haspopup="dialog"
+            onClick={() => onOpenLegacyChats?.()}
+          >
+            <span className="m-cell-body">
+              <span className="m-chief-cmd-legacy-title">
+                {tr("历史私聊记录 ({n})", "Legacy Direct Chats ({n})", { n: legacyLocalChannels.length })}
+              </span>
+            </span>
+            {legacyHasUnread && (
+              <span className="m-unread-dot" aria-label={tr("有未读历史私聊", "Unread legacy chat")} />
+            )}
+            <ChevronRightIcon />
+          </button>
         </div>
       )}
     </div>
+  );
+}
+
+export function MobileChiefCommandSheet({
+  open,
+  chief,
+  specialists,
+  legacyLocalChannels,
+  store,
+  onClose,
+  onStartTask,
+  onSelectSpecialist,
+  onOpenLegacyChats,
+  onOpenChat,
+}: {
+  open: boolean;
+  chief: MobilePartnerRowViewModel | null;
+  specialists: readonly MobilePartnerRowViewModel[];
+  legacyLocalChannels: readonly Channel[];
+  store: MobileWorkspaceStore;
+  onClose: () => void;
+  onStartTask: (agentId: string) => void;
+  onSelectSpecialist: (agentId: string) => void;
+  onOpenLegacyChats: () => void;
+  onOpenChat?: (target: MobileChatTarget) => void;
+}) {
+  const { tr } = useI18n();
+  const pendingByChannel = useMemo(
+    () => countPendingChatApprovalsByChannel(store.pendingApprovals ?? []),
+    [store.pendingApprovals],
+  );
+
+  return (
+    <MobileBottomSheet
+      open={open && Boolean(chief)}
+      tall
+      title={tr("首席搭档", "Chief of Staff")}
+      subtitle={chief
+        ? (specialists.length > 0
+          ? tr("{name} · 统筹 {n} 位专精帮手", "{name} · {n} specialists", { name: chief.agent.name, n: specialists.length })
+          : chief.agent.name)
+        : undefined}
+      onClose={onClose}
+    >
+      {chief && (
+        <MobileChiefCommandContent
+          chief={chief}
+          specialists={specialists}
+          legacyLocalChannels={legacyLocalChannels}
+          workstationOnline={store.workstationOnline}
+          pendingByChannel={pendingByChannel}
+          onStartTask={(agentId) => {
+            onClose();
+            onStartTask(agentId);
+          }}
+          onSelectSpecialist={(agentId) => {
+            onClose();
+            onSelectSpecialist(agentId);
+          }}
+          onOpenLegacyChats={() => {
+            onClose();
+            onOpenLegacyChats();
+          }}
+          onOpenExternalChannel={onOpenChat ? (target) => {
+            onClose();
+            onOpenChat(target);
+          } : undefined}
+        />
+      )}
+    </MobileBottomSheet>
   );
 }
 
