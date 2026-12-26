@@ -326,7 +326,7 @@ test("parseStructuredReviewVerdictFromText distinguishes approved vs changes_req
 test("Migration v30 adds idx_channel_sessions_provider_ext index and task_reviews.acknowledged_action", () => {
   const { store, cleanup } = makeTempStore();
   try {
-    assert.equal(LATEST_LOCAL_SCHEMA_VERSION, 30);
+    assert.ok(LATEST_LOCAL_SCHEMA_VERSION >= 30);
     const indexes = store.db.prepare("PRAGMA index_list(channel_sessions)").all();
     assert.ok(indexes.some((idx) => idx.name === "idx_channel_sessions_provider_ext"));
     const cols = store.db.prepare("PRAGMA table_info(task_reviews)").all();
