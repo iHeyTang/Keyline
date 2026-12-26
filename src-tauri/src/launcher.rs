@@ -4527,9 +4527,10 @@ pub(crate) fn request_show(app: &AppHandle) {
 }
 
 pub fn run() {
-    let mut context = tauri::generate_context!();
     #[cfg(target_os = "windows")]
-    let mut context = crate::platform::configure_webview_graphics(context);
+    let mut context = crate::platform::configure_webview_graphics(tauri::generate_context!());
+    #[cfg(not(target_os = "windows"))]
+    let mut context = tauri::generate_context!();
     let hot_ui_state = crate::ota::HotUiAssetState::load_initial(
         &context.config().identifier,
         env!("CARGO_PKG_VERSION"),
