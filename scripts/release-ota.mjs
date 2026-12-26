@@ -11,7 +11,12 @@ import {
   extractPublicKeyHex,
   resolvePrivateKeyPem,
 } from "./build-ota-bundles.mjs";
-import { checkArchitectureInvariants, evaluateReleaseTier } from "./check-layer-boundaries.mjs";
+import {
+  checkArchitectureInvariants,
+  detectEmbeddedNodeChange,
+  evaluateReleaseTier,
+  resolveLatestReleaseTag,
+} from "./check-layer-boundaries.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -49,6 +54,8 @@ export async function releaseOta(args, {
   env = process.env,
   run = execInherit,
   readGit = defaultReadGit,
+  resolveBaseTag = resolveLatestReleaseTag,
+  checkEmbeddedNodeChange = detectEmbeddedNodeChange,
   buildFn = buildOtaArtifacts,
   defaultKeyFile = DEFAULT_OTA_PRIVATE_KEY_FILE,
   log = console.log,
@@ -102,14 +109,23 @@ export async function releaseOta(args, {
     }
   }
 
-  if (values.base) {
-    const diffRaw = readGit(["diff", "--name-only", `${values.base}...HEAD`], repoRoot);
+  const baseRef = values.base || resolveBaseTag(repoRoot);
+  if (baseRef) {
+    const diffRaw = readGit(["diff", "--name-only", `${baseRef}...HEAD`], repoRoot);
     const changedFiles = diffRaw ? diffRaw.split("\n").filter(Boolean) : [];
-    const tierInfo = evaluateReleaseTier(changedFiles);
+    const embeddedNodeChanged = checkEmbeddedNodeChange(baseRef, repoRoot);
+    const tierInfo = evaluateReleaseTier(changedFiles, { embeddedNodeChanged });
     if (tierInfo.tier === "native-release-required" && !values["allow-l1-changes"]) {
+      const sample = tierInfo.byLayer.L1_NATIVE.slice(0, 8).join(", ");
+      const more = tierInfo.byLayer.L1_NATIVE.length > 8
+        ? ` (+${tierInfo.byLayer.L1_NATIVE.length - 8} more)`
+        : "";
       throw new Error(
-        `Diff against ${values.base} modifies ${tierInfo.counts.L1_NATIVE} L1 native file(s); publish a native release first or pass --allow-l1-changes if backward-compatible.`,
+        `Diff against ${baseRef} modifies ${tierInfo.counts.L1_NATIVE} L1 native file(s) [${sample}${more}]; publish a native desktop release first (run "npm run release:plan" for details) or pass --allow-l1-changes if backward-compatible.`,
       );
+    }
+    if (tierInfo.tier === "ota-ui-only" && !values["ui-only"]) {
+      log(`Tip: only L3 UI changed since ${baseRef}; next time you can pass --ui-only for a zero-restart UI-only hot update.`);
     }
   }
 

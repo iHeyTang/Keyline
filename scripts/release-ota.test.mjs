@@ -25,6 +25,8 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
       KEYLINE_RELEASE_HOST: "keyline-prod",
     },
     defaultKeyFile: null,
+    resolveBaseTag: () => "v0.4.5",
+    checkEmbeddedNodeChange: () => false,
     readGit: (args) => {
       if (args[0] === "status") return "";
       if (args[0] === "rev-parse") return "a".repeat(40);
@@ -55,13 +57,23 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
     /clean git working tree/,
   );
 
-  // 3. Rejects L1 native changes when --base is provided unless --allow-l1-changes
+  // 3. Auto-detects latest v* tag even without --base and rejects L1 native changes unless --allow-l1-changes
   await assert.rejects(
-    releaseOta(["--publish", "--base", "v0.4.5"], {
+    releaseOta(["--publish"], {
       ...baseOpts,
       readGit: (a) => (a[0] === "diff" ? "src-tauri/src/ota.rs\n" : a[0] === "rev-parse" ? "a".repeat(40) : ""),
     }),
-    /L1 native file/,
+    /src-tauri\/src\/ota\.rs/,
+  );
+
+  // 3b. Embedded Node change in scripts/prepare-runtime.mjs also blocks OTA
+  await assert.rejects(
+    releaseOta(["--publish"], {
+      ...baseOpts,
+      checkEmbeddedNodeChange: () => true,
+      readGit: (a) => (a[0] === "diff" ? "scripts/prepare-runtime.mjs\n" : a[0] === "rev-parse" ? "a".repeat(40) : ""),
+    }),
+    /scripts\/prepare-runtime\.mjs/,
   );
 
   // 4. Rejects mismatched public key hex

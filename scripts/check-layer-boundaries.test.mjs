@@ -3,7 +3,9 @@ import test from "node:test";
 import {
   checkArchitectureInvariants,
   classifyFileLayer,
+  evaluateReleasePlan,
   evaluateReleaseTier,
+  formatReleasePlan,
 } from "./check-layer-boundaries.mjs";
 
 test("check-layer-boundaries classifies L1/L2/L3 files and evaluates release tiers", () => {
@@ -26,6 +28,30 @@ test("check-layer-boundaries classifies L1/L2/L3 files and evaluates release tie
     evaluateReleaseTier(["src/panels/Launcher.tsx", "src-tauri/src/launcher.rs"]).tier,
     "native-release-required",
   );
+  assert.equal(
+    evaluateReleaseTier(["scripts/prepare-runtime.mjs"], { embeddedNodeChanged: true }).tier,
+    "native-release-required",
+  );
+  assert.equal(
+    evaluateReleaseTier(["scripts/prepare-runtime.mjs"], { embeddedNodeChanged: false }).tier,
+    "none",
+  );
+});
+
+test("evaluateReleasePlan & formatReleasePlan produce actionable verdicts and commands", () => {
+  const uiPlan = evaluateReleasePlan(["src/panels/Launcher.tsx"]);
+  assert.equal(uiPlan.tier, "ota-ui-only");
+  assert.match(formatReleasePlan(uiPlan, { baseRef: "v0.4.5" }), /--ui-only --publish/);
+
+  const rtPlan = evaluateReleasePlan(["packages/agent/engine.ts"]);
+  assert.equal(rtPlan.tier, "ota-runtime-paired");
+  assert.match(formatReleasePlan(rtPlan, { baseRef: "v0.4.5" }), /npm run release:ota -- --publish/);
+
+  const nativePlan = evaluateReleasePlan(["src-tauri/src/ota.rs", "src/app/main.tsx"]);
+  assert.equal(nativePlan.tier, "native-release-required");
+  const text = formatReleasePlan(nativePlan, { baseRef: "v0.4.5" });
+  assert.match(text, /必须走桌面端原生发版/);
+  assert.match(text, /src-tauri\/src\/ota\.rs/);
 });
 
 test("current repository passes all L1/L2/L3 architecture boundary invariants", () => {
