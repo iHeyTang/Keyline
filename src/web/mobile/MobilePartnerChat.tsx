@@ -393,12 +393,14 @@ export function MobilePartnerChat({
   target,
   store,
   active,
+  backLabel,
   onBack,
   onOpenMatter,
 }: {
   target: MobileChatTarget;
   store: MobileWorkspaceStore;
   active: boolean;
+  backLabel?: string;
   onBack: () => void;
   onOpenMatter: (taskId: string) => void;
 }) {
@@ -730,12 +732,12 @@ export function MobilePartnerChat({
   ];
 
   return (
-    <section className="m-pushed-page" aria-label={tr("伙伴对话", "Partner Chat")}>
+    <section className="m-pushed-page" aria-label={isExternalChat ? tr("外部对话", "External Chat") : tr("伙伴对话", "Partner Chat")}>
       <MobileNavBar
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
-            <span>{tr("伙伴", "Partners")}</span>
+            <span>{backLabel || (isExternalChat ? tr("外部消息", "External") : tr("任务", "Tasks"))}</span>
           </button>
         }
         title={target.title}

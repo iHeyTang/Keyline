@@ -522,16 +522,16 @@ test("Unified Workstation v2 Desktop & Cloud PC UX hardening contracts hold acro
   assert.match(onReadyBlock, /setSection\("tasks"\)/);
   assert.match(onReadyBlock, /openNewTaskModal\(/);
 
-  // P1: External channel sidebar isolation & pendingTarget hub reset & CommandPalette routing
+  // P1: External channel sidebar isolation & pendingTarget hub reset & CommandPalette Partner Studio routing
   assert.doesNotMatch(workspaceSrc, /Keyline 本地主对话/);
   assert.doesNotMatch(workspaceSrc, /回到本地主对话/);
   assert.doesNotMatch(workspaceSrc, /历史独立对话/);
   assert.match(workspaceSrc, /nextSection === "chat" && !target\.channelId && !target\.agentId/);
   const paletteIdx = workspaceSrc.indexOf("onSelectAgent={(agentId) => {");
   assert.ok(paletteIdx > 0);
-  const paletteBlock = workspaceSrc.slice(paletteIdx, paletteIdx + 320);
+  const paletteBlock = workspaceSrc.slice(paletteIdx, paletteIdx + 240);
   assert.doesNotMatch(paletteBlock, /ensureDirectChannel/);
-  assert.match(paletteBlock, /openNewTaskModal\(target\.id\)/);
+  assert.match(paletteBlock, /openPartnerStudio\(target\.id,\s*\{\s*tab:\s*"overview"\s*\}\)/);
 
   // P1: Dynamic Island shows up to 3 options for project disambiguation / 3-option approvals and never clips project:none
   assert.match(islandSrc, /projectAssignDisambiguation/);
@@ -544,11 +544,12 @@ test("Unified Workstation v2 Desktop & Cloud PC UX hardening contracts hold acro
   assert.match(xraySrc, /onSelectSubtask=\{\(subtaskId\)/);
   assert.match(cardsSrc, /onSelectSubtask\?: \(subtaskId: string\) => void/);
 
-  // P1: Global Memory / Craft Memory scroll & scope pre-filter + stale copy cleanup
-  assert.match(workspaceSrc, /focusTarget:\s*"memory"/);
-  assert.match(workspaceSrc, /initialMemoryFilter:\s*isChief \? "global" : "partner"/);
+  // P1: Inline Studio Memory tab pre-filtering + PartnerSettingsView embedded support & stale copy cleanup
+  assert.match(squadHubSrc, /<PartnerMemoryPanel[\s\S]*?initialFilter=\{isChief \? "global" : "partner"\}/);
   assert.match(settingsSrc, /memorySectionRef\.current\?\.scrollIntoView/);
   assert.match(settingsSrc, /initialFilter=\{initialMemoryFilter\}/);
+  assert.match(settingsSrc, /hideTopHeader\?: boolean/);
+  assert.match(settingsSrc, /hideBackButton\?: boolean/);
   assert.match(memorySrc, /initialFilter\?: MemoryScopeFilter/);
   assert.doesNotMatch(settingsSrc, /伙伴私聊始终以只读顾问方式沟通/);
   assert.doesNotMatch(settingsSrc, /← 返回对话/);
@@ -562,10 +563,40 @@ test("Unified Workstation v2 Desktop & Cloud PC UX hardening contracts hold acro
   assert.doesNotMatch(xraySrc, /<select\b/);
   assert.match(xraySrc, /<CapsuleSelect\b/);
 
-  // P2: PartnerSquadHub single header hierarchy, draft-safe promote with excerpt, chief copy, narrow wrap
-  assert.doesNotMatch(squadHubSrc, /<h1>\{tr\("伙伴与外部通道"/);
+  // P2: Live Mofli Partner Studio, Sidebar Partner Roster, and On-Demand External Messages Inbox
+  const deskShellCss = readFileSync(new URL("./styles/desk-shell.css", import.meta.url), "utf8");
+  assert.doesNotMatch(squadHubSrc, /<h1>/);
+  assert.doesNotMatch(squadHubSrc, /首席搭档统一接单统筹/);
+  assert.doesNotMatch(squadHubSrc, /与项目正交协作/);
+  assert.match(squadHubSrc, /<PartnerAvatar[\s\S]*?size="hero"[\s\S]*?interactive[\s\S]*?gazeContainerRef=\{stageRef\}/);
+  assert.match(squadHubSrc, /role="tablist"/);
+  assert.match(squadHubSrc, /tr\("概览",\s*"Overview"\)/);
+  assert.match(squadHubSrc, /tr\("记忆",\s*"Memory"\)/);
+  assert.match(squadHubSrc, /tr\("配置",\s*"Settings"\)/);
+  assert.match(squadHubSrc, /tr\("能力与边界",\s*"Capabilities & Boundaries"\)/);
+  assert.match(squadHubSrc, /tr\("值守的外部通道",\s*"External Channels"\)/);
+  assert.match(squadHubSrc, /tr\("近期经手任务",\s*"Recent Tasks"\)/);
+  assert.match(squadHubSrc, /renderEmbeddedSettings\(/);
+
+  // Sidebar primary nav hides External Messages unless external channels exist, and mounts Partner Roster above Projects
+  const primaryNavStart = workspaceSrc.indexOf('<div className="pp-sidebar-nav-primary">');
+  const partnersSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-partners"');
+  const projectsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-projects"');
+  assert.ok(primaryNavStart > 0 && partnersSectionStart > primaryNavStart && projectsSectionStart > partnersSectionStart);
+  const primaryNavBlock = workspaceSrc.slice(primaryNavStart, partnersSectionStart);
+  assert.doesNotMatch(primaryNavBlock, /tr\("伙伴",\s*"Partners"\)/);
+  assert.match(primaryNavBlock, /allExternalChannels\.length > 0/);
+  assert.match(primaryNavBlock, /tr\("外部消息",\s*"External"\)/);
+  assert.match(workspaceSrc, /className="pp-partner-nav-quick"/);
+  assert.match(workspaceSrc, /renderEmbeddedSettings=\{\(ag, initialSection, sectionRequestSeq\) =>/);
   assert.match(workspaceSrc, /preserveExistingDraft:\s*true/);
   assert.doesNotMatch(workspaceSrc, /默认对接人/);
   assert.doesNotMatch(workspaceSrc, /浮窗聊天未指定伙伴时/);
-  assert.match(cssSrc, /\.kl-squad-migrate-banner\s*\{[^}]*flex-wrap:\s*wrap/);
+
+  // Apple macOS opaque surface CSS contracts (zero hard borders on inset cards, zero dashed empty boxes, responsive notice wrap)
+  assert.match(cssSrc, /\.kl-studio-notice\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(cssSrc, /\.kl-inset-group\s*\{[^}]*border:\s*0;/);
+  assert.doesNotMatch(cssSrc, /\.kl-squad-empty-card/);
+  assert.match(deskShellCss, /\.pp-sidebar-partners\s*\{/);
+  assert.match(deskShellCss, /\.pp-partner-nav-quick\s*\{/);
 });

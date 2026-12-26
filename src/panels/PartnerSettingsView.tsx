@@ -404,7 +404,7 @@ function sameDraft(a: PartnerDraft, b: PartnerDraft): boolean {
   );
 }
 
-type PartnerSettingSectionId =
+export type PartnerSettingSectionId =
   | "general"
   | "appearance"
   | "prompt"
@@ -633,9 +633,12 @@ export interface PartnerSettingsViewProps {
   matterCountByAgent: Record<string, number>;
   probingCli: boolean;
   embedded?: boolean;
+  hideTopHeader?: boolean;
+  hideBackButton?: boolean;
   onSectionSelected?: () => void;
   targetAgentId?: string;
   initialSection?: PartnerSettingSectionId;
+  sectionRequestSeq?: number;
   focusTarget?: "memory";
   initialMemoryFilter?: MemoryScopeFilter;
   startInCreateMode?: boolean;
@@ -666,9 +669,12 @@ export function PartnerSettingsView({
   matterCountByAgent,
   probingCli,
   embedded = false,
+  hideTopHeader = false,
+  hideBackButton = false,
   onSectionSelected,
   targetAgentId,
   initialSection = "general",
+  sectionRequestSeq,
   focusTarget,
   initialMemoryFilter,
   startInCreateMode,
@@ -729,6 +735,20 @@ export function PartnerSettingsView({
       setAdvancedNavOpen(true);
     }
   }, [activeSection]);
+  useEffect(() => {
+    if (!startInCreateMode && targetAgentId && agents.some((a) => a.id === targetAgentId)) {
+      setCreating(false);
+      setSelectedId(targetAgentId);
+    }
+  }, [targetAgentId, startInCreateMode, agents]);
+  useEffect(() => {
+    if (initialSection) {
+      setActiveSection(initialSection);
+      if (ADVANCED_SECTION_IDS.has(initialSection)) {
+        setAdvancedNavOpen(true);
+      }
+    }
+  }, [initialSection, sectionRequestSeq]);
   useEffect(() => {
     if (focusTarget !== "memory" || activeSection !== "workspace" || creating || !selectedId) return;
     let raf1 = 0;
@@ -1661,6 +1681,82 @@ export function PartnerSettingsView({
     [resolvedDraftMofli, locale],
   );
 
+  const studioInline = Boolean(embedded && (hideTopHeader || hideBackButton));
+
+  const inlineSectionNav = (() => {
+    const commonGroup = settingNavGroups.find((g) => g.id === "common");
+    const advancedGroup = settingNavGroups.find((g) => g.id === "advanced");
+    const advancedHasDirty = Boolean(advancedGroup?.items.some((item) => sectionDirty[item.id]));
+    const advancedIsActive = Boolean(advancedGroup?.items.some((item) => item.id === activeSection));
+    const showAdvanced = advancedNavOpen || advancedIsActive;
+    return (
+      <nav className="pp-partner-inline-nav" aria-label={tr("伙伴设置分组", "Partner settings sections")}>
+        <div className="pp-partner-inline-nav-row">
+          {(commonGroup?.items ?? []).map((item) => {
+            const isActive = activeSection === item.id;
+            const badge = navBadges[item.id];
+            const dirty = sectionDirty[item.id];
+            return (
+              <button
+                key={item.id}
+                type="button"
+                className="pp-partner-inline-pill"
+                aria-current={isActive ? "page" : undefined}
+                onClick={() => {
+                  handleSelectSection(item.id);
+                  onSectionSelected?.();
+                }}
+              >
+                <span>{item.label}</span>
+                {dirty && <span className="pp-partner-nav-dirty" aria-hidden="true" />}
+                {badge && <span className="pp-partner-inline-count">{badge}</span>}
+              </button>
+            );
+          })}
+          {advancedGroup && (
+            <button
+              type="button"
+              className="pp-partner-inline-pill pp-partner-inline-more"
+              aria-expanded={showAdvanced}
+              data-open={showAdvanced || undefined}
+              onClick={() => setAdvancedNavOpen((open) => !open)}
+            >
+              <span>{advancedGroup.group}</span>
+              {!showAdvanced && advancedHasDirty && <span className="pp-partner-nav-dirty" aria-hidden="true" />}
+              <span className="pp-partner-inline-chev" data-open={showAdvanced || undefined} aria-hidden="true">›</span>
+            </button>
+          )}
+        </div>
+        {showAdvanced && advancedGroup && (
+          <div className="pp-partner-inline-nav-row pp-partner-inline-nav-row-sub">
+            {advancedGroup.items.map((item) => {
+              const isActive = activeSection === item.id;
+              const badge = navBadges[item.id];
+              const dirty = sectionDirty[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="pp-partner-inline-pill"
+                  aria-current={isActive ? "page" : undefined}
+                  onClick={() => {
+                    setAdvancedNavOpen(true);
+                    handleSelectSection(item.id);
+                    onSectionSelected?.();
+                  }}
+                >
+                  <span>{item.label}</span>
+                  {dirty && <span className="pp-partner-nav-dirty" aria-hidden="true" />}
+                  {badge && <span className="pp-partner-inline-count">{badge}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </nav>
+    );
+  })();
+
   const settingsNavRail = (
     <aside className="pp-chat-sessions-pane pp-partner-nav-pane" aria-label={tr("伙伴设置分组", "Partner settings sections")}>
       <div className="pp-partner-nav-identity">
@@ -1852,7 +1948,7 @@ export function PartnerSettingsView({
                   <h2 className="pp-partner-hero-name">{activeSectionMeta.label}</h2>
                   <p className="pp-partner-hero-sub">{activeSectionMeta.subtitle}</p>
                 </div>
-                {!creating && selectedAgent && onShareAgent && activeSection === "general" && (
+                {!studioInline && !creating && selectedAgent && onShareAgent && activeSection === "general" && (
                   <Button
                     type="button"
                     size="small"
@@ -3199,6 +3295,16 @@ export function PartnerSettingsView({
     </>
   );
 
+  if (studioInline) {
+    return (
+      <div className="pp-partner-studio-inline">
+        {inlineSectionNav}
+        {stageNode}
+        {modalsNode}
+      </div>
+    );
+  }
+
   if (embedded) {
     return (
       <>
@@ -3211,25 +3317,27 @@ export function PartnerSettingsView({
 
   return (
     <div className="pp-view-shell">
-      <DeskHeader
-        leading={selectedAgent ? (
-          <Button variant="glass" onClick={() => onOpenAgentChat(selectedAgent.id)}>
-            {tr("← 返回伙伴", "← Back to Partners")}
-          </Button>
-        ) : undefined}
-        title={creating
-          ? tr("新建伙伴", "New Partner")
-          : tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("伙伴", "Partner") })}
-        actions={(
-          <Button
-            variant="glass"
-            disabled={creating}
-            onClick={handleStartCreate}
-          >
-            {tr("+ 新建伙伴", "+ New Partner")}
-          </Button>
-        )}
-      />
+      {!hideTopHeader && (
+        <DeskHeader
+          leading={!hideBackButton && selectedAgent ? (
+            <Button variant="glass" onClick={() => onOpenAgentChat(selectedAgent.id)}>
+              {tr("← 返回伙伴", "← Back to Partners")}
+            </Button>
+          ) : undefined}
+          title={creating
+            ? tr("新建伙伴", "New Partner")
+            : tr("{name} · 配置", "{name} · Settings", { name: selectedAgent?.name ?? tr("伙伴", "Partner") })}
+          actions={(
+            <Button
+              variant="glass"
+              disabled={creating}
+              onClick={handleStartCreate}
+            >
+              {tr("+ 新建伙伴", "+ New Partner")}
+            </Button>
+          )}
+        />
+      )}
 
       <div className="pp-partner-layout">
         {settingsNavRail}

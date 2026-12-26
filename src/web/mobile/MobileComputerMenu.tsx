@@ -167,7 +167,7 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
   return (
     <>
       <MobileNavBar
-        title={tab === "tasks" ? tr("任务", "Tasks") : tab === "partners" ? tr("伙伴", "Partners") : tr("审批", "Approvals")}
+        title={tab === "tasks" ? tr("任务", "Tasks") : tr("审批", "Approvals")}
         right={
           <button type="button" className="m-nav-icon-btn" aria-label={tr("刷新电脑列表", "Refresh computers")}
             onClick={() => { void store.refreshDevices(); }}>

@@ -51,7 +51,13 @@ import {
   type PartnerRowLiveStatus,
 } from "../../panels/partner-sidebar-status.ts";
 
-export type MobileRootTab = "tasks" | "partners" | "approvals" | "me";
+export type MobileRootTab = "tasks" | "approvals" | "me";
+
+export function normalizeMobileRootTab(tab: unknown, fallback: MobileRootTab = "tasks"): MobileRootTab {
+  if (tab === "tasks" || tab === "approvals" || tab === "me") return tab;
+  if (tab === "partners") return "tasks";
+  return fallback;
+}
 
 export type MobileTaskFilter = "my_turn" | "in_progress" | "waiting" | "closed" | "all";
 

@@ -11,10 +11,12 @@ const bundle = await build({
     resolveDir: fileURLToPath(new URL(".", import.meta.url)),
     contents: `
       export { MobileCardInteraction, MobileCardWorkspace } from "./mobile/mobile-card-context.ts";
-      export { MobileMarkdown } from "./mobile/MobilePrimitives.tsx";
+      export { MobileMarkdown, MobileTabBar } from "./mobile/MobilePrimitives.tsx";
       export { MobileApprovalCard, MobileApprovalDeck } from "./mobile/MobileApprovalCard.tsx";
       export { MobileTasksTab } from "./mobile/MobileTasksTab.tsx";
       export { MobilePartnersTab } from "./mobile/MobilePartnersTab.tsx";
+      export { MobileExternalChannelsPage } from "./mobile/MobileExternalChannelsPage.tsx";
+      export { MobilePartnerProfileContent } from "./mobile/MobilePartnerProfileSheet.tsx";
       export { MobileNewTaskPage } from "./mobile/MobileNewTaskPage.tsx";
       export { MobileMatterThread } from "./mobile/MobileMatterDetail.tsx";
       export { MobileIndependentVerifyContent, MobileIndependentVerifySheet, MobileReviewVerdictBox } from "./mobile/MobileMatterReviewControls.tsx";
@@ -26,7 +28,7 @@ const bundle = await build({
       export { MobileMatterOverviewLedger } from "./mobile/MobileMatterOverview.tsx";
       export { MobileDocumentSheet, MobileInlineDocCard, MobileThreadReceiptRow, getMobileDocStatusMeta } from "./mobile/MobileThreadExtras.tsx";
       export { isMobilePreviewableArtifact } from "./mobile/MobileArtifactPreview.tsx";
-      export { mobileCardSummary, normalizeMobileNewTaskProjectId, isMobileChannelUnread } from "./mobile/mobile-helpers.ts";
+      export { mobileCardSummary, normalizeMobileNewTaskProjectId, normalizeMobileRootTab, isMobileChannelUnread } from "./mobile/mobile-helpers.ts";
       export { buildMatterThreadModel } from "../shared/matter-thread-order.ts";
       export { collectFoldedRunApprovals, groupMatterDocsByThreadEntry } from "../shared/matter-thread-presentation.ts";
       export { buildMatterThreadReceipts } from "../shared/matter-thread-receipts.ts";
@@ -53,6 +55,7 @@ const {
   MobileApprovalCard,
   MobileApprovalDeck,
   MobileMarkdown,
+  MobileTabBar,
   MobileCardInteraction,
   MobileCardWorkspace,
   MobileMatterThread,
@@ -75,9 +78,12 @@ const {
   isMobilePreviewableArtifact,
   mobileCardSummary,
   normalizeMobileNewTaskProjectId,
+  normalizeMobileRootTab,
   isMobileChannelUnread,
   MobileTasksTab,
   MobilePartnersTab,
+  MobileExternalChannelsPage,
+  MobilePartnerProfileContent,
   MobileNewTaskPage,
   buildMatterThreadModel,
   collectFoldedRunApprovals,
@@ -2451,4 +2457,221 @@ test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* cha
   assert.match(threadHtml, /data-verdict="changes_requested"/, "must match round 2 review via parentTaskId + reviewRound");
   assert.match(threadHtml, /补齐第 2 轮边界校验/);
   assert.match(threadHtml, /按意见修订/);
+});
+
+test("Option A 3-tab mobile architecture: MobileTabBar, MobileTasksTab Mofli squad strip, bound external channels in profile, and MobileExternalChannelsPage", () => {
+  // 1. 3-tab bottom bar (任务 · 审批 · 我的), zero 伙伴 tab
+  assert.equal(normalizeMobileRootTab("partners"), "tasks");
+  const tabBarHtml = renderToStaticMarkup(h(MobileTabBar, {
+    activeTab: "tasks",
+    onSelectTab: () => {},
+    tasksBadge: 3,
+    approvalsBadge: 2,
+    meAlertDot: true,
+  }));
+  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 3, "bottom bar must render exactly 3 tabs");
+  assert.match(tabBarHtml, />任务</);
+  assert.match(tabBarHtml, />审批</);
+  assert.match(tabBarHtml, />我的</);
+  assert.doesNotMatch(tabBarHtml, />伙伴</, "partners root tab must be removed from bottom bar");
+  assert.match(tabBarHtml, /m-tab-badge is-warn">3</);
+  assert.match(tabBarHtml, /m-tab-badge is-danger">2</);
+  assert.match(tabBarHtml, /m-tab-dot is-warn/);
+
+  // 2. MobileTasksTab top horizontal living Mofli squad & external strip
+  const chief = {
+    id: "agent:coordinator",
+    name: "首席搭档",
+    slug: "chief",
+    roleTitle: "统筹规划与任务调度",
+    description: "负责全局拆解与跟进",
+    isSecretary: true,
+    runtimeProviderId: "rt:claude",
+    runtimeOverride: { model: "sonnet-4" },
+    executionSafetyMode: "workspace_write",
+    archived: false,
+    updatedAt: 300,
+  };
+  const coder = {
+    id: "ag_coder",
+    name: "研发专家",
+    slug: "coder",
+    roleTitle: "全栈实现",
+    runtimeProviderId: "rt:codex",
+    archived: false,
+    updatedAt: 200,
+  };
+  const archived = {
+    id: "ag_archived",
+    name: "已归档伙伴",
+    slug: "old",
+    archived: true,
+    updatedAt: 50,
+  };
+  const extFeishu = {
+    id: "ext:feishu:grp_prod",
+    kind: "direct",
+    title: "[飞书] 产品研发群",
+    primaryAgentId: chief.id,
+    archived: false,
+    lastActivityAt: 900,
+    lastReplyAt: 900,
+    lastViewedAt: 500,
+    externalLink: { platform: "feishu", sourceKind: "group", externalTitle: "产品研发群" },
+  };
+  const extWecom = {
+    id: "ext:wecom:dm_vip",
+    kind: "direct",
+    title: "[企业微信] VIP 客户",
+    primaryAgentId: coder.id,
+    archived: false,
+    lastActivityAt: 800,
+    lastReplyAt: 700,
+    lastViewedAt: 700,
+    externalLink: { platform: "wecom", sourceKind: "peer_dm", externalTitle: "VIP 客户" },
+  };
+  const legacyTopic = {
+    id: "channel:topic:old1",
+    kind: "direct",
+    title: "旧版私聊",
+    primaryAgentId: chief.id,
+    archived: false,
+    lastActivityAt: 400,
+    lastReplyAt: 400,
+    lastViewedAt: 100,
+  };
+
+  const baseStore = {
+    workstationOnline: true,
+    loading: false,
+    refreshing: false,
+    secretaryAgentId: chief.id,
+    providers: [
+      { id: "rt:claude", name: "Claude Code", available: true },
+      { id: "rt:codex", name: "Codex", available: true },
+    ],
+    agents: [coder, archived, chief],
+    agentsById: new Map([[chief.id, chief], [coder.id, coder], [archived.id, archived]]),
+    channels: [extFeishu, extWecom, legacyTopic],
+    legacyMigratableChannelIds: [legacyTopic.id],
+    liveRuns: [{ id: "run-1", channelId: "ch-m1", agentId: coder.id, phase: "answer", kind: "task", startedAt: 850 }],
+    activeAsyncCommands: [],
+    activeRunCountsByAgent: { [coder.id]: 1 },
+    pendingApprovals: [],
+    projects: [],
+    matters: [],
+  };
+
+  // Strip hides completely when no active agents exist
+  const noAgentsHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: { ...baseStore, agents: [archived], agentsById: new Map([[archived.id, archived]]) },
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+  }));
+  assert.doesNotMatch(noAgentsHtml, /class="m-squad-strip"/, "squad strip must not render without active agents");
+
+  // Strip pins Chief first, marks busy specialist, shows unread external pill and legacy archive pill
+  const tasksHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: baseStore,
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+    onOpenChat: () => {},
+    onOpenExternalChannels: () => {},
+  }));
+  assert.match(tasksHtml, /class="m-squad-strip"/);
+  const chiefIdx = tasksHtml.indexOf("首席搭档");
+  const coderIdx = tasksHtml.indexOf("研发专家");
+  assert.ok(chiefIdx !== -1 && coderIdx !== -1 && chiefIdx < coderIdx, "Chief of Staff must be pinned first in squad strip");
+  assert.match(tasksHtml, /m-squad-avatar-chip is-chief" data-chief="true"/);
+  assert.match(tasksHtml, /m-squad-avatar-chip is-busy" data-busy="true"/);
+  assert.doesNotMatch(tasksHtml, /已归档伙伴/);
+  assert.match(tasksHtml, /class="m-squad-ext-pill is-unread" data-unread="true"/);
+  assert.match(tasksHtml, /外部消息/);
+  assert.match(tasksHtml, /class="m-squad-legacy-pill"[^>]*><span>历史私聊 \(1\)<\/span><span class="m-unread-dot"/);
+
+  // Pending external approval elevates external pill to warn badge count; zero external channels hides pill; archived legacy hides pill
+  const warnStore = {
+    ...baseStore,
+    pendingApprovals: [
+      { id: "ap-ext-1", channelId: extFeishu.id, agentId: chief.id, actionKind: "external_send", title: "发消息", detail: {}, status: "pending", createdAt: 950 },
+    ],
+    legacyMigratableChannelIds: [],
+  };
+  const warnHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: warnStore,
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+  }));
+  assert.match(warnHtml, /class="m-squad-ext-pill is-warn"/);
+  assert.match(warnHtml, /class="m-squad-pill-badge is-warn">1</);
+  assert.doesNotMatch(warnHtml, /class="m-squad-legacy-pill"/, "legacy pill vanishes completely once archived");
+
+  const noExtHtml = renderToStaticMarkup(h(MobileTasksTab, {
+    store: { ...baseStore, channels: [] },
+    attentionCounts: "",
+    onOpenMatter: () => {},
+    onOpenNewTask: () => {},
+  }));
+  assert.doesNotMatch(noExtHtml, /m-squad-ext-pill/, "external messages capsule must not render when no external channels exist");
+
+  // 3. Partner Profile Sheet content shows bound external channels for this partner
+  const profileHtml = renderToStaticMarkup(h(MobilePartnerProfileContent, {
+    partner: {
+      agent: chief,
+      externalChannels: [extFeishu],
+      lastActivityAt: 900,
+      pendingApprovalCount: 1,
+      activeTaskCount: 2,
+      engineSummary: "Claude Code · sonnet-4",
+      isChief: true,
+      hasUnread: true,
+      liveStatus: { isBusy: false, avatarScene: "idle" },
+    },
+    pendingByChannel: new Map([[extFeishu.id, 1]]),
+    onOpenExternalChannel: () => {},
+  }));
+  assert.match(profileHtml, /已绑定外部消息 \(1\)/);
+  assert.match(profileHtml, /产品研发群/);
+  assert.match(profileHtml, /飞书群聊/);
+  assert.match(profileHtml, /data-platform="feishu"/);
+  assert.match(profileHtml, /1 待审批/);
+  assert.match(profileHtml, /工作区可写/);
+
+  // 4. Dedicated pushed MobileExternalChannelsPage (<=5 channels hides search; >5 channels shows search)
+  const extPageHtml = renderToStaticMarkup(h(MobileExternalChannelsPage, {
+    store: warnStore,
+    backLabel: "任务",
+    onBack: () => {},
+    onOpenChat: () => {},
+    onPromoteExternalToTask: () => {},
+  }));
+  assert.match(extPageHtml, /class="m-pushed-page" aria-label="外部消息"/);
+  assert.match(extPageHtml, /<span>任务<\/span>/);
+  assert.match(extPageHtml, /data-platform="feishu"/);
+  assert.match(extPageHtml, /data-platform="wecom"/);
+  assert.match(extPageHtml, /产品研发群/);
+  assert.match(extPageHtml, /VIP 客户/);
+  assert.match(extPageHtml, /1 待审批/);
+  assert.match(extPageHtml, /class="m-ext-more-btn" aria-label="更多操作：产品研发群" aria-haspopup="dialog"/);
+  assert.doesNotMatch(extPageHtml, /aria-label="搜索外部消息"/, "search stays hidden when 5 or fewer external channels exist");
+
+  const sixChannels = Array.from({ length: 6 }, (_, i) => ({
+    id: `ext:dingtalk:grp_${i}`,
+    kind: "direct",
+    title: `[钉钉] 外部群 ${i + 1}`,
+    primaryAgentId: chief.id,
+    archived: false,
+    lastActivityAt: 1000 - i * 10,
+    externalLink: { platform: "dingtalk", sourceKind: "group", externalTitle: `外部群 ${i + 1}` },
+  }));
+  const extManyHtml = renderToStaticMarkup(h(MobileExternalChannelsPage, {
+    store: { ...baseStore, channels: sixChannels },
+    onBack: () => {},
+    onOpenChat: () => {},
+  }));
+  assert.match(extManyHtml, /aria-label="搜索外部消息"/, "optional search renders when more than 5 external channels exist");
+  assert.match(extManyHtml, /data-platform="dingtalk"/);
 });
