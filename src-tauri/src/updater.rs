@@ -627,21 +627,32 @@ fn claim_dev_swap(
         )
         .to_owned()
     };
-    let current: StagedUpdateManifest = fs::read(manifest_path)
+    let current: StagedUpdateManifest = match fs::read(manifest_path)
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok())
-        .ok_or_else(stale)?;
+    {
+        Some(v) => v,
+        None => {
+            let _ = lock.unlock();
+            return Err(stale());
+        }
+    };
     if manifest.update_id.is_empty()
         || current.update_id != manifest.update_id
         || current.target_bundle_path != manifest.target_bundle_path
         || current.staged_bundle_path != manifest.staged_bundle_path
         || current.bundle_id != manifest.bundle_id
     {
+        let _ = lock.unlock();
         return Err(stale());
     }
-    let staged_inode = fs::metadata(&current.staged_bundle_path)
-        .map_err(|_| stale())?
-        .ino();
+    let staged_inode = match fs::metadata(&current.staged_bundle_path) {
+        Ok(meta) => meta.ino(),
+        Err(_) => {
+            let _ = lock.unlock();
+            return Err(stale());
+        }
+    };
     Ok(DevSwapGuard {
         lock,
         update_id: current.update_id,

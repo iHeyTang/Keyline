@@ -6486,7 +6486,16 @@ export class AgentEngine {
           ).then((decision) => finalizeMatter(decision));
         }
 
-        return finalizeMatter(selectBestOwnerLocally(agents, title, intentText, activeCounts, capabilities));
+        return finalizeMatter(
+          selectBestOwnerLocally(
+            agents,
+            title,
+            intentText,
+            activeCounts,
+            capabilities,
+            resolvedProject?.defaultAgentId ?? undefined,
+          ),
+        );
       }
       case "matter_instruct": {
         const creation = legacyPartnerCreation(this.store.background.findTask(String(args.taskId))?.partnerCreation);
