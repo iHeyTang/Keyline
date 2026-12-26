@@ -3,26 +3,25 @@ import test from "node:test";
 import { bundledConnectorRpc } from "./connectors/plugins/bundled-legacy.ts";
 import { replacePluginExtension } from "./plugins/plugin-extensions.ts";
 import { remoteWorkspaceArgs, remoteWorkspaceUpdate } from "./remote-workspace.ts";
+import { isCallerRoleAllowedForWorkspaceRpc, isValidWorkspaceRpcMethodName } from "./rpc-acl.ts";
 import { inspectWorkspaceRpcContract } from "./workspace-rpc-contract-fixture.mjs";
 
-test("Rust workspace RPC allowlist covers frontend calls and critical host methods", () => {
-  const { engineTs, rustList, rustSet, engineSet, frontendCalls } = inspectWorkspaceRpcContract();
+test("Decoupled Rust workspace RPC transport and L2 ACL cover all frontend calls and critical methods", () => {
+  const { engineTs, engineSet, frontendCalls } = inspectWorkspaceRpcContract();
 
   assert.match(engineTs, /const extension = bundledConnectorRpc\(method\)/);
   assert.match(engineTs, /return extension\.call\(args\)/);
   assert.match(engineTs, /listBackgroundRuntimeExtensions/);
+  assert.match(engineTs, /assertCallerRoleAllowedForWorkspaceRpc\(/);
 
-  const duplicates = rustList.filter((name, idx) => rustList.indexOf(name) !== idx);
-  assert.deepEqual(duplicates, [], `Duplicate methods in WORKSPACE_RPC_METHODS: ${duplicates.join(", ")}`);
-
-  const missingFromRust = [...frontendCalls.entries()]
-    .filter(([method]) => !rustSet.has(method))
+  const invalidForWorkspace = [...frontendCalls.entries()]
+    .filter(([method]) => !isValidWorkspaceRpcMethodName(method) || !isCallerRoleAllowedForWorkspaceRpc("workspace", method))
     .map(([method, files]) => `${method} (${[...files].sort().join(", ")})`)
     .sort();
   assert.deepEqual(
-    missingFromRust,
+    invalidForWorkspace,
     [],
-    `Frontend calls agent_workspace_rpc methods missing from src-tauri/src/agent.rs WORKSPACE_RPC_METHODS:\n  ${missingFromRust.join("\n  ")}`,
+    `Frontend calls agent_workspace_rpc methods rejected by L2 workspace ACL:\n  ${invalidForWorkspace.join("\n  ")}`,
   );
 
   for (const required of [
@@ -45,7 +44,7 @@ test("Rust workspace RPC allowlist covers frontend calls and critical host metho
     "workspace_migrate_legacy_chats",
     "memory_undo_learning_receipt",
   ]) {
-    assert.ok(rustSet.has(required), `Expected ${required} in WORKSPACE_RPC_METHODS`);
+    assert.ok(isCallerRoleAllowedForWorkspaceRpc("workspace", required), `Expected ${required} allowed for workspace`);
     assert.ok(engineSet.has(required), `Expected ${required} in engine.ts`);
   }
 });

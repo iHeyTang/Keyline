@@ -1,4 +1,5 @@
 import { handleProactiveRevision, recordManualRevision } from "./proactive-revisions.ts";
+import { assertCallerRoleAllowedForWorkspaceRpc, type DaemonEventRoute, type RpcCallerMeta } from "./rpc-acl.ts";
 import { saveProactiveDraft, previewProactiveDraft } from "./proactive-drafts.ts";
 import { handleProactiveTool } from "./proactive-tool.ts";
 import { availableListings, officialKitArchive } from "./recommendation-catalog.ts";
@@ -418,6 +419,8 @@ import {
   checkForAppUpdate,
   exportDiagnosticBundle,
 } from "./diagnostics-updater.ts";
+import { checkAndStageOtaUpdate, type OtaCheckResult } from "./ota-updater.ts";
+import { createPreMigrationBackup, LATEST_LOCAL_SCHEMA_VERSION } from "./migrations/index.ts";
 import { LocalCliServer } from "./local-cli-server.ts";
 import { beginFirstUse, inspectFirstUseAccount } from "./first-use.ts";
 import {
@@ -753,7 +756,10 @@ export class AgentEngine {
   private readonly store: AgentStore;
   private readonly host: HostCall;
   private readonly publish: (snapshot: Snapshot) => void;
-  private readonly emitCustomEvent?: (event: string, payload: unknown) => void;
+  private readonly emitCustomEvent?: (event: string, payload: unknown, route?: DaemonEventRoute) => void;
+  private hostRuntimeInfo: Record<string, unknown> | null = null;
+  private lastOtaCheckResult: OtaCheckResult | null = null;
+  private otaCheckInFlight: Promise<OtaCheckResult> | null = null;
   private readonly quickRunControllers = new Map<string, AbortController>();
   private readonly foregroundRuns = new Map<string, ActiveRun>();
   private readonly foregroundRunWaiters = new Map<string, Array<() => void>>();
@@ -966,7 +972,7 @@ export class AgentEngine {
     store: AgentStore,
     host: HostCall,
     publish: (snapshot: Snapshot) => void,
-    emitCustomEvent?: (event: string, payload: unknown) => void,
+    emitCustomEvent?: (event: string, payload: unknown, route?: DaemonEventRoute) => void,
     options?: {
       runtimeHash?: string;
       daemonMode?: boolean;
@@ -1008,8 +1014,8 @@ export class AgentEngine {
         this.maybeTriggerDrainSwap();
       }
     };
-    this.emitCustomEvent = (event, payload) => {
-      emitCustomEvent?.(event, payload);
+    this.emitCustomEvent = (event, payload, route) => {
+      emitCustomEvent?.(event, payload, route);
       if (REMOTE_CLOUD_FORWARDED_EVENTS.has(event)) {
         this.cloudService?.publishTunnelEvent(event, payload);
       }
@@ -3125,8 +3131,17 @@ export class AgentEngine {
     return resolved;
   }
 
+  setHostRuntimeInfo(info: Record<string, unknown>): void {
+    this.hostRuntimeInfo = { ...info };
+  }
+
+  getHostRuntimeInfo(): Record<string, unknown> | null {
+    return this.hostRuntimeInfo ? { ...this.hostRuntimeInfo } : null;
+  }
+
   // Reserved for native desktop RPCs that accept local user input.
-  handleDesktopRpc(method: string, args: Record<string, unknown>) {
+  handleDesktopRpc(method: string, args: Record<string, unknown>, meta?: RpcCallerMeta) {
+    assertCallerRoleAllowedForWorkspaceRpc(meta, method);
     switch (method) {
       case "signal_flow_delivery_confirm_approval":
         return this.confirmRepositoryMaintenanceApproval(args);
@@ -9659,6 +9674,105 @@ export class AgentEngine {
         return checkForAppUpdate({
           currentVersion: KEYLINE_APP_VERSION,
           ...(effectiveFeed ? { feedUrl: effectiveFeed } : {}),
+        });
+      }
+      case "ota_status_get": {
+        return this.host("ota.host_info", {})
+          .then((hostInfo) => {
+            if (hostInfo && typeof hostInfo === "object") {
+              this.setHostRuntimeInfo(hostInfo as Record<string, unknown>);
+            }
+            return {
+              hostInfo,
+              checkResult: this.lastOtaCheckResult,
+              checking: Boolean(this.otaCheckInFlight),
+            };
+          })
+          .catch(() => ({
+            hostInfo: this.getHostRuntimeInfo(),
+            checkResult: this.lastOtaCheckResult,
+            checking: Boolean(this.otaCheckInFlight),
+          }));
+      }
+      case "ota_check_and_stage": {
+        const autoStage = args.autoStage !== false;
+        const originArg = typeof args.origin === "string" && args.origin.trim()
+          ? args.origin.trim()
+          : undefined;
+        if (this.otaCheckInFlight) return this.otaCheckInFlight;
+        const run = (async (): Promise<OtaCheckResult> => {
+          const hostInfo = (await this.host("ota.host_info", {})) as import("./protocol.ts").HostRuntimeInfo;
+          this.setHostRuntimeInfo(hostInfo as unknown as Record<string, unknown>);
+          const stored = this.store.workspace.getWorkspaceSettingJson<{ feedUrl?: string }>(APP_UPDATE_FEED_SETTING_KEY);
+          const customOrigin = originArg
+            ?? (typeof stored?.feedUrl === "string" && /^https?:\/\//i.test(stored.feedUrl)
+              ? new URL(stored.feedUrl).origin
+              : undefined);
+          const result = await checkAndStageOtaUpdate({
+            hostInfo,
+            dataDir: this.store.dataDir,
+            dbPath: join(this.store.dataDir, "agent.sqlite"),
+            createPreOtaBackup: (toVersion) => createPreMigrationBackup({
+              db: (this.store as unknown as { db: import("node:sqlite").DatabaseSync }).db,
+              dbPath: join(this.store.dataDir, "agent.sqlite"),
+              dataDir: this.store.dataDir,
+              fromVersion: LATEST_LOCAL_SCHEMA_VERSION,
+              toVersion,
+            }),
+            currentRuntimeHash: this.runtimeHash,
+            ...(customOrigin ? { origin: customOrigin } : {}),
+            autoStage,
+            stageInHost: (payload) => this.host("ota.stage_bundle", payload) as Promise<{
+              ok: true;
+              releaseId: string;
+              sequence: number;
+              uiOnly: boolean;
+              stagedUiVersion?: string | null;
+              stagedRuntimeVersion?: string | null;
+            }>,
+          });
+          this.lastOtaCheckResult = result;
+          this.emitCustomEvent?.("ota-status-update", result, {
+            targets: ["agent-workspace", "settings"],
+          });
+          return result;
+        })().finally(() => {
+          this.otaCheckInFlight = null;
+        });
+        this.otaCheckInFlight = run;
+        return run;
+      }
+      case "ota_apply_now": {
+        return (async () => {
+          const hostInfo = (await this.host("ota.host_info", {})) as import("./protocol.ts").HostRuntimeInfo;
+          this.setHostRuntimeInfo(hostInfo as unknown as Record<string, unknown>);
+          if (hostInfo.pendingRuntimeVersion) {
+            this.preparePlannedRestart({
+              reason: "update_restart",
+              autoResume: true,
+              preserveAsyncCommands: true,
+              targetVersion: hostInfo.pendingRuntimeVersion,
+            });
+          }
+          return await this.host("ota.apply_update", {});
+        })();
+      }
+      case "ota_set_channel": {
+        const channel = args.channel === "canary" ? "canary" : "stable";
+        return this.host("ota.set_channel", { channel }).then((info) => {
+          if (info && typeof info === "object") {
+            this.setHostRuntimeInfo(info as Record<string, unknown>);
+          }
+          return info;
+        });
+      }
+      case "ota_rollback_to_embedded": {
+        return this.host("ota.rollback_to_embedded", {}).then((info) => {
+          if (info && typeof info === "object") {
+            this.setHostRuntimeInfo(info as Record<string, unknown>);
+          }
+          this.lastOtaCheckResult = null;
+          return info;
         });
       }
       case "app_diagnostics_export": {

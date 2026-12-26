@@ -3923,11 +3923,33 @@ export interface UpdateStateSnapshot {
 export interface DaemonManifest {
   pid: number;
   socketPath: string;
+  port?: number;
   token: string;
   runtimeHash: string;
   version: string;
   startedAt: number;
   protocolVersion: number;
+}
+
+export interface HostRuntimeInfo {
+  hostVersion: string;
+  hostApiVersion: number;
+  hostCapabilities: string[];
+  embeddedVersion: string;
+  activeUiVersion: string;
+  activeUiSource: "embedded" | "ota";
+  activeUiTrial: boolean;
+  pendingUiVersion?: string | null;
+  activeRuntimeVersion: string;
+  activeRuntimeSource: "embedded" | "ota";
+  activeRuntimeTrial: boolean;
+  pendingRuntimeVersion?: string | null;
+  channel: "stable" | "canary";
+  otaEnabled: boolean;
+  platform: string;
+  arch: string;
+  bundleId: string;
+  lastAppliedSequence: number;
 }
 
 export interface SendReceipt {

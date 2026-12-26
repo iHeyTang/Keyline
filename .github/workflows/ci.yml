@@ -121,6 +121,10 @@ jobs:
         if: matrix.lane == 'native' || matrix.lane == 'release'
         run: npm run prepare:runtime
 
+      - name: Check L1/L2/L3 architecture layer boundaries
+        if: matrix.lane == 'build'
+        run: npm run check:boundaries
+
       - name: Typecheck & build frontend + agent sidecar
         if: runner.os == 'Windows' && matrix.lane == 'build'
         run: npm run ci:build

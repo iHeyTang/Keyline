@@ -7,6 +7,7 @@ import { KEYLINE_APP_VERSION } from "./diagnostics-updater.ts";
 import { AgentEngine } from "./engine.ts";
 import { DatabaseMigrationError, DatabaseSchemaTooNewError } from "./migrations/index.ts";
 import { errorMessage, type AbnormalExitReason } from "./protocol.ts";
+import { normalizeCallerRole, type RpcCallerMeta } from "./rpc-acl.ts";
 import { AgentStore, type AgentStoreOptions } from "./store.ts";
 import type { KeylineCloudService } from "./keyline-cloud.ts";
 import { moduleExtensionRegistry } from "./plugins/plugin-extensions.ts";
@@ -151,11 +152,12 @@ if (profileImport) {
     ...(daemonSocketPath ? { socketPath: daemonSocketPath } : {}),
     runtimeHash: runtimeHash ?? "unknown",
     version: KEYLINE_APP_VERSION,
-    handleRpc: (method, args) => {
+    handleRpc: (method, args, meta) => {
       if (!agent) throw new Error("Agent 引擎尚未就绪。");
-      return agent.handleDesktopRpc(method, args);
+      return agent.handleDesktopRpc(method, args, meta);
     },
-    onHostConnected: () => {
+    onHostConnected: ({ hostInfo }) => {
+      if (hostInfo) agent?.setHostRuntimeInfo(hostInfo);
       agent?.onHostReconnected();
     },
     onShutdownRequested: async ({ preserveAsyncCommands }) => {
@@ -172,7 +174,7 @@ if (profileImport) {
     store,
     (method, args) => daemon!.callHost(method, args),
     (payload) => daemon!.emitEvent("agent-event", payload),
-    (event, payload) => daemon!.emitEvent(event, payload),
+    (event, payload, route) => daemon!.emitEvent(event, payload, route),
     {
       runtimeHash: runtimeHash ?? undefined,
       daemonMode: true,
@@ -220,7 +222,7 @@ if (profileImport) {
       write({ hostCall, method, args });
     }),
     (payload) => write({ event: "agent-event", payload }),
-    (event, payload) => write({ event, payload }),
+    (event, payload, route) => write(route ? { event, payload, route } : { event, payload }),
     {
       runtimeHash: runtimeHash ?? undefined,
       daemonMode: false,
@@ -250,7 +252,16 @@ if (profileImport) {
     if ((typeof id !== "string" && typeof id !== "number") || typeof method !== "string") return;
     try {
       const args = packet.args && typeof packet.args === "object" ? packet.args as Record<string, unknown> : {};
-      const result = agent.handleDesktopRpc(method, args);
+      const rawMeta = packet.meta && typeof packet.meta === "object" && !Array.isArray(packet.meta)
+        ? (packet.meta as Record<string, unknown>)
+        : undefined;
+      const callerMeta: RpcCallerMeta | undefined = rawMeta
+        ? {
+          ...(rawMeta.callerRole !== undefined ? { callerRole: normalizeCallerRole(rawMeta.callerRole) } : {}),
+          ...(typeof rawMeta.callerWindow === "string" ? { callerWindow: rawMeta.callerWindow } : {}),
+        }
+        : undefined;
+      const result = agent.handleDesktopRpc(method, args, callerMeta);
       if (result && typeof (result as PromiseLike<unknown>).then === "function") {
         void (result as Promise<unknown>).then(
           (resolved) => write({ id, ok: true, result: resolved }),

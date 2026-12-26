@@ -15,6 +15,8 @@
     "dev:mac": "node scripts/dev-macos.mjs",
     "migrate:dev-to-release": "node scripts/migrate-dev-to-release.mjs",
     "build": "tsc --noEmit && tsc -p packages/agent/tsconfig.json && vite build",
+    "build:ota": "node scripts/build-ota-bundles.mjs",
+    "check:boundaries": "node scripts/check-layer-boundaries.mjs",
     "ci:build": "tsc --noEmit --incremental --tsBuildInfoFile node_modules/.cache/keyline-ts/app.tsbuildinfo && tsc -p packages/agent/tsconfig.json --incremental --tsBuildInfoFile node_modules/.cache/keyline-ts/agent.tsbuildinfo && vite build",
     "build:web": "vite build --config vite.web.config.ts",
     "tauri": "tauri",

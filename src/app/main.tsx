@@ -1,6 +1,7 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import type { HostRuntimeInfo } from "../../packages/agent/protocol";
 import { syncProviderUis } from "../plugins/provider-sync";
 import { lazy, Suspense } from "react";
 import { createRoot } from "react-dom/client";
@@ -175,3 +176,14 @@ createRoot(root).render(
     </NoticeProvider>
   </WindowErrorBoundary>,
 );
+if (isTauri() && (label === "agent-workspace" || label === "launcher" || label === "settings")) {
+  window.requestAnimationFrame(() => {
+    void invoke<HostRuntimeInfo>("host_runtime_info")
+      .then((info) => {
+        if (info?.activeUiTrial && info.activeUiVersion) {
+          return invoke("ota_mark_ui_healthy", { version: info.activeUiVersion });
+        }
+      })
+      .catch(() => {});
+  });
+}
