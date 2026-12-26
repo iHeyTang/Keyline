@@ -60,7 +60,7 @@ import {
 } from "../shared/schedule-helpers";
 import type { AutomationDraft } from "../../packages/agent/automation-draft.ts";
 import { formatSecretGuidanceMarkdown } from "../../packages/agent/approval-links.ts";
-import { extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
+import { extractLeadingMentionTokens, extractMentionTokens, matchAgentMentionQuery, resolveMentionToken } from "../../packages/agent/agent-mention.ts";
 import {
   BUILTIN_SLASH_COMMANDS,
   SUGGESTED_SLASH_COMMANDS,
@@ -269,7 +269,6 @@ import { conversationLinkAction, resolveConversationPage, type LinkOpenAction } 
 import { preferredLinkBrowser } from "../shared/browser-link-preferences";
 import { resolveBrowserTabConversationTarget } from "../shared/browser-library";
 import { WaitMatterModal } from "./WaitMatterModal";
-import { MatterOwnerChangeModal } from "./MatterOwnerChangeModal";
 import {
   AbnormalExitRecoveryModal,
   type AbnormalExitRecoveryFailure,
@@ -1081,7 +1080,6 @@ export function AgentWorkspaceWindow({
   const [pendingToolMerge, setPendingToolMerge] = useState<WorkspaceOpenTarget | null>(null);
   const recentToolHandoffs = useRef<string[]>([]);
   const [pendingDeleteMatter, setPendingDeleteMatter] = useState<MatterSummary | null>(null);
-  const [pendingOwnerChange, setPendingOwnerChange] = useState<MatterSummary | null>(null);
   const [deletingMatter, setDeletingMatter] = useState(false);
   const partnerListRail = useDeskListSidebar({
     openStorageKey: "keyline.paperclip.partnerRailOpen",
@@ -4516,6 +4514,7 @@ export function AgentWorkspaceWindow({
     instruction: string,
     attachments: AgentDraftAttachment[] = [],
     deliveryMode?: MatterInstructionDeliveryMode,
+    options?: { skipMentionFanout?: boolean },
   ) => {
     try {
       const priorMatter = bundle?.matters?.find((m) => m.task.id === rootTaskId)
@@ -4531,6 +4530,7 @@ export function AgentWorkspaceWindow({
         ...(priorMatter?.task.partnerCreation && !priorMatter.task.partnerCreation.replyRunId
           ? { draftRevision: priorMatter.task.partnerCreation.revision } : {}),
         ...(deliveryMode ? { deliveryMode } : {}),
+        ...(options?.skipMentionFanout ? { skipMentionFanout: true } : {}),
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
         ...(hasOptimisticSafety ? { executionSafetyMode: optimisticTaskSafetyOverrides[rootTaskId] ?? null } : {}),
       });
@@ -5303,26 +5303,6 @@ export function AgentWorkspaceWindow({
     }
   }, [loadBundle, loadMatterXray, matters, projects, selectedTaskId, showDotWhisper, sidebarTaskId, tr, xrayMatterId]);
 
-  const handleChangeMatterOwner = useCallback(async (taskId: string, ownerAgentId: string) => {
-    const updated = await workspaceRpc<MatterSummary>("matter_set_owner", { taskId, ownerAgentId });
-    setBundle((prev) => prev?.matters ? {
-      ...prev,
-      matters: prev.matters.map((matter) => matter.task.id === updated.task.id ? updated : matter),
-    } : prev);
-    setXrayByMatter((prev) => {
-      const current = prev[updated.task.id];
-      return current ? { ...prev, [updated.task.id]: { ...current, matter: updated } } : prev;
-    });
-    void loadBundle(undefined, undefined, { silent: true });
-    if (xrayMatterId === taskId || sidebarTaskId === taskId || selectedTaskId === taskId) {
-      void loadMatterXray(taskId, { silent: true });
-    }
-    const owner = agentsById.get(updated.ownerAgentId);
-    showDotWhisper(owner
-      ? tr("已更换负责人为「{name}」", "Task owner changed to {name}", { name: owner.name })
-      : tr("已更换负责人", "Task owner changed"));
-  }, [agentsById, loadBundle, loadMatterXray, selectedTaskId, showDotWhisper, sidebarTaskId, tr, xrayMatterId]);
-
   const taskProjectDrag = useTaskProjectDrag({
     enabled: section === "tasks" && activeProjects.length > 0,
     onDropTaskOnProject: (matterId, targetProjectId) => {
@@ -5936,6 +5916,9 @@ export function AgentWorkspaceWindow({
         encodeDraftAttachments(submission.attachments), newTaskContext.prepare(finalText),
       ]);
       const matterProjectId = isMicroToolTask ? "" : taskProjectId;
+      const hasLeadingMention = !selectedTaskAssignee && extractLeadingMentionTokens(message, activeAgents).length > 0;
+      const defaultChiefId = chiefAgent?.id ?? secretaryAgent?.id;
+      const effectiveOwnerAgentId = selectedTaskAssignee?.id ?? (hasLeadingMention ? undefined : defaultChiefId);
       const created = await workspaceRpc<MatterSummary>("matter_create", {
         ...(!isMicroToolTask && !pendingSplitCleanup && shouldStartPartnerCreation(submission)
           ? { replyFormat: "partner_creation" } : {}),
@@ -5946,7 +5929,7 @@ export function AgentWorkspaceWindow({
         autoTitle: true,
         text: message,
         ...(attachments.length > 0 ? { attachments } : {}),
-        ...(selectedTaskAssignee?.id ? { ownerAgentId: selectedTaskAssignee.id } : {}),
+        ...(effectiveOwnerAgentId ? { ownerAgentId: effectiveOwnerAgentId } : {}),
         ...(newTaskSafetyOverride ? { executionSafetyMode: newTaskSafetyOverride } : {}),
       });
       if (taskModalCloseTimerRef.current !== null) {
@@ -6742,7 +6725,6 @@ export function AgentWorkspaceWindow({
     || Boolean(modal)
     || runtimeInstallModalOpen
     || Boolean(pendingDeleteMatter)
-    || Boolean(pendingOwnerChange)
     || Boolean(pendingExternalSend)
     || Boolean(playbookEditorDraft)
     || Boolean(activeMicroToolId)
@@ -7764,7 +7746,6 @@ export function AgentWorkspaceWindow({
         onSelectSafetyMode={(mode) => { void handleSetMatterSafetyMode(matterId, mode); }}
         onResetSafetyMode={() => { void handleSetMatterSafetyMode(matterId, "auto_approve"); }}
         onChangeProject={handleMoveMatterToProject}
-        onRequestOwnerChange={setPendingOwnerChange}
         onRenameMatter={handleRenameMatter}
         onShareMatter={isTauri() ? (targetMatter, options) => {
           openShareViewModal({
@@ -8174,70 +8155,18 @@ export function AgentWorkspaceWindow({
           </div>
           {workspaceSwitcher}
 
-          {/* Unified Flat Top Command Row: Chief Avatar (Left) + Calm "+ New Task" Button (Right) */}
-          <div className="pp-chief-crown-wrap">
-            {!showFirstAgentOnboarding && chiefAgent ? (() => {
-              const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
-              const chiefDetailSummary = chiefLive.isBusy
-                ? (chiefLive.badgeLabel || tr("推进中", "Working"))
-                : specialistAgents.length > 0
-                  ? tr("{engine} · {count} 位帮手", "{engine} · {count} helpers", {
-                      engine: chiefEngineName,
-                      count: specialistAgents.length,
-                    })
-                  : tr("{engine} · 就绪", "{engine} · Ready", { engine: chiefEngineName });
-              const chiefTooltipText = tr("{name} · 首席搭档 · {detail}", "{name} · Chief · {detail}", {
-                name: chiefAgent.name,
-                detail: chiefDetailSummary,
-              });
-              const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
-                ? "busy"
-                : chiefProvider?.available === false
-                  ? "offline"
-                  : "ready";
-              return (
-                <Tooltip
-                  className="pp-chief-crown-anchor"
-                  content={chiefTooltipText}
-                  placement="right"
-                  renderAnchor={(tooltipProps) => (
-                    <button
-                      {...tooltipProps}
-                      ref={chiefCrownAnchorRef}
-                      type="button"
-                      className="pp-chief-crown-btn"
-                      data-tour-target="partners"
-                      aria-haspopup="dialog"
-                      aria-expanded={chiefPopoverOpen}
-                      aria-label={chiefTooltipText}
-                      data-open={chiefPopoverOpen || undefined}
-                      onClick={() => setChiefPopoverOpen((open) => !open)}
-                    >
-                      <PartnerAvatar
-                        agent={chiefAgent}
-                        size="sm"
-                        animated={chiefLive.isBusy}
-                        scene={chiefLive.avatarScene}
-                        dotState={chiefDotState}
-                      />
-                    </button>
-                  )}
-                />
-              );
-            })() : null}
-
-            <div className="pp-sidebar-cta-wrap">
-              <button
-                type="button"
-                className="pp-sidebar-new-task-btn"
-                title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
-                disabled={activeAgents.length === 0}
-                onClick={() => openNewTaskModal()}
-              >
-                <span aria-hidden="true">+</span>
-                <span>{tr("新建任务", "New Task")}</span>
-              </button>
-            </div>
+          {/* Clean Primary Command CTA (+ New Task) */}
+          <div className="pp-sidebar-cta-wrap">
+            <button
+              type="button"
+              className="pp-sidebar-new-task-btn"
+              title={activeAgents.length === 0 ? tr("请先添加第一位伙伴", "Add your first Partner to this workspace first") : tr("新建顶层任务", "Create New Task")}
+              disabled={activeAgents.length === 0}
+              onClick={() => openNewTaskModal()}
+            >
+              <span aria-hidden="true">+</span>
+              <span>{tr("新建任务", "New Task")}</span>
+            </button>
           </div>
 
         <nav className="pp-sidebar-nav" aria-label={tr("主功能导航", "Primary Navigation")}>
@@ -8590,8 +8519,27 @@ export function AgentWorkspaceWindow({
             </div>
           )}
 
-          {/* Subordinate Specialists Strip: below Projects, above Footer — visible presence without bloating nav */}
+          {/* Bottom Partner Dock: Chief Partner trigger + Subordinate Specialist Helpers (below Projects, above Footer) */}
           {!showFirstAgentOnboarding && chiefAgent && (() => {
+            const chiefEngineName = chiefProvider ? providerDisplayLabel(chiefProvider) : tr("Keyline AI", "Keyline AI");
+            const chiefDetailSummary = chiefLive.isBusy
+              ? (chiefLive.badgeLabel || tr("推进中", "Working"))
+              : specialistAgents.length > 0
+                ? tr("{engine} · {count} 位帮手", "{engine} · {count} helpers", {
+                    engine: chiefEngineName,
+                    count: specialistAgents.length,
+                  })
+                : tr("{engine} · 就绪", "{engine} · Ready", { engine: chiefEngineName });
+            const chiefTooltipText = tr("{name} · 首席搭档 · {detail}", "{name} · Chief · {detail}", {
+              name: chiefAgent.name,
+              detail: chiefDetailSummary,
+            });
+            const chiefDotState: "busy" | "ready" | "offline" = chiefLive.isBusy
+              ? "busy"
+              : chiefProvider?.available === false
+                ? "offline"
+                : "ready";
+
             const specialistsWithLive = specialistAgents.map((ag) => {
               const prov = providersById.get(ag.runtimeProviderId);
               const exts = externalChannelsByAgentId.get(ag.id) ?? [];
@@ -8611,12 +8559,13 @@ export function AgentWorkspaceWindow({
             });
             // Float busy specialists to the front so live work is glanceable
             specialistsWithLive.sort((a, b) => Number(b.live.isBusy) - Number(a.live.isBusy));
-            const maxVisible = specialistsWithLive.length > 5 ? 4 : 5;
+            const maxVisible = specialistsWithLive.length > 4 ? 3 : 4;
             const visibleSpecialists = specialistsWithLive.slice(0, maxVisible);
             const overflowCount = Math.max(0, specialistsWithLive.length - visibleSpecialists.length);
+            const totalPartnerCount = 1 + specialistsWithLive.length;
 
             return (
-              <div className="pp-sidebar-specialists" aria-label={tr("专精帮手", "Specialists")}>
+              <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={tr("伙伴", "Partners")}>
                 <div className="pp-sidebar-section-head">
                   <button
                     type="button"
@@ -8626,9 +8575,9 @@ export function AgentWorkspaceWindow({
                     aria-expanded={chiefPopoverOpen}
                     onClick={() => setChiefPopoverOpen((open) => !open)}
                   >
-                    <span>{tr("帮手", "Helpers")}</span>
-                    {specialistsWithLive.length > 0 && (
-                      <span className="pp-sidebar-section-count">{specialistsWithLive.length}</span>
+                    <span>{tr("伙伴", "Partners")}</span>
+                    {totalPartnerCount > 1 && (
+                      <span className="pp-sidebar-section-count">{totalPartnerCount}</span>
                     )}
                   </button>
                   <Tooltip content={tr("添加专精帮手", "Add Specialist Helper")} placement="up" renderAnchor={(props) => (
@@ -8644,8 +8593,55 @@ export function AgentWorkspaceWindow({
                   )} />
                 </div>
 
-                {visibleSpecialists.length > 0 && (
+                {specialistsWithLive.length === 0 ? (
+                  <button
+                    ref={chiefCrownAnchorRef}
+                    type="button"
+                    className="pp-chief-dock-solo-btn"
+                    aria-haspopup="dialog"
+                    aria-expanded={chiefPopoverOpen}
+                    aria-label={chiefTooltipText}
+                    data-open={chiefPopoverOpen || undefined}
+                    onClick={() => setChiefPopoverOpen((open) => !open)}
+                  >
+                    <PartnerAvatar
+                      agent={chiefAgent}
+                      size="xs"
+                      animated={chiefLive.isBusy}
+                      scene={chiefLive.avatarScene}
+                      dotState={chiefDotState}
+                    />
+                    <span className="pp-chief-dock-solo-name">{chiefAgent.name}</span>
+                  </button>
+                ) : (
                   <div className="pp-sidebar-specialist-strip" role="list">
+                    <Tooltip
+                      content={chiefTooltipText}
+                      placement="up"
+                      renderAnchor={(anchorProps) => (
+                        <button
+                          {...anchorProps}
+                          ref={chiefCrownAnchorRef}
+                          type="button"
+                          role="listitem"
+                          className="pp-specialist-avatar-btn pp-chief-dock-avatar-btn"
+                          aria-haspopup="dialog"
+                          aria-expanded={chiefPopoverOpen}
+                          aria-label={chiefTooltipText}
+                          data-open={chiefPopoverOpen || undefined}
+                          onClick={() => setChiefPopoverOpen((open) => !open)}
+                        >
+                          <PartnerAvatar
+                            agent={chiefAgent}
+                            size="xs"
+                            animated={chiefLive.isBusy}
+                            scene={chiefLive.avatarScene}
+                            dotState={chiefDotState}
+                          />
+                        </button>
+                      )}
+                    />
+                    <span className="pp-specialist-strip-sep" aria-hidden="true" />
                     {visibleSpecialists.map(({ ag, prov, live }) => {
                       const engineName = prov ? providerDisplayLabel(prov) : tr("Keyline AI", "Keyline AI");
                       const isOffline = prov?.available === false;
@@ -8691,7 +8687,7 @@ export function AgentWorkspaceWindow({
                     })}
                     {overflowCount > 0 && (
                       <Tooltip
-                        content={tr("查看全部 {count} 位帮手", "View all {count} helpers", { count: specialistsWithLive.length })}
+                        content={tr("查看全部 {count} 位伙伴", "View all {count} partners", { count: totalPartnerCount })}
                         placement="up"
                         renderAnchor={(anchorProps) => (
                           <button
@@ -8701,7 +8697,7 @@ export function AgentWorkspaceWindow({
                             data-chief-pop-trigger="true"
                             aria-haspopup="dialog"
                             aria-expanded={chiefPopoverOpen}
-                            aria-label={tr("查看全部 {count} 位帮手", "View all {count} helpers", { count: specialistsWithLive.length })}
+                            aria-label={tr("查看全部 {count} 位伙伴", "View all {count} partners", { count: totalPartnerCount })}
                             onClick={() => setChiefPopoverOpen((open) => !open)}
                           >
                             +{overflowCount}
@@ -8985,7 +8981,6 @@ export function AgentWorkspaceWindow({
             onCompleteMatters={handleCompleteMatters}
             onRequestWaitMatter={(m) => setWaitModalRequest({ matter: m })}
             onMoveMatterToProject={handleMoveMatterToProject}
-            onRequestOwnerChange={setPendingOwnerChange}
             onRenameMatter={handleRenameMatter}
             onDeleteMatter={(matter) => setPendingDeleteMatter(matter)}
             draggingMatterId={taskProjectDrag.draggingMatterId}
@@ -10702,13 +10697,13 @@ export function AgentWorkspaceWindow({
                     id="task-assignee"
                     className="pp-quick-task-chip"
                     variant="compact"
-                    aria-label={tr("负责伙伴", "Assigned Partner")}
-                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : tr("自动指派", "Auto-assign")}
+                    aria-label={tr("执行伙伴", "Executor")}
+                    selectedLabel={selectedTaskAssignee ? selectedTaskAssignee.name : (chiefAgent?.name ?? tr("首席搭档", "Chief"))}
                     value={selectedTaskAssignee ? taskAssigneeId : ""}
                     onChange={(e) => setTaskAssigneeId(e.target.value)}
                   >
-                    <option value="">{tr("自动指派", "Auto-assign")}</option>
-                    {activeAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+                    <option value="">{chiefAgent ? tr("{name}（默认）", "{name} (Default)", { name: chiefAgent.name }) : tr("首席搭档", "Chief")}</option>
+                    {specialistAgents.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
                   </CapsuleSelect>
                 )}
                 {taskModalIntent === "task" && activeProjects.length > 0 && (
@@ -10720,14 +10715,7 @@ export function AgentWorkspaceWindow({
                     selectedLabel={selectedTaskProject?.name ?? (taskProjectId === "auto" ? tr("自动归类", "Auto-categorize") : tr("未分类", "Unassigned"))}
                     value={selectedTaskProject ? taskProjectId : (taskProjectId === "auto" ? "auto" : "")}
                     onChange={(e) => {
-                      const nextId = e.target.value;
-                      setTaskProjectId(nextId);
-                      if (nextId && nextId !== "auto" && !taskAssigneeId) {
-                        const chosen = activeProjects.find((p) => p.id === nextId);
-                        if (chosen?.defaultAgentId && activeAgents.some((a) => a.id === chosen.defaultAgentId)) {
-                          setTaskAssigneeId(chosen.defaultAgentId);
-                        }
-                      }
+                      setTaskProjectId(e.target.value);
                     }}
                   >
                     <option value="auto">{tr("自动归类", "Auto-categorize")}</option>
@@ -11949,16 +11937,6 @@ export function AgentWorkspaceWindow({
         </ConfirmModal>
       )}
 
-      {pendingOwnerChange && (
-        <MatterOwnerChangeModal
-          key={pendingOwnerChange.task.id}
-          matter={matters.find((matter) => matter.task.id === pendingOwnerChange.task.id)
-            ?? xrayByMatter[pendingOwnerChange.task.id]?.matter ?? pendingOwnerChange}
-          agents={bundle?.agents ?? []}
-          onChange={handleChangeMatterOwner}
-          onClose={() => setPendingOwnerChange(null)}
-        />
-      )}
       {pendingDeleteMatter && (
         <ConfirmModal
           open

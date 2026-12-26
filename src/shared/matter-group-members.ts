@@ -1,5 +1,5 @@
 import {
-  extractMentionTokens,
+  extractLeadingMentionTokens,
   resolveMentionToken,
   type MentionableAgent,
 } from "../../packages/agent/agent-mention.ts";
@@ -139,10 +139,10 @@ export function buildMatterGroupRoster(params: {
     const live = liveByAgent.get(id);
     const liveState: MatterMemberLiveState = live?.state ?? "idle";
     const roleLabel = isOwner
-      ? tr("负责人", "Lead")
+      ? tr("主控", "Lead")
       : liveState === "working" || liveState === "queued"
         ? tr("工作中", "Working")
-        : tr("成员", "Member");
+        : tr("协助", "Helper");
     members.push({
       agent,
       isOwner,
@@ -189,7 +189,7 @@ export function resolveMatterComposerRouting(params: {
 
   const mentioned: MentionableAgent[] = [];
   if (trimmed.includes("@") && agents.length > 0) {
-    const tokens = extractMentionTokens(trimmed, agents);
+    const tokens = extractLeadingMentionTokens(trimmed, agents);
     for (const token of tokens) {
       const matched = resolveMentionToken(agents, token);
       if (matched && !mentioned.some((m) => m.id === matched.id)) {

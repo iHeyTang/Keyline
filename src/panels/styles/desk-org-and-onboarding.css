@@ -3,11 +3,10 @@
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
    ============================================================================ */
 
-/* Sidebar "+ 新建任务" CTA (Sits inline right beside Chief Avatar inside .pp-chief-crown-wrap) */
+/* Sidebar "+ 新建任务" CTA (Clean full-width borderless fill on Apple pearl sidebar) */
 .pp-sidebar-cta-wrap {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 0;
+  flex: none;
+  padding: 2px 10px 10px;
 }
 
 .pp-sidebar-new-task-btn {
@@ -17,9 +16,9 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 31px;
+  height: 32px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 0;
   background: var(--pp-sidebar-cta-bg);
   box-shadow: none;
@@ -708,10 +707,38 @@
 }
 
 .pp-composer-routing-text {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pp-composer-routing-toggle {
+  appearance: none;
+  flex: none;
+  height: 20px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: var(--pp-nav-hover-bg);
+  color: var(--keyline-text-secondary);
+  font-family: var(--keyline-font-sans);
+  font-size: 11px;
+  font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+
+.pp-composer-routing-toggle:hover {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-primary);
+}
+
+.pp-composer-routing-strip[data-skipped="true"] .pp-composer-routing-badge {
+  background: var(--pp-nav-active-bg);
+  color: var(--keyline-text-secondary);
 }
 
 .pp-xray-embedded .pp-composer-routing-strip {
