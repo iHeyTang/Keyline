@@ -831,7 +831,7 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(profileSheetSrc, /派活/);
   assert.match(profileSheetSrc, /当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。/);
   assert.match(profileSheetSrc, /归档历史私聊至任务/);
-  assert.match(profileSheetSrc, /设为首席搭档/);
+  assert.doesNotMatch(profileSheetSrc, /设为首席搭档|Set as Chief of Staff/);
   assert.match(profileSheetSrc, /用 TA 发起任务/);
   assert.match(profileSheetSrc, /已绑定外部消息/);
   assert.match(profileSheetSrc, /ExternalPlatformIcon/);

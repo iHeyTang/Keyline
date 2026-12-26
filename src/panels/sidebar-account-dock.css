@@ -57,8 +57,7 @@
 }
 
 .pp-account-dock.is-signed-in[data-active="true"] {
-  background: var(--pp-nav-active-surface, var(--pp-nav-active-bg));
-  box-shadow: var(--pp-nav-active-shadow, none);
+  background: var(--pp-nav-active-bg);
 }
 
 .pp-account-dock.is-signed-in[data-open="true"] {

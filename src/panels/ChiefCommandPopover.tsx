@@ -39,7 +39,6 @@ export interface ChiefCommandPopoverProps {
   onOpenChiefMemory: () => void;
   onConfigurePartner: (agent: AgentProfile, initialSection?: PartnerSettingSectionId) => void;
   onDispatchTask: (agent: AgentProfile) => void;
-  onSetChiefPartner?: (agent: AgentProfile) => Promise<void> | void;
   onCreatePartner: () => void;
   onDiscoverMarketplace: () => void;
   onMigrateLegacyChats?: () => Promise<{ migratedCount: number; archivedEmptyCount: number } | void>;
@@ -96,7 +95,6 @@ export function ChiefCommandPopover({
   onOpenChiefMemory,
   onConfigurePartner,
   onDispatchTask,
-  onSetChiefPartner,
   onCreatePartner,
   onDiscoverMarketplace,
   onMigrateLegacyChats,
@@ -108,8 +106,6 @@ export function ChiefCommandPopover({
     top: VIEWPORT_MARGIN,
     placement: "side",
   });
-  const [settingChiefId, setSettingChiefId] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
   const [migrating, setMigrating] = useState(false);
   const [localLegacyDismissed, setLocalLegacyDismissed] = useState(false);
   const [migrateDoneMsg, setMigrateDoneMsg] = useState<string | null>(null);
@@ -190,12 +186,6 @@ export function ChiefCommandPopover({
     ));
   }, [anchorRef]);
 
-  useEffect(() => {
-    if (!open) {
-      setActionError(null);
-    }
-  }, [open]);
-
   useLayoutEffect(() => {
     if (!open) return;
     computePosition();
@@ -214,7 +204,6 @@ export function ChiefCommandPopover({
       window.removeEventListener("scroll", computePosition, true);
     };
   }, [
-    actionError,
     computePosition,
     legacyChatCount,
     migrateDoneMsg,
@@ -230,6 +219,7 @@ export function ChiefCommandPopover({
       if (!target) return;
       if (popoverRef.current?.contains(target)) return;
       if (anchorRef.current?.contains(target)) return;
+      if (target instanceof Element && target.closest('[data-chief-pop-trigger="true"]')) return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -246,21 +236,6 @@ export function ChiefCommandPopover({
       window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [anchorRef, onClose, open]);
-
-  const handleSetChief = async (agent: AgentProfile) => {
-    if (!onSetChiefPartner || settingChiefId) return;
-    setSettingChiefId(agent.id);
-    setActionError(null);
-    try {
-      await onSetChiefPartner(agent);
-    } catch (err) {
-      setActionError(
-        errorMessageText(err, tr("设为首席搭档失败，请稍后重试。", "Failed to set Chief of Staff. Please try again.")),
-      );
-    } finally {
-      setSettingChiefId(null);
-    }
-  };
 
   const handleMigrate = async () => {
     if (!onMigrateLegacyChats || migrating) return;
@@ -396,20 +371,6 @@ export function ChiefCommandPopover({
         </button>
       </div>
 
-      {actionError && (
-        <div className="kl-chief-pop-alert" role="alert">
-          <span className="kl-chief-pop-alert-text">{actionError}</span>
-          <button
-            type="button"
-            className="kl-chief-pop-dismiss"
-            aria-label={tr("关闭提示", "Dismiss")}
-            onClick={() => setActionError(null)}
-          >
-            ×
-          </button>
-        </div>
-      )}
-
       {/* Section 2: Subordinate Specialist Helpers */}
       <section className="kl-chief-pop-squad" aria-label={tr("专精帮手", "Specialists")}>
         <div className="kl-chief-pop-sec-head">
@@ -449,7 +410,6 @@ export function ChiefCommandPopover({
                 fallbackActiveCount: activeRunCountByAgent[ag.id] ?? 0,
                 pendingApprovalCount: extPending,
               });
-              const isPromoting = settingChiefId === ag.id;
               const isOffline = prov?.available === false;
               const subText = live.isBusy
                 ? `${engineName} · ${live.badgeLabel || tr("推进中", "Working")}`
@@ -497,26 +457,6 @@ export function ChiefCommandPopover({
                     >
                       {tr("配置", "Config")}
                     </button>
-                    {onSetChiefPartner && (
-                      <button
-                        type="button"
-                        className="kl-chief-pop-promote-btn"
-                        disabled={Boolean(settingChiefId) || isOffline}
-                        data-busy={isPromoting || undefined}
-                        title={
-                          isOffline
-                            ? tr("该帮手绑定引擎当前不可用", "This helper's runtime engine is unavailable")
-                            : tr("设为首席搭档", "Set as Chief of Staff")
-                        }
-                        aria-label={tr("将 {name} 设为首席搭档", "Set {name} as Chief of Staff", { name: ag.name })}
-                        onClick={() => void handleSetChief(ag)}
-                      >
-                        <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                          <path d="M2.2 11.8h11.6l.9-6.2-3.4 2.3L8 3.4 4.7 7.9 1.3 5.6l.9 6.2Z" />
-                          <path d="M2.6 13.6h10.8" />
-                        </svg>
-                      </button>
-                    )}
                   </div>
                 </div>
               );

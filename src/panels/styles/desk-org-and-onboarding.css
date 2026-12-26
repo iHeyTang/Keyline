@@ -3,17 +3,11 @@
    Quiet Sidebar CTA, Airy Expandable Task Tree & Open Paper Live Thread
    ============================================================================ */
 
-/* Sidebar "+ 新建任务" CTA (Inline tactile compose keycap beside Chief Crown, or full-width during onboarding) */
+/* Sidebar "+ 新建任务" CTA (Sits inline right beside Chief Avatar inside .pp-chief-crown-wrap) */
 .pp-sidebar-cta-wrap {
   flex: 1 1 0;
   min-width: 0;
   padding: 0;
-}
-
-.pp-sidebar-cta-wrap[data-inline="true"] {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
 }
 
 .pp-sidebar-new-task-btn {
@@ -22,7 +16,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   height: 31px;
   padding: 0 10px;
   border-radius: 8px;
@@ -32,32 +26,17 @@
   color: var(--keyline-text-primary);
   font-size: 12.5px;
   font-weight: var(--keyline-font-weight-medium);
+  white-space: nowrap;
   cursor: pointer;
-  transition: background-color 110ms ease, box-shadow 110ms ease, color 110ms ease, transform 100ms ease;
-}
-
-.pp-sidebar-new-task-btn[data-compact="true"] {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 8px;
-  background: var(--pp-compose-btn-bg, var(--pp-surface-strong));
-  box-shadow: var(--pp-compose-btn-shadow, 0 1px 2px rgb(0 0 0 / 6%));
-  color: var(--keyline-text-secondary);
+  transition: background-color 110ms ease, transform 100ms ease;
 }
 
 .pp-sidebar-new-task-btn:hover {
   background: var(--pp-sidebar-cta-hover);
 }
 
-.pp-sidebar-new-task-btn[data-compact="true"]:hover:not(:disabled) {
-  background: var(--pp-compose-btn-hover, var(--pp-surface-strong));
-  box-shadow: var(--pp-compose-btn-hover-shadow, 0 2px 5px rgb(0 0 0 / 9%));
-  color: var(--keyline-text-primary);
-}
-
 .pp-sidebar-new-task-btn:active {
-  transform: scale(0.96);
+  transform: scale(0.985);
 }
 
 /* Paperclip-Style Task Table Header & Airy Expandable Parent -> Child Tree */
