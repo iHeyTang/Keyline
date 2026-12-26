@@ -29,6 +29,8 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
     checkEmbeddedNodeChange: () => false,
     readGit: (args) => {
       if (args[0] === "status") return "";
+      if (args[0] === "ls-files") return "package.json\nsrc/app/main.tsx\n";
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return "main";
       if (args[0] === "rev-parse") return "a".repeat(40);
       if (args[0] === "diff") return "src/app/main.tsx\npackages/agent/engine.ts\n";
       return "";
@@ -51,9 +53,30 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
   await assert.rejects(releaseOta([], baseOpts), /Choose exactly one mode/);
   await assert.rejects(releaseOta(["--rehearse", "--publish"], baseOpts), /Choose exactly one mode/);
 
-  // 2. Rejects dirty tree unless --allow-dirty
+  // 1b. Rejects releasing from non-main branch (e.g. dev) even with --rehearse or --publish
   await assert.rejects(
-    releaseOta(["--publish"], { ...baseOpts, readGit: (a) => (a[0] === "status" ? " M src/app/main.tsx" : "a".repeat(40)) }),
+    releaseOta(["--publish"], {
+      ...baseOpts,
+      readGit: (a) => (a[0] === "rev-parse" && a[1] === "--abbrev-ref" ? "dev" : baseOpts.readGit(a)),
+    }),
+    /Only the "main" branch/,
+  );
+
+  // 1c. Rejects tracked secret/key files in git
+  await assert.rejects(
+    releaseOta(["--publish"], {
+      ...baseOpts,
+      readGit: (a) => (a[0] === "ls-files" ? "package.json\n.env\n" : baseOpts.readGit(a)),
+    }),
+    /forbidden secret\/key files/,
+  );
+
+  // 2. Rejects dirty tree on main (no bypass for publish)
+  await assert.rejects(
+    releaseOta(["--publish"], {
+      ...baseOpts,
+      readGit: (a) => (a[0] === "status" ? " M src/app/main.tsx" : baseOpts.readGit(a)),
+    }),
     /clean git working tree/,
   );
 
@@ -61,7 +84,7 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
   await assert.rejects(
     releaseOta(["--publish"], {
       ...baseOpts,
-      readGit: (a) => (a[0] === "diff" ? "src-tauri/src/ota.rs\n" : a[0] === "rev-parse" ? "a".repeat(40) : ""),
+      readGit: (a) => (a[0] === "diff" ? "src-tauri/src/ota.rs\n" : baseOpts.readGit(a)),
     }),
     /src-tauri\/src\/ota\.rs/,
   );
@@ -71,7 +94,7 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
     releaseOta(["--publish"], {
       ...baseOpts,
       checkEmbeddedNodeChange: () => true,
-      readGit: (a) => (a[0] === "diff" ? "scripts/prepare-runtime.mjs\n" : a[0] === "rev-parse" ? "a".repeat(40) : ""),
+      readGit: (a) => (a[0] === "diff" ? "scripts/prepare-runtime.mjs\n" : baseOpts.readGit(a)),
     }),
     /scripts\/prepare-runtime\.mjs/,
   );

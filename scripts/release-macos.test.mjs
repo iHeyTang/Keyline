@@ -18,7 +18,7 @@ function harness(t) {
   t.after(() => rmSync(assets, { recursive: true, force: true }));
   const calls = [];
   const state = {
-    head: commit, status: "", assets, receipt: join(assets, receipt),
+    head: commit, branch: "main", status: "", assets, receipt: join(assets, receipt),
     defaultOtaPublicKeyFile: null,
     env: {
       CARGO_TARGET_DIR: resolve("target path"),
@@ -26,9 +26,11 @@ function harness(t) {
       APPLE_ID: "test id", APPLE_PASSWORD: "test password", KEYLINE_SIGNING_KEYCHAIN: "test keychain",
       TAURI_SIGNING_PRIVATE_KEY: "unused", KEYLINE_HOSTS_DEV: "1",
     },
-    readGit: ([command], env) => {
+    readGit: (args, env) => {
       assert.ok(!env.APPLE_PASSWORD);
-      return command === "rev-parse" ? state.head : state.status;
+      if (args[0] === "rev-parse" && args[1] === "--abbrev-ref") return state.branch;
+      if (args[0] === "rev-parse") return state.head;
+      return state.status;
     },
     async run(command, args, env) {
       const call = { command, args, env };
@@ -210,4 +212,9 @@ test("releaseMacOS validates and forwards OTA public key while stripping OTA pri
   const missing = harness(t);
   await assert.rejects(releaseMacOS(["--build-only", "--require-ota-key"], missing), /Missing KEYLINE_OTA_PUBLIC_KEY_HEX/);
   assert.equal(missing.calls.length, 0);
+
+  const nonMain = harness(t);
+  nonMain.branch = "dev";
+  await assert.rejects(releaseMacOS(release, nonMain), /Only the "main" branch/);
+  assert.equal(nonMain.calls.length, 0);
 });
