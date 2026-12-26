@@ -363,6 +363,17 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     void refreshWorkspace({ silent: true });
   }, [refreshWorkspace, showToast, tr]);
 
+  const retryMatterWithProvider = useCallback(async (taskId: string, runtimeProviderId: string) => {
+    const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_retry_with_runtime", {
+      taskId,
+      runtimeProviderId,
+      threadPage: {},
+    });
+    showToast(tr("已切换引擎重新执行", "Retrying with selected runtime"), "info");
+    void refreshWorkspace({ silent: true });
+    return xray;
+  }, [refreshWorkspace, showToast, tr]);
+
   const prioritizeMatterFollowup = useCallback(async (taskId: string): Promise<MatterXray> => {
     const xray = await cloudBridge.invokeCloudWorkspaceRpc<MatterXray>("matter_prioritize_followup", {
       taskId,
@@ -829,6 +840,7 @@ export function useMobileWorkspace(session: MobileSession, { silentInitialSync =
     deleteMatter,
     stopMatter,
     retryTask,
+    retryMatterWithProvider,
     prioritizeMatterFollowup,
     cancelMatterFollowup,
     fetchAsyncCommandStatus,
