@@ -131,9 +131,6 @@ export function MobileComputerMenu({ store, chooseWorkspace, onSelect, onManage 
         <i className={isOnlineDot ? "m-live-dot" : "m-live-dot is-off"} />
         <span className="m-computer-label">
           <span>{isAll ? tr("全部设备", "All") : store.computerLabel}</span>
-          {isAll && store.workstations.length > 0 && (
-            <small>{onlineCount > 0 ? tr("{n} 台在线", "{n} online", { n: onlineCount }) : tr("离线", "Offline")}</small>
-          )}
           {!isAll && workspace && <small>{workspace.name}</small>}
         </span>
         <ChevronDownIcon />
