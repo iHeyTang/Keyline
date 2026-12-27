@@ -87,10 +87,11 @@ test("mobile Me keeps personal sharing and usage accessible and restores old tea
       renderToStaticMarkup(createElement(Page));
       assert.deepEqual(navigation.location.pages, [{ kind: "teams", teamId: "lab", key: "saved" }]);
     }
-    // Option A 3-tab navigation: legacy restored tab === "partners" normalizes cleanly to "tasks"
-    // and supports pushing the dedicated external-channels page.
+    // 5-slot centered create navigation: legacy "partners" -> "tasks", legacy "approvals" -> "inbox"
     assert.equal(normalizeMobileRootTab("partners"), "tasks");
-    assert.equal(normalizeMobileRootTab("approvals"), "approvals");
+    assert.equal(normalizeMobileRootTab("approvals"), "inbox");
+    assert.equal(normalizeMobileRootTab("inbox"), "inbox");
+    assert.equal(normalizeMobileRootTab("devices"), "devices");
     assert.equal(normalizeMobileRootTab("me"), "me");
     assert.equal(normalizeMobileRootTab("unknown", "tasks"), "tasks");
     history.state = {
@@ -887,8 +888,9 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(newTaskSrc, /findChiefOfStaffAgent/);
   assert.doesNotMatch(newTaskSrc, /m-partner-quick-rail|选择负责伙伴|执行伙伴/);
 
-  // Mobile CSS opaque & >= 44px touch targets + 3-tab grid + Me tab partners entry & command sheet
-  assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  // Mobile CSS opaque & >= 44px touch targets + 5-slot centered create grid + Me tab partners entry & command sheet
+  assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(mobileCss, /\.m-tab-create-btn\s*\{/);
   assert.doesNotMatch(mobileCss, /\.m-squad-strip\b/, "unused multi-partner squad wall CSS must be removed");
   assert.doesNotMatch(mobileCss, /\.m-nav-chief-btn\b/, "unused navbar Chief button CSS must be removed");
   assert.match(mobileCss, /\.m-me-partners-value\s*\{/);

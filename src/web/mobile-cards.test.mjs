@@ -2437,23 +2437,30 @@ test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* cha
   assert.match(threadHtml, /按意见修订/);
 });
 
-test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli button, MobileChiefCommandContent, on-demand external chip, and MobileExternalChannelsPage", () => {
-  // 1. 3-tab bottom bar (任务 · 审批 · 我的), zero 伙伴 tab
+test("5-slot centered create mobile architecture: Tasks · Inbox · [+] · Devices · Me, MobileChiefCommandContent, on-demand external chip, and MobileExternalChannelsPage", () => {
+  // 1. 5-slot bottom bar (任务 · 待处理 · [ + ] · 设备 · 我的), zero 伙伴 tab
   assert.equal(normalizeMobileRootTab("partners"), "tasks");
+  assert.equal(normalizeMobileRootTab("approvals"), "inbox");
   const tabBarHtml = renderToStaticMarkup(h(MobileTabBar, {
     activeTab: "tasks",
     onSelectTab: () => {},
+    onCreateTask: () => {},
     tasksBadge: 3,
-    approvalsBadge: 2,
+    inboxBadge: 2,
+    inboxUrgent: true,
+    devicesDot: "live",
     meAlertDot: true,
   }));
-  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 3, "bottom bar must render exactly 3 tabs");
+  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 4, "bottom bar must render 4 route tabs around the centered create button");
+  assert.match(tabBarHtml, /class="m-tab-create-btn"/, "bottom bar must include centered create button");
   assert.match(tabBarHtml, />任务</);
-  assert.match(tabBarHtml, />审批</);
+  assert.match(tabBarHtml, />待处理</);
+  assert.match(tabBarHtml, />设备</);
   assert.match(tabBarHtml, />我的</);
   assert.doesNotMatch(tabBarHtml, />伙伴</, "partners root tab must be removed from bottom bar");
   assert.match(tabBarHtml, /m-tab-badge is-warn">3</);
   assert.match(tabBarHtml, /m-tab-badge is-danger">2</);
+  assert.match(tabBarHtml, /m-tab-dot is-live/);
   assert.match(tabBarHtml, /m-tab-dot is-warn/);
 
   // 2. MobileTasksTab: ZERO multi-partner squad strip wall; single Chief Mofli crown button in navbar + on-demand external chip

@@ -112,6 +112,50 @@ export function PartnersTabIcon({ active }: { active?: boolean }) {
   );
 }
 
+export function InboxTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path
+          d="M4.6 5.2A2.4 2.4 0 0 1 7 2.8h10a2.4 2.4 0 0 1 2.4 2.4v13.6a2.4 2.4 0 0 1-2.4 2.4H7a2.4 2.4 0 0 1-2.4-2.4V5.2Z"
+          fill="currentColor"
+        />
+        <path
+          d="M4.6 13.6h4.2l1.4 2.1h3.6l1.4-2.1h4.2"
+          stroke="var(--m-canvas)"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="4" y="3.5" width="16" height="17" rx="3" />
+      <path d="M4 13.5h4.4l1.5 2.2h4.2l1.5-2.2H20" />
+    </svg>
+  );
+}
+
+export function DevicesTabIcon({ active }: { active?: boolean }) {
+  if (active) {
+    return (
+      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="12.6" rx="2.8" fill="currentColor" />
+        <path d="M8.5 19.6h7" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+        <path d="M12 16.4v3.2" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3.4" y="4.4" width="17.2" height="11.8" rx="2.4" />
+      <path d="M8.5 19.6h7M12 16.2v3.4" />
+    </svg>
+  );
+}
+
 export function ApprovalsTabIcon({ active }: { active?: boolean }) {
   if (active) {
     return (
@@ -429,18 +473,26 @@ export function MobileNavBar({
 export function MobileTabBar({
   activeTab,
   onSelectTab,
+  onCreateTask,
+  canCreateTask = true,
   tasksBadge,
-  approvalsBadge,
+  inboxBadge,
+  inboxUrgent = false,
+  devicesDot,
   meAlertDot,
 }: {
   activeTab: MobileRootTab;
   onSelectTab: (tab: MobileRootTab) => void;
+  onCreateTask?: () => void;
+  canCreateTask?: boolean;
   tasksBadge: number;
-  approvalsBadge: number;
+  inboxBadge: number;
+  inboxUrgent?: boolean;
+  devicesDot?: "live" | "warn";
   meAlertDot: boolean;
 }) {
   const { tr } = useI18n();
-  const items: Array<{
+  const leftItems: Array<{
     id: MobileRootTab;
     label: string;
     icon: (active: boolean) => ReactNode;
@@ -456,11 +508,26 @@ export function MobileTabBar({
       badgeTone: "warn",
     },
     {
-      id: "approvals",
-      label: tr("审批", "Approvals"),
-      icon: (a) => <ApprovalsTabIcon active={a} />,
-      badge: approvalsBadge > 0 ? approvalsBadge : undefined,
-      badgeTone: "danger",
+      id: "inbox",
+      label: tr("待处理", "Inbox"),
+      icon: (a) => <InboxTabIcon active={a} />,
+      badge: inboxBadge > 0 ? inboxBadge : undefined,
+      badgeTone: inboxUrgent ? "danger" : "warn",
+    },
+  ];
+  const rightItems: Array<{
+    id: MobileRootTab;
+    label: string;
+    icon: (active: boolean) => ReactNode;
+    badge?: number;
+    badgeTone?: "danger" | "warn" | "ink";
+    dot?: "live" | "warn";
+  }> = [
+    {
+      id: "devices",
+      label: tr("设备", "Devices"),
+      icon: (a) => <DevicesTabIcon active={a} />,
+      dot: devicesDot,
     },
     {
       id: "me",
@@ -470,37 +537,51 @@ export function MobileTabBar({
     },
   ];
 
+  const renderTab = (item: (typeof leftItems)[number]) => {
+    const active = activeTab === item.id;
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className={`m-tab-btn${active ? " is-active" : ""}`}
+        aria-current={active ? "page" : undefined}
+        onClick={() => onSelectTab(item.id)}
+      >
+        <span className="m-tab-icon-wrap">
+          {item.icon(active)}
+          {item.badge !== undefined && (
+            <span
+              className={`m-tab-badge${
+                item.badgeTone === "warn" ? " is-warn" : item.badgeTone === "danger" ? " is-danger" : ""
+              }`}
+            >
+              {item.badge > 99 ? "99+" : item.badge}
+            </span>
+          )}
+          {item.badge === undefined && item.dot && (
+            <span className={`m-tab-dot${item.dot === "warn" ? " is-warn" : item.dot === "live" ? " is-live" : ""}`} />
+          )}
+        </span>
+        <span className="m-tab-label">{item.label}</span>
+      </button>
+    );
+  };
+
   return (
     <nav className="m-tabbar" aria-label={tr("主导航", "Main Navigation")}>
-      {items.map((item) => {
-        const active = activeTab === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            className={`m-tab-btn${active ? " is-active" : ""}`}
-            aria-current={active ? "page" : undefined}
-            onClick={() => onSelectTab(item.id)}
-          >
-            <span className="m-tab-icon-wrap">
-              {item.icon(active)}
-              {item.badge !== undefined && (
-                <span
-                  className={`m-tab-badge${
-                    item.badgeTone === "warn" ? " is-warn" : item.badgeTone === "danger" ? " is-danger" : ""
-                  }`}
-                >
-                  {item.badge > 99 ? "99+" : item.badge}
-                </span>
-              )}
-              {item.badge === undefined && item.dot && (
-                <span className={`m-tab-dot${item.dot === "warn" ? " is-warn" : ""}`} />
-              )}
-            </span>
-            <span className="m-tab-label">{item.label}</span>
-          </button>
-        );
-      })}
+      {leftItems.map(renderTab)}
+      <div className="m-tab-create-slot">
+        <button
+          type="button"
+          className="m-tab-create-btn"
+          aria-label={tr("新建任务", "New task")}
+          disabled={!canCreateTask || !onCreateTask}
+          onClick={() => onCreateTask?.()}
+        >
+          <PlusIcon />
+        </button>
+      </div>
+      {rightItems.map(renderTab)}
     </nav>
   );
 }

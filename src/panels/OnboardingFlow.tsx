@@ -4,7 +4,7 @@ import { Button, Modal, Tooltip } from "../../packages/ui/index.js";
 import { agentMonogram } from "../../packages/agent/agent-mention.ts";
 import { FIRST_USE_TOOLS, findRuntimeCatalogEntry, isRemovedRuntime } from "../../packages/agent/runtime-catalog.ts";
 import { KeylineAiAccess } from "./KeylineAiAccess";
-import type { WorkspaceComputerMenu } from "../shared/workstation-presentation";
+import { ALL_WORKSTATIONS_ID, type WorkspaceComputerMenu } from "../shared/workstation-presentation";
 import { RuntimeEngineIcon } from "./RuntimeEngineIcon";
 import { RuntimeModelSelect } from "./RuntimeModelSelect";
 import { deviceDisplayName, formatCloudWsStatusLabel } from "../shared/cloud-presentation";
@@ -1415,10 +1415,39 @@ export function FirstAgentOnboardingStage({
 
 function ComputerMenuItems({ menu, onClose }: { menu: WorkspaceComputerMenu; onClose: () => void }) {
   const { tr, formatDateTime } = useI18n();
+  const onlineCount = menu.onlineCount ?? menu.options.filter(d => d.online).length;
+  const allSelected = menu.activeId === ALL_WORKSTATIONS_ID;
   return (
     <>
       <div className="pp-org-popover-head">{tr("我的电脑", "My computers")}</div>
       <div className="pp-org-popover-list">
+        {menu.supportsAllOption && menu.options.length > 1 && (
+          <button
+            type="button"
+            key={ALL_WORKSTATIONS_ID}
+            role="menuitemradio"
+            className="pp-org-popover-item"
+            data-computer-id={ALL_WORKSTATIONS_ID}
+            data-active={allSelected || undefined}
+            aria-checked={allSelected}
+            onClick={() => {
+              onClose();
+              if (!allSelected) menu.select(ALL_WORKSTATIONS_ID);
+            }}
+          >
+            <span className="kl-workstation-dot" data-online={onlineCount > 0} aria-hidden="true" />
+            <span className="pp-org-popover-copy">
+              <span className="pp-org-popover-name">{tr("全部设备", "All computers")}</span>
+              <span className="pp-org-popover-meta">
+                {tr("{online}/{total} 台在线 · 默认聚合", "{online}/{total} online · Aggregated", {
+                  online: onlineCount,
+                  total: menu.options.length,
+                })}
+              </span>
+            </span>
+            {allSelected && <span className="pp-org-check" aria-hidden="true">✓</span>}
+          </button>
+        )}
         {menu.options.map(device => {
           const selected = device.deviceId === menu.activeId;
           const displayName = deviceDisplayName(device);
@@ -1482,16 +1511,29 @@ export function OrgSwitcher({
 }) {
   const { tr } = useI18n();
   const [openError, setOpenError] = useState("");
-  const current = computerMenu.options.find(d => d.deviceId === computerMenu.activeId);
+  const isAll = computerMenu.activeId === ALL_WORKSTATIONS_ID;
+  const current = isAll ? undefined : computerMenu.options.find(d => d.deviceId === computerMenu.activeId);
   const local = Boolean(current && current.deviceId === computerMenu.localId);
-  const showWorkspaces = organizations.length > 1 && (local || Boolean(current?.online));
-  const hasOtherRequests = computerMenu.options.some(device =>
-    device.deviceId !== current?.deviceId && computerMenu.approvalDeviceIds.has(device.deviceId));
-  const computerLabel = current
-    ? computerMenu.options.length === 1
-      ? tr("当前电脑 · {name}", "Current computer · {name}", { name: deviceDisplayName(current) })
-      : tr("切换电脑 · {name}", "Switch computer · {name}", { name: deviceDisplayName(current) })
-    : tr("选择电脑", "Choose a computer");
+  const onlineCount = computerMenu.onlineCount ?? computerMenu.options.filter(d => d.online).length;
+  const showWorkspaces = !isAll && organizations.length > 1 && (local || Boolean(current?.online));
+  const hasOtherRequests = isAll
+    ? computerMenu.options.some(device => computerMenu.approvalDeviceIds.has(device.deviceId))
+    : computerMenu.options.some(device =>
+        device.deviceId !== current?.deviceId && computerMenu.approvalDeviceIds.has(device.deviceId));
+  const computerLabel = isAll
+    ? tr("全部设备 · {online}/{total} 台在线", "All computers · {online}/{total} online", {
+        online: onlineCount,
+        total: computerMenu.options.length,
+      })
+    : current
+      ? computerMenu.options.length === 1
+        ? tr("当前电脑 · {name}", "Current computer · {name}", { name: deviceDisplayName(current) })
+        : tr("切换电脑 · {name}", "Switch computer · {name}", { name: deviceDisplayName(current) })
+      : tr("选择电脑", "Choose a computer");
+  const triggerText = isAll
+    ? tr("全部设备", "All computers")
+    : (computerMenu.shortName || computerLabel);
+  const triggerOnline = isAll ? onlineCount > 0 : current?.online;
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -1528,9 +1570,9 @@ export function OrgSwitcher({
         title={computerLabel}
         onClick={() => onOpenChange(!open)}
       >
-        {current && <span className="kl-workstation-dot" data-online={current.online} aria-hidden="true" />}
+        {(current || isAll) && <span className="kl-workstation-dot" data-online={triggerOnline} aria-hidden="true" />}
         <span className="pp-org-switcher-name">
-          {computerMenu.shortName || computerLabel}
+          {triggerText}
           {showWorkspaces && activeOrg && <span className="kl-workstation-org"> · {activeOrg.name}</span>}
         </span>
         {hasOtherRequests && <span className="kl-workstation-request" aria-hidden="true" />}

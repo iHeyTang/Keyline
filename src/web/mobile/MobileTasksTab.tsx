@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import type { MatterSummary } from "../../../packages/agent/protocol.ts";
+import type { DeviceScopedMatter } from "../../shared/device-bundle-cache.ts";
 import { TaskProjectHeading, TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
 import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
@@ -155,7 +155,8 @@ export function MobileTasksTab({
     setProjectSheetOpen(false);
   };
 
-  const renderMatterRow = (matter: MatterSummary, closeAutomatedSheet = false) => {
+  const showDeviceTag = Boolean(store.isAllDevicesMode && (store.workstations?.length ?? 0) > 1);
+  const renderMatterRow = (matter: DeviceScopedMatter, closeAutomatedSheet = false) => {
     const approval = pendingApprovalsByMatter.get(matter.task.id);
     const attention = matterAttention(matter, approval);
     const summary = mobileCardSummary(attention?.text || matter.bossSummary || "") || matter.task.text;
@@ -164,15 +165,17 @@ export function MobileTasksTab({
     const sidebarStatus = resolveMatterSidebarStatus(matter, phaseFallback, {
       pendingApprovalCount: pendingCount,
     });
-    const showRecord = !store.workstationOnline && !matter.task.cloudQueued && sidebarStatus.statusTone === "busy";
+    const isOfflineMatter = Boolean(matter.sourceDeviceOffline) || !store.workstationOnline;
+    const showRecord = isOfflineMatter && !matter.task.cloudQueued && sidebarStatus.statusTone === "busy";
     const project = matter.task.projectId ? projectsById.get(matter.task.projectId) : undefined;
     const showProject = projectFilter === "all" && Boolean(project);
-    const showFoot = showProject || showRecord || Boolean(sidebarStatus.railTag);
+    const deviceLabel = showDeviceTag ? matter.sourceDeviceName : undefined;
+    const showFoot = showProject || Boolean(deviceLabel) || showRecord || Boolean(sidebarStatus.railTag);
     const updatedAt = matter.lastDeliveredAt ?? matter.task.updatedAt ?? matter.task.createdAt;
 
     return (
       <div
-        key={matter.task.id}
+        key={`${matter.sourceDeviceId ?? ""}:${matter.task.id}`}
         className="m-flat-row is-task"
         data-attention-target={attention?.target?.kind}
         onClick={() => {
@@ -195,9 +198,16 @@ export function MobileTasksTab({
           {showFoot && (
             <div className="m-task-foot">
               <div className="m-task-owner">
+                {deviceLabel && (
+                  <span className={`m-task-device-tag${matter.sourceDeviceOffline ? " is-offline" : ""}`}>
+                    {matter.sourceDeviceOffline
+                      ? tr("{name} · 离线缓存", "{name} · Cached", { name: deviceLabel })
+                      : deviceLabel}
+                  </span>
+                )}
                 {showProject && project && <TaskProjectLabel project={project} />}
               </div>
-              {showRecord ? <span className="m-pill is-muted">{tr("上次记录", "Saved record")}</span> : sidebarStatus.railTag && (
+              {showRecord ? <span className="m-pill is-muted">{tr("离线缓存", "Cached")}</span> : sidebarStatus.railTag && (
                 <span className={`m-pill is-${sidebarStatus.railTag.tone}`}>
                   {sidebarStatus.railTag.label}
                 </span>
@@ -216,27 +226,17 @@ export function MobileTasksTab({
         title={tr("任务", "Tasks")}
         subtitle={attentionCounts}
         right={
-          <>
-            <button
-              type="button"
-              className="m-nav-icon-btn"
-              aria-label={tr("搜索任务", "Search tasks")}
-              onClick={() => {
-                if (showSearch) setQuery("");
-                setShowSearch(!showSearch);
-              }}
-            >
-              <SearchIcon />
-            </button>
-            <button
-              type="button"
-              className="m-nav-icon-btn is-primary"
-              aria-label={tr("新建任务", "New task")}
-              onClick={() => onOpenNewTask(normalizeMobileNewTaskProjectId(projectFilter))}
-            >
-              <PlusIcon circled />
-            </button>
-          </>
+          <button
+            type="button"
+            className="m-nav-icon-btn"
+            aria-label={tr("搜索任务", "Search tasks")}
+            onClick={() => {
+              if (showSearch) setQuery("");
+              setShowSearch(!showSearch);
+            }}
+          >
+            <SearchIcon />
+          </button>
         }
       />
 
@@ -357,8 +357,8 @@ export function MobileTasksTab({
           ) : (
             <p>
               {store.workstationOnline
-                ? tr("点击右上角「+」新建任务。", "Tap + to create a task.")
-                : tr("新任务将排队，等这台电脑上线后执行。", "New tasks will wait for this computer to come online.")}
+                ? tr("点击底部「+」新建任务。", "Tap + below to create a task.")
+                : tr("电脑上线后可新建并执行任务。", "Connect a computer to create and run tasks.")}
             </p>
           )}
         </div>

@@ -1987,6 +1987,19 @@ export const TasksView = memo(function TasksView({
             ) : timestamp)}
           </div>
           <span className="pp-task-rail-sub">
+            {(matter as { sourceDeviceName?: string; sourceDeviceOffline?: boolean }).sourceDeviceName && (
+              <span
+                className="pp-task-rail-tag"
+                data-tone={(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline ? "muted" : "neutral"}
+                data-device-tag="true"
+              >
+                {(matter as { sourceDeviceOffline?: boolean }).sourceDeviceOffline
+                  ? tr("{name} · 离线缓存", "{name} · Cached", {
+                      name: (matter as { sourceDeviceName?: string }).sourceDeviceName!,
+                    })
+                  : (matter as { sourceDeviceName?: string }).sourceDeviceName}
+              </span>
+            )}
             {rowProject && <TaskProjectLabel project={rowProject} />}
             {statusTag && (
               <span className="pp-task-rail-tag" data-tone={statusTag.tone}>{statusTag.label}</span>

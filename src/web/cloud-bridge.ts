@@ -5,6 +5,14 @@ import { OFFLINE_WORKSPACE_METHODS } from "../shared/remote-commands.ts";
 import { readChallenge, type HumanAnswer, type HumanChallenge } from "../../packages/agent/human-verification.ts";
 import { readEntitlements, type ServiceSummary } from "../../packages/agent/service-entitlements.ts";
 import { DEFAULT_CHANNEL_ID, MAX_UPLOAD_BYTES, type ApprovalRequest, type RunTrace, type Snapshot } from "../../packages/agent/protocol.ts";
+import {
+  clearDeviceBundleCache,
+  readDeviceBundleCache,
+  tagMatterWithDevice,
+  writeDeviceBundleCache,
+  type CachedDeviceBundle,
+} from "../shared/device-bundle-cache.ts";
+import { ALL_WORKSTATIONS_ID } from "../shared/workstation-presentation.ts";
 import { consumeDeviceLink } from "./services-link.ts";
 import {
   deviceDisplayName,
@@ -79,11 +87,13 @@ export interface StoredSession {
 
 export type BridgeWsStatus = "disconnected" | "connecting" | "connected" | "reconnecting";
 
-export type WorkstationState = "loading" | "inactive" | "entitlementError" | "unsupported" | "error" | "unavailable" | "choose" | "none" | "selected";
+export type WorkstationState = "loading" | "inactive" | "entitlementError" | "unsupported" | "error" | "unavailable" | "all" | "choose" | "none" | "selected";
 
 export interface CloudBridgeSnapshot {
   workstation: CloudDevice | null;
   workstationState: WorkstationState;
+  defaultWorkstation: CloudDevice | null;
+  preferredDispatchDeviceId: string | null;
   personalCloudEnabled?: boolean;
   lastRecordAt?: number;
   /** A presence change can arrive before the offline workspace response. */
@@ -270,6 +280,7 @@ export class CloudWebBridge {
   private wsStatus: BridgeWsStatus = "disconnected";
   private devices: CloudDevice[] = [];
   private workstationId: string | null = null;
+  private preferredDispatchDeviceId: string | null = null;
   private deviceListLoaded = false;
   private deviceListFailed = false;
   private deviceRequest = 0;
@@ -282,6 +293,8 @@ export class CloudWebBridge {
   private accessTimer?: number;
   private lastRecordAt?: number;
   private workspaceOffline?: boolean;
+  private offlineDeviceOverrides = new Map<string, boolean>();
+  private itemDeviceMap = new Map<string, string>();
   private pendingApprovals: Array<Record<string, unknown>> = [];
   private lastError: string | null = null;
   private kickedReason: string | null = null;
@@ -429,6 +442,10 @@ export class CloudWebBridge {
     return "keyline_web_workstation_v1:" + this.session?.user.id;
   }
 
+  private get dispatchStorageKey(): string {
+    return "keyline_web_dispatch_device_v1:" + this.session?.user.id;
+  }
+
   private supportsFreeRemoteAccess(): boolean {
     return this.meta?.capabilities?.includes(FREE_REMOTE_ACCESS_CAPABILITY) === true || this.freeRemoteAccess;
   }
@@ -446,14 +463,23 @@ export class CloudWebBridge {
     this.deviceListFailed = false;
     this.devices = [];
     this.pendingApprovals = [];
+    this.offlineDeviceOverrides.clear();
+    this.itemDeviceMap.clear();
+    this.preferredDispatchDeviceId = null;
     this.resetWorkspaceReads();
     this.workstationId = this.session ? consumeDeviceLink() : null;
     if (!this.session) return;
     if (this.workstationId !== null) {
       this.rememberWorkstation();
     } else {
-      try { this.workstationId = window.sessionStorage.getItem(this.workstationStorageKey); } catch { /* private window */ }
+      try {
+        const stored = window.sessionStorage.getItem(this.workstationStorageKey);
+        this.workstationId = stored && stored !== ALL_WORKSTATIONS_ID ? stored : null;
+      } catch { /* private window */ }
     }
+    try {
+      this.preferredDispatchDeviceId = window.sessionStorage.getItem(this.dispatchStorageKey);
+    } catch { /* private window */ }
   }
 
   private resetWorkspaceReads(): void {
@@ -470,16 +496,25 @@ export class CloudWebBridge {
   }
 
   private rememberWorkstation(): void {
-    if (this.workstationId === null || !this.session) return;
-    try { window.sessionStorage.setItem(this.workstationStorageKey, this.workstationId); } catch { /* per-tab memory still works */ }
+    if (!this.session) return;
+    try {
+      window.sessionStorage.setItem(this.workstationStorageKey, this.workstationId ?? ALL_WORKSTATIONS_ID);
+    } catch { /* per-tab memory still works */ }
   }
 
   private applyDevices(devices: CloudDevice[]): void {
     if (!this.session) return;
     const currentId = this.session.deviceId;
+    const prevById = new Map(this.devices.map(d => [d.deviceId, d]));
     const previous = this.devices.find(d => d.deviceId === this.workstationId);
     this.devices = devices.map(d => ({ ...d, isCurrentDevice: d.deviceId === currentId }));
     const computers = this.devices.filter(isDesktopWorkstationDevice);
+    for (const computer of computers) {
+      const prev = prevById.get(computer.deviceId);
+      if (!prev || prev.online !== computer.online) {
+        this.offlineDeviceOverrides.delete(computer.deviceId);
+      }
+    }
     if (!this.deviceListLoaded && this.workstationId === null && computers.length === 1) {
       this.workstationId = computers[0].deviceId;
       this.rememberWorkstation();
@@ -495,7 +530,20 @@ export class CloudWebBridge {
     }
   }
 
+  selectAllWorkstations(): void {
+    if ((this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess()) || !this.session || !this.meta?.capabilities?.includes("workspace_device.v1")) return;
+    if (this.workstationId === null) return;
+    this.resetWorkspaceReads();
+    this.workstationId = null;
+    this.rememberWorkstation();
+    this.emitState();
+  }
+
   selectWorkstation(deviceId: string): void {
+    if (deviceId === ALL_WORKSTATIONS_ID) {
+      this.selectAllWorkstations();
+      return;
+    }
     if ((this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess()) || !this.session || !this.meta?.capabilities?.includes("workspace_device.v1")) return;
     const selected = this.devices.find(d => d.deviceId === deviceId && isDesktopWorkstationDevice(d));
     if (!selected || this.workstationId === selected.deviceId) return;
@@ -505,28 +553,71 @@ export class CloudWebBridge {
     this.emitState();
   }
 
-  private getWorkstation(): Pick<CloudBridgeSnapshot, "workstation" | "workstationState" | "lastRecordAt"> {
+  setPreferredDispatchDevice(deviceId: string): void {
+    if (!this.session) return;
+    const match = this.devices.find(d => d.deviceId === deviceId && isDesktopWorkstationDevice(d));
+    if (!match || this.preferredDispatchDeviceId === match.deviceId) return;
+    this.preferredDispatchDeviceId = match.deviceId;
+    try {
+      window.sessionStorage.setItem(this.dispatchStorageKey, match.deviceId);
+    } catch { /* ignore */ }
+    this.emitState();
+  }
+
+  private effectiveDevice(device: CloudDevice): CloudDevice {
+    const offlineOverride = this.offlineDeviceOverrides.get(device.deviceId);
+    const online = offlineOverride !== undefined ? !offlineOverride : device.online;
+    return online === device.online ? device : { ...device, online };
+  }
+
+  private pickDefaultWorkstation(computers: readonly CloudDevice[]): CloudDevice | null {
+    if (!computers.length) return null;
+    const effective = computers.map(d => this.effectiveDevice(d));
+    const preferred = this.preferredDispatchDeviceId
+      ? effective.find(d => d.deviceId === this.preferredDispatchDeviceId)
+      : undefined;
+    if (preferred?.online) return preferred;
+    const sorted = [...effective].sort((a, b) => Number(b.online) - Number(a.online) || (b.lastSeenAt || 0) - (a.lastSeenAt || 0));
+    return sorted[0] ?? null;
+  }
+
+  private getWorkstation(): Pick<CloudBridgeSnapshot, "workstation" | "workstationState" | "defaultWorkstation" | "lastRecordAt"> {
     const freeRemote = this.supportsFreeRemoteAccess();
     // Keep the account, devices and inbound shares available even without a paid workstation.
-    if (this.personalCloudEnabled === false && !freeRemote) return { workstation: null, workstationState: "inactive" };
+    if (this.personalCloudEnabled === false && !freeRemote) return { workstation: null, workstationState: "inactive", defaultWorkstation: null };
     if (this.session && this.meta?.capabilities?.includes("personal_cloud.v1") && !this.personalCloudEnabled && !freeRemote) {
-      return { workstation: null, workstationState: this.accessFailed ? "entitlementError" : "loading" };
+      return { workstation: null, workstationState: this.accessFailed ? "entitlementError" : "loading", defaultWorkstation: null };
     }
     if (!this.deviceListLoaded) {
-      return { workstation: null, workstationState: this.deviceListFailed ? "error" : "loading" };
+      return { workstation: null, workstationState: this.deviceListFailed ? "error" : "loading", defaultWorkstation: null };
     }
     if (!this.meta?.capabilities?.includes("workspace_device.v1")) {
-      return { workstation: null, workstationState: this.meta ? "unsupported" : "error" };
+      return { workstation: null, workstationState: this.meta ? "unsupported" : "error", defaultWorkstation: null };
     }
     const computers = this.devices.filter(isDesktopWorkstationDevice);
     const selected = computers.find(d => d.deviceId === this.workstationId);
     if (!selected) {
-      const workstationState = this.workstationId !== null ? "unavailable" : computers.length ? "choose" : "none";
-      return { workstation: null, workstationState };
+      if (this.workstationId !== null) {
+        return { workstation: null, workstationState: "unavailable", defaultWorkstation: null };
+      }
+      if (computers.length > 0) {
+        return {
+          workstation: null,
+          workstationState: "all",
+          defaultWorkstation: this.pickDefaultWorkstation(computers),
+          lastRecordAt: this.lastRecordAt,
+        };
+      }
+      return { workstation: null, workstationState: "none", defaultWorkstation: null };
     }
-    const online = this.workspaceOffline === undefined ? selected.online : !this.workspaceOffline;
+    const override = this.offlineDeviceOverrides.get(selected.deviceId);
+    const online = this.workspaceOffline !== undefined
+      ? !this.workspaceOffline
+      : override !== undefined
+        ? !override
+        : selected.online;
     const workstation = online === selected.online ? selected : { ...selected, online };
-    return { workstation, workstationState: "selected", lastRecordAt: this.lastRecordAt };
+    return { workstation, workstationState: "selected", defaultWorkstation: workstation, lastRecordAt: this.lastRecordAt };
   }
 
   // Attachments can take longer than a workstation switch or account change.
@@ -540,7 +631,14 @@ export class CloudWebBridge {
   }
 
   private workstationApprovals(): Array<Record<string, unknown>> {
-    const { workstation } = this.getWorkstation();
+    const { workstation, workstationState } = this.getWorkstation();
+    if (workstationState === "all") {
+      const computerIds = new Set(this.devices.filter(isDesktopWorkstationDevice).map(d => d.deviceId));
+      return this.pendingApprovals.filter(a => {
+        const id = a.requestDeviceId ?? a.sourceDeviceId;
+        return typeof id === "string" && computerIds.has(id);
+      });
+    }
     if (!workstation) return [];
     // A pending account-wide approval may have outlived its original computer.
     return this.pendingApprovals.filter(a => (a.requestDeviceId ?? a.sourceDeviceId) === workstation.deviceId);
@@ -557,16 +655,19 @@ export class CloudWebBridge {
     if (!this.cachedSnapshot) {
       const target = this.getWorkstation();
       const { workstation } = target;
+      const mappedDevices = this.devices.map(d => {
+        if (workstation && d.deviceId === workstation.deviceId) return workstation;
+        return this.effectiveDevice(d);
+      });
       this.cachedSnapshot = {
         ...target,
+        preferredDispatchDeviceId: this.preferredDispatchDeviceId,
         personalCloudEnabled: this.personalCloudEnabled,
         offlineRecordsReady: this.workspaceOffline === true,
         meta: this.meta,
         session: this.session,
         wsStatus: this.wsStatus,
-        devices: workstation && this.workspaceOffline !== undefined
-          ? this.devices.map(d => d.deviceId === workstation.deviceId ? workstation : d)
-          : this.devices,
+        devices: mappedDevices,
         pendingApprovals: this.workstationApprovals(),
         approvalDeviceIds: new Set(this.pendingApprovals
           .map(a => a.requestDeviceId ?? a.sourceDeviceId)
@@ -580,7 +681,8 @@ export class CloudWebBridge {
 
   private emitState(): void {
     this.cachedSnapshot = null;
-    this.peers.select(this.getWorkstation().workstation ?? undefined);
+    const target = this.getWorkstation();
+    this.peers.select(target.workstation ?? target.defaultWorkstation ?? undefined);
     for (const listener of this.stateListeners) {
       listener();
     }
@@ -909,11 +1011,359 @@ export class CloudWebBridge {
     return this.invokeCloudWorkspaceRpc<RunTrace | null>("run_trace", { runId, ...scope });
   }
 
+  registerBundleItems(deviceId: string, bundle: Record<string, unknown>): void {
+    const cleanDevice = deviceId.trim();
+    if (!cleanDevice || !bundle || typeof bundle !== "object") return;
+    const matters = Array.isArray(bundle.matters) ? bundle.matters : [];
+    for (const item of matters) {
+      if (!item || typeof item !== "object") continue;
+      const m = item as { task?: { id?: string; channelId?: string }; channelId?: string };
+      if (typeof m.task?.id === "string" && m.task.id) this.itemDeviceMap.set(`task:${m.task.id}`, cleanDevice);
+      const cid = typeof m.channelId === "string" ? m.channelId : m.task?.channelId;
+      if (typeof cid === "string" && cid) this.itemDeviceMap.set(`channel:${cid}`, cleanDevice);
+    }
+    const approvals = Array.isArray(bundle.approvals) ? bundle.approvals : [];
+    for (const item of approvals) {
+      if (!item || typeof item !== "object") continue;
+      const a = item as { id?: string; approvalId?: string };
+      const aid = String(a.approvalId || a.id || "").trim();
+      if (aid) this.itemDeviceMap.set(`approval:${aid}`, cleanDevice);
+    }
+    const channels = Array.isArray(bundle.channels) ? bundle.channels : [];
+    for (const item of channels) {
+      if (!item || typeof item !== "object") continue;
+      const c = item as { id?: string };
+      if (typeof c.id === "string" && c.id) this.itemDeviceMap.set(`channel:${c.id}`, cleanDevice);
+    }
+    const projects = Array.isArray(bundle.projects) ? bundle.projects : [];
+    for (const item of projects) {
+      if (!item || typeof item !== "object") continue;
+      const p = item as { id?: string };
+      if (typeof p.id === "string" && p.id) this.itemDeviceMap.set(`project:${p.id}`, cleanDevice);
+    }
+    const documents = Array.isArray(bundle.documents) ? bundle.documents : [];
+    for (const item of documents) {
+      if (!item || typeof item !== "object") continue;
+      const d = item as { id?: string };
+      if (typeof d.id === "string" && d.id) this.itemDeviceMap.set(`doc:${d.id}`, cleanDevice);
+    }
+    const agents = Array.isArray(bundle.agents) ? bundle.agents : [];
+    for (const item of agents) {
+      if (!item || typeof item !== "object") continue;
+      const ag = item as { id?: string };
+      if (typeof ag.id === "string" && ag.id) this.itemDeviceMap.set(`agent:${ag.id}`, cleanDevice);
+    }
+  }
+
+  resolveDeviceIdForItem(kind: "task" | "channel" | "approval" | "project" | "doc" | "agent", id?: string | null): string | undefined {
+    const clean = (id ?? "").trim();
+    if (!clean) return undefined;
+    if (kind === "approval") {
+      const fromPending = this.pendingApprovals.find(a => String(a.approvalId || a.id || "").trim() === clean);
+      const dev = fromPending?.requestDeviceId ?? fromPending?.sourceDeviceId;
+      if (typeof dev === "string" && dev.trim()) return dev.trim();
+    }
+    return this.itemDeviceMap.get(`${kind}:${clean}`);
+  }
+
+  private resolveTargetDeviceForAllMode(method: string, args: Record<string, unknown>): CloudDevice | null {
+    const computers = this.devices.filter(isDesktopWorkstationDevice).map(d => this.effectiveDevice(d));
+    const findComputer = (id?: string | null) => (id ? computers.find(d => d.deviceId === id) ?? null : null);
+
+    if (typeof args.targetDeviceId === "string" && args.targetDeviceId.trim()) {
+      return findComputer(args.targetDeviceId.trim());
+    }
+    const approvalId = typeof args.approvalId === "string" ? args.approvalId
+      : (method === "approval_resolve" || method === "cloud_approval_resolve" || method === "approval_get") && typeof args.id === "string"
+        ? args.id : undefined;
+    if (approvalId) {
+      const dev = findComputer(this.resolveDeviceIdForItem("approval", approvalId));
+      if (dev) return dev;
+    }
+    const taskId = typeof args.taskId === "string" ? args.taskId
+      : typeof args.rootTaskId === "string" ? args.rootTaskId
+      : typeof args.matterId === "string" ? args.matterId : undefined;
+    if (taskId) {
+      const dev = findComputer(this.resolveDeviceIdForItem("task", taskId));
+      if (dev) return dev;
+    }
+    if (typeof args.channelId === "string") {
+      const dev = findComputer(this.resolveDeviceIdForItem("channel", args.channelId));
+      if (dev) return dev;
+    }
+    const docId = typeof args.documentId === "string" ? args.documentId
+      : (method === "doc_get" || method === "doc_delete" || method === "doc_revisions") && typeof args.id === "string"
+        ? args.id : undefined;
+    if (docId) {
+      const dev = findComputer(this.resolveDeviceIdForItem("doc", docId));
+      if (dev) return dev;
+    }
+    if (typeof args.projectId === "string") {
+      const dev = findComputer(this.resolveDeviceIdForItem("project", args.projectId));
+      if (dev) return dev;
+    }
+    if (typeof args.agentId === "string") {
+      const dev = findComputer(this.resolveDeviceIdForItem("agent", args.agentId));
+      if (dev) return dev;
+    }
+    return this.getWorkstation().defaultWorkstation;
+  }
+
+  private cacheDeviceBundle(device: CloudDevice, bundle: Record<string, unknown>): void {
+    const userId = this.session?.user.id;
+    if (!userId || !bundle || bundle.workspaceOffline === true) return;
+    writeDeviceBundleCache(userId, device.deviceId, deviceDisplayName(device), bundle as unknown as CachedDeviceBundle);
+  }
+
+  private async fetchAggregatedWorkspaceBundle<T>(args: Record<string, unknown>): Promise<T> {
+    const userId = this.session?.user.id ?? "";
+    const computers = this.devices.filter(isDesktopWorkstationDevice).map(d => this.effectiveDevice(d));
+    const defaultDev = this.pickDefaultWorkstation(computers);
+    const { targetDeviceId: _ignored, ...baseArgs } = args;
+
+    const results = await Promise.all(computers.map(async (computer) => {
+      const name = deviceDisplayName(computer);
+      if (computer.online) {
+        try {
+          const bundle = await this.invokeDeviceWorkspaceRpc<Record<string, unknown>>(
+            computer.deviceId,
+            "channel_workspace_bundle",
+            baseArgs,
+          );
+          if (bundle && typeof bundle === "object" && bundle.workspaceOffline !== true) {
+            return { computer, name, bundle, offline: false, cachedAt: undefined as number | undefined };
+          }
+        } catch {
+          // Fall back to local read-only cache below so one unreachable host never blocks the rest.
+        }
+      }
+      const cached = userId ? readDeviceBundleCache(userId, computer.deviceId) : null;
+      return {
+        computer,
+        name,
+        bundle: cached ? (cached as unknown as Record<string, unknown>) : null,
+        offline: true,
+        cachedAt: cached?.cachedAt,
+      };
+    }));
+
+    const primaryEntry = (defaultDev ? results.find(r => r.computer.deviceId === defaultDev.deviceId && r.bundle) : undefined)
+      ?? results.find(r => !r.offline && r.bundle)
+      ?? results.find(r => r.bundle);
+    const primary = (primaryEntry?.bundle ?? {}) as Record<string, unknown>;
+
+    const mergedMatters: Array<Record<string, unknown>> = [];
+    const mergedApprovals: Array<Record<string, unknown>> = [];
+    const mergedProjects: Array<Record<string, unknown>> = [];
+    const mergedChannels: Array<Record<string, unknown>> = [];
+    const mergedAgents: Array<Record<string, unknown>> = [];
+    const mergedDocuments: Array<Record<string, unknown>> = [];
+    const mergedLiveRuns: Array<Record<string, unknown>> = [];
+    const mergedAsyncCommands: Array<Record<string, unknown>> = [];
+    const mergedByAgent: Record<string, number> = {};
+    let totalActiveRuns = 0;
+
+    const seenProjectIds = new Set<string>();
+    const seenChannelIds = new Set<string>();
+    const seenAgentIds = new Set<string>();
+    const seenApprovalIds = new Set<string>();
+
+    for (const entry of results) {
+      const b = entry.bundle;
+      if (!b) continue;
+      this.registerBundleItems(entry.computer.deviceId, b);
+      const tag = {
+        deviceId: entry.computer.deviceId,
+        deviceName: entry.name,
+        offline: entry.offline,
+        cachedAt: entry.cachedAt,
+      };
+      if (Array.isArray(b.matters)) {
+        for (const matter of b.matters) {
+          if (matter && typeof matter === "object") {
+            mergedMatters.push(tagMatterWithDevice(matter as never, tag) as unknown as Record<string, unknown>);
+          }
+        }
+      }
+      if (!entry.offline && Array.isArray(b.approvals)) {
+        for (const ap of b.approvals) {
+          if (!ap || typeof ap !== "object") continue;
+          const rec = ap as Record<string, unknown>;
+          const id = String(rec.approvalId || rec.id || "").trim();
+          if (!id || seenApprovalIds.has(id)) continue;
+          seenApprovalIds.add(id);
+          mergedApprovals.push({
+            ...rec,
+            requestDeviceId: entry.computer.deviceId,
+            requestDeviceName: entry.name,
+            sourceDeviceId: entry.computer.deviceId,
+            sourceDeviceName: entry.name,
+          });
+        }
+      }
+      if (Array.isArray(b.projects)) {
+        for (const p of b.projects) {
+          if (!p || typeof p !== "object") continue;
+          const rec = p as Record<string, unknown>;
+          const pid = String(rec.id || "");
+          if (pid && !seenProjectIds.has(pid)) {
+            seenProjectIds.add(pid);
+            mergedProjects.push({
+              ...rec,
+              sourceDeviceId: entry.computer.deviceId,
+              sourceDeviceName: entry.name,
+              ...(entry.offline ? { sourceDeviceOffline: true } : {}),
+            });
+          }
+        }
+      }
+      if (Array.isArray(b.channels)) {
+        for (const ch of b.channels) {
+          if (!ch || typeof ch !== "object") continue;
+          const rec = ch as Record<string, unknown>;
+          const cid = String(rec.id || "");
+          if (cid && !seenChannelIds.has(cid)) {
+            seenChannelIds.add(cid);
+            mergedChannels.push({
+              ...rec,
+              sourceDeviceId: entry.computer.deviceId,
+              sourceDeviceName: entry.name,
+              ...(entry.offline ? { sourceDeviceOffline: true } : {}),
+            });
+          }
+        }
+      }
+      if (Array.isArray(b.agents)) {
+        for (const ag of b.agents) {
+          if (!ag || typeof ag !== "object") continue;
+          const rec = ag as Record<string, unknown>;
+          const aid = String(rec.id || "");
+          if (aid && !seenAgentIds.has(aid)) {
+            seenAgentIds.add(aid);
+            mergedAgents.push({
+              ...rec,
+              sourceDeviceId: entry.computer.deviceId,
+              sourceDeviceName: entry.name,
+            });
+          }
+        }
+      }
+      if (Array.isArray(b.documents)) {
+        for (const doc of b.documents) {
+          if (doc && typeof doc === "object") {
+            mergedDocuments.push({ ...(doc as Record<string, unknown>), sourceDeviceId: entry.computer.deviceId });
+          }
+        }
+      }
+      if (!entry.offline && Array.isArray(b.liveRuns)) {
+        for (const run of b.liveRuns) {
+          if (run && typeof run === "object") {
+            mergedLiveRuns.push({ ...(run as Record<string, unknown>), sourceDeviceId: entry.computer.deviceId });
+          }
+        }
+      }
+      if (!entry.offline && Array.isArray(b.activeAsyncCommands)) {
+        for (const cmd of b.activeAsyncCommands) {
+          if (cmd && typeof cmd === "object") {
+            mergedAsyncCommands.push({ ...(cmd as Record<string, unknown>), sourceDeviceId: entry.computer.deviceId });
+          }
+        }
+      }
+      if (!entry.offline && b.activeRunCounts && typeof b.activeRunCounts === "object") {
+        const counts = b.activeRunCounts as { total?: number; byAgent?: Record<string, number> };
+        totalActiveRuns += Number(counts.total ?? 0);
+        for (const [agId, count] of Object.entries(counts.byAgent ?? {})) {
+          mergedByAgent[agId] = (mergedByAgent[agId] ?? 0) + Number(count ?? 0);
+        }
+      }
+    }
+
+    mergedMatters.sort((a, b) => {
+      const aRec = a as { lastDeliveredAt?: number; task?: { updatedAt?: number; createdAt?: number } };
+      const bRec = b as { lastDeliveredAt?: number; task?: { updatedAt?: number; createdAt?: number } };
+      return (bRec.lastDeliveredAt ?? bRec.task?.updatedAt ?? bRec.task?.createdAt ?? 0)
+        - (aRec.lastDeliveredAt ?? aRec.task?.updatedAt ?? aRec.task?.createdAt ?? 0);
+    });
+
+    const allOffline = results.length > 0 && results.every(r => r.offline);
+    return {
+      ...primary,
+      organizations: Array.isArray(primary.organizations) ? primary.organizations : [],
+      activeOrgId: primary.activeOrgId ?? null,
+      providers: Array.isArray(primary.providers) ? primary.providers : [],
+      mailbox: Array.isArray(primary.mailbox) ? primary.mailbox : [],
+      snapshot: primary.snapshot ?? { messages: [], memory: [], runs: [], tasks: [], approvals: [] },
+      matters: mergedMatters,
+      approvals: mergedApprovals,
+      projects: mergedProjects,
+      channels: mergedChannels,
+      agents: mergedAgents,
+      documents: mergedDocuments,
+      liveRuns: mergedLiveRuns,
+      activeAsyncCommands: mergedAsyncCommands,
+      activeRunCounts: { total: totalActiveRuns, byAgent: mergedByAgent },
+      workspaceOffline: allOffline,
+    } as T;
+  }
+
+  async invokeDeviceWorkspaceRpc<T = unknown>(
+    deviceId: string,
+    method: string,
+    args: Record<string, unknown> = {},
+  ): Promise<T> {
+    if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess()) {
+      throw new CloudApiError(tr("远程访问需开通个人云服务。", "Remote access requires personal cloud."), {
+        status: 403, code: "CLOUD_SERVICE_REQUIRED",
+      });
+    }
+    if (this.personalCloudEnabled === false && isPersonalCloudWorkspaceRpc(method, args)) {
+      throw new CloudApiError(personalCloudFileTransferMessage(), {
+        status: 403, code: "CLOUD_SERVICE_REQUIRED",
+      });
+    }
+    if (!this.meta?.capabilities?.includes("workspace_device.v1")) {
+      throw new Error(tr("当前云服务不支持指定电脑，请联系管理员升级。", "This service needs an update to support computer selection."));
+    }
+    const rawTarget = this.devices.find(d => d.deviceId === deviceId && isDesktopWorkstationDevice(d));
+    if (!rawTarget) {
+      throw new Error(tr("目标电脑不可用，请刷新后重试。", "The requested computer is unavailable."));
+    }
+    const target = this.effectiveDevice(rawTarget);
+    if (!target.online && !OFFLINE_WORKSPACE_METHODS.has(method)) {
+      throw new Error(tr("请等「{name}」上线后再操作。", "Wait for {name} to come online.", { name: deviceDisplayName(target) }));
+    }
+    const scoped = { ...args, targetDeviceId: target.deviceId };
+    if (method !== "snapshot") return this.requestWorkspaceRpc<T>(method, scoped, target);
+
+    const key = snapshotRequestKey(scoped);
+    const existing = this.snapshotRequests.get(key);
+    if (existing) return existing as Promise<T>;
+
+    const request = this.requestWorkspaceRpc<T>(method, scoped, target).finally(() => {
+      if (this.snapshotRequests.get(key) === request) this.snapshotRequests.delete(key);
+    });
+    this.snapshotRequests.set(key, request);
+    return request;
+  }
+
   async invokeCloudWorkspaceRpc<T = unknown>(
     method: string,
     args: Record<string, unknown> = {},
   ): Promise<T> {
-    const { workstation } = this.getWorkstation();
+    const { workstation, workstationState } = this.getWorkstation();
+    if (workstationState === "all") {
+      if (typeof args.targetDeviceId === "string" && args.targetDeviceId.trim()) {
+        return this.invokeDeviceWorkspaceRpc<T>(args.targetDeviceId.trim(), method, args);
+      }
+      if (method === "channel_workspace_bundle") {
+        return this.fetchAggregatedWorkspaceBundle<T>(args);
+      }
+      const target = this.resolveTargetDeviceForAllMode(method, args);
+      if (!target) {
+        throw new Error(tr("暂无可用的在线电脑。", "No online computer available."));
+      }
+      return this.invokeDeviceWorkspaceRpc<T>(target.deviceId, method, args);
+    }
     if (!workstation) {
       // The account, teams and plan views stay usable without a personal computer.
       if (method === "channel_workspace_bundle") {
@@ -942,22 +1392,23 @@ export class CloudWebBridge {
       throw new Error(tr("请等「{name}」上线后再操作。", "Wait for {name} to come online.", { name: deviceDisplayName(workstation) }));
     }
     const scoped = { ...args, targetDeviceId: workstation.deviceId };
-    if (method !== "snapshot") return this.requestWorkspaceRpc<T>(method, scoped);
+    if (method !== "snapshot") return this.requestWorkspaceRpc<T>(method, scoped, workstation);
 
     const key = snapshotRequestKey(scoped);
     const existing = this.snapshotRequests.get(key);
     if (existing) return existing as Promise<T>;
 
-    const request = this.requestWorkspaceRpc<T>(method, scoped).finally(() => {
+    const request = this.requestWorkspaceRpc<T>(method, scoped, workstation).finally(() => {
       if (this.snapshotRequests.get(key) === request) this.snapshotRequests.delete(key);
     });
     this.snapshotRequests.set(key, request);
     return request;
   }
 
-  private async requestWorkspaceRpc<T>(method: string, args: Record<string, unknown>): Promise<T> {
+  private async requestWorkspaceRpc<T>(method: string, args: Record<string, unknown>, targetDevice?: CloudDevice): Promise<T> {
     const assertCurrent = this.captureWorkstation();
-    const bundleSequence = method === "channel_workspace_bundle" ? ++this.bundleSequence : undefined;
+    const isSingleBundle = method === "channel_workspace_bundle" && this.workstationId !== null;
+    const bundleSequence = isSingleBundle ? ++this.bundleSequence : undefined;
     const { targetDeviceId, ...payload } = args;
     const device = String(targetDeviceId);
     const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, payload);
@@ -977,7 +1428,7 @@ export class CloudWebBridge {
             files.push(item);
             continue;
           }
-          const upload = await this.uploadRelayAttachment(item.localFile, item.name, item.mimeType);
+          const upload = await this.uploadRelayAttachment(item.localFile, item.name, item.mimeType, device);
           assertCurrent();
           files.push({ stagedAttachmentId: upload.stagedAttachmentId, name: item.name, mimeType: item.mimeType });
         }
@@ -994,9 +1445,13 @@ export class CloudWebBridge {
         return response.result;
       } catch (err) {
         if (err instanceof CloudApiError && (err.status === 409 || err.code === "WORKSTATION_OFFLINE")) {
+          const prevOverride = this.offlineDeviceOverrides.get(device);
+          this.offlineDeviceOverrides.set(device, true);
           if (this.workstationId === device && (bundleSequence === undefined || bundleSequence === this.bundleSequence) && this.workspaceOffline !== true) {
             this.workspaceOffline = true;
             this.lastRecordAt = undefined;
+            this.emitState();
+          } else if (prevOverride !== true) {
             this.emitState();
           }
         }
@@ -1028,36 +1483,53 @@ export class CloudWebBridge {
       (name, params) => relay(name, name === method ? payload : params)) : undefined;
     const res = { result: await (direct ?? relay(method, payload)) as T };
     assertCurrent();
-    if (bundleSequence === this.bundleSequence && res.result) {
-      const bundle = res.result as { workspaceOffline?: boolean; approvals?: Array<Record<string, unknown>> };
+    if (method === "channel_workspace_bundle" && res.result && typeof res.result === "object") {
+      const bundle = res.result as Record<string, unknown> & { workspaceOffline?: boolean; approvals?: Array<Record<string, unknown>> };
       const nextOffline = bundle.workspaceOffline === true;
-      let changed = this.workspaceOffline !== nextOffline || this.lastRecordAt !== undefined;
-      this.lastRecordAt = undefined;
-      this.workspaceOffline = nextOffline;
+      const devObj = targetDevice ?? this.devices.find(d => d.deviceId === device);
+      let changed = false;
+      if (this.offlineDeviceOverrides.get(device) !== nextOffline) {
+        this.offlineDeviceOverrides.set(device, nextOffline);
+        changed = true;
+      }
+      if (!nextOffline && devObj) {
+        this.registerBundleItems(device, bundle);
+        this.cacheDeviceBundle(devObj, bundle);
+      }
       if (Array.isArray(bundle.approvals)) {
         if (this.applyWorkstationApprovals(device, bundle.approvals)) {
           changed = true;
         }
+      }
+      if (isSingleBundle && bundleSequence === this.bundleSequence) {
+        if (this.workspaceOffline !== nextOffline || this.lastRecordAt !== undefined) {
+          changed = true;
+        }
+        this.lastRecordAt = undefined;
+        this.workspaceOffline = nextOffline;
       }
       if (changed) this.emitState();
     }
     return res.result;
   }
 
-  async prepareWorkspaceAttachment(file: Blob, name: string, mimeType: string) {
+  async prepareWorkspaceAttachment(file: Blob, name: string, mimeType: string, targetDeviceId?: string) {
     if (this.personalCloudEnabled === false) {
       throw new CloudApiError(personalCloudFileTransferMessage(), {
         status: 403,
         code: "CLOUD_SERVICE_REQUIRED",
       });
     }
-    const device = this.getWorkstation().workstation;
+    const { workstation, defaultWorkstation } = this.getWorkstation();
+    const device = targetDeviceId
+      ? this.devices.find(d => d.deviceId === targetDeviceId && isDesktopWorkstationDevice(d)) ?? null
+      : (workstation ?? defaultWorkstation);
     const allowDirectDraft = this.personalCloudEnabled === true || !this.meta?.capabilities?.includes("personal_cloud.v1");
     if (allowDirectDraft && device && this.peers.isDirect(device.deviceId) && file.size > 0 && file.size <= MAX_UPLOAD_BYTES) {
       // Drafts are memory-only and scoped to one account and workstation.
       return { stagedAttachmentId: "draft_" + crypto.randomUUID(), name, mimeType, sizeBytes: file.size, localFile: file };
     }
-    const uploaded = await this.uploadRelayAttachment(file, name, mimeType);
+    const uploaded = await this.uploadRelayAttachment(file, name, mimeType, device?.deviceId);
     return { stagedAttachmentId: uploaded.stagedAttachmentId, name: uploaded.filename, mimeType: uploaded.mimeType, sizeBytes: uploaded.sizeBytes };
   }
 
@@ -1065,7 +1537,7 @@ export class CloudWebBridge {
    * Zero-retention KLU1 chunked relay upload: streams <= 512 KiB chunks through
    * Cloud directly into the selected online desktop's temporary staging dir.
    */
-  async uploadRelayAttachment(file: Blob, filename: string, mimeType: string): Promise<{
+  async uploadRelayAttachment(file: Blob, filename: string, mimeType: string, targetDeviceId?: string): Promise<{
     stagedAttachmentId: string;
     filename: string;
     mimeType: string;
@@ -1077,7 +1549,11 @@ export class CloudWebBridge {
         code: "CLOUD_SERVICE_REQUIRED",
       });
     }
-    const target = this.getWorkstation().workstation;
+    const { workstation, defaultWorkstation } = this.getWorkstation();
+    const rawTarget = targetDeviceId
+      ? this.devices.find(d => d.deviceId === targetDeviceId && isDesktopWorkstationDevice(d)) ?? null
+      : (workstation ?? defaultWorkstation);
+    const target = rawTarget ? this.effectiveDevice(rawTarget) : null;
     if (!target || !target.online) {
       throw new Error(tr("目标电脑当前离线，请打开桌面端 Keyline 后再发送附件。", "The selected computer is offline. Open Keyline Desktop to send attachments."));
     }
@@ -1259,6 +1735,9 @@ export class CloudWebBridge {
 
   async logout(): Promise<void> {
     const current = this.session;
+    if (current?.user.id) {
+      clearDeviceBundleCache(current.user.id);
+    }
     this.disconnectRealtime();
     this.session = null;
     this.resetWorkstation();
@@ -1516,7 +1995,9 @@ export class CloudWebBridge {
   scheduleChannelSnapshotRefresh(channelId: string): void {
     if (!this.session || this.snapshotRefreshTimers.has(channelId)) return;
 
-    const args = { channelId, targetDeviceId: this.getWorkstation().workstation?.deviceId };
+    const { workstation } = this.getWorkstation();
+    const targetDeviceId = workstation?.deviceId ?? this.resolveDeviceIdForItem("channel", channelId);
+    const args = { channelId, ...(targetDeviceId ? { targetDeviceId } : {}) };
     const sessionSeq = this.wsSessionSeq;
     const timer: number = window.setTimeout(async () => {
       // A request started before the change may have read the previous snapshot.
@@ -1571,14 +2052,20 @@ export class CloudWebBridge {
     }
 
     if (type === "presence:update" && Array.isArray(msg.devices)) {
-      const previous = this.getWorkstation().workstation;
+      const prevState = this.getWorkstation();
+      const prevOnlineIds = new Set(this.devices.filter(d => isDesktopWorkstationDevice(d) && d.online).map(d => d.deviceId));
       this.deviceRequest++;
       this.applyDevices(msg.devices as CloudDevice[]);
       this.emitState();
-      const current = this.getWorkstation().workstation;
-      if (current?.online !== previous?.online) {
+      const currState = this.getWorkstation();
+      const currOnlineIds = new Set(this.devices.filter(d => isDesktopWorkstationDevice(d) && d.online).map(d => d.deviceId));
+      const allModePresenceChanged = currState.workstationState === "all" && (
+        prevOnlineIds.size !== currOnlineIds.size
+        || [...prevOnlineIds].some(id => !currOnlineIds.has(id))
+      );
+      if (currState.workstation?.online !== prevState.workstation?.online || allModePresenceChanged) {
         this.emitEvent("cloud-workspace-updated", {
-          changedTypes: [current?.online ? "workstation_online" : "workstation_offline"],
+          changedTypes: [currState.workstation?.online || currOnlineIds.size > prevOnlineIds.size ? "workstation_online" : "workstation_offline"],
           matterIds: [],
           channelIds: [],
         });
@@ -1588,19 +2075,37 @@ export class CloudWebBridge {
 
     if (this.personalCloudEnabled === false && !this.supportsFreeRemoteAccess() && type !== "device:kicked") return;
 
+    const currentTarget = this.getWorkstation();
+    const isAllMode = currentTarget.workstationState === "all";
+    const isKnownComputer = (id: unknown): boolean =>
+      typeof id === "string" && this.devices.some(d => d.deviceId === id && isDesktopWorkstationDevice(d));
+
     if (type === "rpc:event" || (type === "rpc:chunk" && msg.kind === "rpc:event")) {
-      if (!msg.sourceDeviceId || msg.sourceDeviceId !== this.getWorkstation().workstation?.deviceId) return;
+      const allowedSource = isAllMode
+        ? isKnownComputer(msg.sourceDeviceId)
+        : Boolean(msg.sourceDeviceId && msg.sourceDeviceId === currentTarget.workstation?.deviceId);
+      if (!allowedSource) return;
       // A remote machine cannot replace the signed-in web session's own device list.
       if (msg.event === "cloud-state-update") return;
       if (wire) this.peers.quality.traffic("relayBytes", wire, "event", type === "rpc:event" || msg.chunkIndex === 0);
     }
 
     if (type === "workspace:updated") {
-      if (msg.sourceDeviceId && msg.sourceDeviceId !== this.getWorkstation().workstation?.deviceId) return;
+      if (msg.sourceDeviceId) {
+        const allowedSource = isAllMode
+          ? isKnownComputer(msg.sourceDeviceId)
+          : msg.sourceDeviceId === currentTarget.workstation?.deviceId;
+        if (!allowedSource) return;
+      }
       const changedTypes = Array.isArray(msg.changedTypes) ? (msg.changedTypes as string[]) : [];
       const matterIds = Array.isArray(msg.matterIds) ? (msg.matterIds as string[]) : [];
       const chIds = Array.isArray(msg.channelIds) ? (msg.channelIds as string[]) : [];
-      this.emitEvent("cloud-workspace-updated", { changedTypes, matterIds, channelIds: chIds });
+      this.emitEvent("cloud-workspace-updated", {
+        changedTypes,
+        matterIds,
+        channelIds: chIds,
+        ...(typeof msg.sourceDeviceId === "string" ? { sourceDeviceId: msg.sourceDeviceId } : {}),
+      });
       return;
     }
 
