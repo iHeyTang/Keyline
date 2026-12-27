@@ -659,11 +659,10 @@ test("personal requests and events follow the selected computer, including when 
     const bridge = new CloudWebBridge();
     const devices = [mac, laptop, { deviceId: "web", platform: "web" }, { deviceId: "phone", platform: "ios" }];
     loadComputers(bridge, devices);
-    assert.equal(bridge.getSnapshot().workstationState, "choose");
+    assert.equal(bridge.getSnapshot().workstationState, "all");
     bridge.selectWorkstation("phone");
     bridge.selectWorkstation("web");
-    assert.deepEqual((await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle")).agents, []);
-    await assert.rejects(bridge.invokeCloudWorkspaceRpc("send"));
+    assert.equal(bridge.getSnapshot().workstationState, "all");
     assert.equal(calls.length, 0);
     bridge.selectWorkstation(mac.deviceId);
     const events = [];
@@ -725,7 +724,7 @@ test("device links wait for authentication, survive reload in the same account, 
     reload.session = { ...webUser, user: { id: "another-user" } };
     reload.resetWorkstation();
     loadComputers(reload, [mac, laptop]);
-    assert.equal(reload.getSnapshot().workstationState, "choose");
+    assert.equal(reload.getSnapshot().workstationState, "all");
     window.location.search = "?device=missing";
     reload.resetWorkstation();
     loadComputers(reload, [mac]);
@@ -982,8 +981,7 @@ test("free_remote_access.v1 keeps base remote RPCs and approvals active without 
       personalCloudEnabled: false,
       devices: [mac, { ...laptop, online: true }],
     });
-    assert.equal(bridge.getSnapshot().workstationState, "choose");
-    await assert.rejects(bridge.invokeCloudWorkspaceRpc("send", { text: "before-select" }), /选择要访问的电脑|Choose a computer/);
+    assert.equal(bridge.getSnapshot().workstationState, "all");
     await assert.rejects(bridge.invokeCloudWorkspaceRpc("artifact_read", { id: "a" }), { code: "CLOUD_SERVICE_REQUIRED" });
     bridge.selectWorkstation(mac.deviceId);
     assert.equal(bridge.getSnapshot().workstationState, "selected");
@@ -1016,6 +1014,84 @@ test("free_remote_access.v1 keeps base remote RPCs and approvals active without 
     }
     assert.equal(bridge.getSnapshot().workstationState, "selected");
     assert.equal(bridge.getSnapshot().pendingApprovals.length, 1);
+  } finally {
+    env.restore();
+  }
+});
+
+test("all-devices default aggregates online computers, serves offline read-only cache, and routes per-item RPCs", async () => {
+  const rpcLog = [];
+  const env = installMockBrowserEnv({
+    onCreateSocket: () => {},
+    fetchImpl: async (path, init) => {
+      if (path === "/v1/workspace/rpc") {
+        const body = JSON.parse(init.body);
+        rpcLog.push(body);
+        const target = body.args?.targetDeviceId;
+        if (body.method === "channel_workspace_bundle") {
+          return Response.json({
+            ok: true,
+            result: {
+              activeOrgId: `org_${target}`,
+              organizations: [{ id: `org_${target}`, name: target === "mac_1" ? "Home" : "Office" }],
+              projects: [{ id: `proj_${target}`, name: `Proj ${target}` }],
+              agents: [{ id: `ag_${target}`, name: `Agent ${target}` }],
+              channels: [{ id: `ch_${target}`, title: `Chat ${target}` }],
+              matters: [{
+                task: { id: `task_${target}`, title: `Task on ${target}`, text: "do work", status: "running", updatedAt: target === "mac_1" ? 200 : 100 },
+                ownerAgentId: `ag_${target}`,
+                collaboratorIds: [],
+                matterPhase: "running",
+                disposition: "in_progress",
+              }],
+              approvals: target === "mac_1" ? [{ id: "appr_mac", status: "pending", title: "Run build" }] : [],
+              workspaceOffline: false,
+            },
+          });
+        }
+        return Response.json({ ok: true, result: { echoedTarget: target, method: body.method } });
+      }
+      return Response.json({ ok: true });
+    },
+  });
+  try {
+    env.storage.set("keyline_cloud_web_session_v1", JSON.stringify(webUser));
+    const bridge = new CloudWebBridge();
+    const laptopOnline = { ...laptop, online: true };
+    loadComputers(bridge, [mac, laptopOnline]);
+    assert.equal(bridge.getSnapshot().workstationState, "all");
+    assert.equal(bridge.getSnapshot().workstation, null);
+
+    // 1. Aggregated bundle merges both online devices & tags source device metadata.
+    const aggregated = await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    assert.equal(aggregated.matters.length, 2);
+    assert.equal(aggregated.matters[0].task.id, "task_mac_1");
+    assert.equal(aggregated.matters[0].sourceDeviceId, "mac_1");
+    assert.equal(aggregated.matters[1].task.id, "task_pc_2");
+    assert.equal(aggregated.matters[1].sourceDeviceId, "pc_2");
+    assert.equal(bridge.getSnapshot().pendingApprovals.length, 1);
+
+    // 2. Per-item RPC automatically routes to the owning device without manually switching.
+    const xray = await bridge.invokeCloudWorkspaceRpc("matter_xray", { taskId: "task_pc_2" });
+    assert.equal(xray.echoedTarget, "pc_2");
+
+    // 3. When pc_2 goes offline, aggregated bundle still shows pc_2's cached matters marked offline.
+    bridge.handleWsFrame({ type: "presence:update", devices: [mac, { ...laptop, online: false }] });
+    const withOfflineCache = await bridge.invokeCloudWorkspaceRpc("channel_workspace_bundle");
+    assert.equal(withOfflineCache.matters.length, 2);
+    const cachedLaptopMatter = withOfflineCache.matters.find(m => m.task.id === "task_pc_2");
+    assert.equal(cachedLaptopMatter?.sourceDeviceOffline, true);
+    assert.ok(cachedLaptopMatter?.sourceCachedAt > 0);
+
+    // 4. Switching to a single computer and back to All Devices works cleanly.
+    bridge.selectWorkstation("mac_1");
+    assert.equal(bridge.getSnapshot().workstationState, "selected");
+    bridge.selectWorkstation("__all__");
+    assert.equal(bridge.getSnapshot().workstationState, "all");
+
+    // 5. Logout clears local device bundle cache.
+    await bridge.logout();
+    assert.equal(env.storage.has("keyline:device-bundle-cache:v1:" + webUser.user.id), false);
   } finally {
     env.restore();
   }

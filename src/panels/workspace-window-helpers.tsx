@@ -52,6 +52,7 @@ export interface AgentWorkspaceProps {
   embedded?: boolean;
   initialChannelId?: string;
   initialAgentId?: string;
+  initialTaskId?: string;
   initialSettingsPage?: SettingsPageId;
   draft?: AgentDraft;
   onDraftChange?: DraftUpdate;

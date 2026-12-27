@@ -316,6 +316,8 @@ import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { nativeComputerMenu } from "../shared/workstation-presentation";
 import { RemoteWorkbench } from "./RemoteWorkbench";
+import { useDesktopPeerBundles } from "./use-desktop-peer-bundles";
+import type { DeviceScopedMatter } from "../shared/device-bundle-cache";
 import { FirstUseStage } from "./FirstUseStage";
 import { FirstChatStarters } from "./FirstChatStarters";
 import {
@@ -475,6 +477,7 @@ export function AgentWorkspaceWindow({
   workstationNotice,
   initialChannelId,
   initialAgentId,
+  initialTaskId,
   initialSettingsPage,
   draft: controlledDraft,
   onDraftChange,
@@ -482,7 +485,9 @@ export function AgentWorkspaceWindow({
   const cloudConversationPages = useContext(ConversationPagesContext);
   const providerEntries = useProviderUis();
   const { tr, locale } = useI18n();
-  const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection()));
+  const [section, setSectionState] = useState<DeskSection>(() => (
+    initialTaskId ? "tasks" : (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection())
+  ));
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
@@ -1204,17 +1209,18 @@ export function AgentWorkspaceWindow({
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
   const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
-  const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string } | null>(null);
+  const [desktopDeviceScope, setDesktopDeviceScope] = useState<"all" | "local">("all");
+  const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string; taskId?: string } | null>(null);
   const remoteDevice = remoteAccess && !remoteBlocked && remoteAccess.account === teamAccount && cloudStatus
     ? otherComputers(cloudStatus).find(d => d.deviceId === remoteAccess.deviceId)
     : undefined;
-  const openRemoteDevice = useCallback((device: CloudDeviceView) => {
+  const openRemoteDevice = useCallback((device: CloudDeviceView, taskId?: string) => {
     if (remoteBlocked) {
       setSettingsPage("services");
       setSection("settings");
       return;
     }
-    if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount });
+    if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount, ...(taskId ? { taskId } : {}) });
   }, [teamAccount, remoteBlocked, setSettingsPage, setSection]);
   useEffect(() => {
     if (remoteAccess && !remoteDevice) {
@@ -2199,12 +2205,47 @@ export function AgentWorkspaceWindow({
     }
   }, [bundle?.snapshot.runs, channelId, runningRun]);
 
-  const pendingApprovals = useMemo(() => normalizeApprovalRequests(bundle?.approvals), [bundle?.approvals]);
+  const desktopPeerBundles = useDesktopPeerBundles(
+    cloudStatus,
+    isTauri() && !computerMenu && desktopDeviceScope === "all",
+  );
+  const localDeviceLabel = useMemo(() => {
+    if (!cloudStatus?.signedIn) return "";
+    const self = cloudStatus.devices.find(d => d.deviceId === cloudStatus.deviceId);
+    return self ? deviceDisplayName(self) : (cloudStatus.deviceName?.trim() || tr("本机", "This computer"));
+  }, [cloudStatus, tr]);
+  const pendingApprovals = useMemo(() => {
+    const local = normalizeApprovalRequests(bundle?.approvals);
+    if (!isTauri() || desktopDeviceScope !== "all" || desktopPeerBundles.approvals.length === 0) return local;
+    const seen = new Set(local.map(a => a.id));
+    return [...local, ...desktopPeerBundles.approvals.filter(a => !seen.has(a.id))];
+  }, [bundle?.approvals, desktopDeviceScope, desktopPeerBundles.approvals]);
   const sideChatChannelsById = useMemo(
     () => new Map((bundle?.sideChatChannels ?? []).map((c) => [c.id, c])),
     [bundle?.sideChatChannels],
   );
-  const matters = useMemo(() => withPendingApprovals(bundle?.matters ?? [], pendingApprovals), [bundle?.matters, pendingApprovals]);
+  const matters = useMemo<DeviceScopedMatter[]>(() => {
+    const local = withPendingApprovals(bundle?.matters ?? [], pendingApprovals) as DeviceScopedMatter[];
+    if (!isTauri() || desktopDeviceScope !== "all" || desktopPeerBundles.matters.length === 0) return local;
+    const taggedLocal: DeviceScopedMatter[] = local.map(m => ({
+      ...m,
+      sourceDeviceId: cloudStatus?.deviceId || "local",
+      sourceDeviceName: localDeviceLabel || tr("本机", "This computer"),
+    }));
+    const merged = [...taggedLocal, ...desktopPeerBundles.matters];
+    merged.sort((a, b) => (b.lastDeliveredAt ?? b.task.updatedAt ?? b.task.createdAt ?? 0)
+      - (a.lastDeliveredAt ?? a.task.updatedAt ?? a.task.createdAt ?? 0));
+    return merged;
+  }, [bundle?.matters, pendingApprovals, desktopDeviceScope, desktopPeerBundles.matters, cloudStatus?.deviceId, localDeviceLabel, tr]);
+  const initialTaskAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!initialTaskId || initialTaskAppliedRef.current || !bundle) return;
+    initialTaskAppliedRef.current = true;
+    setSection("tasks");
+    setSelectedTaskId(initialTaskId);
+    setXrayMatterId(initialTaskId);
+    void loadMatterXray(initialTaskId);
+  }, [initialTaskId, bundle]);
   const prevMattersBySourceRunRef = useRef<Map<string, MatterSummary[]>>(new Map());
   const mattersBySourceRun = useMemo(() => {
     const map = new Map<string, MatterSummary[]>();
@@ -7632,9 +7673,16 @@ export function AgentWorkspaceWindow({
   };
 
   const sidebarComputerMenu = useMemo(() => {
-    if (isTauri() && !hideSidebar) return nativeComputerMenu(cloudStatus, openRemoteDevice);
+    if (isTauri() && !hideSidebar) {
+      return nativeComputerMenu(
+        cloudStatus,
+        openRemoteDevice,
+        undefined,
+        { activeScope: desktopDeviceScope, selectScope: setDesktopDeviceScope },
+      );
+    }
     return computerMenu;
-  }, [cloudStatus, computerMenu, hideSidebar, openRemoteDevice]);
+  }, [cloudStatus, computerMenu, hideSidebar, openRemoteDevice, desktopDeviceScope]);
   const onTeamJoined = ({ space, alreadyMember }: JoinedTeam) => {
     directory.add(space);
     setTeamHub({ id: space.id });
@@ -8701,6 +8749,20 @@ export function AgentWorkspaceWindow({
             selectedMatterId={xrayMatterId ?? selectedTaskId}
             selectedMatterDetail={xrayByMatter[xrayMatterId ?? selectedTaskId ?? ""]?.matter}
             onSelectMatter={(matterId) => {
+              const targetMatter = matters.find(m => m.task.id === matterId);
+              if (isTauri() && targetMatter?.sourceDeviceId && targetMatter.sourceDeviceId !== (cloudStatus?.deviceId || "local")) {
+                const peer = cloudStatus ? otherComputers(cloudStatus).find(d => d.deviceId === targetMatter.sourceDeviceId) : undefined;
+                if (peer?.online) {
+                  openRemoteDevice(peer, matterId);
+                  return;
+                }
+                showDotWhisper(tr(
+                  "「{name}」离线，当前为本地只读缓存摘要，打开该电脑端 Keyline 后可查看完整详情。",
+                  "“{name}” is offline. Showing cached summary only — open Keyline on that computer for full details.",
+                  { name: targetMatter.sourceDeviceName || targetMatter.sourceDeviceId },
+                ));
+                return;
+              }
               setFocusedMatterFile(null);
               setFocusedApprovalId(null);
               setSelectedTaskId(matterId);
@@ -11294,11 +11356,19 @@ export function AgentWorkspaceWindow({
 
       {remoteDevice && cloudStatus?.user && (
         <RemoteWorkbench
-          key={JSON.stringify([cloudStatus.serverUrl, cloudStatus.user.id, remoteDevice.deviceId])}
+          key={JSON.stringify([cloudStatus.serverUrl, cloudStatus.user.id, remoteDevice.deviceId, remoteAccess?.taskId ?? ""])}
           status={cloudStatus}
           device={remoteDevice}
+          initialTaskId={remoteAccess?.taskId}
           onSelect={openRemoteDevice}
-          onClose={() => setRemoteAccess(null)}
+          onClose={() => {
+            setDesktopDeviceScope("local");
+            setRemoteAccess(null);
+          }}
+          onCloseAll={() => {
+            setDesktopDeviceScope("all");
+            setRemoteAccess(null);
+          }}
         />
       )}
       {teamHub !== null && teamAccount && (

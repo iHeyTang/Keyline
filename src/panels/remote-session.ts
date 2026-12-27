@@ -9,8 +9,10 @@ type Invoke = <T>(cmd: string, params?: Params) => Promise<T>;
 export type RemoteWorkbenchProps = {
   status: CloudStatusSnapshotView;
   device: CloudDeviceView;
+  initialTaskId?: string;
   onSelect: (device: CloudDeviceView) => void;
   onClose: () => void;
+  onCloseAll?: () => void;
 };
 export type RemoteWorkspaceEvent = { watchId: string; targetDeviceId: string; event: string; payload?: unknown };
 type Presence = { workspaceOffline?: boolean };
@@ -69,11 +71,19 @@ export class RemoteSession {
     return this.presence.workspaceOffline === undefined ? device : { ...device, online: !this.presence.workspaceOffline };
   }
 
+  get initialTaskId() {
+    return this.current.initialTaskId;
+  }
+
   get refreshMs() { return this.device.online ? (this.busy ? 1800 : 8000) : 15000; }
 
   get menu() {
-    const { status, onSelect, onClose } = this.current;
-    const menu = nativeComputerMenu(status, onSelect, { deviceId: this.target.targetDeviceId, returnLocal: onClose });
+    const { status, onSelect, onClose, onCloseAll } = this.current;
+    const menu = nativeComputerMenu(status, onSelect, {
+      deviceId: this.target.targetDeviceId,
+      returnLocal: onClose,
+      ...(onCloseAll ? { returnAll: onCloseAll } : {}),
+    });
     menu.openInBrowser = async () => {
       const url = new URL("/app/", this.target.serverUrl);
       url.searchParams.set("device", this.target.targetDeviceId);

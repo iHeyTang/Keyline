@@ -53,7 +53,12 @@ function RemoteWorkspace() {
     : undefined;
   return (
     <ConversationPagesContext.Provider value={session}>
-      <AgentWorkspaceWindow computerMenu={session.menu} workstationOffline={offline} workstationNotice={notice} />
+      <AgentWorkspaceWindow
+        computerMenu={session.menu}
+        initialTaskId={session.initialTaskId}
+        workstationOffline={offline}
+        workstationNotice={notice}
+      />
     </ConversationPagesContext.Provider>
   );
 }
