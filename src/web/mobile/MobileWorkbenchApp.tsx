@@ -1,4 +1,5 @@
 import { lazy, Suspense, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Channel } from "../../../packages/agent/protocol.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { computeTasksNavBadgeSummary, formatTasksAttentionCounts, selectTaskRailMatters } from "../../shared/matter-disposition.ts";
@@ -110,6 +111,29 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const handleOpenMatter = (taskId: string, target?: MatterAttentionTarget) => navigation.pushPage({ kind: "matter", taskId, target });
   const handleOpenChat = (target: MobileChatTarget) => navigation.pushPage({ kind: "chat", target });
   const handleOpenExternalChannels = () => navigation.pushPage({ kind: "external-channels" });
+  const openComposeSheet = (next: { projectId?: string; ownerAgentId?: string; deviceId?: string }) => {
+    try {
+      flushSync(() => {
+        setComposeSheet(next);
+      });
+    } catch {
+      setComposeSheet(next);
+    }
+    if (typeof document !== "undefined") {
+      const el = document.getElementById("m-new-task-text") as HTMLTextAreaElement | null;
+      if (el && !el.disabled) {
+        el.focus({ preventScroll: true });
+        const len = el.value.length;
+        if (len > 0) {
+          try {
+            el.setSelectionRange(len, len);
+          } catch {
+            // ignore selection errors on unsupported browsers
+          }
+        }
+      }
+    }
+  };
   const openNewTask = (projectId?: string, agentId?: string, deviceId?: string) => {
     const normalizedProjectId = normalizeMobileNewTaskProjectId(projectId);
     const activeAgents = store.agents.filter(a => !a.archived);
@@ -119,7 +143,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       openCardTask({ projectId: normalizedProjectId, agentId: targetAgent.id });
       return;
     }
-    setComposeSheet({
+    openComposeSheet({
       projectId: normalizedProjectId,
       ...(deviceId ? { deviceId } : {}),
     });
@@ -153,7 +177,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       text: merged?.text ?? draft?.text ?? "",
       lastPrefilledText: merged ? merged.nextLastPrefilledText : draft?.lastPrefilledText,
     });
-    setComposeSheet({ projectId });
+    openComposeSheet({ projectId });
   };
   const openCardLink = (href: string) => {
     const link = agentInternalLink(href);

@@ -559,7 +559,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   display: flex;
   justify-content: center;
   align-items: flex-end;
-  padding: 0 16px calc(10px + env(safe-area-inset-bottom, 0px));
+  padding: 0 16px max(8px, calc(env(safe-area-inset-bottom, 0px) - 18px));
   pointer-events: none;
 }
 
@@ -572,9 +572,10 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-tabbar-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  height: 56px;
-  padding: 5px 8px;
+  justify-content: space-between;
+  gap: 22px;
+  height: 54px;
+  padding: 4px 10px;
   border-radius: 999px;
   background: var(--m-surface-elevated);
   border: 0.5px solid var(--m-hairline-strong);
@@ -616,9 +617,9 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   appearance: none;
   border: 0;
   background: transparent;
-  min-width: 82px;
+  min-width: 88px;
   height: 46px;
-  padding: 2px 14px;
+  padding: 2px 16px;
   border-radius: 999px;
   display: flex;
   flex-direction: column;
@@ -3622,7 +3623,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-sheet-backdrop {
   position: fixed;
-  inset: -120px 0 -120px 0;
+  inset: -320px 0 -320px 0;
   background: var(--m-sheet-backdrop);
   touch-action: none;
   animation: m-fade-in 150ms ease both;
@@ -3656,6 +3657,24 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 @keyframes m-sheet-up {
   from { transform: translate3d(0, 100%, 0); }
   to { transform: translate3d(0, 0, 0); }
+}
+
+@keyframes m-compose-up {
+  from { transform: translate3d(0, 28px, 0); opacity: 0.94; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+
+/* Solid opaque skirt below the sheet prevents any transparent gap above/behind the iOS 26 floating keyboard or Home Indicator. */
+.m-sheet-skirt {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% - 1px);
+  height: 600px;
+  z-index: 1;
+  background: var(--m-surface-elevated);
+  pointer-events: none;
+  animation: m-sheet-up 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .m-sheet-handle-zone {
@@ -3878,6 +3897,11 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 /* ---------- Mobile-Native Bottom Sheet Composer ---------- */
 .m-sheet.m-compose-sheet {
   border-radius: 20px 20px 0 0;
+  animation: m-compose-up 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.m-sheet.m-compose-sheet + .m-sheet-skirt {
+  animation: m-compose-up 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 .m-sheet.m-compose-sheet .m-sheet-body {

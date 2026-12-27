@@ -762,6 +762,11 @@ export function MobileBottomSheet({
         <div className="m-sheet-body">{children}</div>
         {footer && <div className="m-sheet-footer">{footer}</div>}
       </div>
+      <div
+        className="m-sheet-skirt"
+        aria-hidden="true"
+        style={dragY > 0 ? { transform: `translate3d(0, ${dragY}px, 0)`, transition: "none" } : undefined}
+      />
     </div>,
     document.body,
   );
