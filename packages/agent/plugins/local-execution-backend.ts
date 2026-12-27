@@ -191,7 +191,9 @@ export class LocalExecutionBackend implements ExecutionBackendProvider {
   async getPtyAttachCommand(handleId: string, opts?: { cwd?: string }): Promise<ExecutionBackendPtyAttachSpec> {
     const handle = this.requireHandle(handleId);
     const windows = process.platform === "win32";
-    const shell = windows ? (process.env.ComSpec || "cmd.exe") : (process.env.SHELL || "/bin/zsh");
+    const shell = windows
+      ? (process.env.ComSpec || "cmd.exe")
+      : (process.env.SHELL || ["/bin/zsh", "/bin/bash", "/bin/sh"].find((cand) => existsSync(cand)) || "/bin/sh");
     return {
       command: shell,
       args: windows ? ["/d"] : ["-l"],

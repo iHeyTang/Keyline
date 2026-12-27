@@ -573,6 +573,8 @@ const REMOTE_CLOUD_RPC_BLOCKED_METHODS = new Set([
   "cloud_auth_verify_code",
   "cloud_auth_oauth_start",
   "cloud_auth_oauth_complete",
+  "cloud_auth_handoff_create",
+  "cloud_auth_handoff_redeem",
   "cloud_server_url_set",
   "cloud_device_remark",
   "browser_viewport_sync",
@@ -952,6 +954,8 @@ export class AgentEngine {
   private closed = false;
   private readonly runtimeHash?: string;
   private readonly daemonMode: boolean;
+  private readonly headlessMode: boolean;
+  private readonly headlessRemoteAdmin: boolean;
   private readonly plannedResumeDelayMs: number;
   private stagedUpdate: StagedUpdateManifest | null = null;
   private drainMode = false;
@@ -976,6 +980,8 @@ export class AgentEngine {
     options?: {
       runtimeHash?: string;
       daemonMode?: boolean;
+      headless?: boolean;
+      headlessRemoteAdmin?: boolean;
       plannedResumeDelayMs?: number;
       enableRuntimeBroker?: boolean;
       brokerIdleOrphanExitMs?: number;
@@ -1024,6 +1030,8 @@ export class AgentEngine {
     this.builtinOnly = !!isolated;
     this.runtimeHash = options?.runtimeHash?.trim() || undefined;
     this.daemonMode = options?.daemonMode === true;
+    this.headlessMode = options?.headless === true;
+    this.headlessRemoteAdmin = this.headlessMode && options?.headlessRemoteAdmin === true;
     this.plannedResumeDelayMs = Math.max(0, options?.plannedResumeDelayMs ?? 600);
     const shouldEnableBroker = (
       options?.enableRuntimeBroker ?? (this.daemonMode && process.platform !== "win32")
@@ -2548,6 +2556,8 @@ export class AgentEngine {
     });
     this.cloudService = new KeylineCloudService({
       store,
+      hostMode: this.headlessMode ? "headless" : "desktop",
+      remoteAdminEnabled: this.headlessRemoteAdmin,
       secrets: {
         get: async (key) => {
           const res = await host("connector.secret_get", { key }) as { value?: string | null } | string | null;
@@ -2643,6 +2653,8 @@ export class AgentEngine {
       },
       onWakeSignal: (token, payload, meta) => this.asyncWakeups.handleWebhookSignal(token, payload, meta),
       onStatusSummary: () => ({
+        headless: this.headlessMode,
+        remoteAdmin: this.headlessRemoteAdmin,
         organizations: this.store.workspace.listOrganizations().length,
         projects: this.store.workspace.listProjects().length,
         agents: this.store.workspace.listAgents().length,
@@ -8063,6 +8075,22 @@ export class AgentEngine {
             ...(serverUrl ? { serverUrl } : {}),
           });
           if ("challenge" in status) return status;
+          updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
+          void this.syncCloudSpaceMemberships().catch(() => {});
+          return status;
+        })();
+      }
+      case "cloud_auth_handoff_create": {
+        return this.cloudService.createHandoffCode();
+      }
+      case "cloud_auth_handoff_redeem": {
+        const code = validation(args.code, "配对口令", 64);
+        const serverUrl = typeof args.serverUrl === "string" && args.serverUrl.trim() ? args.serverUrl.trim() : undefined;
+        return (async () => {
+          const status = await this.cloudService.redeemHandoffCode({
+            code,
+            ...(serverUrl ? { serverUrl } : {}),
+          });
           updateBackupSyncConfig(this.store, { cloudServerUrl: status.serverUrl });
           void this.syncCloudSpaceMemberships().catch(() => {});
           return status;
@@ -15143,11 +15171,23 @@ export class AgentEngine {
       throw new Error("桌面端 Agent 引擎已关闭。");
     }
     const method = req.method.trim();
-    if (!method || method.startsWith("plugin_capability_") || method.startsWith("signal_flow_delivery_") || REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method)) {
+    const headlessFsAdminMethod = this.headlessRemoteAdmin && (
+      method === "workspace_fs_places"
+      || method === "workspace_file_write"
+      || method === "workspace_fs_create"
+      || method === "workspace_fs_rename"
+    );
+    if (
+      !method
+      || method.startsWith("plugin_capability_")
+      || method.startsWith("signal_flow_delivery_")
+      || (REMOTE_CLOUD_RPC_BLOCKED_METHODS.has(method) && !headlessFsAdminMethod)
+    ) {
       throw new Error(`操作「${method || "unknown"}」仅限在本机桌面端执行，不支持远程网页调用。`);
     }
     if (
-      (method === "workspace_files_list" || method === "workspace_files_search" || method === "workspace_file_read" || method === "workspace_file_resolve")
+      !this.headlessRemoteAdmin
+      && (method === "workspace_files_list" || method === "workspace_files_search" || method === "workspace_file_read" || method === "workspace_file_resolve")
       && typeof req.args?.scope === "string"
       && req.args.scope.trim() === "local"
     ) {

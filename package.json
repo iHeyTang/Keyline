@@ -15,6 +15,7 @@
     "dev:mac": "node scripts/dev-macos.mjs",
     "migrate:dev-to-release": "node scripts/migrate-dev-to-release.mjs",
     "build": "tsc --noEmit && tsc -p packages/agent/tsconfig.json && vite build",
+    "build:headless": "node scripts/build-headless.mjs",
     "build:ota": "node scripts/build-ota-bundles.mjs",
     "ota:keygen": "node scripts/build-ota-bundles.mjs --keygen",
     "ota:public-key": "node scripts/build-ota-bundles.mjs --show-public",
