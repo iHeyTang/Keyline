@@ -476,9 +476,7 @@ export function MobileTabBar({
   onCreateTask,
   canCreateTask = true,
   tasksBadge,
-  inboxBadge,
-  inboxUrgent = false,
-  devicesDot,
+  tasksUrgent = false,
   meAlertDot,
 }: {
   activeTab: MobileRootTab;
@@ -486,58 +484,18 @@ export function MobileTabBar({
   onCreateTask?: () => void;
   canCreateTask?: boolean;
   tasksBadge: number;
-  inboxBadge: number;
-  inboxUrgent?: boolean;
-  devicesDot?: "live" | "warn";
+  tasksUrgent?: boolean;
   meAlertDot: boolean;
 }) {
   const { tr } = useI18n();
-  const leftItems: Array<{
+  const renderTab = (item: {
     id: MobileRootTab;
     label: string;
     icon: (active: boolean) => ReactNode;
     badge?: number;
     badgeTone?: "danger" | "warn" | "ink";
     dot?: "live" | "warn";
-  }> = [
-    {
-      id: "tasks",
-      label: tr("任务", "Tasks"),
-      icon: (a) => <TasksTabIcon active={a} />,
-      badge: tasksBadge > 0 ? tasksBadge : undefined,
-      badgeTone: "warn",
-    },
-    {
-      id: "inbox",
-      label: tr("待处理", "Inbox"),
-      icon: (a) => <InboxTabIcon active={a} />,
-      badge: inboxBadge > 0 ? inboxBadge : undefined,
-      badgeTone: inboxUrgent ? "danger" : "warn",
-    },
-  ];
-  const rightItems: Array<{
-    id: MobileRootTab;
-    label: string;
-    icon: (active: boolean) => ReactNode;
-    badge?: number;
-    badgeTone?: "danger" | "warn" | "ink";
-    dot?: "live" | "warn";
-  }> = [
-    {
-      id: "devices",
-      label: tr("设备", "Devices"),
-      icon: (a) => <DevicesTabIcon active={a} />,
-      dot: devicesDot,
-    },
-    {
-      id: "me",
-      label: tr("我的", "Me"),
-      icon: (a) => <MeTabIcon active={a} />,
-      dot: meAlertDot ? "warn" : undefined,
-    },
-  ];
-
-  const renderTab = (item: (typeof leftItems)[number]) => {
+  }) => {
     const active = activeTab === item.id;
     return (
       <button
@@ -569,7 +527,13 @@ export function MobileTabBar({
 
   return (
     <nav className="m-tabbar" aria-label={tr("主导航", "Main Navigation")}>
-      {leftItems.map(renderTab)}
+      {renderTab({
+        id: "tasks",
+        label: tr("任务", "Tasks"),
+        icon: (a) => <TasksTabIcon active={a} />,
+        badge: tasksBadge > 0 ? tasksBadge : undefined,
+        badgeTone: tasksUrgent ? "danger" : "warn",
+      })}
       <div className="m-tab-create-slot">
         <button
           type="button"
@@ -581,7 +545,12 @@ export function MobileTabBar({
           <PlusIcon />
         </button>
       </div>
-      {rightItems.map(renderTab)}
+      {renderTab({
+        id: "me",
+        label: tr("我的", "Me"),
+        icon: (a) => <MeTabIcon active={a} />,
+        dot: meAlertDot ? "warn" : undefined,
+      })}
     </nav>
   );
 }

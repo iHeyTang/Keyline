@@ -208,10 +208,7 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
     : state === "unavailable" ? tr("指定的电脑不可用", "Computer unavailable")
     : canSelect ? tr("选择要访问的电脑", "Choose a computer")
     : tr("连接你的电脑", "Connect your computer");
-  const navTitle = tab === "tasks" ? tr("任务", "Tasks")
-    : tab === "inbox" ? tr("待处理", "Inbox")
-    : tab === "devices" ? tr("设备", "Devices")
-    : tr("我的", "Me");
+  const navTitle = tab === "tasks" ? tr("任务", "Tasks") : tr("我的", "Me");
   return (
     <>
       <MobileNavBar
@@ -267,7 +264,7 @@ export function MobileComputerStart({ store, tab, autoOpen, onSelect, onManage, 
   );
 }
 
-export function MobileComputerNotice({ store, tab }: { store: MobileWorkspaceStore; tab: MobileRootTab }) {
+export function MobileComputerNotice({ store, tab }: { store: MobileWorkspaceStore; tab?: MobileRootTab | "approvals" }) {
   const { tr } = useI18n();
   const cachedTime = store.offlineCachedAt ? formatMobileTime(store.offlineCachedAt) : "";
   const isAll = Boolean(store.isAllDevicesMode);
@@ -275,7 +272,7 @@ export function MobileComputerNotice({ store, tab }: { store: MobileWorkspaceSto
     ? tr("全部电脑当前离线 · 仅展示本地只读缓存，打开桌面端 Keyline 后自动恢复实时连接", "All computers are offline · Showing local read-only cache until a desktop comes online")
     : cachedTime
       ? tr("电脑离线 · 当前为 {time} 的本地只读缓存，打开电脑端 Keyline 后可操作", "Computer offline · Showing read-only cache from {time}. Open Keyline Desktop to interact", { time: cachedTime })
-      : tab === "inbox" || (tab as string) === "approvals"
+      : tab === "approvals"
         ? tr("电脑离线 · 请在电脑上打开 Keyline 后处理审批", "Computer offline · Open Keyline Desktop to handle approvals")
         : tr("电脑离线 · 请在电脑上打开 Keyline 以实时连接", "Computer offline · Open Keyline Desktop to connect live");
   return <div className="m-workstation-notice" role="status">{hint}</div>;
