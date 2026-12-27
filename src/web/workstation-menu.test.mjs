@@ -93,19 +93,26 @@ test("native device remarks survive reconnects, clear on sign-out and never bloc
   }
 });
 
-test("native selection only opens other computers and keeps the local host selected", () => {
+test("native selection defaults to All computers when peers exist, opens peers, and keeps local switchable", () => {
   const opened = [];
+  const scopes = [];
   const data = {
     ...localStatus, devices: [browser, office, home, { ...office, deviceId: "phone", platform: "ios" }],
     remotePendingApprovals: [{ requestDeviceId: office.deviceId }],
   };
-  const menu = nativeComputerMenu(data, d => opened.push(d));
+  const menu = nativeComputerMenu(data, d => opened.push(d), undefined, {
+    activeScope: "all",
+    selectScope: s => scopes.push(s),
+  });
   assert.deepEqual(menu.options.map(d => d.deviceId), ["home", "office"]);
-  assert.equal(menu.shortName, desktopComputerMenu({ ...snapshot, devices: data.devices }, true).shortName);
+  assert.equal(menu.supportsAllOption, true);
+  assert.equal(menu.activeId, "__all__");
+  assert.match(menu.shortName, /全部设备|All computers/);
   for (const id of ["home", "web", "phone", "missing", "office"]) menu.select(id);
+  assert.deepEqual(scopes, ["local"]);
   assert.deepEqual(opened, [office]);
-  assert.equal(menu.activeId, "home");
   const view = renderLocal(data);
+  assert.match(view, /data-computer-id="__all__"/);
   assert.match(view, /kl-workstation-request/);
   assert.match(view, /办公室 MacBook Pro/);
   assert.doesNotMatch(view, /Browser/);
@@ -171,7 +178,8 @@ test("desktop browser shares one menu between computers and the selected compute
   const html = popup(data, orgs);
   assert.equal(bar(data), "");
   assert.equal((html.match(/aria-haspopup="menu"/g) ?? []).length, 1);
-  assert.equal((html.match(/data-computer-id=/g) ?? []).length, 2);
+  assert.equal((html.match(/data-computer-id=/g) ?? []).length, 3);
+  assert.match(html, /data-computer-id="__all__"/);
   assert.match(html, /家里 Mac mini/);
   assert.match(html, /办公室 MacBook Pro/);
   assert.doesNotMatch(html, /Browser/);
@@ -187,11 +195,13 @@ test("desktop browser shares one menu between computers and the selected compute
   assert.match(popup(snapshot, orgs), /data-computer-switcher/);
 });
 
-test("desktop browser keeps unavailable targets explicit and team invitations independent", () => {
-  const choosing = { ...snapshot, workstation: null, workstationState: "choose", devices: [home, office] };
-  assert.equal(desktopComputerMenu(choosing, true).openInitially, true);
-  assert.equal(desktopComputerMenu(choosing, false).openInitially, false);
-  const invalid = { ...choosing, workstationState: "unavailable", devices: [home] };
+test("desktop browser defaults to all devices without forcing a picker and keeps unavailable targets explicit", () => {
+  const allDevices = { ...snapshot, workstation: null, workstationState: "all", devices: [home, office] };
+  assert.equal(desktopComputerMenu(allDevices, true).openInitially, false);
+  assert.equal(desktopComputerMenu(allDevices, true).activeId, "__all__");
+  assert.equal(bar(allDevices), "");
+  assert.match(popup(allDevices, []), /data-computer-id="__all__"/);
+  const invalid = { ...allDevices, workstationState: "unavailable", devices: [home] };
   assert.equal(desktopComputerMenu(invalid, true).activeId, undefined);
   assert.match(popup(invalid, []), /data-computer-id="home"/);
   for (const state of ["none", "error", "unsupported", "unavailable"]) {

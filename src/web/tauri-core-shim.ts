@@ -22,7 +22,7 @@ function base64ToBlob(base64: string, mimeType: string): Blob {
   return new Blob([bytes], { type: mimeType || "application/octet-stream" });
 }
 
-async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> {
+async function prepareWebAttachments(rawAttachments: unknown, targetDeviceId?: string): Promise<unknown> {
   if (!Array.isArray(rawAttachments) || rawAttachments.length === 0) return rawAttachments;
   const out: Array<Record<string, unknown>> = [];
   for (const item of rawAttachments.slice(0, 6)) {
@@ -41,7 +41,7 @@ async function prepareWebAttachments(rawAttachments: unknown): Promise<unknown> 
           : "application/octet-stream";
       if (rec.base64.length > 88_000) {
         const blob = base64ToBlob(rec.base64, mimeType);
-        out.push(await cloudBridge.prepareWorkspaceAttachment(blob, name, mimeType));
+        out.push(await cloudBridge.prepareWorkspaceAttachment(blob, name, mimeType, targetDeviceId));
       } else {
         out.push({ name, mimeType, base64: rec.base64 });
       }
@@ -349,7 +349,8 @@ export async function invoke<T = unknown>(
 
     if ((method === "matter_create" || method === "matter_instruct") && rpcArgs.attachments) {
       const assertCurrent = cloudBridge.captureWorkstation();
-      rpcArgs.attachments = await prepareWebAttachments(rpcArgs.attachments);
+      const targetId = typeof rpcArgs.targetDeviceId === "string" ? rpcArgs.targetDeviceId : undefined;
+      rpcArgs.attachments = await prepareWebAttachments(rpcArgs.attachments, targetId);
       assertCurrent();
     }
     return cloudBridge.invokeCloudWorkspaceRpc<T>(method, rpcArgs);
@@ -361,7 +362,8 @@ export async function invoke<T = unknown>(
       : { ...payload };
     if (req.attachments) {
       const assertCurrent = cloudBridge.captureWorkstation();
-      req.attachments = await prepareWebAttachments(req.attachments);
+      const targetId = typeof req.targetDeviceId === "string" ? req.targetDeviceId : undefined;
+      req.attachments = await prepareWebAttachments(req.attachments, targetId);
       assertCurrent();
     }
     return cloudBridge.invokeCloudWorkspaceRpc<T>("send", req);

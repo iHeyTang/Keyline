@@ -300,7 +300,15 @@ import type { AgentSkill } from "../../packages/agent/skills.ts";
 import { AutomationsWorkspaceView, type AutomationsLaunchRequest } from "./AutomationsWorkspaceView";
 import { DeskHeader, DeskHeaderProvider } from "./DeskHeader";
 import { useWindowsCategories, useWindowsNavigation } from "./windows-workspace";
-import { DeskListSidebar, DeskListSidebarToggle, useDeskListSidebar } from "./DeskListSidebar";
+import { DeskListSidebar, DeskListSidebarToggle, DeskRailSectionHeader, useDeskListSidebar } from "./DeskListSidebar";
+import {
+  formatExternalChannelShortTime,
+  isExternalChannelUnread,
+  partitionExternalChannelsForRail,
+  resolveExternalChannelPreviewText,
+  type ExternalPlatformFilter,
+} from "./external-messages-model";
+import { ExternalMessagesReaderBar, type ExternalReaderInputMode } from "./ExternalMessagesReaderBar";
 import { useConversationStreamScroll } from "./conversation-stream-scroll";
 import { ConversationHistoryTop, ConversationNavigator, type LoadEarlierConversation } from "./ConversationNavigator";
 import { chatNavigationTurns, withChatHistory, type ChatPage } from "./conversation-navigation";
@@ -308,6 +316,8 @@ import { ScrollToBottomButton } from "./ScrollToBottomButton";
 import { CONVERSATION_STREAM_MIN_WIDTH, solveSplitPaneWidths, useContainerWidth } from "./pane-layout";
 import { nativeComputerMenu } from "../shared/workstation-presentation";
 import { RemoteWorkbench } from "./RemoteWorkbench";
+import { useDesktopPeerBundles } from "./use-desktop-peer-bundles";
+import type { DeviceScopedMatter } from "../shared/device-bundle-cache";
 import { FirstUseStage } from "./FirstUseStage";
 import { FirstChatStarters } from "./FirstChatStarters";
 import {
@@ -331,7 +341,6 @@ import {
   findCanonicalDirectChannel,
   isExternalChannel,
   isExternalChannelSelected,
-  isPartnerExternalListExpanded,
   isTopicChannel,
   isTopicSelected,
   resolveActiveDirectChannel,
@@ -468,6 +477,7 @@ export function AgentWorkspaceWindow({
   workstationNotice,
   initialChannelId,
   initialAgentId,
+  initialTaskId,
   initialSettingsPage,
   draft: controlledDraft,
   onDraftChange,
@@ -475,7 +485,9 @@ export function AgentWorkspaceWindow({
   const cloudConversationPages = useContext(ConversationPagesContext);
   const providerEntries = useProviderUis();
   const { tr, locale } = useI18n();
-  const [section, setSectionState] = useState<DeskSection>(() => (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection()));
+  const [section, setSectionState] = useState<DeskSection>(() => (
+    initialTaskId ? "tasks" : (initialChannelId || initialAgentId ? "chat" : initialSettingsPage ? "settings" : readStoredSection())
+  ));
   const [toolsLaunchRequest, setToolsLaunchRequest] = useState<ToolsWorkspaceLaunchRequest | null>(null);
   const [pendingToolsShortcuts, setPendingToolsShortcuts] = useState(false);
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
@@ -1197,17 +1209,18 @@ export function AgentWorkspaceWindow({
   const cloudInactive = cloudStatus?.personalCloudEnabled === false;
   const remoteBlocked = isRemoteAccessBlocked(cloudStatus);
   const teamAccount = cloudStatus?.signedIn && cloudStatus.user ? cloudStatus.serverUrl + "/" + cloudStatus.user.id : undefined;
-  const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string } | null>(null);
+  const [desktopDeviceScope, setDesktopDeviceScope] = useState<"all" | "local">("all");
+  const [remoteAccess, setRemoteAccess] = useState<{ deviceId: string; account: string; taskId?: string } | null>(null);
   const remoteDevice = remoteAccess && !remoteBlocked && remoteAccess.account === teamAccount && cloudStatus
     ? otherComputers(cloudStatus).find(d => d.deviceId === remoteAccess.deviceId)
     : undefined;
-  const openRemoteDevice = useCallback((device: CloudDeviceView) => {
+  const openRemoteDevice = useCallback((device: CloudDeviceView, taskId?: string) => {
     if (remoteBlocked) {
       setSettingsPage("services");
       setSection("settings");
       return;
     }
-    if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount });
+    if (teamAccount && isTauri()) setRemoteAccess({ deviceId: device.deviceId, account: teamAccount, ...(taskId ? { taskId } : {}) });
   }, [teamAccount, remoteBlocked, setSettingsPage, setSection]);
   useEffect(() => {
     if (remoteAccess && !remoteDevice) {
@@ -1251,9 +1264,8 @@ export function AgentWorkspaceWindow({
   useEffect(() => {
     setEditingOrg(null);
   }, [computerMenu?.activeId, workstationOffline]);
-  const [expandedExtPartners, setExpandedExtPartners] = useState<Record<string, boolean>>({});
-  const [extSwitcherOpen, setExtSwitcherOpen] = useState(false);
-  const extSwitcherRef = useRef<HTMLDivElement>(null);
+  const [extPlatformFilter, setExtPlatformFilter] = useState<ExternalPlatformFilter>("all");
+  const [extInputMode, setExtInputMode] = useState<ExternalReaderInputMode>("collapsed");
   const [chatLayoutRef, chatLayoutWidth] = useContainerWidth<HTMLDivElement>();
   const platformCaps = usePlatformCapabilities();
   const { compact: winNavCompact, setExpanded: setWinNavExpanded } = winNav;
@@ -1272,7 +1284,7 @@ export function AgentWorkspaceWindow({
         max: 420,
       },
       right: {
-        open: docSidebarOpen && !partnerConfigMode && !workspaceSidebarFullscreen,
+        open: false,
         desired: workspaceSidebarWidth,
         min: 280,
       },
@@ -2193,12 +2205,47 @@ export function AgentWorkspaceWindow({
     }
   }, [bundle?.snapshot.runs, channelId, runningRun]);
 
-  const pendingApprovals = useMemo(() => normalizeApprovalRequests(bundle?.approvals), [bundle?.approvals]);
+  const desktopPeerBundles = useDesktopPeerBundles(
+    cloudStatus,
+    isTauri() && !computerMenu && desktopDeviceScope === "all",
+  );
+  const localDeviceLabel = useMemo(() => {
+    if (!cloudStatus?.signedIn) return "";
+    const self = cloudStatus.devices.find(d => d.deviceId === cloudStatus.deviceId);
+    return self ? deviceDisplayName(self) : (cloudStatus.deviceName?.trim() || tr("本机", "This computer"));
+  }, [cloudStatus, tr]);
+  const pendingApprovals = useMemo(() => {
+    const local = normalizeApprovalRequests(bundle?.approvals);
+    if (!isTauri() || desktopDeviceScope !== "all" || desktopPeerBundles.approvals.length === 0) return local;
+    const seen = new Set(local.map(a => a.id));
+    return [...local, ...desktopPeerBundles.approvals.filter(a => !seen.has(a.id))];
+  }, [bundle?.approvals, desktopDeviceScope, desktopPeerBundles.approvals]);
   const sideChatChannelsById = useMemo(
     () => new Map((bundle?.sideChatChannels ?? []).map((c) => [c.id, c])),
     [bundle?.sideChatChannels],
   );
-  const matters = useMemo(() => withPendingApprovals(bundle?.matters ?? [], pendingApprovals), [bundle?.matters, pendingApprovals]);
+  const matters = useMemo<DeviceScopedMatter[]>(() => {
+    const local = withPendingApprovals(bundle?.matters ?? [], pendingApprovals) as DeviceScopedMatter[];
+    if (!isTauri() || desktopDeviceScope !== "all" || desktopPeerBundles.matters.length === 0) return local;
+    const taggedLocal: DeviceScopedMatter[] = local.map(m => ({
+      ...m,
+      sourceDeviceId: cloudStatus?.deviceId || "local",
+      sourceDeviceName: localDeviceLabel || tr("本机", "This computer"),
+    }));
+    const merged = [...taggedLocal, ...desktopPeerBundles.matters];
+    merged.sort((a, b) => (b.lastDeliveredAt ?? b.task.updatedAt ?? b.task.createdAt ?? 0)
+      - (a.lastDeliveredAt ?? a.task.updatedAt ?? a.task.createdAt ?? 0));
+    return merged;
+  }, [bundle?.matters, pendingApprovals, desktopDeviceScope, desktopPeerBundles.matters, cloudStatus?.deviceId, localDeviceLabel, tr]);
+  const initialTaskAppliedRef = useRef(false);
+  useEffect(() => {
+    if (!initialTaskId || initialTaskAppliedRef.current || !bundle) return;
+    initialTaskAppliedRef.current = true;
+    setSection("tasks");
+    setSelectedTaskId(initialTaskId);
+    setXrayMatterId(initialTaskId);
+    void loadMatterXray(initialTaskId);
+  }, [initialTaskId, bundle]);
   const prevMattersBySourceRunRef = useRef<Map<string, MatterSummary[]>>(new Map());
   const mattersBySourceRun = useMemo(() => {
     const map = new Map<string, MatterSummary[]>();
@@ -2879,8 +2926,10 @@ export function AgentWorkspaceWindow({
   }, [bundle, needsFirstOrg, needsFirstAgent, loadBundle]);
 
   useLayoutEffect(() => {
-    if (section === "chat" || toolChatId) composerRef.current?.focus({ preventScroll: true });
-  }, [section, channelId, toolChatId]);
+    if ((section === "chat" && extInputMode === "local_followup") || toolChatId) {
+      composerRef.current?.focus({ preventScroll: true });
+    }
+  }, [section, channelId, toolChatId, extInputMode]);
 
   const catalogSkills = useComposerSkillCatalog((section === "chat" || !!toolChatId) && partnerConfigMode === null,
     primaryAgent?.id ?? secretaryAgent?.id, currentChannel?.id ?? DEFAULT_CHANNEL);
@@ -3575,10 +3624,6 @@ export function AgentWorkspaceWindow({
     };
     if (target.channelId) {
       setChannelId(target.channelId);
-      const ch = (bundle?.channels ?? []).find((c) => c.id === target.channelId);
-      if (ch && isExternalChannel(ch) && ch.primaryAgentId) {
-        setExpandedExtPartners((prev) => (prev[ch.primaryAgentId!] ? prev : { ...prev, [ch.primaryAgentId!]: true }));
-      }
       openDocIfNeeded(target.channelId);
       return;
     }
@@ -6305,6 +6350,19 @@ export function AgentWorkspaceWindow({
       setSendingExternalMessage(false);
     }
   }, [pendingExternalSend, sendingExternalMessage, tr]);
+  const handleSendExternalReply = useCallback(async (text: string) => {
+    if (!currentChannel || !isExternalChannel(currentChannel)) return;
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    await workspaceRpc("connector_send_to_channel", {
+      channelId: currentChannel.id,
+      text: trimmed,
+    });
+    showWorkspaceNotice(tr("已发送到{platform}", "Sent to {platform}", {
+      platform: currentExternalHeaderBadge?.platformLabel ?? tr("外部平台", "External Platform"),
+    }));
+    void loadBundle(currentChannel.id);
+  }, [currentChannel, currentExternalHeaderBadge?.platformLabel, loadBundle, showWorkspaceNotice, tr]);
   const localTopicChannels = topicChannels;
 
   const directChatAgents = useMemo(() => {
@@ -6315,11 +6373,6 @@ export function AgentWorkspaceWindow({
       || (externalChannelsByAgentId.get(a.id)?.length ?? 0) > 0
     ));
   }, [bundle?.agents, normalizedQuery, externalChannelsByAgentId]);
-
-  const unassignedExternalChannels = useMemo(() => {
-    const visibleAgentIds = new Set(directChatAgents.map((a) => a.id));
-    return externalChannels.filter((ch) => !ch.primaryAgentId || !visibleAgentIds.has(ch.primaryAgentId));
-  }, [externalChannels, directChatAgents]);
 
   const allExternalChannels = useMemo(
     () => selectExternalChannels(bundle?.channels ?? [], agentsById, ""),
@@ -6361,18 +6414,18 @@ export function AgentWorkspaceWindow({
     [allExternalChannels],
   );
   const hasExternalUnread = useMemo(
-    () => allExternalChannels.some((ch) => Boolean(ch.lastReplyAt && ch.lastReplyAt > (ch.lastViewedAt ?? 0))),
+    () => allExternalChannels.some((ch) => isExternalChannelUnread(ch)),
     [allExternalChannels],
-  );
-  const activePartnerExternalChannels = useMemo(
-    () => (primaryAgent ? allExternalChannels.filter((ch) => ch.primaryAgentId === primaryAgent.id) : []),
-    [primaryAgent, allExternalChannels],
   );
 
   useEffect(() => {
     setChiefPopoverOpen(false);
     setLegacyNoticeDismissed(false);
   }, [activeOrgId, computerMenu?.activeId]);
+
+  useEffect(() => {
+    setExtInputMode("collapsed");
+  }, [currentChannel?.id, section, partnerConfigMode]);
 
   useEffect(() => {
     if (
@@ -6403,28 +6456,6 @@ export function AgentWorkspaceWindow({
     showFirstAgentOnboarding,
     showOrgOnboarding,
   ]);
-
-  useEffect(() => {
-    setExtSwitcherOpen(false);
-  }, [primaryAgent?.id, section]);
-
-  useEffect(() => {
-    if (!extSwitcherOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (extSwitcherRef.current && !extSwitcherRef.current.contains(e.target as Node)) {
-        setExtSwitcherOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setExtSwitcherOpen(false);
-    };
-    window.addEventListener("mousedown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("mousedown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [extSwitcherOpen]);
 
   const pendingCount = pendingApprovals.length;
   const seenNotifiedApprovalIdsRef = useRef<Set<string>>(new Set());
@@ -6700,7 +6731,37 @@ export function AgentWorkspaceWindow({
     || Boolean(waitModalRequest)
     || abnormalExitRecoveryOpen;
 
-  const partnerSidebarOpen = section === "chat" && partnerConfigMode === null && allExternalChannels.length > 0 && docSidebarOpen;
+  const externalPendingApprovalsCount = useMemo(() => {
+    let total = 0;
+    for (const [chId, count] of pendingChatApprovalsByChannel.entries()) {
+      if (externalChannelIdSet.has(chId)) total += count;
+    }
+    return total;
+  }, [externalChannelIdSet, pendingChatApprovalsByChannel]);
+  const hasExternalRunning = useMemo(
+    () => effectiveLiveRuns.some((r) => r.kind === "chat" && externalChannelIdSet.has(r.channelId)),
+    [effectiveLiveRuns, externalChannelIdSet],
+  );
+  const externalRailPartition = useMemo(
+    () => partitionExternalChannelsForRail({
+      channels: externalChannels,
+      pendingApprovalsByChannel: pendingChatApprovalsByChannel,
+      platformFilter: extPlatformFilter,
+      getPlatformInfo: (ch) => {
+        const badge = formatChannelExternalBadge(ch);
+        return { platformKey: badge.platformKey, platformLabel: badge.platformLabel };
+      },
+    }),
+    [externalChannels, pendingChatApprovalsByChannel, extPlatformFilter, formatChannelExternalBadge],
+  );
+  useEffect(() => {
+    if (extPlatformFilter === "all") return;
+    if (!externalRailPartition.platformOptions.some((opt) => opt.key === extPlatformFilter)) {
+      setExtPlatformFilter("all");
+    }
+  }, [extPlatformFilter, externalRailPartition.platformOptions]);
+
+  const partnerSidebarOpen = false;
 
   const handleBindPartnerFilesTab = useCallback((
     tabId: string,
@@ -6823,9 +6884,9 @@ export function AgentWorkspaceWindow({
   }, [currentChannel?.id, primaryAgent?.id, openPartnerBrowserTab, openExternalLink]);
 
   const partnerBrowserExt = useConversationBrowserExtension({
-    enabled: section === "chat" && !partnerConfigMode && allExternalChannels.length > 0 && Boolean(currentChannel),
-    visible: partnerSidebarOpen && workspaceSidebarTab === "browser",
-    sidebarOpen: partnerSidebarOpen,
+    enabled: false,
+    visible: false,
+    sidebarOpen: false,
     sidebarActiveExtensionId: workspaceSidebarTab,
     onPresent: () => openPartnerBrowserTab(null),
     onBindSidebarBrowserTab: handleBindPartnerBrowserTab,
@@ -6849,7 +6910,7 @@ export function AgentWorkspaceWindow({
   });
 
   const partnerWorkspacePlugins = useWorkspacePluginContributions({
-    enabled: section === "chat" && !partnerConfigMode && allExternalChannels.length > 0 && Boolean(currentChannel),
+    enabled: false,
     channelId: currentChannel?.id,
     onOpenSidebarPanel: (pluginSlug, panelId) => {
       setWorkspaceSidebarTab(`plugin:${pluginSlug}:${panelId}`);
@@ -7612,9 +7673,16 @@ export function AgentWorkspaceWindow({
   };
 
   const sidebarComputerMenu = useMemo(() => {
-    if (isTauri() && !hideSidebar) return nativeComputerMenu(cloudStatus, openRemoteDevice);
+    if (isTauri() && !hideSidebar) {
+      return nativeComputerMenu(
+        cloudStatus,
+        openRemoteDevice,
+        undefined,
+        { activeScope: desktopDeviceScope, selectScope: setDesktopDeviceScope },
+      );
+    }
     return computerMenu;
-  }, [cloudStatus, computerMenu, hideSidebar, openRemoteDevice]);
+  }, [cloudStatus, computerMenu, hideSidebar, openRemoteDevice, desktopDeviceScope]);
   const onTeamJoined = ({ space, alreadyMember }: JoinedTeam) => {
     directory.add(space);
     setTeamHub({ id: space.id });
@@ -8145,8 +8213,10 @@ export function AgentWorkspaceWindow({
               aria-label={attentionCounts ? tr("任务 · {counts}", "Tasks · {counts}", { counts: attentionCounts }) : undefined}
               aria-current={
                 !showFirstAgentOnboarding
-                && section === "tasks"
-                && (taskProjectFilter === "all" || taskProjectFilter === "unassigned")
+                && (
+                  (section === "tasks" && (taskProjectFilter === "all" || taskProjectFilter === "unassigned"))
+                  || (section === "chat" && !partnerConfigMode && allExternalChannels.length > 0)
+                )
                   ? "page"
                   : undefined
               }
@@ -8247,49 +8317,6 @@ export function AgentWorkspaceWindow({
               <NavIcon kind="marketplace" />
               <span className="pp-nav-label">{tr("广场", "Marketplace")}</span>
             </button>
-
-            {allExternalChannels.length > 0 && (() => {
-              const hasExternalRunning = effectiveLiveRuns.some(
-                (r) => r.kind === "chat" && externalChannelIdSet.has(r.channelId),
-              ) || partnersNavActivity.status === "running";
-              return (
-                <button
-                  type="button"
-                  className="pp-nav-item"
-                  title={partnersNavActivity.tooltipSuffix
-                    ? tr("外部消息 · {suffix} ({shortcut}6)", "External · {suffix} ({shortcut}6)", { suffix: partnersNavActivity.tooltipSuffix, shortcut: macShortcut })
-                    : tr("外部消息 ({shortcut}6)", "External ({shortcut}6)", { shortcut: macShortcut })}
-                  aria-current={
-                    !showFirstAgentOnboarding
-                    && section === "chat"
-                    && !partnerConfigMode
-                      ? "page"
-                      : undefined
-                  }
-                  onClick={openExternalMessagesNav}
-                >
-                  <NavIcon kind="chat" />
-                  <span className="pp-nav-label">{tr("外部消息", "External")}</span>
-                  {partnersNavActivity.pendingApprovals > 0 ? (
-                    <span className="pp-tab-badge" data-tone="warn">
-                      {partnersNavActivity.pendingApprovals}
-                    </span>
-                  ) : hasExternalRunning ? (
-                    <span
-                      className="pp-nav-live-dot"
-                      data-status="running"
-                      aria-label={partnersNavActivity.tooltipSuffix || tr("运行中", "Running")}
-                    />
-                  ) : hasExternalUnread ? (
-                    <span
-                      className="pp-nav-live-dot"
-                      data-status="unread"
-                      aria-label={tr("有新消息", "New messages")}
-                    />
-                  ) : null}
-                </button>
-              );
-            })()}
           </div>
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
@@ -8722,6 +8749,20 @@ export function AgentWorkspaceWindow({
             selectedMatterId={xrayMatterId ?? selectedTaskId}
             selectedMatterDetail={xrayByMatter[xrayMatterId ?? selectedTaskId ?? ""]?.matter}
             onSelectMatter={(matterId) => {
+              const targetMatter = matters.find(m => m.task.id === matterId);
+              if (isTauri() && targetMatter?.sourceDeviceId && targetMatter.sourceDeviceId !== (cloudStatus?.deviceId || "local")) {
+                const peer = cloudStatus ? otherComputers(cloudStatus).find(d => d.deviceId === targetMatter.sourceDeviceId) : undefined;
+                if (peer?.online) {
+                  openRemoteDevice(peer, matterId);
+                  return;
+                }
+                showDotWhisper(tr(
+                  "「{name}」离线，当前为本地只读缓存摘要，打开该电脑端 Keyline 后可查看完整详情。",
+                  "“{name}” is offline. Showing cached summary only — open Keyline on that computer for full details.",
+                  { name: targetMatter.sourceDeviceName || targetMatter.sourceDeviceId },
+                ));
+                return;
+              }
               setFocusedMatterFile(null);
               setFocusedApprovalId(null);
               setSelectedTaskId(matterId);
@@ -8847,6 +8888,11 @@ export function AgentWorkspaceWindow({
             activeChannelId={currentChannel?.id ?? DEFAULT_CHANNEL}
             onAutomationApplied={async () => { await loadBundle(); }}
             onFineTuneAutomationDraft={openFineTuneAutomationDraft}
+            externalChannelsCount={allExternalChannels.length}
+            externalPendingApprovals={externalPendingApprovalsCount}
+            externalHasUnread={hasExternalUnread}
+            externalHasRunning={hasExternalRunning}
+            onOpenExternalMessages={openExternalMessagesNav}
           />
         )}
 
@@ -9092,9 +9138,6 @@ export function AgentWorkspaceWindow({
             showDotWhisper(lines[idx]!);
           };
 
-          const partnersWithExternalChannels = directChatAgents.filter(
-            (ag) => (externalChannelsByAgentId.get(ag.id)?.length ?? 0) > 0,
-          );
           const promoteExternalChannelToTask = (ch: Channel) => {
             const link = externalChannelLinksById.get(ch.id);
             const info = formatExternalChannelBadge(ch, link);
@@ -9118,6 +9161,77 @@ export function AgentWorkspaceWindow({
             setSection("tasks");
             openNewTaskModal(ch.primaryAgentId, prefill, undefined, { preserveExistingDraft: true });
           };
+
+          const renderExternalRailRow = (ch: Channel) => {
+            const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
+            const extInfo = formatChannelExternalBadge(ch);
+            const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
+            const extChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
+            const unread = isExternalChannelUnread(ch);
+            const timeLabel = formatExternalChannelShortTime(ch.lastActivityAt, tr);
+            const preview = resolveExternalChannelPreviewText(ch, extInfo.cleanTitle);
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                className="pp-ext-rail-item"
+                aria-current={isSelected ? "true" : undefined}
+                data-selected={isSelected || undefined}
+                data-unseen={(unread || extPendingCount > 0) || undefined}
+                title={extInfo.tooltip}
+                onClick={() => {
+                  setPartnerConfigMode(null);
+                  setChannelId(ch.id);
+                }}
+              >
+                <span
+                  className="pp-ext-rail-icon"
+                  data-platform={extInfo.platformKey}
+                  data-scope={extInfo.scopeKind}
+                  aria-hidden="true"
+                >
+                  <ExternalPlatformIcon
+                    platformKey={extInfo.platformKey}
+                    scopeKind={extInfo.scopeKind}
+                    iconUrl={extInfo.platformKey !== "external" ? connectorPlatformsByKey.get(extInfo.platformKey)?.iconDataUrl : undefined}
+                    size={16}
+                  />
+                  {unread && <span className="pp-ext-rail-unread-dot" />}
+                </span>
+                <span className="pp-ext-rail-copy">
+                  <span className="pp-ext-rail-top">
+                    <span className="pp-ext-rail-title">{extInfo.cleanTitle}</span>
+                    {timeLabel && <span className="pp-ext-rail-time">{timeLabel}</span>}
+                  </span>
+                  <span className="pp-ext-rail-sub">
+                    {extPendingCount > 0 ? (
+                      <>
+                        <span className="pp-task-rail-tag" data-tone="warn">
+                          {tr("{count} 待批", "{count} pending", { count: extPendingCount })}
+                        </span>
+                        <span className="pp-ext-rail-scope">{extInfo.channelScopeLabel}</span>
+                      </>
+                    ) : extChatRun ? (
+                      <>
+                        <span className="pp-conv-live-pill" data-kind="chat">
+                          <span className="pp-conv-live-dot" aria-hidden="true" />
+                          <span>{formatLiveChatPhaseLabel(extChatRun.phase)}</span>
+                        </span>
+                        <span className="pp-ext-rail-scope">{extInfo.channelScopeLabel}</span>
+                      </>
+                    ) : (
+                      <span className="pp-ext-rail-scope">
+                        {preview ? `${extInfo.channelScopeLabel} · ${preview}` : extInfo.channelScopeLabel}
+                      </span>
+                    )}
+                  </span>
+                </span>
+              </button>
+            );
+          };
+
+          const showExternalRailSearch = allExternalChannels.length > 5 || Boolean(convQuery);
+          const showExternalPlatformFilters = externalRailPartition.platformOptions.length > 1;
 
           const renderPartnersPage = (chat: ReactNode) => {
           if (!isConfigOpen && allExternalChannels.length === 0) return null;
@@ -9144,169 +9258,77 @@ export function AgentWorkspaceWindow({
                 <DeskListSidebarToggle
                   open={partnerListRail.open}
                   onToggle={togglePartnerListRail}
-                  label={tr("通道列表", "Channels")}
+                  label={tr("外部消息", "External Messages")}
                 />
               )}
               title={currentExternalHeaderBadge
                 ? currentExternalHeaderBadge.cleanTitle
-                : (currentChannel?.title ?? primaryAgent?.name ?? tr("外部通道", "External Channel"))}
-              badge={(primaryAgent && activePartnerExternalChannels.length > 1) ? (
-                <div className="pp-ext-switcher" ref={extSwitcherRef}>
-                  <button
-                    type="button"
-                    className="pp-ext-switcher-trigger"
-                    data-platform={currentExternalHeaderBadge?.platformKey}
-                    data-scope={currentExternalHeaderBadge?.scopeKind}
-                    aria-haspopup="menu"
-                    aria-expanded={extSwitcherOpen}
-                    onClick={() => setExtSwitcherOpen((v) => !v)}
-                  >
-                    {currentExternalHeaderBadge ? (
-                      <>
-                        <ExternalPlatformIcon
-                          platformKey={currentExternalHeaderBadge.platformKey}
-                          scopeKind={currentExternalHeaderBadge.scopeKind}
-                          iconUrl={currentExternalHeaderBadge.platformKey !== "external" ? connectorPlatformsByKey.get(currentExternalHeaderBadge.platformKey)?.iconDataUrl : undefined}
-                          size={13}
-                        />
-                        <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
-                      </>
-                    ) : (
-                      <span>{tr("{count} 个外部通道", "{count} external channels", { count: activePartnerExternalChannels.length })}</span>
-                    )}
-                    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="m3 4.5 3 3 3-3" />
-                    </svg>
-                  </button>
-                  {currentExternalHeaderBadge && (
-                    <span className="pp-phase-pill">{primaryAgent.name}</span>
-                  )}
-                  {extSwitcherOpen && (
-                    <div className="pp-ext-switcher-menu" role="menu" aria-label={tr("{name} 的外部通道", "External channels for {name}", { name: primaryAgent.name })}>
-                      {activePartnerExternalChannels.map((ch) => {
-                        const info = formatChannelExternalBadge(ch);
-                        const isCur = currentChannel?.id === ch.id;
-                        return (
-                          <button
-                            key={ch.id}
-                            type="button"
-                            role="menuitem"
-                            className="pp-ext-switcher-item"
-                            data-active={isCur || undefined}
-                            title={info.tooltip}
-                            onClick={() => {
-                              setExtSwitcherOpen(false);
-                              setPartnerConfigMode(null);
-                              setChannelId(ch.id);
-                            }}
-                          >
-                            <span className="pp-partner-ext-icon" data-platform={info.platformKey} data-scope={info.scopeKind} aria-hidden="true">
-                              <ExternalPlatformIcon
-                                platformKey={info.platformKey}
-                                scopeKind={info.scopeKind}
-                                iconUrl={info.platformKey !== "external" ? connectorPlatformsByKey.get(info.platformKey)?.iconDataUrl : undefined}
-                                size={14}
-                              />
-                            </span>
-                            <span className="pp-ext-switcher-item-copy">
-                              <span className="pp-ext-switcher-item-title">{info.cleanTitle}</span>
-                            </span>
-                            <span
-                              className="pp-conv-scope-tag"
-                              data-platform={info.platformKey}
-                              data-scope={info.scopeKind}
-                            >
-                              {info.channelScopeLabel}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              ) : currentExternalHeaderBadge ? (
-                <span className="pp-header-badge-group">
-                  <span
-                    className="pp-origin-pill"
-                    data-platform={currentExternalHeaderBadge.platformKey}
-                    data-scope={currentExternalHeaderBadge.scopeKind}
-                  >
-                    <ExternalPlatformIcon
-                      platformKey={currentExternalHeaderBadge.platformKey}
-                      scopeKind={currentExternalHeaderBadge.scopeKind}
-                      iconUrl={currentExternalHeaderBadge.platformKey !== "external" ? connectorPlatformsByKey.get(currentExternalHeaderBadge.platformKey)?.iconDataUrl : undefined}
-                      size={12}
-                    />
-                    <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
-                  </span>
-                  {primaryAgent && <span className="pp-phase-pill">{primaryAgent.name}</span>}
+                : (currentChannel?.title ?? tr("外部消息", "External Messages"))}
+              badge={currentExternalHeaderBadge ? (
+                <span
+                  className="pp-ext-header-origin"
+                  data-platform={currentExternalHeaderBadge.platformKey}
+                  data-scope={currentExternalHeaderBadge.scopeKind}
+                >
+                  <ExternalPlatformIcon
+                    platformKey={currentExternalHeaderBadge.platformKey}
+                    scopeKind={currentExternalHeaderBadge.scopeKind}
+                    iconUrl={currentExternalHeaderBadge.platformKey !== "external" ? connectorPlatformsByKey.get(currentExternalHeaderBadge.platformKey)?.iconDataUrl : undefined}
+                    size={12}
+                  />
+                  <span>{currentExternalHeaderBadge.channelScopeLabel}</span>
                 </span>
               ) : undefined}
               actions={(
                 <>
-                  {currentChannel && isExternalChannel(currentChannel) && (
+                  {chatShareSelectMode ? (
                     <Button
-                      variant="glass"
+                      variant="filled"
                       size="small"
-                      onClick={() => promoteExternalChannelToTask(currentChannel)}
+                      onClick={() => setChatShareSelectMode(false)}
                     >
-                      {tr("转为任务", "Promote to Task")}
+                      {tr("取消选择", "Cancel")}
                     </Button>
-                  )}
-                  {isTauri() && currentChannel && hasRuns && (
-                    <Tooltip
-                      content={chatShareSelectMode
-                        ? tr("退出多选模式", "Exit selection mode")
-                        : tr("在对话流中勾选内容并生成只读分享链接", "Select messages from this conversation to share")}
-                      placement="down"
-                      renderAnchor={(props) => (
+                  ) : (
+                    <>
+                      {currentChannel && isExternalChannel(currentChannel) && (
                         <Button
-                          {...props}
-                          variant={chatShareSelectMode ? "filled" : "glass"}
+                          variant="glass"
                           size="small"
-                          onClick={() => {
-                            if (chatShareSelectMode) {
-                              setChatShareSelectMode(false);
-                            } else {
-                              enterChatShareSelectMode();
-                            }
-                          }}
+                          onClick={() => promoteExternalChannelToTask(currentChannel)}
                         >
-                          {chatShareSelectMode ? tr("取消选择", "Cancel") : tr("分享对话", "Share")}
+                          {tr("转为任务", "Promote to Task")}
                         </Button>
                       )}
-                    />
-                  )}
-                  <div className="pp-header-more" ref={chatMenuRef}>
-                    <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
-                      <button
-                        {...props}
-                        type="button"
-                        className="pp-topbar-icon-btn"
-                        data-active={chatMenuOpen || undefined}
-                        aria-label={tr("更多操作", "More actions")}
-                        aria-haspopup="menu"
-                        aria-expanded={chatMenuOpen}
-                        onClick={() => setChatMenuOpen((open) => !open)}
-                      >
-                        <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                          <circle cx="8" cy="4.25" r="1.05" />
-                          <circle cx="8" cy="8" r="1.05" />
-                          <circle cx="8" cy="11.75" r="1.05" />
-                        </svg>
-                      </button>
-                    )} />
-                    {chatMenuOpen && (
-                      <div className="pp-header-menu" role="menu" aria-label={tr("对话操作", "Conversation actions")}>
-                        {primaryAgent && (
-                          <>
+                      <div className="pp-header-more" ref={chatMenuRef}>
+                        <Tooltip content={tr("更多操作", "More actions")} placement="down" renderAnchor={(props) => (
+                          <button
+                            {...props}
+                            type="button"
+                            className="pp-topbar-icon-btn"
+                            data-active={chatMenuOpen || undefined}
+                            aria-label={tr("更多操作", "More actions")}
+                            aria-haspopup="menu"
+                            aria-expanded={chatMenuOpen}
+                            onClick={() => setChatMenuOpen((open) => !open)}
+                          >
+                            <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+                              <circle cx="8" cy="4.25" r="1.05" />
+                              <circle cx="8" cy="8" r="1.05" />
+                              <circle cx="8" cy="11.75" r="1.05" />
+                            </svg>
+                          </button>
+                        )} />
+                        {chatMenuOpen && (
+                          <div className="pp-header-menu" role="menu" aria-label={tr("外部消息操作", "External message actions")}>
                             <button
                               type="button"
                               role="menuitem"
                               className="pp-header-menu-item"
                               onClick={() => {
                                 setChatMenuOpen(false);
-                                openPartnerConfig(primaryAgent.id, { initialSection: "general" });
+                                setSettingsPage("connections");
+                                setSection("settings");
                               }}
                             >
                               <span className="pp-header-menu-icon" aria-hidden="true">
@@ -9320,76 +9342,62 @@ export function AgentWorkspaceWindow({
                                 </svg>
                               </span>
                               <span className="pp-header-menu-copy">
-                                <span className="pp-header-menu-title">{tr("伙伴配置", "Partner Settings")}</span>
-                                <span className="pp-header-menu-sub">{tr("引擎、形象、技能与外部连接", "Runtime, appearance, skills & connections")}</span>
+                                <span className="pp-header-menu-title">{tr("外部连接设置", "Connection Settings")}</span>
+                                <span className="pp-header-menu-sub">{tr("管理已接入平台、机器人与外发策略", "Manage connected platforms, bots & outbound policy")}</span>
                               </span>
                             </button>
+                            {isTauri() && currentChannel && hasRuns && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                className="pp-header-menu-item"
+                                onClick={() => {
+                                  setChatMenuOpen(false);
+                                  enterChatShareSelectMode();
+                                }}
+                              >
+                                <span className="pp-header-menu-icon" aria-hidden="true">
+                                  <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M8 2.5v7.2" />
+                                    <path d="m5.2 5.3 2.8-2.8 2.8 2.8" />
+                                    <path d="M3.2 9.5v2.8a1.2 1.2 0 0 0 1.2 1.2h7.2a1.2 1.2 0 0 0 1.2-1.2V9.5" />
+                                  </svg>
+                                </span>
+                                <span className="pp-header-menu-copy">
+                                  <span className="pp-header-menu-title">{tr("分享记录", "Share Thread")}</span>
+                                  <span className="pp-header-menu-sub">{tr("勾选消息并生成只读分享链接", "Select messages to create a read-only share link")}</span>
+                                </span>
+                              </button>
+                            )}
+                            <div className="pp-header-menu-sep" role="separator" />
                             <button
                               type="button"
                               role="menuitem"
                               className="pp-header-menu-item"
+                              disabled={!canRestart}
                               onClick={() => {
                                 setChatMenuOpen(false);
-                                setWorkspaceSidebarTab("memory");
-                                setDocSidebarVisible(true);
+                                void handleRestartChannel();
                               }}
                             >
                               <span className="pp-header-menu-icon" aria-hidden="true">
                                 <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M5.5 3.2a2.5 2.5 0 0 0-2.5 2.5c0 .7.3 1.3.7 1.8-.5.5-.7 1.1-.7 1.8a2.5 2.5 0 0 0 2.5 2.5h.5v1h1.5v-9.6H5.5Z" />
-                                  <path d="M10.5 3.2a2.5 2.5 0 0 1 2.5 2.5c0 .7-.3 1.3-.7 1.8.5.5.7 1.1.7 1.8a2.5 2.5 0 0 1-2.5 2.5H10v1H8.5v-9.6h2Z" />
+                                  <path d="M2.8 8a5.2 5.2 0 1 0 1.4-3.55L2.8 5.8" />
+                                  <path d="M2.8 2.8v3h3" />
                                 </svg>
                               </span>
                               <span className="pp-header-menu-copy">
-                                <span className="pp-header-menu-title">{tr("TA 记住的事", "Partner Memory")}</span>
-                                <span className="pp-header-menu-sub">{tr("查看、编辑或忘掉长期记忆", "View, edit, or forget long-term memories")}</span>
+                                <span className="pp-header-menu-title">{tr("清空本地上下文", "Clear Local Context")}</span>
+                                <span className="pp-header-menu-sub">{tr("保留同步记录，重新开始本地上下文", "Reset local context while keeping synced messages")}</span>
                               </span>
+                              <span className="pp-header-menu-kbd">/new</span>
                             </button>
-                            <div className="pp-header-menu-sep" role="separator" />
-                          </>
+                          </div>
                         )}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          className="pp-header-menu-item"
-                          disabled={!canRestart}
-                          onClick={() => {
-                            setChatMenuOpen(false);
-                            void handleRestartChannel();
-                          }}
-                        >
-                          <span className="pp-header-menu-icon" aria-hidden="true">
-                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M2.8 8a5.2 5.2 0 1 0 1.4-3.55L2.8 5.8" />
-                              <path d="M2.8 2.8v3h3" />
-                            </svg>
-                          </span>
-                          <span className="pp-header-menu-copy">
-                            <span className="pp-header-menu-title">{tr("重新开始", "Start Fresh")}</span>
-                            <span className="pp-header-menu-sub">{tr("清空上下文，保留历史记录", "Clear context while keeping chat history")}</span>
-                          </span>
-                          <span className="pp-header-menu-kbd">/new</span>
-                        </button>
                       </div>
-                    )}
-                  </div>
+                    </>
+                  )}
                 </>
-              )}
-              sidePane={{
-                open: docSidebarOpen,
-                width: chatPaneLayout.rightWidth,
-                fullscreen: workspaceSidebarFullscreen,
-                resizing: workspaceSidebarResizing,
-                onSlotChange: setWsHeaderSlotEl,
-              }}
-              pinnedActions={(
-                <ConversationSidebarToggle
-                  open={docSidebarOpen}
-                  attentionDot={partnerBrowserExt.hasAwaitingTakeover}
-                  ariaLabelOpen={tr("打开工作区侧栏", "Open workspace sidebar")}
-                  ariaLabelClose={tr("收起工作区侧栏", "Close workspace sidebar")}
-                  onToggle={() => setDocSidebarVisible(!docSidebarOpen)}
-                />
               )}
             />
             )}
@@ -9398,9 +9406,6 @@ export function AgentWorkspaceWindow({
               className="pp-chat-layout"
               data-config-open={isConfigOpen || undefined}
               data-show-categories={(isConfigOpen && partnerCategories.open) || undefined}
-              data-doc-open={(docSidebarOpen && !isConfigOpen) || undefined}
-              data-ws-fullscreen={(docSidebarOpen && !isConfigOpen && workspaceSidebarFullscreen) || undefined}
-              style={{ "--pp-ws-sidebar-width": `${chatPaneLayout.rightWidth}px` } as CSSProperties}
             >
               {isConfigOpen ? (
                 <PartnerSettingsView
@@ -9464,341 +9469,160 @@ export function AgentWorkspaceWindow({
                 />
               ) : (
               <>
-              {/* Resizable Collapsible External Channels Rail (strictly ext:* channels) */}
+              {/* Flat External Messages Rail (lives conceptually inside Tasks) */}
               <DeskListSidebar
                 open={partnerListRail.open}
                 width={chatPaneLayout.leftWidth}
-                minWidth={200}
+                minWidth={210}
                 maxWidth={chatPaneLayout.maxLeft}
                 resizing={partnerListRail.resizing}
                 onResizeWidth={partnerListRail.setWidth}
                 onResetWidth={partnerListRail.resetWidth}
                 onResizingChange={handlePartnerRailResizingChange}
                 onRequestClose={() => partnerListRail.setOpen(false)}
-                ariaLabel={tr("外部通道列表", "External Channels")}
+                ariaLabel={tr("外部消息列表", "External Messages")}
                 header={(
-                  <label className="pp-chat-search">
-                    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
-                      <circle cx="7.2" cy="7.2" r="4.6" />
-                      <path d="m10.7 10.7 2.8 2.8" />
-                    </svg>
-                    <input
-                      ref={convSearchRef}
-                      type="text"
-                      value={convQuery}
-                      aria-label={tr("搜索外部通道", "Search external channels")}
-                      placeholder={tr("搜索通道 ({shortcut}K)", "Search channels ({shortcut}K)", { shortcut: macShortcut })}
-                      onChange={(e) => setConvQuery(e.target.value)}
-                    />
-                    {convQuery && (
-                      <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
-                        <button {...props} type="button" className="pp-chat-search-clear" aria-label={tr("清空搜索", "Clear search")}
-                          onClick={() => setConvQuery("")}>
-                          ×
+                  <div className="pp-ext-rail-header">
+                    <div className="pp-ext-rail-nav-row">
+                      <button
+                        type="button"
+                        className="pp-ext-rail-back-btn"
+                        onClick={() => setSection("tasks")}
+                      >
+                        <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <path d="M9.8 3.6 5.4 8l4.4 4.4" />
+                        </svg>
+                        <span>{tr("任务", "Tasks")}</span>
+                      </button>
+                      <span className="pp-ext-rail-heading">{tr("外部消息", "External")}</span>
+                      <Tooltip content={tr("外部连接设置", "Connection Settings")} placement="down" renderAnchor={(props) => (
+                        <button
+                          {...props}
+                          type="button"
+                          className="pp-task-rail-filter-trigger"
+                          aria-label={tr("外部连接设置", "Connection Settings")}
+                          onClick={() => {
+                            setSettingsPage("connections");
+                            setSection("settings");
+                          }}
+                        >
+                          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+                            <circle cx="12" cy="12" r="3" />
+                          </svg>
                         </button>
                       )} />
-                    )}
-                  </label>
-                )}
-                footer={(activeMatterCount > 0 || tasksNavBadge.total > 0) ? (
-                  <button
-                    type="button"
-                    className="pp-rail-matter-btn"
-                    onClick={() => {
-                      setXrayMatterId(null);
-                      setSelectedTaskId(null);
-                      setTaskWorkbenchView("my_turn");
-                      setTasksRailRevealSeq((n) => n + 1);
-                      setSection("tasks");
-                    }}
-                  >
-                    <span
-                      className="pp-dot"
-                      data-state={tasksNavBadge.hasUrgent ? "warn" : tasksNavBadge.total > 0 ? "ready" : "busy"}
-                    />
-                    <span className="pp-rail-matter-text">
-                      {tasksNavBadge.total > 0
-                        ? formatTasksAttentionCounts(tasksNavBadge, true)
-                        : tr("{active} 项任务推进中", "{active} tasks in progress", { active: activeMatterCount })}
-                    </span>
-                    <span className="pp-mono">→</span>
-                  </button>
-                ) : undefined}
-              >
-                  <div className="pp-conv-group">
-                    <div className="pp-rail-group-head">
-                      <span>{tr("外部消息通道", "External Channels")}</span>
                     </div>
-                    {partnersWithExternalChannels.length === 0 && unassignedExternalChannels.length === 0 ? (
-                      <div className="pp-empty-note" style={{ padding: "12px 8px" }}>
-                        {normalizedQuery
-                          ? tr("未找到匹配的外部通道", "No matching external channels")
-                          : tr("尚未接入外部消息通道", "No external channels connected")}
-                      </div>
-                    ) : partnersWithExternalChannels.length > 0 ? (
-                      <div className="pp-partner-list">
-                        {partnersWithExternalChannels.map((ag) => {
-                          const p = providersById.get(ag.runtimeProviderId);
-                          const agentExts = externalChannelsByAgentId.get(ag.id) ?? [];
-                          const hasSelectedExt = agentExts.some((ch) => !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id));
-                          const isExtExpanded = isPartnerExternalListExpanded({
-                            extCount: agentExts.length,
-                            hasSelectedExt,
-                            hasSearchQuery: Boolean(normalizedQuery),
-                            userExpanded: expandedExtPartners[ag.id] ?? true,
-                          });
-                          const extPlatSummary = [...new Set(agentExts.map((ch) =>
-                            formatChannelExternalBadge(ch).platformLabel,
-                          ))].join(" / ");
-                          const collapsedExtPendingCount = !isExtExpanded
-                            ? agentExts.reduce((sum, ch) => sum + (pendingChatApprovalsByChannel.get(ch.id) ?? 0), 0)
-                            : 0;
-                          const collapsedExtIds = !isExtExpanded ? agentExts.map((ch) => ch.id) : [];
-                          const rowLive = resolvePartnerRowLiveStatus({
-                            agentId: ag.id,
-                            collapsedExternalChannelIds: collapsedExtIds,
-                            liveRuns: effectiveLiveRuns,
-                            activeAsyncCommands: effectiveActiveAsyncCommands,
-                            fallbackActiveCount: effectiveActiveRunCounts.byAgent[ag.id] ?? 0,
-                            pendingApprovalCount: collapsedExtPendingCount,
-                          });
-                          const dotState: "busy" | "ready" | "offline" = rowLive.isBusy ? "busy" : p?.available ? "ready" : "offline";
-                          const togglePartnerExts = () => {
-                            setExpandedExtPartners((prev) => ({
-                              ...prev,
-                              [ag.id]: !isExtExpanded,
-                            }));
-                          };
-                          return (
-                            <div
-                              key={ag.id}
-                              className="pp-partner-tree-item"
-                            >
-                              <div
-                                className="pp-conv-row-wrap"
-                                data-has-ext-toggle={isExtExpanded ? "expanded" : "collapsed"}
-                              >
-                                <button
-                                  type="button"
-                                  className="pp-conv-row"
-                                  aria-expanded={isExtExpanded}
-                                  onClick={togglePartnerExts}
-                                >
-                                  <PartnerAvatar
-                                    agent={ag}
-                                    size="sm"
-                                    animated={rowLive.isBusy}
-                                    scene={rowLive.avatarScene}
-                                    dotState={dotState}
-                                  />
-                                  <span className="pp-conv-copy">
-                                    <span className="pp-conv-top">
-                                      <span className="pp-conv-name">{ag.name}</span>
-                                      {rowLive.badgeKind === "approval" ? (
-                                        <span
-                                          className="pp-conv-approval-pill"
-                                          title={tr("{count} 项待审批", "{count} pending approvals", { count: collapsedExtPendingCount })}
-                                        >
-                                          {rowLive.badgeLabel}
-                                        </span>
-                                      ) : null}
-                                    </span>
-                                    <span className="pp-conv-sub">
-                                      {extPlatSummary || tr("外部通道", "External channels")}
-                                    </span>
-                                  </span>
-                                </button>
-                                <Tooltip
-                                  className="pp-partner-ext-toggle-anchor"
-                                  content={isExtExpanded
-                                    ? tr("收起 {name} 的 {count} 个{platforms}会话", "Collapse {count} {platforms} sessions for {name}", { name: ag.name, count: agentExts.length, platforms: extPlatSummary })
-                                    : tr("展开 {name} 的 {count} 个{platforms}会话", "Expand {count} {platforms} sessions for {name}", { name: ag.name, count: agentExts.length, platforms: extPlatSummary })}
-                                  placement="down"
-                                  renderAnchor={(props) => (
-                                    <button
-                                      {...props}
-                                      type="button"
-                                      className="pp-partner-ext-toggle"
-                                      data-expanded={isExtExpanded || undefined}
-                                      aria-label={isExtExpanded
-                                        ? tr("收起 {name} 的外部会话", "Collapse external sessions for {name}", { name: ag.name })
-                                        : tr("展开 {name} 的外部会话", "Expand external sessions for {name}", { name: ag.name })}
-                                      aria-expanded={isExtExpanded}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        togglePartnerExts();
-                                      }}
-                                    >
-                                      <span className="pp-partner-ext-count">{agentExts.length}</span>
-                                      <svg width="10" height="10" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                                        <path d="m3 4.5 3 3 3-3" />
-                                      </svg>
-                                    </button>
-                                  )}
-                                />
-                              </div>
 
-                              {isExtExpanded && (
-                                <div className="pp-partner-ext-list" role="group" aria-label={tr("{name} 的外部平台对话", "External platform conversations for {name}", { name: ag.name })}>
-                                  {agentExts.map((ch) => {
-                                    const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
-                                    const extInfo = formatChannelExternalBadge(ch);
-                                    const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
-                                    const extChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
-                                    return (
-                                      <button
-                                        key={ch.id}
-                                        type="button"
-                                        className="pp-partner-ext-row"
-                                        aria-current={isSelected ? "true" : undefined}
-                                        title={extInfo.tooltip}
-                                        onClick={() => {
-                                          setPartnerConfigMode(null);
-                                          setChannelId(ch.id);
-                                        }}
-                                      >
-                                        <span
-                                          className="pp-partner-ext-icon"
-                                          data-platform={extInfo.platformKey}
-                                          data-scope={extInfo.scopeKind}
-                                          aria-hidden="true"
-                                        >
-                                          <ExternalPlatformIcon
-                                            platformKey={extInfo.platformKey}
-                                            scopeKind={extInfo.scopeKind}
-                                            iconUrl={extInfo.platformKey !== "external" ? connectorPlatformsByKey.get(extInfo.platformKey)?.iconDataUrl : undefined}
-                                            size={14}
-                                          />
-                                        </span>
-                                        <span className="pp-partner-ext-title">{extInfo.cleanTitle}</span>
-                                        {extPendingCount > 0 ? (
-                                          <span className="pp-conv-approval-pill" title={tr("{count} 项待审批", "{count} pending approvals", { count: extPendingCount })}>
-                                            {tr("{count} 待批", "{count} pending", { count: extPendingCount })}
-                                          </span>
-                                        ) : extChatRun ? (
-                                          <span className="pp-conv-live-pill" data-kind="chat">
-                                            <span className="pp-conv-live-dot" aria-hidden="true" />
-                                            <span>{formatLiveChatPhaseLabel(extChatRun.phase)}</span>
-                                          </span>
-                                        ) : (
-                                          <span
-                                            className="pp-conv-scope-tag"
-                                            data-platform={extInfo.platformKey}
-                                            data-scope={extInfo.scopeKind}
-                                          >
-                                            {extInfo.channelScopeLabel}
-                                          </span>
-                                        )}
-                                      </button>
-                                    );
-                                  })}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ) : null}
-                  </div>
-
-                  {unassignedExternalChannels.length > 0 && (
-                    <div className="pp-conv-group">
-                      <div className="pp-rail-group-head">
-                        <span>{tr("其他外部通道", "Other External Channels")}</span>
-                      </div>
-                      {unassignedExternalChannels.map((ch) => {
-                        const isSelected = !isConfigOpen && isExternalChannelSelected(currentChannel, ch.id);
-                        const extInfo = formatChannelExternalBadge(ch);
-                        const extPendingCount = pendingChatApprovalsByChannel.get(ch.id) ?? 0;
-                        const extChatRun = resolveChannelLiveChatRun(ch.id, effectiveLiveRuns);
-                        return (
-                          <div key={ch.id} className="pp-conv-row-wrap">
-                            <button
-                              type="button"
-                              className="pp-conv-row"
-                              aria-current={isSelected ? "true" : undefined}
-                              title={extInfo.tooltip}
-                              onClick={() => {
-                                setPartnerConfigMode(null);
-                                setChannelId(ch.id);
-                              }}
-                            >
-                              <span className="pp-conv-avatar" data-size="sm" aria-hidden="true">
-                                <ExternalPlatformIcon
-                                  platformKey={extInfo.platformKey}
-                                  scopeKind={extInfo.scopeKind}
-                                  iconUrl={extInfo.platformKey !== "external" ? connectorPlatformsByKey.get(extInfo.platformKey)?.iconDataUrl : undefined}
-                                  size={16}
-                                />
-                              </span>
-                              <span className="pp-conv-copy">
-                                <span className="pp-conv-top">
-                                  <span className="pp-conv-name">{extInfo.cleanTitle}</span>
-                                  {extPendingCount > 0 ? (
-                                    <span className="pp-conv-approval-pill" title={tr("{count} 项待审批", "{count} pending approvals", { count: extPendingCount })}>
-                                      {tr("{count} 待批", "{count} pending", { count: extPendingCount })}
-                                    </span>
-                                  ) : extChatRun ? (
-                                    <span className="pp-conv-live-pill" data-kind="chat">
-                                      <span className="pp-conv-live-dot" aria-hidden="true" />
-                                      <span>{formatLiveChatPhaseLabel(extChatRun.phase)}</span>
-                                    </span>
-                                  ) : (
-                                    <span
-                                      className="pp-conv-scope-tag"
-                                      data-platform={extInfo.platformKey}
-                                      data-scope={extInfo.scopeKind}
-                                    >
-                                      {extInfo.channelScopeLabel}
-                                    </span>
-                                  )}
-                                </span>
-                                <span className="pp-conv-sub">{extInfo.channelScopeLabel}</span>
-                              </span>
+                    {showExternalRailSearch && (
+                      <label className="pp-chat-search">
+                        <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" aria-hidden="true">
+                          <circle cx="7.2" cy="7.2" r="4.6" />
+                          <path d="m10.7 10.7 2.8 2.8" />
+                        </svg>
+                        <input
+                          ref={convSearchRef}
+                          type="text"
+                          value={convQuery}
+                          aria-label={tr("搜索外部消息", "Search external messages")}
+                          placeholder={tr("搜索外部会话…", "Search external chats…")}
+                          onChange={(e) => setConvQuery(e.target.value)}
+                        />
+                        {convQuery && (
+                          <Tooltip content={tr("清空搜索", "Clear search")} placement="down" renderAnchor={(props) => (
+                            <button {...props} type="button" className="pp-chat-search-clear" aria-label={tr("清空搜索", "Clear search")}
+                              onClick={() => setConvQuery("")}>
+                              ×
                             </button>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
+                          )} />
+                        )}
+                      </label>
+                    )}
+
+                    {showExternalPlatformFilters && (
+                      <div className="pp-ext-rail-platforms" role="tablist" aria-label={tr("按平台筛选", "Filter by platform")}>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={extPlatformFilter === "all"}
+                          className="pp-ext-rail-platform-chip"
+                          data-active={extPlatformFilter === "all" || undefined}
+                          onClick={() => setExtPlatformFilter("all")}
+                        >
+                          {tr("全部", "All")}
+                        </button>
+                        {externalRailPartition.platformOptions.map((opt) => (
+                          <button
+                            key={opt.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={extPlatformFilter === opt.key}
+                            className="pp-ext-rail-platform-chip"
+                            data-active={extPlatformFilter === opt.key || undefined}
+                            onClick={() => setExtPlatformFilter(opt.key)}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              >
+                {externalRailPartition.totalCount === 0 ? (
+                  <div className="pp-task-rail-empty">
+                    <span>
+                      {normalizedQuery || extPlatformFilter !== "all"
+                        ? tr("没有匹配的外部会话", "No matching external chats")
+                        : tr("暂无外部消息", "No external messages")}
+                    </span>
+                    {(normalizedQuery || extPlatformFilter !== "all") && (
+                      <button
+                        type="button"
+                        className="pp-text-link"
+                        onClick={() => {
+                          setConvQuery("");
+                          setExtPlatformFilter("all");
+                        }}
+                      >
+                        {tr("清空筛选", "Clear filters")}
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="pp-task-rail-groups">
+                    {externalRailPartition.attentionChannels.length > 0 && (
+                      <div className="pp-rail-group">
+                        <DeskRailSectionHeader
+                          title={tr("待处理", "Needs Attention")}
+                          count={externalRailPartition.attentionChannels.length}
+                        />
+                        <div className="pp-ext-rail-list">
+                          {externalRailPartition.attentionChannels.map(renderExternalRailRow)}
+                        </div>
+                      </div>
+                    )}
+                    {externalRailPartition.regularChannels.length > 0 && (
+                      <div
+                        className="pp-rail-group"
+                        data-separated={externalRailPartition.attentionChannels.length > 0 || undefined}
+                      >
+                        {externalRailPartition.attentionChannels.length > 0 && (
+                          <DeskRailSectionHeader
+                            title={tr("全部会话", "All Chats")}
+                            count={externalRailPartition.regularChannels.length}
+                          />
+                        )}
+                        <div className="pp-ext-rail-list">
+                          {externalRailPartition.regularChannels.map(renderExternalRailRow)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
               </DeskListSidebar>
 
               {chat}
-
-              <ConversationSidebarDrawer
-                open={docSidebarOpen}
-                fullscreen={workspaceSidebarFullscreen}
-                resizing={workspaceSidebarResizing}
-              >
-                <ConversationSidebar
-                  open={docSidebarOpen}
-                  contextLabel={primaryAgent?.name ?? currentChannel?.title ?? tr("工作区", "Workspace")}
-                  extensions={partnerSidebarExtensions}
-                  onWorkbenchSourceChange={setPartnerPanel}
-                  activeExtensionId={workspaceSidebarTab}
-                  onActiveExtensionChange={setWorkspaceSidebarTab}
-                  tabGroup={partnerSidebarTabGroup}
-                  onSelectTab={(tabId) => commitPartnerSidebarTabGroup((prev) => activateSidebarTab(prev, tabId))}
-                  onNewTab={handlePartnerSidebarNewTab}
-                  onCloseTab={handlePartnerSidebarCloseTab}
-                  onOpenExtensionInTab={(extId) => {
-                    setWorkspaceSidebarTab(extId);
-                    setDocSidebarVisible(true);
-                  }}
-                  onOpenUrlInTab={(url) => openPartnerPluginUrl(url)}
-                  launcherRecommendations={partnerLauncherRecommendations}
-                  launcherFocusNonce={partnerLauncherFocusNonce}
-                  headerSlot={wsHeaderSlotEl}
-                  width={chatPaneLayout.rightWidth}
-                  minWidth={280}
-                  maxWidth={chatPaneLayout.maxRight}
-                  onWidthChange={updateWorkspaceSidebarWidth}
-                  onResizingChange={handleWorkspaceSidebarResizingChange}
-                  onResetWidth={() => updateWorkspaceSidebarWidth(360)}
-                  fullscreen={workspaceSidebarFullscreen}
-                  onToggleFullscreen={() => setWorkspaceSidebarFullscreen((v) => !v)}
-                />
-              </ConversationSidebarDrawer>
               </>
               )}
             </div>
@@ -9806,93 +9630,100 @@ export function AgentWorkspaceWindow({
           );
           };
 
-          const chat = isConfigOpen ? null : (
-              <div className="pp-chat-main agent-view" ref={embedded ? toolChatRef : chatMainRef}
-                data-compact-stream={isCompactChatStream || undefined}>
-
-              <ChatConversationStage
-                partner={stagePartner}
-                channelId={stageChannelId}
-                hasRuns={hasRuns}
-                railOrderIndex={stageRailOrderIndex}
-                scene={liveChatScene}
-                whisper={dotWhisper}
-                gazeContainerRef={chatMainRef}
-                onPetTap={handleDotPartnerPoke}
-                onPetDoubleClick={stagePartner ? () => {
-                  openPartnerConfig(stagePartner.id, { initialSection: "appearance" });
-                } : undefined}
-                title={stagePartner ? tr("点击与 {name} 互动 · 双击自定义形象", "Click to interact with {name} · Double-click to customize avatar", { name: stagePartner.name }) : undefined}
+          const isExternalReader = !embedded && !isConfigOpen;
+          const renderChatHistoryStream = (renderHeroCompanion?: () => ReactNode) => (
+            <>
+              <div
+                className="agent-history"
+                ref={chatScroll.streamRef}
+                role="region"
+                aria-label={tr("对话记录", "Conversation history")}
+                tabIndex={0}
+                onScroll={chatScroll.handleScroll}
               >
-                {({ renderHeroCompanion }) => (
-                  <>
-                    <div
-                      className="agent-history"
-                      ref={chatScroll.streamRef}
-                      role="region"
-                      aria-label={tr("对话记录", "Conversation history")}
-                      tabIndex={0}
-                      onScroll={chatScroll.handleScroll}
-                    >
-                      <div
-                        ref={chatScroll.contentRef}
-                        key={hasRuns ? `runs-${stageChannelId}` : "empty-stage"}
-                        className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
-                      >
-                        {cloudConversationPages && !awaitingChatHistory && <ConversationHistoryTop
-                          key={stageChannelId}
-                          scroll={chatScroll}
-                          loadEarlier={chatPage?.hasEarlier ? loadEarlierTurns : undefined}
-                          historyLimited={chatPage?.historyLimited}
-                        />}
-                        {awaitingChatHistory ? (
-                          error && error === bundleErrorRef.current ? (
-                            <div className="agent-empty">
-                              <p>{tr("无法读取对话记录。", "Could not load conversation history.")}</p>
-                              <Button variant="glass" onClick={() => { void loadBundle(channelId); }}>
-                                {tr("重试", "Retry")}
-                              </Button>
+                <div
+                  ref={chatScroll.contentRef}
+                  key={hasRuns ? `runs-${stageChannelId}` : "empty-stage"}
+                  className={`agent-history-inner${hasRuns ? " pp-conv-stream-enter" : ""}`}
+                >
+                  {cloudConversationPages && !awaitingChatHistory && <ConversationHistoryTop
+                    key={stageChannelId}
+                    scroll={chatScroll}
+                    loadEarlier={chatPage?.hasEarlier ? loadEarlierTurns : undefined}
+                    historyLimited={chatPage?.historyLimited}
+                  />}
+                  {awaitingChatHistory ? (
+                    error && error === bundleErrorRef.current ? (
+                      <div className="agent-empty">
+                        <p>{tr("无法读取对话记录。", "Could not load conversation history.")}</p>
+                        <Button variant="glass" onClick={() => { void loadBundle(channelId); }}>
+                          {tr("重试", "Retry")}
+                        </Button>
+                      </div>
+                    ) : <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
+                  ) : !bundle && !error ? (
+                    <AgentLoading variant="minimal" label={tr("正在连接工作区…", "Connecting to workspace…")} />
+                  ) : !hasRuns ? (
+                    isExternalReader ? (
+                      <div className="agent-empty pp-ext-reader-empty">
+                        <div className="pp-ext-reader-empty-icon" aria-hidden="true">
+                          <ExternalPlatformIcon
+                            platformKey={currentExternalHeaderBadge?.platformKey ?? "external"}
+                            scopeKind={currentExternalHeaderBadge?.scopeKind ?? "dm"}
+                            iconUrl={currentExternalHeaderBadge && currentExternalHeaderBadge.platformKey !== "external"
+                              ? connectorPlatformsByKey.get(currentExternalHeaderBadge.platformKey)?.iconDataUrl
+                              : undefined}
+                            size={24}
+                          />
+                        </div>
+                        <div key={stageChannelId} className="pp-empty-copy-enter">
+                          <h2>{currentExternalHeaderBadge?.cleanTitle ?? stageChannel?.title ?? tr("外部消息", "External Messages")}</h2>
+                          <p>
+                            {tr(
+                              "暂无同步记录。外部平台收到新消息后会自动汇总显示在这里。",
+                              "No synced messages yet. New messages from this external chat will appear here automatically.",
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="agent-empty">
+                        {renderHeroCompanion?.()}
+                        <div key={stageChannelId} className="pp-empty-copy-enter">
+                          <h2>
+                            {stageChannel && isTopicChannel(stageChannel)
+                              ? stageChannel.title
+                              : (stagePrimaryAgent?.name ? tr("与 {name} 对话", "Chat with {name}", { name: stagePrimaryAgent.name }) : (stageChannel?.title ?? tr("你好，有什么可以帮你？", "Hi, how can I help?")))}
+                          </h2>
+                          {showFirstChatStarters ? (
+                            <FirstChatStarters
+                              onPrefill={prefillChatPrompt}
+                              onCreateMicroTool={(brief) => openNewMicroToolTask({ brief })}
+                              onCreateProject={() => setProjectModal({ mode: "create" })}
+                              onCreateTask={(initialText) => openNewTaskModal(stagePrimaryAgent?.id, initialText)}
+                              onStartTour={startWorkspaceTour}
+                              onOpenDesktopGuide={() => {
+                                setGuideInitialStep("flash_launcher");
+                                setGuideModalTab("quickstart");
+                              }}
+                            />
+                          ) : <>
+                            <p>
+                              {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
+                            </p>
+                            <div className="pp-starter-chips">
+                              {starterPrompts.map((prompt) => (
+                                <button key={prompt} type="button" className="pp-starter-chip"
+                                  onClick={() => prefillChatPrompt(prompt)}>
+                                  {prompt}
+                                </button>
+                              ))}
                             </div>
-                          ) : <AgentLoading label={tr("正在读取对话记录…", "Loading conversation history…")} />
-                        ) : !bundle && !error ? (
-                          <AgentLoading variant="minimal" label={tr("正在连接工作区…", "Connecting to workspace…")} />
-                        ) : !hasRuns ? (
-                          <div className="agent-empty">
-                            {renderHeroCompanion()}
-                            <div key={stageChannelId} className="pp-empty-copy-enter">
-                              <h2>
-                                {stageChannel && isTopicChannel(stageChannel)
-                                  ? stageChannel.title
-                                  : (stagePrimaryAgent?.name ? tr("与 {name} 对话", "Chat with {name}", { name: stagePrimaryAgent.name }) : (stageChannel?.title ?? tr("你好，有什么可以帮你？", "Hi, how can I help?")))}
-                              </h2>
-                              {showFirstChatStarters ? (
-                                <FirstChatStarters
-                                  onPrefill={prefillChatPrompt}
-                                  onCreateMicroTool={(brief) => openNewMicroToolTask({ brief })}
-                                  onCreateProject={() => setProjectModal({ mode: "create" })}
-                                  onCreateTask={(initialText) => openNewTaskModal(stagePrimaryAgent?.id, initialText)}
-                                  onStartTour={startWorkspaceTour}
-                                  onOpenDesktopGuide={() => {
-                                    setGuideInitialStep("flash_launcher");
-                                    setGuideModalTab("quickstart");
-                                  }}
-                                />
-                              ) : <>
-                                <p>
-                                  {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
-                                </p>
-                                <div className="pp-starter-chips">
-                                  {starterPrompts.map((prompt) => (
-                                    <button key={prompt} type="button" className="pp-starter-chip"
-                                      onClick={() => prefillChatPrompt(prompt)}>
-                                      {prompt}
-                                    </button>
-                                  ))}
-                                </div>
-                              </>}
-                            </div>
-                          </div>
-                        ) : (
+                          </>}
+                        </div>
+                      </div>
+                    )
+                  ) : (
                       <MatterReplyInteractionProvider
                         busy={sending || Boolean(runningRun) || restarting}
                         onSendPrompt={(prompt) => {
@@ -10029,7 +9860,7 @@ export function AgentWorkspaceWindow({
                             onPreviewToolImage={setChatPreviewToolImage}
                             onOpenDocumentInSidebar={embedded && toolChatId
                               ? doc => openChannelTarget({ channelId: toolChatId, documentId: doc.id }) : openDocumentInSidebar}
-                            onOpenMatterInSidebar={directPartnerChat ? openMatterXray : openMatterInSidebar}
+                            onOpenMatterInSidebar={isExternalReader || directPartnerChat ? openMatterXray : openMatterInSidebar}
                             onRequestExternalSend={handleRequestExternalSend}
                             shareSelect={chatShareSelectProp}
                           />
@@ -10105,64 +9936,92 @@ export function AgentWorkspaceWindow({
                     {!awaitingChatHistory && chatScroll.showLatest && hasRuns && (
                       <ScrollToBottomButton onClick={() => chatScroll.scrollToBottom("smooth")} />
                     )}
-                  </>
-                )}
-              </ChatConversationStage>
+            </>
+          );
 
-              {currentExternalHeaderBadge && (
-                <div className="pp-ext-channel-banner-wrap">
-                  <div className="pp-ext-channel-banner" role="status">
-                    <span className="pp-ext-channel-banner-copy">
-                      <ExternalOriginGlyph scopeKind={currentExternalHeaderBadge.scopeKind} />
-                      <span className="pp-ext-channel-banner-text">
-                        {tr("仅本地续聊，不会发回{platform}", "Local follow-up only — won't post back to {platform}", { platform: currentExternalHeaderBadge.platformLabel })}
-                      </span>
-                      <Tooltip
-                        placement="up"
-                        delay="instant"
-                        className="pp-ext-channel-banner-tip"
-                        content={tr("当前正在查看「{platform}{scope} · {title}」同步记录；在此发送仅在 Keyline 本地续聊，不会直接发回{platform}。", "Viewing synced history from \"{platform}{scope} · {title}\". Messages sent here stay local in Keyline and won't be posted back to {platform}.", {
-                          platform: currentExternalHeaderBadge.platformLabel,
-                          scope: currentExternalHeaderBadge.scopeTag,
-                          title: currentExternalHeaderBadge.cleanTitle,
-                        })}
-                        renderAnchor={(props) => (
-                          <button
-                            {...props}
-                            type="button"
-                            className="pp-ext-channel-banner-tip-btn"
-                            aria-label={tr("查看外部会话说明", "View external session details")}
-                          >
-                            <svg
-                              width="13"
-                              height="13"
-                              viewBox="0 0 16 16"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="1.4"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              aria-hidden="true"
-                            >
-                              <circle cx="8" cy="8" r="6.1" />
-                              <path d="M8 7.3v3.5" />
-                              <circle cx="8" cy="5.1" r="0.65" fill="currentColor" stroke="none" />
-                            </svg>
-                          </button>
-                        )}
-                      />
-                    </span>
-                    {currentChannel && isExternalChannel(currentChannel) && (
-                      <button
-                        type="button"
-                        className="pp-text-link pp-ext-channel-banner-btn"
-                        onClick={() => promoteExternalChannelToTask(currentChannel)}
-                      >
-                        {tr("转为任务", "Promote to Task")}
-                      </button>
-                    )}
-                  </div>
+          const renderChatComposer = () => (
+            <IsolatedAgentComposer
+              composer={composerRef}
+              draftStore={chatDraftStore}
+              workbenchContext={chatContext.menu}
+              returnOrgId={activeOrgId ?? undefined}
+              currentAgentId={primaryAgent?.id}
+              browserScopeId={currentChannel ? "channel:" + currentChannel.id : undefined}
+              mentionAgents={activeAgents}
+              mentionPartnerMap={agentsById}
+              slashCommands={SUGGESTED_SLASH_COMMANDS}
+              playbooks={agentPlaybooks}
+              projects={projects}
+              availableSkills={availableComposerSkills}
+              mentionDocuments={composerMentionDocs}
+              onSearchWorkspaceFiles={primaryAgent ? handleSearchWorkspaceFiles : undefined}
+              onExecuteSlashAction={executeSlashAction}
+              onSelectPlaybook={(playbook, remainingText) => triggerPlaybook(playbook, remainingText)}
+              onOpenLink={openExternalLink}
+              onPreviewOpenChange={setChatComposerPreviewOpen}
+              showCommandButtons
+              label={tr("消息", "Message")}
+              placeholder={currentExternalHeaderBadge
+                ? tr("就这段{platform}记录在本地问 AI（不会发回{platform}）…", "Ask AI locally about this {platform} thread (won't post back to {platform})…", {
+                    platform: currentExternalHeaderBadge.platformLabel,
+                  })
+                : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
+                  ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
+                  : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…", "Message {partner} — type / for commands, @ to mention partners & files…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
+              pending={sending}
+              available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
+              notice={embedded ? undefined : error || undefined}
+              onDismissNotice={() => setError("")}
+              showStop={Boolean(runningRun)}
+              onSubmit={handleComposerSubmit}
+              onOpenTask={isExternalReader || directPartnerChat ? openMatterXray : openMatterInSidebar}
+              onOpenMessage={() => {}}
+              runActions={runningRun ? (
+                <Tooltip
+                  content={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
+                  placement="up"
+                  renderAnchor={(props) => (
+                    <Button {...props} variant="filled" iconOnly disabled={stopping}
+                      aria-label={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
+                      onClick={() => { void handleStop(runningRun.id); }}>
+                      <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
+                        <rect x="4" y="4" width="8" height="8" rx="1.5" />
+                      </svg>
+                    </Button>
+                  )}
+                />
+              ) : undefined}
+            />
+          );
+
+          const chat = isConfigOpen ? null : (
+              <div
+                className="pp-chat-main agent-view"
+                ref={embedded ? toolChatRef : chatMainRef}
+                data-compact-stream={isCompactChatStream || undefined}
+                data-external-reader={isExternalReader || undefined}
+              >
+              {isExternalReader ? (
+                <div className="agent-conversation pp-ext-reader-stage">
+                  {renderChatHistoryStream()}
                 </div>
+              ) : (
+                <ChatConversationStage
+                  partner={stagePartner}
+                  channelId={stageChannelId}
+                  hasRuns={hasRuns}
+                  railOrderIndex={stageRailOrderIndex}
+                  scene={liveChatScene}
+                  whisper={dotWhisper}
+                  gazeContainerRef={chatMainRef}
+                  onPetTap={handleDotPartnerPoke}
+                  onPetDoubleClick={stagePartner ? () => {
+                    openPartnerConfig(stagePartner.id, { initialSection: "appearance" });
+                  } : undefined}
+                  title={stagePartner ? tr("点击与 {name} 互动 · 双击自定义形象", "Click to interact with {name} · Double-click to customize avatar", { name: stagePartner.name }) : undefined}
+                >
+                  {({ renderHeroCompanion }) => renderChatHistoryStream(renderHeroCompanion)}
+                </ChatConversationStage>
               )}
 
               {currentChannel && primaryAgent && <CapabilityDock key={currentChannel.id} workspace={partnerCapabilities}
@@ -10356,60 +10215,25 @@ export function AgentWorkspaceWindow({
                   onCancel={() => setChatShareSelectMode(false)}
                   onConfirm={confirmChatShareSelection}
                 />
+              ) : isExternalReader ? (
+                <ExternalMessagesReaderBar
+                  key={stageChannelId}
+                  mode={extInputMode}
+                  onModeChange={setExtInputMode}
+                  platformLabel={currentExternalHeaderBadge?.platformLabel ?? tr("外部平台", "External Platform")}
+                  chatTitle={currentExternalHeaderBadge?.cleanTitle ?? currentChannel?.title ?? tr("外部会话", "External Chat")}
+                  botLabel={currentExternalBotLabel || tr("机器人", "Bot")}
+                  canReplyExternally={canManualSendToExternal}
+                  isRunning={Boolean(runningRun)}
+                  stopping={stopping}
+                  onStopRun={() => {
+                    if (runningRun) void handleStop(runningRun.id);
+                  }}
+                  onSendExternalReply={handleSendExternalReply}
+                  renderLocalComposer={renderChatComposer}
+                />
               ) : (
-              <IsolatedAgentComposer
-                composer={composerRef}
-                draftStore={chatDraftStore}
-                workbenchContext={chatContext.menu}
-                returnOrgId={activeOrgId ?? undefined}
-                currentAgentId={primaryAgent?.id}
-                browserScopeId={currentChannel ? "channel:" + currentChannel.id : undefined}
-                mentionAgents={activeAgents}
-                mentionPartnerMap={agentsById}
-                slashCommands={SUGGESTED_SLASH_COMMANDS}
-                playbooks={agentPlaybooks}
-                projects={projects}
-                availableSkills={availableComposerSkills}
-                mentionDocuments={composerMentionDocs}
-                onSearchWorkspaceFiles={primaryAgent ? handleSearchWorkspaceFiles : undefined}
-                onExecuteSlashAction={executeSlashAction}
-                onSelectPlaybook={(playbook, remainingText) => triggerPlaybook(playbook, remainingText)}
-                onOpenLink={openExternalLink}
-                onPreviewOpenChange={setChatComposerPreviewOpen}
-                showCommandButtons
-                label={tr("消息", "Message")}
-                placeholder={currentExternalHeaderBadge
-                  ? tr("就这段{platform}记录在本地问 {partner}（不会发回{platform}）…", "Ask {partner} locally about this {platform} thread (won't post back to {platform})…", {
-                      platform: currentExternalHeaderBadge.platformLabel,
-                      partner: primaryAgent?.name ?? tr("伙伴", "Partner"),
-                    })
-                  : !runningRun && currentChannelDirectAsyncCommands.some((c) => c.wakeOnComplete)
-                    ? tr("后台命令执行中，完成后自动唤醒 {partner}；也可随时发送新消息…", "Background command running; will auto-wake {partner} when done. You can still send a new message…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })
-                    : tr("给 {partner} 发消息，输入 / 唤起指令，@ 引用伙伴与文件…", "Message {partner} — type / for commands, @ to mention partners & files…", { partner: primaryAgent?.name ?? tr("伙伴", "Partner") })}
-                pending={sending}
-                available={Boolean(bundle && currentChannel && !sending && !runningRun && !restarting)}
-                notice={embedded ? undefined : error || undefined}
-                onDismissNotice={() => setError("")}
-                showStop={Boolean(runningRun)}
-                onSubmit={handleComposerSubmit}
-                onOpenTask={directPartnerChat ? openMatterXray : openMatterInSidebar}
-                onOpenMessage={() => {}}
-                runActions={runningRun ? (
-                  <Tooltip
-                    content={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
-                    placement="up"
-                    renderAnchor={(props) => (
-                      <Button {...props} variant="filled" iconOnly disabled={stopping}
-                        aria-label={stopping ? tr("正在停止", "Stopping") : tr("停止", "Stop")}
-                        onClick={() => { void handleStop(runningRun.id); }}>
-                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor">
-                          <rect x="4" y="4" width="8" height="8" rx="1.5" />
-                        </svg>
-                      </Button>
-                    )}
-                  />
-                ) : undefined}
-              />
+                renderChatComposer()
               )}
               </div>
           );
@@ -11532,11 +11356,19 @@ export function AgentWorkspaceWindow({
 
       {remoteDevice && cloudStatus?.user && (
         <RemoteWorkbench
-          key={JSON.stringify([cloudStatus.serverUrl, cloudStatus.user.id, remoteDevice.deviceId])}
+          key={JSON.stringify([cloudStatus.serverUrl, cloudStatus.user.id, remoteDevice.deviceId, remoteAccess?.taskId ?? ""])}
           status={cloudStatus}
           device={remoteDevice}
+          initialTaskId={remoteAccess?.taskId}
           onSelect={openRemoteDevice}
-          onClose={() => setRemoteAccess(null)}
+          onClose={() => {
+            setDesktopDeviceScope("local");
+            setRemoteAccess(null);
+          }}
+          onCloseAll={() => {
+            setDesktopDeviceScope("all");
+            setRemoteAccess(null);
+          }}
         />
       )}
       {teamHub !== null && teamAccount && (

@@ -109,7 +109,7 @@ export function MobileExternalChannelsPage({
               ref={searchRef}
               type="search"
               aria-label={tr("搜索外部消息", "Search external messages")}
-              placeholder={tr("搜索群聊、平台或绑定伙伴", "Search chats, platforms, or partners")}
+              placeholder={tr("搜索群聊或平台", "Search chats or platforms")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
@@ -156,13 +156,12 @@ export function MobileExternalChannelsPage({
           <div className="m-scroll-pad">
             <div className="m-list-group">
               {externalChannels.map((ch) => {
-                const ag = ch.primaryAgentId ? store.agentsById.get(ch.primaryAgentId) : undefined;
                 const extLink = (ch as Channel & { externalLink?: ExternalChannelLink }).externalLink;
                 const badge = formatExternalChannelBadge(ch, extLink);
                 const unread = isMobileChannelUnread(ch);
                 const pendingCount = pendingByChannel.get(ch.id) ?? 0;
                 const title = badge.cleanTitle || ch.title || tr("外部会话", "External Chat");
-                const subtitle = [badge.channelScopeLabel, ag?.name].filter(Boolean).join(" · ");
+                const subtitle = badge.channelScopeLabel;
 
                 return (
                   <div key={ch.id} className="m-ext-channel-item">
@@ -200,7 +199,6 @@ export function MobileExternalChannelsPage({
                         </div>
                         <div className="m-ext-channel-sub">
                           <span className="m-pill is-accent m-ext-platform-pill">{badge.channelScopeLabel}</span>
-                          {ag && <span className="m-cell-sub">@{ag.name}</span>}
                           {pendingCount > 0 && (
                             <span className="m-pill is-warn">
                               {tr("{n} 待审批", "{n} pending", { n: pendingCount })}

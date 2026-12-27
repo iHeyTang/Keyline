@@ -6022,6 +6022,39 @@
   white-space: nowrap;
 }
 
+.pp-task-rail-foot-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--pp-ink-faint);
+  transition: color 110ms ease;
+}
+
+.pp-task-rail-foot-btn:hover .pp-task-rail-foot-icon,
+.pp-task-rail-ext-btn[data-unread="true"] .pp-task-rail-foot-icon,
+.pp-task-rail-ext-btn[data-warn="true"] .pp-task-rail-foot-icon {
+  color: var(--keyline-text-primary);
+}
+
+.pp-task-rail-ext-btn[data-unread="true"] .pp-task-rail-foot-label,
+.pp-task-rail-ext-btn[data-warn="true"] .pp-task-rail-foot-label {
+  color: var(--keyline-text-primary);
+  font-weight: var(--keyline-font-weight-semibold);
+}
+
+.pp-task-rail-foot-chevron {
+  flex: none;
+  color: var(--pp-ink-faint);
+  opacity: 0.7;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.pp-task-rail-foot-btn:hover .pp-task-rail-foot-chevron {
+  opacity: 1;
+  transform: translateX(1px);
+}
+
 .pp-wb-external-stage {
   display: flex;
   flex-direction: column;

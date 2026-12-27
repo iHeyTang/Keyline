@@ -39,13 +39,13 @@ test("check-layer-boundaries classifies L1/L2/L3 files and evaluates release tie
 });
 
 test("evaluateReleasePlan & formatReleasePlan produce actionable verdicts and commands", () => {
-  const uiPlan = evaluateReleasePlan(["src/panels/Launcher.tsx"]);
+  const uiPlan = evaluateReleasePlan(["src/panels/Launcher.tsx"], { baseRef: "v0.4.6" });
   assert.equal(uiPlan.tier, "ota-ui-only");
-  assert.match(formatReleasePlan(uiPlan, { baseRef: "v0.4.5" }), /--ui-only --publish/);
+  assert.match(formatReleasePlan(uiPlan, { baseRef: "v0.4.6" }), /--ui-only --publish --version 0\.4\.7/);
 
-  const rtPlan = evaluateReleasePlan(["packages/agent/engine.ts"]);
+  const rtPlan = evaluateReleasePlan(["packages/agent/engine.ts"], { baseRef: "v0.4.6" });
   assert.equal(rtPlan.tier, "ota-runtime-paired");
-  assert.match(formatReleasePlan(rtPlan, { baseRef: "v0.4.5" }), /npm run release:ota -- --publish/);
+  assert.match(formatReleasePlan(rtPlan, { baseRef: "v0.4.6" }), /npm run release:ota -- --publish --version 0\.4\.7/);
 
   const nativePlan = evaluateReleasePlan(["src-tauri/src/ota.rs", "src/app/main.tsx"]);
   assert.equal(nativePlan.tier, "native-release-required");

@@ -121,7 +121,7 @@ export function MobileMeTab({
     () => legacyLocalChannels.some((ch) => isMobileChannelUnread(ch)),
     [legacyLocalChannels],
   );
-  const showPartnersEntry = Boolean(store.bridge.workstation && chiefPartner);
+  const showPartnersEntry = Boolean((store.hasAnyWorkstation || store.bridge.workstation) && chiefPartner);
 
   const handleConfirmLogout = async () => {
     setBusyAction(true);

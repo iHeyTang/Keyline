@@ -8,10 +8,14 @@ import {
 } from "./cloud-presentation.ts";
 import { tr } from "./i18n.ts";
 
+export const ALL_WORKSTATIONS_ID = "__all__";
+
 export interface WorkspaceComputerMenu {
   activeId?: string;
   shortName?: string;
   openInitially: boolean;
+  supportsAllOption?: boolean;
+  onlineCount?: number;
   options: Pick<CloudDeviceView, "deviceId" | "name" | "remark" | "online" | "lastSeenAt">[];
   approvalDeviceIds: ReadonlySet<string>;
   select: (id: string) => void;
@@ -44,7 +48,8 @@ export function shortComputerName(device: ComputerName, peers: readonly Computer
 export function nativeComputerMenu(
   status: CloudStatusSnapshotView | null,
   openRemote: (device: CloudDeviceView) => void,
-  remote?: { deviceId: string; returnLocal: () => void },
+  remote?: { deviceId: string; returnLocal: () => void; returnAll?: () => void },
+  localScope?: { activeScope: "all" | "local"; selectScope: (scope: "all" | "local") => void },
 ): WorkspaceComputerMenu {
   const account = status?.signedIn ? status : null;
   const current = account?.devices?.find(device => device.deviceId === account.deviceId);
@@ -58,18 +63,40 @@ export function nativeComputerMenu(
   const remoteBlocked = isRemoteAccessBlocked(account);
   const peers = account && !remoteBlocked ? otherComputers(account) : [];
   const options = [local, ...peers];
-  const active = remote ? peers.find(peer => peer.deviceId === remote.deviceId) : local;
+  const supportsAllOption = peers.length > 0;
+  const isAll = !remote && supportsAllOption && localScope?.activeScope !== "local";
+  const active = isAll ? undefined : remote ? peers.find(peer => peer.deviceId === remote.deviceId) : local;
+  const onlineCount = options.filter(device => device.deviceId === local.deviceId || device.online).length;
   return {
     localId: local.deviceId,
-    activeId: active?.deviceId,
-    shortName: active && shortComputerName(active, options),
+    activeId: isAll ? ALL_WORKSTATIONS_ID : active?.deviceId,
+    shortName: isAll ? tr("全部设备", "All computers") : active && shortComputerName(active, options),
     openInitially: false,
+    supportsAllOption,
+    onlineCount,
     options,
     approvalDeviceIds: new Set(remoteBlocked ? [] : account?.remotePendingApprovals?.map(a => a.requestDeviceId)),
     localStatus: account?.wsStatus ?? (status ? "signed-out" : "local"),
     select: id => {
-      if (id === active?.deviceId) return;
-      if (id === local.deviceId) return remote?.returnLocal();
+      if (id === ALL_WORKSTATIONS_ID) {
+        if (remote) {
+          if (remote.returnAll) remote.returnAll();
+          else remote.returnLocal();
+        } else {
+          localScope?.selectScope("all");
+        }
+        return;
+      }
+      if (id === active?.deviceId && !isAll) return;
+      if (id === local.deviceId) {
+        if (remote) {
+          localScope?.selectScope("local");
+          remote.returnLocal();
+        } else {
+          localScope?.selectScope("local");
+        }
+        return;
+      }
       const target = peers.find(device => device.deviceId === id);
       if (target) openRemote(target);
     },

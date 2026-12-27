@@ -20,6 +20,33 @@ import {
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
+export function parseStrictSemverTriplet(raw) {
+  const clean = String(raw ?? "").trim().replace(/^v/i, "");
+  const match = clean.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) return null;
+  return [
+    Number.parseInt(match[1], 10),
+    Number.parseInt(match[2], 10),
+    Number.parseInt(match[3], 10),
+  ];
+}
+
+export function compareSemverTriplet(a, b) {
+  const pa = parseStrictSemverTriplet(a);
+  const pb = parseStrictSemverTriplet(b);
+  if (!pa || !pb) return 0;
+  for (let i = 0; i < 3; i += 1) {
+    if (pa[i] !== pb[i]) return pa[i] > pb[i] ? 1 : -1;
+  }
+  return 0;
+}
+
+export function bumpPatchSemver(raw) {
+  const p = parseStrictSemverTriplet(raw);
+  if (!p) return null;
+  return `${p[0]}.${p[1]}.${p[2] + 1}`;
+}
+
 function execInherit(command, args, { cwd = REPO_ROOT, env = process.env } = {}) {
   return new Promise((done, fail) => {
     const child = spawn(command, args, { cwd, env, stdio: "inherit" });
@@ -130,8 +157,22 @@ export async function releaseOta(args, {
     }
   }
 
+  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
+  const version = (values.version || pkg.version || "").trim();
+  if (!parseStrictSemverTriplet(version)) {
+    throw new Error(
+      `Invalid OTA version "${version}". Desktop OTA requires a strict 3-part semver (e.g. 0.4.7).`,
+    );
+  }
+
   const baseRef = values.base || resolveBaseTag(repoRoot);
   if (baseRef) {
+    if (parseStrictSemverTriplet(baseRef) && compareSemverTriplet(version, baseRef) <= 0) {
+      const suggested = bumpPatchSemver(baseRef);
+      throw new Error(
+        `OTA version "${version}" must be strictly greater than native baseline ${baseRef} (desktop clients require semver > embedded_version to download & activate OTA). Re-run with --version ${suggested}.`,
+      );
+    }
     const diffRaw = readGit(["diff", "--name-only", `${baseRef}...HEAD`], repoRoot);
     const changedFiles = diffRaw ? diffRaw.split("\n").filter(Boolean) : [];
     const embeddedNodeChanged = checkEmbeddedNodeChange(baseRef, repoRoot);
@@ -197,9 +238,7 @@ export async function releaseOta(args, {
   }
 
   // 4. Package & Ed25519-sign OTA bundles
-  const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf8"));
   const commitSha = readGit(["rev-parse", "HEAD"], repoRoot);
-  const version = values.version || pkg.version;
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, ".");
   const releaseId = values["release-id"] || `${stamp}-${commitSha.slice(0, 8)}`;
   const sequence = Number.parseInt(values.sequence || String(Math.floor(Date.now() / 1000)), 10);

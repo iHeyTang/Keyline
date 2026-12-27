@@ -1,10 +1,12 @@
-import { useRef, useState, type ChangeEvent } from "react";
+import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import { extractLeadingMentionTokens } from "../../../packages/agent/agent-mention.ts";
+import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   BackChevronIcon,
   CheckIcon,
   ChevronRightIcon,
+  ComputerIcon,
   MobileBottomSheet,
   MobileNavBar,
   PaperclipIcon,
@@ -21,6 +23,7 @@ import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 export function MobileNewTaskPage({
   defaultProjectId,
   defaultOwnerAgentId,
+  defaultDeviceId,
   backLabel,
   store,
   picker,
@@ -30,6 +33,7 @@ export function MobileNewTaskPage({
 }: {
   defaultProjectId?: string;
   defaultOwnerAgentId?: string;
+  defaultDeviceId?: string;
   backLabel?: string;
   store: MobileWorkspaceStore;
   picker: MobileTaskPicker | null;
@@ -38,9 +42,34 @@ export function MobileNewTaskPage({
   onCreated: (taskId: string) => void;
 }) {
   const { tr } = useI18n();
-  const activeAgents = store.agents.filter((agent) => !agent.archived);
-  const activeProjects = store.projects.filter((project) => !project.archived);
-  const chiefAgent = findChiefOfStaffAgent(activeAgents, store.secretaryAgentId);
+  const workstations = useMemo(
+    () => store.workstations ?? (store.bridge?.workstation ? [store.bridge.workstation] : []),
+    [store.workstations, store.bridge?.workstation],
+  );
+  const initialDeviceId = defaultDeviceId
+    || store.bridge?.workstation?.deviceId
+    || store.defaultDispatchDevice?.deviceId
+    || workstations[0]?.deviceId
+    || "";
+  const [selectedDeviceId, setSelectedDeviceId] = useState(initialDeviceId);
+  const targetDevice = useMemo(
+    () => workstations.find((d) => d.deviceId === selectedDeviceId) ?? store.defaultDispatchDevice ?? store.bridge?.workstation ?? null,
+    [workstations, selectedDeviceId, store.defaultDispatchDevice, store.bridge?.workstation],
+  );
+  const targetSummary = targetDevice ? store.deviceSummaries?.[targetDevice.deviceId] : undefined;
+  const activeAgents = useMemo(() => {
+    const raw = store.isAllDevicesMode && targetSummary?.agents?.length
+      ? targetSummary.agents
+      : store.agents;
+    return raw.filter((agent) => !agent.archived);
+  }, [store.isAllDevicesMode, targetSummary, store.agents]);
+  const activeProjects = useMemo(() => {
+    const raw = store.isAllDevicesMode && targetSummary
+      ? targetSummary.projects
+      : store.projects;
+    return raw.filter((project) => !project.archived);
+  }, [store.isAllDevicesMode, targetSummary, store.projects]);
+  const chiefAgent = findChiefOfStaffAgent(activeAgents, targetSummary?.secretaryAgentId ?? store.secretaryAgentId);
 
   const normalizedDefaultProjectId = normalizeMobileNewTaskProjectId(defaultProjectId);
   const initialProjectId = normalizedDefaultProjectId ?? (activeProjects.length > 0 ? "auto" : "");
@@ -67,6 +96,8 @@ export function MobileNewTaskPage({
     : undefined;
 
   const title = tr("新建任务", "New Task");
+  const targetDeviceName = targetDevice ? deviceDisplayName(targetDevice) : store.workstationName;
+  const targetDeviceOnline = Boolean(targetDevice?.online);
   const projectLabel = tr("所属项目", "Project");
   const autoProjectShortLabel = tr("智能归属", "Auto-assign");
   const autoProjectLabel = tr("智能归属（自动识别）", "Auto-assign Project");
@@ -80,7 +111,7 @@ export function MobileNewTaskPage({
     if (!files?.length) return;
     setUploading(true);
     try {
-      const uploaded = await store.uploadFiles(files);
+      const uploaded = await store.uploadFiles(files, targetDevice?.deviceId);
       setAttachments((previous) => [...previous, ...uploaded].slice(0, 6));
     } catch (error) {
       store.showToast(
@@ -95,7 +126,7 @@ export function MobileNewTaskPage({
 
   const handleCreate = async () => {
     const cleanText = text.trim();
-    if (!store.bridge.workstation || !cleanText || submitting || uploading) return;
+    if (!targetDevice || !cleanText || submitting || uploading) return;
     setSubmitting(true);
     try {
       const targetProjectId = effectiveProjectId === "auto"
@@ -105,6 +136,7 @@ export function MobileNewTaskPage({
       const defaultOwner = chiefAgent ?? activeAgents[0];
       const { taskId } = await store.createMatter({
         text: cleanText,
+        targetDeviceId: targetDevice.deviceId,
         ...(!hasLeadingMention && defaultOwner ? { ownerAgentId: defaultOwner.id } : {}),
         ...(targetProjectId ? { projectId: targetProjectId } : {}),
         ...(attachments.length ? { attachments } : {}),
@@ -125,7 +157,7 @@ export function MobileNewTaskPage({
     <section className="m-pushed-page" aria-label={title}>
       <MobileNavBar
         title={title}
-        subtitle={store.workstationName}
+        subtitle={targetDeviceName}
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
@@ -157,24 +189,45 @@ export function MobileNewTaskPage({
               />
             </div>
 
-            {activeProjects.length > 0 && (
+            {(workstations.length > 1 || activeProjects.length > 0) && (
               <div className="m-list-group">
-                <button
-                  type="button"
-                  className="m-list-cell"
-                  aria-haspopup="dialog"
-                  aria-expanded={picker === "project"}
-                  disabled={submitting}
-                  onClick={() => onOpenPicker("project")}
-                >
-                  <span className="m-cell-body">
-                    <span className="m-cell-title">{projectLabel}</span>
-                  </span>
-                  <span className="m-cell-value" data-project-mode={effectiveProjectId || "none"}>
-                    {resolvedProjectValue}
-                  </span>
-                  <ChevronRightIcon />
-                </button>
+                {workstations.length > 1 && targetDevice && (
+                  <button
+                    type="button"
+                    className="m-list-cell"
+                    aria-haspopup="dialog"
+                    aria-expanded={picker === "device"}
+                    disabled={submitting}
+                    onClick={() => onOpenPicker("device")}
+                  >
+                    <span className="m-cell-body">
+                      <span className="m-cell-title">{tr("执行电脑", "Target Computer")}</span>
+                    </span>
+                    <span className="m-cell-value">
+                      <i className={targetDeviceOnline ? "m-live-dot" : "m-live-dot is-off"} style={{ marginRight: 6 }} />
+                      {targetDeviceName}
+                    </span>
+                    <ChevronRightIcon />
+                  </button>
+                )}
+                {activeProjects.length > 0 && (
+                  <button
+                    type="button"
+                    className="m-list-cell"
+                    aria-haspopup="dialog"
+                    aria-expanded={picker === "project"}
+                    disabled={submitting}
+                    onClick={() => onOpenPicker("project")}
+                  >
+                    <span className="m-cell-body">
+                      <span className="m-cell-title">{projectLabel}</span>
+                    </span>
+                    <span className="m-cell-value" data-project-mode={effectiveProjectId || "none"}>
+                      {resolvedProjectValue}
+                    </span>
+                    <ChevronRightIcon />
+                  </button>
+                )}
               </div>
             )}
 
@@ -183,7 +236,7 @@ export function MobileNewTaskPage({
               <button
                 type="button"
                 className="m-btn m-btn-secondary m-btn-sm"
-                disabled={uploading || submitting}
+                disabled={uploading || submitting || !targetDeviceOnline}
                 onClick={() => fileRef.current?.click()}
               >
                 {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
@@ -212,18 +265,52 @@ export function MobileNewTaskPage({
           <button
             type="submit"
             className="m-btn m-btn-primary m-btn-block"
-            disabled={!store.bridge.workstation || !text.trim() || submitting || uploading}
+            disabled={!targetDevice || !targetDeviceOnline || !text.trim() || submitting || uploading}
             aria-busy={submitting}
           >
             {submitting && <span className="m-spinner is-sm" />}
-            {store.workstationOnline
-              ? tr("创建并派发", "Create & Dispatch")
-              : store.computerLabel && store.computerLabel.length <= 12
-                ? tr("排队，等「{name}」上线", "Queue for {name}", { name: store.computerLabel })
-                : tr("排队，等待这台电脑上线", "Queue until this computer is online")}
+            {targetDeviceOnline
+              ? workstations.length > 1
+                ? tr("派发给「{name}」", "Dispatch to {name}", { name: targetDeviceName })
+                : tr("创建并派发", "Create & Dispatch")
+              : tr("「{name}」当前离线", "{name} is offline", { name: targetDeviceName })}
           </button>
         </footer>
       </form>
+
+      <MobileBottomSheet open={picker === "device"} title={tr("选择执行电脑", "Choose Target Computer")} onClose={onBack}>
+        <div className="m-computers">
+          {workstations.map((computer) => {
+            const selected = computer.deviceId === targetDevice?.deviceId;
+            const summary = store.deviceSummaries?.[computer.deviceId];
+            return (
+              <button
+                key={computer.deviceId}
+                type="button"
+                className="m-computer-row"
+                aria-pressed={selected}
+                onClick={() => {
+                  setSelectedDeviceId(computer.deviceId);
+                  store.setPreferredDispatchDevice(computer.deviceId);
+                  setAttachments(() => []);
+                  onBack();
+                }}
+              >
+                <ComputerIcon />
+                <span className="m-computer-copy">
+                  <strong>{deviceDisplayName(computer)}</strong>
+                  <span>
+                    <i className={computer.online ? "m-live-dot" : "m-live-dot is-off"} />
+                    {computer.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                    {computer.online && summary && summary.runningCount > 0 && tr(" · {n} 进行中", " · {n} running", { n: summary.runningCount })}
+                  </span>
+                </span>
+                {selected && <CheckIcon />}
+              </button>
+            );
+          })}
+        </div>
+      </MobileBottomSheet>
 
       <MobileBottomSheet open={picker === "project"} title={tr("选择所属项目", "Choose a Project")} onClose={onBack}>
         <div className="m-list-group">

@@ -4,7 +4,7 @@ import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import { normalizeMobileRootTab, type MobileRootTab } from "./mobile-helpers.ts";
 import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 
-export type MobileTaskPicker = "partner" | "project";
+export type MobileTaskPicker = "partner" | "project" | "device";
 
 export type MobileMePage =
   | { kind: "appearance" | "devices" }
@@ -19,10 +19,10 @@ export function personalFilesPage(capabilities?: readonly string[]) {
 
 export type MobilePage =
   | MobileMePage
-  | { kind: "matter"; taskId: string; target?: MatterAttentionTarget }
+  | { kind: "matter"; taskId: string; deviceId?: string; target?: MatterAttentionTarget }
   | { kind: "external-channels" }
   | { kind: "chat"; target: MobileChatTarget }
-  | { kind: "new-task"; projectId?: string; ownerAgentId?: string };
+  | { kind: "new-task"; projectId?: string; ownerAgentId?: string; deviceId?: string };
 
 type MobilePageEntry = MobilePage & { key: string };
 
