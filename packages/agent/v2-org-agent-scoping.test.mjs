@@ -33,34 +33,18 @@ test("agents_list and channels_list strictly scope to active organization and ne
     const chiefA = engine.handle("agent_upsert", {
       orgId: orgA.id,
       name: "幕僚长",
-      roleTitle: "统筹协调",
       systemPrompt: "负责统筹规划",
-      isSecretary: true,
-    });
-    const reviewerA = engine.handle("agent_upsert", {
-      orgId: orgA.id,
-      name: "superun 代码审查",
-      roleTitle: "代码审查员",
-      systemPrompt: "只读代码审查",
-      contextRules: {
-        enabled: true,
-        resources: ["text", "code"],
-        keywords: ["MR", "review"],
-      },
     });
     const helperB = engine.handle("agent_upsert", {
       orgId: orgB.id,
       name: "B 组织专员",
-      roleTitle: "外部专员",
       systemPrompt: "服务 B 组织",
-      isSecretary: true,
     });
 
     // Unscoped RPC calls (as made by ContextPanel / ScreenshotOverlay) MUST scope to active org
     const activeAgents = engine.handle("agents_list", {});
     const activeAgentIds = activeAgents.map((a) => a.id);
-    assert.ok(activeAgentIds.includes(chiefA.id));
-    assert.ok(activeAgentIds.includes(reviewerA.id));
+    assert.deepEqual(activeAgentIds, [chiefA.id]);
     assert.equal(activeAgentIds.includes(DEFAULT_AGENT_ID), false, "legacy agent:general must not leak");
     assert.equal(activeAgentIds.includes(helperB.id), false, "inactive org agents must not leak");
 
@@ -84,7 +68,7 @@ test("agents_list and channels_list strictly scope to active organization and ne
     assert.equal(store.workspace.findAgentByMention("B 组织专员", orgA.id), undefined);
     assert.equal(store.workspace.findAgentByMention("幕僚长", orgA.id)?.id, chiefA.id);
 
-    // Context routing ranks org's secretary first for generic text, and specialist first for keyword match
+    // Context routing resolves org's single active partner for both plain text and code/review prompts
     const plainMatches = matchContextAgents(
       { contextId: "ctx:1", selectedText: "整理一下本周待办事项" },
       activeAgents,
@@ -98,7 +82,7 @@ test("agents_list and channels_list strictly scope to active organization and ne
       activeAgents,
       activeChannels,
     ).matches;
-    assert.equal(reviewMatches[0]?.agent?.id, reviewerA.id);
+    assert.equal(reviewMatches[0]?.agent?.id, chiefA.id);
 
     // Switching active organization updates agents_list / channels_list immediately
     engine.handle("organization_set_active", { orgId: orgB.id });

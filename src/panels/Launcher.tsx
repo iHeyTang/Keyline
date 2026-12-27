@@ -1298,7 +1298,7 @@ export function Launcher() {
   );
 
   const defaultAgent = useMemo(
-    () => activeAgents.find((a) => a.id === overview?.secretaryAgentId || a.isSecretary) ?? activeAgents[0] ?? null,
+    () => activeAgents.find((a) => a.id === overview?.secretaryAgentId) ?? activeAgents[0] ?? null,
     [activeAgents, overview?.secretaryAgentId],
   );
 
@@ -1479,7 +1479,7 @@ export function Launcher() {
             kind: "agent",
             id: `ag:${ag.id}`,
             title: ag.name,
-            subtitle: ag.roleTitle || ag.description,
+            subtitle: ag.description,
             badge: unread
               ? tr("未读", "Unread")
               : isDefault
@@ -1496,7 +1496,7 @@ export function Launcher() {
     return ranked.slice(0, 6).map((item) => item.option);
   }, [activeAgents, defaultAgent, manualPickerOpen, mentionQuery, overview, providersById, tr]);
 
-  const pickerOpen = (mentionQuery !== null || manualPickerOpen) && mentionOptions.length > 0;
+  const pickerOpen = (mentionQuery !== null || manualPickerOpen) && activeAgents.length > 1 && mentionOptions.length > 0;
 
   // Match /Playbooks when user types leading "/"
   const slashMatch = useMemo(() => {
@@ -2627,9 +2627,7 @@ export function Launcher() {
   }, [attachments, busy, dismiss, qrDecodeTriggerTool, sendToPartner, text, tr]);
 
   const dispatchPlaybook = (playbook: QuickAction, body: string, forceOpenDesk: boolean) => {
-    const playbookAgent = activeAgents.find((a) => a.id === playbook.agentId)
-      ?? activeAgents.find((a) => a.id === projectsById.get(playbook.projectId ?? "")?.defaultAgentId);
-    const chosenAgent = isCustomPartnerSelected ? activeAgent : (playbookAgent ?? activeAgent ?? defaultAgent);
+    const chosenAgent = activeAgent ?? defaultAgent;
     if (playbook.defaultMode === "task") {
       void dispatchTaskPlaybook({
         body,
@@ -3216,7 +3214,7 @@ export function Launcher() {
               )}
             />
           </div>
-        ) : (
+        ) : activeAgents.length > 1 ? (
           <Tooltip
             content={tr("当前对话伙伴「{name}」· 点击切换伙伴，或输入 @", 'Chatting with "{name}" · Click to switch partner, or type @', { name: partnerLabel })}
             placement="down"
@@ -3239,6 +3237,25 @@ export function Launcher() {
                   fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
                 />
               </button>
+            )}
+          />
+        ) : (
+          <Tooltip
+            content={partnerLabel}
+            placement="down"
+            renderAnchor={(props) => (
+              <span
+                {...props}
+                key="avatar-partner"
+                className="dispatch-partner-btn"
+                aria-hidden="true"
+              >
+                <PartnerAvatar
+                  agent={displayAgent}
+                  size="sm"
+                  fallbackLabel={displayAgent?.name?.slice(0, 1) ?? "K"}
+                />
+              </span>
             )}
           />
         )}
@@ -3443,7 +3460,7 @@ export function Launcher() {
             question={text} items={attachments} tools={selectToolsForLauncher(overview.tools ?? [], {
               appId: frontmostCtx?.appId, appName: frontmostCtx?.appName, pageUrl: frontmostCtx?.pageUrl,
             })}
-            agents={activeAgents} projectAgentId={matchedDesktopProject?.project.defaultAgentId ?? undefined}
+            agents={activeAgents}
             appName={frontmostCtx?.appName} appId={frontmostCtx?.appId} url={frontmostCtx?.pageUrl ?? undefined}
             returnOrgId={overview.activeOrgId ?? undefined}
             onAgent={agent => {

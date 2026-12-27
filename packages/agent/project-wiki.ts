@@ -341,11 +341,11 @@ export function buildProjectBootstrapTaskPrompt(
 ): { title: string; text: string } {
   const hasCwd = Boolean(project.defaultCwd?.trim());
   const hasRefs = Boolean(project.referencePaths?.length);
-  const hasExplicitOwner = Boolean(options?.hasExplicitOwner ?? project.defaultAgentId);
+  const hasExplicitOwner = Boolean(options?.hasExplicitOwner ?? true);
 
-  const title = `初始化项目「${project.name}」：梳理内容、撰写 AGENTS.md 并推荐参与伙伴`;
+  const title = `初始化空间「${project.name}」：梳理内容并撰写 AGENTS.md`;
   const steps: string[] = [
-    `请为新项目「${project.name}」（projectId: ${project.id}）完成项目初始化，让所有后续进入该项目的伙伴开箱即用：`,
+    `请为新空间「${project.name}」（projectId: ${project.id}）完成初始化，让后续进入该空间的任务开箱即用：`,
     "",
   ];
 

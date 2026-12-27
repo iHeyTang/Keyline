@@ -31,9 +31,9 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
   const defaults = defaultFirstPartner(locale);
   const presets = [
     { label: tr("通用", "General"), name: defaults.name, text: defaults.description },
-    { label: tr("工作", "Work"), name: tr("幕僚长", "Chief of Staff"), text: tr(
-      "帮我整理会议记录、列出待办事项，跟进项目进度。",
-      "Turn meeting notes into action items and help me track project progress.",
+    { label: tr("工作", "Work"), name: tr("工作伙伴", "Work Partner"), text: tr(
+      "帮我整理会议记录、列出待办事项，跟进空间里的工作进度。",
+      "Turn meeting notes into action items and help me track progress across Spaces.",
     ) },
     { label: tr("生活", "Life"), name: defaults.name, text: tr(
       "帮我安排一周的晚餐、列购物清单，计划周末出游。",
@@ -63,11 +63,11 @@ export function FirstPartnerCard({ draft, engine, engineInfo, workspaceName, onE
     <header className="kl-partner-welcome">
       {selected && <PartnerAvatar mofliConfig={selected.avatar.mofli} size="hero" />}
       <div>
-        {workspaceName && <span>{tr("为「{name}」创建第一位首席搭档", "Create the Chief of Staff for {name}", { name: workspaceName })}</span>}
-        <h1>{tr("先认识你的首席搭档", "Meet your Chief of Staff")}</h1>
+        {workspaceName && <span>{tr("为「{name}」创建你的 AI 伙伴", "Create your AI Partner for {name}", { name: workspaceName })}</span>}
+        <h1>{tr("先认识你的 AI 伙伴", "Meet your AI Partner")}</h1>
         <p>{tr(
-          "以后有事直接找它；需要异构引擎、独立复核或飞书值守时，随时给它添专精帮手。",
-          "Start every task here. Add specialist partners for other engines, independent reviews, or external channels anytime.",
+          "以后有事直接找它；需要分场景整理资料、按空间切换引擎或接入飞书等外部渠道时，随时在空间与渠道中配置。",
+          "Start every task here. Organize long-term context in Spaces, override runtimes per Space, or connect external channels anytime.",
         )}</p>
       </div>
     </header>

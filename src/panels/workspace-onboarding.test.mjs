@@ -82,8 +82,8 @@ test("QuickStartGuideModal renders Core Concepts tab with four pillars, explorat
   assert.match(modalHtml, /核心概念/);
   assert.match(modalHtml, /桌面入口/);
   assert.match(modalHtml, /快捷键/);
-  assert.match(modalHtml, /各司其职的 AI 搭档/);
-  assert.match(modalHtml, /记住规则的长期空间/);
+  assert.match(modalHtml, /唯一专属的 AI 搭档/);
+  assert.match(modalHtml, /记住规则的长期上下文/);
   assert.match(modalHtml, /后台追踪与审批交付/);
   assert.match(modalHtml, /0-Token 可复用界面/);
   assert.match(modalHtml, /2 \/ 5/);

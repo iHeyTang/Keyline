@@ -74,12 +74,12 @@ export function beginFirstUse(
     name: en ? "My Keyline" : "我的 Keyline", slug: "personal", activate: true,
   });
   const agent = workspace.upsertAgent({
-    orgId: org.id, name, roleTitle, description, avatar, runtimeProviderId,
+    orgId: org.id, name, description, avatar, runtimeProviderId,
     ...(model ? { runtimeOverride: { model } } : {}),
     systemPrompt: en
       ? `You are ${name}${roleTitle ? `, the user's ${roleTitle}` : ""}. Help the user with the following request.\n${description}\nUnderstand the goal, take useful steps and verify results. Ask before taking actions that require the user's permission.`
       : `你是「${name}」${roleTitle ? `，担任${roleTitle}` : ""}。请按用户的以下期望提供帮助。\n${description}\n先理解目标，再动手解决并核实结果。遇到需要用户授权的操作时先征求同意。`,
-    workspacePolicy: "isolated_dir", memoryMode: "read_global_write_private", isSecretary: true,
+    workspacePolicy: "isolated_dir", memoryMode: "shared_global",
   });
   workspace.setActiveOrganizationId(org.id);
   return { orgId: org.id, agentId: agent.id };

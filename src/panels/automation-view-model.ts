@@ -573,11 +573,7 @@ export function filterUnifiedAutomationRules(params: {
         : rule.flow.target.kind === "write_knowledge"
           ? rule.flow.target.agentId
           : undefined)
-      : rule.kind === "schedule"
-        ? rule.schedule.targetAgentId
-        : rule.kind === "watcher"
-          ? rule.watcher.targetAgentId
-          : rule.repositoryWatcher.targetAgentId;
+      : undefined;
     const agentName = targetAgentId ? (agentNamesById?.get(targetAgentId) ?? "") : "";
     const haystacks: string[] = [
       getUnifiedAutomationRuleTitle(rule),

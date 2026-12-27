@@ -268,7 +268,7 @@ export class WorkspaceStore {
    */
   ensureAgentDirectories(
     org: Pick<Organization, "id" | "slug" | "name" | "workspaceDir" | "stateDir">,
-    agent: Pick<AgentProfile, "id" | "slug" | "name" | "roleTitle">,
+    agent: Pick<AgentProfile, "id" | "slug" | "name">,
   ): { stateDir?: string; workspaceDir?: string } {
     const orgStateDir = this.ensureOrgStateDir(org);
     const orgWorkspaceDir = this.ensureOrgWorkspaceDir(org);
@@ -286,7 +286,6 @@ export class WorkspaceStore {
             id: agent.id,
             slug: agent.slug,
             name: agent.name,
-            ...(agent.roleTitle ? { roleTitle: agent.roleTitle } : {}),
             updatedAt: Date.now(),
           }, null, 2),
           { encoding: "utf8", mode: 0o600 },
@@ -389,14 +388,8 @@ export class WorkspaceStore {
         execution_safety_mode TEXT NOT NULL DEFAULT 'auto_approve'
           CHECK(execution_safety_mode IN ('readonly', 'workspace_write', 'approve_high_risk', 'auto_approve', 'full_auto')),
         max_concurrency INTEGER NOT NULL DEFAULT 2 CHECK(max_concurrency BETWEEN 1 AND 8),
-        sort_order INTEGER,
         is_builtin INTEGER NOT NULL DEFAULT 0 CHECK(is_builtin IN (0, 1)),
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
-        role_title TEXT NOT NULL DEFAULT '',
-        reports_to_agent_id TEXT,
-        context_rules_json TEXT NOT NULL DEFAULT '{}',
-        is_secretary INTEGER NOT NULL DEFAULT 0 CHECK(is_secretary IN (0, 1)),
-        monthly_budget_usd REAL,
         org_id TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
@@ -419,15 +412,6 @@ export class WorkspaceStore {
         last_viewed_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
-      ) STRICT;
-
-      CREATE TABLE IF NOT EXISTS channel_members (
-        channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
-        agent_id TEXT NOT NULL REFERENCES agents(id),
-        role TEXT NOT NULL CHECK(role IN ('leader', 'worker', 'reviewer')),
-        auto_participate INTEGER NOT NULL DEFAULT 1 CHECK(auto_participate IN (0, 1)),
-        added_at INTEGER NOT NULL,
-        PRIMARY KEY (channel_id, agent_id)
       ) STRICT;
 
       CREATE TABLE IF NOT EXISTS channel_sessions (
@@ -474,7 +458,9 @@ export class WorkspaceStore {
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES background_tasks(id) ON DELETE CASCADE,
         round INTEGER NOT NULL CHECK(round >= 1),
-        reviewer_agent_id TEXT NOT NULL REFERENCES agents(id),
+        reviewer_runtime_provider_id TEXT,
+        reviewer_model TEXT,
+        reviewer_label TEXT NOT NULL DEFAULT '',
         review_run_id TEXT REFERENCES runs(id),
         verdict TEXT NOT NULL CHECK(verdict IN ('pending', 'approved', 'changes_requested', 'escalated')),
         summary TEXT NOT NULL DEFAULT '',
@@ -517,7 +503,6 @@ export class WorkspaceStore {
         kind TEXT NOT NULL CHECK(kind IN ('agent_prompt', 'extension', 'transform_copy')),
         slash_slug TEXT,
         default_mode TEXT NOT NULL DEFAULT 'chat',
-        agent_id TEXT,
         channel_id TEXT,
         project_id TEXT,
         prompt_template TEXT,
@@ -674,13 +659,18 @@ export class WorkspaceStore {
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         instructions TEXT NOT NULL DEFAULT '',
+        icon TEXT NOT NULL DEFAULT 'folder',
         color TEXT NOT NULL DEFAULT '#2563eb',
         default_cwd TEXT,
         wiki_dir TEXT,
         reference_paths_json TEXT NOT NULL DEFAULT '[]',
         context_urls_json TEXT NOT NULL DEFAULT '[]',
         pinned_doc_ids_json TEXT NOT NULL DEFAULT '[]',
-        default_agent_id TEXT,
+        context_scope_mode TEXT NOT NULL DEFAULT 'self' CHECK(context_scope_mode IN ('self', 'linked')),
+        linked_project_ids_json TEXT NOT NULL DEFAULT '[]',
+        linked_channel_ids_json TEXT NOT NULL DEFAULT '[]',
+        runtime_provider_id TEXT,
+        runtime_override_json TEXT,
         archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
         sort_order INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
@@ -734,6 +724,11 @@ export class WorkspaceStore {
       CREATE INDEX IF NOT EXISTS agents_org_idx ON agents(org_id, archived, created_at);
       CREATE UNIQUE INDEX IF NOT EXISTS agents_org_slug_uniq ON agents(COALESCE(org_id, ''), slug);
     `);
+    if (!options?.deferPostV11Indexes && !this.hasTableColumn("agents", "is_secretary")) {
+      this.db.exec(`
+        CREATE UNIQUE INDEX IF NOT EXISTS agents_single_per_org_uniq ON agents(org_id) WHERE org_id IS NOT NULL AND archived = 0;
+      `);
+    }
     if (!options?.deferPostV11Indexes) {
       this.db.exec(`
         CREATE INDEX IF NOT EXISTS channels_parent_task_idx ON channels(parent_task_id, archived, last_activity_at DESC);
@@ -760,6 +755,7 @@ export class WorkspaceStore {
       (id, slug, name, mission, icon, color, archived, created_at, updated_at)
       VALUES (?, 'default', '默认工作区', '', 'sparkles', '#18181b', 0, ?, ?)`)
       .run(defaultOrgId, at, at);
+    this.db.exec("DROP INDEX IF EXISTS agents_single_per_org_uniq;");
     this.db.prepare("UPDATE agents SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
     this.db.prepare("UPDATE channels SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
     this.db.prepare("UPDATE background_tasks SET org_id = ? WHERE org_id IS NULL").run(defaultOrgId);
@@ -828,7 +824,13 @@ export class WorkspaceStore {
     }
   }
 
+  private hasTableColumn(table: string, column: string): boolean {
+    const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    return rows.some((r) => String(r.name) === column);
+  }
+
   backfillPaperclipFields() {
+    if (!this.hasTableColumn("agents", "role_title")) return;
     const updateMeta = this.db.prepare(`UPDATE agents
       SET role_title = CASE WHEN trim(COALESCE(role_title, '')) = '' THEN ? ELSE role_title END,
           reports_to_agent_id = CASE WHEN reports_to_agent_id IS NULL THEN ? ELSE reports_to_agent_id END,
@@ -840,14 +842,17 @@ export class WorkspaceStore {
   }
 
   backfillV2SecretaryAndMatters(at: number) {
-    // 1. Ensure one default fallback anchor exists (prefers existing secretary, else agent:general).
-    const hasSecretary = this.db.prepare("SELECT id FROM agents WHERE is_secretary = 1 LIMIT 1").get() as { id: string } | undefined;
-    if (!hasSecretary) {
-      const preferred = this.db.prepare("SELECT id FROM agents WHERE id = ? LIMIT 1").get(DEFAULT_SECRETARY_AGENT_ID) as { id: string } | undefined;
-      const targetId = preferred?.id ?? DEFAULT_AGENT_ID;
-      this.db.prepare("UPDATE agents SET is_secretary = 1 WHERE id = ?").run(targetId);
+    // 1. Ensure one default fallback anchor exists.
+    if (this.hasTableColumn("agents", "is_secretary")) {
+      const hasSecretary = this.db.prepare("SELECT id FROM agents WHERE is_secretary = 1 LIMIT 1").get() as { id: string } | undefined;
+      if (!hasSecretary) {
+        const preferred = this.db.prepare("SELECT id FROM agents WHERE id = ? LIMIT 1").get(DEFAULT_SECRETARY_AGENT_ID) as { id: string } | undefined;
+        const targetId = preferred?.id ?? DEFAULT_AGENT_ID;
+        this.db.prepare("UPDATE agents SET is_secretary = 1 WHERE id = ?").run(targetId);
+      }
     }
-    const secretary = this.getSecretaryAgent();
+    const secretary = this.findPrimaryPartner();
+    if (!secretary) return;
 
     // 2. Ensure legacy channel:secretary row exists for backward compatibility with RPC callers.
     this.db.prepare(`INSERT OR IGNORE INTO channels
@@ -866,11 +871,13 @@ export class WorkspaceStore {
       WHERE parent_task_id IS NOT NULL AND task_kind = 'matter';
     `);
 
-    const allTasks = this.db.prepare("SELECT id, parent_task_id AS parentTaskId, task_kind AS taskKind, root_task_id AS rootTaskId, status, assignee_agent_id AS assigneeAgentId, owner_agent_id AS ownerAgentId, matter_phase AS matterPhase FROM background_tasks")
-      .all() as {
-        id: string; parentTaskId: string | null; taskKind: string; rootTaskId: string | null;
-        status: string; assigneeAgentId: string | null; ownerAgentId: string | null; matterPhase: string | null;
-      }[];
+    const hasOwnerCol = this.hasTableColumn("background_tasks", "owner_agent_id");
+    const allTasks = this.db.prepare(
+      "SELECT id, parent_task_id AS parentTaskId, task_kind AS taskKind, root_task_id AS rootTaskId, status, assignee_agent_id AS assigneeAgentId, matter_phase AS matterPhase FROM background_tasks",
+    ).all() as {
+      id: string; parentTaskId: string | null; taskKind: string; rootTaskId: string | null;
+      status: string; assigneeAgentId: string | null; matterPhase: string | null;
+    }[];
     const parentById = new Map(allTasks.map((t) => [t.id, t.parentTaskId]));
     const resolveRoot = (id: string) => {
       let cur = id;
@@ -884,11 +891,17 @@ export class WorkspaceStore {
       return cur;
     };
 
-    const updateTaskRoot = this.db.prepare(`UPDATE background_tasks
-      SET root_task_id = ?,
-          owner_agent_id = CASE WHEN task_kind = 'matter' THEN COALESCE(owner_agent_id, assignee_agent_id, ?) ELSE owner_agent_id END,
-          matter_phase = CASE WHEN task_kind = 'matter' THEN COALESCE(matter_phase, ?) ELSE matter_phase END
-      WHERE id = ?`);
+    const updateTaskRoot = hasOwnerCol
+      ? this.db.prepare(`UPDATE background_tasks
+        SET root_task_id = ?,
+            owner_agent_id = CASE WHEN task_kind = 'matter' THEN COALESCE(owner_agent_id, assignee_agent_id, ?) ELSE owner_agent_id END,
+            matter_phase = CASE WHEN task_kind = 'matter' THEN COALESCE(matter_phase, ?) ELSE matter_phase END
+        WHERE id = ?`)
+      : this.db.prepare(`UPDATE background_tasks
+        SET root_task_id = ?,
+            assignee_agent_id = COALESCE(assignee_agent_id, ?),
+            matter_phase = CASE WHEN task_kind = 'matter' THEN COALESCE(matter_phase, ?) ELSE matter_phase END
+        WHERE id = ?`);
     for (const t of allTasks) {
       const rootId = t.rootTaskId ?? resolveRoot(t.id);
       const inferredPhase = t.status === "completed" ? "completed"
@@ -934,11 +947,11 @@ export class WorkspaceStore {
       SET workspace_policy = 'isolated_dir'
       WHERE id = 'agent:coder' AND is_builtin = 1 AND workspace_policy = 'git_worktree'`).run();
 
-    // Built-in quick actions should dynamically follow the active workspace partner
-    // rather than binding to the legacy unscoped agent:general row.
-    this.db.prepare(`UPDATE quick_actions
-      SET agent_id = NULL
-      WHERE is_builtin = 1 AND agent_id = ?`).run(DEFAULT_AGENT_ID);
+    if (this.hasTableColumn("quick_actions", "agent_id")) {
+      this.db.prepare(`UPDATE quick_actions
+        SET agent_id = NULL
+        WHERE is_builtin = 1 AND agent_id = ?`).run(DEFAULT_AGENT_ID);
+    }
 
     const migratedRow = this.db.prepare("SELECT value_json FROM agent_workspace_settings WHERE key = ?")
       .get("quick_actions.unified_v1_migrated") as { value_json: string } | undefined;
@@ -1149,13 +1162,13 @@ export class WorkspaceStore {
       },
     ];
     const insertQuickAction = this.db.prepare(`INSERT OR IGNORE INTO quick_actions
-      (id, title, description, kind, agent_id, channel_id, prompt_template, auto_send,
+      (id, title, description, kind, channel_id, prompt_template, auto_send,
        extension_id, open_in_window, transform, show_in_launcher, show_in_context,
        accepts_input, pinned, sort_order, is_builtin, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
     for (const qa of builtinQuickActions) {
       insertQuickAction.run(
-        qa.id, qa.title, qa.description, qa.kind, qa.agentId ?? null, qa.channelId ?? null,
+        qa.id, qa.title, qa.description, qa.kind, qa.channelId ?? null,
         qa.promptTemplate ?? null, qa.autoSend ? 1 : 0, qa.extensionId ?? null,
         qa.openInWindow ? 1 : 0, qa.transform ?? null, qa.showInLauncher ? 1 : 0,
         qa.showInContext ? 1 : 0, qa.acceptsInput, qa.pinned ? 1 : 0, qa.sortOrder,
@@ -1163,23 +1176,25 @@ export class WorkspaceStore {
       );
     }
 
-    // Migrate any legacy per-action routing overrides from Settings onto unified quick_actions.agent_id.
+    // Migrate any legacy per-action routing overrides from Settings onto unified quick_actions.agent_id (pre-v32 only).
     const activeOrgId = this.getActiveOrganizationId();
     const existingRouting = this.getQuickActionRouting(activeOrgId);
     const remainingActionAgents: Record<string, string> = {};
     let migratedAnyRouting = false;
-    for (const [actionKey, targetAgentId] of Object.entries(existingRouting.actionAgents)) {
-      const qaId = actionKey.startsWith("qa:") ? actionKey : `qa:${actionKey}`;
-      const existingRow = this.db.prepare("SELECT id, agent_id FROM quick_actions WHERE id = ?")
-        .get(qaId) as { id: string; agent_id: string | null } | undefined;
-      if (existingRow) {
-        if (!existingRow.agent_id) {
-          this.db.prepare("UPDATE quick_actions SET agent_id = ?, updated_at = ? WHERE id = ?")
-            .run(targetAgentId, at, qaId);
+    if (this.hasTableColumn("quick_actions", "agent_id")) {
+      for (const [actionKey, targetAgentId] of Object.entries(existingRouting.actionAgents)) {
+        const qaId = actionKey.startsWith("qa:") ? actionKey : `qa:${actionKey}`;
+        const existingRow = this.db.prepare("SELECT id, agent_id FROM quick_actions WHERE id = ?")
+          .get(qaId) as { id: string; agent_id: string | null } | undefined;
+        if (existingRow) {
+          if (!existingRow.agent_id) {
+            this.db.prepare("UPDATE quick_actions SET agent_id = ?, updated_at = ? WHERE id = ?")
+              .run(targetAgentId, at, qaId);
+          }
+          migratedAnyRouting = true;
+        } else {
+          remainingActionAgents[actionKey] = targetAgentId;
         }
-        migratedAnyRouting = true;
-      } else {
-        remainingActionAgents[actionKey] = targetAgentId;
       }
     }
     if (migratedAnyRouting) {
@@ -1205,10 +1220,10 @@ export class WorkspaceStore {
 
     if (force || folderSeededRow?.value_json !== '"1"') {
       this.db.prepare(`INSERT OR IGNORE INTO quick_actions
-        (id, title, description, kind, agent_id, channel_id, prompt_template, auto_send,
+        (id, title, description, kind, channel_id, prompt_template, auto_send,
          extension_id, open_in_window, transform, show_in_launcher, show_in_context,
          accepts_input, accept_extensions_json, pinned, sort_order, is_builtin, created_at, updated_at)
-        VALUES (?, ?, ?, 'agent_prompt', NULL, NULL, ?, 1, NULL, 0, NULL, 1, 1, 'folder', '[]', 1, 105, 1, ?, ?)`)
+        VALUES (?, ?, ?, 'agent_prompt', NULL, ?, 1, NULL, 0, NULL, 1, 1, 'folder', '[]', 1, 105, 1, ?, ?)`)
         .run(
           "qa:summarize_folder",
           "梳理目录概览",
@@ -1579,21 +1594,36 @@ export class WorkspaceStore {
     const color = typeof input.color === "string" && /^#[0-9a-f]{6}$/i.test(input.color.trim())
       ? input.color.trim()
       : (existing?.color ?? "#2563eb");
+    const icon = typeof input.icon === "string" && input.icon.trim()
+      ? input.icon.trim().slice(0, 32)
+      : (existing?.icon ?? "folder");
     const defaultCwd = input.defaultCwd !== undefined
-      ? assertOptionalPath(input.defaultCwd, "项目默认目录")
+      ? assertOptionalPath(input.defaultCwd, "空间默认目录")
       : (existing?.defaultCwd ?? null);
-    let defaultAgentId: string | null = existing?.defaultAgentId ?? null;
-    if (input.defaultAgentId !== undefined) {
-      if (input.defaultAgentId === null || input.defaultAgentId === "") {
-        defaultAgentId = null;
+    const contextScopeMode: "self" | "linked" = input.contextScopeMode !== undefined
+      ? (input.contextScopeMode === "linked" ? "linked" : "self")
+      : (existing?.contextScopeMode ?? "self");
+    const linkedProjectIds = input.linkedProjectIds !== undefined
+      ? [...new Set(input.linkedProjectIds.map((p) => p.trim()).filter((p) => p.length > 0 && p !== id && SAFE_ID.test(p)))].slice(0, 32)
+      : (existing?.linkedProjectIds ?? []).filter((p) => p !== id);
+    const linkedChannelIds = input.linkedChannelIds !== undefined
+      ? [...new Set(input.linkedChannelIds.map((c) => c.trim()).filter((c) => c.length > 0 && SAFE_ID.test(c)))].slice(0, 32)
+      : (existing?.linkedChannelIds ?? []);
+    let runtimeProviderId: string | null = existing?.runtimeProviderId ?? null;
+    if (input.runtimeProviderId !== undefined) {
+      if (input.runtimeProviderId === null || !input.runtimeProviderId.trim()) {
+        runtimeProviderId = null;
       } else {
-        const agent = this.getAgent(input.defaultAgentId);
-        if (agent.orgId && agent.orgId !== orgId) {
-          throw new Error("默认负责伙伴必须属于当前组织。");
-        }
-        defaultAgentId = agent.id;
+        const cleanProvider = assertId(input.runtimeProviderId, "空间执行器标识");
+        this.getProvider(cleanProvider);
+        runtimeProviderId = cleanProvider;
       }
     }
+    const runtimeOverrideJson = input.runtimeOverride !== undefined
+      ? (input.runtimeOverride && Object.keys(input.runtimeOverride).length > 0
+        ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "空间执行器覆盖参数"))
+        : null)
+      : (existing?.runtimeOverride ? JSON.stringify(existing.runtimeOverride) : null);
     const archived = input.archived !== undefined ? (input.archived ? 1 : 0) : (existing?.archived ? 1 : 0);
     const sortOrder = typeof input.sortOrder === "number" && Number.isSafeInteger(input.sortOrder)
       ? input.sortOrder
@@ -1602,26 +1632,36 @@ export class WorkspaceStore {
       ));
 
     this.db.prepare(`INSERT INTO task_projects
-      (id, org_id, slug, name, description, instructions, wiki_dir, reference_paths_json, context_urls_json, pinned_doc_ids_json, color, default_cwd, default_agent_id, archived, sort_order, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, org_id, slug, name, description, instructions, icon, wiki_dir, reference_paths_json, context_urls_json, pinned_doc_ids_json,
+       context_scope_mode, linked_project_ids_json, linked_channel_ids_json, runtime_provider_id, runtime_override_json,
+       color, default_cwd, archived, sort_order, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         slug = excluded.slug,
         name = excluded.name,
         description = excluded.description,
         instructions = excluded.instructions,
+        icon = excluded.icon,
         wiki_dir = excluded.wiki_dir,
         reference_paths_json = excluded.reference_paths_json,
         context_urls_json = excluded.context_urls_json,
         pinned_doc_ids_json = excluded.pinned_doc_ids_json,
+        context_scope_mode = excluded.context_scope_mode,
+        linked_project_ids_json = excluded.linked_project_ids_json,
+        linked_channel_ids_json = excluded.linked_channel_ids_json,
+        runtime_provider_id = excluded.runtime_provider_id,
+        runtime_override_json = excluded.runtime_override_json,
         color = excluded.color,
         default_cwd = excluded.default_cwd,
-        default_agent_id = excluded.default_agent_id,
         archived = excluded.archived,
         sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
       .run(
-        id, orgId, slug, name, description, instructions, wikiDir, JSON.stringify(referencePaths), JSON.stringify(contextUrls), JSON.stringify(pinnedDocIds),
-        color, defaultCwd, defaultAgentId, archived, sortOrder, existing?.createdAt ?? at, at,
+        id, orgId, slug, name, description, instructions, icon, wikiDir,
+        JSON.stringify(referencePaths), JSON.stringify(contextUrls), JSON.stringify(pinnedDocIds),
+        contextScopeMode, JSON.stringify(linkedProjectIds), JSON.stringify(linkedChannelIds),
+        runtimeProviderId, runtimeOverrideJson,
+        color, defaultCwd, archived, sortOrder, existing?.createdAt ?? at, at,
       );
 
     return this.getProject(id);
@@ -1721,6 +1761,19 @@ export class WorkspaceStore {
     const unlinkedWatchers = Number(this.db.prepare("UPDATE folder_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes)
       + Number(this.db.prepare("UPDATE github_watchers SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
     const unlinkedQuickActions = Number(this.db.prepare("UPDATE quick_actions SET project_id = NULL WHERE project_id = ?").run(cleanId).changes);
+    // Scrub deleted space ID from sibling spaces' linked_project_ids_json
+    const siblingLinks = this.db.prepare("SELECT id, linked_project_ids_json FROM task_projects WHERE id != ?").all(cleanId) as Array<{
+      id: string;
+      linked_project_ids_json: string;
+    }>;
+    const updateSibling = this.db.prepare("UPDATE task_projects SET linked_project_ids_json = ?, updated_at = ? WHERE id = ?");
+    const now = Date.now();
+    for (const sib of siblingLinks) {
+      const ids = parseJson<string[]>(sib.linked_project_ids_json, []);
+      if (ids.includes(cleanId)) {
+        updateSibling.run(JSON.stringify(ids.filter((pid) => pid !== cleanId)), now, sib.id);
+      }
+    }
     this.db.prepare("DELETE FROM task_projects WHERE id = ?").run(cleanId);
     return { deleted: true, unlinkedTasks, unlinkedSchedules, unlinkedWatchers, unlinkedTools: 0, unlinkedQuickActions };
   }
@@ -1885,84 +1938,14 @@ export class WorkspaceStore {
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const rows = this.db.prepare(`SELECT * FROM agents
       ${where}
-      ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
+      ORDER BY (id = ?) DESC, is_builtin DESC, created_at ASC`)
       .all(...params, DEFAULT_AGENT_ID) as unknown as AgentRow[];
     return rows.map(agentFromRow);
   }
 
-  reorderAgents(agentIds: string[], orgId?: string, at = Date.now()): AgentProfile[] {
-    if (!Array.isArray(agentIds)) throw new Error("伙伴排序列表无效。");
-    const dedupedIds: string[] = [];
-    const seen = new Set<string>();
-    for (const raw of agentIds) {
-      if (typeof raw !== "string" || !raw.trim()) continue;
-      const cleanId = assertId(raw, "伙伴标识");
-      if (seen.has(cleanId)) continue;
-      seen.add(cleanId);
-      dedupedIds.push(cleanId);
-    }
-
-    let effectiveOrgId = orgId ? assertId(orgId, "组织标识") : undefined;
-    if (!effectiveOrgId && dedupedIds.length > 0) {
-      for (const id of dedupedIds) {
-        const found = this.findAgent(id);
-        if (found?.orgId) {
-          effectiveOrgId = found.orgId;
-          break;
-        }
-      }
-    }
-
-    const scopedAll = effectiveOrgId
-      ? this.listAgents(true, effectiveOrgId)
-      : (this.db.prepare(`SELECT * FROM agents
-          WHERE org_id IS NULL
-          ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
-          .all(DEFAULT_AGENT_ID) as unknown as AgentRow[]).map(agentFromRow);
-
-    if (scopedAll.length === 0) return [];
-
-    const activeAgents = scopedAll.filter((agent) => !agent.archived);
-    const archivedAgents = scopedAll.filter((agent) => agent.archived);
-    const activeById = new Map(activeAgents.map((agent) => [agent.id, agent]));
-
-    const orderedActiveIds: string[] = [];
-    const placed = new Set<string>();
-    for (const id of dedupedIds) {
-      if (activeById.has(id) && !placed.has(id)) {
-        orderedActiveIds.push(id);
-        placed.add(id);
-      }
-    }
-    for (const agent of activeAgents) {
-      if (!placed.has(agent.id)) {
-        orderedActiveIds.push(agent.id);
-        placed.add(agent.id);
-      }
-    }
-
-    const orderedAllIds = [...orderedActiveIds, ...archivedAgents.map((agent) => agent.id)];
-    this.db.exec("SAVEPOINT agents_reorder");
-    try {
-      const updateStmt = this.db.prepare(
-        "UPDATE agents SET sort_order = ?, updated_at = ? WHERE id = ? AND (sort_order IS NULL OR sort_order != ?)",
-      );
-      for (let i = 0; i < orderedAllIds.length; i += 1) {
-        const id = orderedAllIds[i]!;
-        updateStmt.run(i, at, id, i);
-      }
-      this.db.exec("RELEASE SAVEPOINT agents_reorder");
-    } catch (error) {
-      this.db.exec("ROLLBACK TO SAVEPOINT agents_reorder; RELEASE SAVEPOINT agents_reorder;");
-      throw error;
-    }
-
-    return effectiveOrgId
-      ? this.listAgents(false, effectiveOrgId)
-      : (this.db.prepare(`SELECT * FROM agents
-          WHERE archived = 0 AND org_id IS NULL
-          ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, (id = ?) DESC, is_secretary DESC, is_builtin DESC, created_at ASC`)
-          .all(DEFAULT_AGENT_ID) as unknown as AgentRow[]).map(agentFromRow);
+  reorderAgents(_agentIds: string[], orgId?: string): AgentProfile[] {
+    const effectiveOrgId = orgId ? assertId(orgId, "组织标识") : undefined;
+    return this.listAgents(false, effectiveOrgId);
   }
 
   findAgent(id: string): AgentProfile | undefined {
@@ -2017,7 +2000,7 @@ export class WorkspaceStore {
       ...(agent.orgId ? { orgId: agent.orgId } : {}),
       kind: "direct",
       title: agent.name,
-      description: agent.description || agent.roleTitle || `与「${agent.name}」的对话`,
+      description: agent.description || `与「${agent.name}」的对话`,
       primaryAgentId: agent.id,
       defaultCwd: agent.defaultCwd,
       pinned: true,
@@ -2025,19 +2008,37 @@ export class WorkspaceStore {
   }
 
   upsertAgent(input: AgentProfileInput, at = Date.now()): AgentProfile {
-    const id = input.id ? assertId(input.id, "伙伴标识") : `agent:${randomUUID().slice(0, 12)}`;
+    const requestedId = input.id ? assertId(input.id, "伙伴标识") : undefined;
     const name = assertText(input.name, "伙伴名称", 120);
     const description = assertText(input.description ?? "", "伙伴简介", 1_024, true);
-    const existingRow = this.db.prepare(
-      "SELECT org_id, slug, role_title, reports_to_agent_id, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, execution_safety_mode, is_secretary, monthly_budget_usd, sort_order FROM agents WHERE id = ?",
+    const finalOrgIdHint = input.orgId !== undefined
+      ? (input.orgId ? assertId(input.orgId, "组织标识") : null)
+      : undefined;
+
+    let id = requestedId ?? `agent:${randomUUID().slice(0, 12)}`;
+    let existingRow = this.db.prepare(
+      "SELECT id, org_id, slug, avatar_json, runtime_provider_id, skill_ids_json, extension_ids_json, mcp_policy_json, execution_safety_mode FROM agents WHERE id = ?",
     )
       .get(id) as {
-        org_id?: string | null; slug?: string; role_title?: string | null; reports_to_agent_id?: string | null;
+        id: string; org_id?: string | null; slug?: string;
         avatar_json?: string; runtime_provider_id?: string;
         skill_ids_json?: string; extension_ids_json?: string; mcp_policy_json?: string;
-        context_rules_json?: string | null; execution_safety_mode?: ExecutionSafetyMode | null; is_secretary?: number; monthly_budget_usd?: number | null;
-        sort_order?: number | null;
+        execution_safety_mode?: ExecutionSafetyMode | null;
       } | undefined;
+
+    const finalOrgId = finalOrgIdHint !== undefined ? finalOrgIdHint : (existingRow?.org_id ?? null);
+    if (finalOrgId) this.getOrganization(finalOrgId);
+
+    // Enforce single active partner per workspace (org_id IS NOT NULL), matching agents_single_per_org_uniq.
+    if (!existingRow && finalOrgId) {
+      const existingOrgPartner = this.db
+        .prepare("SELECT id FROM agents WHERE org_id = ? AND archived = 0 LIMIT 1")
+        .get(finalOrgId) as { id: string } | undefined;
+      if (existingOrgPartner) {
+        throw new Error("每个工作区仅保留唯一一位总伙伴，请直接更新当前伙伴配置。");
+      }
+    }
+
     const rawProviderId = input.runtimeProviderId !== undefined
       ? input.runtimeProviderId.trim()
       : (existingRow?.runtime_provider_id ?? UNBOUND_RUNTIME_PROVIDER_ID);
@@ -2062,10 +2063,6 @@ export class WorkspaceStore {
       throw new Error("并发上限需在 1 到 8 之间。");
     }
     const systemPrompt = assertText(input.systemPrompt ?? "", "角色指令", 32_768, true);
-    const roleTitle = assertText(input.roleTitle ?? "", "职位头衔", 80, true);
-    const reportsToAgentId = input.reportsToAgentId && input.reportsToAgentId !== id
-      ? assertId(input.reportsToAgentId, "汇报对象标识")
-      : null;
     const defaultCwd = assertOptionalPath(input.defaultCwd, "默认工作目录");
     const runtimeOverride = input.runtimeOverride ? JSON.stringify(normalizeJsonObject(input.runtimeOverride, "执行器覆盖参数")) : null;
 
@@ -2079,9 +2076,7 @@ export class WorkspaceStore {
         : existingAvatar?.mofli ?? undefined;
     const avatarColor = typeof input.avatar?.color === "string" && /^#[0-9a-f]{6}$/i.test(input.avatar.color)
       ? input.avatar.color
-      : input.avatar === undefined
-        ? existingAvatar?.color
-        : existingAvatar?.color;
+      : existingAvatar?.color;
     const avatar: AgentAvatar = {
       icon: typeof input.avatar?.icon === "string" && input.avatar.icon.trim()
         ? input.avatar.icon.trim().slice(0, 32)
@@ -2089,35 +2084,20 @@ export class WorkspaceStore {
       ...(avatarColor ? { color: avatarColor } : {}),
       ...(nextAvatarMofli ? { mofli: nextAvatarMofli } : {}),
     };
-    const contextRules = normalizeContextRules(input.contextRules);
-    const finalOrgId = input.orgId !== undefined
-      ? (input.orgId ? assertId(input.orgId, "组织标识") : null)
-      : (existingRow?.org_id ?? null);
-    if (finalOrgId) this.getOrganization(finalOrgId);
 
-    // If creating the first active agent in an organization, automatically designate it as the org's default anchor
-    // and apply the First-Agent Default Capability Preset (unless caller explicitly overrides specific fields).
-    let finalIsSecretary = input.isSecretary !== undefined ? Number(Boolean(input.isSecretary)) : (existingRow?.is_secretary ?? 0);
-    if (!existingRow && finalOrgId && input.isSecretary === undefined) {
-      const hasOrgSecretary = this.db.prepare(
-        "SELECT 1 FROM agents WHERE org_id = ? AND archived = 0 AND is_secretary = 1 LIMIT 1",
-      ).get(finalOrgId);
-      if (!hasOrgSecretary) finalIsSecretary = 1;
-    }
-    const isNewFirstAgent = !existingRow && finalIsSecretary === 1;
-
+    const isNewFirstAgent = !existingRow;
     const skillIds = input.skillIds !== undefined
       ? [...new Set(assertStringArray(input.skillIds, "技能列表"))]
       : existingRow
         ? parseJson<string[]>(existingRow.skill_ids_json ?? "[]", [])
-        : (isNewFirstAgent ? [...FIRST_AGENT_DEFAULT_SKILL_IDS] : []);
+        : [...FIRST_AGENT_DEFAULT_SKILL_IDS];
     const extensionIds = input.extensionIds !== undefined
       ? [...new Set(assertStringArray(input.extensionIds, "扩展白名单"))]
       : existingRow
         ? parseJson<string[]>(existingRow.extension_ids_json ?? "[]", [])
-        : (isNewFirstAgent ? [...FIRST_AGENT_DEFAULT_EXTENSION_IDS] : []);
+        : [...FIRST_AGENT_DEFAULT_EXTENSION_IDS];
     const existingMcpPolicy = existingRow?.mcp_policy_json
-      ? normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(existingRow.mcp_policy_json, {}), Boolean(existingRow.is_secretary))
+      ? normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(existingRow.mcp_policy_json, {}), true)
       : undefined;
     const mcpPolicy = input.mcpPolicy !== undefined
       ? normalizeMcpPolicy(
@@ -2125,9 +2105,9 @@ export class WorkspaceStore {
           ...(existingMcpPolicy ?? {}),
           ...input.mcpPolicy,
         },
-        finalIsSecretary === 1,
+        true,
       )
-      : (existingMcpPolicy ?? normalizeMcpPolicy(undefined, finalIsSecretary === 1));
+      : (existingMcpPolicy ?? normalizeMcpPolicy(undefined, true));
 
     const requestedSlug = typeof input.slug === "string" ? input.slug.trim().toLowerCase() : "";
     let slug = requestedSlug;
@@ -2149,78 +2129,33 @@ export class WorkspaceStore {
       slug = deriveInternalAgentSlug(name, taken);
     }
 
-    const finalRoleTitle = input.roleTitle !== undefined ? roleTitle : (existingRow?.role_title ?? "");
-    const finalReportsTo = input.reportsToAgentId !== undefined ? reportsToAgentId : (existingRow?.reports_to_agent_id ?? null);
-    const finalContextRulesJson = input.contextRules !== undefined
-      ? JSON.stringify(contextRules ?? {})
-      : (existingRow?.context_rules_json ?? "{}");
-
-    const finalMonthlyBudget = input.monthlyBudgetUsd !== undefined
-      ? (typeof input.monthlyBudgetUsd === "number" && Number.isFinite(input.monthlyBudgetUsd) && input.monthlyBudgetUsd >= 0 ? input.monthlyBudgetUsd : null)
-      : (existingRow?.monthly_budget_usd ?? null);
-
-    let finalSortOrder: number | null;
-    if (input.sortOrder !== undefined) {
-      finalSortOrder = typeof input.sortOrder === "number" && Number.isSafeInteger(input.sortOrder)
-        ? Math.max(0, Math.min(100_000, input.sortOrder))
-        : null;
-    } else if (existingRow) {
-      finalSortOrder = typeof existingRow.sort_order === "number" ? existingRow.sort_order : null;
-    } else {
-      const maxRow = finalOrgId
-        ? this.db.prepare("SELECT MAX(sort_order) AS maxOrder FROM agents WHERE org_id = ?").get(finalOrgId) as { maxOrder: number | null } | undefined
-        : this.db.prepare("SELECT MAX(sort_order) AS maxOrder FROM agents WHERE org_id IS NULL").get() as { maxOrder: number | null } | undefined;
-      finalSortOrder = typeof maxRow?.maxOrder === "number" ? maxRow.maxOrder + 1 : null;
-    }
-
-    if (finalIsSecretary === 1) {
-      this.db.prepare(
-        "UPDATE agents SET is_secretary = 0 WHERE id != ? AND is_secretary = 1 AND COALESCE(org_id, '') = COALESCE(?, '')",
-      ).run(id, finalOrgId);
-    }
-
     this.db.prepare(`INSERT INTO agents
-      (id, org_id, slug, name, role_title, reports_to_agent_id, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
-       default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, context_rules_json, memory_mode, execution_safety_mode,
-       max_concurrency, is_secretary, monthly_budget_usd, sort_order, is_builtin, archived, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+      (id, org_id, slug, name, description, avatar_json, runtime_provider_id, runtime_override_json, system_prompt,
+       default_cwd, workspace_policy, skill_ids_json, extension_ids_json, mcp_policy_json, memory_mode, execution_safety_mode,
+       max_concurrency, is_builtin, archived, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         org_id = COALESCE(excluded.org_id, agents.org_id),
-        slug = excluded.slug, name = excluded.name, role_title = excluded.role_title,
-        reports_to_agent_id = excluded.reports_to_agent_id, description = excluded.description,
+        slug = excluded.slug, name = excluded.name, description = excluded.description,
         avatar_json = excluded.avatar_json, runtime_provider_id = excluded.runtime_provider_id,
         runtime_override_json = excluded.runtime_override_json, system_prompt = excluded.system_prompt,
         default_cwd = excluded.default_cwd, workspace_policy = excluded.workspace_policy,
         skill_ids_json = excluded.skill_ids_json, extension_ids_json = excluded.extension_ids_json,
-        mcp_policy_json = excluded.mcp_policy_json, context_rules_json = excluded.context_rules_json,
+        mcp_policy_json = excluded.mcp_policy_json,
         memory_mode = excluded.memory_mode, execution_safety_mode = excluded.execution_safety_mode,
         max_concurrency = excluded.max_concurrency,
-        is_secretary = excluded.is_secretary, monthly_budget_usd = excluded.monthly_budget_usd,
-        sort_order = excluded.sort_order,
         updated_at = excluded.updated_at`)
-      .run(id, finalOrgId, slug, name, finalRoleTitle, finalReportsTo, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
+      .run(id, finalOrgId, slug, name, description, JSON.stringify(avatar), runtimeProviderId, runtimeOverride,
         systemPrompt, defaultCwd, workspacePolicy, JSON.stringify(skillIds), JSON.stringify(extensionIds),
-        JSON.stringify(mcpPolicy), finalContextRulesJson, memoryMode, executionSafetyMode, maxConcurrency, finalIsSecretary, finalMonthlyBudget, finalSortOrder, at, at);
+        JSON.stringify(mcpPolicy), memoryMode, executionSafetyMode, maxConcurrency, at, at);
     const saved = this.getAgent(id);
     if (saved.orgId) {
       const org = this.findOrganization(saved.orgId);
       if (org) this.ensureAgentDirectories(org, saved);
     }
-    if (finalIsSecretary === 1) {
-      this.syncSecretaryChannels(id, at, saved.orgId);
-    }
-    if (saved.orgId && !existingRow) {
+    this.syncSecretaryChannels(id, at, saved.orgId);
+    if (saved.orgId && isNewFirstAgent) {
       this.ensureAgentDirectChannel(saved, at);
-    }
-    // Auto-bind the first created agent in an organization as the default quick-action handler.
-    if (!existingRow) {
-      const currentRouting = this.getQuickActionRouting(saved.orgId);
-      const existingDefault = currentRouting.defaultAgentId
-        ? this.findAgentOptional(currentRouting.defaultAgentId)
-        : undefined;
-      if (!existingDefault || existingDefault.archived || (saved.orgId && existingDefault.orgId !== saved.orgId)) {
-        this.setQuickActionRouting({ defaultAgentId: saved.id }, saved.orgId, at);
-      }
     }
     return saved;
   }
@@ -2235,73 +2170,38 @@ export class WorkspaceStore {
     }
   }
 
-  findSecretaryAgent(orgId?: string): AgentProfile | undefined {
+  findPrimaryPartner(orgId?: string): AgentProfile | undefined {
     if (orgId) {
-      const row = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND is_secretary = 1 AND archived = 0 LIMIT 1")
-        .get(orgId) as AgentRow | undefined;
-      if (row) return agentFromRow(row);
-      const first = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND archived = 0 ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC LIMIT 1")
+      const first = this.db.prepare("SELECT * FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1")
         .get(orgId) as AgentRow | undefined;
       return first ? agentFromRow(first) : undefined;
     }
-    const row = this.db.prepare("SELECT * FROM agents WHERE is_secretary = 1 AND archived = 0 LIMIT 1").get() as AgentRow | undefined;
-    if (row) return agentFromRow(row);
-    const fallback = this.db.prepare("SELECT * FROM agents WHERE id IN (?, ?) ORDER BY (id = ?) DESC LIMIT 1")
+    const fallback = this.db.prepare("SELECT * FROM agents WHERE id IN (?, ?) AND archived = 0 ORDER BY (id = ?) DESC LIMIT 1")
       .get(DEFAULT_SECRETARY_AGENT_ID, DEFAULT_AGENT_ID, DEFAULT_SECRETARY_AGENT_ID) as AgentRow | undefined;
     if (fallback) return agentFromRow(fallback);
-    const first = this.db.prepare("SELECT * FROM agents WHERE archived = 0 ORDER BY CASE WHEN sort_order IS NULL THEN 1 ELSE 0 END ASC, sort_order ASC, created_at ASC LIMIT 1").get() as AgentRow | undefined;
+    const first = this.db.prepare("SELECT * FROM agents WHERE archived = 0 ORDER BY created_at ASC LIMIT 1").get() as AgentRow | undefined;
     return first ? agentFromRow(first) : undefined;
   }
 
-  getSecretaryAgent(orgId?: string): AgentProfile {
-    const found = this.findSecretaryAgent(orgId);
+  getPrimaryPartner(orgId?: string): AgentProfile {
+    const found = this.findPrimaryPartner(orgId);
     if (!found) throw new Error("尚未配置任何可用伙伴。");
     return found;
   }
 
+  findSecretaryAgent(orgId?: string): AgentProfile | undefined {
+    return this.findPrimaryPartner(orgId);
+  }
+
+  getSecretaryAgent(orgId?: string): AgentProfile {
+    return this.getPrimaryPartner(orgId);
+  }
+
   setSecretaryAgent(agentId: string, at = Date.now()): AgentProfile {
-    const id = assertId(agentId, "总秘书伙伴标识");
+    const id = assertId(agentId, "伙伴标识");
     const target = this.getAgent(id);
-    if (target.archived) throw new Error("已归档的伙伴不能设为总秘书。");
-    const targetOrgScope = target.orgId ?? null;
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const prevSecretaries = this.db.prepare(
-        "SELECT id FROM agents WHERE is_secretary = 1 AND id != ? AND COALESCE(org_id, '') = COALESCE(?, '')",
-      ).all(id, targetOrgScope) as Array<{ id: string }>;
-      const prevSecretaryIds = new Set(prevSecretaries.map((r) => r.id));
-
-      this.db.prepare(
-        "UPDATE agents SET is_secretary = 0, updated_at = ? WHERE is_secretary = 1 AND id != ? AND COALESCE(org_id, '') = COALESCE(?, '')",
-      ).run(at, id, targetOrgScope);
-
-      const nextMcpPolicy = normalizeMcpPolicy(
-        {
-          ...target.mcpPolicy,
-          partnerAdmin: true,
-        },
-        true,
-      );
-      this.db.prepare(
-        "UPDATE agents SET is_secretary = 1, mcp_policy_json = ?, updated_at = ? WHERE id = ?",
-      ).run(JSON.stringify(nextMcpPolicy), at, id);
-
-      this.syncSecretaryChannels(id, at, target.orgId);
-
-      const currentRouting = this.getQuickActionRouting(targetOrgScope);
-      if (!currentRouting.defaultAgentId || prevSecretaryIds.has(currentRouting.defaultAgentId)) {
-        this.setQuickActionRouting({ defaultAgentId: id }, targetOrgScope, at);
-      }
-
-      this.db.exec("COMMIT");
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        // Ignore rollback failure if transaction was already closed
-      }
-      throw error;
-    }
+    if (target.archived) throw new Error("已归档的伙伴不能设为当前伙伴。");
+    this.syncSecretaryChannels(id, at, target.orgId);
     return this.getAgent(id);
   }
 
@@ -2337,40 +2237,15 @@ export class WorkspaceStore {
       .run(Number(archived), at, agentId);
     if (updated.changes !== 1) throw new Error("找不到这个伙伴。");
     if (archived) {
-      // If the archived agent was previously bound as default router/channel primary, rebind cleanly within the same org.
-      this.db.prepare("UPDATE agents SET is_secretary = 0, updated_at = ? WHERE id = ? AND is_secretary = 1")
-        .run(at, agentId);
       const nextPrimary = (current.orgId
         ? this.db.prepare("SELECT id FROM agents WHERE org_id = ? AND archived = 0 ORDER BY created_at ASC LIMIT 1").get(current.orgId)
         : this.db.prepare("SELECT id FROM agents WHERE org_id IS NULL AND archived = 0 ORDER BY created_at ASC LIMIT 1").get()) as { id: string } | undefined;
       if (nextPrimary) {
-        if (current.isSecretary) {
-          this.db.prepare("UPDATE agents SET is_secretary = 1, updated_at = ? WHERE id = ?").run(at, nextPrimary.id);
-        }
         this.db.prepare(`UPDATE channels SET primary_agent_id = ?, updated_at = ?
           WHERE primary_agent_id = ? AND COALESCE(org_id, '') = COALESCE(?, '')`).run(nextPrimary.id, at, agentId, current.orgId ?? null);
       } else if (current.orgId) {
-        // Archive canonical direct channels of this archived agent if no other agents remain in the org.
         this.db.prepare(`UPDATE channels SET archived = 1, updated_at = ?
           WHERE primary_agent_id = ? AND org_id = ?`).run(at, agentId, current.orgId);
-      }
-      // Rebind or clean up quick-action routing references to the archived agent.
-      const routing = this.readStoredQuickActionRouting(current.orgId ?? null);
-      let routingChanged = false;
-      const nextActions: Record<string, string | null> = {};
-      for (const [actionId, targetId] of Object.entries(routing.actionAgents)) {
-        if (targetId === agentId) {
-          nextActions[actionId] = null;
-          routingChanged = true;
-        }
-      }
-      const nextDefault = routing.defaultAgentId === agentId ? (nextPrimary?.id ?? null) : undefined;
-      if (nextDefault !== undefined) routingChanged = true;
-      if (routingChanged) {
-        this.setQuickActionRouting({
-          ...(nextDefault !== undefined ? { defaultAgentId: nextDefault } : {}),
-          actionAgents: nextActions,
-        }, current.orgId ?? null, at);
       }
     }
     return this.getAgent(agentId);
@@ -2482,52 +2357,16 @@ export class WorkspaceStore {
   }
 
   resolveQuickActionAgent(
-    actionId?: string,
+    _actionId?: string,
     opts?: { explicitAgentId?: string; orgId?: string | null },
   ): AgentProfile | undefined {
     const scope = opts?.orgId === undefined ? this.getActiveOrganizationId() : opts.orgId;
-    const activeAgents = this.listAgents(false, scope ?? undefined);
-    if (activeAgents.length === 0) return undefined;
-    const byId = new Map(activeAgents.map((a) => [a.id, a]));
-
-    const explicit = opts?.explicitAgentId?.trim();
-    if (explicit) {
-      const found = byId.get(explicit) ?? this.findAgentOptional(explicit);
-      if (found && !found.archived) return found;
-    }
-
-    const cleanAction = actionId?.trim();
-    if (cleanAction) {
-      const qa = this.findQuickActionByActionId(cleanAction);
-      if (qa?.agentId) {
-        const qaAgent = byId.get(qa.agentId);
-        if (qaAgent) return qaAgent;
-      }
-    }
-
-    const routing = this.getQuickActionRouting(scope);
-    const bareAction = cleanAction?.replace(/^qa:/, "");
-    const routedId = cleanAction
-      ? (routing.actionAgents[cleanAction] ?? (bareAction ? routing.actionAgents[bareAction] : undefined))
-      : undefined;
-    if (routedId) {
-      const routed = byId.get(routedId);
-      if (routed) return routed;
-    }
-    if (routing.defaultAgentId) {
-      const def = byId.get(routing.defaultAgentId);
-      if (def) return def;
-    }
-    const secretary = this.findSecretaryAgent(scope ?? undefined);
-    if (secretary && !secretary.archived) return secretary;
-    return activeAgents[0];
+    return this.findPrimaryPartner(scope ?? undefined);
   }
 
-  // --- Channels & Members ---
+  // --- Channels ---
 
   private attachMembers(row: ChannelRow): Channel {
-    const members = (this.db.prepare("SELECT * FROM channel_members WHERE channel_id = ? ORDER BY (role = 'leader') DESC, added_at ASC")
-      .all(row.id) as unknown as MemberRow[]).map(memberFromRow);
     return {
       id: row.id,
       ...(row.org_id ? { orgId: row.org_id } : {}),
@@ -2540,7 +2379,6 @@ export class WorkspaceStore {
       guardrails: normalizeGuardrails(parseJson<Partial<ChannelGuardrails>>(row.guardrails_json, {}), { upgradeLegacyDefault: true }),
       pinned: Boolean(row.pinned),
       archived: Boolean(row.archived),
-      ...(members.length ? { members } : {}),
       lastActivityAt: row.last_activity_at,
       ...(row.last_reply_at !== null && row.last_reply_at !== undefined ? { lastReplyAt: row.last_reply_at } : {}),
       ...(row.last_viewed_at !== null && row.last_viewed_at !== undefined ? { lastViewedAt: row.last_viewed_at } : {}),
@@ -2621,10 +2459,6 @@ export class WorkspaceStore {
       .run(id, finalOrgId, parentTaskId, input.kind, title, description, primaryAgentId, defaultCwd, JSON.stringify(guardrails),
         Number(Boolean(input.pinned)), at, at, at);
 
-    if (input.kind === "team") {
-      const members = input.members?.length ? input.members : [{ agentId: primaryAgentId, role: "leader" as const }];
-      this.setChannelMembers(id, members, at);
-    }
     return this.getChannel(id);
   }
 
@@ -2652,31 +2486,8 @@ export class WorkspaceStore {
     return this.getChannel(current.id);
   }
 
-  setChannelMembers(channelId: string, members: ChannelMemberInput[], at = Date.now()): ChannelMember[] {
-    const channel = this.getChannel(channelId);
-    if (channel.kind !== "team") throw new Error("只有协作群聊才能设置成员列表。");
-    if (!Array.isArray(members) || members.length === 0 || members.length > 24) {
-      throw new Error("协作群聊需要 1 到 24 名成员。");
-    }
-    const deduped = new Map<string, ChannelMemberInput>();
-    for (const member of members) {
-      const agentId = assertId(member?.agentId, "成员伙伴标识");
-      this.getAgent(agentId);
-      if (!CHANNEL_ROLES.includes(member.role)) throw new Error("成员职责无效。");
-      deduped.set(agentId, { agentId, role: member.role, autoParticipate: member.autoParticipate ?? true });
-    }
-    const leaders = [...deduped.values()].filter(({ role }) => role === "leader");
-    if (leaders.length !== 1) throw new Error("协作群聊必须有且仅有 1 位 leader。");
-
-    this.db.prepare("DELETE FROM channel_members WHERE channel_id = ?").run(channel.id);
-    const insert = this.db.prepare(`INSERT INTO channel_members (channel_id, agent_id, role, auto_participate, added_at)
-      VALUES (?, ?, ?, ?, ?)`);
-    for (const member of deduped.values()) {
-      insert.run(channel.id, member.agentId, member.role, Number(member.autoParticipate ?? true), at);
-    }
-    this.db.prepare("UPDATE channels SET primary_agent_id = ?, updated_at = ? WHERE id = ?")
-      .run(leaders[0]!.agentId, at, channel.id);
-    return this.getChannel(channel.id).members ?? [];
+  setChannelMembers(_channelId: string, _members: ChannelMemberInput[], _at = Date.now()): ChannelMember[] {
+    return [];
   }
 
   touchChannel(channelId: string, at = Date.now()) {
@@ -3021,9 +2832,8 @@ export class WorkspaceStore {
       WHERE d.task_id = ? AND (
         t.status != 'completed'
         OR (
-          t.reviewer_agent_id IS NOT NULL
-          AND t.reviewer_agent_id != ''
-          AND t.reviewer_agent_id != COALESCE(t.assignee_agent_id, '')
+          t.reviewer_runtime_provider_id IS NOT NULL
+          AND t.reviewer_runtime_provider_id != ''
           AND COALESCE(t.error, '') = ''
           AND COALESCE((
             SELECT r.verdict FROM task_reviews r
@@ -3036,20 +2846,33 @@ export class WorkspaceStore {
     return !unmet;
   }
 
-  // --- Task Reviews ---
+  // --- Task Reviews (Cross-Engine Independent Verification) ---
 
-  createReview(input: { taskId: string; reviewerAgentId: string; reviewRunId?: string }, at = Date.now()): TaskReview {
+  createReview(input: {
+    taskId: string;
+    reviewerRuntimeProviderId?: string;
+    reviewerModel?: string;
+    reviewerLabel?: string;
+    reviewRunId?: string;
+  }, at = Date.now()): TaskReview {
     const taskId = assertId(input.taskId, "任务标识");
-    const reviewerAgentId = assertId(input.reviewerAgentId, "审校伙伴标识");
-    this.getAgent(reviewerAgentId);
+    const reviewerRuntimeProviderId = input.reviewerRuntimeProviderId?.trim()
+      ? assertId(input.reviewerRuntimeProviderId, "复核引擎标识")
+      : null;
+    const reviewerModel = input.reviewerModel?.trim() ? boundText(input.reviewerModel.trim(), 120) : null;
+    const providerName = reviewerRuntimeProviderId ? (this.findProvider(reviewerRuntimeProviderId)?.name ?? reviewerRuntimeProviderId) : "";
+    const reviewerLabel = input.reviewerLabel?.trim()
+      ? boundText(input.reviewerLabel.trim(), 160)
+      : ([providerName, reviewerModel].filter(Boolean).join(" · ") || "跨引擎复核");
     const task = this.db.prepare("SELECT review_round AS reviewRound, max_review_rounds AS maxReviewRounds FROM background_tasks WHERE id = ?")
       .get(taskId) as { reviewRound: number; maxReviewRounds: number } | undefined;
     if (!task) throw new Error("找不到这项任务。");
     const round = Number(task.reviewRound ?? 0) + 1;
     const id = randomUUID();
-    this.db.prepare(`INSERT INTO task_reviews (id, task_id, round, reviewer_agent_id, review_run_id, verdict, summary, issues_json, created_at)
-      VALUES (?, ?, ?, ?, ?, 'pending', '', '[]', ?)`)
-      .run(id, taskId, round, reviewerAgentId, input.reviewRunId ?? null, at);
+    this.db.prepare(`INSERT INTO task_reviews
+      (id, task_id, round, reviewer_runtime_provider_id, reviewer_model, reviewer_label, review_run_id, verdict, summary, issues_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', '', '[]', ?)`)
+      .run(id, taskId, round, reviewerRuntimeProviderId, reviewerModel, reviewerLabel, input.reviewRunId ?? null, at);
     this.db.prepare("UPDATE background_tasks SET review_round = ?, updated_at = ? WHERE id = ?").run(round, at, taskId);
     const row = this.db.prepare("SELECT * FROM task_reviews WHERE id = ?").get(id) as ReviewRow;
     return reviewFromRow(row);
@@ -3299,7 +3122,6 @@ export class WorkspaceStore {
     if (!title) throw new Error("快捷动作名称不能为空。");
     const description = boundText(typeof input.description === "string" ? input.description.trim() : "", 720);
     if (!QUICK_ACTION_KINDS.includes(input.kind)) throw new Error("快捷动作类型无效。");
-    const agentId = input.agentId ? assertId(input.agentId, "目标伙伴标识") : undefined;
     const channelId = input.channelId ? assertId(input.channelId, "目标频道标识") : undefined;
     const promptTemplate = input.promptTemplate !== undefined
       ? boundText(input.promptTemplate.trim(), 16_000) || undefined
@@ -3366,15 +3188,15 @@ export class WorkspaceStore {
       : (input.defaultMode === "chat" ? "chat" : (existing?.default_mode === "task" ? "task" : "chat"));
 
     this.db.prepare(`INSERT INTO quick_actions
-      (id, project_id, title, description, kind, slash_slug, default_mode, agent_id, channel_id, prompt_template, auto_send,
+      (id, project_id, title, description, kind, slash_slug, default_mode, channel_id, prompt_template, auto_send,
        extension_id, open_in_window, transform, show_in_launcher, show_in_context,
        accepts_input, accept_extensions_json, match_apps_json, match_url_patterns_json, pinned, sort_order, is_builtin, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         project_id = excluded.project_id,
         title = excluded.title, description = excluded.description, kind = excluded.kind,
         slash_slug = excluded.slash_slug, default_mode = excluded.default_mode,
-        agent_id = excluded.agent_id, channel_id = excluded.channel_id,
+        channel_id = excluded.channel_id,
         prompt_template = excluded.prompt_template, auto_send = excluded.auto_send,
         extension_id = excluded.extension_id, open_in_window = excluded.open_in_window,
         transform = excluded.transform, show_in_launcher = excluded.show_in_launcher,
@@ -3384,7 +3206,7 @@ export class WorkspaceStore {
         match_url_patterns_json = excluded.match_url_patterns_json,
         pinned = excluded.pinned, sort_order = excluded.sort_order, updated_at = excluded.updated_at`)
       .run(
-        id, projectId, title, description, input.kind, slashSlug, defaultMode, agentId ?? null, channelId ?? null,
+        id, projectId, title, description, input.kind, slashSlug, defaultMode, channelId ?? null,
         promptTemplate ?? null, autoSend ? 1 : 0, extensionId ?? null, openInWindow ? 1 : 0,
         transform ?? null, showInLauncher ? 1 : 0, showInContext ? 1 : 0,
         acceptsInput, JSON.stringify(acceptExtensions), JSON.stringify(matchApps), JSON.stringify(matchUrlPatterns),
@@ -3470,14 +3292,14 @@ export class WorkspaceStore {
       });
     }
     const reviews = (orgId
-      ? this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_agent_id, r.created_at, t.title AS task_title
+      ? this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_runtime_provider_id, r.reviewer_label, r.created_at, t.title AS task_title
           FROM task_reviews r LEFT JOIN background_tasks t ON t.id = r.task_id
           WHERE t.org_id = ?
           ORDER BY r.created_at DESC LIMIT ?`).all(orgId, cap)
-      : this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_agent_id, r.created_at, t.title AS task_title
+      : this.db.prepare(`SELECT r.id, r.task_id, r.verdict, r.summary, r.reviewer_runtime_provider_id, r.reviewer_label, r.created_at, t.title AS task_title
           FROM task_reviews r LEFT JOIN background_tasks t ON t.id = r.task_id
           ORDER BY r.created_at DESC LIMIT ?`).all(cap)) as {
-      id: string; task_id: string; verdict: string; summary: string; reviewer_agent_id: string; created_at: number; task_title: string | null;
+      id: string; task_id: string; verdict: string; summary: string; reviewer_runtime_provider_id: string | null; reviewer_label: string | null; created_at: number; task_title: string | null;
     }[];
     for (const rv of reviews) {
       items.push({
@@ -3486,7 +3308,7 @@ export class WorkspaceStore {
         title: rv.task_title ? `审校「${rv.task_title}」` : "任务审校",
         ...(rv.summary ? { detail: rv.summary } : {}),
         status: rv.verdict,
-        agentId: rv.reviewer_agent_id,
+        ...(rv.reviewer_runtime_provider_id ? { agentId: rv.reviewer_runtime_provider_id } : {}),
         taskId: rv.task_id,
         createdAt: rv.created_at,
       });
@@ -4217,7 +4039,7 @@ export class WorkspaceStore {
           serverIds: agent.mcpPolicy.serverIds.filter((sid) => sid !== existing.id),
         };
         this.db.prepare("UPDATE agents SET mcp_policy_json = ?, updated_at = ? WHERE id = ?")
-          .run(JSON.stringify(normalizeMcpPolicy(nextPolicy, Boolean(agent.isSecretary))), Date.now(), agent.id);
+          .run(JSON.stringify(normalizeMcpPolicy(nextPolicy, true)), Date.now(), agent.id);
       }
     }
     return { deleted: true };
@@ -4815,7 +4637,6 @@ interface QuickActionRow {
   kind: QuickActionKind;
   slash_slug?: string | null;
   default_mode?: QuickActionRunMode | null;
-  agent_id: string | null;
   channel_id: string | null;
   prompt_template: string | null;
   auto_send: number;
@@ -4847,7 +4668,6 @@ function quickActionFromRow(row: QuickActionRow): QuickAction {
     kind: row.kind,
     ...(row.slash_slug ? { slashSlug: row.slash_slug } : {}),
     defaultMode: row.default_mode === "task" ? "task" : "chat",
-    ...(row.agent_id ? { agentId: row.agent_id } : {}),
     ...(row.channel_id ? { channelId: row.channel_id } : {}),
     ...(row.prompt_template ? { promptTemplate: row.prompt_template } : {}),
     autoSend: row.auto_send !== 0,

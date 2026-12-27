@@ -164,10 +164,10 @@ export function MobileTasksTab({
   const hasQuery = Boolean(query.trim());
   const filtered = hasQuery || projectFilter !== "all" || filter !== "all";
   const selectedProjectLabel = projectFilter === "all"
-    ? tr("全部项目", "All Projects")
+    ? tr("全部空间", "All Spaces")
     : projectFilter === "unassigned"
       ? tr("未归属", "Unassigned")
-      : projectsById.get(projectFilter)?.name ?? tr("项目", "Project");
+      : projectsById.get(projectFilter)?.name ?? tr("空间", "Space");
   const selectProject = (id: string) => {
     setProjectFilter(id);
     setProjectSheetOpen(false);
@@ -553,7 +553,7 @@ export function MobileTasksTab({
 
       <MobileBottomSheet
         open={projectSheetOpen}
-        title={tr("按项目筛选", "Filter by Project")}
+        title={tr("按空间筛选", "Filter by Space")}
         panelClassName="m-project-filter-sheet"
         onClose={() => setProjectSheetOpen(false)}
       >
@@ -566,7 +566,7 @@ export function MobileTasksTab({
                 <rect x="3" y="11.5" width="5.5" height="5.5" rx="1" />
                 <rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1" />
               </svg>
-              {tr("全部项目", "All Projects")}
+              {tr("全部空间", "All Spaces")}
             </span>
           </ProjectFilterOption>
           <ProjectFilterOption selected={projectFilter === "unassigned"} onSelect={() => selectProject("unassigned")}>
@@ -575,7 +575,7 @@ export function MobileTasksTab({
                 <path d="M2.5 10.5 5 4.5h10l2.5 6v4.5a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1Z" />
                 <path d="M2.5 10.5H7l1 2h4l1-2h4.5" />
               </svg>
-              {tr("未归属项目", "Unassigned")}
+              {tr("未归属空间", "Unassigned")}
             </span>
           </ProjectFilterOption>
         </div>

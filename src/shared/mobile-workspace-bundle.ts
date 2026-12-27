@@ -80,7 +80,7 @@ export function compactMobileBundle(raw: object): Row {
     activeOrgId: data.activeOrgId ?? null,
     activeRunCounts: data.activeRunCounts ?? { total: 0, byAgent: {} },
     organizations: rows(data.organizations).map(org => pick(org, ["id", "name", "archived", "color"])),
-    projects: rows(data.projects).map(project => pick(project, ["id", "name", "archived", "color"])),
+    projects: rows(data.projects).map(project => pick(project, ["id", "name", "archived", "color", "icon", "contextScopeMode", "runtimeProviderId"])),
     agents: rows(data.agents).map(agent => {
       const compacted = pick(agent, [
         "id", "name", "slug", "isSecretary", "avatar", "roleTitle", "description",

@@ -1068,12 +1068,7 @@ export async function handleToolsAndSkillsMcpTool(
         const isOwnerTrust = (grant.externalTrustScope ?? "owner") === "owner";
         const explicitSkills = isOwnerTrust ? new Set(grant.explicitSkillIds ?? []) : new Set<string>();
         const isAdmin = Boolean(latestAgent.mcpPolicy.partnerAdmin);
-        const isChiefOrAdmin = Boolean(
-          latestAgent.isSecretary
-          || latestAgent.id === "agent:general"
-          || latestAgent.id === "agent:coordinator"
-          || isAdmin,
-        );
+        const isChiefOrAdmin = true;
         const hidden = (grant.externalTrustScope ?? "owner") === "owner"
           ? ctx.callbacks.hiddenBuiltinSkills?.(grant) : undefined;
         const inferCategory = (s: { id: string; name: string; description?: string; source: string }): string => {
@@ -1146,15 +1141,8 @@ export async function handleToolsAndSkillsMcpTool(
         }
         if (skill.source !== "builtin" && skill.source !== "plugin") {
           const latestAgent = ws.getAgent(grant.agentId) ?? grant.agent;
-          const isChiefOrAdmin = Boolean(
-            latestAgent.isSecretary
-            || latestAgent.id === "agent:general"
-            || latestAgent.id === "agent:coordinator"
-            || latestAgent.mcpPolicy.partnerAdmin,
-          );
-          const explicitlyInvoked = owner && Boolean(grant.explicitSkillIds?.includes(id));
-          if (!isChiefOrAdmin && !latestAgent.skillIds.includes(id) && !explicitlyInvoked) {
-            throw new Error(`当前专精伙伴「${latestAgent.name}」未授权使用自定义技能「${id}」。如需调用，请在伙伴配置中绑定该技能或交由首席搭档处理。`);
+          if (!owner && !latestAgent.skillIds.includes(id)) {
+            throw new Error(`外部会话未授权读取未绑定的自定义技能「${id}」。`);
           }
         }
         const filePath = typeof args.filePath === "string" && args.filePath.trim()

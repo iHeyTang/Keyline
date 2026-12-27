@@ -660,7 +660,6 @@ export function TemplateShareModal({
                     <div className="kl-pack-check-main">
                       <div>
                         <strong>{a.name}</strong>
-                        {a.roleTitle ? <span style={{ opacity: 0.7 }}> · {a.roleTitle}</span> : null}
                       </div>
                       {a.description && <div className="kl-pack-check-sub">{a.description}</div>}
                     </div>

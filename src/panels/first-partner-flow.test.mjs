@@ -209,8 +209,8 @@ test("a new account can switch from built-in AI to a CLI without losing edits or
 test("the welcome shows the selected appearance before confirmation and works without editing", async () => {
   const { click, find, saved } = mount();
   await click("登录 Keyline");
-  assert.ok(find("先认识你的首席搭档"));
-  assert.ok(find("以后有事直接找它；需要异构引擎、独立复核或飞书值守时，随时给它添专精帮手。"));
+  assert.ok(find("先认识你的 AI 伙伴"));
+  assert.ok(find("以后有事直接找它；需要分场景整理资料、按空间切换引擎或接入飞书等外部渠道时，随时在空间与渠道中配置。"));
   assert.equal(find("first-partner-name").value, "大管家");
   assert.ok(find(p => Array.isArray(p.children) && p.children.includes("个人 AI 额度剩余 50%")));
   assert.equal(find("猫咪团子")["aria-pressed"], true);
@@ -230,7 +230,7 @@ test("the welcome shows the selected appearance before confirmation and works wi
 test("suggested names follow the use case until the user types a name", async () => {
   const { click, find, saved } = mount();
   await click("登录 Keyline");
-  for (const [label, name] of [["工作", "幕僚长"], ["生活", "大管家"], ["学习", "小先生"], ["创作", "点子王"], ["通用", "大管家"]]) {
+  for (const [label, name] of [["工作", "工作伙伴"], ["生活", "大管家"], ["学习", "小先生"], ["创作", "点子王"], ["通用", "大管家"]]) {
     await click(label);
     assert.equal(find("first-partner-name").value, name);
     assert.equal(find(name)["aria-pressed"], true);
@@ -240,7 +240,7 @@ test("suggested names follow the use case until the user types a name", async ()
   await click("学习");
   await click("恢复我的内容");
   assert.equal(find("first-partner-help").value, "替我整理报价。");
-  assert.equal(find("first-partner-name").value, "幕僚长");
+  assert.equal(find("first-partner-name").value, "工作伙伴");
   find("first-partner-name").onChange({ target: { value: "大管家" } });
   await click("改用其他 AI 工具");
   await click("Codex");
@@ -260,9 +260,9 @@ test("choosing even the current name pins it across presets and Back, and typing
   await click("大管家");
   await click("工作");
   assert.equal(input().value, "大管家");
-  assert.equal(find("幕僚长")["aria-pressed"], false);
+  assert.equal(find("工作伙伴")["aria-pressed"], false);
   const work = find("first-partner-help").value;
-  for (const name of ["幕僚长", "小先生", "点子王"]) {
+  for (const name of ["工作伙伴", "小先生", "点子王"]) {
     await click(name);
     assert.equal(input().value, name);
     assert.equal(find(name)["aria-pressed"], true);
@@ -601,7 +601,9 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(workspaceSrc, /<ExternalMessagesReaderBar/);
   assert.match(workspaceSrc, /className="pp-partner-dock-btn"/);
   assert.match(workspaceSrc, /className="pp-partner-dock-stack"/);
-  assert.match(workspaceSrc, /specialistAgents\.slice\(0,\s*2\)/);
+  assert.doesNotMatch(workspaceSrc, /specialistAgents\.slice\(0,\s*2\)/);
+  assert.match(workspaceSrc, /aria-label=\{tr\("工作区伙伴",\s*"Workspace Partner"\)\}/);
+  assert.match(workspaceSrc, /openPartnerConfig\(chiefAgent\.id,\s*\{\s*initialSection:\s*"general"\s*\}\)/);
   assert.doesNotMatch(workspaceSrc, /pp-partner-dock-count|pp-sidebar-specialist-strip|pp-chief-dock-solo-btn|pp-specialist-strip-sep/);
   assert.match(workspaceSrc, /browserOccluded[\s\S]*?chiefPopoverOpen/);
   assert.match(workspaceSrc, /partnerConfigReturnSectionRef/);

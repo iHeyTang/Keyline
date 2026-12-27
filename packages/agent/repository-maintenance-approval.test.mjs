@@ -76,7 +76,7 @@ function ruleFixture(t) {
   const setup = fixture(t);
   const { engine, store, request, orgId } = setup;
   const project = store.workspace.upsertProject({ orgId, name: "Keyline", defaultCwd: request.repositoryPath });
-  const previousAgent = store.workspace.upsertAgent({ orgId, name: "原分诊伙伴" });
+  const previousAgent = store.workspace.getPrimaryPartner(orgId);
   const rule = store.signalFlows.upsertFlow({
     id: request.flowId,
     orgId,

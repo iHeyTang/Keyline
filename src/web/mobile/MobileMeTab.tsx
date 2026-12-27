@@ -157,7 +157,7 @@ export function MobileMeTab({
         <section className="m-preference-section" aria-labelledby="m-account-workspace">
           <h2 id="m-account-workspace" className="m-preference-heading">{tr("工作区与服务", "Workspace & Services")}</h2>
           <div className="m-list-group">
-            {showPartnersEntry && (
+            {showPartnersEntry && chiefPartner && (
               <AccountEntry
                 icon="partners"
                 value={(
@@ -168,12 +168,12 @@ export function MobileMeTab({
                         aria-label={tr("有未读历史私聊", "Unread legacy chat")}
                       />
                     )}
-                    <span>{tr("{n} 位", "{n}", { n: partners.length })}</span>
+                    <span>{chiefPartner.agent.name}</span>
                   </span>
                 )}
                 onClick={() => setChiefSheetOpen(true)}
               >
-                {tr("数字伙伴", "Digital Partners")}
+                {tr("数字伙伴", "Partner")}
               </AccountEntry>
             )}
             <AccountEntry icon="usage" onClick={() => onOpenPage({ kind: "services" })}>

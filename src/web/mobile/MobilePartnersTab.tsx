@@ -26,6 +26,7 @@ import {
   liveStatusToneClass,
   MobileLegacyChatsSheet,
   MobilePartnerProfileSheet,
+  safetyBoundaryLabel,
 } from "./MobilePartnerProfileSheet.tsx";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
@@ -67,7 +68,6 @@ export function MobilePartnersTab({
 
   const {
     chiefPartner,
-    specialists,
     partners,
     externalChannels,
     legacyLocalChannels,
@@ -101,17 +101,16 @@ export function MobilePartnersTab({
     ],
   );
 
+  const primaryPartner = chiefPartner ?? partners[0] ?? null;
+
   const selectedPartner = useMemo(() => {
     if (!selectedPartnerId) return null;
-    if (chiefPartner?.agent.id === selectedPartnerId) return chiefPartner;
-    return specialists.find((row) => row.agent.id === selectedPartnerId)
-      ?? partners.find((row) => row.agent.id === selectedPartnerId)
-      ?? null;
-  }, [selectedPartnerId, chiefPartner, specialists, partners]);
+    if (primaryPartner?.agent.id === selectedPartnerId) return primaryPartner;
+    return partners.find((row) => row.agent.id === selectedPartnerId) ?? null;
+  }, [selectedPartnerId, primaryPartner, partners]);
 
   const hasAnyContent =
-    Boolean(chiefPartner)
-    || specialists.length > 0
+    Boolean(primaryPartner)
     || externalChannels.length > 0
     || legacyLocalChannels.length > 0;
 
@@ -128,7 +127,7 @@ export function MobilePartnersTab({
       channelId: fallbackChannelId,
       agentId,
       title: ag?.name || tr("伙伴", "Partner"),
-      subtitle: ag?.roleTitle || ag?.description,
+      subtitle: ag?.description,
     });
   };
 
@@ -138,13 +137,13 @@ export function MobilePartnersTab({
     <>
       <MobileNavBar
         left={leading}
-        title={tr("伙伴", "Partners")}
+        title={tr("伙伴", "Partner")}
         right={
           <>
             <button
               type="button"
               className="m-nav-icon-btn"
-              aria-label={tr("搜索伙伴或外部消息", "Search partners or external messages")}
+              aria-label={tr("搜索伙伴或外部消息", "Search partner or external messages")}
               onClick={() => {
                 setShowSearch((prev) => {
                   if (prev) setQuery("");
@@ -172,7 +171,7 @@ export function MobilePartnersTab({
             <SearchIcon />
             <input
               type="search"
-              placeholder={tr("搜索伙伴、职责或外部消息", "Search partners, roles, or external chats")}
+              placeholder={tr("搜索伙伴或外部消息", "Search partner or external chats")}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               autoFocus
@@ -192,7 +191,7 @@ export function MobilePartnersTab({
       )}
 
       {store.loading ? (
-        <WorkspaceLoading label={tr("正在读取伙伴列表", "Loading partners")} />
+        <WorkspaceLoading label={tr("正在读取伙伴信息", "Loading partner")} />
       ) : !hasAnyContent ? (
         <div className="m-empty">
           <div className="m-empty-icon">
@@ -200,57 +199,59 @@ export function MobilePartnersTab({
           </div>
           <h3>
             {query
-              ? tr("没有匹配的伙伴或消息", "No matching Partners or Messages")
+              ? tr("没有匹配的伙伴或消息", "No matching Partner or Messages")
               : store.workstationOnline
-                ? tr("还没有可用伙伴", "No Partners Yet")
-                : tr("暂无可查看的伙伴记录", "No saved partners")}
+                ? tr("还没有可用伙伴", "No Partner Yet")
+                : tr("暂无可查看的伙伴记录", "No saved partner")}
           </h3>
           <p>
             {store.workstationOnline
               ? tr("打开所选电脑上的 Keyline，配置伙伴后即可在这里直接派发任务。", "Set up a partner on the selected computer to dispatch tasks here.")
-              : tr("电脑上线后会重新读取伙伴列表。", "Partners will reload when the computer reconnects.")}
+              : tr("电脑上线后会重新读取伙伴信息。", "Partner info will reload when the computer reconnects.")}
           </p>
         </div>
       ) : (
         <div className="m-tab-pad m-partners-roster">
-          {chiefPartner && (
+          {primaryPartner && (
             <section
               className="m-card m-partner-hero"
-              aria-label={tr("首席搭档", "Chief-of-Staff Partner")}
-              data-busy={chiefPartner.liveStatus.isBusy || undefined}
+              aria-label={tr("工作区伙伴", "Workspace Partner")}
+              data-busy={primaryPartner.liveStatus.isBusy || undefined}
             >
               <button
                 type="button"
                 className="m-partner-hero-top m-partner-hero-top-btn"
                 aria-haspopup="dialog"
-                aria-expanded={selectedPartnerId === chiefPartner.agent.id}
-                onClick={() => setSelectedPartnerId(chiefPartner.agent.id)}
+                aria-expanded={selectedPartnerId === primaryPartner.agent.id}
+                onClick={() => setSelectedPartnerId(primaryPartner.agent.id)}
               >
                 <PartnerAvatar
-                  agent={chiefPartner.agent}
+                  agent={primaryPartner.agent}
                   size="lg"
                   animated
-                  scene={chiefPartner.liveStatus.avatarScene}
-                  dotState={chiefPartner.liveStatus.isBusy ? "busy" : undefined}
+                  scene={primaryPartner.liveStatus.avatarScene}
+                  dotState={primaryPartner.liveStatus.isBusy ? "busy" : undefined}
                 />
                 <div className="m-partner-hero-info">
                   <div className="m-partner-hero-title-row">
-                    <h2 className="m-partner-hero-name">{chiefPartner.agent.name}</h2>
-                    <span className="m-pill is-accent">{tr("首席搭档", "Chief of Staff")}</span>
+                    <h2 className="m-partner-hero-name">{primaryPartner.agent.name}</h2>
+                    <span className="m-pill is-accent">{tr("工作区伙伴", "Workspace Partner")}</span>
                   </div>
                   <p className="m-partner-hero-desc">
-                    {chiefPartner.agent.roleTitle
-                      || chiefPartner.agent.description
-                      || tr("统筹调度与任务拆解 · 随时为你跟进交付", "Coordinates plans, delegation, and delivery")}
+                    {primaryPartner.agent.description
+                      || tr("你的工作区数字伙伴 · 随时为你推进任务与交付", "Your workspace partner · ready to execute and deliver")}
                   </p>
                   <div className="m-partner-hero-meta">
-                    <span className={`m-pill ${chiefPartner.liveStatus.badgeLabel ? liveStatusToneClass(chiefPartner.liveStatus) : "is-ready"}`}>
-                      {chiefPartner.liveStatus.badgeLabel || tr("随时待命", "Ready")}
+                    <span className={`m-pill ${primaryPartner.liveStatus.badgeLabel ? liveStatusToneClass(primaryPartner.liveStatus) : "is-ready"}`}>
+                      {primaryPartner.liveStatus.badgeLabel || tr("随时待命", "Ready")}
                     </span>
-                    <span className="m-pill is-muted">{chiefPartner.engineSummary}</span>
-                    {chiefPartner.activeTaskCount > 0 && (
+                    <span className="m-pill is-muted">{primaryPartner.engineSummary}</span>
+                    <span className="m-pill is-muted">
+                      {safetyBoundaryLabel(primaryPartner.agent.executionSafetyMode, tr)}
+                    </span>
+                    {primaryPartner.activeTaskCount > 0 && (
                       <span className="m-pill is-info">
-                        {tr("{n} 项推进中", "{n} active", { n: chiefPartner.activeTaskCount })}
+                        {tr("{n} 项推进中", "{n} active", { n: primaryPartner.activeTaskCount })}
                       </span>
                     )}
                   </div>
@@ -261,70 +262,11 @@ export function MobilePartnersTab({
                 <button
                   type="button"
                   className="m-btn m-btn-primary m-btn-block m-partner-hero-cta"
-                  onClick={() => startTaskWithAgent(chiefPartner.agent.id)}
+                  onClick={() => startTaskWithAgent(primaryPartner.agent.id)}
                 >
                   <PlusIcon />
                   <span>{tr("发新任务", "New Task")}</span>
                 </button>
-              </div>
-            </section>
-          )}
-
-          {specialists.length > 0 && (
-            <section className="m-partners-section" aria-label={tr("专精小队", "Specialist Squad")}>
-              <div className="m-section-head">
-                <span>{tr("专精小队 ({n})", "Specialist Squad ({n})", { n: specialists.length })}</span>
-              </div>
-              <div className="m-specialist-grid">
-                {specialists.map((row) => {
-                  const { agent, liveStatus, activeTaskCount, engineSummary } = row;
-                  const roleText = agent.roleTitle || agent.description || tr("专精数字伙伴", "Specialist Partner");
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      className="m-card m-specialist-card"
-                      data-busy={liveStatus.isBusy || undefined}
-                      aria-haspopup="dialog"
-                      aria-expanded={selectedPartnerId === agent.id}
-                      onClick={() => setSelectedPartnerId(agent.id)}
-                    >
-                      <div className="m-specialist-head">
-                        <PartnerAvatar
-                          agent={agent}
-                          size="md"
-                          animated={liveStatus.isBusy}
-                          scene={liveStatus.avatarScene}
-                          dotState={liveStatus.isBusy ? "busy" : undefined}
-                        />
-                        <div className="m-specialist-body">
-                          <div className="m-specialist-title-row">
-                            <span className="m-specialist-name">{agent.name}</span>
-                            {liveStatus.badgeLabel ? (
-                              <span className={`m-pill ${liveStatusToneClass(liveStatus)}`}>
-                                {liveStatus.badgeLabel}
-                              </span>
-                            ) : activeTaskCount > 0 ? (
-                              <span className="m-pill is-info">
-                                {tr("{n} 项进行中", "{n} active", { n: activeTaskCount })}
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="m-specialist-desc">{roleText}</p>
-                          <div className="m-specialist-meta">
-                            <span className="m-specialist-engine">{engineSummary}</span>
-                            {activeTaskCount > 0 && liveStatus.badgeLabel && (
-                              <span className="m-specialist-task-count">
-                                · {tr("{n} 个活跃任务", "{n} active tasks", { n: activeTaskCount })}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                        <ChevronRightIcon />
-                      </div>
-                    </button>
-                  );
-                })}
               </div>
             </section>
           )}

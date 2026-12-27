@@ -89,10 +89,9 @@ export function canMarkMatterComplete(state: MatterInteractionState): boolean {
   return state === "needs_review" || state === "waiting";
 }
 
-// After confirmation, the card is a receipt. Subsequent turns use the ordinary task controls.
-export function isPartnerSetupPending(matter: MatterSummary): boolean {
-  const creation = matter.task.partnerCreation;
-  return Boolean(creation && !creation.replyRunId && creation.phase !== "saved");
+// Legacy compatibility helper kept for callers; partner creation flow has been removed in Single Partner mode.
+export function isPartnerSetupPending(_matter: MatterSummary): boolean {
+  return false;
 }
 
 /**

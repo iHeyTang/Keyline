@@ -46,7 +46,7 @@ export function successfulGroupingRoots(store: AgentStore, rule: SignalFlowRule,
       || (task.disposition !== "closed" && task.disposition !== "needs_action")
       || store.hasActiveMatterWork(id) || store.workspace.listApprovals({rootTaskId:id, limit:1}).length
       || store.stagedActions.list({matterId:id, limit:1}).length) return false;
-    const current = task.ownerAgentId ?? task.assigneeAgentId;
+    const current = task.assigneeAgentId;
     owner ??= current;
     if (!current || current !== owner) return false;
     const result = task.result?.text || task.bossSummary;

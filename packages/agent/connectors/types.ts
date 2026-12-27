@@ -107,6 +107,8 @@ export interface ConnectorScopePolicy {
   typingReaction?: boolean;
   allowChatIds?: string[];
   muteChatIds?: string[];
+  /** Optional peer Spaces (task_projects) this external connector is allowed to read in non-owner groups. */
+  linkedProjectIds?: string[];
   subreddits?: string[];
   keywords?: string[];
   pollIntervalSec?: number;
@@ -420,6 +422,8 @@ export interface ExternalChannelLink {
   sourceKind: ConnectorSourceKind;
   trustScope: ConnectorTrustScope;
   externalTitle: string;
+  /** Optional peer Spaces (task_projects) this external channel can read as reference context. */
+  linkedProjectIds?: string[];
   metadata?: Record<string, unknown>;
   lastMessageAt: number;
   createdAt: number;
@@ -1072,6 +1076,7 @@ export function normalizeScopePolicy(input?: Partial<ConnectorScopePolicy>): Con
     typingReaction: input?.typingReaction ?? DEFAULT_SCOPE_POLICY.typingReaction,
     ...(cleanList(input?.allowChatIds)?.length ? { allowChatIds: cleanList(input?.allowChatIds) } : {}),
     ...(cleanList(input?.muteChatIds)?.length ? { muteChatIds: cleanList(input?.muteChatIds) } : {}),
+    ...(cleanList(input?.linkedProjectIds)?.length ? { linkedProjectIds: cleanList(input?.linkedProjectIds) } : {}),
     ...(cleanList(input?.subreddits)?.length ? { subreddits: cleanList(input?.subreddits) } : {}),
     ...(cleanList(input?.keywords)?.length ? { keywords: cleanList(input?.keywords) } : {}),
     pollIntervalSec,

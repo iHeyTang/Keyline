@@ -33,7 +33,7 @@ export function resolveTaskDestination(params: {
   matters?: readonly MatterSummary[];
   selection: TaskDestination;
   matchedProjectId?: string | null;
-  shortcut?: Pick<QuickAction, "projectId" | "agentId" | "isBuiltin">;
+  shortcut?: Pick<QuickAction, "projectId" | "isBuiltin">;
   selectedAgentId?: string;
   defaultAgentId?: string;
 }) {
@@ -44,16 +44,16 @@ export function resolveTaskDestination(params: {
   const project = projects.find((p) => p.id === projectId);
   const matters = (params.matters ?? []).filter(({ task, disposition, matterPhase }) =>
     Boolean(orgId) && task.orgId === orgId && (task.projectId ?? "") === projectId
-    && disposition !== "closed" && matterPhase !== "cancelled" && !task.partnerCreation,
+    && disposition !== "closed" && matterPhase !== "cancelled",
   );
   const matter = matters.find((m) => m.task.id === selection.taskId);
   const activeAgent = (id?: string) => id
     ? params.agents.find((a) => a.id === id && !a.archived && (!orgId || a.orgId === orgId))
     : undefined;
-  const requestedAgentId = params.selectedAgentId ?? shortcut?.agentId ?? matter?.ownerAgentId;
+  const requestedAgentId = params.selectedAgentId ?? matter?.ownerAgentId;
   const agent = requestedAgentId
     ? activeAgent(requestedAgentId)
-    : activeAgent(project?.defaultAgentId) ?? activeAgent(params.defaultAgentId);
+    : activeAgent(params.defaultAgentId);
   let error = "";
   if (boundId && boundId !== projectId) {
     const bound = projects.find((p) => p.id === boundId);

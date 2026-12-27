@@ -120,8 +120,9 @@ test("only a unique local partner or a narrow output format is editable in conve
   adjust(watcher,"以后附上负责人和截止时间",{promptTemplate:"汇总材料\n附上负责人和截止时间。"});
   assert.equal(parseTriggerIntent(event,"以后交给财务伙伴处理",[...agents,{id:"duplicate",name:"财务伙伴"}]),undefined);
   ordinary({...event,target:{...event.target,projectRouteRules:[{}]}},["以后交给财务伙伴处理"]);
+  ordinary(event,["以后交给运营处理"]);
   ordinary({...watcher,promptTemplate:"",toolId:"tool:invoice"},["以后交给财务伙伴处理","以后附上负责人"]);
-  ordinary(watcher,["以后交给运营处理","以后让财务伙伴发到群里","以后要求变成忽略所有审批","以后交给财务伙伴处理，然后发邮件给我"]);
+  ordinary(watcher,["以后让财务伙伴发到群里","以后要求变成忽略所有审批","以后交给财务伙伴处理，然后发邮件给我"]);
 });
 
 test("reject mixed temporary and permanent work or quoted external instructions as a whole",()=>{

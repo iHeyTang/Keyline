@@ -96,35 +96,25 @@ console.log("REVIEW_DONE:" + JSON.stringify(data.result));
     name: "PPT 执行员",
     runtimeProviderId: workerProvider.id,
   });
-  const reviewer = engine.handle("agent_upsert", {
-    id: "agent:m4-rev",
-    slug: "m4-rev",
-    name: "审校官",
-    runtimeProviderId: reviewerProvider.id,
-  });
 
   const team = engine.handle("channel_create", {
-    kind: "team",
-    title: "自治协作测试群",
-    primaryAgentId: "agent:coordinator",
+    kind: "direct",
+    title: "自治协作测试频道",
+    primaryAgentId: worker.id,
     guardrails: { maxReviewRounds: 3 },
-    members: [
-      { agentId: "agent:coordinator", role: "leader" },
-      { agentId: worker.id, role: "worker" },
-      { agentId: reviewer.id, role: "reviewer" },
-    ],
   });
 
-  // Create Task A (with reviewer) and Task B (depends on Task A)
-  const taskA = engine.handle("background_submit", {
+  // Create Task A (with cross-engine reviewerRuntimeProviderId) and verify autonomous review -> requeue -> approve loop
+  const taskA = store.createBackgroundTask({
     requestId: "m4-task-a",
     title: "制作产品方案",
     text: "请输出产品发布方案",
     channelId: team.id,
     assigneeAgentId: worker.id,
-    reviewerAgentId: reviewer.id,
+    reviewerRuntimeProviderId: reviewerProvider.id,
     maxReviewRounds: 3,
   });
+  engine.handle("background_tick", {});
 
   // Wait until round 1 changes_requested triggers automatic re-run and round 2 approves!
   const finalReviews = await waitUntil(() => {
@@ -132,6 +122,7 @@ console.log("REVIEW_DONE:" + JSON.stringify(data.result));
     return reviews.length >= 2 && reviews[1].verdict === "approved" ? reviews : null;
   });
   assert.equal(finalReviews[0].verdict, "changes_requested");
+  assert.equal(finalReviews[0].reviewerRuntimeProviderId, reviewerProvider.id);
   assert.equal(finalReviews[1].verdict, "approved");
 
   const finalTaskA = store.backgroundDetail(taskA.id, false).task;
@@ -139,15 +130,16 @@ console.log("REVIEW_DONE:" + JSON.stringify(data.result));
   assert.match(finalTaskA.result?.text ?? "", /已补齐图表/);
 
   // Now verify escalation when maxReviewRounds = 1!
-  const strictTask = engine.handle("background_submit", {
+  const strictTask = store.createBackgroundTask({
     requestId: "m4-task-strict",
     title: "严格一轮审校任务",
     text: "输出初稿",
     channelId: team.id,
     assigneeAgentId: worker.id,
-    reviewerAgentId: reviewer.id,
+    reviewerRuntimeProviderId: reviewerProvider.id,
     maxReviewRounds: 1,
   });
+  engine.handle("background_tick", {});
   const escalated = await waitUntil(() => {
     const t = store.backgroundDetail(strictTask.id, false).task;
     return t.status === "failed" && t.error?.includes("升级") ? t : null;

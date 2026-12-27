@@ -70,6 +70,6 @@ test("the timeline only uses real messages and results, even with a draft or a r
     assert.deepEqual(entries.map(e => e.id), ["root-report", "next", "answer"]);
     assert.equal(classifyMatterTimelineItem(entries[1].item, { timeline, rootTaskId: "setup" }).kind, "user_bubble");
     assert.equal(entries[0].kind, "root_report");
-    assert.equal(isPartnerSetupPending(matter), phase !== "saved");
+    assert.equal(isPartnerSetupPending(matter), false);
   }
 });

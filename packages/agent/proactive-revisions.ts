@@ -71,9 +71,8 @@ function readTarget(store: AgentStore, account: string, args: Args) {
       if (channel.orgId !== orgId || channel.archived) throw invalid();
     }
   }
-  const agent = kind === "partner" ? ws.findAgent(id)
-    : shortcut?.agentId ? ws.findAgent(shortcut.agentId) : ws.resolveQuickActionAgent(id, { orgId });
-  if (!agent && (kind === "partner" || shortcut?.agentId)) throw invalid();
+  const agent = kind === "partner" ? ws.findAgent(id) : ws.findPrimaryPartner(orgId);
+  if (!agent && kind === "partner") throw invalid();
   if (agent && (agent.archived || agent.orgId !== orgId)) throw invalid();
   const resource = shortcut ?? agent!;
   const body = shortcut ? shortcut.promptTemplate ?? "" : agent!.systemPrompt;
@@ -187,7 +186,7 @@ async function compare(
   const oldInput = prompt(detail.body), newInput = prompt(proposed);
   const run = async (body: string, input: string) => {
     const result = await engine.handle("partner_sandbox_test", {
-      agentId: agent?.id, name: agent?.name ?? detail.title, roleTitle: agent?.roleTitle,
+      agentId: agent?.id, name: agent?.name ?? detail.title,
       systemPrompt: detail.kind === "partner" ? body : (agent?.systemPrompt ?? ""),
       runtimeProviderId, prompt: input,
     }) as { output: string };

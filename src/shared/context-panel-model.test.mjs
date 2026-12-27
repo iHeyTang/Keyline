@@ -27,34 +27,34 @@ test("The visible selection summary includes off-screen folders and text, and co
   assert.deepEqual(backgroundTaskSelection(materials, materials.map(item => item.key)), { count: 0, overflow: 0, summary: "" });
 });
 
-test("partitionContextPartners honors resolvedDefaultAgentId, falls back to secretary/first, and excludes archived agents", () => {
+test("partitionContextPartners honors resolvedDefaultAgentId, falls back to primary partner/first, and excludes archived agents", () => {
   const agents = [
-    { id: "a1", name: "幕僚长", isSecretary: true, archived: false },
-    { id: "a2", name: "动效导演", isSecretary: false, archived: false },
-    { id: "a3", name: "开发工程师", isSecretary: false, archived: false },
-    { id: "a4", name: "已归档", isSecretary: false, archived: true },
+    { id: "a2", name: "动效导演", archived: false },
+    { id: "agent:general", name: "工作区伙伴", archived: false },
+    { id: "a3", name: "开发工程师", archived: false },
+    { id: "a4", name: "已归档", archived: true },
   ];
 
   // Explicit default from Settings wins.
   const explicit = partitionContextPartners(agents, "a2");
   assert.equal(explicit.defaultAgent?.id, "a2");
-  assert.deepEqual(explicit.otherAgents.map((a) => a.id), ["a1", "a3"]);
+  assert.deepEqual(explicit.otherAgents.map((a) => a.id), ["agent:general", "a3"]);
 
-  // Falls back to secretary when no explicit default is provided.
-  const fallbackSec = partitionContextPartners(agents, null);
-  assert.equal(fallbackSec.defaultAgent?.id, "a1");
-  assert.deepEqual(fallbackSec.otherAgents.map((a) => a.id), ["a2", "a3"]);
+  // Falls back to primary workspace partner when no explicit default is provided.
+  const fallbackPrimary = partitionContextPartners(agents, null);
+  assert.equal(fallbackPrimary.defaultAgent?.id, "agent:general");
+  assert.deepEqual(fallbackPrimary.otherAgents.map((a) => a.id), ["a2", "a3"]);
 
-  // Falls back to first active agent if secretary is archived or absent.
-  const noSec = partitionContextPartners(
+  // Falls back to first active agent if primary id is absent.
+  const noPrimary = partitionContextPartners(
     [
-      { id: "a2", name: "动效导演", isSecretary: false, archived: false },
-      { id: "a3", name: "开发工程师", isSecretary: false, archived: false },
+      { id: "a2", name: "动效导演", archived: false },
+      { id: "a3", name: "开发工程师", archived: false },
     ],
     "missing-id",
   );
-  assert.equal(noSec.defaultAgent?.id, "a2");
-  assert.deepEqual(noSec.otherAgents.map((a) => a.id), ["a3"]);
+  assert.equal(noPrimary.defaultAgent?.id, "a2");
+  assert.deepEqual(noPrimary.otherAgents.map((a) => a.id), ["a3"]);
 
   // Empty when no active agents exist.
   const empty = partitionContextPartners([{ id: "a4", name: "已归档", archived: true }], "a4");
@@ -62,18 +62,10 @@ test("partitionContextPartners honors resolvedDefaultAgentId, falls back to secr
   assert.deepEqual(empty.otherAgents, []);
 });
 
-test("shouldAutoSendPartnerHandoff stages in composer unless partner defines an explicit promptTemplate", () => {
-  assert.equal(shouldAutoSendPartnerHandoff({ contextRules: undefined }), false);
-  assert.equal(shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"] } }), false);
-  assert.equal(shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"], promptTemplate: "   " } }), false);
-  assert.equal(
-    shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"], promptTemplate: "审阅这份合同：{{input}}" } }),
-    true,
-  );
-  assert.equal(
-    shouldAutoSendPartnerHandoff({ contextRules: { enabled: true, resources: ["file"], promptTemplate: "审阅这份合同：{{input}}" } }, true),
-    false,
-  );
+test("shouldAutoSendPartnerHandoff always stages in composer in Single Partner mode", () => {
+  assert.equal(shouldAutoSendPartnerHandoff(undefined), false);
+  assert.equal(shouldAutoSendPartnerHandoff({ id: "agent:general", name: "伙伴" }), false);
+  assert.equal(shouldAutoSendPartnerHandoff({ id: "agent:general", name: "伙伴" }, true), false);
 });
 
 test("buildBackgroundTaskPayload requires user instruction, skips Finder icon thumbnails, and formats folders/files/text cleanly", () => {

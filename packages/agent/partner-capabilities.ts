@@ -133,7 +133,6 @@ export function buildPartnerCapabilityMap(
 
     out[agent.id] = {
       agentId: agent.id,
-      ...(agent.roleTitle?.trim() ? { roleTitle: agent.roleTitle.trim() } : {}),
       skills,
       mcpServers: mcpNames,
       connectors: connectorsByAgent.get(agent.id) ?? [],
@@ -181,7 +180,7 @@ export function formatPartnerRosterLine(
     `id: ${agent.id}`,
     `@${agent.slug}${selfTag}`,
   ];
-  const roleTitle = capability?.roleTitle || agent.roleTitle?.trim();
+  const roleTitle = capability?.roleTitle?.trim();
   if (roleTitle) metaParts.push(`职衔: ${roleTitle}`);
   if (!options?.stableForSystemPrompt) {
     const rtTag = formatRuntimeHealthTag(capability?.runtimeHealth);

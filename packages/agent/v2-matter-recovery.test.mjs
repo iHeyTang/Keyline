@@ -39,9 +39,8 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
   const raw = new DatabaseSync(dbPath);
   const unregisterRawCleanup = onCleanup(() => raw.close());
   raw.exec(`
-    UPDATE agents SET is_secretary = 0;
     DELETE FROM channels WHERE id = '${DEFAULT_SECRETARY_CHANNEL_ID}';
-    UPDATE background_tasks SET task_kind = 'matter', root_task_id = NULL, owner_agent_id = NULL, matter_phase = NULL, progress_done = 0, progress_total = 0;
+    UPDATE background_tasks SET task_kind = 'matter', root_task_id = NULL, matter_phase = NULL, progress_done = 0, progress_total = 0;
     PRAGMA user_version = 4;
   `);
   raw.close();
@@ -50,12 +49,11 @@ test("migrates a v4 database to v5 idempotently, creates secretary desk, classif
   const migrated = new AgentStore(dir);
   const unregisterMigratedCleanup = onCleanup(() => migrated.close());
   try {
-    const secretary = migrated.workspace.getSecretaryAgent();
-    assert.equal(secretary.id, DEFAULT_SECRETARY_AGENT_ID);
-    assert.equal(secretary.isSecretary, true);
+    const primary = migrated.workspace.getPrimaryPartner();
+    assert.ok(primary.id);
 
     const secChannel = migrated.workspace.getChannel(DEFAULT_SECRETARY_CHANNEL_ID);
-    assert.equal(secChannel.primaryAgentId, DEFAULT_SECRETARY_AGENT_ID);
+    assert.equal(secChannel.primaryAgentId, primary.id);
 
     // matter_list must ONLY include the top-level parent, NOT the child subtask!
     const matters = migrated.listMatters();
@@ -214,24 +212,24 @@ test("supports switching Secretary, creating Secretary topics, and sending Boss 
   const engine = new AgentEngine(store, async () => ({}), () => {});
   onCleanup(() => engine.close());
 
-  // Switch secretary to agent:general
+  // Switch secretary channel binding to agent:general
   const nextSec = engine.handle("agent_set_secretary", { agentId: "agent:general" });
-  assert.equal(nextSec.isSecretary, true);
-  assert.equal(store.workspace.getAgent("agent:coordinator").isSecretary, undefined);
+  assert.equal(nextSec.id, "agent:general");
   assert.equal(store.workspace.getChannel(DEFAULT_SECRETARY_CHANNEL_ID).primaryAgentId, "agent:general");
 
-  // Create a Secretary topic channel
+  // Create a Secretary topic channel (bound to workspace primary partner)
+  const primaryPartner = store.workspace.getPrimaryPartner();
   const topic = engine.handle("secretary_topic_create", { title: "Q3 预算筹备" });
   assert.equal(topic.kind, "direct");
-  assert.equal(topic.primaryAgentId, "agent:general");
+  assert.equal(topic.primaryAgentId, primaryPartner.id);
   assert.match(topic.id, /^channel:sec:/);
 
-  // Switch secretary back to agent:coordinator -> both default and topic channels rebind automatically
+  // Switch secretary channel binding to agent:coordinator -> both default and topic channels rebind automatically
   engine.handle("agent_set_secretary", { agentId: "agent:coordinator" });
   assert.equal(store.workspace.getChannel(DEFAULT_SECRETARY_CHANNEL_ID).primaryAgentId, "agent:coordinator");
   assert.equal(store.workspace.getChannel(topic.id).primaryAgentId, "agent:coordinator");
 
-  // Boss sends follow-up instruction to a Matter's Lead Owner
+  // Boss sends follow-up instruction to a Matter
   const matter = engine.handle("matter_create", {
     title: "官网首页改版",
     text: "设计并实现新版首页",
@@ -243,9 +241,9 @@ test("supports switching Secretary, creating Secretary topics, and sending Boss 
   });
   assert.ok(instructed.timeline.some((e) => e.kind === "mail" && e.subKind === "boss_instruction" && e.body.includes("液态玻璃")));
 
-  // Bundle exposes secretaryAgentId and top-level matters
+  // Bundle exposes secretaryAgentId (primary partner) and top-level matters
   const bundle = engine.handle("channel_workspace_bundle", { channelId: DEFAULT_SECRETARY_CHANNEL_ID });
-  assert.equal(bundle.secretaryAgentId, "agent:coordinator");
+  assert.ok(bundle.secretaryAgentId);
   assert.ok(Array.isArray(bundle.matters) && bundle.matters.some((m) => m.task.id === matter.task.id));
 });
 

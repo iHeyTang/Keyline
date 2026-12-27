@@ -18,11 +18,11 @@ const invalidTask = () => new Error("原任务不属于当前工作区或已不�
 // Search only the visible root. A reference to an individual file is never authorization.
 const scope = `FROM background_tasks t
   LEFT JOIN task_projects p ON p.id = t.project_id AND p.org_id = t.org_id
-  LEFT JOIN agents a ON a.id = t.owner_agent_id AND a.org_id = t.org_id AND a.archived = 0
+  LEFT JOIN agents a ON a.id = t.assignee_agent_id AND a.org_id = t.org_id AND a.archived = 0
   LEFT JOIN work_history_snapshots s ON s.id = (SELECT id FROM work_history_snapshots
     WHERE task_id=t.id ORDER BY saved_at DESC LIMIT 1)
 `;
-const visibility = `WHERE t.org_id = ? AND t.task_kind='matter' AND t.partner_creation_json IS NULL
+const visibility = `WHERE t.org_id = ? AND t.task_kind='matter'
     AND (t.project_id IS NULL OR p.archived = 0)
     AND NOT (t.mode IS 'foreground' AND substr(t.request_id,1,6)='topic:')
     AND NOT EXISTS (SELECT 1 FROM channels c WHERE c.id = t.channel_id
@@ -450,20 +450,19 @@ export class WorkHistory {
         let target = previous?.id;
         if (!target) {
           const agents = this.store.workspace.listAgents(false,orgId);
-          const owner = agentId ? agents.find(a=>a.id===agentId)
-            : agents.find(a=>a.id===project?.defaultAgentId) ?? agents[0];
+          const owner = agentId ? agents.find(a=>a.id===agentId) : agents[0];
           if (agentId && !owner) throw new Error("请选择一位可用伙伴。");
           const channelId = owner ? this.store.workspace.ensureAgentDirectChannel(owner,at).id : undefined;
           const parent = this.store.background.createTask({
             orgId, projectId, requestId:"saved-work:"+snapshot, title, titleSource:"explicit",
             text:question || title, attachments:saved.map(s=>s.id), taskKind:"matter", channelId,
-            ownerAgentId:owner?.id, assigneeAgentId:owner?.id, matterPhase:"completed",
+            assigneeAgentId:owner?.id, matterPhase:"completed",
             disposition:"closed", bossSummary:boundText(summary,180),
           }, at);
           target = parent.id;
           if (!owner) {
             // Never inherit another organization's fallback agent or channel for an unassigned archive.
-            this.db.prepare("UPDATE background_tasks SET owner_agent_id=NULL,channel_id=NULL WHERE id=?").run(target);
+            this.db.prepare("UPDATE background_tasks SET assignee_agent_id=NULL,channel_id=NULL WHERE id=?").run(target);
           }
           // The insert and terminal status are in the same transaction. No runnable
           // row, synthetic agent reply or external effect can escape this operation.

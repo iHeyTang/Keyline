@@ -571,7 +571,7 @@ export function MobileMatterThread({
   busyReview?: { reviewId: string; action: "revise" | "accept" } | null;
 }) {
   const { tr } = useI18n();
-  const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
+  const ownerId = matter?.ownerAgentId || matter?.task.assigneeAgentId || "";
   const owner = store.agentsById.get(ownerId);
   const rootRun = matter ? xray?.runsByTask?.[matter.task.id] : undefined;
   const rootActorId = matter ? resolveMatterRootTurnAgentId(matter, rootRun) : ownerId;
@@ -858,7 +858,7 @@ export function MobileMatterThread({
         const autonomousGroup = autonomousWork.groupByAnchorEntryId.get(entry.id);
         if (autonomousGroup) {
           const sender = store.agentsById.get(autonomousGroup.agentId) ?? owner;
-          const authorName = sender?.name ?? owner?.name ?? tr("负责伙伴", "Lead Partner");
+          const authorName = sender?.name ?? owner?.name ?? tr("数字伙伴", "Partner");
           return (
             <MobileAutonomousWorkRow
               key={autonomousGroup.id}
@@ -967,7 +967,7 @@ export function MobileMatterThread({
               author={(
                 <>
                   <PartnerAvatar agent={rootActor} size="xs" />
-                  <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                  <strong>{rootActor?.name ?? tr("数字伙伴", "Partner")}</strong>
                 </>
               )}
               time={sidebarStatusLabel}
@@ -1003,7 +1003,7 @@ export function MobileMatterThread({
               author={(
                 <>
                   <PartnerAvatar agent={rootActor} size="xs" />
-                  <strong>{rootActor?.name ?? tr("负责伙伴", "Lead Partner")}</strong>
+                  <strong>{rootActor?.name ?? tr("数字伙伴", "Partner")}</strong>
                 </>
               )}
               time={formatMobileTime(entry.at)}
@@ -1097,7 +1097,7 @@ export function MobileMatterThread({
 
           if (presentation.kind === "followup") {
             const sender = item.fromAgentId ? store.agentsById.get(item.fromAgentId) : owner;
-            const authorName = sender?.name ?? owner?.name ?? tr("负责伙伴", "Lead Partner");
+            const authorName = sender?.name ?? owner?.name ?? tr("数字伙伴", "Partner");
             const followupStatus = resolveFollowupTimelineStatus(item);
             const isFollowupActive = followupStatus === "queued" || followupStatus === "running";
             const isFollowupSwitching = followupStatus === "queued" && isSwitchingFollowupTimelineItem(item);
@@ -1640,7 +1640,7 @@ export function MobileMatterDetail({
   const queued = matter?.task.cloudQueued === true;
   const isRunning = store.workstationOnline && !queued && interactionState === "in_progress";
   const summary = useMemo(() => mobileCardSummary(matter?.bossSummary ?? ""), [matter?.bossSummary]);
-  const ownerId = matter?.ownerAgentId || matter?.task.ownerAgentId || "";
+  const ownerId = matter?.ownerAgentId || matter?.task.assigneeAgentId || "";
   const owner = store.agentsById.get(ownerId);
   const projectName = findProjectName(store.projects, matter?.task.projectId);
   const workspaceCard = useContext(MobileCardWorkspace);
@@ -2184,7 +2184,7 @@ export function MobileMatterDetail({
       await store.setMatterProject(taskId, nextProjectId);
       await loadXray(true);
     } catch (err) {
-      store.showToast(err instanceof Error ? err.message : tr("修改归属项目失败", "Failed to change project"), "error");
+      store.showToast(err instanceof Error ? err.message : tr("修改归属空间失败", "Failed to change space"), "error");
     } finally {
       setUpdating(false);
     }
@@ -3048,7 +3048,7 @@ export function MobileMatterDetail({
               setProjectSheetOpen(true);
             }}
           >
-            <span>{tr("修改归属项目", "Change Project")}</span>
+            <span>{tr("修改归属空间", "Change Space")}</span>
             <span className="m-cell-value">{projectName || tr("未归属", "None")}</span>
           </button>
         )}
@@ -3180,7 +3180,7 @@ export function MobileMatterDetail({
 
       <MobileBottomSheet
         open={projectSheetOpen}
-        title={tr("修改归属项目", "Change Project")}
+        title={tr("修改归属空间", "Change Space")}
         onClose={() => setProjectSheetOpen(false)}
       >
         <div className="m-list-group">
@@ -3191,7 +3191,7 @@ export function MobileMatterDetail({
             onClick={() => { void handleSelectProject(null); }}
           >
             <span className="m-cell-body">
-              <span className="m-cell-title">{tr("不归属项目", "No Project")}</span>
+              <span className="m-cell-title">{tr("不归属空间", "No Space")}</span>
             </span>
             {!matter?.task.projectId && <CheckIcon />}
           </button>

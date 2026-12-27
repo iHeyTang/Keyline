@@ -999,7 +999,7 @@ function TaskSideChatTabPane({
                           <PartnerAvatar agent={agent} size="xs" animated={false} />
                           <span className="pp-sidechat-popover-copy">
                             <strong>{agent.name}</strong>
-                            <small>{agent.roleTitle || agent.description || tr("伙伴", "Partner")}</small>
+                            <small>{agent.description || tr("伙伴", "Partner")}</small>
                           </span>
                           {isOwner && (
                             <span className="pp-sidechat-owner-tag">{tr("主任务", "Owner")}</span>

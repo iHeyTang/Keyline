@@ -4,6 +4,7 @@ import { CONNECTOR_INBOX_V14, SUBSCRIPTIONS_SQL } from "../connectors/connector-
 import { CONNECTOR_CHAT_ORIGINS_SQL } from "../connectors/connector-store.ts";
 import { DEFAULT_AGENT_ID, DEFAULT_CHANNEL_ID } from "../protocol.ts";
 import { migrateOfficialSlugsInSqlite } from "../plugins/official-slug-migration.ts";
+import { migrateToSinglePartnerAndSpaces } from "./single-partner-spaces-migration.ts";
 import { migrateLegacyEndpointIdentities, runConsolidatedLegacyDataRepairs } from "./legacy-schema.ts";
 import type { LocalMigration } from "./types.ts";
 
@@ -52,10 +53,17 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
         assignee_agent_id = COALESCE(assignee_agent_id, ?)
         WHERE channel_id IS NULL`)
         .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
-      db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?),
-        target_agent_id = COALESCE(target_agent_id, ?)
-        WHERE channel_id IS NULL`)
-        .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      const scheduleCols = db.prepare("PRAGMA table_info(task_schedules)").all() as Array<{ name: string }>;
+      if (scheduleCols.some((c) => c.name === "target_agent_id")) {
+        db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?),
+          target_agent_id = COALESCE(target_agent_id, ?)
+          WHERE channel_id IS NULL`)
+          .run(DEFAULT_CHANNEL_ID, DEFAULT_AGENT_ID);
+      } else {
+        db.prepare(`UPDATE task_schedules SET channel_id = COALESCE(channel_id, ?)
+          WHERE channel_id IS NULL`)
+          .run(DEFAULT_CHANNEL_ID);
+      }
       const latestActivity = db.prepare("SELECT MAX(updated_at) AS latest FROM runs WHERE channel_id = ?")
         .get(DEFAULT_CHANNEL_ID) as { latest: number | null } | undefined;
       if (latestActivity?.latest) stores.workspace.touchChannel(DEFAULT_CHANNEL_ID, latestActivity.latest);
@@ -525,6 +533,14 @@ export const LOCAL_MIGRATIONS: readonly LocalMigration[] = [
           updateMatterToRecovery.run(fallbackSummary, rootId);
         }
       }
+    },
+  },
+  {
+    version: 32,
+    name: "0032_single_partner_and_spaces",
+    mode: "fk_off_rebuild",
+    up({ db, now }) {
+      migrateToSinglePartnerAndSpaces(db, now);
     },
   },
 ];

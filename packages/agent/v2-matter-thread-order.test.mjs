@@ -664,8 +664,9 @@ test("parallel same-agent review clones keep stable timeline order across interl
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const org = engine.handle("organization_upsert", { name: "Superun", mission: "并行复核排序稳定性" });
+  const orgRev = engine.handle("organization_upsert", { name: "Superun Review", mission: "独立复核" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "superun 开发工程师", description: "研发" });
-  const reviewer = engine.handle("agent_upsert", { orgId: org.id, id: "agent:reviewer", name: "superun 代码审查", description: "独立复核" });
+  const reviewer = engine.handle("agent_upsert", { orgId: orgRev.id, id: "agent:reviewer", name: "superun 代码审查", description: "独立复核" });
 
   const matter = engine.handle("matter_create", {
     orgId: org.id,
@@ -817,8 +818,9 @@ test("same-millisecond parallel fan-out under running root stays stably ordered 
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
   const org = engine.handle("organization_upsert", { name: "Superun", mission: "并发派发排序" });
+  const orgQa = engine.handle("organization_upsert", { name: "Superun QA", mission: "独立复核" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, id: "agent:dev", name: "superun 开发工程师", description: "研发" });
-  const qa = engine.handle("agent_upsert", { orgId: org.id, id: "agent:qa", name: "superun 代码审查", description: "复核" });
+  const qa = engine.handle("agent_upsert", { orgId: orgQa.id, id: "agent:qa", name: "superun 代码审查", description: "复核" });
 
   const matter = engine.handle("matter_create", {
     orgId: org.id,

@@ -11,7 +11,7 @@ import {
 function localTask(store:AgentStore, task:BackgroundTask, orgId:string) {
   if (task.orgId!==orgId || task.taskKind!=="matter" || task.status!=="completed" ||
       task.matterPhase!=="completed" || !["closed","needs_action"].includes(task.disposition ?? "") ||
-      !task.runId || task.error || task.partnerCreation || task.scheduleId || !task.channelId ||
+      !task.runId || task.error || task.scheduleId || !task.channelId ||
       store.hasActiveMatterWork(task.id) ||
       store.workspace.listApprovals({rootTaskId:task.id,status:"pending",limit:1}).length ||
       store.stagedActions.list({matterId:task.id,status:["staged","executing","failed"],limit:1}).length) return false;
@@ -52,7 +52,7 @@ export function handoffTrigger(store:AgentStore, orchestrator:TeamOrchestrator,
       args.runId!==undefined && args.runId!==task.runId ||
       args.lastDeliveredAt!==undefined && args.lastDeliveredAt!==task.lastDeliveredAt)
     throw new Error("任务状态已变化，请查看最新结果再交接。");
-  const owner=ws.findAgent(task.ownerAgentId ?? task.assigneeAgentId ?? "");
+  const owner=ws.findAgent(task.assigneeAgentId ?? "");
   const target=ws.findAgent(args.targetAgentId);
   if (!owner || owner.orgId!==orgId || owner.archived ||
       !target || target.orgId!==orgId || target.archived || target.id===owner.id)
@@ -79,7 +79,7 @@ export function handoffTrigger(store:AgentStore, orchestrator:TeamOrchestrator,
 function fixedPartner(store:AgentStore, rule:TriggerRule) {
   if (!("source" in rule)) {
     if (rule.notifyConnectorBindingId || rule.notifyExternalChatId || rule.playbookId || rule.toolId) return;
-    return rule.targetAgentId ?? store.workspace.findSecretaryAgent(rule.orgId)?.id;
+    return store.workspace.findPrimaryPartner(rule.orgId)?.id;
   }
   const {target,filter,effectPolicy,governor}=rule;
   if ((target.kind!=="create_matter" && target.kind!=="wake_or_create_matter") ||
@@ -149,7 +149,7 @@ export function handoffCandidate(store:AgentStore,rule:TriggerRule,decisions:Ret
     const task=store.background.findTask(d.taskId!);
     if (!task || task.projectId!==rule.projectId || task.automationSource?.ruleId!==rule.id ||
         task.automationSource.kind!==(files?"watcher":"signal_flow") || task.assigneeAgentId!==owner.id ||
-        (task.ownerAgentId ?? task.assigneeAgentId)!==owner.id || !localTask(store,task,rule.orgId) ||
+        !localTask(store,task,rule.orgId) ||
         store.workspace.listApprovals({rootTaskId:task.id,limit:1}).length ||
         store.stagedActions.list({matterId:task.id,limit:1}).length) return;
     if (files) {

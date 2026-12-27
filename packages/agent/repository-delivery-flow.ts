@@ -686,7 +686,6 @@ export class RepositoryDeliveryFlow {
       title: (repo + " #" + number + " · " + String(signal.payload.title ?? "")).slice(0, 116),
       text,
       taskKind: "matter",
-      ownerAgentId: agent.id,
       assigneeAgentId: agent.id,
       executionSafetyMode: "readonly",
       matterPhase: "planning",

@@ -38,7 +38,7 @@ export function scheduleChanges(data:ScheduleRevisionDetail, preview:ScheduleRev
   };
   const flag=(state:boolean)=>state ? en?"Active":"运行中" : en?"Paused":"暂停";
   const agent=(s:TaskSchedule)=>s.toolId && !s.text && (!s.playbookId || s.useSavedPrompt) ? en?"Tool only":"只运行小工具"
-    : data.agents.find(p=>p.id===s.targetAgentId)?.name || (s.targetAgentId ? en?"Unavailable":"原伙伴不可用" : en?"Default":"默认伙伴");
+    : data.agents[0]?.name || (en?"Default":"默认伙伴");
   const gate=(s:TaskSchedule)=>!s.toolId ? "—" : s.toolGateMode==="on_change" ? en?"When changed":"工具结果变化时"
     : s.toolGateMode==="on_non_empty" ? en?"If nonempty":"工具有结果时" : en?"Always":"每次";
   const notify=(s:TaskSchedule)=>s.onlyNotifyOnChange ? en?"Changes only":"仅结果变化时" : en?"Every result":"每次有结果";
@@ -48,7 +48,7 @@ export function scheduleChanges(data:ScheduleRevisionDetail, preview:ScheduleRev
   pair("状态","Status",flag(a.enabled),flag(b.enabled));
   pair("执行时间","Schedule",timing(a,en),timing(b,en));
   pair("时区","Time zone",a.timeZone,b.timeZone);
-  pair("执行伙伴","Partner",agent(a),agent(b),a.targetAgentId!==b.targetAgentId);
+  pair("执行伙伴","Partner",agent(a),agent(b));
   if (a.text && b.text.startsWith(a.text+"\n")) {
     pair("新增要求","Added instruction",none,b.text.slice(a.text.length).trim());
   } else pair("执行要求","Instructions",a.text||none,b.text||none);

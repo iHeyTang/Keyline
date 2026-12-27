@@ -53,13 +53,13 @@ export function coversGroupFollowupHistory(
 }
 
 type Task = Pick<BackgroundTask, "id" | "taskKind" | "channelId" | "title" | "text" | "assigneeAgentId"
-  | "executionSafetyMode" | "scheduleId" | "automationSource" | "partnerCreation" | "attachmentIds">;
+  | "executionSafetyMode" | "scheduleId" | "automationSource" | "attachmentIds">;
 type Instruction = Pick<MailboxMessage, "kind" | "channelId" | "taskId" | "rootTaskId" | "toAgentId"
   | "fromAgentId" | "subject" | "body" | "metadata" | "artifactIds" | "createdAt">;
 
 interface GroupFollowup {
   task: Task & Pick<BackgroundTask, "rootTaskId" | "parentTaskId" | "createdAt">;
-  matter: Task & Pick<BackgroundTask, "ownerAgentId">;
+  matter: Task;
   mail?: Instruction;
   requestId?: string;
   agentId: string;
@@ -79,9 +79,9 @@ export function compactGroupFollowup({
     || task.taskKind !== "followup" || matter.taskKind !== "matter" || prompt !== task.text
     || task.rootTaskId !== matter.id || task.parentTaskId !== matter.id
     || !task.channelId || task.channelId !== matter.channelId
-    || task.assigneeAgentId !== agentId || matter.assigneeAgentId !== agentId || (matter.ownerAgentId && matter.ownerAgentId !== agentId)
+    || task.assigneeAgentId !== agentId || matter.assigneeAgentId !== agentId
     || task.title !== `跟进响应：${matter.title}`
-    || [task, matter].some(t => t.executionSafetyMode === "readonly" || t.scheduleId || t.automationSource || t.partnerCreation || t.attachmentIds?.length)
+    || [task, matter].some(t => t.executionSafetyMode === "readonly" || t.scheduleId || t.automationSource || t.attachmentIds?.length)
     || !mail || mail.kind !== "boss_instruction" || mail.createdAt !== task.createdAt
     || mail.channelId !== task.channelId || mail.taskId !== matter.id || mail.rootTaskId !== matter.id
     || mail.toAgentId !== agentId || mail.fromAgentId || mail.subject !== `补充指示：${matter.title}`

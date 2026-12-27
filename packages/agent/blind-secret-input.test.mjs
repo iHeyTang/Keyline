@@ -687,9 +687,11 @@ test("legacy SQLite approval_requests schema upgrades cleanly to accept secret_i
   // Re-opening AgentStore should run ensureApprovalActionKindsSchema() cleanly
   const store = new AgentStore(dir);
   onCleanup(() => store.close());
+  const survivingPartner = store.workspace.listAgents(false)[0];
+  assert.ok(survivingPartner, "v32 migration should preserve a primary partner");
   const created = store.workspace.createApproval({
     channelId: "channel:general",
-    agentId: chief.id,
+    agentId: survivingPartner.id,
     actionKind: "secret_input",
     title: "迁移后盲填测试",
     detail: { desktopOnly: true, target: { kind: "keychain_generic", service: "Demo", account: "acct" }, fields: [{ id: "tok", label: "Token" }] },

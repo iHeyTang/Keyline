@@ -1192,7 +1192,7 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     }
   }
 
-  const scheduleOwners = new Set([...scheduleIds].map(id => scheduleById.get(id)?.targetAgentId));
+  const scheduleOwners = new Set<string | undefined>();
   for (const {source, target, orgId} of events) {
     if (target.kind === "create_matter" || target.kind === "wake_or_create_matter") {
       const owner = target.ownerAgentId && agentById.get(target.ownerAgentId);
@@ -1210,30 +1210,11 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
   }
   for (const agentId of agentIds) {
     collectPartnerCapabilities(agentId);
-    // Adding a schedule's partner should not offer that person's unrelated work on the next preflight.
-    if (scheduleOwners.has(agentId)) continue;
-    for (const pb of allPlaybooks) {
-      if (!pb.isBuiltin && pb.agentId === agentId && !playbookIds.has(pb.id)) {
-        linkedPlaybookIds.add(pb.id);
-      }
-    }
-    for (const sch of allSchedules) {
-      if (sch.targetAgentId === agentId && !scheduleIds.has(sch.id)) {
-        linkedScheduleIds.add(sch.id);
-      }
-    }
   }
 
-  // A standalone schedule may use a tool or shortcut not pinned to its partner.
-  // Only include the scheduled partner, not that partner's unrelated schedules.
+  // A standalone schedule may use a tool or shortcut.
   for (const id of [...scheduleIds, ...linkedScheduleIds]) {
     const sch = scheduleById.get(id)!;
-    const partner = sch.targetAgentId ? agentById.get(sch.targetAgentId) : undefined;
-    if (partner && !agentIds.has(partner.id) && !linkedAgentIds.has(partner.id)
-      && (!sch.orgId || partner.orgId === sch.orgId)) {
-      linkedAgentIds.add(partner.id);
-      collectPartnerCapabilities(partner.id);
-    }
     const tool = sch.toolId ? toolById.get(sch.toolId) ?? toolBySlug.get(sch.toolId) : undefined;
     if (tool && tool.sourceKind !== "builtin" && !toolIds.has(tool.id)) linkedToolIds.add(tool.id);
     const shortcut = sch.playbookId ? playbookById.get(sch.playbookId) : undefined;
@@ -1280,7 +1261,6 @@ function resolveAssetsForPack(store: AgentStore, input: KpackPackSelectionInput)
     const tool = sch.toolId ? toolById.get(sch.toolId) ?? toolBySlug.get(sch.toolId) : undefined;
     const toolSlug = tool && (tool.sourceKind === "builtin" || tools.includes(tool)) ? tool.slug : undefined;
     const shortcut = sch.playbookId ? playbookById.get(sch.playbookId) : undefined;
-    if (sch.targetAgentId && !agentIds.has(sch.targetAgentId)) pending.add("agent");
     if (sch.projectId) pending.add("project");
     if (sch.toolId && !toolSlug) pending.add("tool");
     if (sch.toolInputJson?.trim() && sch.toolInputJson.trim() !== "{}") pending.add("input");
@@ -1639,9 +1619,6 @@ export function exportKpackArchive(
       ...(pb.acceptExtensions?.length ? { acceptExtensions: [...pb.acceptExtensions] } : {}),
       ...(pb.matchApps?.length ? { matchApps: [...pb.matchApps] } : {}),
       ...(pb.matchUrlPatterns?.length ? { matchUrlPatterns: [...pb.matchUrlPatterns] } : {}),
-      ...(pb.agentId && partnerKeyById.has(pb.agentId)
-        ? { preferredPartnerKey: partnerKeyById.get(pb.agentId) }
-        : {}),
     };
   });
 
@@ -1649,11 +1626,6 @@ export function exportKpackArchive(
   const playbookKeyById = new Map<string, string>();
   resolved.playbooks.forEach((pb, idx) => {
     playbookKeyById.set(pb.id, playbookEntries[idx]!.localKey);
-    if (pb.agentId && partnerKeyById.has(pb.agentId)) {
-      const list = playbookKeysByAgentId.get(pb.agentId) ?? [];
-      list.push(playbookEntries[idx]!.localKey);
-      playbookKeysByAgentId.set(pb.agentId, list);
-    }
   });
 
   let hasMicroToolScripts = false;
@@ -1720,7 +1692,6 @@ export function exportKpackArchive(
     return {
       localKey: partnerKeyById.get(p.id)!,
       name: p.name,
-      ...(p.roleTitle ? { roleTitle: p.roleTitle } : {}),
       description: cleanDesc.text,
       systemPrompt: cleanPrompt.text,
       avatar: p.avatar,
@@ -1755,9 +1726,6 @@ export function exportKpackArchive(
       ...(sch.workflowMode ? { workflowMode: sch.workflowMode } : {}),
       ...(typeof sch.requireApprovalOnWrite === "boolean"
         ? { requireApprovalOnWrite: sch.requireApprovalOnWrite }
-        : {}),
-      ...(sch.targetAgentId && partnerKeyById.has(sch.targetAgentId)
-        ? { preferredPartnerKey: partnerKeyById.get(sch.targetAgentId) }
         : {}),
     };
   });
@@ -2552,21 +2520,35 @@ export async function installKpackArchive(
     const pickedProviderId = options.originSpaceId
       ? options.teamProvider
       : pickLocalRuntimeProviderId(store, p.preferredProviderPreset);
-    const saved = store.workspace.upsertAgent({
-      ...(isOverwrite ? { id: existing!.id } : {}),
-      ...(orgId ? { orgId } : {}),
-      slug: finalSlug,
-      name: finalName,
-      roleTitle: override?.roleTitle?.trim() || p.roleTitle,
-      description: p.description,
-      systemPrompt: override?.systemPrompt !== undefined ? override.systemPrompt : p.systemPrompt,
-      avatar,
-      ...(pickedProviderId ? { runtimeProviderId: pickedProviderId } : {}),
-      workspacePolicy: p.workspacePolicy || "isolated_dir",
-      executionSafetyMode: capSafeImportedSafetyMode(p.recommendedSafetyMode),
-      skillIds: mappedSkillIds,
-      extensionIds: mappedToolIds,
-    });
+    const primaryPartner = store.workspace.findPrimaryPartner(orgId);
+    const saved = primaryPartner
+      ? store.workspace.upsertAgent({
+        id: primaryPartner.id,
+        ...(orgId ? { orgId } : {}),
+        name: primaryPartner.name,
+        description: primaryPartner.description,
+        systemPrompt: primaryPartner.systemPrompt,
+        avatar: primaryPartner.avatar,
+        runtimeProviderId: primaryPartner.runtimeProviderId,
+        workspacePolicy: primaryPartner.workspacePolicy,
+        executionSafetyMode: primaryPartner.executionSafetyMode,
+        skillIds: [...new Set([...primaryPartner.skillIds, ...mappedSkillIds])],
+        extensionIds: [...new Set([...primaryPartner.extensionIds, ...mappedToolIds])],
+      })
+      : store.workspace.upsertAgent({
+        ...(isOverwrite ? { id: existing!.id } : {}),
+        ...(orgId ? { orgId } : {}),
+        slug: finalSlug,
+        name: finalName,
+        description: p.description,
+        systemPrompt: override?.systemPrompt !== undefined ? override.systemPrompt : p.systemPrompt,
+        avatar,
+        ...(pickedProviderId ? { runtimeProviderId: pickedProviderId } : {}),
+        workspacePolicy: p.workspacePolicy || "isolated_dir",
+        executionSafetyMode: capSafeImportedSafetyMode(p.recommendedSafetyMode),
+        skillIds: mappedSkillIds,
+        extensionIds: mappedToolIds,
+      });
     installedPartnerIdMap.set(p.localKey, saved.id);
     created.partners.push({ id: saved.id, slug: saved.slug, name: saved.name, packageKey: p.localKey });
   }
