@@ -55,8 +55,14 @@ export function evaluateReleaseTier(changedFiles, { embeddedNodeChanged = false 
   return { tier, counts, byLayer };
 }
 
+function suggestNextOtaVersion(baseRef) {
+  const m = String(baseRef || "").trim().match(/^v?(\d+)\.(\d+)\.(\d+)$/i);
+  return m ? `${Number.parseInt(m[1], 10)}.${Number.parseInt(m[2], 10)}.${Number.parseInt(m[3], 10) + 1}` : "<next-semver>";
+}
+
 export function evaluateReleasePlan(changedFiles, options = {}) {
   const { tier, counts, byLayer } = evaluateReleaseTier(changedFiles, options);
+  const versionFlag = ` --version ${suggestNextOtaVersion(options.baseRef)}`;
   if (tier === "native-release-required") {
     return {
       tier,
@@ -77,8 +83,8 @@ export function evaluateReleasePlan(changedFiles, options = {}) {
       byLayer,
       verdict: "可直接热更新（UI + 后台 Runtime 协同包，无需重打桌面安装包）",
       commands: [
-        "先演练：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --rehearse",
-        "正式推：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --publish",
+        `先演练：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --rehearse${versionFlag}`,
+        `正式推：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --publish${versionFlag}`,
       ],
     };
   }
@@ -89,8 +95,8 @@ export function evaluateReleasePlan(changedFiles, options = {}) {
       byLayer,
       verdict: "可直接热更新（纯界面 UI-only，后台 Agent 守护进程不停机）",
       commands: [
-        "先演练：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --ui-only --rehearse",
-        "正式推：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --ui-only --publish",
+        `先演练：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --ui-only --rehearse${versionFlag}`,
+        `正式推：KEYLINE_RELEASE_HOST=<ssh-host> npm run release:ota -- --ui-only --publish${versionFlag}`,
       ],
     };
   }
@@ -263,7 +269,7 @@ function main() {
   }
 
   if (planMode) {
-    const plan = evaluateReleasePlan(files, { embeddedNodeChanged });
+    const plan = evaluateReleasePlan(files, { embeddedNodeChanged, baseRef });
     console.log(formatReleasePlan(plan, { baseRef }));
     return;
   }
