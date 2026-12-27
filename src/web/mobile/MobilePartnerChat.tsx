@@ -44,6 +44,7 @@ import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
   BackChevronIcon,
   ChevronRightIcon,
+  ExternalMessagesIcon,
   MobileComposer,
   MobileMarkdown,
   MobileNavBar,
@@ -796,34 +797,49 @@ export function MobilePartnerChat({
                 <p>{tr("正在加载对话记录…", "Loading conversation…")}</p>
               </div>
             ) : messages.length === 0 && activeRuns.length === 0 && (snapshot?.runs?.length ?? 0) === 0 ? (
-              <div className="m-empty">
-                <PartnerAvatar agent={agent} size="lg" />
-                <h3>{target.title}</h3>
-                <p>
-                  {agent?.roleTitle || agent?.description
-                    || tr(
-                      "给「{name}」上的伙伴发送消息或照片。",
-                      "Send a message or photo to your partner on {name}.",
-                      { name: store.workstationName },
+              isExternalChat ? (
+                <div className="m-empty">
+                  <div className="m-empty-icon">
+                    <ExternalMessagesIcon />
+                  </div>
+                  <h3>{target.title}</h3>
+                  <p>
+                    {tr(
+                      "暂无同步记录。外部平台收到新消息后会自动汇总显示在这里。",
+                      "No synced messages yet. New messages from this external chat will appear here automatically.",
                     )}
-                </p>
-                <div className="m-quick-prompts">
-                  {quickPrompts.map((sample) => (
-                    <button
-                      key={sample}
-                      type="button"
-                      className="m-quick-prompt-btn"
-                      onClick={() => {
-                        void handleSend(sample, []).catch((err) => {
-                          store.showToast(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), "error");
-                        });
-                      }}
-                    >
-                      {sample}
-                    </button>
-                  ))}
+                  </p>
                 </div>
-              </div>
+              ) : (
+                <div className="m-empty">
+                  <PartnerAvatar agent={agent} size="lg" />
+                  <h3>{target.title}</h3>
+                  <p>
+                    {agent?.roleTitle || agent?.description
+                      || tr(
+                        "给「{name}」上的伙伴发送消息或照片。",
+                        "Send a message or photo to your partner on {name}.",
+                        { name: store.workstationName },
+                      )}
+                  </p>
+                  <div className="m-quick-prompts">
+                    {quickPrompts.map((sample) => (
+                      <button
+                        key={sample}
+                        type="button"
+                        className="m-quick-prompt-btn"
+                        onClick={() => {
+                          void handleSend(sample, []).catch((err) => {
+                            store.showToast(err instanceof Error ? err.message : tr("发送失败，请重试", "Failed to send message"), "error");
+                          });
+                        }}
+                      >
+                        {sample}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )
             ) : (
               <MobileCardWorkspace.Provider value={workspaceCardValue}>
                 <MobileCardInteraction.Provider value={cardInteraction}>

@@ -721,6 +721,11 @@ export const TasksView = memo(function TasksView({
   activeChannelId,
   onAutomationApplied,
   onFineTuneAutomationDraft,
+  externalChannelsCount,
+  externalPendingApprovals,
+  externalHasUnread,
+  externalHasRunning,
+  onOpenExternalMessages,
   emptyGuide,
 }: {
   orgId?: string | null;
@@ -822,6 +827,11 @@ export const TasksView = memo(function TasksView({
   activeChannelId?: string;
   onAutomationApplied?: (result: { kind: "schedule" | "watcher" | "signal_flow"; title: string }) => Promise<void> | void;
   onFineTuneAutomationDraft?: (draft: AutomationDraft) => void;
+  externalChannelsCount?: number;
+  externalPendingApprovals?: number;
+  externalHasUnread?: boolean;
+  externalHasRunning?: boolean;
+  onOpenExternalMessages?: () => void;
   emptyGuide?: ReactNode;
 }) {
   const { tr, locale } = useI18n();
@@ -2315,6 +2325,45 @@ export const TasksView = memo(function TasksView({
               )}
             </div>
           )}
+          footer={(externalChannelsCount ?? 0) > 0 && onOpenExternalMessages ? (
+            <button
+              type="button"
+              className="pp-task-rail-foot-btn pp-task-rail-ext-btn"
+              data-unread={externalHasUnread || undefined}
+              data-warn={(externalPendingApprovals ?? 0) > 0 || undefined}
+              aria-label={tr("外部消息 ({n})", "External Messages ({n})", { n: externalChannelsCount ?? 0 })}
+              onClick={onOpenExternalMessages}
+            >
+              <span className="pp-task-rail-foot-icon" aria-hidden="true">
+                <svg width="14.5" height="14.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M2.6 4.2A1.7 1.7 0 0 1 4.3 2.5h7.4a1.7 1.7 0 0 1 1.7 1.7v5.2a1.7 1.7 0 0 1-1.7 1.7H6.8l-2.9 2.4V11.1h-.2a1.7 1.7 0 0 1-1.1-1.6V4.2Z" />
+                </svg>
+              </span>
+              <span className="pp-task-rail-foot-label">{tr("外部消息", "External")}</span>
+              {(externalPendingApprovals ?? 0) > 0 ? (
+                <span className="pp-task-rail-automated-pill" data-tone="warn">
+                  {tr("{count} 待批", "{count} pending", { count: externalPendingApprovals ?? 0 })}
+                </span>
+              ) : externalHasRunning ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="running"
+                  aria-label={tr("运行中", "Running")}
+                />
+              ) : externalHasUnread ? (
+                <span
+                  className="pp-nav-live-dot"
+                  data-status="unread"
+                  aria-label={tr("有未读外部消息", "Unread external messages")}
+                />
+              ) : (
+                <span className="pp-rail-section-count">{externalChannelsCount}</span>
+              )}
+              <svg className="pp-task-rail-foot-chevron" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="m4.5 2.5 3.5 3.5-3.5 3.5" />
+              </svg>
+            </button>
+          ) : undefined}
         >
           <div
             ref={railSplitBodyRef}

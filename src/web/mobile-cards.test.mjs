@@ -2729,6 +2729,7 @@ test("Chief Partner Crown mobile architecture: 3-tab bar, navbar Chief Mofli but
   assert.match(extPageHtml, /data-platform="wecom"/);
   assert.match(extPageHtml, /产品研发群/);
   assert.match(extPageHtml, /VIP 客户/);
+  assert.doesNotMatch(extPageHtml, /@Mofli 总管|@研发专家/, "external channel rows must not append partner @name noise");
   assert.match(extPageHtml, /1 待审批/);
   assert.match(extPageHtml, /class="m-ext-more-btn" aria-label="更多操作：产品研发群" aria-haspopup="dialog"/);
   assert.doesNotMatch(extPageHtml, /aria-label="搜索外部消息"/, "search stays hidden when 5 or fewer external channels exist");

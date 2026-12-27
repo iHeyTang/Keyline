@@ -240,7 +240,9 @@ export function normalizeSection(raw?: string | null): DeskSection {
 
 export function readStoredSection(): DeskSection {
   try {
-    return normalizeSection(localStorage.getItem(workspaceStorageKey(LAST_SECTION_KEY)));
+    const resolved = normalizeSection(localStorage.getItem(workspaceStorageKey(LAST_SECTION_KEY)));
+    // External messages are an occasional-glance view inside Tasks; always land on Tasks at startup.
+    return resolved === "chat" ? "tasks" : resolved;
   } catch { /* ignore */ }
   return "tasks";
 }

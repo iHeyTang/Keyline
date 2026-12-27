@@ -195,10 +195,9 @@ test("Task, Partner, and primary Browser views wire dynamic sidebar tabs, sideba
   assert.match(xraySrc, /onToggleSidebarPanel:\s*handleTogglePluginSidebarPanel/);
   assert.match(xraySrc, /launcherRecommendations=\{taskLauncherRecommendations\}/);
 
-  // Partner chat wires dynamic tabs + workspace plugin sidebar panels + launcher recommendations
-  assert.match(workspaceSrc, /partnerWorkspacePlugins\s*=\s*useWorkspacePluginContributions\(/);
-  assert.match(workspaceSrc, /tabGroup=\{partnerSidebarTabGroup\}/);
-  assert.match(workspaceSrc, /launcherRecommendations=\{partnerLauncherRecommendations\}/);
+  // External messages reader stays focused without a right workspace sidebar drawer
+  assert.doesNotMatch(workspaceSrc, /<ConversationSidebarDrawer\b/);
+  assert.match(workspaceSrc, /<ExternalMessagesReaderBar/);
 
   // Browser promoted to primary navigation alongside Tasks, Partners, and Tools, with its own dynamic right sidebar
   assert.match(helpersSrc, /export type DeskSection =[^;]*"browser"/);
