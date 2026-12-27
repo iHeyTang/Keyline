@@ -527,14 +527,22 @@ export function MobileTabBar({
 
   return (
     <nav className="m-tabbar" aria-label={tr("主导航", "Main Navigation")}>
-      {renderTab({
-        id: "tasks",
-        label: tr("任务", "Tasks"),
-        icon: (a) => <TasksTabIcon active={a} />,
-        badge: tasksBadge > 0 ? tasksBadge : undefined,
-        badgeTone: tasksUrgent ? "danger" : "warn",
-      })}
-      <div className="m-tab-create-slot">
+      <div className="m-tabbar-dock">
+        <div className="m-tabbar-pill">
+          {renderTab({
+            id: "tasks",
+            label: tr("任务", "Tasks"),
+            icon: (a) => <TasksTabIcon active={a} />,
+            badge: tasksBadge > 0 ? tasksBadge : undefined,
+            badgeTone: tasksUrgent ? "danger" : "warn",
+          })}
+          {renderTab({
+            id: "me",
+            label: tr("我的", "Me"),
+            icon: (a) => <MeTabIcon active={a} />,
+            dot: meAlertDot ? "warn" : undefined,
+          })}
+        </div>
         <button
           type="button"
           className="m-tab-create-btn"
@@ -545,12 +553,6 @@ export function MobileTabBar({
           <PlusIcon />
         </button>
       </div>
-      {renderTab({
-        id: "me",
-        label: tr("我的", "Me"),
-        icon: (a) => <MeTabIcon active={a} />,
-        dot: meAlertDot ? "warn" : undefined,
-      })}
     </nav>
   );
 }

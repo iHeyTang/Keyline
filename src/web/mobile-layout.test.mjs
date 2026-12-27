@@ -888,8 +888,9 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(newTaskSrc, /findChiefOfStaffAgent/);
   assert.doesNotMatch(newTaskSrc, /m-partner-quick-rail|选择负责伙伴|执行伙伴/);
 
-  // Mobile CSS opaque & >= 44px touch targets + 3-slot symmetrical centered create grid + bottom compose sheet + Me tab partners entry
-  assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  // Mobile CSS opaque & >= 44px touch targets + compact floating capsule dock + circular create button + bottom compose sheet + Me tab partners entry
+  assert.match(mobileCss, /\.m-tabbar-dock\s*\{/);
+  assert.match(mobileCss, /\.m-tabbar-pill\s*\{[^}]*border-radius:\s*999px/);
   assert.match(mobileCss, /\.m-tab-create-btn\s*\{[^}]*border-radius:\s*50%/);
   assert.match(mobileCss, /\.m-compose-sheet\b/);
   assert.match(mobileCss, /\.m-approval-pin\b/);
