@@ -3569,6 +3569,7 @@ export function SettingsView({
   cloudInactive,
   localWorkspace,
   partnerConnections,
+  partnerSettingsNode,
   onChangePage,
   backLabel,
   onBack,
@@ -3591,6 +3592,7 @@ export function SettingsView({
   cloudInactive?: boolean;
   localWorkspace?: LocalWorkspaceSettings;
   partnerConnections?: (agentId: string) => (() => void) | undefined;
+  partnerSettingsNode?: React.ReactNode;
   onChangePage: (next: SettingsPageId, target?: string) => void;
   backLabel?: string;
   onBack?: () => void;
@@ -3636,6 +3638,11 @@ export function SettingsView({
           onChangePage(page, target);
         }} />
         <section className="pp-settings-stage" aria-label={activeMeta.label}>
+          {activePage === "partner" && partnerSettingsNode ? (
+            <div className="pp-settings-partner-host">
+              {partnerSettingsNode}
+            </div>
+          ) : (
           <div className="pp-settings-scroll" ref={scroll}>
             <div className="pp-settings-body">
               <header className="pp-settings-page-head">
@@ -3764,6 +3771,7 @@ export function SettingsView({
               )}
             </div>
           </div>
+          )}
         </section>
       </div>
     </div>

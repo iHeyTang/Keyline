@@ -278,6 +278,7 @@ import {
   StagedUpdateBanner,
   formatPlannedRestartResumeWhisper,
 } from "./StagedUpdateBanner";
+import { useStartupAppUpdate } from "../app/StartupUpdateNotice";
 import type { PlannedRestartResumeSummary, UpdateStateSnapshot } from "../../packages/agent/protocol.ts";
 import { createWorkbenchNavigation, defaultTaskSidebar, navigateWorkbench, type ToolView } from "./workbench-navigation";
 import { useToolWorkbenchSession } from "./ToolWorkbenchSidebar";
@@ -899,8 +900,9 @@ export function AgentWorkspaceWindow({
       focusTarget: opts?.focusTarget,
       initialMemoryFilter: opts?.initialMemoryFilter,
     });
-    setSection("chat");
-  }, [capturePartnerConfigReturnSection, setSection]);
+    setSettingsPage("partner", opts?.initialSection);
+    setSection("settings");
+  }, [capturePartnerConfigReturnSection, setSection, setSettingsPage]);
 
   const openPartnerCreateConfig = useCallback((
     opts?: {
@@ -917,8 +919,9 @@ export function AgentWorkspaceWindow({
       ...(opts?.initialProviderId ? { initialProviderId: opts.initialProviderId } : {}),
       ...(opts?.initialModelId ? { initialModelId: opts.initialModelId } : {}),
     });
-    setSection("chat");
-  }, [capturePartnerConfigReturnSection, setSection]);
+    setSettingsPage("partner");
+    setSection("settings");
+  }, [capturePartnerConfigReturnSection, setSection, setSettingsPage]);
 
   const closePartnerConfig = useCallback(() => {
     setPartnerConfigMode(null);
@@ -4968,6 +4971,12 @@ export function AgentWorkspaceWindow({
   }, [activeOrgId, bundle?.abnormalExitRecovery, focusMatterById, handleSelectOrg, loadBundle, setChannelId, setSection]);
 
   const effectiveUpdateState = liveUpdateState ?? bundle?.updateState ?? null;
+  const {
+    appUpdate: startupAppUpdate,
+    appUpdateBusy: startupAppUpdateBusy,
+    applyAppUpdate: handleApplyStartupAppUpdate,
+    dismissAppUpdate: handleDismissStartupAppUpdate,
+  } = useStartupAppUpdate();
 
   useEffect(() => {
     if (bundle?.updateState !== undefined) {
@@ -8379,7 +8388,7 @@ export function AgentWorkspaceWindow({
                             data-status={dotStatus}
                             aria-hidden="true"
                           />
-                          {proj.icon && proj.icon !== "📁" && (
+                          {proj.icon && proj.icon !== "📁" && proj.icon !== "folder" && (
                             <span style={{ fontSize: 13, lineHeight: 1, flexShrink: 0 }} aria-hidden="true">{proj.icon}</span>
                           )}
                           <span className="pp-nav-label">{proj.name}</span>
@@ -8494,34 +8503,6 @@ export function AgentWorkspaceWindow({
             </div>
           )}
 
-          {/* Bottom Living Single-Partner Dock: Direct access to the workspace's unique Partner Cockpit */}
-          {!showFirstAgentOnboarding && chiefAgent && (() => {
-            const isPartnerConfigView = section === "chat" && partnerConfigMode !== null;
-            const partnerDockLabel = chiefAgent.name || tr("伙伴", "Partner");
-            const chiefProvider = chiefAgent.runtimeProviderId ? providersById.get(chiefAgent.runtimeProviderId) : undefined;
-
-            return (
-              <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={tr("工作区伙伴", "Workspace Partner")}>
-                <button
-                  ref={chiefCrownAnchorRef}
-                  type="button"
-                  className="pp-partner-dock-btn"
-                  data-chief-pop-trigger="true"
-                  aria-current={isPartnerConfigView ? "page" : undefined}
-                  aria-label={tr("打开「{name}」伙伴控制台", "Open {name} Partner Cockpit", { name: partnerDockLabel })}
-                  title={chiefProvider ? `${partnerDockLabel} · ${chiefProvider.name}` : partnerDockLabel}
-                  onClick={() => openPartnerConfig(chiefAgent.id, { initialSection: "general" })}
-                >
-                  <span className="pp-partner-dock-label">{partnerDockLabel}</span>
-                  <span className="pp-partner-dock-stack" aria-hidden="true">
-                    <span className="pp-partner-dock-avatar">
-                      <PartnerAvatar agent={chiefAgent} size="xs" />
-                    </span>
-                  </span>
-                </button>
-              </div>
-            );
-          })()}
         </nav>
 
         {/* Bottom App Controls: Updates + Unified Single-Row Footer (Account + Guide / Settings) */}
@@ -8533,6 +8514,10 @@ export function AgentWorkspaceWindow({
             onToggleDrain={(enabled) => { void handleToggleUpdateDrain(enabled); }}
             onApplyNow={() => { void handleApplyStagedUpdateNow(); }}
             onDismiss={() => { void handleDismissStagedUpdate(); }}
+            appUpdate={startupAppUpdate}
+            appUpdateBusy={startupAppUpdateBusy}
+            onApplyAppUpdate={() => { void handleApplyStartupAppUpdate(); }}
+            onDismissAppUpdate={handleDismissStartupAppUpdate}
           />
           {!showFirstAgentOnboarding && activeAgents.length > 0 && !workspaceExploreState.stripDismissed && !exploreProgress.allDone && (
             <SidebarExploreStrip
@@ -8909,7 +8894,82 @@ export function AgentWorkspaceWindow({
             partnerConnections={(agentId) => activeAgents.some(agent => agent.id === agentId) ? () => {
               openPartnerConfig(agentId, { initialSection: "connectors" });
             } : undefined}
-            onChangePage={setSettingsPage}
+            partnerSettingsNode={(() => {
+              const targetPartner = (partnerConfigMode?.mode === "edit"
+                ? activeAgents.find((a) => a.id === partnerConfigMode.agentId)
+                : undefined) ?? chiefAgent ?? activeAgents[0];
+              const targetSectionFromLocation = settingsLocation.page === "partner" && settingsLocation.target
+                && (["general", "appearance", "prompt", "skills", "tools", "connectors", "permissions", "workspace", "context"] as const).includes(settingsLocation.target as PartnerSettingSectionId)
+                ? (settingsLocation.target as PartnerSettingSectionId)
+                : undefined;
+              const resolvedInitialSection = partnerConfigMode?.mode === "edit"
+                ? (partnerConfigMode.initialSection ?? targetSectionFromLocation ?? "general")
+                : (targetSectionFromLocation ?? "general");
+              return (
+                <PartnerSettingsView
+                  key={partnerConfigMode?.mode === "create" ? "settings:create" : `settings:edit:${targetPartner?.id ?? "none"}`}
+                  inSettingsPage
+                  organization={activeOrg ?? null}
+                  onRevisionSaved={() => { void loadBundle(); }}
+                  agents={activeAgents}
+                  providers={bundle?.providers ?? []}
+                  activeRunCounts={effectiveActiveRunCounts}
+                  matterCountByAgent={matterCountByAgent}
+                  probingCli={probing}
+                  targetAgentId={targetPartner?.id}
+                  initialSection={resolvedInitialSection}
+                  sectionRequestSeq={partnerConfigMode?.mode === "edit" ? partnerConfigMode.sectionRequestSeq : undefined}
+                  focusTarget={partnerConfigMode?.mode === "edit" ? partnerConfigMode.focusTarget : undefined}
+                  initialMemoryFilter={partnerConfigMode?.mode === "edit" ? partnerConfigMode.initialMemoryFilter : undefined}
+                  startInCreateMode={partnerConfigMode?.mode === "create" || activeAgents.length === 0}
+                  initialArchitectDraft={partnerConfigMode?.mode === "create" ? partnerConfigMode.initialDraft : undefined}
+                  initialProviderId={partnerConfigMode?.mode === "create" ? partnerConfigMode.initialProviderId : undefined}
+                  initialModelId={partnerConfigMode?.mode === "create" ? partnerConfigMode.initialModelId : undefined}
+                  onClose={closePartnerConfig}
+                  onSavedAgent={(_saved, wasCreating) => {
+                    if (wasCreating) {
+                      setPartnerConfigMode(null);
+                    }
+                  }}
+                  onSaveAgent={handleSavePartner}
+                  onArchiveAgent={handleArchiveAgent}
+                  onDiscoverCli={handleDiscoverCli}
+                  onOpenAgentChat={(agentId) => {
+                    setPartnerConfigMode(null);
+                    openNewTaskModal(agentId);
+                  }}
+                  onOpenChannel={(targetChannelId) => {
+                    setPartnerConfigMode(null);
+                    setChannelId(targetChannelId);
+                    setSection("chat");
+                  }}
+                  onOpenNewTask={(agentId) => {
+                    setPartnerConfigMode(null);
+                    setSection("tasks");
+                    openNewTaskModal(agentId);
+                  }}
+                  onViewPartnerTasks={(agentId) => {
+                    setPartnerConfigMode(null);
+                    openPartnerTasks(agentId);
+                  }}
+                  onShareAgent={(agent) => openTemplateShareModal({ agentIds: [agent.id] })}
+                  onOpenRemoteApprovalSettings={() => {
+                    setPartnerConfigMode(null);
+                    setSettingsPage("notifications", "mobile-approval");
+                    setSection("settings");
+                  }}
+                  onOpenGlobalConnections={() => {
+                    setPartnerConfigMode(null);
+                    setSettingsPage("connections");
+                    setSection("settings");
+                  }}
+                />
+              );
+            })()}
+            onChangePage={(nextPage, nextTarget) => {
+              if (nextPage !== "partner") setPartnerConfigMode(null);
+              setSettingsPage(nextPage, nextTarget);
+            }}
             localWorkspace={activeOrg && !workstationOffline ? {
               name: activeOrg.name, computerName: computerMenu?.shortName,
               onManage: () => setEditingOrg(activeOrg),
@@ -9340,7 +9400,7 @@ export function AgentWorkspaceWindow({
                                                 .finally(() => setSavingExternalSpaceLinks(false));
                                             }}
                                           />
-                                          <span aria-hidden="true">{sp.icon || "📁"}</span>
+                                          <span aria-hidden="true">{sp.icon && sp.icon !== "folder" ? sp.icon : "📁"}</span>
                                           <span>{sp.name}</span>
                                         </label>
                                       );

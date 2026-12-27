@@ -69,6 +69,17 @@ test("fresh v32 database enforces single active partner per org and supports pee
     });
     assert.equal(devSpace.icon, "code");
     assert.equal(devSpace.contextScopeMode, "self");
+    const defaultIconSpace = store.workspace.upsertProject({
+      orgId: org.id,
+      name: "默认图标空间",
+    });
+    assert.equal(defaultIconSpace.icon, "");
+    const legacyFolderSpace = store.workspace.upsertProject({
+      orgId: org.id,
+      name: "旧 folder 图标空间",
+      icon: "folder",
+    });
+    assert.equal(legacyFolderSpace.icon, "");
     assert.equal(reportSpace.defaultCwd, undefined);
     assert.equal(reportSpace.contextScopeMode, "linked");
     assert.deepEqual(reportSpace.linkedProjectIds, [devSpace.id]);

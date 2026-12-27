@@ -120,7 +120,8 @@ export function ProjectEditorModal({
     if (!open) return;
     if (project) {
       setName(project.name);
-      setIcon(project.icon?.trim() || "📁");
+      const rawIcon = project.icon?.trim() ?? "";
+      setIcon(rawIcon && rawIcon !== "folder" ? rawIcon : "📁");
       setWikiDir(project.wikiDir ?? "");
       setReferencePathsText((project.referencePaths ?? []).join("\n"));
       setContextUrlsText((project.contextUrls ?? []).join("\n"));
@@ -326,7 +327,7 @@ export function ProjectEditorModal({
         {
           ...(project ? { id: project.id } : {}),
           name: name.trim(),
-          icon: icon.trim() || "📁",
+          icon: icon.trim() && icon.trim() !== "📁" && icon.trim() !== "folder" ? icon.trim() : "",
           wikiDir: wikiDir.trim() || null,
           referencePaths,
           contextUrls,
@@ -485,7 +486,7 @@ export function ProjectEditorModal({
                       data-selected={checked || undefined}
                       onClick={() => toggleLinkedProject(sp.id)}
                     >
-                      <span aria-hidden="true">{sp.icon || "📁"}</span>
+                      <span aria-hidden="true">{sp.icon && sp.icon !== "folder" ? sp.icon : "📁"}</span>
                       <span>{sp.name}</span>
                     </button>
                   );

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { describeStagedUpdateBanner } from "../panels/staged-update-presentation.ts";
+import { describeSidebarAppUpdate, describeStagedUpdateBanner } from "../panels/staged-update-presentation.ts";
 import { fileURLToPath } from "node:url";
 import { isCallerRoleAllowedForWorkspaceRpc } from "../../packages/agent/rpc-acl.ts";
 import {
@@ -88,4 +88,17 @@ test("Updates warn about unprotected Windows commands, while UI-only swaps and p
   snapshot.stagedUpdate.uiOnly = false;
   command.brokerProtected = true;
   assert.equal(describeStagedUpdateBanner(snapshot).visualState, "broker_safe");
+
+  const nativeNotice = describeSidebarAppUpdate({
+    kind: "native_download",
+    version: "0.4.7",
+    downloadUrl: "https://example.com/keyline.dmg",
+  });
+  assert.equal(nativeNotice.visualState, "ready");
+  assert.equal(nativeNotice.stripTag, "v0.4.7");
+  assert.match(nativeNotice.applyLabel, /下载/);
+
+  const uiOtaNotice = describeSidebarAppUpdate({ kind: "ota_ui", version: "0.4.7" });
+  assert.equal(uiOtaNotice.visualState, "ui_only");
+  assert.match(uiOtaNotice.applyLabel, /刷新界面/);
 });

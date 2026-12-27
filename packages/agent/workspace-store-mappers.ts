@@ -626,7 +626,7 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
     name: row.name,
     description: row.description,
     ...(row.instructions?.trim() ? { instructions: row.instructions } : {}),
-    icon: row.icon?.trim() || "folder",
+    icon: row.icon?.trim() && row.icon.trim() !== "folder" ? row.icon.trim() : "",
     ...(row.wiki_dir?.trim() ? { wikiDir: row.wiki_dir.trim() } : {}),
     ...(referencePaths.length > 0 ? { referencePaths } : {}),
     ...(contextUrls.length > 0 ? { contextUrls } : {}),
