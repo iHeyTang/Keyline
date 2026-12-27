@@ -69,7 +69,7 @@ test("task navigation folds ordinary timer reports before the workspace limit", 
   });
   store.workspace.createApproval({
     channelId: late.channelId, taskId: late.id, rootTaskId: late.id,
-    agentId: late.ownerAgentId, actionKind: "owner_escalation", title: "请核对旧场次",
+    agentId: late.assigneeAgentId, actionKind: "owner_escalation", title: "请核对旧场次",
   });
   store.background.updateMatterMeta(newest.id, { disposition: "waiting" }, latest.createdAt + 1);
   const manual = store.runScheduleNow(rule.id);
@@ -83,12 +83,12 @@ test("Saved shortcut bindings resolve once at run time, with no live shortcut te
   const { store, engine } = fixture(t);
   const provider = store.workspace.upsertProvider({ id: "rt:fake", kind: "cli_process", name: "Mock", preset: "codex",
     command: process.execPath, args: [], available: true, enabled: true, config: { model: "mock" } });
-  const agent = engine.handle("agent_upsert", { name: "检查伙伴", description: "核对", runtimeProviderId: provider.id });
+  engine.handle("agent_upsert", { id: "agent:general", slug: "general", name: "检查伙伴", description: "核对", runtimeProviderId: provider.id });
   const prompts = [];
   engine.startExternalRun = input => prompts.push(input.text);
   assert.throws(() => engine.handle("schedule_create", { ...base, variableValues: {} }), /门店/);
   assert.throws(() => engine.handle("schedule_create", { ...base, text: "{{toolOutput}}" }), /小工具/);
-  const created = engine.handle("schedule_create", { ...base, playbookId: "old", targetAgentId: agent.id });
+  const created = engine.handle("schedule_create", { ...base, playbookId: "old" });
   assert.equal(created.playbookId, "old");
   engine.handle("schedule_run_now", { scheduleId: created.id });
   assert.deepEqual(prompts, ["核对 乙店"]);

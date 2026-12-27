@@ -51,7 +51,7 @@ const PRIVATE_CHAT_ROUTING_TOOLS = new Set([
 const DEFER_ON_GREETING = new Set([
   "artifact_list", "artifact_read", "artifact_materialize", "artifact_publish",
   "keyline_render_tool", "keyline_list_tools", "keyline_run_tool",
-  "project_wiki_list", "project_wiki_read", "workspace_read_command",
+  "project_wiki_list", "project_wiki_read", "space_list_linked", "space_read_digest", "space_read_wiki", "channel_read_digest", "workspace_read_command",
   "async_command_start", "async_command_status", "async_command_cancel",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
@@ -66,7 +66,7 @@ const DEFER_ON_GREETING = new Set([
 const DEFER_ON_FOCUSED_CODING = new Set([
   "artifact_list", "artifact_read", "artifact_materialize", "artifact_publish",
   "keyline_render_tool", "keyline_list_tools", "keyline_run_tool",
-  "project_wiki_list", "project_wiki_read",
+  "project_wiki_list", "project_wiki_read", "space_list_linked", "space_read_digest", "space_read_wiki", "channel_read_digest",
   "wakeup_watch_create", "wakeup_watch_list", "wakeup_watch_cancel",
   "action_stage", "action_stage_list", "action_stage_cancel",
   "team_list_agents", "independent_verify",
@@ -687,6 +687,72 @@ export function buildMcpCatalogForGrant(grant: McpRunGrant, ctx: McpToolContext)
         },
       },
       { expose: Boolean((hot.project && !hot.focusedCoding) || unlocked.has("project_admin")), toolset: "project_admin" },
+    );
+
+    register(
+      {
+        name: "space_list_linked",
+        description: "List peer Spaces and peer External Channels authorized for read-only reference in the current Space or External Channel.",
+        inputSchema: {
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "space_read_digest",
+        description: "Read a compact, read-only structured digest (recent delivered matter summaries, Wiki index, pinned micro-tools) from an authorized peer Space.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            spaceId: { type: "string", description: "Target peer Space ID (from space_list_linked)." },
+            limit: { type: "integer", description: "Max recent matters to return (1-12, default 6)." },
+          },
+          required: ["spaceId"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "space_read_wiki",
+        description: "Read a specific Wiki document from an authorized peer Space (strictly read-only).",
+        inputSchema: {
+          type: "object",
+          properties: {
+            spaceId: { type: "string", description: "Target peer Space ID." },
+            relativePath: { type: "string", description: "Relative file path inside the peer Space's Wiki." },
+            rootKey: { type: "string", description: "Optional root key ('wiki', 'repo', or 'ref:<index>'). Defaults to 'wiki'." },
+          },
+          required: ["spaceId", "relativePath"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
+    );
+
+    register(
+      {
+        name: "channel_read_digest",
+        description: "Read a compact, read-only digest of recent messages from an authorized peer External Channel.",
+        inputSchema: {
+          type: "object",
+          properties: {
+            channelId: { type: "string", description: "Target peer External Channel ID (from space_list_linked)." },
+            query: { type: "string", description: "Optional filter keyword." },
+            limit: { type: "integer", description: "Max items to return (1-20, default 10)." },
+          },
+          required: ["channelId"],
+          additionalProperties: false,
+        },
+      },
+      { expose: true },
     );
   }
 

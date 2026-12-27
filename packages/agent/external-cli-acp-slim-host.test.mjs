@@ -276,12 +276,6 @@ test("real AgentEngine retires default workspace_read_command across Codex and e
     runtimeProviderId: codexProvider.id,
     executionSafetyMode: "auto_approve",
   });
-  const agyAgent = store.workspace.upsertAgent({
-    name: "AGY 工程师",
-    orgId: org.id,
-    runtimeProviderId: agyProvider.id,
-    executionSafetyMode: "auto_approve",
-  });
 
   const grants = [];
   const launches = [];
@@ -351,6 +345,13 @@ test("real AgentEngine retires default workspace_read_command across Codex and e
   assert.match(codexQa.launch.systemContext, /workspace_create_temp_file/);
 
   // 5. External ACP engine (AGY) also drops default workspace_read_command detour and gets focusedCoding slimming
+  const agyAgent = store.workspace.upsertAgent({
+    id: codexAgent.id,
+    name: "AGY 工程师",
+    orgId: org.id,
+    runtimeProviderId: agyProvider.id,
+    executionSafetyMode: "auto_approve",
+  });
   const agyCoding = await runMatter(agyAgent, "优化 packages/agent/runtime-adapter.ts 的连接池");
   assert.equal(agyCoding.grant.hotContext?.focusedCoding, true);
   assert.equal(Boolean(agyCoding.grant.workspaceInspection), false);

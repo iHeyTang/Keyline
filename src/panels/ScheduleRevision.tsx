@@ -107,7 +107,7 @@ export function ScheduleRevision(props:Props) {
   if (loadError || !detail) return <div className="pd-draft sr-panel">{loadError
     ? <><div role="alert" className="pd-error">{loadError}</div><div className="pd-line">{close}{refresh}</div></>
     : <span role="status">{tr("正在读取定时规则…","Loading schedule…")}</span>}</div>;
-  const {current,agents}=detail;
+  const {current}=detail;
   if (receipt && !history) return <div className="pd-draft sr-panel">
     <div role="status">{receipt==="restore" ? tr("已恢复配置，未补跑或重发","Settings restored without replaying any runs")
       : !current.enabled ? tr("已保存，规则保持暂停","Saved and paused")
@@ -132,9 +132,8 @@ export function ScheduleRevision(props:Props) {
   const clock=ruleClock(current);
   const cadence=patch.cadence ?? current.cadence;
   const correct=(change:Patch)=>{setError("");setConfirm(false);setPatch({...patch,...change});};
-  const who=agents.find(a=>a.id===current.targetAgentId)?.name;
   const destination=detail.destination || (current.notifyConnectorBindingId ? tr("外部通知","External notifications") : tr("仅 Keyline","Keyline only"));
-  const secondary=[detail.projectName,detail.toolName,who,destination].filter(Boolean).join(" · ");
+  const secondary=[detail.projectName,detail.toolName,destination].filter(Boolean).join(" · ");
   const changedSinceRun=!history && (proposal?.changedSinceRun || reload>0);
   const mustConfirm=history || changedSinceRun || !!preview?.simulation.possibleMisses || !!patch.disableExternal;
   const save=async()=>{
@@ -192,12 +191,6 @@ export function ScheduleRevision(props:Props) {
         <label className="pd-field">{tr("执行要求","Instructions")}
           <textarea rows={3} value={patch.text ?? current.text} onChange={e=>correct({text:e.target.value})}/>
         </label>
-        {!!(patch.text ?? current.text).trim() && <label className="pd-field">{tr("执行伙伴","Partner")}
-          <RevisionSelect value={patch.targetAgentId ?? current.targetAgentId ?? ""} onChange={e=>correct({targetAgentId:e.target.value||undefined})}>
-            {!current.targetAgentId && <option value="">{tr("默认伙伴","Default partner")}</option>}
-            {agents.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
-          </RevisionSelect>
-        </label>}
         {current.toolId && <label className="pd-field">{tr("小工具检查后何时继续处理","When to continue after checking")}
           <RevisionSelect value={patch.toolGateMode ?? current.toolGateMode ?? "always"}
             onChange={e=>correct({toolGateMode:e.target.value as Patch["toolGateMode"]})}>

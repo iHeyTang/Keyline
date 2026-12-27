@@ -808,28 +808,39 @@ export interface TaskProject {
   slug?: string;
   name: string;
   description: string;
-  /** Live 1-line summary derived from the project's AGENTS.md (falls back to legacy description). */
+  /** Live 1-line summary derived from the space's AGENTS.md (falls back to legacy description). */
   summary?: string;
-  /** Legacy / synced standing project conventions (superseded by project `AGENTS.md`). */
+  /** Legacy / synced standing space conventions (superseded by space `AGENTS.md`). */
   instructions?: string;
+  /** Visual icon identifier for the Space (e.g. "folder", "code", "file-text", "store"). */
+  icon: string;
   /** Optional explicit Wiki root directory. When omitted, defaults to managed `<orgWorkspaceDir>/projects/<slug>/`. */
   wikiDir?: string;
-  /** Pinned local directory or file paths automatically referenced by tasks in this project. */
+  /** Pinned local directory or file paths automatically referenced by tasks in this space. */
   referencePaths?: string[];
   /** Optional associated websites/URL prefixes (e.g. "github.com/org/superun") for desktop context auto-matching. */
   contextUrls?: string[];
-  /** Legacy MatterDocument IDs promoted into this project's shared reference library. */
+  /** Legacy MatterDocument IDs promoted into this space's shared reference library. */
   pinnedDocIds?: string[];
+  /** Cross-space reference mode: `'self'` (focused) or `'linked'` (read-only linked spaces & external channels). */
+  contextScopeMode: "self" | "linked";
+  /** Linked peer Space IDs allowed for read-only reference when `contextScopeMode === 'linked'`. */
+  linkedProjectIds?: string[];
+  /** Linked peer External Channel IDs allowed for read-only reference when `contextScopeMode === 'linked'`. */
+  linkedChannelIds?: string[];
+  /** Optional per-space default runtime provider override (inherits global partner engine when omitted). */
+  runtimeProviderId?: string;
+  /** Optional per-space runtime override (model, reasoningEffort, etc.). */
+  runtimeOverride?: Record<string, unknown>;
   color: string;
   defaultCwd?: string;
-  defaultAgentId?: string;
   archived: boolean;
   sortOrder: number;
   activeMatterCount?: number;
   totalMatterCount?: number;
-  /** Live runtime hint: true while the background Project Wiki Curator is updating this project's Wiki. */
+  /** Live runtime hint: true while the background Wiki Curator is updating this space's Wiki. */
   wikiCurating?: boolean;
-  /** Live runtime monotonic revision (ms timestamp) bumped whenever this project's Wiki files mutate. */
+  /** Live runtime monotonic revision (ms timestamp) bumped whenever this space's Wiki files mutate. */
   wikiRevision?: number;
   createdAt: number;
   updatedAt: number;
@@ -842,13 +853,18 @@ export interface TaskProjectInput {
   name: string;
   description?: string;
   instructions?: string | null;
+  icon?: string;
   wikiDir?: string | null;
   referencePaths?: string[];
   contextUrls?: string[];
   pinnedDocIds?: string[];
+  contextScopeMode?: "self" | "linked";
+  linkedProjectIds?: string[];
+  linkedChannelIds?: string[];
+  runtimeProviderId?: string | null;
+  runtimeOverride?: Record<string, unknown> | null;
   color?: string;
   defaultCwd?: string | null;
-  defaultAgentId?: string | null;
   archived?: boolean;
   sortOrder?: number;
 }
@@ -1786,12 +1802,9 @@ export interface AgentProfile {
   orgId?: string;
   slug: string;
   name: string;
-  roleTitle?: string;
-  reportsToAgentId?: string;
   description: string;
   avatar: AgentAvatar;
   runtimeProviderId: string;
-  /** Ordered backup runtime provider IDs used for automatic failover on rate-limit/unavailability. */
   /** @deprecated Read for legacy protocol compatibility. Configure failover on the engine. */
   fallbackRuntimeProviderIds?: string[];
   runtimeOverride?: Record<string, unknown>;
@@ -1801,15 +1814,10 @@ export interface AgentProfile {
   skillIds: string[];
   extensionIds: string[];
   mcpPolicy: AgentMcpPolicy;
-  contextRules?: AgentContextRules;
   memoryMode: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency: number;
-  isSecretary?: boolean;
-  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
-  monthlyBudgetUsd?: number;
-  sortOrder?: number;
   isBuiltin: boolean;
   archived: boolean;
   createdAt: number;
@@ -1821,8 +1829,6 @@ export interface AgentProfileInput {
   orgId?: string;
   slug?: string;
   name: string;
-  roleTitle?: string;
-  reportsToAgentId?: string;
   description?: string;
   avatar?: AgentAvatar;
   runtimeProviderId?: string;
@@ -1835,15 +1841,10 @@ export interface AgentProfileInput {
   skillIds?: string[];
   extensionIds?: string[];
   mcpPolicy?: Partial<AgentMcpPolicy>;
-  contextRules?: AgentContextRules;
   memoryMode?: AgentMemoryMode;
   executionSafetyMode?: ExecutionSafetyMode;
   reasoningEffort?: ReasoningEffortLevel;
   maxConcurrency?: number;
-  isSecretary?: boolean;
-  /** @deprecated Preserved for older sync and backup clients. No effect on execution. */
-  monthlyBudgetUsd?: number;
-  sortOrder?: number;
 }
 
 export interface ChannelGuardrails {
@@ -1969,7 +1970,9 @@ export interface TaskReview {
   id: string;
   taskId: string;
   round: number;
-  reviewerAgentId: string;
+  reviewerRuntimeProviderId?: string;
+  reviewerModel?: string;
+  reviewerLabel: string;
   reviewRunId?: string;
   verdict: ReviewVerdict;
   summary: string;
@@ -2101,7 +2104,6 @@ export interface QuickAction {
   kind: QuickActionKind;
   slashSlug?: string;
   defaultMode?: QuickActionRunMode;
-  agentId?: string;
   channelId?: string;
   promptTemplate?: string;
   autoSend: boolean;
@@ -2132,7 +2134,6 @@ export interface QuickActionInput {
   kind: QuickActionKind;
   slashSlug?: string;
   defaultMode?: QuickActionRunMode;
-  agentId?: string;
   channelId?: string;
   promptTemplate?: string;
   autoSend?: boolean;
@@ -2531,7 +2532,6 @@ export interface BackgroundTask {
   detailsDeferred?: true;
   /** Cloud queue receipt only. A local queued task already belongs to the execution engine. */
   cloudQueued?: boolean;
-  partnerCreation?: PartnerCreationState;
   id: string;
   orgId?: string;
   projectId?: string;
@@ -2546,13 +2546,11 @@ export interface BackgroundTask {
   sourceMessageId?: string;
   channelId?: string;
   assigneeAgentId?: string;
-  creatorAgentId?: string;
-  reviewerAgentId?: string;
+  reviewerRuntimeProviderId?: string;
+  reviewerModel?: string;
   parentTaskId?: string;
   taskKind?: TaskKind;
   rootTaskId?: string;
-  ownerAgentId?: string;
-  collaboratorIds?: string[];
   matterPhase?: MatterPhase;
   disposition?: MatterDisposition;
   lastDeliveredAt?: number;
@@ -3428,7 +3426,6 @@ export interface TaskScheduleInput {
   timeZone: string;
   cadence: TaskScheduleCadence;
   channelId?: string;
-  targetAgentId?: string;
   workflowMode?: ScheduleWorkflowMode;
   requireApprovalOnWrite?: boolean;
   playbookId?: string;
@@ -3466,7 +3463,6 @@ export interface FolderWatcherInput {
   playbookId?: string;
   toolId?: string;
   toolGateMode?: AutomationToolGateMode;
-  targetAgentId?: string;
   channelId?: string;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;
@@ -3499,7 +3495,6 @@ export interface GitHubWatcherInput {
   pollIntervalSec?: number;
   replyMode?: GitHubWatchReplyMode;
   promptTemplate?: string;
-  targetAgentId?: string;
   channelId?: string;
   notifyConnectorBindingId?: string;
   notifyExternalChatId?: string;

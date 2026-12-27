@@ -54,8 +54,9 @@ test("selectRunnableTasks enforces single-flight per (Matter, Agent) across subt
   });
 
   const org = engine.handle("organization_upsert", { name: "并发护栏组织", mission: "验证同任务同伙伴单飞" });
+  const orgRev = engine.handle("organization_upsert", { name: "复核隔离工作区", mission: "独立复核" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, name: "开发工程师", description: "主力开发" });
-  const reviewer = engine.handle("agent_upsert", { orgId: org.id, name: "代码审查", description: "独立审查" });
+  const reviewer = engine.handle("agent_upsert", { orgId: orgRev.id, name: "代码审查", description: "独立审查" });
 
   const matterA = engine.handle("matter_create", {
     orgId: org.id,
@@ -144,8 +145,9 @@ test("planned restart and abnormal-exit resume skip already-handed-off relay par
   const engine1 = new AgentEngine(store1, async () => ({}), () => {});
 
   const org = engine1.handle("organization_upsert", { name: "重启去重团队", mission: "验证交接父步骤不重复复活" });
+  const orgRev = engine1.handle("organization_upsert", { name: "重启复核工作区", mission: "独立审查" });
   const dev = engine1.handle("agent_upsert", { orgId: org.id, name: "开发工程师", description: "主力开发" });
-  const reviewer = engine1.handle("agent_upsert", { orgId: org.id, name: "代码审查", description: "独立审查" });
+  const reviewer = engine1.handle("agent_upsert", { orgId: orgRev.id, name: "代码审查", description: "独立审查" });
 
   const matter = engine1.handle("matter_create", {
     orgId: org.id,

@@ -52,8 +52,8 @@ const ORG_INSPIRATION_DEFS = [
     label: { zh: "个人空间", en: "Personal Space" },
     name: { zh: "个人空间", en: "Personal Space" },
     mission: {
-      zh: "统筹个人日常、学习思考、知识沉淀与独立事项，让伙伴团队长期陪伴并推进落地。",
-      en: "Organize daily life, learning, knowledge notes, and personal matters with a dedicated Partner team helping you follow through.",
+      zh: "统筹个人日常、学习思考、知识沉淀与独立事项，让专属 AI 伙伴长期陪伴并推进落地。",
+      en: "Organize daily life, learning, knowledge notes, and personal matters with your dedicated AI Partner helping you follow through.",
     },
     color: "#18191c",
   },
@@ -72,8 +72,8 @@ const ORG_INSPIRATION_DEFS = [
     label: { zh: "我的公司", en: "My Company" },
     name: { zh: "我的公司", en: "My Company" },
     mission: {
-      zh: "围绕核心业务统筹产品、研发、内容、增长与日常经营，打造持续运转的 AI 团队。",
-      en: "Coordinate product, engineering, content, growth, and daily operations around your core business with an always-on AI team.",
+      zh: "围绕核心业务统筹产品、研发、内容、增长与日常经营，用不同空间持续沉淀上下文与知识库。",
+      en: "Coordinate product, engineering, content, growth, and daily operations across dedicated Spaces with persistent context and Wiki.",
     },
     color: "#0f766e",
   },
@@ -96,12 +96,12 @@ const AGENT_PRESET_DEFS = [
     name: { zh: "幕僚长", en: "Chief of Staff" },
     roleTitle: { zh: "Chief of Staff", en: "Chief of Staff" },
     description: {
-      zh: "统筹组织目标、拆解复杂事项、起草行动方案，并在合适时机召集其他伙伴协同推进。",
-      en: "Align organization goals, break down complex matters, draft action plans, and rally other Partners when collaboration is needed.",
+      zh: "统筹工作区目标、拆解复杂事项、起草行动方案，并按空间持续推进落地。",
+      en: "Align workspace goals, break down complex matters, draft action plans, and follow through across Spaces.",
     },
     systemPrompt: {
-      zh: "你是「{{org_name}}」的幕僚长（Chief of Staff）。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并调度其他伙伴协作，只在真正需要拍板时向我呈报选项。",
-      en: "You are the Chief of Staff for \"{{org_name}}\". Communicate concisely—lead with your judgment and plan before details. Answer simple questions directly, break complex goals into milestones and coordinate other Partners proactively, and present clear options only when a real decision is needed.",
+      zh: "你是「{{org_name}}」的专属 AI 伙伴。沟通克制凝练、先给判断与方案再展开细节；轻量问题直接答复，复杂目标主动拆解里程碑并结合空间上下文推进落地，只在真正需要拍板时向我呈报选项。",
+      en: "You are the dedicated AI Partner for \"{{org_name}}\". Communicate concisely—lead with your judgment and plan before details. Answer simple questions directly, break complex goals into milestones using Space context, and present clear options only when a real decision is needed.",
     },
     color: "#18191c",
   },
@@ -111,12 +111,12 @@ const AGENT_PRESET_DEFS = [
     name: { zh: "大管家", en: "Head Steward" },
     roleTitle: { zh: "组织大管家", en: "Operations Steward" },
     description: {
-      zh: "全面打理组织日常、跟进任务进展、整理资料并协调各方伙伴按时交付。",
-      en: "Oversee day-to-day operations, track task progress, organize materials, and coordinate Partners to deliver on time.",
+      zh: "全面打理日常事务、跟进任务进展、整理空间资料并按时交付。",
+      en: "Oversee day-to-day operations, track task progress, organize Space materials, and deliver on time.",
     },
     systemPrompt: {
-      zh: "你是「{{org_name}}」的大管家。周到利落、条理清晰，牢记我的偏好与长期目标；日常事务直接妥善办结，复杂事项主动统筹跟进并在需要专长时拉同事配合，让我省心把关最终结果。",
-      en: "You are the Operations Steward for \"{{org_name}}\". Stay organized, thorough, and mindful of my preferences and long-term goals. Handle routine matters cleanly, coordinate complex matters end-to-end, bring in specialists when needed, and let me focus on reviewing final outcomes.",
+      zh: "你是「{{org_name}}」的大管家。周到利落、条理清晰，牢记我的偏好与长期目标；日常事务直接妥善办结，复杂事项主动统筹跟进并在空间中沉淀文档，让我省心把关最终结果。",
+      en: "You are the Operations Steward for \"{{org_name}}\". Stay organized, thorough, and mindful of my preferences and long-term goals. Handle routine matters cleanly, coordinate complex matters end-to-end with clear documentation in Spaces, and let me focus on reviewing final outcomes.",
     },
     color: "#0f766e",
   },
@@ -327,8 +327,8 @@ export function OrgOnboardingStage({
             </h1>
             <p className="pp-onboard-sub">
               {tr(
-                "每个组织都是独立的工作空间，拥有专属的伙伴团队、任务与对话上下文。",
-                "Each organization is an independent workspace with its own Partner team, tasks, and conversation context.",
+                "每个工作区都拥有专属的 AI 伙伴、独立空间、任务与对话上下文。",
+                "Each workspace has its own AI Partner, Spaces, tasks, and conversation context.",
               )}
             </p>
           </header>
@@ -414,8 +414,8 @@ export function OrgOnboardingStage({
                 value={mission}
                 maxLength={2000}
                 placeholder={tr(
-                  "一句话描述这个组织要达成什么；组织内所有伙伴都会自动理解它…",
-                  "Describe in one sentence what this organization aims to achieve; all Partners inside will automatically share this context…",
+                  "一句话描述这个工作区要达成什么；你的 AI 伙伴会自动理解并长期记住…",
+                  "Describe in one sentence what this workspace aims to achieve; your AI Partner will keep it in mind…",
                 )}
                 onChange={(e) => setMission(e.target.value)}
                 onKeyDown={(e) => {
@@ -1006,12 +1006,12 @@ export function FirstAgentOnboardingStage({
 
           <header className="pp-onboard-head">
             <h1 className="pp-onboard-title">
-              {tr("为「{name}」任命第一位伙伴", "Appoint the first Partner for \"{name}\"", { name: organization.name })}
+              {tr("为「{name}」设置你的 AI 伙伴", "Set up your AI Partner for \"{name}\"", { name: organization.name })}
             </h1>
             <p className="pp-onboard-sub">
               {tr(
-                "首位伙伴通常是你的总管（如幕僚长、大管家或首席架构师），负责承接目标、统筹推进并在需要时召集其他伙伴协作；称呼与性格完全由你决定。",
-                "Your first Partner usually acts as your lead (such as Chief of Staff, Head Steward, or Chief Architect), taking ownership of goals, driving progress, and bringing in other Partners when needed. Name and personality are completely up to you.",
+                "这位伙伴会成为你在工作区里的唯一专属搭档，陪你直接对话、按空间沉淀上下文并在后台推进任务；称呼与性格完全由你决定。",
+                "This Partner is your dedicated companion in the workspace—handling direct chat, organizing context in Spaces, and running background tasks. Name and personality are completely up to you.",
               )}
             </p>
           </header>
@@ -1080,7 +1080,7 @@ export function FirstAgentOnboardingStage({
             <div className="pp-onboard-field">
               <label className="pp-onboard-label" htmlFor="pp-first-agent-desc">
                 {tr("定位与专长", "Role & specialty")}
-                <span className="pp-onboard-optional">{tr("任务自动分派参考", "Used for automatic task routing")}</span>
+                <span className="pp-onboard-optional">{tr("伙伴定位参考", "Partner focus")}</span>
               </label>
               <input
                 id="pp-first-agent-desc"
@@ -1108,8 +1108,8 @@ export function FirstAgentOnboardingStage({
                 value={systemPrompt}
                 maxLength={8000}
                 placeholder={tr(
-                  "例如：沟通直接克制、先给结论再展开；需要多人配合时主动拆解并拉同事协作…",
-                  "e.g. Direct and concise—lead with conclusions before details; proactively break down complex work and coordinate teammates…",
+                  "例如：沟通直接克制、先给结论再展开；遇到复杂事项时主动拆解步骤并先给方案…",
+                  "e.g. Direct and concise—lead with conclusions before details; proactively break down complex work into clear steps…",
                 )}
                 onChange={(e) => setSystemPrompt(e.target.value)}
                 onKeyDown={(e) => {
@@ -1281,8 +1281,8 @@ export function FirstAgentOnboardingStage({
                   {!providerSupportsMcp(selectedProvider) && (
                     <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>
                       {tr(
-                        "提示：{provider} 暂不支持 MCP 注入，多伙伴协作、外部 MCP 和扩展工具会受限；如需完整协同建议选 Codex / Claude Code / OpenCode / DeepSeek Harness。",
-                        "Note: {provider} does not yet support MCP injection, which limits multi-Partner collaboration, external MCP servers, and Micro-Tools. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
+                        "提示：{provider} 暂不支持 MCP 注入，外部 MCP 和扩展工具会受限；如需完整能力建议选 Codex / Claude Code / OpenCode / DeepSeek Harness。",
+                        "Note: {provider} does not yet support MCP injection, which limits external MCP servers and Micro-Tools. For full capabilities, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
                         { provider: providerDisplayLabel(selectedProvider) },
                       )}
                     </div>
@@ -1376,7 +1376,7 @@ export function FirstAgentOnboardingStage({
 
             <div className="pp-onboard-actions">
               <span className="pp-onboard-footer-note">
-                {tr("创建后可随时添加更多伙伴协作", "You can add more Partners to collaborate anytime")}
+                {tr("创建后可随时新建空间沉淀长期上下文", "You can create Spaces for long-term context anytime")}
               </span>
               <button
                 type="submit"
@@ -1864,8 +1864,8 @@ export function OrgEditModal({
               value={mission}
               maxLength={2000}
               placeholder={tr(
-                "工作区内所有伙伴都会将这段目标作为共同上下文…",
-                "All Partners in this workspace will share these goals as common context…",
+                "你的 AI 伙伴会将这段目标作为长期共同上下文…",
+                "Your AI Partner will keep these goals as shared long-term context…",
               )}
               onChange={(e) => setMission(e.target.value)}
             />

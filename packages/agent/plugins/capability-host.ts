@@ -811,7 +811,7 @@ export class CapabilityHost {
     if (!scope.taskId || !scope.agentId || !scope.channelId || !this.safeScope(scope)) return false;
     const task = this.deps.store.background.findTask(scope.taskId);
     return task?.taskKind === "matter" && task.channelId === scope.channelId &&
-      (task.ownerAgentId ?? task.assigneeAgentId) === scope.agentId;
+      task.assigneeAgentId === scope.agentId;
   }
 
   syncMatter(receiptId:string, taskId:string) {

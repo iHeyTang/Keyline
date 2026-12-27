@@ -40,7 +40,7 @@ const isPending=(r:TriggerRule)=>isFlow(r) && !!r.filter.packBinding?.pending;
 function fields(r:TriggerRule):TriggerFields {
   const base={title:r.title,enabled:r.enabled};
   if (!isFlow(r)) return {...base,folderPath:r.folderPath,toolId:r.toolId??"",toolGateMode:r.toolGateMode??"always",extensions:r.extensions,recursive:!!r.recursive,
-    globPattern:r.globPattern ?? "",promptTemplate:r.promptTemplate,targetAgentId:r.targetAgentId};
+    globPattern:r.globPattern ?? "",promptTemplate:r.promptTemplate};
   const src=r.source,t=r.target;
   return {...base,
     ...(src.kind==="folder"?{extensions:src.extensions ?? [],recursive:!!src.recursive,globPattern:src.globPattern ?? "",folderPath:src.folderPath}:{}),
@@ -261,7 +261,7 @@ function validatePatch(patch:unknown,ctx:ReturnType<typeof context>):TriggerFiel
 function candidate(rule:TriggerRule,f:TriggerFields):TriggerRule {
   const basic={title:f.title,enabled:!!f.enabled};
   const folder={folderPath:f.folderPath!,extensions:f.extensions!,recursive:!!f.recursive,globPattern:f.globPattern || undefined};
-  if (!isFlow(rule)) return {...rule,...basic,...folder,promptTemplate:f.promptTemplate!,targetAgentId:f.targetAgentId,
+  if (!isFlow(rule)) return {...rule,...basic,...folder,promptTemplate:f.promptTemplate!,
     toolId:f.toolId || undefined,toolGateMode:f.toolId && (rule.toolGateMode || f.toolGateMode!=="always") ? f.toolGateMode : undefined};
   const next:SignalFlowRule={...rule,...basic};
   const old=fields(rule);
@@ -381,7 +381,7 @@ export function handleTriggerRevision(store:AgentStore,args:Args,account:string,
     let current:Context;
     try { current=load(); } catch { return null; }
     const {detail,rule,task}=current;
-    if (!task || task.partnerCreation || task.matterPhase!=="completed" || task.status!=="completed" ||
+    if (!task || task.matterPhase!=="completed" || task.status!=="completed" ||
       !["closed","needs_action"].includes(task.disposition ?? "") || store.hasActiveMatterWork(task.id) ||
       store.workspace.listApprovals({rootTaskId:task.id,status:"pending",limit:1}).length || detail.pending) return null;
     if (task.channelId) {

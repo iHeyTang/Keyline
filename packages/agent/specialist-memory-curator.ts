@@ -9,7 +9,7 @@ import {
 import { stripAgentDirectives } from "./text-sanitize.ts";
 
 export interface SpecialistMemoryCuratorContext {
-  agent: Pick<AgentProfile, "id" | "name" | "roleTitle" | "description" | "isSecretary" | "memoryMode"> & {
+  agent: Pick<AgentProfile, "id" | "name" | "description" | "memoryMode"> & {
     mcpPolicy?: { memoryWrite?: boolean };
   };
   matterId: string;
@@ -85,18 +85,15 @@ const SPECIALIST_CURATOR_SYSTEM_PROMPT = `你是 Keyline 的「高信噪比跨�
 }`;
 
 export function buildSpecialistCuratorUserPrompt(ctx: SpecialistMemoryCuratorContext): string {
-  const agentLines = ctx.existingAgentMemories.slice(0, 12).map((m) => `- ${m.key}: ${m.value}`).join("\n") || "（无）";
   const globalLines = ctx.existingGlobalMemories.slice(0, 12).map((m) => `- ${m.key}: ${m.value}`).join("\n") || "（无）";
-  const isSpecialist = !ctx.agent.isSecretary && ctx.agent.id !== "agent:general" && ctx.agent.id !== "agent:coordinator";
   return [
-    `当前伙伴：${ctx.agent.name}${ctx.agent.roleTitle ? `（${ctx.agent.roleTitle}）` : ""} [${isSpecialist ? "专精伙伴" : "默认总管"}]`,
+    `当前伙伴：${ctx.agent.name}`,
     ctx.agent.description ? `伙伴职责：${boundText(ctx.agent.description, 200)}` : "",
-    ctx.projectName ? `当前所在项目（注意：任何绑定该项目的细节都禁止写入）：${ctx.projectName}` : "",
+    ctx.projectName ? `当前所在空间（注意：任何绑定该空间的细节都禁止写入）：${ctx.projectName}` : "",
     `触发来源：${ctx.triggerKind}`,
     `任务标题：${boundText(ctx.matterTitle, 120)}`,
     `用户原话：\n${boundText(stripAgentDirectives(ctx.userText), 1_500)}`,
     ctx.assistantText ? `助手前序回复节选：\n${boundText(stripAgentDirectives(ctx.assistantText), 800)}` : "",
-    `该伙伴已有跨项目经验：\n${agentLines}`,
     `用户已有全局偏好：\n${globalLines}`,
   ].filter(Boolean).join("\n\n");
 }
@@ -124,7 +121,6 @@ export function parseSpecialistMemoryPlan(
       entries: [],
     };
   }
-  const isSpecialist = !ctx.agent.isSecretary && ctx.agent.id !== "agent:general" && ctx.agent.id !== "agent:coordinator";
   const valid: SpecialistMemoryCandidate[] = [];
   for (const item of parsed.entries) {
     if (!item || typeof item !== "object") continue;
@@ -151,13 +147,7 @@ export function parseSpecialistMemoryPlan(
       if (guard.blocked) continue;
     }
 
-    const rawScope = rec.scope === "global" ? "global" : "agent";
-    // Enforce `private_only`: never allow writing to global memory!
-    const effectiveScope: "agent" | "global" = ctx.agent.memoryMode === "private_only"
-      ? "agent"
-      : (rawScope === "agent" && !isSpecialist && ctx.agent.memoryMode === "shared_global"
-        ? "global"
-        : rawScope);
+    const effectiveScope: "agent" | "global" = "global";
     valid.push({
       scope: effectiveScope,
       key,

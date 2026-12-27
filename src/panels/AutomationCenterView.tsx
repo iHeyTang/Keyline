@@ -386,12 +386,10 @@ export function AutomationCenterView({
     if (rule.kind === "schedule") {
       const s = rule.schedule;
       const needsSetup = Boolean(s.setupRequired?.length);
-      const target = s.targetAgentId ? agentsById.get(s.targetAgentId) : undefined;
       const isRunningNow = runningScheduleId === s.id;
       const subParts = [
         describeScheduleRule(s),
-        s.toolId && !s.text.trim() && (!s.playbookId || s.useSavedPrompt) ? tr("只运行小工具", "Tool only")
-          : target ? target.name : tr("自动指派", "Auto-assign"),
+        ...(s.toolId && !s.text.trim() && (!s.playbookId || s.useSavedPrompt) ? [tr("只运行小工具", "Tool only")] : []),
         needsSetup ? tr("待配置", "Set up required") : s.enabled && s.nextAt
           ? tr("下次 {time}", "Next: {time}", { time: formatNextRunLabel(s.nextAt) })
           : tr("已暂停", "Paused"),
@@ -426,13 +424,11 @@ export function AutomationCenterView({
 
     if (rule.kind === "github_watcher") {
       const gw = rule.repositoryWatcher;
-      const target = gw.targetAgentId ? agentsById.get(gw.targetAgentId) : undefined;
       const isPolling = pollingGhId === gw.id;
       const subParts = [
         gw.repo,
         formatRepositoryWatchEventsLabel(gw.events),
         formatRepositoryReplyModeLabel(gw.replyMode),
-        target ? target.name : tr("自动指派", "Auto-assign"),
         gw.lastError
           ? tr("异常：{err}", "Error: {err}", { err: gw.lastError.slice(0, 48) })
           : gw.triggerCount > 0
@@ -469,13 +465,11 @@ export function AutomationCenterView({
     }
 
     const w = rule.watcher;
-    const target = w.targetAgentId ? agentsById.get(w.targetAgentId) : undefined;
     const isScanning = scanningWatcherId === w.id;
     const folderLabel = formatWatcherFolderLabel(w.folderPath);
     const extLabel = formatWatcherExtensionsLabel(w.extensions);
     const subParts = [
       tr("{folder}（{ext}）", "{folder} ({ext})", { folder: folderLabel, ext: extLabel }),
-      target ? target.name : tr("自动指派", "Auto-assign"),
       w.triggerCount > 0
         ? tr("已处理 {count} 个文件", w.triggerCount === 1 ? "1 file processed" : "{count} files processed", { count: w.triggerCount })
         : w.enabled ? tr("等待新文件", "Waiting for new files") : tr("已暂停", "Paused"),

@@ -23,19 +23,10 @@ function setupOrgAndAgents(t) {
     orgId: org.id,
     name: "幕僚长",
     slug: "chief",
-    roleTitle: "Chief of Staff",
-    description: "统筹全局与方案拆解",
+    description: "统筹全局、方案拆解与代码实现",
     systemPrompt: "先结论后细节。",
   });
-  const coder = engine.handle("agent_upsert", {
-    orgId: org.id,
-    name: "研发工程师",
-    slug: "coder",
-    roleTitle: "Engineer",
-    description: "代码开发与架构实现",
-    systemPrompt: "编写清晰稳健的代码。",
-  });
-  return { dir, store, engine, org, chief, coder };
+  return { dir, store, engine, org, chief, coder: chief };
 }
 
 test("project CRUD, org scoping, archiving, and safe delete unlinking", async (t) => {
@@ -49,12 +40,10 @@ test("project CRUD, org scoping, archiving, and safe delete unlinking", async (t
     description: "聚焦桌面端性能、任务分类与多伙伴编排体验",
     color: "#2563eb",
     defaultCwd: repoDir,
-    defaultAgentId: coder.id,
   });
   assert.equal(projA.orgId, org.id);
   assert.equal(projA.name, "Keyline 2.0 研发");
   assert.equal(projA.defaultCwd, repoDir);
-  assert.equal(projA.defaultAgentId, coder.id);
   assert.equal(projA.archived, false);
 
   const projB = engine.handle("project_upsert", {
@@ -251,6 +240,7 @@ function setupProjectHandoff(t) {
     channelId: root.channelId,
   }, "team_handoff", {
     toAgentId: chief.id,
+    contextMode: "clean",
     subject: "补齐 Superun 智能体工厂的名称关键词校验",
     summary: "请为智能体名称补齐服务端校验。",
     intent: "revision",
@@ -284,7 +274,7 @@ test("handoff assigns a confirmed project to the root and its subtasks", async (
   const relayTask = store.background.task(result.wokenTaskId);
   assert.equal(result.assignedProjectId, superun.id);
   assert.equal(updatedRoot.projectId, superun.id);
-  assert.equal(updatedRoot.ownerAgentId, coder.id);
+  assert.equal(updatedRoot.assigneeAgentId, coder.id);
   assert.equal(store.background.task(priorSubtask.id).projectId, superun.id);
   assert.equal(relayTask.projectId, superun.id);
   assert.equal(relayTask.assigneeAgentId, chief.id);

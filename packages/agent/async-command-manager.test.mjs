@@ -494,8 +494,9 @@ test("team_handoff returns once to the requesting partner after failed and succe
   engine.scheduleMatterOverviewCuration = () => {};
   engine.scheduleMatterTitleGeneration = () => {};
   const org = engine.handle("organization_upsert", { name: "协作测试" });
+  const orgOps = engine.handle("organization_upsert", { name: "协作运维测试" });
   const dev = engine.handle("agent_upsert", { orgId: org.id, name: "superun 开发工程师" });
-  const ops = engine.handle("agent_upsert", { orgId: org.id, name: "superun 运维工程师" });
+  const ops = engine.handle("agent_upsert", { orgId: orgOps.id, name: "superun 运维工程师" });
   const root = engine.handle("matter_create", {
     orgId: org.id, ownerAgentId: dev.id, title: "双站验收", text: "先核验双站，再继续安装验收。",
   }).task;
@@ -542,7 +543,6 @@ test("team_handoff returns once to the requesting partner after failed and succe
   assert.equal(reports().length, 1, "the final wakeup must enqueue exactly one return task without user intervention");
   const [report] = reports();
   assert.equal(report.assigneeAgentId, dev.id);
-  assert.equal(report.creatorAgentId, ops.id);
   assert.ok(report.text.includes(reply));
   assert.deepEqual(engine.orchestrator.selectRunnableTasks().map(({ task }) => task.id), [report.id]);
   assert.equal(store.background.task(root.id).matterPhase, "running");

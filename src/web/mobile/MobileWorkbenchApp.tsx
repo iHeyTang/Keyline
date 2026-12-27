@@ -202,7 +202,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
           const merged = mergePrefillIntoDraft(draft?.text ?? "", link.prefill);
           if (merged) cache.set(key, { attachments: [], ...draft, text: merged.text });
         }
-        return handleOpenChat({ channelId, agentId: agent.id, title: agent.name, subtitle: agent.roleTitle });
+        return handleOpenChat({ channelId, agentId: agent.id, title: agent.name, subtitle: agent.description });
       }
     }
     const url = agentExternalUrl(link?.kind === "browser" && link.url ? link.url : href);

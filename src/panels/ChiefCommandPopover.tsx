@@ -288,7 +288,7 @@ export function ChiefCommandPopover({
     : undefined;
   const chiefSafety = safetyBadgeLabel(chief.executionSafetyMode, tr);
   const chiefMetaText = [chiefEngineName, chiefEffort, chiefSafety].filter(Boolean).join(" · ");
-  const chiefDesc = chief.description?.trim() || chief.roleTitle?.trim() || "";
+  const chiefDesc = chief.description?.trim() || "";
   const showLegacyStrip =
     (legacyChatCount > 0 && !isLegacyDismissed && Boolean(onMigrateLegacyChats))
     || Boolean(migrateDoneMsg)

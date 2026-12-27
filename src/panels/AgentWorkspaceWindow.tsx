@@ -653,6 +653,8 @@ export function AgentWorkspaceWindow({
   const taskModalCloseTimerRef = useRef<number | null>(null);
   const chatMenuRef = useRef<HTMLDivElement>(null);
   const [chatMenuOpen, setChatMenuOpen] = useState(false);
+  const [externalSpacePopoverOpen, setExternalSpacePopoverOpen] = useState(false);
+  const [savingExternalSpaceLinks, setSavingExternalSpaceLinks] = useState(false);
 
   const [sending, setSending] = useState(false);
   const [cloudStatus, setCloudStatus] = useState<CloudStatusSnapshotView | null>(null);
@@ -1507,7 +1509,6 @@ export function AgentWorkspaceWindow({
                         title: fresh.task.title,
                         ...(fresh.task.titleSource ? { titleSource: fresh.task.titleSource } : {}),
                         ...(ownerChanged ? {
-                          ownerAgentId: fresh.task.ownerAgentId,
                           assigneeAgentId: fresh.task.assigneeAgentId,
                           updatedAt: fresh.task.updatedAt,
                         } : {}),
@@ -1706,7 +1707,7 @@ export function AgentWorkspaceWindow({
         : "";
       const tasksSig = (snapshot.tasks ?? [])
         .slice(0, 12)
-        .map((t) => `${t.id}:${t.status}:${t.title}:${t.partnerCreation?.revision ?? ""}`)
+        .map((t) => `${t.id}:${t.status}:${t.title}`)
         .join(",");
       const asyncSig = (snapshot.activeAsyncCommands ?? [])
         .map((c) => `${c.jobId}:${c.startedAt}:${c.wakeOnComplete ? 1 : 0}`)
@@ -1917,7 +1918,7 @@ export function AgentWorkspaceWindow({
   const primaryProvider = primaryAgent ? providersById.get(primaryAgent.runtimeProviderId) : undefined;
   const secretaryAgent = useMemo(
     () => (bundle?.secretaryAgentId ? agentsById.get(bundle.secretaryAgentId) : undefined)
-      ?? bundle?.agents.find((a) => a.isSecretary)
+      ?? bundle?.agents.find((a) => !a.archived)
       ?? bundle?.agents[0],
     [bundle?.secretaryAgentId, bundle?.agents, agentsById],
   );
@@ -2292,12 +2293,8 @@ export function AgentWorkspaceWindow({
   );
   const needsFirstOrg = Boolean(bundle && organizations.length === 0);
   const needsFirstAgent = Boolean(bundle && !needsFirstOrg && activeOrg && activeAgents.length === 0);
-  const firstPartnerTask = needsFirstAgent
-    ? matters.find(m => m.task.partnerCreation && !["cancelled", "saved"].includes(m.task.partnerCreation.phase))
-    : undefined;
-  const viewingPartnerTask = section === "tasks" && matters.some(m =>
-    m.task.partnerCreation && m.task.id === (xrayMatterId ?? selectedTaskId ?? matters[0]?.task.id),
-  );
+  const firstPartnerTask = undefined;
+  const viewingPartnerTask = false;
   const showOrgOnboarding = Boolean(bundle && needsFirstOrg && section !== "settings");
   const canReviewSchedules = Boolean(bundle?.schedules?.length);
   const showFirstAgentOnboarding = Boolean(
@@ -3061,15 +3058,12 @@ export function AgentWorkspaceWindow({
     const cleanText = renderedText.trim();
     if (!cleanText) return;
     const pbProject = playbook.projectId ? projects.find((p) => p.id === playbook.projectId) : undefined;
-    const projectDefaultAgent = pbProject?.defaultAgentId ? agentsById.get(pbProject.defaultAgentId) : undefined;
-    const targetAgent = (playbook.agentId ? agentsById.get(playbook.agentId) : undefined)
-      ?? projectDefaultAgent
-      ?? primaryAgent;
+    const targetAgent = primaryAgent ?? secretaryAgent ?? activeAgents[0];
     let targetChannelId = currentChannel?.id;
     if (reuseOrgId) {
       const latest = bundle?.quickActions?.find(item => item.id === playbook.id);
       if (reuseOrgId !== activeOrgId || !latest || latest.updatedAt !== playbook.updatedAt ||
-        !targetAgent || targetAgent.id !== playbook.agentId || targetAgent.archived || targetAgent.orgId !== reuseOrgId ||
+        !targetAgent || targetAgent.archived || targetAgent.orgId !== reuseOrgId ||
         (playbook.projectId && (!pbProject || pbProject.archived || pbProject.orgId !== reuseOrgId))) {
         setError(tr("指令或目标已变化，请重新打开。", "Shortcut or destination changed. Reopen the shortcut."));
         return;
@@ -3284,6 +3278,7 @@ export function AgentWorkspaceWindow({
 
   useEffect(() => {
     setChatMenuOpen(false);
+    setExternalSpacePopoverOpen(false);
   }, [currentChannel?.id, section]);
 
   useEffect(() => {
@@ -3333,7 +3328,6 @@ export function AgentWorkspaceWindow({
   const applyMatterHead = useCallback((rootTaskId: string, xray: MatterXray) => {
     setXrayByMatter((prev) => {
       const existing = prev[xray.matter.task.id] ?? prev[rootTaskId];
-      if (existing?.matter.task.partnerCreation && newestPartnerTask(existing.matter, xray.matter) !== xray.matter.task) return prev;
       const next = existing && expandedMatterThreads.current.has(xray.matter.task.id)
         ? mergeMatterThreadRefresh(existing, xray) : xray;
       const shared = existing ? reconcileValue(existing, next) : next;
@@ -4571,8 +4565,6 @@ export function AgentWorkspaceWindow({
         taskId: rootTaskId,
         ...draftWorkRelations(rootTaskId,attachments),
         instruction,
-        ...(priorMatter?.task.partnerCreation && !priorMatter.task.partnerCreation.replyRunId
-          ? { draftRevision: priorMatter.task.partnerCreation.revision } : {}),
         ...(deliveryMode ? { deliveryMode } : {}),
         ...(options?.skipMentionFanout ? { skipMentionFanout: true } : {}),
         ...(encoded.length > 0 ? { attachments: encoded } : {}),
@@ -4734,10 +4726,7 @@ export function AgentWorkspaceWindow({
           if (!prev?.matters?.length) return prev;
           return {
             ...prev,
-            matters: prev.matters.map(m => {
-              if (m.task.id !== updated.task.id) return m;
-              return m.task.partnerCreation && newestPartnerTask(m, updated) !== updated.task ? m : updated;
-            }),
+            matters: prev.matters.map(m => (m.task.id !== updated.task.id ? m : updated)),
           };
         });
       })
@@ -5535,8 +5524,7 @@ export function AgentWorkspaceWindow({
         ? taskProjectFilter
         : "";
     setSchedProjectId(inheritedProjectId);
-    const inheritedProject = inheritedProjectId ? activeProjects.find((p) => p.id === inheritedProjectId) : undefined;
-    setSchedAgentId(agentId ?? inheritedProject?.defaultAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+    setSchedAgentId(agentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setSchedPlaybookId("");
     setSchedToolId("");
     setSchedToolDraft(initialToolDraft());
@@ -5558,10 +5546,7 @@ export function AgentWorkspaceWindow({
           && activeProjects.some((p) => p.id === taskProjectFilter))
           ? taskProjectFilter
           : "";
-    const validPlaybookAgentId = playbook.agentId && activeAgents.some((a) => a.id === playbook.agentId)
-      ? playbook.agentId
-      : undefined;
-    openNewScheduleModal(validPlaybookAgentId, playbook.promptTemplate, inheritedProjectId);
+    openNewScheduleModal(secretaryAgent?.id ?? activeAgents[0]?.id, playbook.promptTemplate, inheritedProjectId);
     setSchedPlaybookId(playbook.id);
     setSchedTitle(playbook.title);
   };
@@ -5574,7 +5559,7 @@ export function AgentWorkspaceWindow({
     setEditingScheduleId(schedule.id);
     setSchedTitle(schedule.title);
     const text = scheduleEditText(schedule, workspace?.quickActions?.find(p => p.id === schedule.playbookId)?.promptTemplate);
-    const agentId = schedule.targetAgentId ?? (schedule.setupRequired?.includes("agent") ? "" : secretaryAgent?.id ?? activeAgents[0]?.id ?? "");
+    const agentId = secretaryAgent?.id ?? activeAgents[0]?.id ?? "";
     const toolDraft = initialToolDraft(workspace?.tools?.find(t => t.id === schedule.toolId), schedule.toolInputJson);
     setInitialScheduleFields({ text, agentId, tool: JSON.stringify(toolDraft) });
     setSchedText(text);
@@ -5660,8 +5645,7 @@ export function AgentWorkspaceWindow({
         ? taskProjectFilter
         : "";
     setWatchProjectId(inheritedProjectId);
-    const inheritedProject = inheritedProjectId ? activeProjects.find((p) => p.id === inheritedProjectId) : undefined;
-    setWatchAgentId(inheritedProject?.defaultAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
+    setWatchAgentId(secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "");
     setWatchNotifyBindingId("");
     setWatchNotifyChatId("");
     setWatchShowMore(false);
@@ -5681,7 +5665,7 @@ export function AgentWorkspaceWindow({
     setWatchToolId(watcher.toolId ?? "");
     setWatchToolGateMode(watcher.toolGateMode ?? "always");
     setWatchProjectId(watcher.projectId ?? "");
-    const initialAgent=watcher.targetAgentId ?? secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "";
+    const initialAgent = secretaryAgent?.id ?? bundle?.agents?.[0]?.id ?? "";
     setOriginalWatchAgent(initialAgent);
     setWatchAgentId(initialAgent);
     setWatchNotifyBindingId(watcher.notifyConnectorBindingId ?? "");
@@ -5831,8 +5815,6 @@ export function AgentWorkspaceWindow({
         ...(existing ? { id: existing.id, slug: existing.slug } : {}),
         ...(activeOrgId && !existing ? { orgId: activeOrgId } : {}),
         name: draft.name,
-        roleTitle: draft.roleTitle,
-        ...(existing?.reportsToAgentId ? { reportsToAgentId: existing.reportsToAgentId } : {}),
         description: draft.description,
         runtimeProviderId: draft.runtimeProviderId,
         ...(draft.runtimeOverride ? { runtimeOverride: draft.runtimeOverride } : {}),
@@ -5841,7 +5823,6 @@ export function AgentWorkspaceWindow({
         ...(draft.executionSafetyMode ? { executionSafetyMode: draft.executionSafetyMode } : {}),
         memoryMode: draft.memoryMode,
         systemPrompt: draft.systemPrompt,
-        contextRules: draft.contextRules,
         skillIds: draft.skillIds,
         extensionIds: draft.extensionIds,
         mcpPolicy: {
@@ -6074,7 +6055,6 @@ export function AgentWorkspaceWindow({
         startsAt: sameTiming ? originalRule.startsAt : startsAt,
         timeZone: sameTiming ? originalRule.timeZone : timeZone,
         cadence: schedTiming.cadence,
-        targetAgentId: originalRule && schedAgentId === initialScheduleFields.agentId ? originalRule.targetAgentId : selectedSchedAgent?.id ?? "",
         channelId: editingSchedule?.channelId ?? currentChannel?.id ?? DEFAULT_CHANNEL,
         playbookId: schedPlaybookId,
         useSavedPrompt: samePrompt ? originalRule.useSavedPrompt : true,
@@ -6132,7 +6112,6 @@ export function AgentWorkspaceWindow({
         toolId: watchToolId,
         toolGateMode: editingWatcherId && watchToolId===(watchBase?.toolId ?? "") && watchToolGateMode===(watchBase?.toolGateMode ?? "always")
           ? watchBase?.toolGateMode : watchToolId ? watchToolGateMode : "always",
-        targetAgentId: editingWatcherId && watchAgentId===originalWatchAgent ? watchBase?.targetAgentId : watchAgentId || undefined,
         channelId: (editingWatcherId ? watchBase?.channelId : undefined) ?? currentChannel?.id ?? DEFAULT_CHANNEL,
         notifyConnectorBindingId: watchNotifyBindingId,
         notifyExternalChatId: watchNotifyBindingId && watchNotifyChatId.trim() ? watchNotifyChatId.trim() : "",
@@ -7309,7 +7288,6 @@ export function AgentWorkspaceWindow({
       title: playbook.title,
       description: playbook.description,
       slashSlug: playbook.slashSlug,
-      agentId: playbook.agentId,
       defaultMode: playbook.defaultMode,
       promptTemplate: playbook.promptTemplate,
       autoSend: playbook.autoSend,
@@ -7488,10 +7466,7 @@ export function AgentWorkspaceWindow({
     setTasksRailRevealSeq((n) => n + 1);
     setSection("tasks");
   }, [setSection]);
-  const backstageExpertCount = useMemo(
-    () => (bundle?.agents ?? []).filter((a) => !a.isSecretary && !a.archived).length,
-    [bundle?.agents],
-  );
+  const backstageExpertCount = 0;
   const starterPrompts = useMemo(
     () => starterPromptsFor(primaryAgent ?? secretaryAgent),
     [locale, primaryAgent, secretaryAgent],
@@ -7727,11 +7702,8 @@ export function AgentWorkspaceWindow({
     const taskSidebar = workbench.taskSidebars.get(matterId) ?? defaultTaskSidebar;
     const resolvedFallback = fallbackMatter ?? matters.find((m) => m.task.id === matterId);
     const detail = xrayByMatter[matterId];
-    const creationTask = newestPartnerTask(resolvedFallback, detail?.matter);
-    const activeMatterSummary = creationTask && creationTask === resolvedFallback?.task
-      ? resolvedFallback : detail?.matter ?? resolvedFallback;
-    const setup = creationTask?.partnerCreation;
-    const configuring = setup && !setup.replyRunId && setup.phase !== "saved";
+    const activeMatterSummary = detail?.matter ?? resolvedFallback;
+    const configuring = false;
     const matterOwner = activeMatterSummary ? agentsById.get(activeMatterSummary.ownerAgentId) : undefined;
     const matterOwnerProvider = matterOwner ? providersById.get(matterOwner.runtimeProviderId) : undefined;
     return (
@@ -7885,20 +7857,15 @@ export function AgentWorkspaceWindow({
     || ((section === "tasks" || section === "automations") && Boolean(mountedMatterId));
 
   const partnerCardActions = useMemo(() => ({
-    referenceTasks: chatPage?.tasks?.filter(task => task.orgId === activeOrgId && task.partnerCreation),
+    referenceTasks: [] as BackgroundTask[],
     providers: bundle?.providers ?? [],
     onAction: handlePartnerCreationAction,
     onStartChat: (agentId: string) => openChannelTarget({ agentId }),
     onOpenTask: focusMatterById,
     onOpenSettings: () => { setSettingsPage("runtimes"); setSection("settings"); },
     onDiscoverRuntimes: handleDiscoverCli,
-  }), [bundle?.providers, chatPage?.tasks, activeOrgId, handlePartnerCreationAction, openChannelTarget, focusMatterById, handleDiscoverCli]);
-  const markdownMatters = useMemo(() => {
-    const active = mountedMatterId ? xrayByMatter[mountedMatterId]?.matter : undefined;
-    if (!active?.task.partnerCreation || active.task.orgId !== activeOrgId) return matters;
-    const listed = matters.find(m => m.task.id === active.task.id);
-    return newestPartnerTask(active, listed) === active.task ? upsertMatterSummary(matters, active) : matters;
-  }, [matters, mountedMatterId, xrayByMatter, activeOrgId]);
+  }), [bundle?.providers, handlePartnerCreationAction, openChannelTarget, focusMatterById, handleDiscoverCli]);
+  const markdownMatters = matters;
 
   const renderToolsWorkspace = (partnerContent?: ReactNode) => (
     <ToolsWorkspaceView
@@ -8321,15 +8288,15 @@ export function AgentWorkspaceWindow({
 
           {!showFirstAgentOnboarding && activeAgents.length > 0 && (
             <div className="pp-sidebar-sections-scroll">
-              <div className="pp-sidebar-projects" data-tour-target="projects" aria-label={tr("项目空间", "Project Spaces")}>
+              <div className="pp-sidebar-projects" data-tour-target="projects" aria-label={tr("工作空间", "Spaces")}>
               <div className="pp-sidebar-section-head">
-                <span className="pp-sidebar-section-title">{tr("项目", "Projects")}</span>
-                <Tooltip content={tr("新建项目（隔离目录、AGENTS.md 与 Wiki）", "New Project (isolated directory, AGENTS.md & Wiki)")} placement="down" renderAnchor={(props) => (
+                <span className="pp-sidebar-section-title">{tr("空间", "Spaces")}</span>
+                <Tooltip content={tr("新建空间（独立文件夹可选、Wiki 与按需只读关联来源）", "New Space (optional folder, Wiki & on-demand read-only links)")} placement="down" renderAnchor={(props) => (
                   <button
                     {...props}
                     type="button"
                     className="pp-sidebar-section-add"
-                    aria-label={tr("新建项目", "New Project")}
+                    aria-label={tr("新建空间", "New Space")}
                     onClick={() => setProjectModal({ mode: "create" })}
                   >
                     +
@@ -8345,10 +8312,10 @@ export function AgentWorkspaceWindow({
                     onClick={() => setProjectModal({ mode: "create" })}
                   >
                     <span aria-hidden="true">+</span>
-                    <span>{tr("新建项目", "New Project")}</span>
+                    <span>{tr("新建空间", "New Space")}</span>
                   </button>
                   <p className="pp-sidebar-project-hint">
-                    {tr("独立目录 · 资料库 Wiki · 共享规则", "Dedicated folder · Wiki · Shared rules")}
+                    {tr("按业务或流程建干净空间 · 可选绑定文件夹 · 按需关联其他空间", "Clean context per project or workflow · Optional folder · Link peer spaces on demand")}
                   </p>
                 </>
               ) : (
@@ -8363,7 +8330,14 @@ export function AgentWorkspaceWindow({
                     const activity = projectNavActivity.get(proj.id);
                     const dotStatus = activity?.tone ?? "idle";
                     const statusSummary = formatProjectNavStatusSummary(activity);
-                    const projectTooltip = [statusSummary, proj.summary || proj.defaultCwd || proj.name]
+                    const linkedCount = proj.contextScopeMode === "linked"
+                      ? (proj.linkedProjectIds?.length ?? 0) + (proj.linkedChannelIds?.length ?? 0)
+                      : 0;
+                    const projectTooltip = [
+                      statusSummary,
+                      linkedCount > 0 ? tr("关联 {count} 个只读来源", "{count} linked read-only sources", { count: linkedCount }) : "",
+                      proj.summary || proj.defaultCwd || proj.name,
+                    ]
                       .filter(Boolean)
                       .join(" · ");
                     const isDraggingSelf = projectDrag.draggingAgentId === proj.id;
@@ -8405,14 +8379,25 @@ export function AgentWorkspaceWindow({
                             data-status={dotStatus}
                             aria-hidden="true"
                           />
+                          {proj.icon && proj.icon !== "📁" && (
+                            <span style={{ fontSize: 13, lineHeight: 1, flexShrink: 0 }} aria-hidden="true">{proj.icon}</span>
+                          )}
                           <span className="pp-nav-label">{proj.name}</span>
+                          {linkedCount > 0 && (
+                            <span
+                              style={{ fontSize: 10, opacity: 0.65, flexShrink: 0, marginLeft: "auto", paddingRight: 2 }}
+                              aria-hidden="true"
+                            >
+                              ↗{linkedCount}
+                            </span>
+                          )}
                         </button>
-                        <Tooltip content={tr("项目设置 · {name}", "Project Settings · {name}", { name: proj.name })} placement="down" renderAnchor={(props) => (
+                        <Tooltip content={tr("空间设置 · {name}", "Space Settings · {name}", { name: proj.name })} placement="down" renderAnchor={(props) => (
                           <button
                             {...props}
                             type="button"
                             className="pp-project-nav-edit"
-                            aria-label={tr("编辑项目 {name}", "Edit project {name}", { name: proj.name })}
+                            aria-label={tr("编辑空间 {name}", "Edit Space {name}", { name: proj.name })}
                             onClick={(e) => {
                               e.stopPropagation();
                               setProjectModal({ mode: "edit", project: proj });
@@ -8481,12 +8466,12 @@ export function AgentWorkspaceWindow({
                               />
                               <span className="pp-nav-label">{proj.name}</span>
                             </button>
-                            <Tooltip content={tr("项目设置 · {name}", "Project Settings · {name}", { name: proj.name })} placement="down" renderAnchor={(props) => (
+                            <Tooltip content={tr("空间设置 · {name}", "Space Settings · {name}", { name: proj.name })} placement="down" renderAnchor={(props) => (
                               <button
                                 {...props}
                                 type="button"
                                 className="pp-project-nav-edit"
-                                aria-label={tr("编辑项目 {name}", "Edit project {name}", { name: proj.name })}
+                                aria-label={tr("编辑空间 {name}", "Edit Space {name}", { name: proj.name })}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setProjectModal({ mode: "edit", project: proj });
@@ -8509,37 +8494,29 @@ export function AgentWorkspaceWindow({
             </div>
           )}
 
-          {/* Bottom Partner Dock: Single-row stacked Mofli trigger (below Projects, above Footer) */}
+          {/* Bottom Living Single-Partner Dock: Direct access to the workspace's unique Partner Cockpit */}
           {!showFirstAgentOnboarding && chiefAgent && (() => {
-            const stackedPartners = [chiefAgent, ...specialistAgents.slice(0, 2)];
             const isPartnerConfigView = section === "chat" && partnerConfigMode !== null;
-            const partnerDockLabel = tr("伙伴", "Partners");
+            const partnerDockLabel = chiefAgent.name || tr("伙伴", "Partner");
+            const chiefProvider = chiefAgent.runtimeProviderId ? providersById.get(chiefAgent.runtimeProviderId) : undefined;
 
             return (
-              <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={partnerDockLabel}>
+              <div className="pp-sidebar-specialists" data-tour-target="partners" aria-label={tr("工作区伙伴", "Workspace Partner")}>
                 <button
                   ref={chiefCrownAnchorRef}
                   type="button"
                   className="pp-partner-dock-btn"
                   data-chief-pop-trigger="true"
-                  aria-haspopup="dialog"
-                  aria-expanded={chiefPopoverOpen}
                   aria-current={isPartnerConfigView ? "page" : undefined}
-                  aria-label={partnerDockLabel}
-                  data-open={chiefPopoverOpen || undefined}
-                  onClick={() => setChiefPopoverOpen((open) => !open)}
+                  aria-label={tr("打开「{name}」伙伴控制台", "Open {name} Partner Cockpit", { name: partnerDockLabel })}
+                  title={chiefProvider ? `${partnerDockLabel} · ${chiefProvider.name}` : partnerDockLabel}
+                  onClick={() => openPartnerConfig(chiefAgent.id, { initialSection: "general" })}
                 >
                   <span className="pp-partner-dock-label">{partnerDockLabel}</span>
                   <span className="pp-partner-dock-stack" aria-hidden="true">
-                    {stackedPartners.map((ag, idx) => (
-                      <span
-                        key={ag.id}
-                        className="pp-partner-dock-avatar"
-                        style={{ zIndex: stackedPartners.length - idx }}
-                      >
-                        <PartnerAvatar agent={ag} size="xs" />
-                      </span>
-                    ))}
+                    <span className="pp-partner-dock-avatar">
+                      <PartnerAvatar agent={chiefAgent} size="xs" />
+                    </span>
                   </span>
                 </button>
               </div>
@@ -9249,7 +9226,7 @@ export function AgentWorkspaceWindow({
                     label={tr("配置分类", "Categories")} />
                 ) : undefined}
                 title={partnerConfigMode.mode === "create"
-                  ? tr("新建专精伙伴", "New Specialist Partner")
+                  ? tr("配置伙伴", "Configure Partner")
                   : tr("{name} · 配置", "{name} · Settings", { name: editingPartner?.name ?? tr("伙伴", "Partner") })}
               />
             ) : (
@@ -9291,6 +9268,90 @@ export function AgentWorkspaceWindow({
                     </Button>
                   ) : (
                     <>
+                      {currentChannel && isExternalChannel(currentChannel) && currentExternalLink && (
+                        currentExternalLink.trustScope === "owner" ? (
+                          <Tooltip
+                            content={tr("主人私聊默认可访问本机全部空间与外部频道", "Owner DM can read all local Spaces and External Channels")}
+                            placement="down"
+                            renderAnchor={(props) => (
+                              <span {...props} className="pp-phase-pill" style={{ fontSize: 12 }}>
+                                {tr("全部空间", "All Spaces")}
+                              </span>
+                            )}
+                          />
+                        ) : (
+                          <div className="pp-header-more" style={{ position: "relative" }}>
+                            <Tooltip
+                              content={tr("外部群聊默认遵循最小暴露原则，仅可只读访问此处勾选的空间", "External groups follow minimum exposure and can only read linked Spaces checked here")}
+                              placement="down"
+                              renderAnchor={(props) => (
+                                <Button
+                                  {...props}
+                                  variant="glass"
+                                  size="small"
+                                  disabled={savingExternalSpaceLinks}
+                                  onClick={() => setExternalSpacePopoverOpen((open) => !open)}
+                                >
+                                  {(currentExternalLink.linkedProjectIds?.length ?? 0) > 0
+                                    ? tr("关联空间 ({count})", "Linked Spaces ({count})", { count: currentExternalLink.linkedProjectIds!.length })
+                                    : tr("关联空间", "Link Spaces")}
+                                </Button>
+                              )}
+                            />
+                            {externalSpacePopoverOpen && (
+                              <div
+                                className="pp-header-menu"
+                                role="dialog"
+                                aria-label={tr("外部频道可只读访问的空间", "Spaces readable by this External Channel")}
+                                style={{ minWidth: 220, padding: 10, right: 0 }}
+                              >
+                                <div className="pp-header-menu-title" style={{ marginBottom: 6 }}>
+                                  {tr("允许本群只读访问的空间", "Readable Spaces for this group")}
+                                </div>
+                                {activeProjects.length === 0 ? (
+                                  <div style={{ fontSize: 12, opacity: 0.7, padding: "4px 2px" }}>
+                                    {tr("暂无可用空间", "No active Spaces")}
+                                  </div>
+                                ) : (
+                                  <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                                    {activeProjects.map((sp) => {
+                                      const linked = (currentExternalLink.linkedProjectIds ?? []).includes(sp.id);
+                                      return (
+                                        <label
+                                          key={sp.id}
+                                          style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, padding: "4px 6px", borderRadius: 6, cursor: "pointer" }}
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            checked={linked}
+                                            disabled={savingExternalSpaceLinks}
+                                            onChange={() => {
+                                              const prevIds = currentExternalLink.linkedProjectIds ?? [];
+                                              const nextIds = linked
+                                                ? prevIds.filter((id) => id !== sp.id)
+                                                : [...prevIds, sp.id];
+                                              setSavingExternalSpaceLinks(true);
+                                              void workspaceRpc("connector_channel_set_linked_projects", {
+                                                channelId: currentExternalLink.channelId,
+                                                linkedProjectIds: nextIds,
+                                              })
+                                                .then(() => loadBundle(currentChannel.id, undefined, { silent: true }))
+                                                .catch((err) => setError(errorText(err)))
+                                                .finally(() => setSavingExternalSpaceLinks(false));
+                                            }}
+                                          />
+                                          <span aria-hidden="true">{sp.icon || "📁"}</span>
+                                          <span>{sp.name}</span>
+                                        </label>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      )}
                       {currentChannel && isExternalChannel(currentChannel) && (
                         <Button
                           variant="glass"
@@ -9709,7 +9770,7 @@ export function AgentWorkspaceWindow({
                             />
                           ) : <>
                             <p>
-                              {stagePrimaryAgent?.description || stagePrimaryAgent?.roleTitle || tr("直接提问或交代需求；需要多位伙伴协作时随时新建任务。", "Ask a question or describe what you need; create a new task anytime for multi-partner collaboration.")}
+                              {stagePrimaryAgent?.description || tr("直接提问或交代需求；也可以在左侧建立不同「空间」来隔离项目与流程上下文。", "Ask a question or describe what you need; create Spaces in the sidebar anytime to isolate contexts.")}
                             </p>
                             <div className="pp-starter-chips">
                               {starterPrompts.map((prompt) => (
@@ -9829,7 +9890,6 @@ export function AgentWorkspaceWindow({
                             }}
                             canEditResend={
                               !sending
-                              && !runMatters.some(m => m.task.partnerCreation && !m.task.partnerCreation.replyRunId)
                               && !runningRun
                               && !restarting
                               && currentChannelApprovals.length === 0
@@ -11402,6 +11462,9 @@ export function AgentWorkspaceWindow({
           open
           project={projectModal.mode === "edit" ? projectModal.project : null}
           agents={bundle?.agents ?? []}
+          allProjects={projects}
+          externalChannels={bundle?.externalChannelLinks ?? []}
+          providers={bundle?.providers ?? []}
           existingProjectColors={(bundle?.projects ?? []).filter((p) => !p.archived).map((p) => p.color)}
           onClose={() => setProjectModal(null)}
           onSave={handleSaveProject}

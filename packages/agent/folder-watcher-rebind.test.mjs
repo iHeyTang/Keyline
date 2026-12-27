@@ -182,7 +182,7 @@ test("ignored objects advance only their observation baseline; unignore waits fo
 test("manual edits distinguish omitted and explicitly cleared settings; restore drops new bindings", t => {
   const optional = {
     globPattern: "*.pdf", toolId: "tool", toolGateMode: "on_non_empty", playbookId: "pb",
-    notifyConnectorBindingId: "binding", notifyExternalChatId: "chat", targetAgentId: "partner",
+    notifyConnectorBindingId: "binding", notifyExternalChatId: "chat",
   };
   const { db, id, dir, original, current } = fixture(t, { recursive: true });
   const args = { folderPath: dir, promptTemplate: "提取要点", title: "整理" };
@@ -194,7 +194,7 @@ test("manual edits distinguish omitted and explicitly cleared settings; restore 
   db.updateWatcher(id, watcherInput({ ...args, notifyConnectorBindingId: "other" }), Date.now());
   assert.equal(current().notifyExternalChatId, undefined);
   db.updateWatcher(id, watcherInput({
-    ...args, toolId: "", playbookId: null, notifyConnectorBindingId: "", globPattern: "", targetAgentId: "",
+    ...args, toolId: "", playbookId: null, notifyConnectorBindingId: "", globPattern: "",
   }), Date.now());
   for (const key of Object.keys(optional)) assert.equal(current()[key], undefined, key);
   db.updateWatcher(id, watcherInput({ ...args, ...optional }), Date.now());

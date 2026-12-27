@@ -315,10 +315,10 @@ export function MobileThreadReceiptRow({
 
   if (receipt.kind === "wiki_rollback") {
     const label = receipt.paths.length > 0
-      ? tr("已撤销项目资料库改动（{files}）", "Reverted Project Library changes ({files})", {
+      ? tr("已撤销空间资料库改动（{files}）", "Reverted Space Library changes ({files})", {
           files: receipt.paths.join(" · "),
         })
-      : tr("已撤销项目资料库改动", "Reverted Project Library changes");
+      : tr("已撤销空间资料库改动", "Reverted Space Library changes");
     return (
       <div className="m-thread-receipt" data-kind="wiki_rollback" role="status">
         <div className="m-thread-receipt-main">
@@ -453,7 +453,7 @@ export function MobileThreadReceiptRow({
   return (
     <div className="m-thread-receipt" data-kind="wiki_update" role="status">
       <div className="m-thread-receipt-main">
-        <span className="m-pill is-ready">{tr("项目资料库", "Library")}</span>
+        <span className="m-pill is-ready">{tr("空间资料库", "Space Library")}</span>
         <span className="m-thread-receipt-text">
           {primary.path}
           {receipt.files.length > 1

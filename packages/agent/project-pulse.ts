@@ -79,7 +79,7 @@ export function buildProjectLivePulseHint(params: {
   if (activeSiblings.length > 0) {
     lines.push("同项目当前活跃任务：");
     for (const m of activeSiblings) {
-      const owner = params.resolveAgentName?.(m.task.ownerAgentId ?? m.task.assigneeAgentId) ?? "";
+      const owner = params.resolveAgentName?.(m.task.assigneeAgentId) ?? "";
       const ownerPart = owner ? ` · ${owner}` : "";
       const summary = m.bossSummary?.trim() ? ` — ${boundText(m.bossSummary.replace(/\s+/g, " ").trim(), 48)}` : "";
       lines.push(`- 《${boundText(m.task.title, 36)}》[${formatDispositionShort(m.disposition)}${ownerPart}]${summary}`);

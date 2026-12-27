@@ -40,7 +40,7 @@ export function partitionContextPartners(
   }
   const cleanDefaultId = resolvedDefaultAgentId?.trim() || "";
   const defaultAgent = (cleanDefaultId ? active.find((a) => a.id === cleanDefaultId) : undefined)
-    ?? active.find((a) => a.isSecretary)
+    ?? active.find((a) => a.id === "agent:general" || a.id === "agent:coordinator" || a.slug === "assistant")
     ?? active[0]!;
   return {
     defaultAgent,
@@ -49,16 +49,14 @@ export function partitionContextPartners(
 }
 
 /**
- * Clicking a partner row ("交给 幕僚长") without an explicit partner prompt
- * template should open chat with the selected context staged in the composer
- * instead of immediately firing an empty attachment message.
+ * Clicking a partner handoff row opens chat with the selected context staged
+ * in the composer instead of immediately firing an empty attachment message.
  */
 export function shouldAutoSendPartnerHandoff(
-  agent: Pick<AgentProfile, "contextRules">,
-  draftOnly = false,
+  _agent?: AgentProfile | Record<string, unknown>,
+  _draftOnly = false,
 ): boolean {
-  if (draftOnly) return false;
-  return Boolean(agent.contextRules?.promptTemplate?.trim());
+  return false;
 }
 
 export function getBackgroundTaskPlaceholder(snapshot: Pick<

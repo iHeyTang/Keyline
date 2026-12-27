@@ -60,9 +60,21 @@ test("migrates an existing v2 database to v3 and seeds built-in quick actions", 
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-quick-tools-");
   const store1 = new AgentStore(dir);
   const unregisterStore1 = onCleanup(() => store1.close());
-  seedTestTeam(store1.workspace);
+  store1.workspace.upsertAgent({
+    id: "agent:coder",
+    slug: "coder",
+    name: "研发伙伴",
+    workspacePolicy: "git_worktree",
+  });
   // Simulate a pre-v3 (user_version = 2) database that had no quick_actions seeded yet and legacy builtin git_worktree policy.
-  store1.db.exec("DELETE FROM quick_actions; UPDATE agents SET is_builtin = 1, workspace_policy = 'git_worktree' WHERE id = 'agent:coder'; PRAGMA user_version = 2;");
+  store1.db.exec(`
+    PRAGMA foreign_keys = OFF;
+    DELETE FROM quick_actions;
+    DELETE FROM channels WHERE primary_agent_id != 'agent:coder';
+    DELETE FROM agents WHERE id != 'agent:coder';
+    UPDATE agents SET is_builtin = 1, workspace_policy = 'git_worktree' WHERE id = 'agent:coder';
+    PRAGMA user_version = 2;
+  `);
   store1.close();
   unregisterStore1();
 

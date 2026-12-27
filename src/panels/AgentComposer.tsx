@@ -2129,7 +2129,6 @@ export const AgentComposer = memo(function AgentComposer({
             suggest={Boolean(returnOrgId && !paletteOpen && !isComposing && !draft.command && !draft.contextRefs?.length && !draft.skills?.length)}
             mentionIds={mentionAgents.map(a => a.id)}
             currentAgentId={currentAgentId}
-            projectAgentId={projects.find(p => p.id === activeProjectId)?.defaultAgentId}
             onMention={name => {
               const text = "@" + name + " " + draft.text;
               onDraftChange(current => ({ ...current, text, requestId: crypto.randomUUID() }));

@@ -452,7 +452,6 @@ test("v18 adds durable partner creation to v17 without changing existing matter 
   const unregisterOldCleanup = onCleanup(() => old.close());
   const task = old.createBackgroundTask({ requestId: "v17-demo", title: "保留", text: "历史事项" });
   old.db.exec(`
-    ALTER TABLE background_tasks DROP COLUMN partner_creation_json;
     DELETE FROM schema_migrations WHERE version > 17;
     UPDATE schema_meta SET value='17' WHERE key='schema_version';
     PRAGMA user_version=17;

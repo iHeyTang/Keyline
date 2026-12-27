@@ -149,8 +149,8 @@ function MobileNewTaskComposer({
   const targetDeviceName = targetDevice ? deviceDisplayName(targetDevice) : store.workstationName;
   const targetDeviceOnline = Boolean(targetDevice?.online);
   const autoProjectShortLabel = tr("智能归属", "Auto-assign");
-  const autoProjectLabel = tr("智能归属（自动识别）", "Auto-assign Project");
-  const noProjectLabel = tr("不归属项目", "No Project");
+  const autoProjectLabel = tr("智能归属（自动识别）", "Auto-assign Space");
+  const noProjectLabel = tr("不归属空间", "No Space");
   const resolvedProjectValue = effectiveProjectId === "auto"
     ? autoProjectShortLabel
     : (project?.name ?? noProjectLabel);
@@ -278,7 +278,7 @@ function MobileNewTaskComposer({
           id="m-new-task-text"
           className="m-compose-textarea"
           aria-label={tr("任务描述", "Task Description")}
-          placeholder={tr("说说想推进什么任务…（输入 @ 可点名伙伴）", "What would you like to get done? (@ to mention)")}
+          placeholder={tr("说说想推进什么任务…", "What would you like to get done?")}
           value={text}
           onChange={(event) => edit({ text: event.target.value })}
           onKeyDown={handleKeyDown}
@@ -364,9 +364,9 @@ function MobileNewTaskComposer({
       )}
 
       {activePicker === "project" && activeProjects.length > 0 && (
-        <div className="m-compose-tray" role="listbox" aria-label={tr("选择所属项目", "Choose a Project")}>
+        <div className="m-compose-tray" role="listbox" aria-label={tr("选择所属空间", "Choose a Space")}>
           <div className="m-compose-tray-head">
-            <span>{tr("所属项目", "Project")}</span>
+            <span>{tr("所属空间", "Space")}</span>
             <button type="button" className="m-compose-tray-done" onClick={() => setPicker(null)}>
               {tr("收起", "Done")}
             </button>
@@ -384,7 +384,7 @@ function MobileNewTaskComposer({
             >
               <span className="m-compose-tray-copy">
                 <strong>{autoProjectLabel}</strong>
-                <span>{tr("自动识别并归属到匹配项目", "Auto-match a project from your task")}</span>
+                <span>{tr("自动识别并归属到匹配空间", "Auto-match a space from your task")}</span>
               </span>
               {effectiveProjectId === "auto" && <CheckIcon />}
             </button>
@@ -422,7 +422,7 @@ function MobileNewTaskComposer({
             >
               <span className="m-compose-tray-copy">
                 <strong>{noProjectLabel}</strong>
-                <span>{tr("作为独立通用任务，不绑定项目", "Keep as a standalone general task")}</span>
+                <span>{tr("作为独立通用任务，不绑定空间", "Keep as a standalone general task")}</span>
               </span>
               {effectiveProjectId === "" && <CheckIcon />}
             </button>

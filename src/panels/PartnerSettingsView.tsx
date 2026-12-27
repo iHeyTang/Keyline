@@ -313,7 +313,7 @@ function draftFromAgent(
   const providerId = agent.runtimeProviderId || fallbackProviderId;
   return {
     name: agent.name,
-    roleTitle: agent.roleTitle ?? "",
+    roleTitle: "",
     description: agent.description ?? "",
     avatarMofli: agent.avatar?.mofli ?? undefined,
     providerId,
@@ -323,20 +323,20 @@ function draftFromAgent(
     systemPrompt: agent.systemPrompt ?? "",
     workspacePolicy: agent.workspacePolicy ?? "isolated_dir",
     executionSafetyMode: agent.executionSafetyMode === "readonly" ? "readonly" : "auto_approve",
-    memoryMode: agent.memoryMode ?? "read_global_write_private",
+    memoryMode: agent.memoryMode ?? "shared_global",
     defaultCwd: agent.defaultCwd ?? "",
     skillIds: [...(agent.skillIds ?? [])],
     extensionIds: [...(agent.extensionIds ?? ["*"])],
     mcpTeam: agent.mcpPolicy?.team !== false,
     mcpExtensions: agent.mcpPolicy?.extensions !== false,
-    mcpPartnerAdmin: Boolean(agent.mcpPolicy?.partnerAdmin ?? agent.isSecretary),
+    mcpPartnerAdmin: Boolean(agent.mcpPolicy?.partnerAdmin ?? true),
     mcpServerIds: [...(agent.mcpPolicy?.serverIds ?? [])],
-    ruleEnabled: agent.contextRules?.enabled !== false,
-    ruleResources: [...(agent.contextRules?.resources ?? ["text"])],
-    ruleExtensions: (agent.contextRules?.extensions ?? []).join(", "),
-    ruleKeywords: (agent.contextRules?.keywords ?? []).join(", "),
-    ruleActionLabel: agent.contextRules?.actionLabel ?? "",
-    rulePromptTemplate: agent.contextRules?.promptTemplate ?? "",
+    ruleEnabled: false,
+    ruleResources: ["text"],
+    ruleExtensions: "",
+    ruleKeywords: "",
+    ruleActionLabel: "",
+    rulePromptTemplate: "",
   };
 }
 
@@ -1651,12 +1651,10 @@ export function PartnerSettingsView({
 
   const previewPartnerIdentity = useMemo(() => ({
     id: creating ? undefined : selectedAgent?.id,
-    name: draft.name.trim() || selectedAgent?.name || tr("新伙伴", "New Partner"),
-    roleTitle: draft.roleTitle.trim() || selectedAgent?.roleTitle,
+    name: draft.name.trim() || selectedAgent?.name || tr("伙伴", "Partner"),
     description: draft.description.trim() || selectedAgent?.description,
-    isSecretary: creating ? agents.length === 0 : selectedAgent?.isSecretary,
     avatar: creating ? undefined : selectedAgent?.avatar,
-  }), [agents.length, creating, draft.description, draft.name, draft.roleTitle, selectedAgent, tr]);
+  }), [creating, draft.description, draft.name, selectedAgent, tr]);
 
   const resolvedDraftMofli = useMemo(() => {
     if (draft.avatarMofli) {
@@ -1665,9 +1663,7 @@ export function PartnerSettingsView({
     if (creating) {
       return designDistinctPartnerAppearance({
         name: previewPartnerIdentity.name,
-        roleTitle: previewPartnerIdentity.roleTitle,
         description: previewPartnerIdentity.description,
-        isSecretary: previewPartnerIdentity.isSecretary,
         existingPalette: existingTeamPalette,
       }).mofli as unknown as ReturnType<typeof resolvePartnerMofliConfig>;
     }
@@ -1697,7 +1693,7 @@ export function PartnerSettingsView({
           <span className="pp-partner-nav-id-sub">
             {creating
               ? (selectedProvider ? runtimeShortLabel(selectedProvider) : tr("选择执行引擎", "Select a runtime"))
-              : `${selectedAgent?.roleTitle ? `${selectedAgent.roleTitle} · ` : ""}${runtimeShortLabel(selectedProviderLive)}`}
+              : runtimeShortLabel(selectedProviderLive)}
           </span>
         </div>
         {!creating && selectedAgent && (
@@ -2056,7 +2052,7 @@ export function PartnerSettingsView({
                             {!providerSupportsMcp(boundProvider) && (
                               <span className="pp-set-hint">
                                 {tr(
-                                  "提示：该引擎暂不支持 MCP 工具注入，多伙伴协作、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。",
+                                  "提示：该引擎暂不支持 MCP 工具注入，跨空间参考、外部 MCP 和扩展工具将受限；如需完整协同建议切换 Codex / Claude Code / OpenCode / DeepSeek Harness。",
                                   "Tip: This runtime does not yet support MCP tool injection, so multi-partner collaboration, external MCP servers, and Micro-Tools will be limited. For full collaboration, consider Codex, Claude Code, OpenCode, or DeepSeek Harness.",
                                 )}
                               </span>

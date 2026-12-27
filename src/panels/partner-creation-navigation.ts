@@ -1,6 +1,12 @@
-import type { BackgroundTask, MatterSummary } from "../../packages/agent/protocol.ts";
+import type { BackgroundTask, MatterSummary, PartnerCreationState } from "../../packages/agent/protocol.ts";
 import { isExplicitPartnerCreationRequest } from "../../packages/agent/partner-intent.ts";
 import type { AgentDraft } from "./agent-draft.ts";
+
+type LegacyPartnerCreationTask = BackgroundTask & { partnerCreation?: PartnerCreationState };
+
+function readPartnerCreation(summary?: MatterSummary): PartnerCreationState | undefined {
+  return (summary?.task as LegacyPartnerCreationTask | undefined)?.partnerCreation;
+}
 
 // A plain creation request can ask for a card. Preserve structured chat commands and references.
 export function shouldStartPartnerCreation(draft: AgentDraft): boolean {
@@ -11,9 +17,11 @@ export function shouldStartPartnerCreation(draft: AgentDraft): boolean {
 
 // A push, the RPC response and the task inspector can arrive out of order.
 export function newestPartnerTask(a?: MatterSummary, b?: MatterSummary): BackgroundTask | undefined {
-  if (!a?.task.partnerCreation) return b?.task.partnerCreation ? b.task : undefined;
-  if (!b?.task.partnerCreation || b.task.partnerCreation.revision < a.task.partnerCreation.revision) return a.task;
-  if (a.task.partnerCreation.revision === b.task.partnerCreation.revision
-    && a.task.updatedAt > b.task.updatedAt) return a.task;
-  return b.task;
+  const aCreation = readPartnerCreation(a);
+  const bCreation = readPartnerCreation(b);
+  if (!aCreation) return bCreation ? b?.task : undefined;
+  if (!bCreation || bCreation.revision < aCreation.revision) return a?.task;
+  if (aCreation.revision === bCreation.revision
+    && (a?.task.updatedAt ?? 0) > (b?.task.updatedAt ?? 0)) return a?.task;
+  return b?.task;
 }

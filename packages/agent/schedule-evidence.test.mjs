@@ -49,7 +49,7 @@ function fixture(t, extra = {}) {
   const simulate = (patch,account="local",deliveries=engine.deliveries) =>
     simulateSchedule(store,account,deliveries,current(),{...current(),...patch});
   const offers = () => scheduleInsights(store,"local",engine.deliveries).filter(s => s.patch);
-  return {store,engine,ws,orgId,rule,capture,simulate,current,offers};
+  return {store,engine,ws,orgId,agent,rule,capture,simulate,current,offers};
 }
 const notify = { onlyNotifyOnChange:true };
 const gate = { toolGateMode:"on_change" };
@@ -162,7 +162,7 @@ test("daily to weekdays marks omitted dates in the schedule timezone, without pr
 });
 
 test("the real schedule pipeline captures in-flight rule identity, survives heartbeat writes and never redelivers on preview", async t => {
-  const {engine,store,current,simulate,offers,rule,capture}=fixture(t);
+  const {engine,store,agent,current,simulate,offers,rule,capture}=fixture(t);
   const platform="ext:keyline-schedule-samples";
   const sent=[];
   engine.connectors.startAllEnabled=async()=>{};
@@ -171,7 +171,7 @@ test("the real schedule pipeline captures in-flight rule identity, survives hear
     async send(ctx,target,message) { sent.push(message); return {externalMessageId:"test-"+sent.length,chunksSent:1}; },
   },{platform,name:"Fixture",shortName:"Test",role:"im_chat",isBuiltin:false,supportsGroups:true,supportsRemoteApproval:false});
   const {binding,endpoint}=store.connectors.upsertPartnerConnector({
-    agentId:rule.targetAgentId,platform,enabled:true,label:"我的提醒",scope:{allowDm:true,dmPolicy:"open"},
+    agentId:agent.id,platform,enabled:true,label:"我的提醒",scope:{allowDm:true,dmPolicy:"open"},
     config:{ownerOpenIds:["admin"]},externalAppId:"A",modes:["interactive"],outboundPolicy:"auto_in_allowlist",
   });
   store.updateSchedule(rule.id,{...rule,notifyConnectorBindingId:binding.id});

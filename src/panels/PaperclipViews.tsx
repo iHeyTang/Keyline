@@ -1185,7 +1185,6 @@ export const TasksView = memo(function TasksView({
       } else if (s.projectId && archivedProjectIds.has(s.projectId) && !s.enabled) {
         return false;
       }
-      if (effectiveAgentFilter !== "all" && s.targetAgentId !== effectiveAgentFilter) return false;
       if (normalizedQuery) {
         const projName = s.projectId ? (projectsById.get(s.projectId)?.name ?? "") : "";
         return (
@@ -1207,7 +1206,6 @@ export const TasksView = memo(function TasksView({
       } else if (w.projectId && archivedProjectIds.has(w.projectId) && !w.enabled) {
         return false;
       }
-      if (effectiveAgentFilter !== "all" && w.targetAgentId !== effectiveAgentFilter) return false;
       if (normalizedQuery) {
         const projName = w.projectId ? (projectsById.get(w.projectId)?.name ?? "") : "";
         return (
@@ -1229,7 +1227,6 @@ export const TasksView = memo(function TasksView({
       } else if (gw.projectId && archivedProjectIds.has(gw.projectId) && !gw.enabled) {
         return false;
       }
-      if (effectiveAgentFilter !== "all" && gw.targetAgentId !== effectiveAgentFilter) return false;
       if (normalizedQuery) {
         const projName = gw.projectId ? (projectsById.get(gw.projectId)?.name ?? "") : "";
         return (
@@ -2031,12 +2028,38 @@ export const TasksView = memo(function TasksView({
     />
   );
 
+  const selectedProjectLinkedCount = selectedProject && selectedProject.contextScopeMode === "linked"
+    ? (selectedProject.linkedProjectIds?.length ?? 0) + (selectedProject.linkedChannelIds?.length ?? 0)
+    : 0;
+
   const projectWikiHeaderButton = selectedProject ? (
-    <ProjectWikiHeaderButton
-      project={selectedProject}
-      active={activeStage.kind === "wiki" && activeStage.project.id === selectedProject.id}
-      onToggle={() => toggleProjectWiki(selectedProject)}
-    />
+    <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+      {onEditProject && (
+        <Tooltip
+          content={selectedProjectLinkedCount > 0
+            ? tr("当前空间已只读关联 {count} 个其他空间或外部频道，点击调整", "This Space links {count} read-only sources. Click to edit.", { count: selectedProjectLinkedCount })
+            : tr("当前空间上下文独立专注，点击可只读关联其他空间或外部频道", "Focused to this Space only. Click to link peer Spaces or External Channels.")}
+          placement="down"
+          renderAnchor={(props) => (
+            <Button
+              {...props}
+              variant="glass"
+              size="small"
+              onClick={() => onEditProject(selectedProject)}
+            >
+              {selectedProjectLinkedCount > 0
+                ? tr("↗ 关联 {count} 处", "↗ {count} linked", { count: selectedProjectLinkedCount })
+                : tr("仅当前空间", "Focused Space")}
+            </Button>
+          )}
+        />
+      )}
+      <ProjectWikiHeaderButton
+        project={selectedProject}
+        active={activeStage.kind === "wiki" && activeStage.project.id === selectedProject.id}
+        onToggle={() => toggleProjectWiki(selectedProject)}
+      />
+    </div>
   ) : null;
 
   const waitingGroupExpanded = waitingOpenOverride ?? (openTasksCount === 0 || Boolean(normalizedQuery));
@@ -3015,7 +3038,7 @@ export const TasksView = memo(function TasksView({
                 ? tr("换个关键词试试，或清空筛选条件。", "Try another keyword or clear the filters.")
                 : selectedProject
                   ? tr("在这个项目里新建任务后，归属伙伴会自动读取项目目录与资料库规则。", "Create a task in this project so Partners automatically share its folder and Wiki rules.")
-                  : tr("临时问答直接找伙伴聊；需要多步推进、产文件、多伙伴协作或等你审批把关的复杂事项，交给这里后台追踪。", "Chat with a Partner for quick questions; use Tasks for multi-step deliverables, teamwork, and approval gates.")}
+                  : tr("临时问答直接找伙伴聊；需要多步推进、产文件、跨空间整理或等你审批把关的复杂事项，交给这里后台追踪。", "Chat with your Partner for quick questions; use Tasks for multi-step deliverables, cross-space work, and approval gates.")}
             </p>
             <div className="pp-wb-empty-actions">
               {normalizedQuery ? (
@@ -3365,7 +3388,7 @@ export function TeamOrgView({
                             <span className="pp-agent-row-name">{a.name}</span>
                           </div>
                           <div className="pp-agent-row-role">
-                            {a.description || a.roleTitle || tr("自定义伙伴", "Custom Partner")}
+                            {a.description || tr("工作区伙伴", "Workspace Partner")}
                           </div>
                         </div>
                         {state !== "ready" && (
@@ -3383,7 +3406,7 @@ export function TeamOrgView({
               )}
               {agents.length === 1 && (
                 <div className="pp-empty-note" style={{ paddingTop: 20 }}>
-                  {tr("点开上方伙伴可自定义名字与人格，或点击右上角「+ 新建伙伴」组建你的专属协作团队。", "Click the partner above to customize their name and persona, or click \"+ New Partner\" in the top right to build your own team.")}
+                  {tr("点开上方伙伴可配置名字、形象、执行引擎、技能与外部频道；日常工作通过左侧「空间」隔离不同业务与流程上下文。", "Click the Partner above to configure its name, appearance, runtime engine, skills, and external channels; use Spaces in the sidebar to isolate different workflows.")}
                 </div>
               )}
             </div>
@@ -3396,7 +3419,7 @@ export function TeamOrgView({
               <div>
                 <h2 className="pp-insp-title">{selectedAgent.name}</h2>
                 <div className="pp-insp-sub">
-                  {selectedAgent.roleTitle || runtimeShortLabel(selectedProvider)}
+                  {runtimeShortLabel(selectedProvider)}
                   {selectedState !== "ready" ? ` · ${selectedBusy ? tr("工作中", "Working") : tr("引擎未就绪", "Runtime not ready")}` : ""}
                 </div>
               </div>
@@ -3417,7 +3440,7 @@ export function TeamOrgView({
             </div>
 
             <p className="pp-insp-desc">
-              {selectedAgent.description || selectedAgent.roleTitle || tr("自定义伙伴。", "Custom partner.")}
+              {selectedAgent.description || tr("工作区唯一伙伴，跨空间为你调度工具与执行引擎。", "Your workspace Partner across all Spaces and External Channels.")}
             </p>
 
             <div className="pp-insp-actions">

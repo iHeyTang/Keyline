@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { CapsuleSelect, Modal, Switch, Tooltip } from "../../packages/ui/index.js";
-import type { AgentProfile, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
+import type { AgentProfile, ExternalChannelLink, RuntimeProviderRecord, TaskProject, TaskProjectInput } from "../../packages/agent/protocol.ts";
 import type { ExecutionBackendDescriptor, ResolvedProjectSettingsSection } from "../../packages/agent/plugins/types.ts";
 import { useI18n } from "../shared/i18n";
 import { useImeCompositionGuard } from "../shared/useImeGuard";
@@ -34,10 +34,15 @@ const PROJECT_COLOR_EN_BY_HEX: Record<string, string> = {
   "#18191c": "Charcoal",
 };
 
+const SPACE_ICONS = ["📁", "💻", "📊", "✍️", "📚", "🚀", "🎯", "⚡", "🔍", "🧩"] as const;
+
 export function ProjectEditorModal({
   open,
   project,
   agents,
+  allProjects = [],
+  externalChannels = [],
+  providers = [],
   existingProjectColors,
   onClose,
   onSave,
@@ -49,6 +54,9 @@ export function ProjectEditorModal({
   open: boolean;
   project: TaskProject | null;
   agents: AgentProfile[];
+  allProjects?: readonly TaskProject[];
+  externalChannels?: readonly ExternalChannelLink[];
+  providers?: readonly RuntimeProviderRecord[];
   existingProjectColors?: readonly (string | null | undefined)[];
   onClose: () => void;
   onSave: (input: TaskProjectInput, options?: { runBootstrap?: boolean }) => Promise<void> | void;
@@ -60,13 +68,17 @@ export function ProjectEditorModal({
   const { tr, isEn, locale } = useI18n();
   const isEditing = Boolean(project);
   const [name, setName] = useState("");
+  const [icon, setIcon] = useState("📁");
   const [wikiDir, setWikiDir] = useState("");
   const [referencePathsText, setReferencePathsText] = useState("");
   const [contextUrlsText, setContextUrlsText] = useState("");
   const [color, setColor] = useState<string>(DEFAULT_PROJECT_COLOR);
   const [colorPickerOpen, setColorPickerOpen] = useState(false);
   const [defaultCwd, setDefaultCwd] = useState("");
-  const [defaultAgentId, setDefaultAgentId] = useState("");
+  const [contextScopeMode, setContextScopeMode] = useState<"self" | "linked">("self");
+  const [linkedProjectIds, setLinkedProjectIds] = useState<string[]>([]);
+  const [linkedChannelIds, setLinkedChannelIds] = useState<string[]>([]);
+  const [runtimeProviderId, setRuntimeProviderId] = useState("");
   const [runBootstrap, setRunBootstrap] = useState(true);
   const [showMore, setShowMore] = useState(false);
   const [pickingDir, setPickingDir] = useState<null | "cwd" | "wiki">(null);
@@ -91,35 +103,52 @@ export function ProjectEditorModal({
   existingColorsRef.current = existingProjectColors;
 
   const activeAgents = useMemo(() => agents.filter((a) => !a.archived), [agents]);
-  const selectedAgent = useMemo(
-    () => (defaultAgentId ? activeAgents.find((a) => a.id === defaultAgentId) : undefined),
-    [activeAgents, defaultAgentId],
+  const peerSpaces = useMemo(
+    () => allProjects.filter((p) => !p.archived && p.id !== project?.id),
+    [allProjects, project?.id],
+  );
+  const availableProviders = useMemo(
+    () => providers.filter((p) => p.available),
+    [providers],
+  );
+  const selectedProvider = useMemo(
+    () => (runtimeProviderId ? providers.find((p) => p.id === runtimeProviderId) : undefined),
+    [providers, runtimeProviderId],
   );
 
   useEffect(() => {
     if (!open) return;
     if (project) {
       setName(project.name);
+      setIcon(project.icon?.trim() || "📁");
       setWikiDir(project.wikiDir ?? "");
       setReferencePathsText((project.referencePaths ?? []).join("\n"));
       setContextUrlsText((project.contextUrls ?? []).join("\n"));
       setColor(normalizeProjectColor(project.color));
       setDefaultCwd(project.defaultCwd ?? "");
-      setDefaultAgentId(project.defaultAgentId ?? "");
+      setContextScopeMode(project.contextScopeMode === "linked" ? "linked" : "self");
+      setLinkedProjectIds([...(project.linkedProjectIds ?? [])]);
+      setLinkedChannelIds([...(project.linkedChannelIds ?? [])]);
+      setRuntimeProviderId(project.runtimeProviderId ?? "");
       setRunBootstrap(false);
       setShowMore(Boolean(
         project.wikiDir?.trim()
+        || project.runtimeProviderId?.trim()
         || (project.referencePaths?.length ?? 0) > 0
         || (project.contextUrls?.length ?? 0) > 0,
       ));
     } else {
       setName("");
+      setIcon("📁");
       setWikiDir("");
       setReferencePathsText("");
       setContextUrlsText("");
       setColor(pickNextProjectColor(existingColorsRef.current));
       setDefaultCwd("");
-      setDefaultAgentId("");
+      setContextScopeMode("self");
+      setLinkedProjectIds([]);
+      setLinkedChannelIds([]);
+      setRuntimeProviderId("");
       setRunBootstrap(activeAgents.length > 0);
       setShowMore(false);
     }
@@ -297,12 +326,16 @@ export function ProjectEditorModal({
         {
           ...(project ? { id: project.id } : {}),
           name: name.trim(),
+          icon: icon.trim() || "📁",
           wikiDir: wikiDir.trim() || null,
           referencePaths,
           contextUrls,
           color,
           defaultCwd: defaultCwd.trim() || null,
-          defaultAgentId: defaultAgentId || null,
+          contextScopeMode,
+          linkedProjectIds: contextScopeMode === "linked" ? linkedProjectIds : [],
+          linkedChannelIds: contextScopeMode === "linked" ? linkedChannelIds : [],
+          runtimeProviderId: runtimeProviderId || null,
         },
         { runBootstrap: !isEditing && runBootstrap && activeAgents.length > 0 },
       );
@@ -366,38 +399,131 @@ export function ProjectEditorModal({
     }
   };
 
-  const renderDefaultAgentField = () => (
-    activeAgents.length > 0 ? (
+  const toggleLinkedProject = (spaceId: string) => {
+    setLinkedProjectIds((prev) =>
+      prev.includes(spaceId) ? prev.filter((id) => id !== spaceId) : [...prev, spaceId],
+    );
+  };
+
+  const toggleLinkedChannel = (channelId: string) => {
+    setLinkedChannelIds((prev) =>
+      prev.includes(channelId) ? prev.filter((id) => id !== channelId) : [...prev, channelId],
+    );
+  };
+
+  const renderSpaceRuntimeField = () => (
+    availableProviders.length > 0 ? (
       <div className="pp-onboard-field">
-        <label className="pp-onboard-label" htmlFor="pp-project-agent">
-          {tr("默认负责伙伴", "Default Partner")}
-          <span className="pp-onboard-optional">{tr("选填", "Optional")}</span>
+        <label className="pp-onboard-label" htmlFor="pp-project-runtime">
+          {tr("空间默认引擎", "Space Default Engine")}
+          <span className="pp-onboard-optional">{tr("选填 · 留空跟随伙伴全局引擎", "Optional · Uses Partner default when blank")}</span>
         </label>
         <CapsuleSelect
-          id="pp-project-agent"
+          id="pp-project-runtime"
           className="pp-onboard-select"
           variant="compact"
           selectedLabel={
-            selectedAgent
-              ? selectedAgent.name
-              : !isEditing && runBootstrap
-                ? tr("由 AI 初始化推荐", "Recommended by AI initialization")
-                : tr("不指定", "None")
+            selectedProvider
+              ? selectedProvider.name
+              : tr("跟随伙伴默认引擎", "Follow Partner default")
           }
-          value={selectedAgent ? defaultAgentId : ""}
-          onChange={(e) => setDefaultAgentId(e.target.value)}
+          value={selectedProvider ? runtimeProviderId : ""}
+          onChange={(e) => setRuntimeProviderId(e.target.value)}
         >
-          <option value="">
-            {!isEditing && runBootstrap
-              ? tr("由 AI 初始化推荐", "Recommended by AI initialization")
-              : tr("不指定", "None")}
-          </option>
-          {activeAgents.map((ag) => (
-            <option key={ag.id} value={ag.id}>{ag.name}</option>
+          <option value="">{tr("跟随伙伴默认引擎", "Follow Partner default")}</option>
+          {availableProviders.map((prov) => (
+            <option key={prov.id} value={prov.id}>{prov.name}</option>
           ))}
         </CapsuleSelect>
       </div>
     ) : null
+  );
+
+  const renderContextScopeField = () => (
+    <div className="pp-onboard-field">
+      <label className="pp-onboard-label">
+        {tr("上下文参考范围", "Context Reference Scope")}
+        <span className="pp-onboard-optional">{tr("跨来源默认仅只读", "Cross-source refs are read-only")}</span>
+      </label>
+      <div className="pp-onboard-chip-row" role="radiogroup" aria-label={tr("上下文参考范围", "Context Reference Scope")}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={contextScopeMode === "self"}
+          className="pp-onboard-chip"
+          data-selected={contextScopeMode === "self" || undefined}
+          onClick={() => setContextScopeMode("self")}
+        >
+          <span>{tr("仅当前空间（专注）", "This Space only (Focused)")}</span>
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={contextScopeMode === "linked"}
+          className="pp-onboard-chip"
+          data-selected={contextScopeMode === "linked" || undefined}
+          onClick={() => setContextScopeMode("linked")}
+        >
+          <span>{tr("关联指定来源（如周报汇总）", "Link specific sources")}</span>
+        </button>
+      </div>
+      {contextScopeMode === "linked" && (
+        <div className="pp-space-linked-picker" style={{ marginTop: 8, display: "flex", flexDirection: "column", gap: 8 }}>
+          {peerSpaces.length > 0 && (
+            <div>
+              <div className="pp-onboard-optional" style={{ marginBottom: 4 }}>
+                {tr("可只读参考的其他空间", "Readable peer Spaces")}
+              </div>
+              <div className="pp-onboard-chip-row">
+                {peerSpaces.map((sp) => {
+                  const checked = linkedProjectIds.includes(sp.id);
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      className="pp-onboard-chip"
+                      data-selected={checked || undefined}
+                      onClick={() => toggleLinkedProject(sp.id)}
+                    >
+                      <span aria-hidden="true">{sp.icon || "📁"}</span>
+                      <span>{sp.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {externalChannels.length > 0 && (
+            <div>
+              <div className="pp-onboard-optional" style={{ marginBottom: 4 }}>
+                {tr("可只读参考的外部频道", "Readable External Channels")}
+              </div>
+              <div className="pp-onboard-chip-row">
+                {externalChannels.map((ch) => {
+                  const checked = linkedChannelIds.includes(ch.channelId);
+                  return (
+                    <button
+                      key={ch.channelId}
+                      type="button"
+                      className="pp-onboard-chip"
+                      data-selected={checked || undefined}
+                      onClick={() => toggleLinkedChannel(ch.channelId)}
+                    >
+                      <span>{ch.externalTitle || ch.externalChatId}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+          {peerSpaces.length === 0 && externalChannels.length === 0 && (
+            <div className="pp-onboard-optional">
+              {tr("创建更多空间或接入外部频道后，可在此勾选只读关联；平时也可在对话框用 @空间名 临时引用。", "Create more Spaces or connect External Channels to link them here, or use @SpaceName in chat.")}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   );
 
   return (
@@ -405,11 +531,11 @@ export function ProjectEditorModal({
       <Modal
         open={open}
         className="pp-org-modal pp-project-modal"
-        title={isEditing ? tr("项目设置", "Project Settings") : tr("新建项目", "New Project")}
+        title={isEditing ? tr("空间设置", "Space Settings") : tr("新建空间", "New Space")}
         description={!isEditing
           ? tr(
-              "围绕长期事情建独立空间：可绑定本地目录，并沉淀 AGENTS.md 与项目资料库 Wiki，归属其中的任务与伙伴自动共享上下文。",
-              "Create a dedicated space for ongoing work with an optional folder, AGENTS.md, and Wiki shared automatically by its Partners and tasks.",
+              "按业务项目或工作门类建立干净空间：既可绑定本地代码目录，也可建纯流程空间（如我的周报），需要时按需只读关联其他空间或外部频道。",
+              "Create a clean Space for a project or workflow (e.g. Weekly Report) with an optional folder, Wiki, and on-demand read-only links to peer Spaces or External Channels.",
             )
           : undefined}
         onCancel={() => {
@@ -441,13 +567,13 @@ export function ProjectEditorModal({
     >
       <form className="pp-org-modal-form" onSubmit={(e) => { void handleSubmit(e); }}>
         {!isEditing && (
-          <div className="pp-project-presets" role="group" aria-label={tr("常见项目场景", "Common project templates")}>
+          <div className="pp-project-presets" role="group" aria-label={tr("常见空间场景", "Common Space templates")}>
             <div className="pp-onboard-chip-row">
               {[
-                { label: tr("产品研发", "Product & Dev"), color: "#2563eb" },
-                { label: tr("运营与策划", "Operations"), color: "#0f766e" },
-                { label: tr("内容创作", "Content Studio"), color: "#6d28d9" },
-                { label: tr("个人学习", "Personal Study"), color: "#b45309" },
+                { label: tr("产品研发", "Product & Dev"), icon: "💻", color: "#2563eb", scope: "self" as const },
+                { label: tr("我的周报", "Weekly Report"), icon: "📊", color: "#0f766e", scope: "linked" as const },
+                { label: tr("内容创作", "Content Studio"), icon: "✍️", color: "#6d28d9", scope: "self" as const },
+                { label: tr("个人学习", "Personal Study"), icon: "📚", color: "#b45309", scope: "self" as const },
               ].map((preset) => (
                 <button
                   key={preset.label}
@@ -457,11 +583,13 @@ export function ProjectEditorModal({
                   onClick={() => {
                     autoFilledNameRef.current = null;
                     setName(preset.label);
+                    setIcon(preset.icon);
                     setColor(preset.color);
+                    setContextScopeMode(preset.scope);
                     requestAnimationFrame(() => nameRef.current?.focus());
                   }}
                 >
-                  <span className="pp-project-preset-dot" style={{ background: preset.color }} aria-hidden="true" />
+                  <span aria-hidden="true">{preset.icon}</span>
                   <span>{preset.label}</span>
                 </button>
               ))}
@@ -606,12 +734,32 @@ export function ProjectEditorModal({
           </div>
         </div>
 
-        {isEditing && renderDefaultAgentField()}
+        <div className="pp-onboard-field">
+          <label className="pp-onboard-label">
+            {tr("空间图标", "Space Icon")}
+          </label>
+          <div className="pp-onboard-chip-row">
+            {SPACE_ICONS.map((ic) => (
+              <button
+                key={ic}
+                type="button"
+                className="pp-onboard-chip"
+                data-selected={icon === ic || undefined}
+                style={{ minWidth: 34, justifyContent: "center", paddingInline: 8 }}
+                onClick={() => setIcon(ic)}
+              >
+                {ic}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {renderContextScopeField()}
 
         {isEditing && project && (onOpenWiki || onBootstrapProject) && (
           <div className="pp-project-wiki-callout">
             <div className="pp-project-wiki-callout-copy">
-              <span className="pp-project-wiki-callout-title">{tr("项目资料库", "Project Knowledge Base")}</span>
+              <span className="pp-project-wiki-callout-title">{tr("空间资料库", "Space Knowledge Base")}</span>
               <span className="pp-project-wiki-callout-sub">{tr("AGENTS.md 规范与文档型 Wiki", "AGENTS.md guidelines & document Wiki")}</span>
             </div>
             <div className="pp-project-wiki-callout-actions">
@@ -649,7 +797,7 @@ export function ProjectEditorModal({
             <div className="pp-project-bootstrap-copy">
               <span className="pp-project-bootstrap-title">{tr("AI 自动初始化", "AI Auto-Initialize")}</span>
               <span className="pp-project-bootstrap-sub">
-                {tr("自动了解项目内容、生成规范并推荐负责伙伴", "Automatically analyze the project, generate guidelines, and recommend a Partner")}
+                {tr("自动了解空间目录内容、生成规范与初始 Wiki", "Automatically analyze the Space folder, generate guidelines, and initialize Wiki")}
               </span>
             </div>
             <Switch
@@ -686,7 +834,7 @@ export function ProjectEditorModal({
 
           {showMore && (
             <div className="pp-project-advanced-body">
-              {!isEditing && renderDefaultAgentField()}
+              {renderSpaceRuntimeField()}
 
               <div className="pp-onboard-field">
                 <label className="pp-onboard-label" htmlFor="pp-project-wiki-dir">

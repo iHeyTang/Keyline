@@ -4,8 +4,10 @@ import { memo, useMemo, useState, type ReactNode } from "react";
 import { Button, Tooltip } from "../../packages/ui/index.js";
 import type {
   AgentProfile,
+  BackgroundTask,
   MatterDocument,
   MatterSummary,
+  PartnerCreationState,
   QuickAction,
   Run,
   RuntimeProviderRecord,
@@ -650,8 +652,9 @@ export const ChatTurnRow = memo(function ChatTurnRow({
 
           {/* Inline Top-Level Matter Status Cards Spawned by Secretary Triage */}
           {runMatters.map((matter) => {
-            if (matter.task.partnerCreation && visibleReplies.some(({ text }) =>
-              text.includes(partnerCreationReply(matter.task.id, matter.task.partnerCreation?.replyRunId)))) return null;
+            const legacyPartnerCreation = (matter.task as BackgroundTask & { partnerCreation?: PartnerCreationState }).partnerCreation;
+            if (legacyPartnerCreation && visibleReplies.some(({ text }) =>
+              text.includes(partnerCreationReply(matter.task.id, legacyPartnerCreation.replyRunId)))) return null;
             const owner = agentsById.get(matter.ownerAgentId);
             const phaseMeta = MATTER_PHASE_META[matter.matterPhase] ?? MATTER_PHASE_META.running;
             return (

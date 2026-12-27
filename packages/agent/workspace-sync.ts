@@ -1277,10 +1277,8 @@ export function resolveWorkspaceSyncConflict(
         ...(p.memoryMode ? { memoryMode: p.memoryMode as AgentProfile["memoryMode"] } : {}),
         ...(p.mcpPolicy ? { mcpPolicy: p.mcpPolicy as AgentProfile["mcpPolicy"] } : {}),
         ...(p.avatar ? { avatar: p.avatar as AgentProfile["avatar"] } : {}),
-        ...(p.contextRules ? { contextRules: p.contextRules as AgentProfile["contextRules"] } : {}),
         ...(Array.isArray(p.skillIds) ? { skillIds: p.skillIds as string[] } : {}),
         ...(Array.isArray(p.extensionIds) ? { extensionIds: p.extensionIds as string[] } : {}),
-        ...(typeof p.monthlyBudgetUsd === "number" ? { monthlyBudgetUsd: p.monthlyBudgetUsd } : {}),
       });
     } else if (conflict.entityType === "project") {
       const existing = store.workspace.listProjects(true).find((proj) => proj.id === conflict.entityId)
@@ -1313,7 +1311,6 @@ export function resolveWorkspaceSyncConflict(
         kind: (p.kind as QuickAction["kind"]) ?? existing?.kind ?? "agent_prompt",
         ...(typeof p.slashSlug === "string" ? { slashSlug: p.slashSlug } : {}),
         defaultMode: (p.defaultMode as QuickAction["defaultMode"]) ?? existing?.defaultMode ?? "chat",
-        ...(existing?.agentId ? { agentId: existing.agentId } : {}),
         promptTemplate: String(p.promptTemplate ?? ""),
         autoSend: Boolean(p.autoSend),
         showInLauncher: Boolean(p.showInLauncher),
@@ -1395,37 +1392,11 @@ export function resolveWorkspaceSyncConflict(
     message = `已采用「${conflict.sourceDeviceName}」的版本更新「${conflict.entityName}」。`;
   } else {
     // keep_both: preserve local original AND materialize remote as a cleanly named copy
-    if (!conflict.canKeepBoth) {
+    if (!conflict.canKeepBoth || conflict.entityType === "agent") {
       throw new Error("该类型实体因标识唯一暂不支持双份共存，请选择「保留本机」或「采用远端」。");
     }
     const p = conflict.remotePayload;
-    if (conflict.entityType === "agent") {
-      const existingNames = new Set(store.workspace.listAgents(true).map((a) => a.name));
-      let copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag}）`;
-      let idx = 2;
-      while (existingNames.has(copyName)) {
-        copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag} ${idx}）`;
-        idx += 1;
-      }
-      const validProviderId = ensureConflictPlaceholderProvider(store, typeof p.runtimeProviderId === "string" ? p.runtimeProviderId : undefined);
-      const syncedOverride = buildSyncedAgentRuntimeOverride(p);
-      store.workspace.upsertAgent({
-        ...(activeOrgId ? { orgId: activeOrgId } : {}),
-        name: copyName,
-        ...(typeof p.roleTitle === "string" ? { roleTitle: p.roleTitle } : {}),
-        ...(typeof p.description === "string" ? { description: p.description } : {}),
-        systemPrompt: String(p.systemPrompt ?? ""),
-        ...(validProviderId ? { runtimeProviderId: validProviderId } : {}),
-        ...(syncedOverride ? { runtimeOverride: syncedOverride } : {}),
-        ...(p.workspacePolicy ? { workspacePolicy: p.workspacePolicy as AgentProfile["workspacePolicy"] } : {}),
-        ...(p.executionSafetyMode ? { executionSafetyMode: p.executionSafetyMode as AgentProfile["executionSafetyMode"] } : {}),
-        ...(p.memoryMode ? { memoryMode: p.memoryMode as AgentProfile["memoryMode"] } : {}),
-        ...(p.mcpPolicy ? { mcpPolicy: p.mcpPolicy as AgentProfile["mcpPolicy"] } : {}),
-        ...(p.avatar ? { avatar: p.avatar as AgentProfile["avatar"] } : {}),
-        ...(Array.isArray(p.skillIds) ? { skillIds: p.skillIds as string[] } : {}),
-        ...(Array.isArray(p.extensionIds) ? { extensionIds: p.extensionIds as string[] } : {}),
-      });
-    } else if (conflict.entityType === "project") {
+    if (conflict.entityType === "project") {
       const existingNames = new Set(store.workspace.listProjects(true).map((proj) => proj.name));
       let copyName = `${String(p.name ?? conflict.entityName)}（来自 ${suffixTag}）`;
       let idx = 2;

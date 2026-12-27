@@ -487,8 +487,11 @@ export const MOFLI_ACCESSORY_GROUPS: readonly MofliAccessoryGroup[] = MOUNT_GROU
 
 export type PartnerIdentityLike = Pick<
   AgentProfile,
-  "id" | "name" | "roleTitle" | "description" | "isSecretary" | "avatar"
->;
+  "id" | "name" | "description" | "avatar"
+> & {
+  roleTitle?: string;
+  isSecretary?: boolean;
+};
 
 export function defaultMofliConfigForPartner(
   agent?: Partial<PartnerIdentityLike> | null,

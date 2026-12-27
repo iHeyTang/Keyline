@@ -164,7 +164,7 @@ export function inspectTargetPaths(
 }
 
 export function buildIndependentVerifySystemPrompt(params: {
-  reviewerAgent: Pick<AgentProfile, "name" | "roleTitle">;
+  reviewerAgent: Pick<AgentProfile, "name"> & { roleTitle?: string };
   resolvedRolePrompt?: string;
   sameAgentAsCaller: boolean;
   /** A handoff can continue a review. Direct independent_verify runs use a new session. */

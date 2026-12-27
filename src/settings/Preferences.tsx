@@ -14,8 +14,7 @@ import {
   formatShortcutAcceptsLabel,
   formatShortcutExtensionsChip,
 } from "../panels/automation-view-model";
-import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSelect, SettingsSwitch } from "./controls";
-import { useNotice } from "../shared/FloatingNotice";
+import { SettingsGroup, SettingsHeading, SettingsInput, SettingsRow, SettingsSwitch } from "./controls";
 import { tr as trCurrent, useI18n } from "../shared/i18n";
 import "./preferences.css";
 
@@ -117,8 +116,6 @@ export function ContextPreferences({
   const [busy, setBusy] = useState(false);
 
   const [routingSnap, setRoutingSnap] = useState<QuickActionRoutingSnapshot | null>(null);
-  const [routingBusy, setRoutingBusy] = useState(false);
-  const showNotice = useNotice();
   const [routingError, setRoutingError] = useState("");
 
   const [contentTab, setContentTab] = useState<"shortcuts" | "tools">("shortcuts");
@@ -175,33 +172,11 @@ export function ContextPreferences({
     };
   }, [loadRoutingAndContent]);
 
-  const updateRouting = useCallback(async (patch: {
-    defaultAgentId?: string | null;
-    actionAgents?: Record<string, string | null>;
-    resetActionOverrides?: boolean;
-  }) => {
-    setRoutingBusy(true);
-    setRoutingError("");
-    try {
-      const updated = await invoke<QuickActionRoutingSnapshot>("agent_workspace_rpc", {
-        method: "quick_action_routing_update",
-        args: patch,
-      });
-      setRoutingSnap(updated);
-      showNotice(tr("已保存", "Saved"));
-    } catch (failure) {
-      setRoutingError(errorMessage(failure));
-    } finally {
-      setRoutingBusy(false);
-    }
-  }, [showNotice, tr]);
-
   const providersById = useMemo(
     () => new Map((routingSnap?.providers ?? []).map((p) => [p.id, p])),
     [routingSnap?.providers],
   );
   const agents = routingSnap?.agents ?? [];
-  const agentsById = useMemo(() => new Map(agents.map((a) => [a.id, a])), [agents]);
   const defaultAgentId = routingSnap?.routing.defaultAgentId ?? routingSnap?.resolvedDefaultAgentId ?? "";
   const defaultAgent = useMemo(
     () => agents.find((a) => a.id === defaultAgentId) ?? agents[0] ?? null,
@@ -241,7 +216,6 @@ export function ContextPreferences({
           kind: qa.kind,
           ...(qa.slashSlug ? { slashSlug: qa.slashSlug } : {}),
           ...(qa.defaultMode ? { defaultMode: qa.defaultMode } : {}),
-          ...(qa.agentId ? { agentId: qa.agentId } : {}),
           ...(qa.channelId ? { channelId: qa.channelId } : {}),
           ...(qa.promptTemplate ? { promptTemplate: qa.promptTemplate } : {}),
           autoSend: qa.autoSend,
@@ -316,63 +290,40 @@ export function ContextPreferences({
       />
 
       <SettingsGroup
-        title={tr("默认承接", "Default Routing")}
+        title={tr("承接伙伴", "Active Partner")}
         actions={routingSnap && (
-          <span className="context-routing-org-badge" title={tr("当前生效组织", "Active organization")}>
+          <span className="context-routing-org-badge" title={tr("当前生效工作区", "Active workspace")}>
             {routingSnap.orgName}
           </span>
         )}
       >
         {routingSnap ? (
-          agents.length > 0 ? (
+          defaultAgent ? (
             <SettingsRow
-              label={tr("默认承接伙伴", "Default Partner")}
-              htmlFor="context-default-agent"
+              label={defaultAgent.name}
               tooltip={tr(
-                "右键闪派、截屏闪派与浮窗闪派默认由该伙伴承接执行，并直接使用该伙伴绑定的引擎与模型。",
-                "Right-Click Dispatch, Screenshot Dispatch, and Launcher Dispatch are handled by this Partner by default, using its bound runtime and model.",
+                "右键闪派、截屏闪派与浮窗闪派统一由你的 AI 伙伴承接执行，使用伙伴绑定的引擎与模型。",
+                "Right-Click Dispatch, Screenshot Dispatch, and Launcher Dispatch are handled by your AI Partner using its configured runtime and model.",
               )}
-              description={
-                defaultAgent
-                  ? tr("当前引擎：{runtime}", "Current runtime: {runtime}", {
-                    runtime: formatAgentRuntimeLabel(defaultAgent, providersById),
-                  })
-                  : tr("未选择伙伴", "No Partner selected")
-              }
+              description={tr("当前引擎：{runtime}", "Current runtime: {runtime}", {
+                runtime: formatAgentRuntimeLabel(defaultAgent, providersById),
+              })}
             >
-              <SettingsSelect
-                id="context-default-agent"
-                disabled={routingBusy}
-                value={defaultAgent?.id ?? ""}
-                selectedLabel={defaultAgent?.name ?? tr("选择伙伴", "Select Partner")}
-                onChange={(event) => {
-                  const nextId = event.target.value;
-                  if (nextId) void updateRouting({ defaultAgentId: nextId });
-                }}
-              >
-                {agents.map((agent) => (
-                  <option key={agent.id} value={agent.id}>
-                    {tr("{name}（{runtime}）", "{name} ({runtime})", {
-                      name: agent.name,
-                      runtime: formatAgentRuntimeLabel(agent, providersById),
-                    })}
-                  </option>
-                ))}
-              </SettingsSelect>
+              <ContextStatus active>{tr("已就绪", "Ready")}</ContextStatus>
             </SettingsRow>
           ) : (
             <SettingsRow
-              label={tr("默认承接伙伴", "Default Partner")}
+              label={tr("AI 伙伴", "AI Partner")}
               description={tr(
-                "当前组织尚未创建伙伴。创建第一位伙伴后，将自动设为默认承接。",
-                "No Partners have been created in the current organization yet. The first Partner you create will become the default.",
+                "当前工作区尚未创建伙伴。创建伙伴后，闪派将自动由该伙伴承接。",
+                "No Partner has been created in this workspace yet. Once created, Quick Dispatch will route to your Partner automatically.",
               )}
             >
               <ContextStatus active={false}>{tr("待创建", "Not Created")}</ContextStatus>
             </SettingsRow>
           )
         ) : !routingError ? (
-          <SettingsRow label={tr("默认承接伙伴", "Default Partner")}>
+          <SettingsRow label={tr("AI 伙伴", "AI Partner")}>
             <span className="context-settings-status">{tr("读取中…", "Loading…")}</span>
           </SettingsRow>
         ) : null}
@@ -428,8 +379,7 @@ export function ContextPreferences({
               const visible = isQuickActionVisibleInFlash(qa);
               const typeLabel = formatShortcutAcceptsLabel(qa.acceptsInput);
               const extChip = qa.acceptsInput === "file" ? formatShortcutExtensionsChip(qa.acceptExtensions) : "";
-              const boundAgent = qa.agentId ? agentsById.get(qa.agentId) : undefined;
-              const metaParts = [typeLabel, extChip, boundAgent?.name].filter(Boolean);
+              const metaParts = [typeLabel, extChip].filter(Boolean);
               return (
                 <SettingsRow
                   key={qa.id}

@@ -29,7 +29,7 @@ export function deriveSideChatTitle(rawText: string, fallback = "侧边聊天"):
 }
 
 export interface BuildTaskSideChatPromptBlockInput {
-  parentTask: Pick<BackgroundTask, "id" | "title" | "text" | "status" | "matterPhase" | "workspacePath" | "ownerAgentId">;
+  parentTask: Pick<BackgroundTask, "id" | "title" | "text" | "status" | "matterPhase" | "workspacePath" | "assigneeAgentId">;
   ownerAgentName?: string;
   project?: Pick<TaskProject, "id" | "name" | "defaultCwd"> | null;
   cwd?: string;

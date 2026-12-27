@@ -14,6 +14,7 @@ import type {
   MatterSummary,
   MatterWorkingLedger,
   PartnerCreationAction,
+  PartnerCreationState,
   QuickAction,
   RuntimeProviderRecord,
   ToolRegistryRecord,
@@ -376,7 +377,7 @@ function PartnerCardView({
   const { agents, busyByAgent } = useKeylineMarkdownWorkspace();
   const resolved = resolveAgentRef(agents, card);
   const displayName = resolved?.name || card.name || card.slug || card.agentId || tr("伙伴", "Partner");
-  const displayRole = card.role || resolved?.roleTitle || (resolved ? `@${resolved.slug}` : undefined);
+  const displayRole = card.role || (resolved ? `@${resolved.slug}` : undefined);
   const displaySummary = card.summary || resolved?.description;
   const targetRef = resolved?.id || card.agentId || card.slug || card.name;
   const isBusy = resolved ? (busyByAgent?.[resolved.id] ?? 0) > 0 : false;
@@ -492,8 +493,9 @@ function PartnerCreationCardView({ card }: { card: PartnerCreationSnippetCard })
   const matter = matters.find((item) => item.task.id === card.taskId);
   // Older chat pages can refer to tasks outside the current matter list.
   const task = matter?.task ?? partnerCreation?.referenceTasks?.find((item) => item.id === card.taskId);
-  if (!task?.partnerCreation) return null;
-  if (task.partnerCreation.replyRunId && card.runId !== task.partnerCreation.replyRunId) {
+  const creation = (task as (BackgroundTask & { partnerCreation?: PartnerCreationState }) | undefined)?.partnerCreation;
+  if (!task || !creation) return null;
+  if (creation.replyRunId && card.runId !== creation.replyRunId) {
     return <span className="agent-snippet-done-note">{tr("伙伴名片已更新", "Partner card updated")}</span>;
   }
   // A reference copied into another task or a chat is only a link back to the original.

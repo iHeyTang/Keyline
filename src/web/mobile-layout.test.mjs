@@ -829,13 +829,10 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(meTabSrc, /MobileLegacyChatsSheet/);
   assert.match(profileSheetSrc, /MobileChiefCommandSheet/);
   assert.match(profileSheetSrc, /MobileChiefCommandContent/);
-  assert.match(profileSheetSrc, /向首席发起任务/);
-  assert.match(profileSheetSrc, /专精帮手/);
-  assert.match(profileSheetSrc, /派活/);
-  assert.match(profileSheetSrc, /当前由首席搭档统一处理全部任务，可在电脑端随时添专精帮手。/);
+  assert.match(profileSheetSrc, /工作区伙伴/);
+  assert.match(profileSheetSrc, /发起新任务/);
   assert.match(profileSheetSrc, /归档历史私聊至任务/);
-  assert.doesNotMatch(profileSheetSrc, /设为首席搭档|Set as Chief of Staff/);
-  assert.match(profileSheetSrc, /用 TA 发起任务/);
+  assert.doesNotMatch(profileSheetSrc, /向首席发起任务|专精帮手|用 TA 发起任务|设为首席搭档|Set as Chief of Staff/);
   assert.match(profileSheetSrc, /已绑定外部消息/);
   assert.match(profileSheetSrc, /ExternalPlatformIcon/);
   assert.match(externalPageSrc, /ExternalPlatformIcon/);
@@ -857,9 +854,9 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.doesNotMatch(mobileCss, /@container m-trace-header/, "execution trace summary label must never vanish via narrow container query");
 
   assert.match(partnersSrc, /m-partner-hero/);
-  assert.match(partnersSrc, /m-specialist-grid/);
+  assert.doesNotMatch(partnersSrc, /m-specialist-grid|专精小队/);
   assert.match(partnersSrc, /外部消息/);
-  assert.match(partnersSrc, /首席搭档/);
+  assert.match(partnersSrc, /工作区伙伴/);
   assert.match(partnersSrc, /转为任务/);
   assert.doesNotMatch(partnersSrc, /总管家/);
   assert.doesNotMatch(partnersSrc, /独立对话 \(/);
@@ -946,10 +943,11 @@ test("shared partner-squad & matter-review-learning helpers handle priority tier
   assert.equal(normalizeEngineProviderLabel("codex", providers), "Codex");
   assert.equal(formatAgentEngineSummary(chief, providers), "Claude Code · sonnet-4");
 
-  // Reviewer suggestion priority: 1) alt-engine peer, 2) alt provider, 3) same-engine peer, 4) clean-context owner
+  // Reviewer suggestion priority (Single Partner + Cross-Engine Verify):
+  // 1) alternate available engine provider (crossEngine: true), 2) clean-context workspace partner, 3) fallback provider
   assert.deepEqual(
     selectSuggestedIndependentReviewer([chief, sameEnginePeer, altEnginePeer], chief.id, providers),
-    { kind: "agent", agentId: altEnginePeer.id, providerId: "codex", crossEngine: true, sameAsOwner: false },
+    { kind: "provider", providerId: "codex", crossEngine: true, sameAsOwner: true },
   );
   assert.deepEqual(
     selectSuggestedIndependentReviewer([chief, sameEnginePeer], chief.id, providers),
@@ -957,11 +955,15 @@ test("shared partner-squad & matter-review-learning helpers handle priority tier
   );
   assert.deepEqual(
     selectSuggestedIndependentReviewer([chief, sameEnginePeer], chief.id, [providers[0]]),
-    { kind: "agent", agentId: sameEnginePeer.id, providerId: "claude-code", crossEngine: false, sameAsOwner: false },
+    { kind: "agent", agentId: chief.id, providerId: "claude-code", crossEngine: false, sameAsOwner: true },
   );
   assert.deepEqual(
     selectSuggestedIndependentReviewer([chief], chief.id, [providers[0]]),
     { kind: "agent", agentId: chief.id, providerId: "claude-code", crossEngine: false, sameAsOwner: true },
+  );
+  assert.deepEqual(
+    selectSuggestedIndependentReviewer([], undefined, [{ id: "keyline-ai", name: "Keyline AI", available: true }]),
+    { kind: "provider", providerId: "keyline-ai", crossEngine: false, sameAsOwner: true },
   );
 
   // Review matching priority & ambiguity guard

@@ -2,21 +2,23 @@ import type { AgentProfile, QuickAction, TaskProject } from "../../packages/agen
 
 export type ReuseSource = { orgId: string; agentId?: string; projectId?: string };
 
-/** Resolve a one-time destination without rebinding a shared shortcut to a project. */
+/** Resolve a one-time destination without rebinding a shared shortcut to a space. */
 export function resolveShortcutReuse(action: QuickAction, source: ReuseSource, workspace: {
   activeOrgId?: string | null;
   agents: Pick<AgentProfile, "id" | "name" | "orgId" | "archived">[];
-  projects?: Pick<TaskProject, "id" | "name" | "orgId" | "archived" | "defaultAgentId">[];
+  projects?: Pick<TaskProject, "id" | "name" | "orgId" | "archived">[];
 }) {
   if (workspace.activeOrgId !== source.orgId || action.kind !== "agent_prompt" ||
       (action.projectId && action.projectId !== source.projectId)) return;
   const project = workspace.projects?.find(p => p.id === source.projectId && p.orgId === source.orgId && !p.archived);
   if (source.projectId && !project) return;
-  const agentId = action.agentId ?? source.agentId ?? project?.defaultAgentId;
-  const agent = workspace.agents.find(a => a.id === agentId && a.orgId === source.orgId && !a.archived);
+  const activeOrgAgents = workspace.agents.filter(a => a.orgId === source.orgId && !a.archived);
+  const agent = source.agentId
+    ? activeOrgAgents.find(a => a.id === source.agentId)
+    : activeOrgAgents[0];
   if (!agent) return;
   return {
-    playbook: { ...action, agentId: agent.id, projectId: project?.id },
+    playbook: { ...action, projectId: project?.id },
     destination: { orgId: source.orgId, agent: agent.name, project: project?.name },
     trailingBody: "",
   };

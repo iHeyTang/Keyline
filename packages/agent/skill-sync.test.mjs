@@ -551,6 +551,7 @@ test("AgentStore migrates legacy agent_skill_sources schema inside its startup t
     installed_tree_sha, installed_commit_sha, installed_content_hash, installed_at, bundled_preset
   ) VALUES (?, 'github', ?, ?, 'main', 'skills/legacy', 'tree1', 'commit1', 'hash1', 1700000000000, 1)`)
     .run("legacy-github-skill", "https://github.com/example/repo.git", "example/repo");
+  seedDb.exec("PRAGMA user_version = 31;");
   seedDb.close();
   unregisterSeedDb();
 

@@ -102,6 +102,7 @@ export class ConnectorStore {
         source_kind TEXT NOT NULL,
         trust_scope TEXT NOT NULL,
         external_title TEXT NOT NULL,
+        linked_project_ids_json TEXT NOT NULL DEFAULT '[]',
         metadata_json TEXT NOT NULL DEFAULT '{}',
         last_message_at INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
@@ -263,6 +264,9 @@ export class ConnectorStore {
       sourceKind,
       trustScope,
       externalTitle: String(row.external_title),
+      linkedProjectIds: parseJson<string[]>(row.linked_project_ids_json, []).filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0,
+      ),
       metadata: parseJson<Record<string, unknown>>(row.metadata_json, {}),
       lastMessageAt: Number(row.last_message_at),
       createdAt: Number(row.created_at),
@@ -865,6 +869,55 @@ export class ConnectorStore {
       now,
     );
     return this.findChannelLinkByExternal(input.endpointId, input.externalChatId, threadKey)!;
+  }
+
+  setExternalChannelLinkedProjects(channelId: string, projectIds: string[], now = Date.now()): ExternalChannelLink | undefined {
+    const cleanIds = [...new Set(
+      (Array.isArray(projectIds) ? projectIds : [])
+        .filter((id): id is string => typeof id === "string")
+        .map((id) => id.trim())
+        .filter(Boolean),
+    )].slice(0, 32);
+    this.db.prepare(
+      "UPDATE external_channel_links SET linked_project_ids_json = ?, updated_at = ? WHERE channel_id = ?",
+    ).run(JSON.stringify(cleanIds), now, channelId);
+    const row = this.db.prepare("SELECT * FROM external_channel_links WHERE channel_id = ?").get(channelId) as Record<string, unknown> | undefined;
+    return row ? this.rowToChannelLink(row) : undefined;
+  }
+
+  unlinkProjectFromExternalChannels(projectId: string, now = Date.now()): void {
+    const cleanId = projectId.trim();
+    if (!cleanId) return;
+    const links = this.db.prepare("SELECT id, linked_project_ids_json FROM external_channel_links").all() as Array<{
+      id: string;
+      linked_project_ids_json: string;
+    }>;
+    const updateLink = this.db.prepare(
+      "UPDATE external_channel_links SET linked_project_ids_json = ?, updated_at = ? WHERE id = ?",
+    );
+    for (const row of links) {
+      const current = parseJson<string[]>(row.linked_project_ids_json, []);
+      if (current.includes(cleanId)) {
+        updateLink.run(JSON.stringify(current.filter((id) => id !== cleanId)), now, row.id);
+      }
+    }
+    const bindings = this.db.prepare("SELECT id, scope_json FROM partner_bindings").all() as Array<{
+      id: string;
+      scope_json: string;
+    }>;
+    const updateBinding = this.db.prepare(
+      "UPDATE partner_bindings SET scope_json = ?, updated_at = ? WHERE id = ?",
+    );
+    for (const row of bindings) {
+      const scope = parseJson<Record<string, unknown>>(row.scope_json, {});
+      if (Array.isArray(scope.linkedProjectIds) && scope.linkedProjectIds.includes(cleanId)) {
+        const nextIds = (scope.linkedProjectIds as unknown[]).filter((id) => id !== cleanId);
+        const nextScope = { ...scope };
+        if (nextIds.length > 0) nextScope.linkedProjectIds = nextIds;
+        else delete nextScope.linkedProjectIds;
+        updateBinding.run(JSON.stringify(nextScope), now, row.id);
+      }
+    }
   }
 
   upsertActorAlias(input: {

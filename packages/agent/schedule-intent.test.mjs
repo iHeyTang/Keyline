@@ -18,12 +18,11 @@ function useCase(t,settings={}) {
   t.after(async()=>{await engine.close();store.close();rmSync(dir,{recursive:true,force:true});});
   const orgId=ws.upsertOrganization({name:"示例",activate:true}).id;
   const agent=ws.upsertAgent({orgId,name:"业务伙伴"});
-  const finance=ws.upsertAgent({orgId,name:"财务伙伴"});
   const channel=ws.ensureAgentDirectChannel(agent,Date.now());
   const create=(extras={})=>store.createSchedule({
     requestId:randomUUID(),orgId,title:"门店经营分析",text:"分析门店销售情况",
     startsAt:Date.parse("2030-01-01T09:00:00+08:00"),timeZone:"Asia/Shanghai",cadence:"daily",
-    targetAgentId:agent.id,channelId:channel.id,...settings,...extras,
+    channelId:channel.id,...settings,...extras,
   });
   const schedule=create();
   const reply=(text,task,root,answer="已处理。",status="completed",options={})=>{
@@ -50,11 +49,11 @@ function useCase(t,settings={}) {
   const chat=(text,options={})=>({runId:reply(text,undefined,undefined,"已完成。","completed",options).id});
   const offer=(source,now=Date.now())=>scheduleSuggestion(store,orgId,typeof source==="string"?{taskId:source}:source,now,db);
   const direct=(id,text)=>scheduleDirect(store,orgId,id,text)?.patch;
-  return {store, db, ws, engine, orgId, finance, create, schedule, run, follow, chat, offer, direct};
+  return {store, db, ws, engine, orgId, agent, create, schedule, run, follow, chat, offer, direct};
 }
 
 test("plain management commands address the schedule that actually ran, respecting its time zone",t=>{
-  const {finance,schedule,run,direct,store}=useCase(t);
+  const {schedule,run,direct,store}=useCase(t);
   const root=run();
   for (const [text,patch] of [
     [change,{cadence:"weekdays",time:"08:30"}],
@@ -71,7 +70,6 @@ test("plain management commands address the schedule that actually ran, respecti
     ["改成每周一下午三点半执行",{cadence:"weekly",weekday:1,time:"15:30"}],
     ["改成每周一17:30执行",{cadence:"weekly",weekday:1,time:"17:30"}],
     ["调整为每小时检查一次",{cadence:"hourly"}],
-    ["以后这个报告改成交给财务伙伴处理",{targetAgentId:finance.id}],
     ["以后只列异常数据",{text:schedule.text+"\n只列出异常数据。"}],
     ["以后附上负责人和截止时间",{text:schedule.text+"\n附上负责人和截止时间。"}],
     ["以后没变化就不用提醒我",{onlyNotifyOnChange:true}],
@@ -94,9 +92,8 @@ test("notification, external routing and local analysis are independent changes"
 });
 
 test("unsupported, mixed, temporary and ambiguous requests fall back to a normal message",t=>{
-  const {run,direct,ws,orgId}=useCase(t);
+  const {run,direct}=useCase(t);
   const root=run();
-  ws.upsertAgent({orgId,name:"财务伙伴"});
   for (const text of [
     "只列异常数据","改成只列异常数据","本次改成工作日","以后不要改成每天九点","以后临时改成八点","以后周一和周三发",
     "以后改为周末", "以后改成八点或九点","改成每周五8点、19点","以后每天 25:10","改为每天 15:10 pm","改为每天 09:00",
@@ -182,13 +179,13 @@ test("a local chat needs a unique named schedule in scope and a specific adjustm
 });
 
 test("pending approvals, automatic followups and outside messages are never human correction evidence",async t=>{
-  const {ws,db,run,follow,offer,direct,schedule}=useCase(t);
+  const {ws,db,agent,run,follow,offer,direct,schedule}=useCase(t);
   const root=run();
   await follow(root,change,{options:{externalOrigin:{connector:"external"}}});
   assert.equal(offer(root),undefined);
   await follow(root,change);
   assert.ok(offer(root));
-  const pending=ws.createApproval({channelId:schedule.channelId,agentId:schedule.targetAgentId,
+  const pending=ws.createApproval({channelId:schedule.channelId,agentId:agent.id,
     actionKind:"schedule_write",title:"等待确认",taskId:root,rootTaskId:root});
   assert.equal(offer(root),undefined);
   assert.equal(direct(root,change),undefined);
@@ -244,11 +241,9 @@ test("a moved task or archived channel cannot provide supporting evidence",async
 });
 
 test("informal changes require an unambiguous clock, recipient or notification preference",t=>{
-  const {schedule,store,orgId,ws,finance,run,direct}=useCase(t,{cadence:"weekdays"});
+  const {schedule,store,run,direct}=useCase(t,{cadence:"weekdays"});
   const root=run();
   for (const [text,patch] of [
-    ["后面让财务伙伴来处理吧",{targetAgentId:finance.id}],
-    ["之后交给 @财务伙伴 跟进就好",{targetAgentId:finance.id}],
     ["后面提前十五分钟就好",{shiftMinutes:-15}],
     ["以后推迟二十五分钟发给我就可以了",{shiftMinutes:25}],
     ["提醒时间太早了，改成上午十点吧",{time:"10:00"}],
@@ -256,7 +251,6 @@ test("informal changes require an unambiguous clock, recipient or notification p
     ["之后工作日早八点发给我就行",{time:"08:00"}],
     ["后面只列异常数据就好",{text:schedule.text+"\n只列出异常数据。"}],
   ]) assert.deepEqual(direct(root,text),patch,text);
-  ws.upsertAgent({orgId,name:"财务伙伴来处理"});
   for (const text of [
     "以后让财务伙伴来处理吧","以后让财务伙伴来处理吧，然后发给客户","这次提前十五分钟就好","之后提前三五分钟",
     "后面提前十五分钟就好，再分析一下销量","假设以后提前十五分钟","每天八九点","以后每天早上18点",

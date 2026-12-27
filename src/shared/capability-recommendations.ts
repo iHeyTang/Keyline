@@ -124,9 +124,9 @@ export function recommendCapabilities(request: CapabilityRequest): CapabilityRec
       resources.fileExtensions.includes("." + ext.toLowerCase().replace(/^\./, "")))) return;
     if (hints?.exclude?.some(phrase => contains(query, normalize(phrase)))) return;
     const name = normalize(title);
-    // A role or title may be the only description of a personal capability.
+    // A name or description may be the only descriptor of a capability.
     // "录音转写伙伴" can match "录音转写" without maintaining a domain registry.
-    const names = [name, ...(dest.kind === "agent" ? [dest.agent.roleTitle ?? ""] : [])];
+    const names = [name, ...(dest.kind === "agent" && dest.agent.description ? [normalize(dest.agent.description)] : [])];
     const specialties = names.map(n => n.replace(/(?:专员|顾问|伙伴|工具|助手|助理|专家|套装|\s+(?:partner|assistant|tool|expert))$/i, ""));
     const terms = [...keywords, ...(rules?.keywords ?? []), ...specialties];
     const named = !fromMaterial && !generic.test(name) && contains(query, name);
@@ -170,7 +170,7 @@ export function recommendCapabilities(request: CapabilityRequest): CapabilityRec
   }
   for (const agent of agents) {
     if (agent.archived || agent.id === request.currentAgentId || materials.length > 6) continue;
-    add({ kind: "agent", agent }, agent.id, agent.name, agent.description, [agent.roleTitle ?? ""], undefined, agent.contextRules);
+    add({ kind: "agent", agent }, agent.id, agent.name, agent.description);
   }
   for (const item of fromMaterial ? [] : catalog) {
     if (!item.official || !["tool", "partner", "bundle"].includes(item.kind)) continue;

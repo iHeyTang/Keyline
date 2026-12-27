@@ -161,9 +161,9 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
             <div className="pp-matter-member-name-line">
               <span className="pp-matter-member-name">{member.agent.name}</span>
             </div>
-            {(statusText || member.agent.roleTitle) && (
+            {(statusText || member.agent.description) && (
               <span className="pp-matter-member-sub">
-                {statusText || member.agent.roleTitle}
+                {statusText || member.agent.description}
               </span>
             )}
           </div>
@@ -290,8 +290,8 @@ export const MatterGroupMembersButton = memo(function MatterGroupMembersButton({
                           <div className="pp-matter-member-name-line">
                             <span className="pp-matter-member-name">{peer.name}</span>
                           </div>
-                          {peer.roleTitle && (
-                            <span className="pp-matter-member-sub">{peer.roleTitle}</span>
+                          {peer.description && (
+                            <span className="pp-matter-member-sub">{peer.description}</span>
                           )}
                         </div>
                       </div>

@@ -1,5 +1,4 @@
 import { Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { partnerCreationReply } from "../../../packages/agent/partner-creation-reply.ts";
 import type {
   AgentProfile,
   ApprovalRequest,
@@ -184,10 +183,7 @@ export function MobilePartnerChatStream({
     if (!run) return null;
     const docs = runDocsByRunId?.get(run.id) ?? [];
     const replyText = replyTextByRunId.get(run.id) ?? "";
-    const matters = (runMattersByRunId?.get(run.id) ?? []).filter((m) => !(
-      m.task.partnerCreation
-      && replyText.includes(partnerCreationReply(m.task.id, m.task.partnerCreation.replyRunId))
-    ));
+    const matters = runMattersByRunId?.get(run.id) ?? [];
     const dedupedRunArts = dedupeTurnArtifacts(run.artifacts ?? [], {
       replyText,
       matterDocs: docs,
@@ -727,7 +723,7 @@ export function MobilePartnerChat({
   };
 
   const quickPrompts = [
-    tr("帮我总结一下当前项目的最近进展", "Summarize recent progress on this project"),
+    tr("帮我总结一下当前空间的最近进展", "Summarize recent progress in this space"),
     tr("检查一下有没有待办或风险需要我拍板", "Check if there are any open items or risks for me"),
     tr("起草一份简短的今日进度同步", "Draft a short progress sync for today"),
   ];
@@ -815,7 +811,7 @@ export function MobilePartnerChat({
                   <PartnerAvatar agent={agent} size="lg" />
                   <h3>{target.title}</h3>
                   <p>
-                    {agent?.roleTitle || agent?.description
+                    {agent?.description
                       || tr(
                         "给「{name}」上的伙伴发送消息或照片。",
                         "Send a message or photo to your partner on {name}.",

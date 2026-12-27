@@ -585,7 +585,7 @@ export function CommandPaletteModal({
         id: `agent:${a.id}`,
         group: tr("伙伴", "Partners"),
         title: a.name,
-        subtitle: a.roleTitle || a.description,
+        subtitle: a.description,
         agent: a,
         onSelect: () => onSelectAgent(a.id),
       });

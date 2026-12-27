@@ -477,13 +477,18 @@ export type TaskProjectRow = {
   name: string;
   description: string;
   instructions?: string | null;
+  icon?: string | null;
   wiki_dir?: string | null;
   reference_paths_json?: string | null;
   context_urls_json?: string | null;
   pinned_doc_ids_json?: string | null;
+  context_scope_mode?: string | null;
+  linked_project_ids_json?: string | null;
+  linked_channel_ids_json?: string | null;
+  runtime_provider_id?: string | null;
+  runtime_override_json?: string | null;
   color: string;
   default_cwd: string | null;
-  default_agent_id: string | null;
   archived: number;
   sort_order: number;
   active_matter_count?: number;
@@ -493,15 +498,14 @@ export type TaskProjectRow = {
 };
 
 export type AgentRow = {
-  id: string; org_id?: string | null; slug: string; name: string; role_title?: string | null; reports_to_agent_id?: string | null;
+  id: string; org_id?: string | null; slug: string; name: string;
   description: string; avatar_json: string;
   runtime_provider_id: string; runtime_override_json: string | null; system_prompt: string;
   default_cwd: string | null; workspace_policy: WorkspacePolicy; skill_ids_json: string;
-  extension_ids_json: string; mcp_policy_json: string; context_rules_json?: string | null;
+  extension_ids_json: string; mcp_policy_json: string;
   memory_mode: AgentMemoryMode;
   execution_safety_mode?: ExecutionSafetyMode | null;
-  max_concurrency: number; is_secretary?: number; monthly_budget_usd?: number | null;
-  sort_order?: number | null;
+  max_concurrency: number;
   is_builtin: number; archived: number; created_at: number; updated_at: number;
 };
 
@@ -535,7 +539,9 @@ export type MailboxRow = {
 };
 
 export type ReviewRow = {
-  id: string; task_id: string; round: number; reviewer_agent_id: string; review_run_id: string | null;
+  id: string; task_id: string; round: number;
+  reviewer_runtime_provider_id: string | null; reviewer_model: string | null; reviewer_label: string;
+  review_run_id: string | null;
   verdict: ReviewVerdict; summary: string; issues_json: string; created_at: number; decided_at: number | null;
   acknowledged_action?: string | null;
 };
@@ -603,6 +609,16 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
   const pinnedDocIds = row.pinned_doc_ids_json
     ? parseJson<string[]>(row.pinned_doc_ids_json, []).filter((d) => typeof d === "string" && d.trim().length > 0)
     : [];
+  const linkedProjectIds = row.linked_project_ids_json
+    ? parseJson<string[]>(row.linked_project_ids_json, []).filter((d) => typeof d === "string" && d.trim().length > 0)
+    : [];
+  const linkedChannelIds = row.linked_channel_ids_json
+    ? parseJson<string[]>(row.linked_channel_ids_json, []).filter((d) => typeof d === "string" && d.trim().length > 0)
+    : [];
+  const contextScopeMode = row.context_scope_mode === "linked" ? "linked" : "self";
+  const runtimeOverride = row.runtime_override_json
+    ? parseJson<Record<string, unknown>>(row.runtime_override_json, {})
+    : undefined;
   return {
     id: row.id,
     orgId: row.org_id,
@@ -610,13 +626,18 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
     name: row.name,
     description: row.description,
     ...(row.instructions?.trim() ? { instructions: row.instructions } : {}),
+    icon: row.icon?.trim() || "folder",
     ...(row.wiki_dir?.trim() ? { wikiDir: row.wiki_dir.trim() } : {}),
     ...(referencePaths.length > 0 ? { referencePaths } : {}),
     ...(contextUrls.length > 0 ? { contextUrls } : {}),
     ...(pinnedDocIds.length > 0 ? { pinnedDocIds } : {}),
+    contextScopeMode,
+    ...(linkedProjectIds.length > 0 ? { linkedProjectIds } : {}),
+    ...(linkedChannelIds.length > 0 ? { linkedChannelIds } : {}),
+    ...(row.runtime_provider_id?.trim() ? { runtimeProviderId: row.runtime_provider_id.trim() } : {}),
+    ...(runtimeOverride && Object.keys(runtimeOverride).length > 0 ? { runtimeOverride } : {}),
     color: row.color || "#2563eb",
     ...(row.default_cwd ? { defaultCwd: localRuntimePath(row.default_cwd) } : {}),
-    ...(row.default_agent_id ? { defaultAgentId: row.default_agent_id } : {}),
     archived: Boolean(row.archived),
     sortOrder: Number(row.sort_order ?? 0),
     ...(typeof row.active_matter_count === "number" ? { activeMatterCount: Number(row.active_matter_count) } : {}),
@@ -627,16 +648,11 @@ export function taskProjectFromRow(row: TaskProjectRow): TaskProject {
 }
 
 export function agentFromRow(row: AgentRow): AgentProfile {
-  const contextRules = row.context_rules_json
-    ? normalizeContextRules(parseJson<unknown>(row.context_rules_json, null))
-    : undefined;
   return {
     id: row.id,
     ...(row.org_id ? { orgId: row.org_id } : {}),
     slug: row.slug,
     name: row.name,
-    ...(row.role_title ? { roleTitle: row.role_title } : {}),
-    ...(row.reports_to_agent_id ? { reportsToAgentId: row.reports_to_agent_id } : {}),
     description: row.description,
     avatar: parseJson<AgentAvatar>(row.avatar_json, { icon: "sparkles" }),
     runtimeProviderId: row.runtime_provider_id,
@@ -646,16 +662,12 @@ export function agentFromRow(row: AgentRow): AgentProfile {
     workspacePolicy: row.workspace_policy,
     skillIds: parseJson<string[]>(row.skill_ids_json, []),
     extensionIds: parseJson<string[]>(row.extension_ids_json, []),
-    mcpPolicy: normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(row.mcp_policy_json, {}), Boolean(row.is_secretary)),
-    ...(contextRules ? { contextRules } : {}),
+    mcpPolicy: normalizeMcpPolicy(parseJson<Partial<AgentMcpPolicy>>(row.mcp_policy_json, {}), true),
     memoryMode: row.memory_mode,
     executionSafetyMode: row.execution_safety_mode && SAFETY_MODES.includes(row.execution_safety_mode)
       ? row.execution_safety_mode
       : DEFAULT_EXECUTION_SAFETY_MODE,
     maxConcurrency: row.max_concurrency,
-    ...(row.is_secretary ? { isSecretary: true } : {}),
-    ...(typeof row.monthly_budget_usd === "number" ? { monthlyBudgetUsd: row.monthly_budget_usd } : {}),
-    ...(typeof row.sort_order === "number" ? { sortOrder: row.sort_order } : {}),
     isBuiltin: Boolean(row.is_builtin),
     archived: Boolean(row.archived),
     createdAt: row.created_at,
@@ -719,7 +731,9 @@ export function reviewFromRow(row: ReviewRow): TaskReview {
     id: row.id,
     taskId: row.task_id,
     round: row.round,
-    reviewerAgentId: row.reviewer_agent_id,
+    ...(row.reviewer_runtime_provider_id ? { reviewerRuntimeProviderId: row.reviewer_runtime_provider_id } : {}),
+    ...(row.reviewer_model ? { reviewerModel: row.reviewer_model } : {}),
+    reviewerLabel: row.reviewer_label || "跨引擎复核",
     ...(row.review_run_id ? { reviewRunId: row.review_run_id } : {}),
     verdict: row.verdict,
     summary: row.summary,

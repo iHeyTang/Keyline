@@ -384,7 +384,7 @@ export function buildDeviceCapabilitiesSnapshot(
   const agents = store.workspace.listAgents(false).slice(0, 40).map((ag) => {
     const provider = ag.runtimeProviderId ? providerById.get(ag.runtimeProviderId) : undefined;
     const directChannelId = directChannelByAgentId.get(ag.id);
-    const roleLabel = (ag.roleTitle?.trim() || ag.description?.trim() || "").slice(0, 80);
+    const roleLabel = (ag.description?.trim() || "").slice(0, 80);
     return {
       id: ag.id,
       name: ag.name,

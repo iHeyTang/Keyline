@@ -3642,7 +3642,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                 {subReviews.length > 0 && (
                   <div style={{ display: "flex", flexDirection: "column", gap: 4, margin: "6px 0", fontSize: 11.5 }}>
                     {subReviews.map((rev) => {
-                      const reviewer = agentsById.get(rev.reviewerAgentId);
+                      const reviewerLabel = rev.reviewerLabel ?? rev.reviewerRuntimeProviderId ?? tr("独立复核", "Independent review");
                       const vLabel = rev.verdict === "approved"
                         ? tr("通过", "Approved")
                         : rev.verdict === "changes_requested"
@@ -3665,7 +3665,7 @@ export const MatterXrayView = memo(function MatterXrayView({
                               verdict: vLabel,
                             })}
                           </strong>
-                          {reviewer && <span style={{ color: "var(--muted)" }}> ({reviewer.name})</span>}
+                          {reviewerLabel && <span style={{ color: "var(--muted)" }}> ({reviewerLabel})</span>}
                           {rev.summary && <div style={{ color: "var(--muted)", marginTop: 2 }}>{rev.summary}</div>}
                           {rev.issues?.length > 0 && (
                             <div style={{ color: "var(--muted)", marginTop: 2 }}>

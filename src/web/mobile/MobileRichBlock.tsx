@@ -135,7 +135,7 @@ export default function MobileRichBlock({ kind, source, line = 0, unclosed = fal
               <div>{tr("请在电脑端继续操作", "Continue on your computer")}</div>
             </div>;
           }
-          if (card.type === "partner_creation" && !matters.some(m => m.task.id === card.taskId && m.task.partnerCreation)) {
+          if (card.type === "partner_creation") {
             return <div key={index} className="m-card-note">{tr("请在电脑端查看伙伴名片", "View this partner card on your computer")}</div>;
           }
           return <AgentSnippetBlock key={index} cards={[card]} onOpenLink={onOpenLink} />;
