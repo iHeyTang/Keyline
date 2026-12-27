@@ -115,20 +115,17 @@ function MobileNewTaskComposer({
 
   useEffect(() => {
     if (!autoFocus) return;
-    const id = window.setTimeout(() => {
-      const el = textareaRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      const len = el.value.length;
-      if (len > 0) {
-        try {
-          el.setSelectionRange(len, len);
-        } catch {
-          // ignore on unsupported inputs
-        }
+    const el = textareaRef.current;
+    if (!el || document.activeElement === el) return;
+    el.focus({ preventScroll: true });
+    const len = el.value.length;
+    if (len > 0) {
+      try {
+        el.setSelectionRange(len, len);
+      } catch {
+        // ignore on unsupported inputs
       }
-    }, 120);
-    return () => window.clearTimeout(id);
+    }
   }, [autoFocus]);
 
   useEffect(() => {
@@ -215,13 +212,15 @@ function MobileNewTaskComposer({
   };
 
   return (
-    <form
-      className={`m-compose-form${presentation === "page" ? " is-page" : ""}`}
-      onSubmit={(event) => {
-        event.preventDefault();
-        void handleCreate();
-      }}
-    >
+    <>
+      <input ref={fileRef} type="file" multiple hidden onChange={(event) => { void handleFiles(event); }} />
+      <form
+        className={`m-compose-form${presentation === "page" ? " is-page" : ""}`}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void handleCreate();
+        }}
+      >
       {presentation === "sheet" && (
         <div className="m-compose-head">
           <div className="m-compose-head-left">
@@ -284,6 +283,8 @@ function MobileNewTaskComposer({
           onChange={(event) => edit({ text: event.target.value })}
           onKeyDown={handleKeyDown}
           disabled={submitting}
+          autoFocus={autoFocus}
+          enterKeyHint="send"
           rows={3}
         />
 
@@ -431,7 +432,6 @@ function MobileNewTaskComposer({
 
       <footer className="m-compose-toolbar">
         <div className="m-compose-toolbar-left">
-          <input ref={fileRef} type="file" multiple hidden onChange={(event) => { void handleFiles(event); }} />
           <button
             type="button"
             className={`m-compose-icon-btn${attachments.length > 0 ? " has-badge" : ""}`}
@@ -475,6 +475,7 @@ function MobileNewTaskComposer({
         </button>
       </footer>
     </form>
+    </>
   );
 }
 
