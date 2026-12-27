@@ -659,7 +659,7 @@ export class WorkspaceStore {
         name TEXT NOT NULL,
         description TEXT NOT NULL DEFAULT '',
         instructions TEXT NOT NULL DEFAULT '',
-        icon TEXT NOT NULL DEFAULT 'folder',
+        icon TEXT NOT NULL DEFAULT '',
         color TEXT NOT NULL DEFAULT '#2563eb',
         default_cwd TEXT,
         wiki_dir TEXT,
@@ -1594,9 +1594,11 @@ export class WorkspaceStore {
     const color = typeof input.color === "string" && /^#[0-9a-f]{6}$/i.test(input.color.trim())
       ? input.color.trim()
       : (existing?.color ?? "#2563eb");
-    const icon = typeof input.icon === "string" && input.icon.trim()
-      ? input.icon.trim().slice(0, 32)
-      : (existing?.icon ?? "folder");
+    const rawIcon = typeof input.icon === "string" ? input.icon.trim().slice(0, 32) : undefined;
+    const existingIcon = existing?.icon && existing.icon !== "folder" ? existing.icon : "";
+    const icon = rawIcon !== undefined
+      ? (rawIcon === "folder" ? "" : rawIcon)
+      : existingIcon;
     const defaultCwd = input.defaultCwd !== undefined
       ? assertOptionalPath(input.defaultCwd, "空间默认目录")
       : (existing?.defaultCwd ?? null);

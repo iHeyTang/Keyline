@@ -633,6 +633,7 @@ export interface PartnerSettingsViewProps {
   matterCountByAgent: Record<string, number>;
   probingCli: boolean;
   embedded?: boolean;
+  inSettingsPage?: boolean;
   hideTopHeader?: boolean;
   hideBackButton?: boolean;
   onSectionSelected?: () => void;
@@ -669,6 +670,7 @@ export function PartnerSettingsView({
   matterCountByAgent,
   probingCli,
   embedded = false,
+  inSettingsPage = false,
   hideTopHeader = false,
   hideBackButton = false,
   onSectionSelected,
@@ -3214,6 +3216,77 @@ export function PartnerSettingsView({
       </Modal>
     </>
   );
+
+  if (inSettingsPage) {
+    const allNavItems = settingNavGroups.flatMap((group) => group.items);
+    return (
+      <div className="pp-partner-in-settings">
+        <div className="pp-partner-settings-bar">
+          <div className="pp-partner-settings-bar-head">
+            <div className="pp-partner-settings-bar-id">
+              <PartnerAvatar
+                agent={previewPartnerIdentity}
+                mofliConfig={resolvedDraftMofli}
+                size="sm"
+                dotState={!creating && selectedAgent ? selectedStatus : undefined}
+              />
+              <div className="pp-partner-nav-id-copy">
+                <span className="pp-partner-nav-id-name">
+                  {creating ? (draft.name.trim() || tr("新建伙伴", "New Partner")) : (draft.name.trim() || selectedAgent?.name || tr("我的伙伴", "My Partner"))}
+                </span>
+                <span className="pp-partner-nav-id-sub">
+                  {creating
+                    ? (selectedProvider ? runtimeShortLabel(selectedProvider) : tr("选择执行引擎", "Select a runtime"))
+                    : runtimeShortLabel(selectedProviderLive)}
+                </span>
+              </div>
+            </div>
+            {!creating && selectedAgent && (
+              <div className="pp-partner-settings-bar-actions">
+                <Button variant="glass" size="small" onClick={() => onOpenNewTask(selectedAgent.id)}>
+                  {tr("派发新任务", "New Task")}
+                </Button>
+                <Button variant="text" size="small" onClick={() => onViewPartnerTasks(selectedAgent.id)}>
+                  {selectedMatterCount > 0
+                    ? tr("参与任务 ({count})", "Tasks ({count})", { count: selectedMatterCount })
+                    : tr("参与任务", "Tasks")}
+                </Button>
+              </div>
+            )}
+          </div>
+          <nav className="pp-partner-settings-tabs" role="tablist" aria-label={tr("伙伴配置分页", "Partner configuration sections")}>
+            {allNavItems.map((item) => {
+              const isActive = activeSection === item.id;
+              const badge = navBadges[item.id];
+              const dirty = sectionDirty[item.id];
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  className="pp-partner-settings-tab"
+                  data-active={isActive || undefined}
+                  onClick={() => {
+                    if (ADVANCED_SECTION_IDS.has(item.id)) setAdvancedNavOpen(true);
+                    handleSelectSection(item.id);
+                    onSectionSelected?.();
+                  }}
+                >
+                  <span className="pp-partner-nav-icon">{renderSettingSectionIcon(item.id)}</span>
+                  <span>{item.label}</span>
+                  {dirty && <span className="pp-partner-nav-dirty" title={tr("有未保存更改", "Unsaved changes")} aria-hidden="true" />}
+                  {badge && <span className="pp-partner-nav-badge">{badge}</span>}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+        {stageNode}
+        {modalsNode}
+      </div>
+    );
+  }
 
   if (embedded) {
     return (

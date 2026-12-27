@@ -4,7 +4,7 @@ import { getSettingsGroups, resolveSettingsLocation, searchSettings } from "./se
 
 test("settings navigation keeps every page in one group in both languages", () => {
   const expected = [
-    ["general", "appearance", "shortcuts", "browser"],
+    ["partner", "general", "appearance", "shortcuts", "browser"],
     ["account", "services", "backup"],
     ["runtimes", "usage", "skills", "plugins", "connections"],
     ["context", "notifications", "dynamic-island", "desktop-pet"],
@@ -34,6 +34,7 @@ test("new and previous terms locate settings without changing the interface lang
     ["远程拍板", "notifications", "mobile-approval"], ["桌宠提醒", "notifications", "pet-alerts"],
     ["灵动岛通知", "notifications", "island-alerts"], ["通知权限", "permissions", "permission-notifications"],
     ["安全 沙箱", "security", "sandbox"], ["能力插件", "plugins", undefined],
+    ["伙伴形象", "partner", "appearance"], ["记忆库", "partner", "workspace"], ["人设", "partner", "prompt"],
   ]) {
     for (const locale of ["zh-CN", "en-US"]) {
       const [match] = searchSettings(query, locale);

@@ -569,24 +569,23 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.doesNotMatch(xraySrc, /<select\b/);
   assert.match(xraySrc, /<CapsuleSelect\b/);
 
-  // Clean Top CTA (+ New Task) sits below workspaceSwitcher; Partner Dock (Chief + Helpers) sits below Projects above Footer
+  // Clean Top CTA (+ New Task) sits below workspaceSwitcher; Spaces sit below primary nav;
+  // Partner entry is removed from the sidebar and lives inside Settings -> My Partner.
   const switcherPos = workspaceSrc.indexOf("{workspaceSwitcher}");
   const ctaPos = workspaceSrc.indexOf('className="pp-sidebar-cta-wrap"');
   const primaryNavStart = workspaceSrc.indexOf('<div className="pp-sidebar-nav-primary">');
   const sectionsScrollStart = workspaceSrc.indexOf('<div className="pp-sidebar-sections-scroll">');
   const projectsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-projects"');
-  const specialistsSectionStart = workspaceSrc.indexOf('<div className="pp-sidebar-specialists"');
   assert.ok(
     switcherPos > 0
       && ctaPos > switcherPos
       && primaryNavStart > ctaPos
       && sectionsScrollStart > primaryNavStart
-      && projectsSectionStart > sectionsScrollStart
-      && specialistsSectionStart > projectsSectionStart,
+      && projectsSectionStart > sectionsScrollStart,
   );
   assert.doesNotMatch(workspaceSrc, /pp-chief-crown-wrap|pp-chief-crown-btn|pp-chief-crown-name|pp-chief-crown-legacy-dot|pp-chief-crown-role/);
   assert.doesNotMatch(workspaceSrc, /pp-sidebar-workbench-dock/);
-  assert.match(workspaceSrc, /className="pp-sidebar-specialists" data-tour-target="partners"/);
+  assert.doesNotMatch(workspaceSrc, /pp-sidebar-specialists|pp-partner-dock-btn|pp-partner-dock-stack/);
 
   // Primary Nav keeps 5 flat items (Tasks -> Tools -> Browser -> Automations -> Marketplace);
   // External Messages lives quietly inside Tasks' secondary sidebar footer rather than primary nav.
@@ -599,11 +598,15 @@ test("Top-Level Chief Partner Crown Architecture & Unified Workstation v2 contra
   assert.match(paperclipViewsSrc, /tr\("外部消息",\s*"External"\)/);
   assert.doesNotMatch(workspaceSrc, /pp-partner-tree-item|pp-partner-ext-toggle|pp-ext-switcher|pp-ext-channel-banner/);
   assert.match(workspaceSrc, /<ExternalMessagesReaderBar/);
-  assert.match(workspaceSrc, /className="pp-partner-dock-btn"/);
-  assert.match(workspaceSrc, /className="pp-partner-dock-stack"/);
   assert.doesNotMatch(workspaceSrc, /specialistAgents\.slice\(0,\s*2\)/);
-  assert.match(workspaceSrc, /aria-label=\{tr\("工作区伙伴",\s*"Workspace Partner"\)\}/);
-  assert.match(workspaceSrc, /openPartnerConfig\(chiefAgent\.id,\s*\{\s*initialSection:\s*"general"\s*\}\)/);
+  assert.match(workspaceSrc, /setSettingsPage\("partner",\s*opts\?\.initialSection\)/);
+  assert.match(workspaceSrc, /partnerSettingsNode=\{/);
+  assert.match(workspaceSrc, /inSettingsPage/);
+  assert.match(workspaceSrc, /proj\.icon && proj\.icon !== "📁" && proj\.icon !== "folder"/);
+  assert.match(workspaceSrc, /useStartupAppUpdate\(\)/);
+  assert.match(workspaceSrc, /appUpdate=\{startupAppUpdate\}/);
+  const startupNoticeSrc = readFileSync(new URL("../app/StartupUpdateNotice.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(startupNoticeSrc, /useNotice\("info"\)/);
   assert.doesNotMatch(workspaceSrc, /pp-partner-dock-count|pp-sidebar-specialist-strip|pp-chief-dock-solo-btn|pp-specialist-strip-sep/);
   assert.match(workspaceSrc, /browserOccluded[\s\S]*?chiefPopoverOpen/);
   assert.match(workspaceSrc, /partnerConfigReturnSectionRef/);
