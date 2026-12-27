@@ -1871,7 +1871,7 @@ test("unified workstation v2: MobileNewTaskPage defaults project to auto and lea
   }));
   assert.match(noProjHtml, /data-project-mode="none"[^>]*>不归属项目</);
 
-  // Project picker marks form inert and expands project row
+  // Inline project picker opens cleanly inside composer and marks project button expanded
   const projectPickerHtml = renderToStaticMarkup(h(MobileNewTaskPage, {
     store: makeStore(),
     picker: "project",
@@ -1879,8 +1879,8 @@ test("unified workstation v2: MobileNewTaskPage defaults project to auto and lea
     onBack: () => {},
     onCreated: () => {},
   }));
-  assert.match(projectPickerHtml, /class="m-new-task-form" inert=""/);
-  assert.match(projectPickerHtml, /aria-expanded="true"[^>]*>.*所属项目/s);
+  assert.match(projectPickerHtml, /class="m-compose-tray"/);
+  assert.match(projectPickerHtml, /aria-expanded="true"[^>]*data-project-mode="auto"/);
 });
 
 test("unified workstation v2: MobileMatterThread renders review verdict actions, learning receipts with undo, and quiet parallel collaboration fold", () => {
@@ -2437,30 +2437,26 @@ test("mobile ux hardening: MobilePartnerChat shows promote-to-task for ext:* cha
   assert.match(threadHtml, /按意见修订/);
 });
 
-test("5-slot centered create mobile architecture: Tasks · Inbox · [+] · Devices · Me, MobileChiefCommandContent, on-demand external chip, and MobileExternalChannelsPage", () => {
-  // 1. 5-slot bottom bar (任务 · 待处理 · [ + ] · 设备 · 我的), zero 伙伴 tab
+test("3-slot symmetrical centered create mobile architecture: Tasks · (+) · Me, MobileChiefCommandContent, on-demand external chip, and MobileExternalChannelsPage", () => {
+  // 1. 3-slot bottom bar (任务 · ( + ) · 我的), zero redundant inbox/devices/partners root tabs
   assert.equal(normalizeMobileRootTab("partners"), "tasks");
-  assert.equal(normalizeMobileRootTab("approvals"), "inbox");
+  assert.equal(normalizeMobileRootTab("approvals"), "tasks");
+  assert.equal(normalizeMobileRootTab("inbox"), "tasks");
+  assert.equal(normalizeMobileRootTab("devices"), "tasks");
   const tabBarHtml = renderToStaticMarkup(h(MobileTabBar, {
     activeTab: "tasks",
     onSelectTab: () => {},
     onCreateTask: () => {},
     tasksBadge: 3,
-    inboxBadge: 2,
-    inboxUrgent: true,
-    devicesDot: "live",
+    tasksUrgent: true,
     meAlertDot: true,
   }));
-  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 4, "bottom bar must render 4 route tabs around the centered create button");
-  assert.match(tabBarHtml, /class="m-tab-create-btn"/, "bottom bar must include centered create button");
+  assert.equal(tabBarHtml.match(/class="m-tab-btn/g)?.length, 2, "bottom bar must render 2 symmetrical route tabs around the centered circular create button");
+  assert.match(tabBarHtml, /class="m-tab-create-btn"/, "bottom bar must include centered circular create button");
   assert.match(tabBarHtml, />任务</);
-  assert.match(tabBarHtml, />待处理</);
-  assert.match(tabBarHtml, />设备</);
   assert.match(tabBarHtml, />我的</);
-  assert.doesNotMatch(tabBarHtml, />伙伴</, "partners root tab must be removed from bottom bar");
-  assert.match(tabBarHtml, /m-tab-badge is-warn">3</);
-  assert.match(tabBarHtml, /m-tab-badge is-danger">2</);
-  assert.match(tabBarHtml, /m-tab-dot is-live/);
+  assert.doesNotMatch(tabBarHtml, />待处理<|>设备<|>伙伴</, "redundant inbox/devices/partners root tabs must not appear in bottom bar");
+  assert.match(tabBarHtml, /m-tab-badge is-danger">3</);
   assert.match(tabBarHtml, /m-tab-dot is-warn/);
 
   // 2. MobileTasksTab: ZERO multi-partner squad strip wall; single Chief Mofli crown button in navbar + on-demand external chip

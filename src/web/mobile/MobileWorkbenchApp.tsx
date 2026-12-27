@@ -6,7 +6,6 @@ import type { MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { useTeamDirectory } from "../../panels/use-team-directory.ts";
 import { MobileAppearancePage } from "./MobileAppearancePage.tsx";
 import { MobileExternalChannelsPage } from "./MobileExternalChannelsPage.tsx";
-import { MobileInboxTab } from "./MobileInboxTab.tsx";
 import {
   MobileInstallSheet,
   useMobilePwaInstallGuide,
@@ -14,7 +13,7 @@ import {
 import { MobileDevicesPage } from "./MobileDevicesPage.tsx";
 import { MobileMatterDetail } from "./MobileMatterDetail.tsx";
 import { MobileMeTab } from "./MobileMeTab.tsx";
-import { MobileNewTaskPage } from "./MobileNewTaskPage.tsx";
+import { MobileNewTaskPage, MobileNewTaskSheet } from "./MobileNewTaskPage.tsx";
 import { MobilePartnerChat } from "./MobilePartnerChat.tsx";
 import type { MobileChatTarget } from "./MobilePartnersTab.tsx";
 import {
@@ -25,9 +24,7 @@ import {
 } from "./MobilePrimitives.tsx";
 import { MobileTasksTab } from "./MobileTasksTab.tsx";
 import {
-  buildMobilePartnerRows,
   findChiefOfStaffAgent,
-  isMobileChannelUnread,
   mobileNewTaskDraftSlotId,
   normalizeMobileNewTaskProjectId,
 } from "./mobile-helpers.ts";
@@ -82,33 +79,11 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     () => computeTasksNavBadgeSummary(selectTaskRailMatters(store.matters), []),
     [store.matters],
   );
-  const unreadExternalCount = useMemo(() => {
-    const { externalChannels } = buildMobilePartnerRows({
-      agents: store.agents ?? [],
-      channels: store.channels ?? [],
-      approvals: store.pendingApprovals ?? [],
-      liveRuns: store.liveRuns ?? [],
-      activeAsyncCommands: store.activeAsyncCommands ?? [],
-      activeRunCountsByAgent: store.activeRunCountsByAgent,
-      matters: store.matters ?? [],
-      secretaryAgentId: store.secretaryAgentId,
-      providers: store.providers,
-      legacyMigratableChannelIds: store.legacyMigratableChannelIds,
-    });
-    return externalChannels.filter(ch => isMobileChannelUnread(ch)).length;
-  }, [
-    store.agents,
-    store.channels,
-    store.pendingApprovals,
-    store.liveRuns,
-    store.activeAsyncCommands,
-    store.activeRunCountsByAgent,
-    store.matters,
-    store.secretaryAgentId,
-    store.providers,
-    store.legacyMigratableChannelIds,
-  ]);
-  const inboxBadgeCount = store.pendingApprovals.length + tasksBadge.newReplyCount + unreadExternalCount;
+  const [composeSheet, setComposeSheet] = useState<{
+    projectId?: string;
+    ownerAgentId?: string;
+    deviceId?: string;
+  } | null>(null);
 
   const hasPushedPage = pages.length > 0;
 
@@ -144,8 +119,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       openCardTask({ projectId: normalizedProjectId, agentId: targetAgent.id });
       return;
     }
-    navigation.pushPage({
-      kind: "new-task",
+    setComposeSheet({
       projectId: normalizedProjectId,
       ...(deviceId ? { deviceId } : {}),
     });
@@ -162,9 +136,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       : rawIncomingText;
     const pushSig = `${projectId ?? ""}|${targetAgent?.id ?? ""}|${incomingText}`;
     const now = Date.now();
-    const currentTop = pages[pages.length - 1];
     if (
-      (currentTop?.kind === "new-task" && currentTop.projectId === projectId && !incomingText)
+      (composeSheet && composeSheet.projectId === projectId && !incomingText)
       || (lastNewTaskPushRef.current?.sig === pushSig && now - lastNewTaskPushRef.current.at < 400)
     ) {
       return;
@@ -180,7 +153,7 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
       text: merged?.text ?? draft?.text ?? "",
       lastPrefilledText: merged ? merged.nextLastPrefilledText : draft?.lastPrefilledText,
     });
-    navigation.pushPage({ kind: "new-task", projectId });
+    setComposeSheet({ projectId });
   };
   const openCardLink = (href: string) => {
     const link = agentInternalLink(href);
@@ -226,22 +199,17 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
     navigation.pushPage(page);
   };
   const openTeams = () => handleOpenMePage({ kind: "teams" });
-  const openDevices = () => navigation.selectTab("devices");
+  const openDevices = () => handleOpenMePage({ kind: "devices" });
   // A restored history entry may predate a change in server capabilities.
   const canShare = !!personalFilesPage(store.bridge.meta?.capabilities);
   const serviceTitle = tr("权益与用量", "Benefits & Usage");
   const sharedResourcesTitle = tr("我的共享资源", "My Shared Resources");
-  const tabLabel = {
-    tasks: tr("任务", "Tasks"),
-    inbox: tr("待处理", "Inbox"),
-    devices: tr("设备", "Devices"),
-    me: tr("我的", "Me"),
-  }[activeTab];
+  const tabLabel = activeTab === "me" ? tr("我的", "Me") : tr("任务", "Tasks");
 
   const handleSelectComputer = (id: string) => {
     if (id === computerId) return;
     if (computerId && !hasPushedPage) session.positions.set(JSON.stringify([computerId, activeTab]), window.scrollY);
-    session.tab = activeTab === "me" || activeTab === "devices" ? "tasks" : activeTab;
+    session.tab = activeTab === "me" ? "tasks" : activeTab;
     session.choosingWorkspaceOn = id === ALL_WORKSTATIONS_ID ? "" : id;
     cloudBridge.selectWorkstation(id);
   };
@@ -257,11 +225,8 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
   const meAlertDot =
     store.bridge.wsStatus === "disconnected"
     || store.bridge.wsStatus === "reconnecting";
-  const devicesDot: "live" | "warn" | undefined = store.workstations.length === 0
-    ? undefined
-    : store.onlineWorkstations.length > 0 ? "live" : "warn";
-  const showWorkstationStart = (activeTab === "tasks" || activeTab === "inbox") && !store.hasAnyWorkstation;
-  const showOfflineNotice = (activeTab === "tasks" || activeTab === "inbox")
+  const showWorkstationStart = activeTab === "tasks" && !store.hasAnyWorkstation;
+  const showOfflineNotice = activeTab === "tasks"
     && store.hasAnyWorkstation
     && !store.anyWorkstationOnline;
 
@@ -298,26 +263,6 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
               onOpenChat={handleOpenChat}
               onOpenExternalChannels={handleOpenExternalChannels}
               leading={menu}
-            />
-          )}
-
-          {store.hasAnyWorkstation && activeTab === "inbox" && (
-            <MobileInboxTab
-              leading={menu}
-              store={store}
-              onOpenMatter={handleOpenMatter}
-              onOpenChat={handleOpenChat}
-              onOpenExternalChannels={handleOpenExternalChannels}
-            />
-          )}
-
-          {activeTab === "devices" && (
-            <MobileDevicesPage
-              isRootTab
-              store={store}
-              onSelectComputer={handleSelectComputer}
-              onSelectAllDevices={() => handleSelectComputer(ALL_WORKSTATIONS_ID)}
-              onDispatchToDevice={(deviceId) => openNewTask(undefined, undefined, deviceId)}
             />
           )}
 
@@ -449,13 +394,25 @@ export function MobileWorkbenchApp({ session }: { session: MobileSession }) {
           }}
           onCreateTask={() => openNewTask()}
           canCreateTask={store.hasAnyWorkstation && store.anyWorkstationOnline}
-          tasksBadge={tasksBadge.total}
-          inboxBadge={inboxBadgeCount}
-          inboxUrgent={store.pendingApprovals.length > 0}
-          devicesDot={devicesDot}
+          tasksBadge={Math.max(tasksBadge.total, store.pendingApprovals.length)}
+          tasksUrgent={store.pendingApprovals.length > 0}
           meAlertDot={meAlertDot}
         />
       )}
+
+      {/* Unified Bottom Sheet Task Composer */}
+      <MobileNewTaskSheet
+        open={Boolean(composeSheet)}
+        defaultProjectId={composeSheet?.projectId}
+        defaultOwnerAgentId={composeSheet?.ownerAgentId}
+        defaultDeviceId={composeSheet?.deviceId}
+        store={store}
+        onClose={() => setComposeSheet(null)}
+        onCreated={(taskId) => {
+          setComposeSheet(null);
+          if (taskId) handleOpenMatter(taskId);
+        }}
+      />
 
       {/* PWA Add to Home Screen & 60s Handoff Sheet */}
       <MobileInstallSheet guide={installGuide} onToast={store.showToast} />

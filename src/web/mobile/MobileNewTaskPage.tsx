@@ -1,15 +1,16 @@
-import { useMemo, useRef, useState, type ChangeEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { extractLeadingMentionTokens } from "../../../packages/agent/agent-mention.ts";
 import { deviceDisplayName } from "../../shared/cloud-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import {
   BackChevronIcon,
   CheckIcon,
-  ChevronRightIcon,
+  ChevronDownIcon,
   ComputerIcon,
   MobileBottomSheet,
   MobileNavBar,
   PaperclipIcon,
+  SendArrowIcon,
 } from "./MobilePrimitives.tsx";
 import { useMobileDraft } from "./mobile-draft.ts";
 import {
@@ -20,27 +21,39 @@ import {
 import type { MobileTaskPicker } from "./mobile-navigation.ts";
 import type { MobileWorkspaceStore } from "./mobile-workspace-store.ts";
 
-export function MobileNewTaskPage({
-  defaultProjectId,
-  defaultOwnerAgentId,
-  defaultDeviceId,
-  backLabel,
-  store,
-  picker,
-  onOpenPicker,
-  onBack,
-  onCreated,
-}: {
+interface MobileNewTaskComposerProps {
   defaultProjectId?: string;
   defaultOwnerAgentId?: string;
   defaultDeviceId?: string;
-  backLabel?: string;
   store: MobileWorkspaceStore;
-  picker: MobileTaskPicker | null;
-  onOpenPicker: (picker: MobileTaskPicker) => void;
-  onBack: () => void;
+  picker?: MobileTaskPicker | null;
+  onOpenPicker?: (picker: MobileTaskPicker | null) => void;
+  onClose: () => void;
   onCreated: (taskId: string) => void;
-}) {
+  presentation: "sheet" | "page";
+  autoFocus?: boolean;
+}
+
+function ProjectHashIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" aria-hidden="true">
+      <path d="M6.2 2.8 4.8 13.2M11.2 2.8 9.8 13.2M3 6.2h10.2M2.4 10h10.2" />
+    </svg>
+  );
+}
+
+function MobileNewTaskComposer({
+  defaultProjectId,
+  defaultOwnerAgentId,
+  defaultDeviceId,
+  store,
+  picker: controlledPicker,
+  onOpenPicker,
+  onClose,
+  onCreated,
+  presentation,
+  autoFocus = false,
+}: MobileNewTaskComposerProps) {
   const { tr } = useI18n();
   const workstations = useMemo(
     () => store.workstations ?? (store.bridge?.workstation ? [store.bridge.workstation] : []),
@@ -52,6 +65,21 @@ export function MobileNewTaskPage({
     || workstations[0]?.deviceId
     || "";
   const [selectedDeviceId, setSelectedDeviceId] = useState(initialDeviceId);
+  const [internalPicker, setInternalPicker] = useState<MobileTaskPicker | null>(null);
+
+  useEffect(() => {
+    if (defaultDeviceId) setSelectedDeviceId(defaultDeviceId);
+  }, [defaultDeviceId]);
+
+  const activePicker = controlledPicker !== undefined ? controlledPicker : internalPicker;
+  const setPicker = (next: MobileTaskPicker | null) => {
+    if (onOpenPicker) onOpenPicker(next);
+    if (controlledPicker === undefined) setInternalPicker(next);
+  };
+  const togglePicker = (kind: MobileTaskPicker) => {
+    setPicker(activePicker === kind ? null : kind);
+  };
+
   const targetDevice = useMemo(
     () => workstations.find((d) => d.deviceId === selectedDeviceId) ?? store.defaultDispatchDevice ?? store.bridge?.workstation ?? null,
     [workstations, selectedDeviceId, store.defaultDispatchDevice, store.bridge?.workstation],
@@ -83,6 +111,32 @@ export function MobileNewTaskPage({
   const [uploading, setUploading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    if (!autoFocus) return;
+    const id = window.setTimeout(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus({ preventScroll: true });
+      const len = el.value.length;
+      if (len > 0) {
+        try {
+          el.setSelectionRange(len, len);
+        } catch {
+          // ignore on unsupported inputs
+        }
+      }
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, [autoFocus]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 92), 210)}px`;
+  }, [text]);
 
   const effectiveProjectId = activeProjects.length === 0
     ? ""
@@ -95,16 +149,16 @@ export function MobileNewTaskPage({
     ? activeProjects.find((item) => item.id === effectiveProjectId)
     : undefined;
 
-  const title = tr("新建任务", "New Task");
   const targetDeviceName = targetDevice ? deviceDisplayName(targetDevice) : store.workstationName;
   const targetDeviceOnline = Boolean(targetDevice?.online);
-  const projectLabel = tr("所属项目", "Project");
   const autoProjectShortLabel = tr("智能归属", "Auto-assign");
   const autoProjectLabel = tr("智能归属（自动识别）", "Auto-assign Project");
   const noProjectLabel = tr("不归属项目", "No Project");
   const resolvedProjectValue = effectiveProjectId === "auto"
     ? autoProjectShortLabel
     : (project?.name ?? noProjectLabel);
+
+  const canSend = Boolean(targetDevice && targetDeviceOnline && text.trim() && !submitting && !uploading);
 
   const handleFiles = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = event.target.files;
@@ -126,7 +180,7 @@ export function MobileNewTaskPage({
 
   const handleCreate = async () => {
     const cleanText = text.trim();
-    if (!targetDevice || !cleanText || submitting || uploading) return;
+    if (!targetDevice || !targetDeviceOnline || !cleanText || submitting || uploading) return;
     setSubmitting(true);
     try {
       const targetProjectId = effectiveProjectId === "auto"
@@ -153,11 +207,342 @@ export function MobileNewTaskPage({
     }
   };
 
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && canSend) {
+      event.preventDefault();
+      void handleCreate();
+    }
+  };
+
+  return (
+    <form
+      className={`m-compose-form${presentation === "page" ? " is-page" : ""}`}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void handleCreate();
+      }}
+    >
+      {presentation === "sheet" && (
+        <div className="m-compose-head">
+          <div className="m-compose-head-left">
+            {workstations.length > 1 && targetDevice ? (
+              <button
+                type="button"
+                className={`m-compose-target-pill${activePicker === "device" ? " is-open" : ""}`}
+                aria-haspopup="listbox"
+                aria-expanded={activePicker === "device"}
+                disabled={submitting}
+                onClick={() => togglePicker("device")}
+              >
+                <i className={targetDeviceOnline ? "m-live-dot" : "m-live-dot is-off"} />
+                <span className="m-compose-target-name">{targetDeviceName}</span>
+                <ChevronDownIcon />
+              </button>
+            ) : (
+              <span className="m-compose-target-pill is-static">
+                <i className={targetDeviceOnline ? "m-live-dot" : "m-live-dot is-off"} />
+                <span className="m-compose-target-name">{targetDeviceName || tr("新建任务", "New Task")}</span>
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="m-sheet-close"
+            aria-label={tr("关闭", "Close")}
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {presentation === "page" && workstations.length > 1 && targetDevice && (
+        <div className="m-compose-page-target">
+          <button
+            type="button"
+            className={`m-compose-target-pill${activePicker === "device" ? " is-open" : ""}`}
+            aria-haspopup="listbox"
+            aria-expanded={activePicker === "device"}
+            disabled={submitting}
+            onClick={() => togglePicker("device")}
+          >
+            <i className={targetDeviceOnline ? "m-live-dot" : "m-live-dot is-off"} />
+            <span className="m-compose-target-name">{targetDeviceName}</span>
+            <ChevronDownIcon />
+          </button>
+        </div>
+      )}
+
+      <div className="m-compose-body">
+        <textarea
+          ref={textareaRef}
+          id="m-new-task-text"
+          className="m-compose-textarea"
+          aria-label={tr("任务描述", "Task Description")}
+          placeholder={tr("说说想推进什么任务…（输入 @ 可点名伙伴）", "What would you like to get done? (@ to mention)")}
+          value={text}
+          onChange={(event) => edit({ text: event.target.value })}
+          onKeyDown={handleKeyDown}
+          disabled={submitting}
+          rows={3}
+        />
+
+        {attachments.length > 0 && (
+          <div className="m-compose-attachments">
+            {attachments.map((attachment) => (
+              <span key={attachment.stagedAttachmentId} className="m-composer-att-chip">
+                <span>{attachment.name}</span>
+                <button
+                  type="button"
+                  className="m-composer-att-remove"
+                  aria-label={tr("移除 {name}", "Remove {name}", { name: attachment.name })}
+                  disabled={submitting}
+                  onClick={() => setAttachments((previous) => previous.filter(
+                    (item) => item.stagedAttachmentId !== attachment.stagedAttachmentId,
+                  ))}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
+        {targetDevice && !targetDeviceOnline && (
+          <div className="m-compose-offline-hint" role="status">
+            {workstations.length > 1
+              ? tr("「{name}」当前离线，请切换一台在线电脑", "{name} is offline. Switch to an online computer.", { name: targetDeviceName })
+              : tr("「{name}」当前离线，打开桌面端 Keyline 后即可派发", "{name} is offline. Open Keyline Desktop to dispatch.", { name: targetDeviceName })}
+          </div>
+        )}
+      </div>
+
+      {activePicker === "device" && (
+        <div className="m-compose-tray" role="listbox" aria-label={tr("选择执行电脑", "Choose Target Computer")}>
+          <div className="m-compose-tray-head">
+            <span>{tr("执行电脑", "Target Computer")}</span>
+            <button type="button" className="m-compose-tray-done" onClick={() => setPicker(null)}>
+              {tr("收起", "Done")}
+            </button>
+          </div>
+          <div className="m-compose-tray-list">
+            {workstations.map((computer) => {
+              const selected = computer.deviceId === targetDevice?.deviceId;
+              const summary = store.deviceSummaries?.[computer.deviceId];
+              return (
+                <button
+                  key={computer.deviceId}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`m-compose-tray-row${selected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    if (computer.deviceId !== targetDevice?.deviceId) {
+                      setSelectedDeviceId(computer.deviceId);
+                      store.setPreferredDispatchDevice?.(computer.deviceId);
+                      setAttachments(() => []);
+                    }
+                    setPicker(null);
+                  }}
+                >
+                  <ComputerIcon />
+                  <span className="m-compose-tray-copy">
+                    <strong>{deviceDisplayName(computer)}</strong>
+                    <span>
+                      <i className={computer.online ? "m-live-dot" : "m-live-dot is-off"} />
+                      {computer.online ? tr("在线", "Online") : tr("离线", "Offline")}
+                      {computer.online && summary && summary.runningCount > 0 && tr(" · {n} 进行中", " · {n} running", { n: summary.runningCount })}
+                    </span>
+                  </span>
+                  {selected && <CheckIcon />}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {activePicker === "project" && activeProjects.length > 0 && (
+        <div className="m-compose-tray" role="listbox" aria-label={tr("选择所属项目", "Choose a Project")}>
+          <div className="m-compose-tray-head">
+            <span>{tr("所属项目", "Project")}</span>
+            <button type="button" className="m-compose-tray-done" onClick={() => setPicker(null)}>
+              {tr("收起", "Done")}
+            </button>
+          </div>
+          <div className="m-compose-tray-list">
+            <button
+              type="button"
+              role="option"
+              aria-selected={effectiveProjectId === "auto"}
+              className={`m-compose-tray-row${effectiveProjectId === "auto" ? " is-selected" : ""}`}
+              onClick={() => {
+                edit({ projectId: "auto" });
+                setPicker(null);
+              }}
+            >
+              <span className="m-compose-tray-copy">
+                <strong>{autoProjectLabel}</strong>
+                <span>{tr("自动识别并归属到匹配项目", "Auto-match a project from your task")}</span>
+              </span>
+              {effectiveProjectId === "auto" && <CheckIcon />}
+            </button>
+            {activeProjects.map((item) => {
+              const selected = effectiveProjectId === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={selected}
+                  className={`m-compose-tray-row${selected ? " is-selected" : ""}`}
+                  onClick={() => {
+                    edit({ projectId: item.id });
+                    setPicker(null);
+                  }}
+                >
+                  <span className="m-compose-tray-copy">
+                    <strong>{item.name}</strong>
+                    {item.description && <span>{item.description}</span>}
+                  </span>
+                  {selected && <CheckIcon />}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              role="option"
+              aria-selected={effectiveProjectId === ""}
+              className={`m-compose-tray-row${effectiveProjectId === "" ? " is-selected" : ""}`}
+              onClick={() => {
+                edit({ projectId: "" });
+                setPicker(null);
+              }}
+            >
+              <span className="m-compose-tray-copy">
+                <strong>{noProjectLabel}</strong>
+                <span>{tr("作为独立通用任务，不绑定项目", "Keep as a standalone general task")}</span>
+              </span>
+              {effectiveProjectId === "" && <CheckIcon />}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <footer className="m-compose-toolbar">
+        <div className="m-compose-toolbar-left">
+          <input ref={fileRef} type="file" multiple hidden onChange={(event) => { void handleFiles(event); }} />
+          <button
+            type="button"
+            className={`m-compose-icon-btn${attachments.length > 0 ? " has-badge" : ""}`}
+            aria-label={tr("添加附件", "Add File")}
+            disabled={uploading || submitting || !targetDeviceOnline}
+            onClick={() => fileRef.current?.click()}
+          >
+            {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
+            {attachments.length > 0 && <span className="m-compose-att-count">{attachments.length}</span>}
+          </button>
+
+          {activeProjects.length > 0 && (
+            <button
+              type="button"
+              className={`m-compose-project-pill${activePicker === "project" ? " is-open" : ""}${effectiveProjectId && effectiveProjectId !== "auto" ? " is-specific" : ""}`}
+              aria-haspopup="listbox"
+              aria-expanded={activePicker === "project"}
+              data-project-mode={effectiveProjectId || "none"}
+              disabled={submitting}
+              onClick={() => togglePicker("project")}
+            >
+              <ProjectHashIcon />
+              <span data-project-mode={effectiveProjectId || "none"}>{resolvedProjectValue}</span>
+              <ChevronDownIcon />
+            </button>
+          )}
+        </div>
+
+        <button
+          type="submit"
+          className="m-compose-send-btn"
+          aria-label={
+            targetDeviceOnline
+              ? tr("派发给「{name}」", "Dispatch to {name}", { name: targetDeviceName })
+              : tr("「{name}」当前离线", "{name} is offline", { name: targetDeviceName })
+          }
+          disabled={!canSend}
+          aria-busy={submitting}
+        >
+          {submitting ? <span className="m-spinner is-sm" /> : <SendArrowIcon />}
+        </button>
+      </footer>
+    </form>
+  );
+}
+
+export function MobileNewTaskSheet({
+  open,
+  defaultProjectId,
+  defaultOwnerAgentId,
+  defaultDeviceId,
+  store,
+  onClose,
+  onCreated,
+}: {
+  open: boolean;
+  defaultProjectId?: string;
+  defaultOwnerAgentId?: string;
+  defaultDeviceId?: string;
+  store: MobileWorkspaceStore;
+  onClose: () => void;
+  onCreated: (taskId: string) => void;
+}) {
+  return (
+    <MobileBottomSheet
+      open={open}
+      panelClassName="m-compose-sheet"
+      onClose={onClose}
+    >
+      <MobileNewTaskComposer
+        key={`${defaultProjectId ?? ""}:${defaultOwnerAgentId ?? ""}:${defaultDeviceId ?? ""}`}
+        defaultProjectId={defaultProjectId}
+        defaultOwnerAgentId={defaultOwnerAgentId}
+        defaultDeviceId={defaultDeviceId}
+        store={store}
+        onClose={onClose}
+        onCreated={onCreated}
+        presentation="sheet"
+        autoFocus={open}
+      />
+    </MobileBottomSheet>
+  );
+}
+
+export function MobileNewTaskPage({
+  defaultProjectId,
+  defaultOwnerAgentId,
+  defaultDeviceId,
+  backLabel,
+  store,
+  picker,
+  onOpenPicker,
+  onBack,
+  onCreated,
+}: {
+  defaultProjectId?: string;
+  defaultOwnerAgentId?: string;
+  defaultDeviceId?: string;
+  backLabel?: string;
+  store: MobileWorkspaceStore;
+  picker: MobileTaskPicker | null;
+  onOpenPicker: (picker: MobileTaskPicker) => void;
+  onBack: () => void;
+  onCreated: (taskId: string) => void;
+}) {
+  const { tr } = useI18n();
+  const title = tr("新建任务", "New Task");
   return (
     <section className="m-pushed-page" aria-label={title}>
       <MobileNavBar
         title={title}
-        subtitle={targetDeviceName}
         left={
           <button type="button" className="m-nav-back-btn" onClick={onBack}>
             <BackChevronIcon />
@@ -165,212 +550,20 @@ export function MobileNewTaskPage({
           </button>
         }
       />
-      <form
-        className="m-new-task-form"
-        inert={picker !== null}
-        onSubmit={(event) => {
-          event.preventDefault();
-          void handleCreate();
+      <MobileNewTaskComposer
+        defaultProjectId={defaultProjectId}
+        defaultOwnerAgentId={defaultOwnerAgentId}
+        defaultDeviceId={defaultDeviceId}
+        store={store}
+        picker={picker}
+        onOpenPicker={(next) => {
+          if (next) onOpenPicker(next);
+          else onBack();
         }}
-      >
-        <div className="m-scroll">
-          <div className="m-scroll-pad">
-            <div className="m-field">
-              <label className="m-field-label" htmlFor="m-new-task-text">
-                {tr("任务描述", "Task Description")}
-              </label>
-              <textarea
-                id="m-new-task-text"
-                className="m-textarea"
-                placeholder={tr("描述要完成的目标和要求，输入 @ 可点名伙伴", "Describe the goal and requirements, or @mention a partner")}
-                value={text}
-                onChange={(event) => edit({ text: event.target.value })}
-                disabled={submitting}
-              />
-            </div>
-
-            {(workstations.length > 1 || activeProjects.length > 0) && (
-              <div className="m-list-group">
-                {workstations.length > 1 && targetDevice && (
-                  <button
-                    type="button"
-                    className="m-list-cell"
-                    aria-haspopup="dialog"
-                    aria-expanded={picker === "device"}
-                    disabled={submitting}
-                    onClick={() => onOpenPicker("device")}
-                  >
-                    <span className="m-cell-body">
-                      <span className="m-cell-title">{tr("执行电脑", "Target Computer")}</span>
-                    </span>
-                    <span className="m-cell-value">
-                      <i className={targetDeviceOnline ? "m-live-dot" : "m-live-dot is-off"} style={{ marginRight: 6 }} />
-                      {targetDeviceName}
-                    </span>
-                    <ChevronRightIcon />
-                  </button>
-                )}
-                {activeProjects.length > 0 && (
-                  <button
-                    type="button"
-                    className="m-list-cell"
-                    aria-haspopup="dialog"
-                    aria-expanded={picker === "project"}
-                    disabled={submitting}
-                    onClick={() => onOpenPicker("project")}
-                  >
-                    <span className="m-cell-body">
-                      <span className="m-cell-title">{projectLabel}</span>
-                    </span>
-                    <span className="m-cell-value" data-project-mode={effectiveProjectId || "none"}>
-                      {resolvedProjectValue}
-                    </span>
-                    <ChevronRightIcon />
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="m-new-task-attachments">
-              <input ref={fileRef} type="file" multiple hidden onChange={(event) => { void handleFiles(event); }} />
-              <button
-                type="button"
-                className="m-btn m-btn-secondary m-btn-sm"
-                disabled={uploading || submitting || !targetDeviceOnline}
-                onClick={() => fileRef.current?.click()}
-              >
-                {uploading ? <span className="m-spinner is-sm" /> : <PaperclipIcon />}
-                <span>{tr("添加附件", "Add File")}</span>
-              </button>
-              {attachments.map((attachment) => (
-                <span key={attachment.stagedAttachmentId} className="m-composer-att-chip">
-                  <span>{attachment.name}</span>
-                  <button
-                    type="button"
-                    className="m-composer-att-remove"
-                    aria-label={tr("移除 {name}", "Remove {name}", { name: attachment.name })}
-                    disabled={submitting}
-                    onClick={() => setAttachments((previous) => previous.filter(
-                      (item) => item.stagedAttachmentId !== attachment.stagedAttachmentId,
-                    ))}
-                  >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
-        <footer className="m-new-task-footer">
-          <button
-            type="submit"
-            className="m-btn m-btn-primary m-btn-block"
-            disabled={!targetDevice || !targetDeviceOnline || !text.trim() || submitting || uploading}
-            aria-busy={submitting}
-          >
-            {submitting && <span className="m-spinner is-sm" />}
-            {targetDeviceOnline
-              ? workstations.length > 1
-                ? tr("派发给「{name}」", "Dispatch to {name}", { name: targetDeviceName })
-                : tr("创建并派发", "Create & Dispatch")
-              : tr("「{name}」当前离线", "{name} is offline", { name: targetDeviceName })}
-          </button>
-        </footer>
-      </form>
-
-      <MobileBottomSheet open={picker === "device"} title={tr("选择执行电脑", "Choose Target Computer")} onClose={onBack}>
-        <div className="m-computers">
-          {workstations.map((computer) => {
-            const selected = computer.deviceId === targetDevice?.deviceId;
-            const summary = store.deviceSummaries?.[computer.deviceId];
-            return (
-              <button
-                key={computer.deviceId}
-                type="button"
-                className="m-computer-row"
-                aria-pressed={selected}
-                onClick={() => {
-                  setSelectedDeviceId(computer.deviceId);
-                  store.setPreferredDispatchDevice(computer.deviceId);
-                  setAttachments(() => []);
-                  onBack();
-                }}
-              >
-                <ComputerIcon />
-                <span className="m-computer-copy">
-                  <strong>{deviceDisplayName(computer)}</strong>
-                  <span>
-                    <i className={computer.online ? "m-live-dot" : "m-live-dot is-off"} />
-                    {computer.online ? tr("在线", "Online") : tr("离线", "Offline")}
-                    {computer.online && summary && summary.runningCount > 0 && tr(" · {n} 进行中", " · {n} running", { n: summary.runningCount })}
-                  </span>
-                </span>
-                {selected && <CheckIcon />}
-              </button>
-            );
-          })}
-        </div>
-      </MobileBottomSheet>
-
-      <MobileBottomSheet open={picker === "project"} title={tr("选择所属项目", "Choose a Project")} onClose={onBack}>
-        <div className="m-list-group">
-          <button
-            type="button"
-            className="m-list-cell"
-            aria-pressed={effectiveProjectId === "auto"}
-            onClick={() => {
-              edit({ projectId: "auto" });
-              onBack();
-            }}
-          >
-            <span className="m-cell-body">
-              <span className="m-cell-title">{autoProjectLabel}</span>
-              <span className="m-cell-sub">
-                {tr("根据任务内容自动识别并归属到匹配项目", "Automatically match a project from your task")}
-              </span>
-            </span>
-            {effectiveProjectId === "auto" && <CheckIcon />}
-          </button>
-          {activeProjects.map((item) => {
-            const selected = effectiveProjectId === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                className="m-list-cell"
-                aria-pressed={selected}
-                onClick={() => {
-                  edit({ projectId: item.id });
-                  onBack();
-                }}
-              >
-                <span className="m-cell-body">
-                  <span className="m-cell-title">{item.name}</span>
-                  {item.description && <span className="m-cell-sub">{item.description}</span>}
-                </span>
-                {selected && <CheckIcon />}
-              </button>
-            );
-          })}
-          <button
-            type="button"
-            className="m-list-cell"
-            aria-pressed={effectiveProjectId === ""}
-            onClick={() => {
-              edit({ projectId: "" });
-              onBack();
-            }}
-          >
-            <span className="m-cell-body">
-              <span className="m-cell-title">{noProjectLabel}</span>
-              <span className="m-cell-sub">
-                {tr("作为独立通用任务，不绑定到具体项目", "Keep as a standalone general task")}
-              </span>
-            </span>
-            {effectiveProjectId === "" && <CheckIcon />}
-          </button>
-        </div>
-      </MobileBottomSheet>
+        onClose={onBack}
+        onCreated={onCreated}
+        presentation="page"
+      />
     </section>
   );
 }

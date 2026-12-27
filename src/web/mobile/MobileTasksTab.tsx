@@ -1,12 +1,18 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
-import type { DeviceScopedMatter } from "../../shared/device-bundle-cache.ts";
+import type { DeviceScopedApproval, DeviceScopedMatter } from "../../shared/device-bundle-cache.ts";
 import { TaskProjectHeading, TaskProjectLabel } from "../../panels/TaskProjectLabel.tsx";
-import { countPendingChatApprovalsByChannel } from "../../shared/approval-presentation.ts";
+import {
+  APPROVAL_ACTION_KIND_LABELS,
+  countPendingChatApprovalsByChannel,
+  extractApprovalDetailSummary,
+  formatApprovalDisplayTitle,
+} from "../../shared/approval-presentation.ts";
 import { useI18n } from "../../shared/i18n.ts";
 import { WorkspaceLoading } from "../../shared/WorkspaceLoading.tsx";
 import { resolveMatterSidebarStatus } from "../../shared/matter-disposition.ts";
 import { matterAttention, pendingByMatter, type MatterAttentionTarget } from "../../shared/matter-attention.ts";
 import { MatterStatusGlyph } from "../../shared/MatterStatusGlyph.tsx";
+import { MobileApprovalCard } from "./MobileApprovalCard.tsx";
 import {
   buildMobilePartnerRows,
   filterMobileMatters,
@@ -69,6 +75,8 @@ export function MobileTasksTab({
   const [query, setQuery] = useState("");
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   const [automatedSheetOpen, setAutomatedSheetOpen] = useState(false);
+  const [approvalSheetOpen, setApprovalSheetOpen] = useState(false);
+  const [selectedApprovalId, setSelectedApprovalId] = useState<string | null>(null);
 
   const activeProjects = useMemo(
     () => (store.projects ?? []).filter((p) => !p.archived),
@@ -132,8 +140,18 @@ export function MobileTasksTab({
     [store.matters, filter, projectFilter, query, store.agentsById, pendingApprovalsByMatter],
   );
 
+  const pendingApprovals = store.pendingApprovals ?? [];
+  const activeApproval = useMemo(() => {
+    if (!approvalSheetOpen || pendingApprovals.length === 0) return null;
+    if (selectedApprovalId) {
+      return pendingApprovals.find((a) => a.id === selectedApprovalId) ?? pendingApprovals[0] ?? null;
+    }
+    return pendingApprovals.length === 1 ? pendingApprovals[0] ?? null : null;
+  }, [approvalSheetOpen, pendingApprovals, selectedApprovalId]);
+
   const anySheetOpen = projectSheetOpen
-    || (automatedSheetOpen && automatedItems.length > 0);
+    || (automatedSheetOpen && automatedItems.length > 0)
+    || (approvalSheetOpen && pendingApprovals.length > 0);
 
   const filterChips: Array<{ id: MobileTaskFilter; label: string; count: number }> = [
     { id: "all", label: tr("全部", "All"), count: counts.all },
@@ -328,6 +346,35 @@ export function MobileTasksTab({
           )}
         </div>
 
+        {pendingApprovals.length > 0 && (
+          <div className="m-approval-pin-wrap">
+            <button
+              type="button"
+              className="m-approval-pin"
+              aria-haspopup="dialog"
+              aria-expanded={approvalSheetOpen}
+              onClick={() => {
+                setSelectedApprovalId(pendingApprovals.length === 1 ? pendingApprovals[0]!.id : null);
+                setApprovalSheetOpen(true);
+              }}
+            >
+              <span className="m-approval-pin-dot" aria-hidden="true" />
+              <span className="m-approval-pin-copy">
+                <strong className="m-approval-pin-title">
+                  {tr("{n} 项待审批", "{n} Pending Approval", { n: pendingApprovals.length })}
+                </strong>
+                <span className="m-approval-pin-sub">
+                  {formatApprovalDisplayTitle(pendingApprovals[0]!)}
+                </span>
+              </span>
+              <span className="m-approval-pin-cta">
+                {tr("处理", "Review")}
+                <ChevronRightIcon />
+              </span>
+            </button>
+          </div>
+        )}
+
       {store.loading ? (
         <WorkspaceLoading label={tr("正在读取任务", "Loading tasks")} />
       ) : items.length === 0 && automatedItems.length === 0 ? (
@@ -355,11 +402,23 @@ export function MobileTasksTab({
               {tr("清空筛选", "Clear filters")}
             </button>
           ) : (
-            <p>
-              {store.workstationOnline
-                ? tr("点击底部「+」新建任务。", "Tap + below to create a task.")
-                : tr("电脑上线后可新建并执行任务。", "Connect a computer to create and run tasks.")}
-            </p>
+            <>
+              <p>
+                {store.workstationOnline
+                  ? tr("点击底部「+」或下方按钮发起新任务。", "Tap + below to create a task.")
+                  : tr("电脑上线后可新建并执行任务。", "Connect a computer to create and run tasks.")}
+              </p>
+              {store.workstationOnline && (
+                <button
+                  type="button"
+                  className="m-btn m-btn-primary m-btn-sm"
+                  onClick={() => onOpenNewTask(normalizeMobileNewTaskProjectId(projectFilter))}
+                >
+                  <PlusIcon />
+                  <span>{tr("新建任务", "New Task")}</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       ) : (
@@ -405,6 +464,80 @@ export function MobileTasksTab({
         </>
       )}
       </div>
+
+      <MobileBottomSheet
+        open={approvalSheetOpen && pendingApprovals.length > 0}
+        tall
+        title={activeApproval
+          ? tr("审批详情", "Approval Details")
+          : tr("待审批（{n}）", "Pending Approvals ({n})", { n: pendingApprovals.length })}
+        onClose={() => {
+          setApprovalSheetOpen(false);
+          setSelectedApprovalId(null);
+        }}
+      >
+        {activeApproval ? (
+          <>
+            {pendingApprovals.length > 1 && (
+              <button
+                type="button"
+                className="m-approval-sheet-back"
+                onClick={() => setSelectedApprovalId(null)}
+              >
+                {tr("← 返回全部待审批（{n}）", "← All pending approvals ({n})", { n: pendingApprovals.length })}
+              </button>
+            )}
+            <MobileApprovalCard
+              key={activeApproval.id}
+              approval={activeApproval}
+              store={store}
+              inSheet
+              onOpenMatter={(taskId) => {
+                setApprovalSheetOpen(false);
+                setSelectedApprovalId(null);
+                onOpenMatter(taskId);
+              }}
+              onResolved={() => {
+                setSelectedApprovalId(null);
+                if (pendingApprovals.length <= 1) setApprovalSheetOpen(false);
+              }}
+            />
+          </>
+        ) : (
+          <div className="m-flat-list m-auto-fold-list">
+            {pendingApprovals.map((ap: DeviceScopedApproval) => {
+              const detail = extractApprovalDetailSummary(ap);
+              const title = formatApprovalDisplayTitle(ap);
+              const kindLabel = APPROVAL_ACTION_KIND_LABELS[ap.actionKind] ?? ap.actionKind;
+              const isSecret = ap.actionKind === "secret_input";
+              const preview = mobileCardSummary(ap.summary || detail.instantSummary || detail.reason || "") || detail.command || "";
+              return (
+                <button
+                  key={`${ap.sourceDeviceId ?? ""}:${ap.id}`}
+                  type="button"
+                  className="m-flat-row is-approval"
+                  onClick={() => setSelectedApprovalId(ap.id)}
+                >
+                  <div className="m-cell-body">
+                    <div className="m-cell-top">
+                      <span className="m-cell-title">{title}</span>
+                      <span className="m-cell-time">{formatMobileTime(ap.createdAt)}</span>
+                    </div>
+                    {preview && <div className="m-cell-sub m-approval-row-preview">{preview}</div>}
+                    <div className="m-approval-row-meta">
+                      <span className={`m-pill ${isSecret ? "is-danger" : "is-warn"}`}>{kindLabel}</span>
+                      {showDeviceTag && ap.sourceDeviceName && (
+                        <span className="m-task-device-tag">{ap.sourceDeviceName}</span>
+                      )}
+                    </div>
+                  </div>
+                  <ChevronRightIcon />
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </MobileBottomSheet>
 
       <MobileBottomSheet
         open={automatedSheetOpen && automatedItems.length > 0}
