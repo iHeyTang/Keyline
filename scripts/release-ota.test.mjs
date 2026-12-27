@@ -99,6 +99,16 @@ test("releaseOta enforces mode, clean checkout, L1 gate, key match, strips priva
     /scripts\/prepare-runtime\.mjs/,
   );
 
+  // 3c. Rejects OTA version <= native baseline tag (would be ignored by installed desktop clients) and invalid non-3-part semver
+  await assert.rejects(
+    releaseOta(["--publish", "--base", "v0.4.6", "--version", "0.4.6"], baseOpts),
+    /strictly greater than native baseline v0\.4\.6[\s\S]*--version 0\.4\.7/,
+  );
+  await assert.rejects(
+    releaseOta(["--publish", "--base", "v0.4.6", "--version", "0.4.6.1"], baseOpts),
+    /strict 3-part semver/,
+  );
+
   // 4. Rejects mismatched public key hex
   await assert.rejects(
     releaseOta(["--rehearse"], {
