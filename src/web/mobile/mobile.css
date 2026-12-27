@@ -702,7 +702,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 140px;
+  max-width: 188px;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--m-surface-subtle);
@@ -721,19 +721,27 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 
 .m-inbox-sections {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
   padding-bottom: 16px;
+  min-width: 0;
+  width: 100%;
 }
 
 .m-inbox-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
+  min-width: 0;
+  width: 100%;
 }
 
 .m-inbox-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
   padding: 8px 16px 2px;
   color: var(--m-text-2);
   font-size: 12px;
