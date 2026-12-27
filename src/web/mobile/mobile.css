@@ -548,7 +548,7 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   }
 }
 
-/* ---------- Bottom Floating Capsule Dock ([ Tasks | Me ] + Circular Create) ---------- */
+/* ---------- Bottom Floating Capsule Dock ([ Tasks · (+) · Me ]) ---------- */
 .m-tabbar {
   position: fixed;
   left: 0;
@@ -566,16 +566,15 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 .m-tabbar-dock {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
   pointer-events: auto;
 }
 
 .m-tabbar-pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 54px;
-  padding: 4px 6px;
+  gap: 8px;
+  height: 56px;
+  padding: 5px 8px;
   border-radius: 999px;
   background: var(--m-surface-elevated);
   border: 0.5px solid var(--m-hairline-strong);
@@ -586,15 +585,15 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
   flex: none;
   appearance: none;
   border: 0;
-  width: 54px;
-  height: 54px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   background: var(--m-primary-bg);
   color: var(--m-primary-fg);
-  box-shadow: 0 6px 20px rgb(0 0 0 / 12%), 0 1px 2px rgb(0 0 0 / 6%);
+  box-shadow: none;
   cursor: pointer;
   transition: transform 140ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
 }
@@ -609,15 +608,15 @@ html[data-web-mobile-pwa="true"][data-mobile-pushed="true"] .m-app {
 }
 
 .m-tab-create-btn > svg {
-  width: 21px;
-  height: 21px;
+  width: 20px;
+  height: 20px;
 }
 
 .m-tab-btn {
   appearance: none;
   border: 0;
   background: transparent;
-  min-width: 78px;
+  min-width: 82px;
   height: 46px;
   padding: 2px 14px;
   border-radius: 999px;

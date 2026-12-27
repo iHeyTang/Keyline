@@ -536,6 +536,15 @@ export function MobileTabBar({
             badge: tasksBadge > 0 ? tasksBadge : undefined,
             badgeTone: tasksUrgent ? "danger" : "warn",
           })}
+          <button
+            type="button"
+            className="m-tab-create-btn"
+            aria-label={tr("新建任务", "New task")}
+            disabled={!canCreateTask || !onCreateTask}
+            onClick={() => onCreateTask?.()}
+          >
+            <PlusIcon />
+          </button>
           {renderTab({
             id: "me",
             label: tr("我的", "Me"),
@@ -543,15 +552,6 @@ export function MobileTabBar({
             dot: meAlertDot ? "warn" : undefined,
           })}
         </div>
-        <button
-          type="button"
-          className="m-tab-create-btn"
-          aria-label={tr("新建任务", "New task")}
-          disabled={!canCreateTask || !onCreateTask}
-          onClick={() => onCreateTask?.()}
-        >
-          <PlusIcon />
-        </button>
       </div>
     </nav>
   );
