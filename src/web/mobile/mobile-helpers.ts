@@ -51,12 +51,11 @@ import {
   type PartnerRowLiveStatus,
 } from "../../panels/partner-sidebar-status.ts";
 
-export type MobileRootTab = "tasks" | "inbox" | "devices" | "me";
+export type MobileRootTab = "tasks" | "me";
 
 export function normalizeMobileRootTab(tab: unknown, fallback: MobileRootTab = "tasks"): MobileRootTab {
-  if (tab === "tasks" || tab === "inbox" || tab === "devices" || tab === "me") return tab;
-  if (tab === "approvals") return "inbox";
-  if (tab === "partners") return "tasks";
+  if (tab === "tasks" || tab === "me") return tab;
+  if (tab === "approvals" || tab === "inbox" || tab === "devices" || tab === "partners") return "tasks";
   return fallback;
 }
 

@@ -87,11 +87,11 @@ test("mobile Me keeps personal sharing and usage accessible and restores old tea
       renderToStaticMarkup(createElement(Page));
       assert.deepEqual(navigation.location.pages, [{ kind: "teams", teamId: "lab", key: "saved" }]);
     }
-    // 5-slot centered create navigation: legacy "partners" -> "tasks", legacy "approvals" -> "inbox"
+    // 3-slot symmetrical centered create navigation: legacy "partners"/"approvals"/"inbox"/"devices" -> "tasks"
     assert.equal(normalizeMobileRootTab("partners"), "tasks");
-    assert.equal(normalizeMobileRootTab("approvals"), "inbox");
-    assert.equal(normalizeMobileRootTab("inbox"), "inbox");
-    assert.equal(normalizeMobileRootTab("devices"), "devices");
+    assert.equal(normalizeMobileRootTab("approvals"), "tasks");
+    assert.equal(normalizeMobileRootTab("inbox"), "tasks");
+    assert.equal(normalizeMobileRootTab("devices"), "tasks");
     assert.equal(normalizeMobileRootTab("me"), "me");
     assert.equal(normalizeMobileRootTab("unknown", "tasks"), "tasks");
     history.state = {
@@ -888,9 +888,11 @@ test("unified workstation v2 mobile RPCs, UI views, decomposed components, share
   assert.match(newTaskSrc, /findChiefOfStaffAgent/);
   assert.doesNotMatch(newTaskSrc, /m-partner-quick-rail|选择负责伙伴|执行伙伴/);
 
-  // Mobile CSS opaque & >= 44px touch targets + 5-slot centered create grid + Me tab partners entry & command sheet
-  assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
-  assert.match(mobileCss, /\.m-tab-create-btn\s*\{/);
+  // Mobile CSS opaque & >= 44px touch targets + 3-slot symmetrical centered create grid + bottom compose sheet + Me tab partners entry
+  assert.match(mobileCss, /\.m-tabbar\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\)/);
+  assert.match(mobileCss, /\.m-tab-create-btn\s*\{[^}]*border-radius:\s*50%/);
+  assert.match(mobileCss, /\.m-compose-sheet\b/);
+  assert.match(mobileCss, /\.m-approval-pin\b/);
   assert.doesNotMatch(mobileCss, /\.m-squad-strip\b/, "unused multi-partner squad wall CSS must be removed");
   assert.doesNotMatch(mobileCss, /\.m-nav-chief-btn\b/, "unused navbar Chief button CSS must be removed");
   assert.match(mobileCss, /\.m-me-partners-value\s*\{/);
