@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-web/
 dist-ota/
+dist-headless/
 .env
 .env.local
 *.pem

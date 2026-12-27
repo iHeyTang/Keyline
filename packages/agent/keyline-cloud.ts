@@ -179,6 +179,8 @@ export interface KeylineCloudDeviceCapabilities {
   projects: Array<{ id: string; name: string; hasLocalCwd: boolean }>;
   supportsWorkstation: boolean;
   supportsRpcTunnel?: boolean;
+  hostMode?: "desktop" | "headless";
+  remoteAdminEnabled?: boolean;
   appVersion: string;
   protocolVersion?: number;
   supportedFeatures?: string[];
@@ -365,7 +367,10 @@ export function deriveWsUrlFromServerUrl(serverUrl: string, routingWsUrl?: strin
   return u.toString();
 }
 
-export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloudDeviceCapabilities {
+export function buildDeviceCapabilitiesSnapshot(
+  store: AgentStore,
+  options?: { hostMode?: "desktop" | "headless"; remoteAdminEnabled?: boolean },
+): KeylineCloudDeviceCapabilities {
   const providers: RuntimeProviderRecord[] = store.workspace.listProviders();
   const providerById = new Map(providers.map((p) => [p.id, p]));
   const projects = store.workspace.listProjects(false);
@@ -407,6 +412,8 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
     })),
     supportsWorkstation: true,
     supportsRpcTunnel: true,
+    ...(options?.hostMode ? { hostMode: options.hostMode } : {}),
+    ...(options?.remoteAdminEnabled ? { remoteAdminEnabled: true } : {}),
     appVersion: KEYLINE_APP_VERSION,
     protocolVersion: KEYLINE_CLOUD_PROTOCOL_VERSION,
     supportedFeatures: [
@@ -418,6 +425,8 @@ export function buildDeviceCapabilitiesSnapshot(store: AgentStore): KeylineCloud
       "spaces.v1",
       "marketplace.v1",
       "runtime_pool.v1",
+      ...(options?.hostMode === "headless" ? ["headless_node.v1"] : []),
+      ...(options?.remoteAdminEnabled ? ["remote_admin.v1"] : []),
     ],
   };
 }
@@ -444,6 +453,8 @@ export class KeylineCloudService {
   private readonly wsHeartbeatIntervalMs: number;
   private readonly wsPongTimeoutMs: number;
   private readonly refreshTimeoutMs: number;
+  private readonly hostMode: "desktop" | "headless";
+  private readonly remoteAdminEnabled: boolean;
 
   private state: KeylineCloudPersistedState;
   private cachedTokens: KeylineCloudTokenBundle | null = null;
@@ -540,6 +551,8 @@ export class KeylineCloudService {
     wsHeartbeatIntervalMs?: number;
     wsPongTimeoutMs?: number;
     refreshTimeoutMs?: number;
+    hostMode?: "desktop" | "headless";
+    remoteAdminEnabled?: boolean;
   }) {
     this.store = opts.store;
     this.secrets = opts.secrets;
@@ -554,8 +567,17 @@ export class KeylineCloudService {
     this.wsHeartbeatIntervalMs = Math.max(20, opts.wsHeartbeatIntervalMs ?? DEFAULT_WS_HEARTBEAT_INTERVAL_MS);
     this.wsPongTimeoutMs = Math.max(this.wsHeartbeatIntervalMs + 10, opts.wsPongTimeoutMs ?? DEFAULT_WS_PONG_TIMEOUT_MS);
     this.refreshTimeoutMs = Math.max(500, opts.refreshTimeoutMs ?? DEFAULT_REFRESH_TIMEOUT_MS);
+    this.hostMode = opts.hostMode ?? "desktop";
+    this.remoteAdminEnabled = opts.remoteAdminEnabled === true;
     this.stagedUploads = new StagedUploadManager(opts.store.dataDir);
     this.state = this.loadPersistedState();
+  }
+
+  private deviceCapabilities(): KeylineCloudDeviceCapabilities {
+    return buildDeviceCapabilitiesSnapshot(this.store, {
+      ...(this.hostMode === "headless" ? { hostMode: "headless" } : {}),
+      ...(this.remoteAdminEnabled ? { remoteAdminEnabled: true } : {}),
+    });
   }
 
   private loadPersistedState(): KeylineCloudPersistedState {
@@ -834,7 +856,7 @@ export class KeylineCloudService {
       arch: identity.arch,
       appVersion: KEYLINE_APP_VERSION,
       ...(publicKey ? { publicKey } : {}),
-      capabilities: buildDeviceCapabilitiesSnapshot(this.store),
+      capabilities: this.deviceCapabilities(),
     };
   }
 
@@ -1077,6 +1099,62 @@ export class KeylineCloudService {
         code: params.code.trim(),
         ...(params.displayName?.trim() ? { displayName: params.displayName.trim() } : {}),
         ...(params.inviteCode?.trim() ? { inviteCode: params.inviteCode.trim() } : {}),
+        device,
+      },
+    });
+    return this.applyAuthSessionResponse(serverUrl, res);
+  }
+
+  /**
+   * Generate a short-lived one-time pairing code from a signed-in workstation so
+   * a headless node or second device can join the account without email OTP or OAuth.
+   */
+  async createHandoffCode(): Promise<{ code: string; expiresInSeconds: number; expiresAt: number; serverUrl: string }> {
+    await this.init();
+    if (!this.isSignedIn()) {
+      throw new Error("请先登录 Keyline 云账号，再生成无头配对口令。");
+    }
+    const res = await this.authenticatedJson<{
+      ok: boolean;
+      code: string;
+      expiresInSeconds: number;
+      expiresAt: number;
+    }>("/v1/auth/handoff/create", { method: "POST", body: {} });
+    return {
+      code: res.code,
+      expiresInSeconds: res.expiresInSeconds,
+      expiresAt: res.expiresAt,
+      serverUrl: this.state.serverUrl,
+    };
+  }
+
+  /**
+   * Redeem a one-time handoff code issued by another signed-in Keyline device.
+   * Ideal for non-interactive headless servers and cloud sandboxes.
+   */
+  async redeemHandoffCode(params: {
+    code: string;
+    serverUrl?: string;
+  }): Promise<KeylineCloudStatusSnapshot> {
+    const cleanCode = params.code.trim();
+    if (!cleanCode) {
+      throw new Error("请提供有效的配对口令。");
+    }
+    const serverUrl = params.serverUrl ? normalizeCloudServerUrl(params.serverUrl) : this.state.serverUrl;
+    if (serverUrl !== this.state.serverUrl) {
+      await this.setServerUrl(serverUrl);
+    }
+    const device = await this.buildDeviceAuthPayload();
+    const res = await this.rawJson<{
+      ok: boolean;
+      user: KeylineCloudUser;
+      device: { deviceId: string; name: string };
+      tokens: { accessToken: string; refreshToken: string; expiresAt: number };
+      regionRouting: KeylineCloudRegionRouting;
+    }>(serverUrl, "/v1/auth/handoff/redeem", {
+      method: "POST",
+      body: {
+        code: cleanCode,
         device,
       },
     });
@@ -1525,7 +1603,12 @@ export class KeylineCloudService {
       return this.remoteTarget(target);
     };
     if (typeof method !== "string") throw new Error("无法远程执行此操作。");
-    const payload = remoteWorkspaceArgs(method, input.args);
+    const targetDevice = this.devices.find((d) => d.deviceId === targetDeviceId);
+    const allowHeadlessAdmin = Boolean(
+      targetDevice?.capabilities?.hostMode === "headless"
+      && targetDevice?.capabilities?.remoteAdminEnabled === true,
+    );
+    const payload = remoteWorkspaceArgs(method, input.args, { allowHeadlessAdmin });
     const needsPersonalCloud = isPersonalCloudWorkspaceRpc(method, payload);
     if (needsPersonalCloud && this.personalCloudEnabled === false) {
       const err = new Error(personalCloudFileTransferMessage()) as Error & { statusCode?: number; code?: string };
@@ -2004,7 +2087,7 @@ export class KeylineCloudService {
         this.startWsHeartbeat();
         this.sendWsFrame({
           type: "presence:heartbeat",
-          capabilities: buildDeviceCapabilitiesSnapshot(this.store),
+          capabilities: this.deviceCapabilities(),
         });
         this.emitState();
       });
@@ -2089,28 +2172,38 @@ export class KeylineCloudService {
 
   private startWsHeartbeat(): void {
     this.stopWsHeartbeat();
+    let lastHeartbeatTickAt = Date.now();
     this.wsHeartbeatTimer = setInterval(() => {
+      const now = Date.now();
+      const clockJumpMs = now - lastHeartbeatTickAt;
+      lastHeartbeatTickAt = now;
       if (!this.ws || this.ws.readyState !== 1) return;
-      const idleMs = Date.now() - this.wsLastActivityAt;
-      if (this.wsLastActivityAt > 0 && idleMs > this.wsPongTimeoutMs) {
-        // Half-open / zombie socket (e.g. server SIGKILL, proxy drop, macOS sleep-wake): force close & reconnect
+      const idleMs = now - this.wsLastActivityAt;
+      // Detect MicroVM / container pause-resume or OS sleep-wake clock jump: reset backoff and reconnect immediately.
+      const resumedFromSleep = clockJumpMs > this.wsHeartbeatIntervalMs + 5_000;
+      if ((this.wsLastActivityAt > 0 && idleMs > this.wsPongTimeoutMs) || resumedFromSleep) {
+        // Half-open / zombie socket (e.g. server SIGKILL, proxy drop, MicroVM pause-resume): force close & reconnect
         const stale = this.ws;
         this.ws = null;
         this.stopWsHeartbeat();
         this.resetRpcTunnelState();
         try {
-          stale.close(4000, "Heartbeat timeout");
+          stale.close(4000, resumedFromSleep ? "Sleep wake reconnect" : "Heartbeat timeout");
         } catch {
           // ignore
         }
         if (!this.closed && this.state.user) {
-          this.scheduleWsReconnect();
+          if (resumedFromSleep) {
+            void this.connectRealtime({ resetBackoff: true }).catch(() => {});
+          } else {
+            this.scheduleWsReconnect();
+          }
         }
         return;
       }
       const sent = this.sendWsFrame({
         type: "presence:heartbeat",
-        capabilities: buildDeviceCapabilitiesSnapshot(this.store),
+        capabilities: this.deviceCapabilities(),
       });
       if (!sent && this.ws) {
         const broken = this.ws;

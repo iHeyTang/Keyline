@@ -300,11 +300,19 @@ export const DEFAULT_BACKUP_SYNC_CONFIG: WorkspaceBackupSyncConfig = {
 };
 
 function defaultHostDeviceName(): string {
+  const envName = process.env.KEYLINE_DEVICE_NAME?.trim();
+  if (envName) return envName.slice(0, 48);
   try {
     const raw = hostname().trim().replace(/\.local$/i, "");
     if (raw) return raw.slice(0, 48);
   } catch { /* ignore */ }
-  return process.platform === "darwin" ? "Mac" : process.platform === "win32" ? "Windows PC" : "Keyline 设备";
+  return process.platform === "darwin"
+    ? "Mac"
+    : process.platform === "win32"
+      ? "Windows PC"
+      : process.platform === "linux"
+        ? "Linux Server"
+        : "Keyline 设备";
 }
 
 export function getOrCreateSyncDeviceIdentity(store: AgentStore): SyncDeviceIdentity {

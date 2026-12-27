@@ -40,6 +40,24 @@ const WORKSPACE_METHODS = new Set([
   "staged_actions_list", "automation_tasks_list", "automation_delivery_get", "automation_draft_from_text", "automation_apply_draft",
 ]);
 
+// Additional management RPCs explicitly permitted ONLY when targeting a headless
+// workstation that has opted into remote administration (`remoteAdminEnabled`).
+// Desktop workstations keep the stricter `WORKSPACE_METHODS` allowlist above.
+export const HEADLESS_ADMIN_METHODS = new Set([
+  "plugin_inspect", "plugin_import", "plugin_toggle", "plugin_uninstall", "plugin_rpc",
+  "tool_run", "tool_inspect_import", "tool_import_package", "tool_import_ktool", "tool_delete", "tool_set_enabled",
+  "tool_a2ui_init", "tool_a2ui_action", "tool_a2ui_close", "tool_embed_get", "tool_data_info",
+  "skill_set_enabled", "skill_import", "skill_import_dir", "skill_remove", "skills_reload", "skills_discover_local",
+  "skills_remote_browse", "skill_install_remote", "skills_check_updates", "skill_sync_upstream", "skills_sync_all_upstream",
+  "skill_read_file", "skill_scaffold",
+  "marketplace_inspect_template", "marketplace_install_remix",
+  "runtime_provider_upsert", "runtime_provider_delete", "runtime_provider_test",
+  "mcp_servers_list", "mcp_server_upsert", "mcp_server_delete", "mcp_server_test",
+  "connectors_list", "connector_endpoint_upsert", "connector_endpoint_delete", "connector_endpoint_toggle",
+  "workspace_fs_places", "workspace_file_write", "workspace_fs_create", "workspace_fs_rename",
+  "audit_trail_list", "app_diagnostics_export",
+]);
+
 // Preserve structured page cursors and explicit null/false values. Queued
 // messages must never contain native handles, connection settings or credentials.
 const approvalFields = ["approvalId", "id", "status", "chosenOptionId", "note", "overrideText", "rememberPreference", "preferenceText"];
@@ -68,11 +86,19 @@ const fields = new Map<string, string[]>([
   ["cloud_approval_resolve", approvalFields],
 ]);
 
-export function remoteWorkspaceArgs(method: string, raw: unknown): Record<string, unknown> {
-  if (!WORKSPACE_METHODS.has(method)) throw new Error("无法远程执行此操作。");
+export function remoteWorkspaceArgs(
+  method: string,
+  raw: unknown,
+  options?: { allowHeadlessAdmin?: boolean },
+): Record<string, unknown> {
+  const allowAdmin = options?.allowHeadlessAdmin === true;
+  if (!WORKSPACE_METHODS.has(method) && !(allowAdmin && HEADLESS_ADMIN_METHODS.has(method))) {
+    throw new Error("无法远程执行此操作。");
+  }
   const args = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
   if (
-    (method === "workspace_files_list" || method === "workspace_files_search" || method === "workspace_file_read")
+    !allowAdmin
+    && (method === "workspace_files_list" || method === "workspace_files_search" || method === "workspace_file_read")
     && typeof args.scope === "string"
     && args.scope.trim() === "local"
   ) {
