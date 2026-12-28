@@ -6131,10 +6131,18 @@ export class AgentEngine {
       }
       case "matter_navigation": {
         const navigation = this.store.getMatterNavigation(validation(args.taskId, "事项标识", 64));
+        const rootId = navigation.task.id;
+        const hasLocalLeadInFlight = this.hasAnyMatterLeadTurnInFlight(rootId);
+        const workspaceLockBlocker = !hasLocalLeadInFlight
+          ? this.orchestrator.findWorkspaceLockBlocker(rootId)
+          : undefined;
         for (const item of navigation.timeline) {
-          if (item.kind === "followup" && item.taskId && this.prioritizedFollowupIds.has(item.taskId)
-            && item.metadata?.status === "queued") {
-            item.metadata = { ...item.metadata, switching: true };
+          if (item.kind === "followup" && item.taskId && this.prioritizedFollowupIds.has(item.taskId)) {
+            if (item.metadata?.status === "queued" && hasLocalLeadInFlight && !workspaceLockBlocker) {
+              item.metadata = { ...item.metadata, switching: true };
+            } else {
+              this.prioritizedFollowupIds.delete(item.taskId);
+            }
           }
         }
         return navigation;
@@ -6606,6 +6614,17 @@ export class AgentEngine {
                 : "已直接发送你的补充要求，正在执行…",
           });
           this.tickBackground();
+          const afterPrioritize = this.store.background.findTask(task.id);
+          if (afterPrioritize?.status === "queued" && !this.hasAnyMatterLeadTurnInFlight(rootId)) {
+            this.prioritizedFollowupIds.delete(task.id);
+            const blocker = this.orchestrator.findWorkspaceLockBlocker(rootId);
+            if (blocker) {
+              this.store.updateMatterMeta(rootId, {
+                matterPhase: "running",
+                bossSummary: `等待同目录任务「${boundText(blocker.title, 48)}」释放目录后执行…`,
+              });
+            }
+          }
           this.publish(this.snapshot(undefined, task.channelId));
         }
         return this.getMatterXrayWithLiveState(rootId, matterReplyPage(args));
@@ -14510,11 +14529,31 @@ export class AgentEngine {
     return matches;
   }
 
+  private hasAnyMatterLeadTurnInFlight(rootId: string): boolean {
+    if (this.store.hasActiveMatterTurn(rootId)) return true;
+    for (const run of this.backgroundRuns.values()) {
+      if (!run.backgroundTaskId) continue;
+      if (run.backgroundTaskId === rootId) return true;
+      if (run.rootTaskId === rootId) {
+        const task = this.store.background.findTask(run.backgroundTaskId);
+        const kind = task?.taskKind ?? "matter";
+        if (kind === "matter" || kind === "followup" || kind === "recovery") {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private getMatterXrayWithLiveState(taskOrRootId: string, threadPage?: { before?: string }): MatterXray {
     const xray = this.store.getMatterXray(taskOrRootId, threadPage);
     const rootId = xray.matter.task.id;
     const activeLeadRuns = this.findActiveMatterLeadRuns(rootId);
     const hasActiveLeadTurn = activeLeadRuns.length > 0 || this.store.hasActiveMatterTurn(rootId);
+    const hasLocalLeadInFlight = hasActiveLeadTurn || this.hasAnyMatterLeadTurnInFlight(rootId);
+    const workspaceLockBlocker = !hasLocalLeadInFlight
+      ? this.orchestrator.findWorkspaceLockBlocker(rootId)
+      : undefined;
     const canSteerActiveTurn = activeLeadRuns.some((run) => Boolean(run.steer));
     let timeline = xray.timeline;
     if (this.prioritizedFollowupIds.size > 0) {
@@ -14524,7 +14563,7 @@ export class AgentEngine {
           return ev;
         }
         const status = typeof ev.metadata?.status === "string" ? ev.metadata.status : undefined;
-        if (status && status !== "queued") {
+        if ((status && status !== "queued") || !hasLocalLeadInFlight || workspaceLockBlocker) {
           this.prioritizedFollowupIds.delete(ev.taskId);
           return ev;
         }
@@ -14546,6 +14585,7 @@ export class AgentEngine {
       timeline,
       hasActiveLeadTurn,
       canSteerActiveTurn,
+      ...(workspaceLockBlocker ? { workspaceLockBlocker } : {}),
       ...(overviewCurating ? { overviewCurating: true } : {}),
     };
   }

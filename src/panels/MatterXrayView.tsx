@@ -623,6 +623,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSetDisposition,
   onRequestWait,
   onOpenNewTask,
+  onOpenMatter,
   runtimeProviders = [],
   onRetryWithRuntime,
   queueContext,
@@ -727,6 +728,7 @@ export const MatterXrayView = memo(function MatterXrayView({
   onSetDisposition?: (rootTaskId: string, disposition: MatterDisposition, waitingMeta?: MatterWaitingMeta) => Promise<void> | void;
   onRequestWait?: (matter: MatterSummary, preset?: { reason?: string }) => void;
   onOpenNewTask?: (prefill: MatterNewTaskPrefill) => void;
+  onOpenMatter?: (rootTaskId: string) => void;
   runtimeProviders?: readonly RuntimeProviderRecord[];
   onRetryWithRuntime?: (rootTaskId: string, runtimeProviderId: string) => Promise<void> | void;
   queueContext?: {
@@ -4109,6 +4111,9 @@ export const MatterXrayView = memo(function MatterXrayView({
                 ? matterRunSummaryToRun(rootRunSummary, entry.runSegment)
                 : undefined;
               const rootEntryApprovals = entryApprovalsById.get(entry.id);
+              const rootBlocker = matter.task.status === "queued" && !segmentedRootRun
+                ? xray?.workspaceLockBlocker
+                : undefined;
               const rootInterimBody = resolveRootInterimBody({
                 isRootActive,
                 hasRootRun: Boolean(segmentedRootRun),
@@ -4139,12 +4144,29 @@ export const MatterXrayView = memo(function MatterXrayView({
                   ) : (
                     <div className="pp-assistant-header">
                       {rootInterimHeaderLeading}
-                      <span className="pp-phase-pill" data-tone={phaseMeta.tone}>
-                        <span>{phaseMeta.label}</span>
+                      <span className="pp-phase-pill" data-tone={rootBlocker ? "warn" : phaseMeta.tone}>
+                        <span>{rootBlocker ? tr("等待目录", "Waiting for dir") : phaseMeta.label}</span>
                       </span>
                     </div>
                   )}
-                  {rootInterimBody?.kind === "summary" ? (
+                  {rootBlocker ? (
+                    <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                      {tr(
+                        "等待同目录任务「{title}」释放目录后自动开始…",
+                        "Waiting for \"{title}\" to finish using this directory…",
+                        { title: rootBlocker.title },
+                      )}
+                      {onOpenMatter && (
+                        <button
+                          type="button"
+                          className="pp-assistant-blocker-link"
+                          onClick={() => onOpenMatter(rootBlocker.rootTaskId)}
+                        >
+                          {tr("查看占用任务", "View active task")}
+                        </button>
+                      )}
+                    </div>
+                  ) : rootInterimBody?.kind === "summary" ? (
                     <div className="pp-assistant-body">
                       <AgentMarkdown
                         text={rootInterimBody.text}
@@ -4526,7 +4548,9 @@ export const MatterXrayView = memo(function MatterXrayView({
               const followupError = typeof ev.metadata?.error === "string" ? ev.metadata.error : followupRunSummary?.error;
               const followupBody = ev.body.trim();
               const isFollowupActive = followupStatus === "queued" || followupStatus === "running";
+              const followupBlocker = followupStatus === "queued" ? xray?.workspaceLockBlocker : undefined;
               const isFollowupSwitching = followupStatus === "queued"
+                && !followupBlocker
                 && (ev.metadata?.deliveryMode === "interrupt" || ev.metadata?.switching === true);
               const isFollowupInterrupted = followupStatus === "interrupted";
               const isFollowupStopped = followupStatus === "stopped";
@@ -4543,8 +4567,10 @@ export const MatterXrayView = memo(function MatterXrayView({
                       : "idle";
               const followupPill = isFollowupSwitching
                 ? { label: tr("切换中", "Switching"), tone: "accent" as const }
-                : followupStatus === "queued"
-                  ? { label: tr("排队中", "Queued"), tone: "muted" as const }
+                : followupBlocker
+                  ? { label: tr("等待目录", "Waiting for dir"), tone: "warn" as const }
+                  : followupStatus === "queued"
+                    ? { label: tr("排队中", "Queued"), tone: "muted" as const }
                   : followupStatus === "running" && !followupRun
                     ? { label: tr("执行中", "Running"), tone: "accent" as const }
                     : isFollowupInterrupted && followupBody
@@ -4639,6 +4665,23 @@ export const MatterXrayView = memo(function MatterXrayView({
                           isFollowupSwitching ? (
                             <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
                               {tr("正在切入你的最新消息…", "Switching to your latest message…")}
+                            </div>
+                          ) : followupBlocker ? (
+                            <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
+                              {tr(
+                                "等待同目录任务「{title}」释放目录后自动继续…",
+                                "Waiting for \"{title}\" to finish using this directory…",
+                                { title: followupBlocker.title },
+                              )}
+                              {onOpenMatter && (
+                                <button
+                                  type="button"
+                                  className="pp-assistant-blocker-link"
+                                  onClick={() => onOpenMatter(followupBlocker.rootTaskId)}
+                                >
+                                  {tr("查看占用任务", "View active task")}
+                                </button>
+                              )}
                             </div>
                           ) : followupStatus === "queued" ? (
                             <div className="pp-assistant-body pp-assistant-terminal-note" role="status">
@@ -5206,6 +5249,9 @@ export const MatterXrayView = memo(function MatterXrayView({
             items={queueDock.queuedItems}
             agentsById={agentsById}
             busyTaskId={busyFollowupId}
+            workspaceLockBlocker={xray?.workspaceLockBlocker}
+            hasActiveLeadTurn={hasActiveLeadTurn}
+            onOpenBlockerMatter={onOpenMatter}
             onPrioritize={onPrioritizeFollowup ? handlePrioritizeFollowup : undefined}
             onCancel={onCancelFollowup ? handleCancelFollowup : undefined}
             onEditItem={onCancelFollowup ? handleEditQueuedFollowup : undefined}
@@ -5308,16 +5354,16 @@ export const MatterXrayView = memo(function MatterXrayView({
             .slice(0, 2)
             .map((m) => m.agent.name)
             .join(isEn ? ", " : "、");
-          const ownerLabel = owner?.name ?? tr("首席搭档", "Chief");
+          const ownerLabel = owner?.name ?? tr("我的伙伴", "My Partner");
           const idlePlaceholder = activePeerNames
             ? tr(
-                "{names} 工作中 · 可随时补充说明，开头 @ 可直呼其他帮手…",
-                "{names} working · Add instructions anytime, or start with @ to call a helper…",
+                "{names} 工作中 · 可随时补充说明或提出新要求…",
+                "{names} working · Add instructions or follow up anytime…",
                 { names: activePeerNames },
               )
             : tr(
-                "发消息给 {owner}，开头 @ 可直接呼叫帮手，正文 @ 仅作引用…",
-                "Message {owner} — start with @ to call a helper, mid-text @ is reference only…",
+                "发消息给 {owner}，@ 可引用文件、空间或技能…",
+                "Message {owner}, type @ to reference files, spaces, or skills…",
                 { owner: ownerLabel },
               );
           const showComposerShelve = !embedded && !composerStateTone && canShelveMatter(interactionState) && Boolean(onSetDisposition);

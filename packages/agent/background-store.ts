@@ -1,7 +1,8 @@
 import { canonicalJsonStringify } from "./sync-conflicts.ts";
 import { localRuntimePath } from "./windows-path.ts";
 import { randomUUID } from "node:crypto";
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { assertScheduleReady, scheduleBrief, scheduleConfig } from "./schedule-config.ts";
 import {
@@ -10,6 +11,7 @@ import {
   type BackgroundTask, type ExecutionSafetyMode, type FolderWatcher, type FolderWatcherInput,
   type GitHubWatcher, type GitHubWatcherInput, type GitHubWatchEventType, type GitHubWatchReplyMode,
   type MatterDisposition, type MatterPhase, type MatterTitleSource, type MatterWaitingMeta, type MatterWorkingLedger,
+  type MatterWorkspaceLockBlocker,
   type ReasoningEffortLevel, type RunStatus, type ScheduleWorkflowMode,
   type TaskKind, type TaskSchedule, type TaskScheduleCadence, type TaskScheduleInput, type WorkspacePolicy,
 } from "./protocol.ts";
@@ -289,6 +291,78 @@ export function deriveAutomationTaskSource(
     return { kind: "signal_flow", ruleId: sflowMatch[1] };
   }
   return undefined;
+}
+
+export interface MutatingWorkspaceLockInput {
+  taskKind?: TaskKind | null;
+  workspaceMode?: WorkspacePolicy | string | null;
+  workspacePath?: string | null;
+  rootWorkspaceMode?: WorkspacePolicy | string | null;
+  rootWorkspacePath?: string | null;
+  runWorkspacePath?: string | null;
+  executionSafetyMode?: ExecutionSafetyMode | string | null;
+  rootExecutionSafetyMode?: ExecutionSafetyMode | string | null;
+  isAutomated?: boolean;
+  scheduleId?: string | null;
+  requestId?: string | null;
+  rootScheduleId?: string | null;
+  rootRequestId?: string | null;
+  projectDefaultCwd?: string | null;
+}
+
+/**
+ * Resolves the normalized physical directory that a task must lock for exclusive
+ * mutating access, or "" when the task runs read-only, in an isolated worktree /
+ * snapshot directory, or as an automated patrol that did not explicitly pin a
+ * physical working directory.
+ */
+export function resolveMutatingWorkspaceLockPath(input: MutatingWorkspaceLockInput): string {
+  const kind = input.taskKind ?? "matter";
+  if (kind === "subtask" && input.executionSafetyMode === "readonly") return "";
+  const effectiveSafety = input.executionSafetyMode || input.rootExecutionSafetyMode || "";
+  if (effectiveSafety === "readonly") return "";
+
+  const explicitWp = input.workspacePath?.trim() || input.rootWorkspacePath?.trim() || "";
+  const activeRunWp = input.runWorkspacePath?.trim() || "";
+  const projCwd = input.projectDefaultCwd?.trim() || "";
+
+  const isAutomated = Boolean(
+    input.isAutomated
+    || input.scheduleId
+    || input.rootScheduleId
+    || deriveAutomationTaskSource(input.scheduleId ?? null, input.requestId ?? null)
+    || deriveAutomationTaskSource(input.rootScheduleId ?? null, input.rootRequestId ?? null),
+  );
+  // Automated / scheduled tasks (daily patrols, watchers, signal flows) that belong to a
+  // Space without explicitly binding a task/root workspacePath must not hold or block on
+  // the Space's shared defaultCwd write lock and freeze interactive conversations.
+  if (isAutomated && !explicitWp) {
+    if (activeRunWp && (!projCwd || resolve(activeRunWp) !== resolve(projCwd))) {
+      return resolve(activeRunWp);
+    }
+    return "";
+  }
+
+  // When an active run already prepared an isolated directory (e.g. git worktree or
+  // isolated snapshot dir distinct from project.defaultCwd), lock only that actual dir.
+  if (activeRunWp) {
+    const resolvedRunWp = resolve(activeRunWp);
+    if (!projCwd || resolvedRunWp !== resolve(projCwd)) {
+      return resolvedRunWp;
+    }
+  }
+
+  const effectiveMode = input.workspaceMode || input.rootWorkspaceMode || "isolated_dir";
+  // Under isolated_dir / git_worktree on a Git repository without an explicit pinned
+  // workspacePath, each Matter gets its own detached worktree and does not write to defaultCwd.
+  if (!explicitWp && effectiveMode !== "shared" && projCwd && existsSync(join(projCwd, ".git"))) {
+    if (!activeRunWp || resolve(activeRunWp) !== resolve(projCwd)) {
+      return "";
+    }
+  }
+
+  const raw = activeRunWp || explicitWp || projCwd;
+  return raw ? resolve(raw) : "";
 }
 
 function taskFromRow({
@@ -1092,31 +1166,95 @@ export class BackgroundStore {
   }
 
   /**
-   * Lists normalized physical workspace directories currently held by ANY running
-   * non-readonly task across the entire workspace (resolving task workspacePath,
-   * root Matter workspacePath, and bound Project defaultCwd).
+   * Lists normalized physical workspace directories (along with their owning running task)
+   * currently held by any running non-readonly task that genuinely shares a mutating directory.
    */
-  listAllRunningMutatingWorkspacePaths(): string[] {
+  listRunningMutatingWorkspaceHolders(): MatterWorkspaceLockBlocker[] {
     const rows = this.db.prepare(`SELECT
+        t.id AS taskId,
+        COALESCE(t.root_task_id, t.id) AS rootTaskId,
+        COALESCE(NULLIF(TRIM(root.title), ''), t.title) AS title,
+        t.task_kind AS taskKind,
+        t.workspace_mode AS workspaceMode,
         t.workspace_path AS taskWp,
+        root.workspace_mode AS rootWorkspaceMode,
         root.workspace_path AS rootWp,
+        r.workspace_path AS runWp,
+        t.execution_safety_mode AS safetyMode,
+        root.execution_safety_mode AS rootSafetyMode,
+        t.schedule_id AS scheduleId,
+        t.request_id AS requestId,
+        root.schedule_id AS rootScheduleId,
+        root.request_id AS rootRequestId,
         COALESCE(tp.default_cwd, rp.default_cwd) AS projCwd
       FROM background_tasks t
       LEFT JOIN background_tasks root ON root.id = COALESCE(t.root_task_id, t.id)
+      LEFT JOIN runs r ON r.id = t.run_id
       LEFT JOIN task_projects tp ON tp.id = t.project_id
       LEFT JOIN task_projects rp ON rp.id = root.project_id
       WHERE t.status = 'running'
         AND COALESCE(t.execution_safety_mode, root.execution_safety_mode, '') != 'readonly'`).all() as Array<{
+      taskId: string;
+      rootTaskId: string;
+      title: string;
+      taskKind: TaskKind | null;
+      workspaceMode: string | null;
       taskWp: string | null;
+      rootWorkspaceMode: string | null;
       rootWp: string | null;
+      runWp: string | null;
+      safetyMode: string | null;
+      rootSafetyMode: string | null;
+      scheduleId: string | null;
+      requestId: string | null;
+      rootScheduleId: string | null;
+      rootRequestId: string | null;
       projCwd: string | null;
     }>;
-    const out: string[] = [];
-    for (const r of rows) {
-      const raw = r.taskWp?.trim() || r.rootWp?.trim() || r.projCwd?.trim();
-      if (raw) out.push(resolve(raw));
+    const out: MatterWorkspaceLockBlocker[] = [];
+    for (const row of rows) {
+      const lockPath = resolveMutatingWorkspaceLockPath({
+        taskKind: row.taskKind,
+        workspaceMode: row.workspaceMode,
+        workspacePath: row.taskWp,
+        rootWorkspaceMode: row.rootWorkspaceMode,
+        rootWorkspacePath: row.rootWp,
+        runWorkspacePath: row.runWp,
+        executionSafetyMode: row.safetyMode,
+        rootExecutionSafetyMode: row.rootSafetyMode,
+        scheduleId: row.scheduleId,
+        requestId: row.requestId,
+        rootScheduleId: row.rootScheduleId,
+        rootRequestId: row.rootRequestId,
+        projectDefaultCwd: row.projCwd,
+      });
+      if (lockPath) {
+        out.push({
+          taskId: row.taskId,
+          rootTaskId: row.rootTaskId,
+          title: row.title,
+          workspacePath: lockPath,
+        });
+      }
     }
     return out;
+  }
+
+  /**
+   * Lists normalized physical workspace directories currently held by ANY running
+   * non-readonly task across the entire workspace.
+   */
+  listAllRunningMutatingWorkspacePaths(): string[] {
+    return this.listRunningMutatingWorkspaceHolders().map((h) => h.workspacePath);
+  }
+
+  listQueuedLeadTasks(rootTaskId: string): BackgroundTask[] {
+    const rows = this.db.prepare(`SELECT ${taskColumns} FROM background_tasks
+      WHERE (id = ? OR root_task_id = ?)
+        AND COALESCE(task_kind, 'matter') IN ('matter', 'followup', 'recovery')
+        AND status = 'queued'
+      ORDER BY priority DESC, created_at ASC, rowid ASC`).all(rootTaskId, rootTaskId) as unknown as TaskRow[];
+    return rows.map(taskFromRow);
   }
 
   listRunningLeadTaskIds(rootTaskId: string): string[] {
