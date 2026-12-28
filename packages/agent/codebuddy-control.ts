@@ -6,8 +6,121 @@ import { spawnRuntime } from "./runtime-command.ts";
 
 export type CodeBuddySite = "internal" | "external";
 
+export interface LocalCodeBuddyAccountInfo {
+  uid?: string;
+  nickname?: string;
+  phoneNumber?: string;
+  email?: string;
+  accountType?: string;
+  enterpriseId?: string;
+  enterpriseName?: string;
+  domain?: string;
+  accessToken?: string;
+  tokenEncrypted: boolean;
+  accessExpired: boolean;
+  refreshUsable: boolean;
+  authenticated: boolean;
+}
+
+export type LocalCodeBuddySession =
+  | { kind: "api_key"; source: "api_key" | "auth_token" }
+  | { kind: "in_memory" }
+  | { kind: "logged_out" }
+  | { kind: "missing" }
+  | { kind: "session"; session: LocalCodeBuddyAccountInfo };
+
+export interface CodeBuddyBillingEndpoint {
+  apiOrigin: string;
+  fallbackApiOrigin?: string;
+  usagePageUrl: string;
+  isOversea: boolean;
+}
+
 const CODEBUDDY_EXTENSION_DATA_DIR = "CodeBuddyExtension";
 const CODEBUDDY_AUTH_FILE_NAME = "Tencent-Cloud.coding-copilot.info";
+
+const CODEBUDDY_OFFICIAL_BILLING_ENDPOINTS: Readonly<Record<string, CodeBuddyBillingEndpoint>> = {
+  "www.codebuddy.cn": {
+    apiOrigin: "https://www.codebuddy.cn",
+    fallbackApiOrigin: "https://copilot.tencent.com",
+    usagePageUrl: "https://www.codebuddy.cn/profile/plan",
+    isOversea: false,
+  },
+  "codebuddy.cn": {
+    apiOrigin: "https://www.codebuddy.cn",
+    fallbackApiOrigin: "https://copilot.tencent.com",
+    usagePageUrl: "https://www.codebuddy.cn/profile/plan",
+    isOversea: false,
+  },
+  "www.workbuddy.cn": {
+    apiOrigin: "https://www.workbuddy.cn",
+    fallbackApiOrigin: "https://copilot.tencent.com",
+    usagePageUrl: "https://www.codebuddy.cn/profile/plan",
+    isOversea: false,
+  },
+  "workbuddy.cn": {
+    apiOrigin: "https://www.workbuddy.cn",
+    fallbackApiOrigin: "https://copilot.tencent.com",
+    usagePageUrl: "https://www.codebuddy.cn/profile/plan",
+    isOversea: false,
+  },
+  "copilot.tencent.com": {
+    apiOrigin: "https://copilot.tencent.com",
+    usagePageUrl: "https://www.codebuddy.cn/profile/plan",
+    isOversea: false,
+  },
+  "www.codebuddy.ai": {
+    apiOrigin: "https://www.codebuddy.ai",
+    usagePageUrl: "https://www.codebuddy.ai/profile/plan",
+    isOversea: true,
+  },
+  "codebuddy.ai": {
+    apiOrigin: "https://www.codebuddy.ai",
+    usagePageUrl: "https://www.codebuddy.ai/profile/plan",
+    isOversea: true,
+  },
+  "www.workbuddy.ai": {
+    apiOrigin: "https://www.workbuddy.ai",
+    usagePageUrl: "https://www.codebuddy.ai/profile/plan",
+    isOversea: true,
+  },
+  "workbuddy.ai": {
+    apiOrigin: "https://www.workbuddy.ai",
+    usagePageUrl: "https://www.codebuddy.ai/profile/plan",
+    isOversea: true,
+  },
+};
+
+function readNonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+/**
+ * Resolves an official Tencent CodeBuddy / WorkBuddy billing API origin from the
+ * persisted `auth.domain` value using a strict host allowlist so Bearer tokens are
+ * never forwarded to untrusted or self-hosted third-party origins.
+ */
+export function resolveCodeBuddyBillingEndpoint(domain?: string | null): CodeBuddyBillingEndpoint | null {
+  const raw = readNonEmptyString(domain);
+  if (!raw) {
+    return CODEBUDDY_OFFICIAL_BILLING_ENDPOINTS["copilot.tencent.com"]!;
+  }
+  let host = raw.toLowerCase();
+  if (/^https?:\/\//.test(host)) {
+    try {
+      const parsed = new URL(host);
+      if (parsed.port) return null;
+      host = parsed.hostname.toLowerCase();
+    } catch {
+      return null;
+    }
+  } else {
+    if (/[/?#:@\s]/.test(host)) return null;
+  }
+  return Object.hasOwn(CODEBUDDY_OFFICIAL_BILLING_ENDPOINTS, host)
+    ? CODEBUDDY_OFFICIAL_BILLING_ENDPOINTS[host]!
+    : null;
+}
 
 function resolveCodeBuddyHome(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   const envHome = env.HOME?.trim();
@@ -46,6 +159,83 @@ function hasUsableCredentialValue(value: unknown): boolean {
 }
 
 /**
+ * Reads CodeBuddy / WorkBuddy's persisted local session file read-only without spawning
+ * the CLI, returning both non-sensitive account metadata and token availability flags.
+ */
+export function readLocalCodeBuddySession(
+  env: NodeJS.ProcessEnv = process.env,
+  options: { platform?: NodeJS.Platform; nowMs?: number } = {},
+): LocalCodeBuddySession {
+  if (env.CODEBUDDY_API_KEY?.trim()) {
+    return { kind: "api_key", source: "api_key" };
+  }
+  if (env.CODEBUDDY_AUTH_TOKEN?.trim()) {
+    return { kind: "api_key", source: "auth_token" };
+  }
+  if (env.CODEBUDDY_CREDENTIALS_IN_MEMORY === "1") {
+    return { kind: "in_memory" };
+  }
+  const authPath = resolveCodeBuddyAuthFilePath(env, options.platform);
+  if (existsSync(`${authPath}.logged-out`)) {
+    return { kind: "logged_out" };
+  }
+  if (!existsSync(authPath)) {
+    return { kind: "missing" };
+  }
+  try {
+    const parsed = JSON.parse(readFileSync(authPath, "utf8")) as { account?: unknown; auth?: unknown } | null;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { kind: "missing" };
+    if (!parsed.account || typeof parsed.account !== "object" || Array.isArray(parsed.account)) return { kind: "missing" };
+    if (!parsed.auth || typeof parsed.auth !== "object" || Array.isArray(parsed.auth)) return { kind: "missing" };
+    const account = parsed.account as Record<string, unknown>;
+    const auth = parsed.auth as Record<string, unknown>;
+    const tokenEncrypted = isEncryptedFieldWrapper(auth.accessToken);
+    const accessToken = readNonEmptyString(auth.accessToken);
+    const hasAccess = Boolean(accessToken) || tokenEncrypted;
+    if (!hasAccess) return { kind: "missing" };
+
+    const now = options.nowMs ?? Date.now();
+    const accessExpired = typeof auth.expiresAt === "number" && Number.isFinite(auth.expiresAt) && auth.expiresAt <= now;
+    const hasRefresh = hasUsableCredentialValue(auth.refreshToken);
+    const refreshExpired = typeof auth.refreshExpiresAt === "number"
+      && Number.isFinite(auth.refreshExpiresAt)
+      && auth.refreshExpiresAt <= now;
+    const refreshUsable = hasRefresh && !refreshExpired;
+    const authenticated = !accessExpired || refreshUsable;
+
+    const uid = readNonEmptyString(account.uid);
+    const nickname = readNonEmptyString(account.nickname) ?? readNonEmptyString(account.displayName);
+    const phoneNumber = readNonEmptyString(account.phoneNumber ?? account.phone_number);
+    const email = readNonEmptyString(account.email);
+    const accountType = readNonEmptyString(account.type) ?? readNonEmptyString(account.accountType ?? account.account_type);
+    const enterpriseId = readNonEmptyString(account.enterpriseId ?? account.enterprise_id);
+    const enterpriseName = readNonEmptyString(account.enterpriseName ?? account.enterprise_name);
+    const domain = readNonEmptyString(auth.domain);
+
+    return {
+      kind: "session",
+      session: {
+        ...(uid ? { uid } : {}),
+        ...(nickname ? { nickname } : {}),
+        ...(phoneNumber ? { phoneNumber } : {}),
+        ...(email ? { email } : {}),
+        ...(accountType ? { accountType } : {}),
+        ...(enterpriseId ? { enterpriseId } : {}),
+        ...(enterpriseName ? { enterpriseName } : {}),
+        ...(domain ? { domain } : {}),
+        ...(accessToken ? { accessToken } : {}),
+        tokenEncrypted,
+        accessExpired,
+        refreshUsable,
+        authenticated,
+      },
+    };
+  } catch {
+    return { kind: "missing" };
+  }
+}
+
+/**
  * Inspects CodeBuddy / WorkBuddy's local session state read-only without spawning the CLI.
  * Spawning and quickly closing/killing `codebuddy` triggers an immediate background
  * single-use refresh-token rotation (`[AuthRefresh] trigger=immediate`) whenever >30s
@@ -58,39 +248,11 @@ export function readLocalCodeBuddyAuthStatus(
   env: NodeJS.ProcessEnv = process.env,
   options: { platform?: NodeJS.Platform; nowMs?: number } = {},
 ): "authenticated" | "unauthenticated" | undefined {
-  if (env.CODEBUDDY_API_KEY?.trim() || env.CODEBUDDY_AUTH_TOKEN?.trim()) {
-    return "authenticated";
-  }
-  if (env.CODEBUDDY_CREDENTIALS_IN_MEMORY === "1") {
-    return undefined;
-  }
-  const authPath = resolveCodeBuddyAuthFilePath(env, options.platform);
-  if (existsSync(`${authPath}.logged-out`)) {
-    return "unauthenticated";
-  }
-  if (!existsSync(authPath)) {
-    return undefined;
-  }
-  try {
-    const parsed = JSON.parse(readFileSync(authPath, "utf8")) as { account?: unknown; auth?: unknown } | null;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    if (!parsed.account || typeof parsed.account !== "object" || Array.isArray(parsed.account)) return undefined;
-    if (!parsed.auth || typeof parsed.auth !== "object" || Array.isArray(parsed.auth)) return undefined;
-    const auth = parsed.auth as Record<string, unknown>;
-    if (!hasUsableCredentialValue(auth.accessToken)) return undefined;
-    const now = options.nowMs ?? Date.now();
-    const accessExpired = typeof auth.expiresAt === "number" && Number.isFinite(auth.expiresAt) && auth.expiresAt <= now;
-    if (accessExpired) {
-      const hasRefresh = hasUsableCredentialValue(auth.refreshToken);
-      const refreshExpired = typeof auth.refreshExpiresAt === "number"
-        && Number.isFinite(auth.refreshExpiresAt)
-        && auth.refreshExpiresAt <= now;
-      if (!hasRefresh || refreshExpired) return "unauthenticated";
-    }
-    return "authenticated";
-  } catch {
-    return undefined;
-  }
+  const local = readLocalCodeBuddySession(env, options);
+  if (local.kind === "api_key") return "authenticated";
+  if (local.kind === "logged_out") return "unauthenticated";
+  if (local.kind === "session") return local.session.authenticated ? "authenticated" : "unauthenticated";
+  return undefined;
 }
 
 interface CodeBuddyInfo {

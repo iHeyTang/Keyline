@@ -78,6 +78,7 @@ import {
 import {
   buildLocalUsageMetrics,
   formatQuotaPercent,
+  formatQuotaWindowTooltip,
   groupQuotaWindows,
   shouldShowPlanBadge,
 } from "./runtime-quota-presentation";
@@ -1782,6 +1783,11 @@ export default function AgentRuntimeSettings({
             );
             const inlineNote = slot.available && !showQuotaPanel ? quota?.note : undefined;
             const inlineNoteHasRetry = Boolean(inlineNote && (inlineNote.includes("重试") || /retry/i.test(inlineNote)));
+            const inlineNoteHasUsageLink = Boolean(
+              inlineNote
+              && usagePageUrl
+              && (inlineNote.includes("官方用量") || /usage\s+page/i.test(inlineNote)),
+            );
 
             const renderQuotaActionIcons = () => (
               <span className="rt-quota-icon-actions">
@@ -1861,17 +1867,7 @@ export default function AgentRuntimeSettings({
                                         <div
                                           key={win.id}
                                           className="rt-quota-row"
-                                          title={tr(
-                                            "{label}：已用 {used} · 剩余 {remaining}{reset}",
-                                            "{label}: {used} used · {remaining} remaining{resetEn}",
-                                            {
-                                              label: win.label,
-                                              used: formatQuotaPercent(win.usedPercent),
-                                              remaining: formatQuotaPercent(win.remainingPercent),
-                                              reset: resetText ? `（${resetText}）` : "",
-                                              resetEn: resetText ? ` (${resetText})` : "",
-                                            },
-                                          )}
+                                          title={formatQuotaWindowTooltip(win, resetText)}
                                         >
                                           <span className="rt-quota-row-label">{shortLabel}</span>
                                           <div className="rt-quota-bar-track" aria-hidden="true">
@@ -1943,6 +1939,17 @@ export default function AgentRuntimeSettings({
                         onClick={() => { void refreshProviderQuota(slot.id); }}
                       >
                         {isRefreshingQuota ? tr("刷新中…", "Refreshing…") : tr("重试", "Retry")}
+                      </button>
+                    )}
+                    {inlineNoteHasUsageLink && usagePageUrl && (
+                      <button
+                        type="button"
+                        className="rt-quota-link-btn"
+                        onClick={() => {
+                          void invoke("agent_runtime_open_url", { url: usagePageUrl }).catch(() => {});
+                        }}
+                      >
+                        {tr("打开官方用量页", "Open usage page")}
                       </button>
                     )}
                   </div>

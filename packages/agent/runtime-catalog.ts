@@ -898,7 +898,7 @@ export const RUNTIME_ENGINE_CATALOG: readonly RuntimeCatalogEntry[] = [
       hint: "使用 WorkBuddy 账号在浏览器中授权。已登录的 CodeBuddy CLI 会沿用本机账号。",
       terminalCommand: "codebuddy",
     },
-    usagePageUrl: "https://copilot.tencent.com/",
+    usagePageUrl: "https://www.codebuddy.cn/profile/plan",
     multiSlotSpec: {
       supported: false,
       unsupportedReason: "CodeBuddy / WorkBuddy 扫码授权绑定本机全局站点会话，暂不支持多账号隔离。",

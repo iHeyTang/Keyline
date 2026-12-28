@@ -56,6 +56,47 @@ export function formatQuotaPercent(value: number): string {
   return Number.isInteger(safe) ? `${safe}%` : `${safe.toFixed(1).replace(/\.0$/, "")}%`;
 }
 
+function formatQuotaCounter(value: number): string {
+  return new Intl.NumberFormat("en-US", { maximumFractionDigits: 2 }).format(Math.round(value * 100) / 100);
+}
+
+export function formatQuotaWindowTooltip(win: RuntimeQuotaWindow, resetText?: string): string {
+  const hasExactCounts = typeof win.limit === "number"
+    && Number.isFinite(win.limit)
+    && win.limit > 0
+    && typeof win.remaining === "number"
+    && Number.isFinite(win.remaining);
+  if (hasExactCounts) {
+    const usedVal = typeof win.used === "number" && Number.isFinite(win.used)
+      ? Math.max(0, win.used)
+      : Math.max(0, win.limit! - win.remaining!);
+    return tr(
+      "{label}：剩余 {remCount} / {limitCount}（{remaining}）· 已用 {usedCount}{reset}",
+      "{label}: {remCount} / {limitCount} remaining ({remaining}) · {usedCount} used{resetEn}",
+      {
+        label: win.label,
+        remCount: formatQuotaCounter(Math.max(0, win.remaining!)),
+        limitCount: formatQuotaCounter(win.limit!),
+        remaining: formatQuotaPercent(win.remainingPercent),
+        usedCount: formatQuotaCounter(usedVal),
+        reset: resetText ? `（${resetText}）` : "",
+        resetEn: resetText ? ` (${resetText})` : "",
+      },
+    );
+  }
+  return tr(
+    "{label}：已用 {used} · 剩余 {remaining}{reset}",
+    "{label}: {used} used · {remaining} remaining{resetEn}",
+    {
+      label: win.label,
+      used: formatQuotaPercent(win.usedPercent),
+      remaining: formatQuotaPercent(win.remainingPercent),
+      reset: resetText ? `（${resetText}）` : "",
+      resetEn: resetText ? ` (${resetText})` : "",
+    },
+  );
+}
+
 export function quotaWindowTone(win: RuntimeQuotaWindow): QuotaWindowTone {
   if (win.status === "limit_reached" || win.remainingPercent <= 0) return "danger";
   if (win.status === "warning" || win.remainingPercent <= 20) return "warn";
