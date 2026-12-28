@@ -704,7 +704,6 @@ export function ConnectionsSettings({
               variant="capsule"
               size="small"
               role="tab"
-              data-settings-target="accounts"
               aria-selected={activeTab === "accounts"}
               onClick={() => setActiveTab("accounts")}
             >
@@ -714,7 +713,6 @@ export function ConnectionsSettings({
               variant="capsule"
               size="small"
               role="tab"
-              data-settings-target="channels"
               aria-selected={activeTab === "channels"}
               onClick={() => setActiveTab("channels")}
             >

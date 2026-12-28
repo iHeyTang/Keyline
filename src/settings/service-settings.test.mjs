@@ -47,11 +47,11 @@ const page = (overrides, props) => html({ state:"ready", serverUrl, summary:{...
 
 test("account navigation and sign-in, upgrade and retry states", () => {
   for (const query of ["权益与用量", "Benefits & Usage", "套餐与用量", "Plans & Usage", "云服务", "Cloud services", "增值服务", "Add-on Services", "个人云服务", "AI 额度", "云服务与用量", "我的共享资源", "私有发布", "Personal cloud"]) {
-    assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
-    assert.equal(searchSettings(query, "en-US")[0].label, "Benefits & Usage");
+    assert.deepEqual([searchSettings(query, "zh-CN")[0]?.page, searchSettings(query, "zh-CN")[0]?.target], ["account", "benefits"], query);
+    assert.equal(searchSettings(query, "en-US")[0]?.label, "Balance & Benefits", query);
   }
   for (const query of ["席位", "团队管理", "Manage teams", "team seats"]) {
-    assert.ok(!searchSettings(query, "zh-CN").some(hit => hit.page === "services"));
+    assert.ok(!searchSettings(query, "zh-CN").some(hit => hit.page === "account" && hit.target === "benefits"));
   }
   for (const query of ["本机工作区", "个人空间", "Local workspace"]) {
     const [hit] = searchSettings(query, "zh-CN");
@@ -272,7 +272,9 @@ test("entitlements gate missing sessions and capabilities, and reject stale acco
 
 test("prepaid pay-as-you-go compute and free remote access render cleanly without exposing model or admin metadata", async () => {
   for (const query of ["预付费", "余额", "充值", "prepaid", "balance"]) {
-    assert.equal(searchSettings(query, "zh-CN")[0].page, "services");
+    const [hit] = searchSettings(query, "zh-CN");
+    assert.equal(hit?.page, "account", query);
+    if (hit?.target) assert.equal(hit.target, "benefits", query);
   }
   const prepaidPayload = {
     ...summary,

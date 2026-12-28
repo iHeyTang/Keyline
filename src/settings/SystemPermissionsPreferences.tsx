@@ -1,6 +1,8 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "../../packages/ui/index.js";
 import { tr as translate, useI18n } from "../shared/i18n";
+import { isWebShellDocument } from "../shared/mobile-web";
 import { SettingsGroup, SettingsHeading } from "./controls";
 import { PermissionGlyph } from "../shared/PermissionPromptBanner";
 import {
@@ -83,16 +85,26 @@ function localizedPermissionCopy(
   }
 }
 
+function isDesktopPermissionsAvailable(): boolean {
+  return !isWebShellDocument() && (typeof window === "undefined" || isTauri());
+}
+
 export function SystemPermissionsPreferences() {
   const { tr } = useI18n();
+  const desktopAvailable = isDesktopPermissionsAvailable();
   const [snapshot, setSnapshot] = useState<SystemPermissionsSnapshot | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => desktopAvailable);
   const [refreshing, setRefreshing] = useState(false);
   const [busyKind, setBusyKind] = useState<SystemPermissionKind | null>(null);
   const [error, setError] = useState("");
   const revRef = useRef(0);
 
   const refresh = useCallback((silent = false) => {
+    if (!desktopAvailable) {
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     const rev = ++revRef.current;
     if (!silent) setRefreshing(true);
     void fetchSystemPermissions()
@@ -111,14 +123,15 @@ export function SystemPermissionsPreferences() {
           setRefreshing(false);
         }
       });
-  }, []);
+  }, [desktopAvailable]);
 
   useEffect(() => {
+    if (!desktopAvailable) return;
     refresh(true);
     const onFocus = () => refresh(true);
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refresh]);
+  }, [desktopAvailable, refresh]);
 
   const inputCaptureItems = useMemo(
     () => (snapshot?.items ?? []).filter((item) => item.group === "input_capture"),
@@ -224,15 +237,6 @@ export function SystemPermissionsPreferences() {
       <SettingsHeading
         id="permissions-settings-heading"
         title={tr("系统权限", "System Permissions")}
-        actions={
-          <Button
-            variant="capsule"
-            disabled={refreshing}
-            onClick={() => refresh(false)}
-          >
-            {refreshing ? tr("检测中…", "Checking…") : tr("刷新状态", "Refresh")}
-          </Button>
-        }
       />
 
       {loading && !snapshot ? (
@@ -244,6 +248,14 @@ export function SystemPermissionsPreferences() {
               <div className="perm-summary-title">{tr("由系统管理权限", "Permissions managed by the system")}</div>
               <div className="perm-summary-sub">{tr("Keyline 无法读取此设备上的授权状态。请在系统设置中查看相关权限。", "Keyline cannot read permission status on this device. Check the relevant permissions in system settings.")}</div>
             </div>
+            <Button
+              variant="capsule"
+              size="small"
+              disabled={refreshing}
+              onClick={() => refresh(false)}
+            >
+              {refreshing ? tr("检测中…", "Checking…") : tr("刷新状态", "Refresh")}
+            </Button>
           </div>
         </SettingsGroup>
       ) : snapshot ? (
@@ -273,6 +285,14 @@ export function SystemPermissionsPreferences() {
                     : tr("点击对应项即可申请或直达 macOS 隐私设置；开启后切回 Keyline 将自动刷新。", "Click any item to request access or open macOS Privacy settings; status refreshes automatically when you return to Keyline.")}
                 </div>
               </div>
+              <Button
+                variant="capsule"
+                size="small"
+                disabled={refreshing}
+                onClick={() => refresh(false)}
+              >
+                {refreshing ? tr("检测中…", "Checking…") : tr("刷新状态", "Refresh")}
+              </Button>
             </div>
           </SettingsGroup>
 
@@ -284,9 +304,35 @@ export function SystemPermissionsPreferences() {
             {systemInteractionItems.map(renderRow)}
           </SettingsGroup>
         </>
-      ) : null}
+      ) : !error ? (
+        <SettingsGroup>
+          <div className="perm-summary-card">
+            <div className="perm-summary-copy">
+              <div className="perm-summary-title">{tr("仅桌面客户端需配置系统权限", "System permissions apply to the desktop app")}</div>
+              <div className="perm-summary-sub">{tr("当前处于网页或受限环境，如需授权麦克风、录屏或辅助功能，请在电脑端 Keyline 中查看。", "You are viewing Keyline in a web or limited environment. Open the Keyline desktop app on your computer to manage microphone, screen recording, or accessibility access.")}</div>
+            </div>
+          </div>
+        </SettingsGroup>
+      ) : (
+        <SettingsGroup>
+          <div className="perm-summary-card">
+            <div className="perm-summary-copy">
+              <div className="perm-summary-title">{tr("未能读取系统权限状态", "Could not read system permission status")}</div>
+              <div className="perm-summary-sub" role="alert">{error}</div>
+            </div>
+            <Button
+              variant="capsule"
+              size="small"
+              disabled={refreshing}
+              onClick={() => refresh(false)}
+            >
+              {refreshing ? tr("检测中…", "Checking…") : tr("重试", "Retry")}
+            </Button>
+          </div>
+        </SettingsGroup>
+      )}
 
-      {error && (
+      {error && snapshot && (
         <p className="settings-error keyline-error-text" role="alert">{error}</p>
       )}
     </section>

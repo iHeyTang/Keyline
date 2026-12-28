@@ -135,7 +135,12 @@ import {
   SettingsView, TasksView,
   type CliLogEntry, type SettingsPageId,
 } from "./PaperclipViews";
-import type { SettingsLocation } from "../settings/settings-navigation";
+import {
+  clearPartnerConfigModeOnSettingsNavigate,
+  resolvePartnerSettingsNavigation,
+  resolveSettingsLocation,
+  type SettingsLocation,
+} from "../settings/settings-navigation";
 import { PartnerSettingsView, type PartnerSavePayload, type PartnerSettingSectionId } from "./PartnerSettingsView";
 import { MatterXrayView, type MatterCompanionToolRequest } from "./MatterXrayView";
 import { derivePartnerCompanionScene } from "./mofli-partner";
@@ -497,10 +502,13 @@ export function AgentWorkspaceWindow({
   const [headerSlotEl, setHeaderSlotEl] = useState<HTMLDivElement | null>(null);
   const winNav = useWindowsNavigation(section);
   const [settingsLocation, setSettingsLocation] = useState<SettingsLocation>({ page: initialSettingsPage ?? "general" });
-  const settingsPage = settingsLocation.page;
+  const [settingsNavSeq, setSettingsNavSeq] = useState(0);
+  const resolvedSettingsLocation = useMemo(() => resolveSettingsLocation(settingsLocation), [settingsLocation]);
+  const settingsPage = resolvedSettingsLocation.page;
   const [settingsResource, setSettingsResource] = useState<{ kind: "plugin" | "skill"; id: string } | null>(null);
   const setSettingsPage = useCallback((page: SettingsPageId, target?: string) => {
     setSettingsLocation({ page, target });
+    setSettingsNavSeq((seq) => seq + 1);
     setSettingsResource(null);
   }, []);
   const [pendingRuntimeLoginRequest, setPendingRuntimeLoginRequest] = useState<{ preset: RuntimePreset; nonce: number } | null>(null);
@@ -8990,13 +8998,13 @@ export function AgentWorkspaceWindow({
               const targetPartner = (partnerConfigMode?.mode === "edit"
                 ? activeAgents.find((a) => a.id === partnerConfigMode.agentId)
                 : undefined) ?? chiefAgent ?? activeAgents[0];
-              const targetSectionFromLocation = settingsLocation.page === "partner" && settingsLocation.target
-                && (["appearance", "instructions", "memory", "general", "prompt", "workspace"] as readonly string[]).includes(settingsLocation.target)
-                ? (settingsLocation.target as PartnerSettingSectionId)
-                : undefined;
-              const resolvedInitialSection = partnerConfigMode?.mode === "edit"
-                ? (partnerConfigMode.initialSection ?? targetSectionFromLocation)
-                : targetSectionFromLocation;
+              const { initialSection: resolvedInitialSection, sectionRequestSeq: resolvedSectionSeq } =
+                resolvePartnerSettingsNavigation<PartnerSettingSectionId>({
+                  partnerConfigMode,
+                  location: resolvedSettingsLocation,
+                  settingsNavSeq,
+                  validSections: ["appearance", "instructions", "memory", "general", "prompt", "workspace"],
+                });
               return (
                 <PartnerSettingsView
                   key={partnerConfigMode?.mode === "create" ? "settings:create" : `settings:edit:${targetPartner?.id ?? "none"}`}
@@ -9010,7 +9018,7 @@ export function AgentWorkspaceWindow({
                   probingCli={probing}
                   targetAgentId={targetPartner?.id}
                   initialSection={resolvedInitialSection}
-                  sectionRequestSeq={partnerConfigMode?.mode === "edit" ? partnerConfigMode.sectionRequestSeq : undefined}
+                  sectionRequestSeq={resolvedSectionSeq}
                   focusTarget={partnerConfigMode?.mode === "edit" ? partnerConfigMode.focusTarget : undefined}
                   initialMemoryFilter={partnerConfigMode?.mode === "edit" ? partnerConfigMode.initialMemoryFilter : undefined}
                   startInCreateMode={partnerConfigMode?.mode === "create" || activeAgents.length === 0}
@@ -9064,7 +9072,7 @@ export function AgentWorkspaceWindow({
               );
             })()}
             onChangePage={(nextPage, nextTarget) => {
-              if (nextPage !== "partner") setPartnerConfigMode(null);
+              setPartnerConfigMode((prev) => clearPartnerConfigModeOnSettingsNavigate(prev, nextPage, nextTarget));
               setSettingsPage(nextPage, nextTarget);
             }}
             localWorkspace={activeOrg && !workstationOffline ? {
@@ -10354,7 +10362,7 @@ export function AgentWorkspaceWindow({
                             {tr("这台电脑暂时用不了「{provider}」", "“{provider}” is unavailable on this computer", { provider: primaryAgentEngineConsistency.primaryProviderName })}
                           </span>
                           <span className="pp-cloud-banner-sub">
-                            {tr("请在「设置 → 执行引擎」检查配置。未经你确认，伙伴不会切换引擎。", "Check Settings → Runtimes. Your partner will only switch runtimes with your approval.")}
+                            {tr("请在「设置 → AI 与模型」检查配置。未经你确认，伙伴不会切换引擎。", "Check Settings → AI & Models. Your partner will only switch runtimes with your approval.")}
                           </span>
                           {isKeylineRuntime(primaryAgentEngineConsistency.localAlternatives[0]) && (
                             <span className="pp-cloud-banner-sub">{keylineAiDisclosure()}</span>

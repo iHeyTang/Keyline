@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 import { Button, SegmentedCapsule } from "../../packages/ui/index.js";
 import type { AgentProfile, WorkspacePolicy } from "../../packages/agent/protocol.ts";
@@ -6,6 +6,7 @@ import type { ExecutionBackendDescriptor } from "../../packages/agent/plugins/ty
 import { revealInFileManagerLabel } from "../panels/runtime-provider-picker";
 import { useNotice } from "../shared/FloatingNotice";
 import { getIntlLocale, tr as translate, useI18n } from "../shared/i18n";
+import { isWebShellDocument } from "../shared/mobile-web";
 import { osCredentialStoreShort } from "../shared/platform-copy";
 import {
   SettingsGroup,
@@ -15,6 +16,8 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "./controls";
+import { resolveSecurityTab, type SecuritySubTabId } from "./settings-navigation";
+import { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";
 import "./security-audit-settings.css";
 
 function workspaceRpc<T>(method: string, args: Record<string, unknown> = {}) {
@@ -118,7 +121,7 @@ interface AdaptiveApprovalPolicyView {
   };
 }
 
-type SecurityTabId = "approvals" | "sandbox" | "audit";
+type SecurityTabId = SecuritySubTabId;
 type TrFn = ReturnType<typeof useI18n>["tr"];
 
 const AUDIT_CATEGORY_KEYS = [
@@ -358,6 +361,17 @@ function compactDisplayPath(fullPath: string): string {
   return `${head}${sep}…${sep}${parts.slice(-2).join(sep)}`;
 }
 
+function isWebPermissionsFallback(): boolean {
+  return isWebShellDocument() || (typeof window !== "undefined" && !isTauri());
+}
+
+function resolveInitialSecurityTab(target?: string): SecurityTabId {
+  if (!target && isWebPermissionsFallback()) {
+    return "approvals";
+  }
+  return resolveSecurityTab(target);
+}
+
 export function SecurityAuditSettings({
   destination,
   primaryPartner,
@@ -368,16 +382,11 @@ export function SecurityAuditSettings({
   onPartnerUpdated?: () => void;
 }) {
   const { tr, locale } = useI18n();
-  const [activeTab, setActiveTab] = useState<SecurityTabId>(() => {
-    const tab = destination?.target;
-    if (tab === "execution" || tab === "sandbox") return "sandbox";
-    if (tab === "audit") return "audit";
-    return "approvals";
-  });
+  const [activeTab, setActiveTab] = useState<SecurityTabId>(() => resolveInitialSecurityTab(destination?.target));
   useEffect(() => {
-    const tab = destination?.target;
-    if (tab === "execution" || tab === "sandbox") setActiveTab("sandbox");
-    else if (tab === "approvals" || tab === "audit") setActiveTab(tab);
+    if (destination?.target !== undefined) {
+      setActiveTab(resolveSecurityTab(destination.target));
+    }
   }, [destination]);
   const [sandbox, setSandbox] = useState<OsSandboxSettingsView | null>(null);
   const [executionBackends, setExecutionBackends] = useState<ExecutionBackendDescriptor[]>([]);
@@ -431,8 +440,9 @@ export function SecurityAuditSettings({
   }, [categoryFilter, riskFilter, query, setError]);
 
   useEffect(() => {
+    if (activeTab === "permissions") return;
     void loadAll();
-  }, [loadAll]);
+  }, [activeTab, loadAll]);
 
   const updateSandbox = async (patch: Partial<OsSandboxSettingsView>) => {
     setError("");
@@ -836,15 +846,27 @@ export function SecurityAuditSettings({
     <section className="settings-page sec-audit-page" aria-labelledby="security-audit-settings-heading">
       <SettingsHeading
         id="security-audit-settings-heading"
-        title={tr("安全与审计", "Security & Audit")}
+        title={tr("权限与安全", "Permissions & Security")}
         description={tr(
-          "管理「帮我批准」动态策略、已记住的持久授权、执行与目录隔离边界、内核级硬沙箱与安全审计时间线。",
-          "Manage adaptive approval policies, persistent grants, execution & workspace boundaries, kernel sandbox, and the unified security audit timeline.",
+          "检查系统权限，管理「帮我批准」动态策略、已记住的持久授权、执行与目录隔离边界、内核级硬沙箱与安全审计时间线。",
+          "Review system permissions and manage adaptive approval policies, persistent grants, execution & workspace boundaries, kernel sandbox, and the unified security audit timeline.",
         )}
       />
 
       <div className="sec-tab-bar">
-        <SegmentedCapsule role="tablist" aria-label={tr("安全与审计视图", "Security & Audit sections")}>
+        <SegmentedCapsule role="tablist" aria-label={tr("权限与安全视图", "Permissions & Security sections")}>
+          <Button
+            variant="capsule"
+            size="small"
+            role="tab"
+            data-settings-target="permissions"
+            aria-selected={activeTab === "permissions"}
+            onClick={() => setActiveTab("permissions")}
+          >
+            <span className="sec-tab-btn-inner">
+              <span>{tr("系统权限", "System Permissions")}</span>
+            </span>
+          </Button>
           <Button
             variant="capsule"
             size="small"
@@ -889,10 +911,15 @@ export function SecurityAuditSettings({
           </Button>
         </SegmentedCapsule>
 
-        <Button variant="text" size="small" disabled={busy || curatingPolicy} onClick={() => void loadAll()}>
-          {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
-        </Button>
+        {activeTab !== "permissions" && (
+          <Button variant="text" size="small" disabled={busy || curatingPolicy} onClick={() => void loadAll()}>
+            {busy ? tr("刷新中…", "Refreshing…") : tr("刷新", "Refresh")}
+          </Button>
+        )}
       </div>
+
+      {/* ==================== TAB 0: SYSTEM PERMISSIONS ==================== */}
+      {activeTab === "permissions" && <SystemPermissionsPreferences />}
 
       {/* ==================== TAB 1: APPROVALS & GRANTS ==================== */}
       {activeTab === "approvals" && (

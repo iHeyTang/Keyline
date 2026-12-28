@@ -19,13 +19,17 @@ const { outputFiles } = await build({
       'export { BackupAndDeeplinkPreferences } from "./UsageBackupSettings";',
       'export { default as McpServersSettings } from "./McpServersSettings";',
       'export { SecurityAuditSettings } from "./SecurityAuditSettings";',
+      'export { SystemPermissionsPreferences } from "./SystemPermissionsPreferences";',
+      'export { AppearanceSettings } from "./AppearanceSettings";',
+      'export { ConnectionsSettings } from "./ConnectionsSettings";',
       'export { PartnerSettingsView } from "../panels/PartnerSettingsView";',
       'export { PartnerMemoryPanel } from "../panels/PartnerMemoryPanel";',
+      'export { SettingsRail } from "./SettingsRail";',
     ].join("\n"),
     resolveDir: import.meta.dirname,
   },
   bundle: true, write: false, format: "cjs", platform: "node", jsx: "automatic",
-  external: ["react", "react-dom"],
+  external: ["react", "react-dom", "vega", "vega-lite", "vega-canvas", "mermaid"],
   loader: { ".css": "empty", ".svg": "empty", ".png": "empty" },
   define: { "import.meta.env.DEV": "false", "navigator.platform": '"MacIntel"' },
 });
@@ -33,7 +37,7 @@ const module = { exports: {} };
 new Function("require", "module", "exports", outputFiles[0].text)(createRequire(import.meta.url), module, module.exports);
 const { DesktopPetSettings, DynamicIslandSettings, NotificationsPreferences } = module.exports;
 const { GeneralPreferences, ShortcutPreferences, BackupAndDeeplinkPreferences, AccountSettings, loadAccountCloudStatus } = module.exports;
-const { McpServersSettings, SecurityAuditSettings, PartnerSettingsView, PartnerMemoryPanel } = module.exports;
+const { McpServersSettings, SecurityAuditSettings, SystemPermissionsPreferences, AppearanceSettings, ConnectionsSettings, PartnerSettingsView, PartnerMemoryPanel, SettingsRail } = module.exports;
 
 test("backup model pickers follow engine keys, support old policies and respect cloud availability", () => {
   const choices = ["codex", "claude", "keyline"].map((preset) => ({
@@ -306,7 +310,7 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(memoryCss, /\.pp-set-card\s*>\s*\.pp-memory-panel\[data-compact\]\s*\{[^}]*padding:\s*14px 16px;/);
   assert.match(partnerHtml, /自定义指令|Custom Instructions/);
   assert.match(partnerHtml, /长期记忆|Long-Term Memory/);
-  assert.match(partnerHtml, /前往执行引擎设置修改|Change in Runtime Settings/);
+  assert.match(partnerHtml, /前往「AI 与模型」修改|Change in AI & Models/);
   assert.doesNotMatch(partnerHtml, /专属提示词|能力与安全档位|工作区与记忆|协作与权限|快捷呼出|移除伙伴|角色定位/);
 
   // Unified single-partner memory panel has no partner-private vs global split
@@ -319,6 +323,13 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(mcpHtml, /MCP 服务|MCP Servers/);
   assert.match(mcpHtml, /\+ 添加 MCP|\+ Add MCP/);
 
+  // Security & Audit defaults to System Permissions tab for novices, while deep-linking execution opens Isolation tab
+  const defaultSecHtml = renderToStaticMarkup(createElement(SecurityAuditSettings, {
+    primaryPartner: samplePartner,
+  }));
+  assert.match(defaultSecHtml, /data-settings-target="permissions"[^>]*aria-selected="true"/);
+  assert.match(defaultSecHtml, /系统权限|System Permissions/);
+
   // Security & Audit Isolation tab hosts Workspace Isolation, Global Read-Only Lock, and Fallback Working Directory
   const secHtml = renderToStaticMarkup(createElement(SecurityAuditSettings, {
     destination: { target: "execution" },
@@ -328,4 +339,88 @@ test("single-partner settings render streamlined Partner, MCP, Memory, and Secur
   assert.match(secHtml, /id="sec-workspace-policy"/);
   assert.match(secHtml, /id="sec-readonly-lock"/);
   assert.match(secHtml, /无空间任务默认目录|Fallback Working Directory/);
+
+  // SettingsRail renders 6 core entries with Advanced collapsed by default, and auto-expands on advanced pages
+  const collapsedRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "general",
+    onNavigate() {},
+  }));
+  assert.match(collapsedRail, /class="pp-settings-advanced-toggle"[^>]*aria-expanded="false"/);
+  assert.match(collapsedRail, /我的伙伴|My Partner/);
+  assert.match(collapsedRail, /AI 与模型|AI &amp; Models/);
+  assert.doesNotMatch(collapsedRail, /扩展能力|Extensions/);
+  assert.doesNotMatch(collapsedRail, /数据与浏览器|Data &amp; Browser/);
+
+  const expandedRail = renderToStaticMarkup(createElement(SettingsRail, {
+    page: "security",
+    onNavigate() {},
+  }));
+  assert.match(expandedRail, /class="pp-settings-advanced-toggle"[^>]*aria-expanded="true"/);
+  assert.match(expandedRail, /扩展能力|Extensions/);
+  assert.match(expandedRail, /权限与安全|Permissions &amp; Security/);
+  assert.match(expandedRail, /数据与浏览器|Data &amp; Browser/);
+});
+
+test("web shell security settings default to approvals and render desktop-only permission notice without blank state", () => {
+  const previous = globalThis.document;
+  try {
+    globalThis.document = { documentElement: { dataset: { webShell: "true" } } };
+    const defaultWebSec = renderToStaticMarkup(createElement(SecurityAuditSettings));
+    assert.match(defaultWebSec, /data-settings-target="approvals"[^>]*aria-selected="true"/);
+    assert.doesNotMatch(defaultWebSec, /data-settings-target="permissions"[^>]*aria-selected="true"/);
+
+    const explicitWebPerm = renderToStaticMarkup(createElement(SecurityAuditSettings, {
+      destination: { target: "permissions" },
+    }));
+    assert.match(explicitWebPerm, /data-settings-target="permissions"[^>]*aria-selected="true"/);
+    assert.match(explicitWebPerm, /仅桌面客户端需配置系统权限|System permissions apply to the desktop app/);
+
+    const directPerm = renderToStaticMarkup(createElement(SystemPermissionsPreferences));
+    assert.match(directPerm, /仅桌面客户端需配置系统权限|System permissions apply to the desktop app/);
+    assert.doesNotMatch(directPerm, /正在检测系统权限状态|Checking system permissions/);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+});
+
+test("progressive disclosure collapses empty custom themes and runtime assistant model until targeted, and guards switch and refresh controls", () => {
+  const collapsedThemes = renderToStaticMarkup(createElement(AppearanceSettings));
+  assert.match(collapsedThemes, /data-settings-target="custom-theme"[\s\S]*aria-expanded="false"/);
+  assert.doesNotMatch(collapsedThemes, />导入 JSON<|>Import JSON</);
+
+  const expandedThemes = renderToStaticMarkup(createElement(AppearanceSettings, {
+    destination: { target: "custom-theme" },
+  }));
+  assert.match(expandedThemes, /data-settings-target="custom-theme"[\s\S]*aria-expanded="true"/);
+  assert.match(expandedThemes, />导入 JSON<|>Import JSON</);
+  assert.match(expandedThemes, />新建主题<|>New Theme</);
+
+  const runtimeSrc = readFileSync(new URL("./AgentRuntimeSettings.tsx", import.meta.url), "utf8");
+  assert.match(runtimeSrc, /const \[assistantOpen, setAssistantOpen\] = useState\(\(\) => destination\?\.target === "assistant-model"\);/);
+  assert.match(runtimeSrc, /if \(destination\?\.target === "assistant-model"\) \{\s*setAssistantOpen\(true\);\s*\}\s*\}, \[destination\]\);/);
+  assert.match(runtimeSrc, /autoGenerateTitle:\s*e\.target\.checked/);
+  assert.match(runtimeSrc, /autoCurateOverview:\s*e\.target\.checked/);
+  assert.match(runtimeSrc, /autoCurateProjectWiki:\s*e\.target\.checked/);
+
+  const securitySrc = readFileSync(new URL("./SecurityAuditSettings.tsx", import.meta.url), "utf8");
+  assert.match(securitySrc, /if \(activeTab === "permissions"\) return;\s*void loadAll\(\);/);
+  const permSrc = readFileSync(new URL("./SystemPermissionsPreferences.tsx", import.meta.url), "utf8");
+  assert.match(permSrc, /perm-summary-card[\s\S]*onClick=\{\(\) => refresh\(false\)\}/);
+  assert.doesNotMatch(permSrc, /<SettingsHeading[\s\S]*?actions=/);
+  assert.match(permSrc, /未能读取系统权限状态|Could not read system permission status/);
+
+  // ConnectionsSettings keeps data-settings-target="accounts" strictly on the section (not duplicated on the tab button)
+  const connHtml = renderToStaticMarkup(createElement(ConnectionsSettings, {
+    primaryPartner: { id: "agent:main", name: "Keyline" },
+  }));
+  assert.equal(connHtml.split('data-settings-target="accounts"').length - 1, 1);
+  assert.doesNotMatch(connHtml, /role="tab"[^>]*data-settings-target=/);
+
+  const workspaceSrc = readFileSync(new URL("../panels/AgentWorkspaceWindow.tsx", import.meta.url), "utf8");
+  assert.match(workspaceSrc, /const resolvedSettingsLocation = useMemo\(\(\) => resolveSettingsLocation\(settingsLocation\), \[settingsLocation\]\);/);
+  assert.match(workspaceSrc, /const settingsPage = resolvedSettingsLocation\.page;/);
+  assert.match(workspaceSrc, /clearPartnerConfigModeOnSettingsNavigate/);
+  assert.match(workspaceSrc, /resolvePartnerSettingsNavigation/);
+  assert.doesNotMatch(workspaceSrc, /设置 → 执行引擎|Settings → Runtimes/);
 });

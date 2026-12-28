@@ -133,7 +133,8 @@
 .pp-desk[data-windows-layout="single"] .pp-settings-rail {
   border: 0;
 }
-.pp-desk[data-windows-layout="single"] .pp-settings-nav-item {
+.pp-desk[data-windows-layout="single"] .pp-settings-nav-item,
+.pp-desk[data-windows-layout="single"] .pp-settings-advanced-toggle {
   min-height: 37px;
 }
 .pp-desk[data-windows-layout="single"] .pp-chat-main {

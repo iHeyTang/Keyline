@@ -1,22 +1,41 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getSettingsGroups, resolveSettingsLocation, searchSettings } from "./settings-navigation.ts";
+import {
+  clearPartnerConfigModeOnSettingsNavigate,
+  getSettingsGroups,
+  isAdvancedSettingsPage,
+  isPureSubtabTarget,
+  resolveAccountTab,
+  resolveDataTab,
+  resolveDesktopTab,
+  resolveExtensionsTab,
+  resolveGeneralTab,
+  resolvePartnerSettingsNavigation,
+  resolveSecurityTab,
+  resolveSettingsLocation,
+  searchSettings,
+} from "./settings-navigation.ts";
 
-test("settings navigation keeps every page in one group in both languages", () => {
+test("settings navigation keeps 6 core items and 3 collapsible advanced items in both languages", () => {
   const expected = [
-    ["partner", "general", "appearance", "shortcuts", "browser"],
-    ["account", "services", "backup"],
-    ["runtimes", "usage", "skills", "plugins", "mcp", "connections"],
-    ["context", "notifications", "dynamic-island", "desktop-pet"],
-    ["permissions", "security"],
+    ["partner", "runtimes", "general", "account", "connections", "desktop"],
+    ["extensions", "security", "data"],
   ];
   for (const locale of ["zh-CN", "en-US"]) {
     const groups = getSettingsGroups(locale);
     assert.deepEqual(groups.map(g => g.items.map(i => i.id)), expected);
-    for (const { id, label } of groups.flatMap(g => g.items)) {
+    assert.deepEqual(groups.map(g => g.collapsible), [false, true]);
+    for (const { id, label, description } of groups.flatMap(g => g.items)) {
+      assert.ok(description.trim().length > 0, `missing description for ${id}`);
       assert.ok(searchSettings(label, locale).some(hit => hit.page === id && !hit.target), label);
     }
   }
+  assert.equal(isAdvancedSettingsPage("general"), false);
+  assert.equal(isAdvancedSettingsPage("desktop"), false);
+  assert.equal(isAdvancedSettingsPage("extensions"), true);
+  assert.equal(isAdvancedSettingsPage("plugins"), true);
+  assert.equal(isAdvancedSettingsPage("permissions"), true);
+  assert.equal(isAdvancedSettingsPage("backup"), true);
 });
 
 test("new and previous terms locate settings without changing the interface language", () => {
@@ -25,48 +44,156 @@ test("new and previous terms locate settings without changing the interface lang
     ["关闭推荐", "general", "proactive-help"], ["适时建议", "general", "proactive-help"],
     ["建议", "general", "proactive-help"], ["suggestions", "general", "proactive-help"],
     ["运行中", "general", "running-send"], ["排错日志", "general", "diagnostics"],
-    ["检查更新", "general", "updates"], ["时光机", "backup", "backup-auto"],
-    ["换机", "backup", "backup-manual"], ["导入备份", "backup", "backup-manual"],
-    ["云同步", "backup", "backup-sync"], ["WebDAV", "backup", "backup-sync"],
-    ["Cloud Sync", "backup", "backup-sync"], ["双向同步", "backup", "backup-sync"],
-    ["我的设备", "account", undefined], ["近期记录", "account", undefined],
-    ["模型", "runtimes", "assistant-model"], ["审批", "notifications", "mobile-approval"],
-    ["远程拍板", "notifications", "mobile-approval"], ["桌宠提醒", "notifications", "pet-alerts"],
-    ["灵动岛通知", "notifications", "island-alerts"], ["通知权限", "permissions", "permission-notifications"],
-    ["安全 沙箱", "security", "sandbox"], ["工作区隔离", "security", "execution"], ["能力插件", "plugins", undefined],
-    ["外部 mcp", "mcp", "mcp-servers"], ["消息频道与授权", "connections", "channels"],
+    ["检查更新", "general", "updates"], ["深色", "general", "appearance-mode"],
+    ["外观", "general", "appearance"], ["Appearance", "general", "appearance"],
+    ["自定义主题", "general", "custom-theme"],
+    ["时光机", "data", "backup-auto"],
+    ["换机", "data", "backup-manual"], ["导入备份", "data", "backup-manual"],
+    ["云同步", "data", "backup-sync"], ["WebDAV", "data", "backup-sync"],
+    ["Cloud Sync", "data", "backup-sync"], ["双向同步", "data", "backup-sync"],
+    ["浏览器", "data", "browser"], ["Browser", "data", "browser"],
+    ["内置浏览器", "data", "browser"], ["书签", "data", "browsing"],
+    ["我的设备", "account", "profile"], ["近期记录", "account", "profile"],
+    ["余额", "account", "benefits"], ["Balance", "account", "benefits"],
+    ["用量", "account", "usage"], ["Usage", "account", "usage"], ["用量统计", "account", "usage"],
+    ["AI", "runtimes", undefined], ["系统辅助模型", "runtimes", "assistant-model"], ["执行引擎", "runtimes", undefined],
+    ["伙伴", "partner", undefined], ["形象", "partner", "appearance"], ["avatar", "partner", "appearance"],
+    ["提醒", "desktop", "notifications"], ["Alerts", "desktop", "notifications"],
+    ["审批", "security", "approvals"], ["手机审批", "desktop", "mobile-approval"],
+    ["远程拍板", "desktop", "mobile-approval"], ["桌宠提醒", "desktop", "pet-alerts"],
+    ["灵动岛通知", "desktop", "island-alerts"], ["通知权限", "security", "permission-notifications"],
+    ["安全 沙箱", "security", "sandbox"], ["工作区隔离", "security", "execution"], ["能力插件", "extensions", "plugins"],
+    ["外部 mcp", "extensions", "mcp-servers"], ["消息频道与授权", "connections", "channels"],
     ["伙伴形象", "partner", "appearance"], ["记忆库", "partner", "memory"], ["人设", "partner", "instructions"], ["专属提示词", "partner", "instructions"],
   ]) {
     for (const locale of ["zh-CN", "en-US"]) {
       const [match] = searchSettings(query, locale);
-      assert.deepEqual([match?.page, match?.target], [page, target], query);
+      assert.deepEqual([match?.page, match?.target], [page, target], `${query} (${locale})`);
     }
   }
   assert.deepEqual(searchSettings("   ", "en-US"), []);
   assert.deepEqual(searchSettings("does-not-exist", "zh-CN"), []);
 });
 
-test("matching platforms keep separate destinations, including installed plugin accounts", () => {
+test("matching platforms and plugins keep separate destinations across canonical pages", () => {
   const catalog = [
     ["platform:wechat", "微信（个人号）", "WeChat (Personal)"],
     ["platform:ext:agent-wechat", "微信（Agent WeChat）", "Agent WeChat"],
     ["plugin-account:example", "示例账号", "Example Account"],
   ];
-  assert.deepEqual(searchSettings("微信", "en-US", {connections: catalog}).map(item => item.target), catalog.slice(0, 2).map(i => i[0]));
-  assert.equal(searchSettings("EXAMPLE account", "zh-CN", {connections: catalog})[0].target, "plugin-account:example");
+  assert.deepEqual(searchSettings("微信", "en-US", { connections: catalog }).map(item => item.target), catalog.slice(0, 2).map(i => i[0]));
+  assert.equal(searchSettings("EXAMPLE account", "zh-CN", { connections: catalog })[0].target, "plugin-account:example");
+
+  const plugins = [["plugin:keyline-github", "GitHub 插件", "GitHub Plugin", "keyline-github"]];
+  const [pluginHit] = searchSettings("keyline-github", "zh-CN", { plugins });
+  assert.deepEqual([pluginHit?.page, pluginHit?.target], ["extensions", "plugin:keyline-github"]);
 });
 
-test("legacy sync and retired partner sub-section links redirect cleanly", () => {
-  assert.deepEqual(resolveSettingsLocation({page: "sync"}), {page: "backup", target: "backup-sync"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "skills"}), {page: "skills"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "tools"}), {page: "mcp", target: "mcp-servers"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "connectors"}), {page: "connections", target: "channels"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "permissions"}), {page: "security", target: "execution"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "context"}), {page: "context"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "prompt"}), {page: "partner", target: "instructions"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "workspace"}), {page: "partner", target: "memory"});
-  assert.deepEqual(resolveSettingsLocation({page: "partner", target: "general"}), {page: "partner", target: "appearance"});
-  for (const location of [{page: "backup"}, {page: "backup", target: "backup-auto"}]) {
+test("legacy page IDs and retired partner sub-section links redirect cleanly to canonical pages and sub-tabs", () => {
+  assert.deepEqual(resolveSettingsLocation({ page: "appearance" }), { page: "general", target: "appearance" });
+  assert.deepEqual(resolveSettingsLocation({ page: "services" }), { page: "account", target: "benefits" });
+  assert.deepEqual(resolveSettingsLocation({ page: "services", target: "personal-files" }), { page: "account", target: "personal-files" });
+  assert.deepEqual(resolveSettingsLocation({ page: "usage" }), { page: "account", target: "usage" });
+  assert.deepEqual(resolveSettingsLocation({ page: "shortcuts" }), { page: "desktop", target: "shortcuts" });
+  assert.deepEqual(resolveSettingsLocation({ page: "context" }), { page: "desktop", target: "context" });
+  assert.deepEqual(resolveSettingsLocation({ page: "dynamic-island" }), { page: "desktop", target: "dynamic-island" });
+  assert.deepEqual(resolveSettingsLocation({ page: "desktop-pet" }), { page: "desktop", target: "desktop-pet" });
+  assert.deepEqual(resolveSettingsLocation({ page: "notifications", target: "island-alerts" }), { page: "desktop", target: "island-alerts" });
+  assert.deepEqual(resolveSettingsLocation({ page: "skills" }), { page: "extensions", target: "skills" });
+  assert.deepEqual(resolveSettingsLocation({ page: "plugins" }), { page: "extensions", target: "plugins" });
+  assert.deepEqual(resolveSettingsLocation({ page: "mcp" }), { page: "extensions", target: "mcp-servers" });
+  assert.deepEqual(resolveSettingsLocation({ page: "permissions" }), { page: "security", target: "permissions" });
+  assert.deepEqual(resolveSettingsLocation({ page: "permissions", target: "permission-notifications" }), { page: "security", target: "permission-notifications" });
+  assert.deepEqual(resolveSettingsLocation({ page: "backup" }), { page: "data", target: "backup" });
+  assert.deepEqual(resolveSettingsLocation({ page: "backup", target: "backup-auto" }), { page: "data", target: "backup-auto" });
+  assert.deepEqual(resolveSettingsLocation({ page: "sync" }), { page: "data", target: "backup-sync" });
+  assert.deepEqual(resolveSettingsLocation({ page: "browser" }), { page: "data", target: "browser" });
+
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "skills" }), { page: "extensions", target: "skills" });
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "tools" }), { page: "extensions", target: "mcp-servers" });
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "connectors" }), { page: "connections", target: "channels" });
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "permissions" }), { page: "security", target: "execution" });
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "context" }), { page: "desktop", target: "context" });
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "prompt" }), { page: "partner", target: "instructions" });
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "workspace" }), { page: "partner", target: "memory" });
+  assert.deepEqual(resolveSettingsLocation({ page: "partner", target: "general" }), { page: "partner", target: "appearance" });
+
+  for (const location of [{ page: "data" }, { page: "data", target: "backup-auto" }]) {
     assert.equal(resolveSettingsLocation(location), location);
   }
+
+  assert.equal(resolveGeneralTab("appearance-mode"), "appearance");
+  assert.equal(resolveGeneralTab("startup"), "general");
+  assert.equal(resolveAccountTab("personal-files"), "benefits");
+  assert.equal(resolveAccountTab("usage"), "usage");
+  assert.equal(resolveAccountTab(undefined), "profile");
+  assert.equal(resolveDesktopTab("pet-alerts"), "notifications");
+  assert.equal(resolveDesktopTab("dynamic-island"), "dynamic-island");
+  assert.equal(resolveExtensionsTab("plugin:demo"), "plugins");
+  assert.equal(resolveExtensionsTab("mcp-servers"), "mcp");
+  assert.equal(resolveSecurityTab(undefined), "permissions");
+  assert.equal(resolveSecurityTab("execution"), "sandbox");
+  assert.equal(resolveSecurityTab("approvals"), "approvals");
+  assert.equal(resolveDataTab("browsing"), "browser");
+  assert.equal(resolveDataTab("backup-sync"), "backup");
+});
+
+test("isPureSubtabTarget suppresses tab-button highlights without blocking in-page targets", () => {
+  assert.equal(isPureSubtabTarget("partner", "appearance"), false);
+  assert.equal(isPureSubtabTarget("general", "appearance"), true);
+  assert.equal(isPureSubtabTarget("general", "appearance-mode"), false);
+  assert.equal(isPureSubtabTarget("connections", "accounts"), true);
+  assert.equal(isPureSubtabTarget("connections", "channels"), true);
+  assert.equal(isPureSubtabTarget("connections", "add-connection"), false);
+  for (const tab of ["permissions", "approvals", "sandbox", "audit"]) {
+    assert.equal(isPureSubtabTarget("security", tab), true, tab);
+  }
+  assert.equal(isPureSubtabTarget("security", "execution"), false);
+  assert.equal(isPureSubtabTarget("security", "permission-notifications"), false);
+});
+
+test("partner rail/search navigation clears stale edit partnerConfigMode and advances repeat scroll seq", () => {
+  const validSections = ["appearance", "instructions", "memory", "general", "prompt", "workspace"];
+  const editMode = { mode: "edit", initialSection: "memory", sectionRequestSeq: 3 };
+
+  // Explicit navigation from Settings rail or search clears stale edit mode even when staying on partner
+  const clearedForPartnerSearch = clearPartnerConfigModeOnSettingsNavigate(editMode, "partner", "instructions");
+  assert.equal(clearedForPartnerSearch, null);
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(editMode, "general"), null);
+
+  // Create mode without a target remains active; with a target or another page it clears
+  const createMode = { mode: "create" };
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(createMode, "partner"), createMode);
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(createMode, "partner", "appearance"), null);
+  assert.equal(clearPartnerConfigModeOnSettingsNavigate(createMode, "runtimes"), null);
+
+  // After clearing editMode, repeat search to the same partner section advances sectionRequestSeq
+  assert.deepEqual(
+    resolvePartnerSettingsNavigation({
+      partnerConfigMode: clearedForPartnerSearch,
+      location: { page: "partner", target: "instructions" },
+      settingsNavSeq: 4,
+      validSections,
+    }),
+    { initialSection: "instructions", sectionRequestSeq: 4 },
+  );
+  assert.deepEqual(
+    resolvePartnerSettingsNavigation({
+      partnerConfigMode: clearedForPartnerSearch,
+      location: { page: "partner", target: "instructions" },
+      settingsNavSeq: 5,
+      validSections,
+    }),
+    { initialSection: "instructions", sectionRequestSeq: 5 },
+  );
+  // While still in active editMode (opened from external shortcut before rail navigation), editMode wins
+  assert.deepEqual(
+    resolvePartnerSettingsNavigation({
+      partnerConfigMode: editMode,
+      location: { page: "partner" },
+      settingsNavSeq: 1,
+      validSections,
+    }),
+    { initialSection: "memory", sectionRequestSeq: 3 },
+  );
 });

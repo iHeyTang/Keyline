@@ -240,7 +240,7 @@ test("Stage 1: RuntimeSelectionPicker, primary brain settings, reply attribution
   // Sole editable Global Primary Brain entry in AgentRuntimeSettings, read-only link in PartnerSettingsView
   assert.match(runtimeSettingsSrc, /全局主力大脑/);
   assert.match(partnerSettingsSrc, /onOpenRuntimeSettings/);
-  assert.match(partnerSettingsSrc, /前往执行引擎设置修改/);
+  assert.match(partnerSettingsSrc, /前往「AI 与模型」修改/);
 
   // Reply attribution corner avatar badge + one-click re-answer + switch divider (no partner name clutter)
   const chatTurnSrc = readFileSync(new URL("../panels/ChatTurnRow.tsx", import.meta.url), "utf8");
