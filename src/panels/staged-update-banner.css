@@ -4,16 +4,16 @@
   appearance: none;
   position: relative;
   width: 100%;
-  height: 30px;
-  margin-bottom: 6px;
-  padding: 0 6px 0 7px;
+  height: 28px;
+  margin-bottom: 5px;
+  padding: 0 9px;
   border: 0;
   border-radius: 8px;
   display: flex;
   align-items: center;
-  gap: 5px;
-  background: color-mix(in srgb, var(--pp-paper-bg, #ffffff) 86%, transparent);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4.5%), inset 0 0 0 0.5px rgb(0 0 0 / 7.5%);
+  gap: 7px;
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 8.5%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #0071e3) 18%, transparent);
   color: var(--keyline-text-primary);
   font: inherit;
   text-align: left;
@@ -21,12 +21,12 @@
   overflow: hidden;
   user-select: none;
   animation: pp-update-strip-enter 160ms cubic-bezier(0.22, 1, 0.36, 1);
-  transition: background-color 120ms ease, box-shadow 120ms ease, color 120ms ease;
+  transition: background-color 140ms ease, box-shadow 140ms ease, color 140ms ease;
 }
 
 .pp-update-strip:hover {
-  background: var(--pp-paper-bg, #ffffff);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 7%), inset 0 0 0 0.5px rgb(0 0 0 / 11%);
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 13.5%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #0071e3) 26%, transparent);
 }
 
 .pp-update-strip:focus-visible {
@@ -35,34 +35,38 @@
 }
 
 .pp-update-strip[data-open="true"] {
-  background: var(--pp-paper-bg, #ffffff);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 7.5%), inset 0 0 0 1px color-mix(in srgb, var(--keyline-accent, #0071e3) 38%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 15%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--keyline-accent, #0071e3) 34%, transparent);
 }
 
 .pp-update-strip[data-state="draining"] {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 6.5%, var(--pp-paper-bg, #ffffff));
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4.5%), inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #2563eb) 28%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 10%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #0071e3) 26%, transparent);
 }
 
 .pp-update-strip[data-state="draining"]:hover,
 .pp-update-strip[data-state="draining"][data-open="true"] {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 9.5%, var(--pp-paper-bg, #ffffff));
+  background: color-mix(in srgb, var(--keyline-accent, #0071e3) 15%, transparent);
 }
 
 .pp-update-strip[data-state="ui_only"],
 .pp-update-strip[data-state="broker_safe"] {
-  box-shadow: 0 1px 2px rgb(0 0 0 / 4.5%), inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-status-success, #22c55e) 32%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 9%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-status-success, #16a34a) 22%, transparent);
 }
 
+.pp-update-strip[data-state="ui_only"]:hover,
+.pp-update-strip[data-state="broker_safe"]:hover,
 .pp-update-strip[data-state="ui_only"][data-open="true"],
 .pp-update-strip[data-state="broker_safe"][data-open="true"] {
-  box-shadow: 0 1px 4px rgb(0 0 0 / 7.5%), inset 0 0 0 1px color-mix(in srgb, var(--keyline-status-success, #22c55e) 42%, transparent);
+  background: color-mix(in srgb, var(--keyline-status-success, #16a34a) 14%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-status-success, #16a34a) 32%, transparent);
 }
 
 @keyframes pp-update-strip-enter {
   from {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(3px);
   }
   to {
     opacity: 1;
@@ -75,21 +79,36 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 14px;
-  height: 14px;
-  color: var(--keyline-accent, #2563eb);
+  width: 12px;
+  height: 12px;
+  color: var(--keyline-accent, #0071e3);
 }
 
-.pp-update-strip-icon[data-state="ui_only"],
-.pp-update-strip-icon[data-state="broker_safe"] {
-  color: var(--keyline-status-success, #22c55e);
+.pp-update-strip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--keyline-accent, #0071e3);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--keyline-accent, #0071e3) 20%, transparent);
+}
+
+.pp-update-strip-dot[data-state="ui_only"],
+.pp-update-strip-dot[data-state="broker_safe"],
+.pp-update-strip-dot[data-tone="success"] {
+  background: var(--keyline-status-success, #16a34a);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--keyline-status-success, #16a34a) 22%, transparent);
+}
+
+.pp-update-strip-dot[data-tone="busy"] {
+  background: var(--keyline-status-warning, #f59e0b);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 22%, transparent);
 }
 
 .pp-update-strip-label {
   flex: 1;
   min-width: 0;
-  font-size: 11.5px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 1.2;
   color: var(--keyline-text-primary);
   overflow: hidden;
@@ -99,57 +118,28 @@
 
 .pp-update-strip-tag {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 3.5px;
-  height: 17px;
-  padding: 0 5.5px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 560;
+  font-size: 11px;
+  font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 11%, transparent);
-  color: var(--keyline-accent, #2563eb);
-}
-
-.pp-update-strip-tag[data-tone="busy"] {
-  background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 14%, transparent);
-  color: #b45309;
-}
-
-.pp-update-strip-tag[data-tone="draining"] {
-  background: color-mix(in srgb, var(--keyline-accent, #2563eb) 13%, transparent);
-  color: var(--keyline-accent, #2563eb);
-}
-
-.pp-update-strip-tag[data-tone="success"] {
-  background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 14%, transparent);
-  color: #15803d;
-}
-
-.pp-update-strip-tag-dot {
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: 999px;
-  background: var(--keyline-status-warning, #f59e0b);
-}
-
-.pp-update-strip-chevron {
-  flex: none;
   color: var(--keyline-text-secondary);
-  opacity: 0.52;
-  transition: transform 150ms cubic-bezier(0.2, 0.9, 0.3, 1), opacity 120ms ease;
-}
-
-.pp-update-strip:hover .pp-update-strip-chevron {
   opacity: 0.85;
 }
 
-.pp-update-strip[data-open="true"] .pp-update-strip-chevron {
-  transform: rotate(180deg);
-  opacity: 0.92;
+.pp-update-strip-tag[data-tone="busy"] {
+  color: #b45309;
+  opacity: 1;
+}
+
+.pp-update-strip-tag[data-tone="draining"] {
+  color: var(--keyline-accent, #0071e3);
+  opacity: 1;
+}
+
+.pp-update-strip-tag[data-tone="success"] {
+  color: #15803d;
+  opacity: 0.95;
 }
 
 .pp-update-strip-bar {
@@ -549,32 +539,38 @@
 /* Dark Mode — System Preference */
 @media (prefers-color-scheme: dark) {
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip {
-    background: rgb(255 255 255 / 6.5%);
-    box-shadow: 0 1px 3px rgb(0 0 0 / 24%), inset 0 0 0 0.5px rgb(255 255 255 / 10%);
+    background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 14%, transparent);
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 26%, transparent);
   }
 
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip:hover {
-    background: rgb(255 255 255 / 10%);
-    box-shadow: 0 1px 4px rgb(0 0 0 / 30%), inset 0 0 0 0.5px rgb(255 255 255 / 15%);
+    background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 20%, transparent);
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 36%, transparent);
   }
 
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip[data-open="true"] {
-    background: rgb(255 255 255 / 11%);
-    box-shadow: 0 1px 4px rgb(0 0 0 / 30%), inset 0 0 0 1px color-mix(in srgb, var(--keyline-accent, #3b82f6) 46%, transparent);
+    background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 22%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--keyline-accent, #3b82f6) 44%, transparent);
   }
 
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip[data-state="draining"] {
-    background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 14%, rgb(255 255 255 / 5%));
-    box-shadow: 0 1px 3px rgb(0 0 0 / 26%), inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 36%, transparent);
+    background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 15%, transparent);
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 32%, transparent);
   }
 
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip-tag[data-tone="busy"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip-tag[data-tone="busy"] {
+    color: #fbbf24;
+  }
+
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-popover-status[data-tone="busy"] {
     background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 18%, transparent);
     color: #fbbf24;
   }
 
-  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip-tag[data-tone="success"],
+  :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-strip-tag[data-tone="success"] {
+    color: #4ade80;
+  }
+
   :root[data-window="agent-workspace"]:not([data-keyline-appearance="light"]) .pp-update-popover-status[data-tone="success"] {
     background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 18%, transparent);
     color: #4ade80;
@@ -588,32 +584,38 @@
 
 /* Dark Mode — Explicit Appearance Toggle */
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip {
-  background: rgb(255 255 255 / 6.5%);
-  box-shadow: 0 1px 3px rgb(0 0 0 / 24%), inset 0 0 0 0.5px rgb(255 255 255 / 10%);
+  background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 14%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 26%, transparent);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip:hover {
-  background: rgb(255 255 255 / 10%);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 30%), inset 0 0 0 0.5px rgb(255 255 255 / 15%);
+  background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 20%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 36%, transparent);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip[data-open="true"] {
-  background: rgb(255 255 255 / 11%);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 30%), inset 0 0 0 1px color-mix(in srgb, var(--keyline-accent, #3b82f6) 46%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 22%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--keyline-accent, #3b82f6) 44%, transparent);
 }
 
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip[data-state="draining"] {
-  background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 14%, rgb(255 255 255 / 5%));
-  box-shadow: 0 1px 3px rgb(0 0 0 / 26%), inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 36%, transparent);
+  background: color-mix(in srgb, var(--keyline-accent, #3b82f6) 15%, transparent);
+  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--keyline-accent, #3b82f6) 32%, transparent);
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip-tag[data-tone="busy"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip-tag[data-tone="busy"] {
+  color: #fbbf24;
+}
+
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-popover-status[data-tone="busy"] {
   background: color-mix(in srgb, var(--keyline-status-warning, #f59e0b) 18%, transparent);
   color: #fbbf24;
 }
 
-:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip-tag[data-tone="success"],
+:root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-strip-tag[data-tone="success"] {
+  color: #4ade80;
+}
+
 :root[data-window="agent-workspace"][data-keyline-appearance="dark"] .pp-update-popover-status[data-tone="success"] {
   background: color-mix(in srgb, var(--keyline-status-success, #22c55e) 18%, transparent);
   color: #4ade80;

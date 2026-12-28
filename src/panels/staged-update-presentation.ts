@@ -77,7 +77,7 @@ export function describeSidebarAppUpdate(notice: SidebarAppUpdateNotice): Staged
   return {
     visualState: "ready",
     tone: "accent",
-    stripLabel: tr("软件更新", "App Update"),
+    stripLabel: tr("有新版本", "Update Available"),
     stripTag: `v${notice.version}`,
     title: tr("发现 Keyline 新版本", "New Keyline Version Available"),
     versionMeta: `v${notice.version}`,

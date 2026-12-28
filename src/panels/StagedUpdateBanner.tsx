@@ -219,27 +219,16 @@ export function StagedUpdateBanner({
         onClick={() => setOpen((prev) => !prev)}
       >
         <span className="pp-update-strip-icon" data-state={info.visualState} aria-hidden="true">
-          <UpdateStateGlyph visualState={info.visualState} draining={info.draining} size={13.5} />
+          {info.draining ? (
+            <UpdateStateGlyph visualState={info.visualState} draining={true} size={13} />
+          ) : (
+            <span className="pp-update-strip-dot" data-state={info.visualState} data-tone={info.tone} />
+          )}
         </span>
         <span className="pp-update-strip-label">{stripLabelText}</span>
         <span className="pp-update-strip-tag" data-tone={info.tone}>
-          {info.tone === "busy" && <span className="pp-update-strip-tag-dot" aria-hidden="true" />}
-          <span>{info.stripTag}</span>
+          {info.stripTag}
         </span>
-        <svg
-          className="pp-update-strip-chevron"
-          width="10"
-          height="10"
-          viewBox="0 0 12 12"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.65"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M3 7.5 6 4.5 9 7.5" />
-        </svg>
         {info.draining && (
           <span className="pp-update-strip-bar" aria-hidden="true">
             <span className="pp-update-strip-bar-fill" />

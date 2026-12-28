@@ -2506,289 +2506,42 @@ export const TasksView = memo(function TasksView({
               )}
             </div>
 
-            {(selectedProject || railAutomations.length > 0) && (() => {
-              const hasCapabilityRows = projectPlaybooks.length > 0
-                || railAutomations.length > 0;
-              const totalCapabilityCount = projectPlaybooks.length
-                + railAutomations.length;
-              const createScopeProjectId = activeProjectIdForCreate;
-
-              const openRailAutomations = (
-                focusKey?: string,
-                mode: AutomationStageViewMode = "tasks",
-              ) => {
-                setInPlaceWikiProjectId(null);
-                if (wikiActive) setWikiActive(false);
-                if (shortcutsActive) setShortcutsActive(false);
-                setSelectedRailAutomationKey(focusKey ?? null);
-                setAutomationStageView(mode);
-                setAutomationDetailMatterId(null);
-                setAutomationsActive(true);
-              };
-
-              const addMenuGroups = [
-                ...(selectedProject && onCreatePlaybook ? [{
-                  label: tr("快捷指令", "Quick Actions"),
-                  actions: [{
-                    title: tr("新建项目快捷指令", "New Project Quick Action"),
-                    onSelect: () => onCreatePlaybook(selectedProject.id),
-                  }],
-                }] : []),
-                {
-                  label: tr("自动化规则", "Automation Rules"),
-                  actions: [
-                    {
-                      title: tr("定时执行", "Scheduled Run"),
-                      onSelect: () => onCreateSchedule(createScopeProjectId),
-                    },
-                    ...(onCreateWatcher ? [{
-                      title: tr("文件夹有新文件时", "When a new file arrives in a folder"),
-                      onSelect: () => onCreateWatcher(createScopeProjectId),
-                    }] : []),
-                    ...(onCreateRepositoryWatcher ? [{
-                      title: repositoryWatcherTitle(true),
-                      onSelect: () => onCreateRepositoryWatcher(createScopeProjectId),
-                    }] : []),
-                    ...(railAutomations.length > 0 ? [{
-                      title: tr("管理全部规则（{count}）", "Manage all rules ({count})", { count: railAutomations.length }),
-                      onSelect: () => openRailAutomations(undefined, "config"),
-                    }] : []),
-                  ],
-                },
-              ];
-
+            {selectedProject && projectPlaybooks.length > 0 && (() => {
+              const shortcutsRowActive = activeStage.kind === "shortcuts";
               return (
                 <>
-                  {hasCapabilityRows ? (
-                    <div
-                      className="pp-task-rail-split-handle"
-                      role="separator"
-                      aria-orientation="horizontal"
-                      aria-label={tr("拖拽调节任务列表与下方分区的高度", "Drag to resize the task list and the pane below")}
-                      title={tr("拖拽调节分区高度，双击恢复默认", "Drag to resize panes; double-click to reset")}
-                      data-dragging={toolsSplitResizing || undefined}
-                      onPointerDown={handleToolsSplitPointerDown}
-                      onPointerMove={handleToolsSplitPointerMove}
-                      onPointerUp={finishToolsSplitResize}
-                      onPointerCancel={finishToolsSplitResize}
-                      onDoubleClick={resetToolsMaxHeight}
-                    />
-                  ) : (
-                    <div className="pp-task-rail-static-divider" aria-hidden="true" />
-                  )}
-
+                  <div className="pp-task-rail-static-divider" aria-hidden="true" />
                   <div
-                    ref={toolsPaneRef}
                     className="pp-task-rail-tools-pane"
-                    data-has-items={hasCapabilityRows || undefined}
                     role="region"
-                    aria-label={selectedProject
-                      ? tr("{name} 指令与自动化", "{name} Quick Actions & Automations", { name: selectedProject.name })
-                      : tr("自动化", "Automations")}
+                    aria-label={tr("{name} 快捷指令", "{name} Quick Actions", { name: selectedProject.name })}
                   >
-                    <div className="pp-task-rail-tools-head">
-                      <button
-                        type="button"
-                        className="pp-task-rail-tools-label"
-                        data-collapsed={(hasCapabilityRows && toolsMaxHeight <= MIN_TASK_RAIL_TOOLS_HEIGHT + 12) || undefined}
-                        title={hasCapabilityRows && toolsMaxHeight <= MIN_TASK_RAIL_TOOLS_HEIGHT + 12
-                          ? tr("点击展开并查看自动化动态", "Click to expand and view automation activity")
-                          : railAutomations.length > 0 || automatedSummary.total > 0
-                            ? tr("查看全部自动化动态与规则", "View all automation activity and rules")
-                            : selectedProject && projectPlaybooks.length > 0
-                              ? tr("查看快捷指令", "View Quick Actions")
-                              : tr("添加快捷指令或自动化", "Add quick action or automation")}
-                        onClick={() => {
-                          if (hasCapabilityRows && toolsMaxHeight <= MIN_TASK_RAIL_TOOLS_HEIGHT + 12) {
-                            const expandedHeight = clampTaskRailToolsMaxHeight(
-                              DEFAULT_TASK_RAIL_TOOLS_MAX_HEIGHT,
-                              Math.round(railSplitBodyRef.current?.getBoundingClientRect().height ?? 0),
-                            );
-                            setToolsMaxHeight(expandedHeight);
-                            writeTaskRailToolsMaxHeight(expandedHeight);
-                          }
-                          if (railAutomations.length > 0 || automatedSummary.total > 0) {
-                            openRailAutomations(undefined, "tasks");
-                          } else if (selectedProject && projectPlaybooks.length > 0) {
-                            setInPlaceWikiProjectId(null);
-                            if (wikiActive) setWikiActive(false);
-                            if (automationsActive) setAutomationsActive(false);
-                            setShortcutsActive(true);
-                          } else {
-                            setProjectCapMenuOpen((prev) => !prev);
-                          }
-                        }}
-                      >
-                        <span className="pp-task-rail-group-title">
-                          {selectedProject
-                            ? tr("指令与自动化", "Quick Actions & Automations")
-                            : tr("自动化", "Automations")}
-                        </span>
-                        {automatedSummary.decisionCount > 0 ? (
-                          <span className="pp-task-rail-automated-pill" data-tone="warn">
-                            {tr("{count} 待确认", "{count} to confirm", { count: automatedSummary.decisionCount })}
-                          </span>
-                        ) : automatedSummary.interruptedCount > 0 ? (
-                          <span className="pp-task-rail-automated-pill" data-tone="warn">
-                            {tr("{count} 已中断", "{count} interrupted", { count: automatedSummary.interruptedCount })}
-                          </span>
-                        ) : automatedSummary.newReplyCount > 0 ? (
-                          <span className="pp-task-rail-automated-pill" data-tone="ready">
-                            {tr("{count} 新", "{count} new", { count: automatedSummary.newReplyCount })}
-                          </span>
-                        ) : totalCapabilityCount > 0 ? (
-                          <span className="pp-rail-section-count">{totalCapabilityCount}</span>
-                        ) : null}
-                      </button>
-
-                      <Menu
-                        open={projectCapMenuOpen}
-                        onOpenChange={setProjectCapMenuOpen}
-                        label={selectedProject
-                          ? tr("为「{name}」添加快捷指令或自动化", "Add quick actions or automations to \"{name}\"", { name: selectedProject.name })
-                          : tr("新建自动化规则", "New automation rule")}
-                        placement="up"
-                        align="end"
-                        contentClassName="pp-auto-create-menu"
-                        groups={addMenuGroups}
-                        renderAnchor={(props) => (
-                          <button
-                            {...props}
-                            type="button"
-                            className="pp-task-rail-tools-add-btn"
-                            data-open={projectCapMenuOpen || undefined}
-                            title={selectedProject
-                              ? tr("添加快捷指令或自动化", "Add quick action or automation")
-                              : tr("新建自动化规则", "New automation rule")}
-                            aria-label={selectedProject
-                              ? tr("为「{name}」添加快捷指令或自动化", "Add quick actions or automations to \"{name}\"", { name: selectedProject.name })
-                              : tr("新建自动化规则", "New automation rule")}
-                          >
-                            <svg width="12.5" height="12.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                              <path d="M8 3.2v9.6M3.2 8h9.6" />
-                            </svg>
-                          </button>
+                    <div className="pp-task-rail-tools-scroll" style={{ paddingBottom: 6 }}>
+                      <DeskRailItem
+                        compact
+                        className="pp-task-rail-tool-row"
+                        active={shortcutsRowActive}
+                        ariaCurrent={shortcutsRowActive ? "page" : undefined}
+                        title={tr(
+                          "查看「{name}」的 {count} 条空间快捷指令",
+                          projectPlaybooks.length === 1
+                            ? "View {count} space quick action in \"{name}\""
+                            : "View {count} space quick actions in \"{name}\"",
+                          { name: selectedProject.name, count: projectPlaybooks.length },
                         )}
+                        icon={<span className="pp-task-rail-tool-slash">/</span>}
+                        label={tr("快捷指令", "Quick Actions")}
+                        trailing={(
+                          <span className="pp-rail-section-count">{projectPlaybooks.length}</span>
+                        )}
+                        onClick={() => {
+                          setInPlaceWikiProjectId(null);
+                          if (wikiActive) setWikiActive(false);
+                          if (automationsActive) setAutomationsActive(false);
+                          setShortcutsActive(true);
+                        }}
                       />
                     </div>
-
-                    {hasCapabilityRows && (
-                      <div className="pp-task-rail-tools-scroll">
-                        <div className="pp-rail-list pp-task-rail-tools-list">
-                          {selectedProject && projectPlaybooks.length > 0 && (() => {
-                            const shortcutsRowActive = activeStage.kind === "shortcuts";
-                            return (
-                              <DeskRailItem
-                                compact
-                                className="pp-task-rail-tool-row"
-                                active={shortcutsRowActive}
-                                ariaCurrent={shortcutsRowActive ? "page" : undefined}
-                                title={tr(
-                                  "查看「{name}」的 {count} 条项目快捷指令",
-                                  projectPlaybooks.length === 1
-                                    ? "View {count} project quick action in \"{name}\""
-                                    : "View {count} project quick actions in \"{name}\"",
-                                  { name: selectedProject.name, count: projectPlaybooks.length },
-                                )}
-                                icon={<span className="pp-task-rail-tool-slash">/</span>}
-                                label={tr("快捷指令", "Quick Actions")}
-                                trailing={(
-                                  <span className="pp-rail-section-count">{projectPlaybooks.length}</span>
-                                )}
-                                onClick={() => {
-                                  setInPlaceWikiProjectId(null);
-                                  if (wikiActive) setWikiActive(false);
-                                  if (automationsActive) setAutomationsActive(false);
-                                  setShortcutsActive(true);
-                                }}
-                              />
-                            );
-                          })()}
-
-                          {railAutomations.map((rule) => {
-                            const isAutoActive = activeStage.kind === "automations"
-                              && automationStageView === "tasks"
-                              && selectedRailAutomationKey === rule.key;
-                            const activity = automationRuleActivity.get(rule.key);
-                            const statusDetail = formatProjectNavStatusSummary(activity);
-                            return (
-                              <DeskRailItem
-                                key={rule.key}
-                                compact
-                                className="pp-task-rail-tool-row pp-task-rail-auto-row"
-                                actionsClassName="pp-task-rail-tool-actions"
-                                active={isAutoActive}
-                                muted={!rule.enabled && !activity}
-                                ariaCurrent={isAutoActive ? "page" : undefined}
-                                title={statusDetail
-                                  ? tr(
-                                      "{title}（{detail} · 点击查看运行任务）",
-                                      "{title} ({detail} · Click to view task runs)",
-                                      { title: rule.title, detail: statusDetail },
-                                    )
-                                  : tr(
-                                      "{title}（{status} · 点击查看拉起的任务）",
-                                      "{title} ({status} · Click to view triggered tasks)",
-                                      {
-                                        title: rule.title,
-                                        status: rule.enabled ? tr("运行中", "Active") : tr("已暂停", "Paused"),
-                                      },
-                                    )}
-                                icon={activity ? (
-                                  <MatterStatusGlyph kind={activity.iconKind} />
-                                ) : rule.kind === "schedule" ? (
-                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M12.6 8A4.6 4.6 0 1 1 11.2 4.7L12.8 6.2" />
-                                    <path d="M12.8 3.2v3h-3" />
-                                  </svg>
-                                ) : rule.kind === "watcher" ? (
-                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M2.2 4.6A1.3 1.3 0 0 1 3.5 3.3h2.6l1.3 1.3h5.1a1.3 1.3 0 0 1 1.3 1.3v5.5a1.3 1.3 0 0 1-1.3 1.3h-9a1.3 1.3 0 0 1-1.3-1.3V4.6Z" />
-                                  </svg>
-                                ) : rule.kind === "signal_flow" ? (
-                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                    <circle cx="3.3" cy="8" r="1.7" />
-                                    <circle cx="12.7" cy="4.2" r="1.7" />
-                                    <circle cx="12.7" cy="11.8" r="1.7" />
-                                    <path d="M5 7.4 11 4.8M5 8.6l6 2.6" />
-                                  </svg>
-                                ) : (
-                                  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45" strokeLinecap="round" strokeLinejoin="round">
-                                    <circle cx="5" cy="4" r="1.6" />
-                                    <circle cx="5" cy="12" r="1.6" />
-                                    <circle cx="11.5" cy="6.2" r="1.6" />
-                                    <path d="M5 5.6v4.8M11.5 7.8c0 2-1.8 2.8-4.9 2.8" />
-                                  </svg>
-                                )}
-                                label={rule.title}
-                                trailing={activity && activity.total > 0 ? (
-                                  <span className="pp-rail-section-count">{activity.total}</span>
-                                ) : undefined}
-                                onClick={() => openRailAutomations(rule.key, "tasks")}
-                                hoverActions={rule.enabled && rule.onRunNow ? (
-                                  <Tooltip content={rule.runLabel} placement="up" delay="slow" renderAnchor={(props) => (
-                                    <button
-                                      {...props}
-                                      type="button"
-                                      className="pp-rail-action-btn"
-                                      aria-label={`${rule.runLabel} ${rule.title}`}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        void rule.onRunNow?.();
-                                      }}
-                                    >
-                                      <svg width="11.5" height="11.5" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-                                        <path d="M4.6 3.1a.6.6 0 0 1 .9-.5l7.4 4.9a.6.6 0 0 1 0 1l-7.4 4.9a.6.6 0 0 1-.9-.5V3.1Z" />
-                                      </svg>
-                                    </button>
-                                  )} />
-                                ) : undefined}
-                              />
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
                   </div>
                 </>
               );
