@@ -312,7 +312,7 @@ pub(crate) fn initialize(app: &AppHandle) {
                             event,
                         );
                     }
-                    "new_tab" | "user_interact" | "user_edit" => {
+                    "new_tab" | "tab_closed" | "user_interact" | "user_edit" => {
                         enqueue_sidecar(event);
                     }
                     "favicon_hint" => {

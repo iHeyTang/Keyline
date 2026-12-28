@@ -457,6 +457,76 @@ test("Native meta updates and target=_blank new_tab inherit parent tab ownership
   assert.equal(child.owner.groupColorIndex, afterMeta.owner.groupColorIndex);
 });
 
+test("Native-created about:blank OAuth popup is adopted without duplicate createTab and restores parent on tab_closed", async () => {
+  const driver = createFakeEmbeddedDriver();
+  let createTabCalls = 0;
+  const closedTabs = [];
+  const origCreate = driver.createTab.bind(driver);
+  const origClose = driver.closeTab.bind(driver);
+  driver.createTab = async (...args) => {
+    createTabCalls += 1;
+    return origCreate(...args);
+  };
+  driver.closeTab = async (tabId) => {
+    closedTabs.push(tabId);
+    return origClose(tabId);
+  };
+
+  const manager = new ControlledBrowserManager({
+    hostCall: async () => ({ ok: true }),
+    driver,
+    requestTakeoverApproval: async () => ({ status: "approved", chosenOptionId: "resume" }),
+  });
+
+  const parent = await manager.open({ url: "https://superun.example/web/login", context: { actor: "human" } });
+  assert.equal(createTabCalls, 1);
+
+  await manager.handleNativeEvent({
+    type: "new_tab",
+    tabId: "tab_oauth001",
+    nativeCreated: true,
+    parentTabId: parent.tabId,
+    url: "about:blank",
+  });
+  // Native popup already exists in WKWebView — must adopt without calling driver.createTab again.
+  assert.equal(createTabCalls, 1);
+  let snap = manager.getSnapshot();
+  assert.equal(snap.tabs.length, 2);
+  assert.equal(snap.activeTabId, "tab_oauth001");
+  assert.equal(snap.tabs[1].tabId, "tab_oauth001");
+  assert.equal(snap.tabs[1].url, "about:blank");
+
+  await manager.handleNativeEvent({
+    type: "meta",
+    tabId: "tab_oauth001",
+    url: "https://open.weixin.qq.com/connect/qrconnect?appid=wx123",
+    title: "微信登录",
+    isLoading: false,
+  });
+  snap = manager.getSnapshot();
+  assert.equal(snap.tabs[1].url, "https://open.weixin.qq.com/connect/qrconnect?appid=wx123");
+
+  // window.close() emits tab_closed -> removes popup and switches active tab back to opener.
+  await manager.handleNativeEvent({
+    type: "tab_closed",
+    tabId: "tab_oauth001",
+    parentTabId: parent.tabId,
+  });
+  snap = manager.getSnapshot();
+  assert.equal(snap.tabs.length, 1);
+  assert.equal(snap.activeTabId, parent.tabId);
+
+  // Rejected native popup (unknown parent) cleans up native WKWebView via driver.closeTab.
+  await manager.handleNativeEvent({
+    type: "new_tab",
+    tabId: "tab_orphan01",
+    nativeCreated: true,
+    parentTabId: "tab_missing",
+    url: "about:blank",
+  });
+  assert.ok(closedTabs.includes("tab_orphan01"));
+});
+
 test("requestHumanTakeover reveals exact tab and integrates with TeamOrchestrator + remote IM approval", async (t) => {
   const { dir, onCleanup } = createTemporaryDirectory(t, "keyline-browser-test-");
   const store = new AgentStore(dir);

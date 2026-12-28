@@ -152,6 +152,13 @@ export type BrowserNativeEvent =
       type: "new_tab";
       parentTabId: string;
       url: string;
+      tabId?: string;
+      nativeCreated?: boolean;
+    }
+  | {
+      type: "tab_closed";
+      tabId: string;
+      parentTabId?: string;
     }
   | {
       type: "user_interact" | "user_edit";

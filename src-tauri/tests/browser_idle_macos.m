@@ -58,6 +58,7 @@ static NSUInteger attachedCount(KeylineBrowserHost *host) {
 static NSDictionary *lastMeta;
 static NSMutableArray<NSString *> *gestures;
 static NSMutableArray<NSString *> *passkeyEvents;
+static NSMutableArray<NSDictionary *> *popupEvents;
 static void onEvent(const char *raw) {
     NSData *data = [NSData dataWithBytes:raw length:strlen(raw)];
     NSDictionary *event = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -67,6 +68,9 @@ static void onEvent(const char *raw) {
     }
     if ([event[@"type"] isEqual:@"passkey_unsupported"]) {
         [passkeyEvents addObject:[NSString stringWithFormat:@"%@/%@", event[@"tabId"], event[@"action"]]];
+    }
+    if ([event[@"type"] isEqual:@"new_tab"] || [event[@"type"] isEqual:@"tab_closed"]) {
+        [popupEvents addObject:event];
     }
 }
 
@@ -177,6 +181,107 @@ static void checkPasskeyNotices(KeylineBrowserHost *host) {
     assert([passkeyEvents isEqual:@[@"a/get"]]);
 
     printf("passkey token, visibility gating, live WKWebView IPC and throttle guards passed\n");
+}
+
+static void checkOAuthPopupOpenerAndClose(KeylineBrowserHost *host) {
+    popupEvents = [NSMutableArray array];
+    KeylineTabDelegate *a = host.delegates[@"a"];
+    assert(a != nil && a.webView != nil);
+
+    [a.webView loadHTMLString:
+        @"<!doctype html><html><title>OpenerReady</title><body><script>"
+        @"window.__msgs = [];"
+        @"window.addEventListener('message', e => { window.__msgs.push(String(e.data)); });"
+        @"</script></body></html>"
+                      baseURL:[NSURL URLWithString:@"https://example.com/login"]];
+    waitUntil(^BOOL{ return !a.webView.isLoading && [a.webView.title isEqual:@"OpenerReady"]; }, 10);
+
+    // 1. window.open('about:blank', 'thirdPartyAuth', ...) returns a live Window handle (non-null)
+    //    and preserves window.opener across script execution and window.close().
+    __block BOOL openedOk = NO;
+    __block BOOL done = NO;
+    [a.webView evaluateJavaScript:
+        @"(() => {"
+        @"  const p = window.open('about:blank', 'thirdPartyAuth', 'width=600,height=700');"
+        @"  window.__popup = p;"
+        @"  return !!p;"
+        @"})()"
+                completionHandler:^(id _Nullable res, NSError * _Nullable err) {
+        assert(!err);
+        openedOk = [res boolValue];
+        done = YES;
+    }];
+    waitUntil(^BOOL{ return done; }, 10);
+    assert(openedOk == YES);
+
+    waitUntil(^BOOL{
+        for (NSDictionary *ev in popupEvents) {
+            if ([ev[@"type"] isEqual:@"new_tab"] && [ev[@"parentTabId"] isEqual:@"a"]) return YES;
+        }
+        return NO;
+    }, 5);
+
+    NSDictionary *newTabEv = nil;
+    for (NSDictionary *ev in popupEvents) {
+        if ([ev[@"type"] isEqual:@"new_tab"] && [ev[@"parentTabId"] isEqual:@"a"]) {
+            newTabEv = ev;
+            break;
+        }
+    }
+    assert(newTabEv != nil);
+    assert([newTabEv[@"nativeCreated"] boolValue] == YES);
+    assert([newTabEv[@"url"] isEqual:@"about:blank"]);
+    NSString *popupTabId = newTabEv[@"tabId"];
+    assert(popupTabId.length > 0);
+    WKWebView *popupWv = host.tabs[popupTabId];
+    assert(popupWv != nil);
+    assert([host.delegates[popupTabId].profileId isEqual:a.profileId]);
+
+    // 2. Child popup can postMessage back to window.opener and parent receives it.
+    done = NO;
+    [popupWv evaluateJavaScript:@"(() => { if (!window.opener) return 'no-opener'; window.opener.postMessage('oauth-ok', '*'); return 'posted'; })()"
+              completionHandler:^(id _Nullable res, NSError * _Nullable err) {
+        assert(!err && [res isEqual:@"posted"]);
+        done = YES;
+    }];
+    waitUntil(^BOOL{ return done; }, 10);
+
+    waitUntil(^BOOL{
+        __block BOOL received = NO;
+        __block BOOL checked = NO;
+        [a.webView evaluateJavaScript:@"window.__msgs.includes('oauth-ok')" completionHandler:^(id _Nullable res, NSError * _Nullable err) {
+            if (!err) received = [res boolValue];
+            checked = YES;
+        }];
+        while (!checked) {
+            [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        return received;
+    }, 5);
+
+    // 3. window.close() inside popup triggers webViewDidClose:, closes native tab, and emits tab_closed.
+    [popupWv evaluateJavaScript:@"window.close()" completionHandler:nil];
+    waitUntil(^BOOL{
+        for (NSDictionary *ev in popupEvents) {
+            if ([ev[@"type"] isEqual:@"tab_closed"] && [ev[@"tabId"] isEqual:popupTabId]) return YES;
+        }
+        return NO;
+    }, 5);
+    assert(host.tabs[popupTabId] == nil);
+
+    // 4. Unsafe schemes (e.g. file://) are still blocked and return null.
+    NSUInteger tabCountBeforeUnsafe = host.tabs.count;
+    done = NO;
+    __block BOOL unsafeBlocked = NO;
+    [a.webView evaluateJavaScript:@"window.open('file:///etc/passwd') === null"
+                completionHandler:^(id _Nullable res, NSError * _Nullable err) {
+        assert(!err);
+        unsafeBlocked = [res boolValue];
+        done = YES;
+    }];
+    waitUntil(^BOOL{ return done; }, 5);
+    assert(unsafeBlocked == YES && host.tabs.count == tabCountBeforeUnsafe);
+    printf("oauth popup window.open(about:blank), window.opener.postMessage, and window.close passed\n");
 }
 
 static void checkGestures(KeylineBrowserHost *host) {
@@ -516,8 +621,24 @@ int main(int argc, char **argv) {
         keyline_browser_set_event_callback(onEvent);
         checkGestures(host);
         checkPasskeyNotices(host);
+        checkOAuthPopupOpenerAndClose(host);
         assert(!host.delegates[@"a"].idleTimer && attachedCount(host) == 3);
         assert(NSEqualSizes(b.webView.frame.size, NSMakeSize(1280, 800)));
+        // Verify a backstage tab calling el.focus()/click() never steals firstResponder from the host window.
+        WKWebViewConfiguration *hostCfg = [[WKWebViewConfiguration alloc] init];
+        hostCfg.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore;
+        WKWebView *fakeHostWv = [[WKWebView alloc] initWithFrame:NSMakeRect(0, 0, 400, 300) configuration:hostCfg];
+        [window.contentView addSubview:fakeHostWv];
+        [window makeFirstResponder:fakeHostWv];
+        assert(window.firstResponder == fakeHostWv ||
+            ([window.firstResponder isKindOfClass:[NSView class]] && [(NSView *)window.firstResponder isDescendantOf:fakeHostWv]));
+        evaluate("(() => { const i = document.querySelector('input'); i.focus(); i.click(); return 'focused'; })()");
+        assert([result isEqual:@"\"focused\""]);
+        assert(window.firstResponder == fakeHostWv ||
+            ([window.firstResponder isKindOfClass:[NSView class]] && [(NSView *)window.firstResponder isDescendantOf:fakeHostWv]));
+        assert(window.firstResponder != b.webView);
+        [fakeHostWv removeFromSuperview];
+        printf("backstage focus isolation passed\n");
         keyline_browser_snapshot_tab("b", NULL, onImage);
         waitUntil(^BOOL{ return captured; }, 10);
         captured = NO;
@@ -547,7 +668,8 @@ int main(int argc, char **argv) {
         [host syncViewportWithHost:root visible:NO x:0 y:0 width:0 height:0 activeTabId:nil];
         expire(b);
         [host navigateTab:@"b" action:@"url" urlString:@"about:blank"];
-        assert(b.webView.window == window && b.idleTimer.valid);
+        assert(b.webView.window == host.backstageWindow && b.webView.window != window && b.idleTimer.valid);
+        assert(!host.backstageWindow.canBecomeKeyWindow && !host.backstageWindow.canBecomeMainWindow);
         waitUntil(^BOOL{ return !b.webView.loading; }, 5);
         // Simulate WebKit's callback without killing any system processes.
         [b webViewWebContentProcessDidTerminate:b.webView];

@@ -2463,18 +2463,42 @@ export class ControlledBrowserManager {
       return;
     }
 
+    if (event.type === "tab_closed") {
+      const tab = this.tabs.get(event.tabId);
+      if (!tab || tab.closing) return;
+      const wasActive = this.activeTabId === tab.tabId;
+      const cleanup = this.forgetClosedTab(tab, "页签已关闭");
+      if (wasActive && event.parentTabId && this.tabs.has(event.parentTabId)) {
+        this.activeTabId = event.parentTabId;
+      }
+      this.emitState();
+      await cleanup;
+      return;
+    }
+
     if (event.type === "new_tab") {
+      const nativeCreated = event.nativeCreated === true && typeof event.tabId === "string" && event.tabId.trim().length > 0;
+      const nativeTabId = nativeCreated ? event.tabId!.trim() : undefined;
+      const discardNativePopup = () => {
+        if (nativeTabId) {
+          void this.driver.closeTab(nativeTabId).catch(() => {});
+        }
+      };
       const parent = this.tabs.get(event.parentTabId);
       await this.hostReconciliation;
       await this.closingAll?.catch(() => {});
-      if (!parent || parent.closing || this.tabs.get(event.parentTabId) !== parent) return;
-      let safeUrl: string;
-      try {
-        safeUrl = assertSafeHttpUrl(event.url, false);
-      } catch {
+      if (!parent || parent.closing || this.tabs.get(event.parentTabId) !== parent) {
+        discardNativePopup();
         return;
       }
-      const tabId = `tab_${randomUUID().slice(0, 8)}`;
+      let safeUrl: string;
+      try {
+        safeUrl = assertSafeHttpUrl(event.url || (nativeCreated ? "about:blank" : ""), nativeCreated);
+      } catch {
+        discardNativePopup();
+        return;
+      }
+      const tabId = nativeTabId && !this.tabs.has(nativeTabId) ? nativeTabId : `tab_${randomUUID().slice(0, 8)}`;
       const now = Date.now();
       // A popup opened during manual control belongs to the human. It keeps
       // the profile and conversation but cannot become an agent default.
@@ -2482,13 +2506,19 @@ export class ControlledBrowserManager {
         || (parent.detached && parent.tabId === this.visibleTabId);
       if (!userOwned) {
         // A delayed background popup cannot outlive its run or change UI focus.
-        if (parent.detached || this.temporaryTabsFull(parent.owner.runId)) return;
-        const duplicate = [...this.tabs.values()].find(tab => tab.bindingKey === parent.bindingKey
-          && tab.owner.runId === parent.owner.runId && tab.profileId === parent.profileId
-          && tab.url === safeUrl && this.isTemporary(tab));
-        if (duplicate) {
-          duplicate.agentSelection = ++this.agentSelection;
+        if (parent.detached || this.temporaryTabsFull(parent.owner.runId)) {
+          discardNativePopup();
           return;
+        }
+        if (safeUrl !== "about:blank") {
+          const duplicate = [...this.tabs.values()].find(tab => tab.bindingKey === parent.bindingKey
+            && tab.owner.runId === parent.owner.runId && tab.profileId === parent.profileId
+            && tab.url === safeUrl && this.isTemporary(tab));
+          if (duplicate) {
+            duplicate.agentSelection = ++this.agentSelection;
+            discardNativePopup();
+            return;
+          }
         }
       }
       const owner = userOwned ? this.buildOwner({ ...parent.owner, actor: "human" }).owner : { ...parent.owner };
@@ -2516,6 +2546,11 @@ export class ControlledBrowserManager {
         this.activeTabId = tabId;
       }
       if (tab.bindingKey) tab.agentSelection = ++this.agentSelection;
+      if (nativeCreated) {
+        if (safeUrl !== "about:blank") this.rememberTab(tab);
+        this.emitState();
+        return;
+      }
       try {
         const loc = await this.createNativeTab(tab, safeUrl, {
           waitForSettle: false,

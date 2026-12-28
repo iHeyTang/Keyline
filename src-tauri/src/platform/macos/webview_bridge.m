@@ -94,6 +94,18 @@ static void keyline_enable_clips_to_bounds(NSView * _Nullable view) {
     }
 }
 
+@interface KeylineBackstageWindow : NSWindow
+@end
+
+@implementation KeylineBackstageWindow
+- (BOOL)canBecomeKeyWindow {
+    return NO;
+}
+- (BOOL)canBecomeMainWindow {
+    return NO;
+}
+@end
+
 @interface KeylineBackstageView : NSView
 @end
 
@@ -113,6 +125,10 @@ static void keyline_enable_clips_to_bounds(NSView * _Nullable view) {
 
 @class KeylineBrowserHost;
 
+@interface KeylineBrowserWebView : WKWebView
+@property (nonatomic, weak) KeylineBrowserHost *browserHost;
+@end
+
 @interface KeylineHostTrackingProxy : NSObject
 @property (nonatomic, weak) KeylineBrowserHost *host;
 @property (nonatomic, weak) id targetOwner;
@@ -129,6 +145,7 @@ static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
 - (void)keepAfterGesture;
 - (void)noteUserInteraction;
 @property (nonatomic, copy) NSString *tabId;
+@property (nonatomic, copy, nullable) NSString *parentTabId;
 @property (nonatomic, weak) WKWebView *webView;
 @property (nonatomic, weak) KeylineBrowserHost *host;
 @property (nonatomic, assign) BOOL observing;
@@ -159,6 +176,7 @@ static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, KeylineTabDelegate *> *delegates;
 @property (nonatomic, weak) NSView *hostWebView;
 @property (nonatomic, weak) NSWindow *hostWindow;
+@property (nonatomic, strong) NSWindow *backstageWindow;
 @property (nonatomic, strong) NSView *backstageView;
 @property (nonatomic, copy, nullable) NSString *activeTabId;
 @property (nonatomic, assign) BOOL viewportVisible;
@@ -168,12 +186,16 @@ static const NSTimeInterval kBackgroundTabIdleSeconds = 60;
 @property (nonatomic, strong) NSMapTable<NSTrackingArea *, NSTrackingArea *> *hostTrackingWrappers;
 @property (nonatomic, strong) NSMapTable<NSTrackingArea *, KeylineHostTrackingProxy *> *hostTrackingProxies;
 + (instancetype)shared;
+- (NSView *)ensureBackstageView;
 - (void)attachHostWebView:(NSView *)hostWv;
 - (BOOL)isTabVisibleInViewport:(NSString *)tabId;
 - (BOOL)isWindowPointOccludedByActiveTab:(NSPoint)windowPoint;
 - (NSTrackingArea *)wrapHostTrackingAreaIfNeeded:(NSTrackingArea *)area;
 - (NSTrackingArea *)unwrapHostTrackingAreaIfNeeded:(NSTrackingArea *)area;
 - (WKWebView * _Nullable)createTab:(NSString *)tabId urlString:(NSString *)urlString profileId:(NSString * _Nullable)profileId preview:(BOOL)preview;
+- (WKWebView * _Nullable)createPopupTabWithConfiguration:(WKWebViewConfiguration *)configuration
+                                             parentTabId:(NSString *)parentTabId
+                                              initialUrl:(NSString *)urlString;
 - (BOOL)navigateTab:(NSString *)tabId action:(NSString *)action urlString:(NSString * _Nullable)urlString;
 - (void)closeTab:(NSString *)tabId;
 - (void)closeAllTabs;
@@ -606,17 +628,35 @@ decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
             forNavigationAction:(WKNavigationAction *)navigationAction
                  windowFeatures:(WKWindowFeatures *)windowFeatures {
     NSURL *targetURL = navigationAction.request.URL;
-    if (targetURL != nil && keyline_is_safe_navigation_url(targetURL, YES)) {
-        NSString *urlStr = targetURL.absoluteString ?: @"";
-        if (urlStr.length > 0 && ![urlStr isEqualToString:@"about:blank"]) {
-            keyline_emit_browser_event(@{
-                @"type": @"new_tab",
-                @"parentTabId": _tabId ?: @"",
-                @"url": urlStr,
-            });
-        }
+    NSString *urlStr = targetURL.absoluteString ?: @"";
+    BOOL isBlank = (targetURL == nil || urlStr.length == 0 || [urlStr isEqualToString:@"about:blank"]);
+    if (!isBlank && !keyline_is_safe_navigation_url(targetURL, YES)) {
+        return nil;
     }
-    return nil;
+    if (_host == nil || configuration == nil) {
+        return nil;
+    }
+    return [_host createPopupTabWithConfiguration:configuration
+                                      parentTabId:_tabId ?: @""
+                                       initialUrl:isBlank ? @"about:blank" : urlStr];
+}
+
+- (void)webViewDidClose:(WKWebView *)webView {
+    NSString *tabId = _tabId;
+    NSString *parentTabId = _parentTabId;
+    KeylineBrowserHost *host = _host;
+    if (tabId.length == 0 || host == nil) {
+        return;
+    }
+    if (host.tabs[tabId] != webView) {
+        return;
+    }
+    [host closeTab:tabId];
+    keyline_emit_browser_event(@{
+        @"type": @"tab_closed",
+        @"tabId": tabId,
+        @"parentTabId": parentTabId ?: @"",
+    });
 }
 
 - (void)webView:(WKWebView *)webView
@@ -1120,21 +1160,42 @@ static void keyline_install_host_tracking_swizzle(void) {
         [self wrapExistingHostTrackingAreas:hostWv];
     }
 
-    NSView *superview = hostWv.superview;
-    if (superview != nil) {
-        if (_backstageView == nil) {
-            _backstageView = [[KeylineBackstageView alloc] initWithFrame:NSMakeRect(-20000, -20000, 1280, 800)];
-            _backstageView.wantsLayer = YES;
-            _backstageView.alphaValue = 1.0;
-            _backstageView.hidden = NO;
-            keyline_enable_clips_to_bounds(_backstageView);
-        }
-        if (_backstageView.superview != superview) {
+    [self ensureBackstageView];
+    [self ensureLocalEventMonitor];
+}
+
+- (NSView *)ensureBackstageView {
+    if (_backstageWindow == nil) {
+        KeylineBackstageWindow *win = [[KeylineBackstageWindow alloc]
+            initWithContentRect:NSMakeRect(-20000, -20000, 1280, 800)
+                      styleMask:NSWindowStyleMaskBorderless
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        win.releasedWhenClosed = NO;
+        win.ignoresMouseEvents = YES;
+        win.excludedFromWindowsMenu = YES;
+        win.hasShadow = NO;
+        win.collectionBehavior =
+            NSWindowCollectionBehaviorIgnoresCycle | NSWindowCollectionBehaviorTransient;
+        _backstageWindow = win;
+    }
+    if (_backstageView == nil) {
+        _backstageView = [[KeylineBackstageView alloc] initWithFrame:NSMakeRect(-20000, -20000, 1280, 800)];
+        _backstageView.wantsLayer = YES;
+        _backstageView.alphaValue = 1.0;
+        _backstageView.hidden = NO;
+        keyline_enable_clips_to_bounds(_backstageView);
+    }
+    NSView *content = _backstageWindow.contentView;
+    if (content != nil) {
+        keyline_enable_clips_to_bounds(content);
+        if (_backstageView.superview != content) {
             [_backstageView removeFromSuperview];
-            [superview addSubview:_backstageView positioned:NSWindowBelow relativeTo:hostWv];
+            _backstageView.frame = NSMakeRect(-20000, -20000, 1280, 800);
+            [content addSubview:_backstageView];
         }
     }
-    [self ensureLocalEventMonitor];
+    return _backstageView;
 }
 
 - (BOOL)isTabVisibleInViewport:(NSString *)tabId {
@@ -1190,12 +1251,14 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     config.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
     config.applicationNameForUserAgent = @"Version/18.0 Safari/605.1.15";
 
-    NSRect initialFrame = _backstageView != nil ? _backstageView.bounds : NSMakeRect(0, 0, 1280, 800);
+    NSView *backstage = [self ensureBackstageView];
+    NSRect initialFrame = backstage != nil ? backstage.bounds : NSMakeRect(0, 0, 1280, 800);
     if (initialFrame.size.width < 100 || initialFrame.size.height < 100) {
         initialFrame = NSMakeRect(0, 0, 1280, 800);
     }
 
-    WKWebView *wv = [[WKWebView alloc] initWithFrame:initialFrame configuration:config];
+    KeylineBrowserWebView *wv = [[KeylineBrowserWebView alloc] initWithFrame:initialFrame configuration:config];
+    wv.browserHost = self;
     keyline_enable_clips_to_bounds(wv);
     wv.allowsBackForwardNavigationGestures = YES;
     wv.allowsMagnification = YES;
@@ -1250,6 +1313,88 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
 
     [self layoutTabs];
     [delegate emitMeta];
+    return wv;
+}
+
+- (WKWebView * _Nullable)createPopupTabWithConfiguration:(WKWebViewConfiguration *)configuration
+                                             parentTabId:(NSString *)parentTabId
+                                              initialUrl:(NSString *)urlString {
+    if (configuration == nil) {
+        return nil;
+    }
+    NSString *tabId = nil;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        NSString *candidate = [NSString stringWithFormat:@"tab_%@",
+            [[NSUUID UUID].UUIDString.lowercaseString substringToIndex:8]];
+        if (_tabs[candidate] == nil) {
+            tabId = candidate;
+            break;
+        }
+    }
+    if (tabId == nil) {
+        return nil;
+    }
+
+    // Preserve WebKit's passed-in configuration (relatedWebView / websiteDataStore / processPool)
+    // so window.opener and OAuth popup session state stay intact, while giving the popup its own
+    // WKUserContentController to avoid duplicate scriptMessageHandler registration crashes.
+    configuration.userContentController = [[WKUserContentController alloc] init];
+    if (@available(macOS 14.0, *)) {
+        configuration.preferences.inactiveSchedulingPolicy = WKInactiveSchedulingPolicySuspend;
+    }
+    configuration.defaultWebpagePreferences.allowsContentJavaScript = YES;
+    configuration.preferences.javaScriptCanOpenWindowsAutomatically = YES;
+    configuration.mediaTypesRequiringUserActionForPlayback = WKAudiovisualMediaTypeNone;
+    configuration.applicationNameForUserAgent = @"Version/18.0 Safari/605.1.15";
+
+    NSRect initialFrame = _backstageView != nil ? _backstageView.bounds : NSMakeRect(0, 0, 1280, 800);
+    if (initialFrame.size.width < 100 || initialFrame.size.height < 100) {
+        initialFrame = NSMakeRect(0, 0, 1280, 800);
+    }
+
+    WKWebView *wv = [[WKWebView alloc] initWithFrame:initialFrame configuration:configuration];
+    keyline_enable_clips_to_bounds(wv);
+    wv.allowsBackForwardNavigationGestures = YES;
+    wv.allowsMagnification = YES;
+    if ([wv respondsToSelector:@selector(setInspectable:)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        [(id)wv setValue:@YES forKey:@"inspectable"];
+#pragma clang diagnostic pop
+    }
+
+    KeylineTabDelegate *parentDelegate = parentTabId.length > 0 ? _delegates[parentTabId] : nil;
+    KeylineTabDelegate *delegate = [[KeylineTabDelegate alloc] initWithTabId:tabId webView:wv host:self];
+    delegate.profileId = parentDelegate.profileId;
+    delegate.parentTabId = parentTabId.length > 0 ? parentTabId : nil;
+
+    WKUserContentController *controller = wv.configuration.userContentController;
+    NSString *passkeyToken = [NSUUID UUID].UUIDString;
+    delegate.passkeyToken = passkeyToken;
+    [controller addScriptMessageHandler:delegate contentWorld:WKContentWorld.pageWorld name:@"keylinePasskey"];
+    NSString *passkeySource = [kPasskeyObserverJsTemplate stringByReplacingOccurrencesOfString:@"__TOKEN__" withString:passkeyToken];
+    [controller addUserScript:[[WKUserScript alloc] initWithSource:passkeySource
+        injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:NO inContentWorld:WKContentWorld.pageWorld]];
+
+    wv.navigationDelegate = delegate;
+    wv.UIDelegate = delegate;
+    [delegate startObserving];
+
+    _tabs[tabId] = wv;
+    _delegates[tabId] = delegate;
+
+    if (_backstageView != nil) {
+        [_backstageView addSubview:wv];
+    }
+
+    [self layoutTabs];
+    keyline_emit_browser_event(@{
+        @"type": @"new_tab",
+        @"tabId": tabId,
+        @"nativeCreated": @YES,
+        @"parentTabId": parentTabId ?: @"",
+        @"url": urlString.length > 0 ? urlString : @"about:blank",
+    });
     return wv;
 }
 
@@ -1352,19 +1497,10 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
     }
     NSView *superview = hostWv.superview;
     NSRect hostFrame = hostWv.frame;
-    if (_backstageView == nil) {
-        _backstageView = [[KeylineBackstageView alloc] initWithFrame:NSMakeRect(-20000, -20000, 1280, 800)];
-        _backstageView.wantsLayer = YES;
-        _backstageView.alphaValue = 1.0;
-        _backstageView.hidden = NO;
-        keyline_enable_clips_to_bounds(_backstageView);
-    }
-    if (_backstageView.superview != superview) {
-        [_backstageView removeFromSuperview];
-        [superview addSubview:_backstageView positioned:NSWindowBelow relativeTo:hostWv];
-    }
-    // Keep the offscreen viewport at 1280 × 800. Resizing the workspace must
-    // neither resize every background document nor wake an idle tab.
+    [self ensureBackstageView];
+    // Keep the offscreen viewport at 1280 × 800 in its own non-key window so
+    // background tabs never steal firstResponder/IME focus from the workspace
+    // and resizing the workspace never wakes or resizes background documents.
 
     BOOL showActive = _viewportVisible
         && _activeTabId != nil
@@ -1458,6 +1594,23 @@ static WKWebsiteDataStore *keyline_data_store_for_profile(NSString * _Nullable p
 
 @end
 
+@implementation KeylineBrowserWebView
+- (BOOL)acceptsFirstResponder {
+    KeylineBrowserHost *host = _browserHost;
+    if (host != nil && (self.superview == host.backstageView || self.window == host.backstageWindow)) {
+        return NO;
+    }
+    return [super acceptsFirstResponder];
+}
+- (BOOL)becomeFirstResponder {
+    KeylineBrowserHost *host = _browserHost;
+    if (host != nil && (self.superview == host.backstageView || self.window == host.backstageWindow)) {
+        return NO;
+    }
+    return [super becomeFirstResponder];
+}
+@end
+
 // ===== C ABI entry points =====
 
 // Quartz gives global points with a top-left origin, AppKit uses a bottom-left
@@ -1485,7 +1638,7 @@ bool keyline_browser_hit(double x, double y, char *tab, size_t len, double *u, d
 }
 
 NSView * _Nullable keyline_browser_backstage_view(void) {
-    return [KeylineBrowserHost shared].backstageView;
+    return [[KeylineBrowserHost shared] ensureBackstageView];
 }
 
 void keyline_browser_set_event_callback(KeylineBrowserEventCallback cb) {
