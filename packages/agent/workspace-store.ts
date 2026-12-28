@@ -4082,12 +4082,13 @@ export class WorkspaceStore {
     status: MatterDocumentStatus,
     at = Date.now(),
   ): MatterDocument {
-    if (status !== "draft" && status !== "archived") {
-      throw new Error("文档仅支持 draft 与 archived 状态。");
+    if (!["draft", "proposed", "approved", "changes_requested", "archived"].includes(status)) {
+      throw new Error("文档状态无效。");
     }
     const existing = this.getDocument(documentId);
+    const normalized = normalizeDocumentStatusForKind(existing.kind, status);
     this.db.prepare("UPDATE matter_documents SET status = ?, updated_at = ? WHERE id = ?")
-      .run(status, at, existing.id);
+      .run(normalized, at, existing.id);
     return this.getDocument(existing.id);
   }
 

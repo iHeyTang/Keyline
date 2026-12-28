@@ -241,7 +241,7 @@ export function DocumentSidebar({
   const deferredRootId = selectedDoc?.rootTaskId ?? defaultRootTaskId;
   const docKey = deferredDocId ? `${deferredDocId}:${selectedDoc?.currentRevision}` : undefined;
   const hydratedDoc = docKey && loadedDoc?.key === docKey ? loadedDoc.document : undefined;
-  // Plan approvals update metadata without creating a new content revision.
+  // Metadata updates do not create a new content revision.
   const activeDoc = hydratedDoc && selectedDoc && selectedDoc.updatedAt > hydratedDoc.updatedAt
     ? { ...selectedDoc, content: hydratedDoc.content, contentDeferred: false }
     : hydratedDoc || selectedDoc;

@@ -1172,7 +1172,7 @@ test("migration v38 normalizes legacy planning/triaged matters to running and re
   const unregisterBeforeCleanup = onCleanup(() => before.close());
   const org = before.workspace.upsertOrganization({ name: "v37空间", activate: true }, now);
   const partner = before.workspace.upsertAgent({ orgId: org.id, name: "幕僚长" }, now);
-  const channelId = before.workspace.listChannels(org.id)[0]?.id ?? "channel:general";
+  const channelId = before.workspace.listChannels(false, org.id)[0]?.id ?? "channel:general";
 
   const mPlan = before.createBackgroundTask({
     requestId: "req:legacy-planning",
@@ -1205,6 +1205,28 @@ test("migration v38 normalizes legacy planning/triaged matters to running and re
     authorType: "agent",
     authorAgentId: partner.id,
   }, now);
+  const docApproved = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan-approved.md",
+    title: "旧已批计划",
+    kind: "plan",
+    content: "# Legacy Approved Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
+  const docChanges = before.workspace.upsertDocument({
+    orgId: org.id,
+    channelId,
+    rootTaskId: mPlan.id,
+    docKey: "plan-changes.md",
+    title: "旧待改计划",
+    kind: "plan",
+    content: "# Legacy Changes Plan",
+    authorType: "agent",
+    authorAgentId: partner.id,
+  }, now);
   const docArchived = before.workspace.upsertDocument({
     orgId: org.id,
     channelId,
@@ -1220,6 +1242,8 @@ test("migration v38 normalizes legacy planning/triaged matters to running and re
   before.db.prepare("UPDATE background_tasks SET matter_phase = 'planning' WHERE id = ?").run(mPlan.id);
   before.db.prepare("UPDATE background_tasks SET matter_phase = 'triaged' WHERE id = ?").run(mTriaged.id);
   before.db.prepare("UPDATE matter_documents SET status = 'proposed' WHERE id = ?").run(docProposed.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'approved' WHERE id = ?").run(docApproved.id);
+  before.db.prepare("UPDATE matter_documents SET status = 'changes_requested' WHERE id = ?").run(docChanges.id);
   before.db.exec(`
     DELETE FROM schema_migrations WHERE version > 37;
     UPDATE schema_meta SET value = '37' WHERE key = 'schema_version';
@@ -1241,6 +1265,8 @@ test("migration v38 normalizes legacy planning/triaged matters to running and re
     const migratedDoc = upgraded.workspace.getDocument(docProposed.id);
     assert.equal(migratedDoc.status, "draft");
     assert.equal(migratedDoc.content, "# Legacy Plan");
+    assert.equal(upgraded.workspace.getDocument(docApproved.id).status, "draft");
+    assert.equal(upgraded.workspace.getDocument(docChanges.id).status, "draft");
     assert.equal(upgraded.workspace.getDocument(docArchived.id).status, "archived");
   } finally {
     upgraded.close();

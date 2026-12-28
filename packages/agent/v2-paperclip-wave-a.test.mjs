@@ -84,15 +84,17 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
     assert.equal(xray.documents.length, 1);
     assert.equal(xray.documents[0].id, v1.id);
 
-    // 6. All documents (including plan) only support draft/archived — approval transitions are rejected
-    assert.throws(
-      () => store.workspace.setDocumentStatus(v1.id, "approved"),
-      /仅支持 draft 与 archived/,
-    );
+    // 6. Legacy approval statuses from older clients normalize gracefully to 'draft' without sending follow-up mail
+    const normalizedPlan = await engine.handle("doc_set_status", {
+      documentId: v1.id,
+      status: "approved",
+      note: "优先保证流式内存可控",
+    });
+    assert.equal(normalizedPlan.status, "draft");
     const mail = store.workspace.listMail({ rootTaskId: matter.task.id, limit: 20 });
     assert.equal(mail.some((m) => m.kind === "boss_instruction"), false);
 
-    // 7. Non-plan documents (review / spec / doc) also normalize legacy statuses to 'draft' and support archiving
+    // 7. Non-plan documents (review / spec / doc) also normalize legacy statuses to 'draft', reject unknown statuses, and support archiving
     const reviewDoc = await engine.handle("doc_upsert", {
       channelId: "channel:secretary",
       rootTaskId: matter.task.id,
@@ -106,9 +108,10 @@ test("versioned matter_documents: optimistic concurrency, revision history, and 
     });
     assert.equal(reviewDoc.kind, "review");
     assert.equal(reviewDoc.status, "draft");
+    assert.equal(store.workspace.setDocumentStatus(reviewDoc.id, "proposed").status, "draft");
     assert.throws(
-      () => store.workspace.setDocumentStatus(reviewDoc.id, "proposed"),
-      /仅支持 draft 与 archived/,
+      () => store.workspace.setDocumentStatus(reviewDoc.id, "bogus"),
+      /文档状态无效/,
     );
     const archivedReview = store.workspace.setDocumentStatus(reviewDoc.id, "archived");
     assert.equal(archivedReview.status, "archived");
